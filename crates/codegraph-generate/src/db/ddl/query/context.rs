@@ -7,7 +7,7 @@ use crate::db::ddl::types::{ChildTableDef, DdlContext, RoleMinimum};
 use crate::error::Result;
 
 use super::artifacts::{
-    add_hierarchy_artifacts, add_parent_fk, add_property_ref_columns,
+    add_hierarchy_artifacts, add_lineage_artifacts, add_parent_fk, add_property_ref_columns,
     add_timestamp_and_tenant_columns, add_tree_columns, dedup_ddl_artifacts, generated_table_set,
     retain_generated_fks,
 };
@@ -146,6 +146,7 @@ impl DdlGenerator {
             &table_name,
             append_only,
         );
+        add_lineage_artifacts(append_only, &mut artifacts, &schema_name, &table_name);
 
         // Deduplicate columns by name — CompositeWrapper expansion from
         // allOf-inherited properties can produce duplicate expanded columns.

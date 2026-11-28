@@ -225,15 +225,28 @@ pub enum Commands {
         #[arg(long)]
         ux_rules: Option<PathBuf>,
     },
-    /// Scaffold a starter IFML DSL file (CRUD views + navigation) from JSON schemas
+    /// Scaffold a starter IFML DSL file (CRUD views + navigation) from the
+    /// domain model (.mox / .rosetta, or legacy JSON schemas)
     IfmlScaffold {
-        /// Path to JSON schema directory
-        #[arg(long)]
-        schemas: PathBuf,
+        /// Path to JSON schema directory. Optional when --mox-files or
+        /// --rosetta-files is provided
+        #[arg(
+            long,
+            required_unless_present_any = ["mox_files", "rosetta_files"]
+        )]
+        schemas: Option<PathBuf>,
 
-        /// Path to classifier.toml
+        /// Path to classifier.toml (for --schemas input; defaults otherwise)
         #[arg(long)]
-        classifier: PathBuf,
+        classifier: Option<PathBuf>,
+
+        /// Paths to pherolang .mox domain model files (primary model source)
+        #[arg(long)]
+        mox_files: Vec<PathBuf>,
+
+        /// Paths to Rosetta (Rune DSL) .rosetta model files
+        #[arg(long = "rosetta-files")]
+        rosetta_files: Vec<PathBuf>,
 
         /// Path to domains.toml
         #[arg(long)]

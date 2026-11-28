@@ -643,4 +643,44 @@ async fn trade_state_operations_config_yields_no_update_or_delete_surface() {
         !ddl.contains("updated_at"),
         "append-only tables have no updated_at column (issue #284): {ddl}"
     );
+
+    // Slice B part 2 (issue #284): the lineage pointer rides every plane.
+    // DDL: a nullable self-referencing `predecessor_id` + FK + index.
+    assert!(ddl.contains("predecessor_id UUID"), "{ddl}");
+    assert!(
+        ddl.contains("fk_trade_state_predecessor_id")
+            && ddl.contains("REFERENCES common.trade_state(id)"),
+        "self FK on the lineage pointer: {ddl}"
+    );
+    assert!(ddl.contains("idx_trade_state_predecessor_id"), "{ddl}");
+    // Entity: the column the impl's `Column::PredecessorId` names.
+    let entity = std::fs::read_to_string(generated.join("src/entity/common_trade_state.rs"))
+        .expect("entity");
+    assert!(
+        entity.contains("pub predecessor_id: Option<Uuid>"),
+        "{entity}"
+    );
+    // Trait + SeaORM impl: create_successor + successors_of, and the root
+    // reads scoped by TradeState's first entity ref (`trade` → `trade_id`).
+    for method in [
+        "async fn create_successor(",
+        "async fn successors_of(",
+        "async fn latest_for_root(",
+        "async fn as_of(",
+    ] {
+        assert!(repo.contains(method), "trait lacks {method}: {repo}");
+    }
+    assert!(repo.contains("trade_id: Uuid,"), "{repo}");
+    let repo_impl =
+        std::fs::read_to_string(generated.join("src/domain/common/trade_state/repository_impl.rs"))
+            .expect("repository impl");
+    for needle in [
+        "async fn create_successor(",
+        "predecessor_id: Set(Some(predecessor_id)),",
+        "Column::PredecessorId.eq(predecessor_id)",
+        "Column::TradeId.eq(trade_id)",
+        "Column::CreatedAt.lte(as_of)",
+    ] {
+        assert!(repo_impl.contains(needle), "impl lacks {needle}");
+    }
 }

@@ -282,7 +282,7 @@ fn render_entity_sql(
     }
 
     // ── create ─────────────────────────────────────────────────────────
-    write_create_query(&mut sql, &table, &entity_name, tree, pg_types);
+    write_create_query(&mut sql, &table, &entity_name, tree, pg_types, false);
 
     // ── update (COALESCE so missing Option fields keep existing values) ─
     write_update_query(
@@ -353,7 +353,69 @@ fn render_entity_sql(
         pg_types,
     );
 
+    // ── append-only lineage (issue #284) ───────────────────────────────
+    if let Some(lineage) = tree.lineage() {
+        write_create_query(&mut sql, &table, &entity_name, tree, pg_types, true);
+        write_lineage_queries(
+            &mut sql,
+            &table,
+            &entity_name,
+            tree,
+            &lineage,
+            &row_cols,
+            pg_types,
+        );
+    }
+
     sql
+}
+
+/// The append-only lineage reads (issue #284 — see `crate::lineage`):
+/// `successors_of_{e}` (oldest first) and, with a root scope column,
+/// `latest_for_root_{e}` / `as_of_{e}` (newest first, identity breaking
+/// `created_at` ties). Append-only tables are never auditable, so no
+/// soft-delete predicate applies.
+fn write_lineage_queries(
+    sql: &mut String,
+    table: &str,
+    entity_name: &str,
+    tree: &EntityTree,
+    lineage: &crate::ddd::repository_emitter::Lineage,
+    row_cols: &[&TreeColumn],
+    pg_types: &std::collections::HashMap<String, String>,
+) {
+    let cols = row_col_list(row_cols, pg_types, tree.append_only);
+    let hints = row_hints(row_cols, tree.append_only);
+    let predecessor = crate::lineage::PREDECESSOR_COLUMN;
+    sql.push_str(&format!(
+        "--! successors_of_{entity_name} ({predecessor}) : ({hints})\n\
+         --- Snapshots superseding a predecessor, oldest first (append-only lineage).\n\
+         SELECT {cols}\n\
+         FROM {table}\n\
+         WHERE \"{predecessor}\" = :{predecessor}\n\
+         ORDER BY \"created_at\" ASC, \"id\" ASC;\n\n",
+    ));
+    if let Some(root) = &lineage.root {
+        let param = root.field_name.trim_start_matches("r#");
+        let column = &root.pg_column_name;
+        sql.push_str(&format!(
+            "--! latest_for_root_{entity_name} ({param}) : ({hints})\n\
+             --- The newest snapshot within a root (append-only lineage).\n\
+             SELECT {cols}\n\
+             FROM {table}\n\
+             WHERE \"{column}\" = :{param}\n\
+             ORDER BY \"created_at\" DESC, \"id\" DESC\n\
+             LIMIT 1;\n\n\
+             --! as_of_{entity_name} ({param}, as_of) : ({hints})\n\
+             --- The newest snapshot within a root created at or before a timestamp (append-only lineage).\n\
+             SELECT {cols}\n\
+             FROM {table}\n\
+             WHERE \"{column}\" = :{param}\n\
+             \x20   AND \"created_at\" <= :as_of::text::timestamptz\n\
+             ORDER BY \"created_at\" DESC, \"id\" DESC\n\
+             LIMIT 1;\n\n",
+        ));
+    }
 }
 
 /// One annotated equality query per declared design finder. Parameter
@@ -1256,7 +1318,15 @@ fn write_create_query(
     entity_name: &str,
     tree: &EntityTree,
     pg_types: &std::collections::HashMap<String, String>,
+    successor: bool,
 ) {
+    // `create_successor_{e}` (issue #284) is the create query plus the
+    // lineage pointer, bound from the trailing `:predecessor_id` param.
+    let fn_name = if successor {
+        format!("create_successor_{entity_name}")
+    } else {
+        format!("create_{entity_name}")
+    };
     // The parent FK column (when present in direct_columns) is bound from the
     // path parameter as a trailing :parent_id — keep it out of the DTO-driven
     // column list.
@@ -1272,11 +1342,11 @@ fn write_create_query(
         })
         .collect();
 
-    if writable.is_empty() {
+    if writable.is_empty() && !successor {
         // Entities whose data lives entirely in child tables (or system-managed
         // columns) still need a create query — Postgres fills the defaults.
         sql.push_str(&format!(
-            "--! create_{entity_name} : (id)\n\
+            "--! {fn_name} : (id)\n\
              --- Create a new {entity_name} (defaults only).\n\
              INSERT INTO {table} DEFAULT VALUES\n\
              RETURNING \"id\";\n\n",
@@ -1306,14 +1376,25 @@ fn write_create_query(
         insert_params.push(":parent_id".to_string());
         param_defs.push("parent_id".to_string());
     }
+    if successor {
+        let predecessor = crate::lineage::PREDECESSOR_COLUMN;
+        insert_cols.push(format!("\"{predecessor}\""));
+        insert_params.push(format!(":{predecessor}"));
+        param_defs.push(predecessor.to_string());
+    }
 
     sql.push_str(&format!(
-        "--! create_{entity_name} ({}) : (id)\n\
-         --- Create a new {entity_name}.\n\
+        "--! {fn_name} ({}) : (id)\n\
+         --- Create a new {entity_name}{}.\n\
          INSERT INTO {table} ({})\n\
          VALUES ({})\n\
          RETURNING \"id\";\n\n",
         param_defs.join(", "),
+        if successor {
+            " as a successor snapshot (append-only lineage)"
+        } else {
+            ""
+        },
         insert_cols.join(", "),
         insert_params.join(", "),
     ));

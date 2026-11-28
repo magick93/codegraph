@@ -1117,6 +1117,14 @@ impl ValidationPass {
             return issues;
         }
         let assignments = namespace_domain_assignments(db, config, &namespaces).await;
+        // One finding per undeclared DOMAIN pair (issue #281): a real-CDM
+        // model imports many namespaces across the same two domains, and
+        // per-import errors buried the one `depends_on` edge each pair
+        // needs. The message lists every import the edge would cover.
+        let mut missing: std::collections::BTreeMap<
+            (String, String),
+            std::collections::BTreeSet<(String, String)>,
+        > = std::collections::BTreeMap::new();
         for ns in &namespaces {
             let imports = match db.get_namespace_imports(&ns.fqn).await {
                 Ok(v) => v,
@@ -1146,22 +1154,33 @@ impl ValidationPass {
                     .map(|d| d.depends_on.contains(target_domain))
                     .unwrap_or(false);
                 if !declared {
-                    issues.push(ValidationIssue {
-                        severity: Severity::Error,
-                        entity: import.from_ns.clone(),
-                        check: "namespace_import_undeclared_dependency",
-                        message: format!(
-                            "Namespace '{}' (domain '{}') imports namespace '{}' (domain '{}'), but domain '{}' does not declare depends_on '{}'",
-                            import.from_ns,
-                            source_domain,
-                            import.to_ns,
-                            target_domain,
-                            source_domain,
-                            target_domain
-                        ),
-                    });
+                    missing
+                        .entry((source_domain.clone(), target_domain.clone()))
+                        .or_default()
+                        .insert((import.from_ns.clone(), import.to_ns.clone()));
                 }
             }
+        }
+        for ((source_domain, target_domain), pairs) in missing {
+            let listed: Vec<String> = pairs
+                .iter()
+                .map(|(from, to)| format!("'{from}' -> '{to}'"))
+                .collect();
+            let entity = pairs
+                .iter()
+                .next()
+                .map(|(from, _)| from.clone())
+                .unwrap_or_else(|| source_domain.clone());
+            issues.push(ValidationIssue {
+                severity: Severity::Error,
+                entity,
+                check: "namespace_import_undeclared_dependency",
+                message: format!(
+                    "Namespace imports cross from domain '{source_domain}' into domain '{target_domain}', but domain '{source_domain}' does not declare depends_on '{target_domain}' ({} import(s): {}). Declare `depends_on = [\"{target_domain}\"]` on `[domains.{source_domain}]`, or assign both namespaces to one domain with `[namespaces.\"<fqn>\"] domain = ...` (an ancestor's declaration covers every descendant).",
+                    pairs.len(),
+                    listed.join(", ")
+                ),
+            });
         }
         issues
     }
@@ -1176,6 +1195,21 @@ impl ValidationPass {
         config: &DomainConfig,
     ) -> Vec<ValidationIssue> {
         let mut issues = Vec::new();
+        // `namespace_domain_unknown` (Error, issue #281): a declared
+        // `domain` naming no `[domains]` key would place the namespace's
+        // schemas in a bounded context nothing generates. Producers skip
+        // the declaration (falling back to the last-segment rule), so the
+        // config error is the only signal.
+        for (fqn, domain) in config.unknown_namespace_domains() {
+            issues.push(ValidationIssue {
+                severity: Severity::Error,
+                entity: fqn.clone(),
+                check: "namespace_domain_unknown",
+                message: format!(
+                    "Namespace '{fqn}' declares domain '{domain}', which is not a [domains] key; declare [domains.{domain}] or fix the assignment"
+                ),
+            });
+        }
         let graph_namespaces = match db.list_namespaces().await {
             Ok(v) => v,
             Err(e) => {
@@ -1200,13 +1234,19 @@ impl ValidationPass {
             return issues;
         }
         for fqn in &fqns {
-            // Effective assignment set: declared config domain + observed
-            // domains of member schemas.
+            // Effective assignment set: the declared domain (own entry or
+            // nearest declared ancestor) + observed domains of the
+            // namespace's DIRECT member schemas. Direct, not recursive
+            // (issue #281): an intermediate parent (`cdm.base`) whose
+            // children legitimately live in different domains is not
+            // itself assigned to all of them — each child is judged on
+            // its own members.
+            let declared = config.declared_namespace_domain(fqn).map(str::to_string);
             let mut domains: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-            if let Some(declared) = config.namespaces.get(fqn).and_then(|e| e.domain.clone()) {
+            if let Some(declared) = declared.clone() {
                 domains.insert(declared);
             }
-            if let Ok(schemas) = db.list_schemas_by_namespace(fqn, true).await {
+            if let Ok(schemas) = db.list_schemas_by_namespace(fqn, false).await {
                 for schema in schemas {
                     if let Some(d) = schema.domain {
                         domains.insert(d);
@@ -1225,18 +1265,11 @@ impl ValidationPass {
                             let all: Vec<String> = domains.iter().cloned().collect();
                             all.join(", ")
                         },
-                        config
-                            .namespaces
-                            .get(fqn)
-                            .and_then(|e| e.domain.clone())
-                            .unwrap_or_else(|| "(none)".into()),
+                        declared.clone().unwrap_or_else(|| "(none)".into()),
                         {
                             let observed: Vec<String> = domains
                                 .iter()
-                                .filter(|d| {
-                                    config.namespaces.get(fqn).and_then(|e| e.domain.as_deref())
-                                        != Some(d.as_str())
-                                })
+                                .filter(|d| declared.as_deref() != Some(d.as_str()))
                                 .cloned()
                                 .collect();
                             if observed.is_empty() {
@@ -1254,8 +1287,10 @@ impl ValidationPass {
 }
 
 /// Namespace → domain assignment resolution: the config-declared `domain`
-/// wins; namespaces without a config entry (source-discovered) fall back to
-/// the unique domain among their member schemas (ambiguous → unresolved).
+/// (own entry or nearest declared ancestor, restricted to configured
+/// domains — the producers' rule, issue #281) wins; other namespaces fall
+/// back to the unique domain among their member schemas (ambiguous →
+/// unresolved).
 async fn namespace_domain_assignments(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
@@ -1269,8 +1304,8 @@ async fn namespace_domain_assignments(
         }
     }
     for fqn in fqns {
-        if let Some(domain) = config.namespaces.get(fqn).and_then(|e| e.domain.clone()) {
-            out.insert(fqn.to_string(), domain);
+        if let Some(domain) = config.declared_namespace_domain_known(fqn) {
+            out.insert(fqn.to_string(), domain.to_string());
             continue;
         }
         // Fallback: unique domain among the namespace's member schemas.

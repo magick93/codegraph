@@ -188,7 +188,14 @@ to the same FQN; `domain` is reserved at every level; unknown scalar keys
 and malformed FQNs are parse errors. Declared-but-undiscovered namespaces
 are allowed — the declared set is only the validation baseline
 (`namespace_import_undeclared`, `namespace_import_undeclared_dependency`,
-`namespace_domain_conflict`).
+`namespace_domain_conflict`, `namespace_domain_unknown`).
+
+A declared `domain` also places the namespace's types (issue #281): the
+bridge resolves a namespace's domain as its own `[namespaces."fqn"].domain`,
+else the nearest declared ancestor's, else an exact domain key, else the
+last segment. `[namespaces."cdm"] domain = "cdm"` therefore lands every
+`cdm.*` namespace in one `cdm` domain, and their mutual imports need no
+`depends_on`.
 
 ### The `namespace_layout` gate
 

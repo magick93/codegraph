@@ -2612,12 +2612,33 @@ slice — producers (mox/rosetta/JSON-`$id`) connect in #268.
   `namespace_import_undeclared` (Error — target not in graph/allowlist),
   `namespace_import_undeclared_dependency` (Error — cross-domain import
   without `depends_on`, mirrors `fk_target_undeclared_dependency`;
-  namespace→domain resolution: config `domain` wins, else unique member-schema
-  domain), `namespace_domain_conflict` (Warning — declared domain vs observed
-  member-schema domains disagree).
+  namespace→domain resolution: config `domain` (own or nearest declared
+  ancestor) wins, else unique member-schema domain),
+  `namespace_domain_conflict` (Warning — declared domain vs observed DIRECT
+  member-schema domains disagree), `namespace_domain_unknown` (Error — a
+  declared `domain` names no `[domains]` key; issue #281).
 - Back-compat is pinned: namespace-less graphs trigger zero namespace checks,
   `SchemaNode.namespace` stays `None`, and generated output is unchanged.
   Gate: `cargo test -p codegraph --test namespace_tests`.
+- **Declared domains drive the producers (issue #281)**: the mox and
+  rosetta bridges resolve a package/namespace's domain through ONE function,
+  `mox_ingest::resolve_domain` — the declared `[namespaces."fqn"].domain`
+  (own entry, else the NEAREST DECLARED ANCESTOR, via
+  `DomainConfig::declared_namespace_domain[_known]`) wins, then an exact
+  domain key, then the last segment. `[namespaces."cdm"] domain = "cdm"`
+  therefore folds every `cdm.*` namespace into one domain (and makes their
+  mutual imports same-domain, so no `depends_on` edges). A declaration naming
+  no `[domains]` key is NOT honored by producers (last-segment fallback) and
+  is a hard `namespace_domain_unknown` validation Error. Validation reads the
+  same ancestor-aware assignment; `namespace_domain_conflict` judges DIRECT
+  member schemas only (an intermediate parent like `cdm.base`, whose children
+  legitimately live in several domains, no longer warns); and
+  `namespace_import_undeclared_dependency` reports ONCE per undeclared domain
+  pair, listing every import the one `depends_on` edge would cover. Doctor's
+  rosetta "no domains.toml entry" WARN consults the same resolver. Gates:
+  `namespace_tests` (the four #281 pins), `rosetta_bridge_tests ::
+  declared_namespace_domain_wins_over_the_last_segment`, and the in-crate
+  `mox_ingest` `resolve_domain` KATs.
 
 ### Source bridging + namespace-aware generation (issue #268)
 
@@ -2684,7 +2705,7 @@ IFML (Interaction Flow Modeling Language) DSL integrated alongside JSON Schema a
 **complementary primary input**. JSON Schema defines the data model (entities/fields),
 the IFML DSL defines the interaction model (views/navigation/events). Both feed into
 the same Grafeo graph, linked by data binding edges. The authoring loop:
-`codegraph ifml-scaffold` emits a starter `.ifml` from schemas → user edits it
+`codegraph ifml-scaffold` emits a starter `.ifml` from the model (`--mox-files` / `--rosetta-files`, or legacy `--schemas`) → user edits it
 (LSP validates `data:`/`fields:`/navigate targets/modules) → `codegraph ifml-generate`
 renders behavior-wired SvelteKit pages + Playwright tests. Component quality parity is
 achieved by mapping IFML elements to handcrafted components via `ifml-components.toml`.
@@ -2708,7 +2729,7 @@ crate); older docs referencing `crates/codegraph/src/generate/ifml/` are stale.
 | **GraphQuerier trait** | `crates/codegraph-core/src/traits/querier.rs` | 9 IFML query methods (incl. `get_ifml_action_triggers`, `get_parameters_for_view`) |
 | **CachingQuerier** | `crates/codegraph-core/src/caching_querier.rs` | Delegates IFML queries |
 | **Ingestion bridge** | `crates/codegraph/src/ingest/ifml_ingest.rs` | AST → GraphIngestor (`IfmlIngestStats` incl. module_uses/actors) |
-| **Scaffold CLI** | `crates/codegraph/src/ifml_scaffold.rs` | schemas + classifier → starter `.ifml` (parse-verifies its own output) |
+| **Scaffold CLI** | `crates/codegraph/src/ifml_scaffold.rs` | model (.mox / .rosetta / legacy JSON) → starter `.ifml` via `driver::ingest_classified_model` — the run's own ingest + classification, issue #285 (parse-verifies its own output) |
 | **IfmlQuerier** | `crates/codegraph-generate/src/ifml/querier.rs` | Lossless model assembly (real event actions, params, bindings) |
 | **Dependency sort** | `crates/codegraph-generate/src/ifml/dependency_graph.rs` | Kahn's algorithm (drives emit order) |
 | **Route generator** | `crates/codegraph-generate/src/ifml/route_generator/` | Behavior-wired SvelteKit pages (events → goto/submit handlers, testids) |
@@ -6078,6 +6099,47 @@ becomes soft and reads hide deleted rows — hr-specs is the external
 acceptance gate. Record: `docs/tdd/784b-cornucopia-crud-soft-delete.tdd.md`;
 KATs: `db::cornucopia_queries::crud_soft_delete_tests`; live gate:
 `cornucopia_include_runtime_tests` section 10.
+
+### Append-only entities + lineage (issue #284)
+
+An entity is append-only when its `entity_config` sets `append_only = true`
+OR its effective operations exclude BOTH `update` and `delete` (the scaffold
+inference; update/delete left in the operations of a flagged entity is a
+parse-time error). Slice A: insert-only DDL (no `updated_at`/audit band/
+BEFORE UPDATE trigger, SELECT/INSERT-only grants incl. children, INSERT-only
+event trigger). Slice B part 2 (lineage): every plane spells ONE synthetic
+column, `crate::lineage::PREDECESSOR_COLUMN` (`predecessor_id`):
+
+- **DDL** (`db/ddl/query/artifacts.rs::add_lineage_artifacts`): nullable
+  `predecessor_id UUID` + self FK (`ON DELETE SET NULL`) + table-prefixed
+  index on every append-only table (both dialects).
+- **SeaORM entity**: the same column (`Option<Uuid>`). It is NOT a graph
+  property and never reaches the DTO plane (`..Default::default()` hides it on
+  reads).
+- **Repository** — the method set is `EntityTree::lineage()` (append-only AND
+  creatable), read by the trait (`RepositoryContext.lineage`) and both impls,
+  so the three cannot disagree: `create_successor(predecessor_id, cmd[,
+  parent_id])` (the create body verbatim — children, junctions, range casts —
+  plus the pointer; append-only tables have no UPDATE grant, so the pointer
+  is set at insert), `successors_of(predecessor_id)` (oldest first — a fan-out
+  reads as several rows), and, when the entity has a scalar entity-ref root
+  (the FIRST one, a child's parent FK excluded — CDM `TradeState` → `trade_id`),
+  `latest_for_root(root)` / `as_of(root, at)` (newest by `created_at`,
+  identity tiebreak; v1 "current" = latest, not successor-absence).
+  Cornucopia: `create_successor_{e}` / `successors_of_{e}` /
+  `latest_for_root_{e}` / `as_of_{e}` SQL (`as_of` binds as text,
+  `::text::timestamptz`) + the adapter in `ddd/cornucopia_repo_lineage.rs`.
+  Handlers expose none of it (no API surface in v1).
+- **Gates**: `append_only_tests` (DDL column/FK/index + the mutable negative),
+  `rosetta_trade_state_tests :: trade_state_operations_config…` (all planes
+  over the real-CDM fixture), `repository_compile_tests ::
+  append_only_lineage_plane_compiles` (the #551 pin — trait + SeaORM impl +
+  entity column compile together), and `append_only_lineage_tests` (cornucopia
+  parity: every lineage query the adapter calls is a declared `--!` query
+  called with the header's parameter count; the adapter parses). Known gap:
+  the cornucopia lineage adapter is not yet COMPILED (the cornucopia CRUD
+  plane's compile coverage is `worker_wasm_compile_tests`, whose hand-stubbed
+  fixture carries no append-only entity) — recorded follow-up.
 
 ### Adding a new persistence provider
 

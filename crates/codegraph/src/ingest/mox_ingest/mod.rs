@@ -647,9 +647,6 @@ pub(super) struct EnumEntry<'a> {
     pub(super) namespace: Option<String>,
 }
 
-/// Map a mox package name to a domain: an exact `domains.toml` key wins,
-/// then the last dot-segment; otherwise the snake_cased last segment is the
-/// domain (and, by the domain-driven pg-schema convention, the namespace).
 /// Domains for the packages an `import sigil` lowered into the model (issue
 /// #608): a package no `.mox` source declares came from the rosetta closure.
 /// When its namespace matches no `domains.toml` key (CDM's `cdm.base.math`),
@@ -691,7 +688,17 @@ fn declared_package(source: &str) -> Option<String> {
     })
 }
 
+/// The bounded context a package / namespace belongs to, and whether it
+/// matched a configured domain. Resolution order (issue #281): the
+/// declared `[namespaces."fqn"].domain` (own entry, else the nearest
+/// declared ancestor) when it names a configured domain, then an exact
+/// domain-key match, then the namespace's last segment. A declaration
+/// naming an unknown domain is skipped here and reported by validation
+/// (`namespace_domain_unknown`).
 pub(crate) fn resolve_domain(domain_config: &DomainConfig, package: &str) -> (String, bool) {
+    if let Some(domain) = domain_config.declared_namespace_domain_known(package) {
+        return (domain.to_string(), true);
+    }
     if domain_config.domains.contains_key(package) {
         return (package.to_string(), true);
     }
@@ -1527,6 +1534,49 @@ postgres_schema = "lib"
         let (fallback, matched) = resolve_domain(&config, "totally.unknown");
         assert_eq!(fallback, "unknown");
         assert!(!matched);
+    }
+
+    #[test]
+    fn resolve_domain_honors_declared_namespace_domains_first() {
+        // Issue #281: a declared `[namespaces."x"].domain` wins over the
+        // last-segment rule, an ancestor declaration covers every
+        // descendant, and a declaration naming an unknown domain is
+        // skipped (validation reports it) instead of inventing a domain.
+        let config = toml::from_str::<DomainConfig>(
+            r#"
+[domains.cdm]
+label = "CDM"
+schema_dir = "schemas/cdm"
+postgres_schema = "cdm"
+
+[domains.datetime]
+label = "Datetime"
+schema_dir = "schemas/datetime"
+postgres_schema = "datetime"
+
+[namespaces."cdm"]
+domain = "cdm"
+
+[namespaces."ghost.datetime"]
+domain = "nowhere"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_domain(&config, "cdm.base.datetime"),
+            ("cdm".to_string(), true),
+            "the declared ancestor beats the `datetime` last-segment match"
+        );
+        assert_eq!(resolve_domain(&config, "cdm"), ("cdm".to_string(), true));
+        assert_eq!(
+            resolve_domain(&config, "ghost.datetime"),
+            ("datetime".to_string(), true),
+            "an unknown declared domain falls back to the last-segment rule"
+        );
+        assert_eq!(
+            config.unknown_namespace_domains(),
+            vec![("ghost.datetime".to_string(), "nowhere".to_string())]
+        );
     }
 
     #[test]

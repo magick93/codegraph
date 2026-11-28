@@ -42,8 +42,10 @@
 //!   (`source = "rosetta"`, `InNamespace` + dotted `NamespaceParent`);
 //!   import-only targets land as `source = "discovered"` so
 //!   `NamespaceImports` edges resolve. Namespaces are still NOT domains —
-//!   the domain falls back to the mox bridge's `resolve_domain` semantics
-//!   over the dotted namespace (#267 config `domain=` wins when declared).
+//!   the domain follows the mox bridge's `resolve_domain` over the dotted
+//!   namespace: the declared `[namespaces."x"].domain` (own entry or
+//!   nearest declared ancestor) wins, then exact key, then last segment
+//!   (issue #281).
 //! - regulatory reference elements (issue #265) → `RegulatoryNode`s:
 //!   reports/bodies/corpora/segments/rule sources/rule schemas/meta types
 //!   land as ONE parameterized node family (kind-tagged), with the

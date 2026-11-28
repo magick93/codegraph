@@ -248,6 +248,26 @@ async fn append_only_ddl_is_insert_only_including_child_tables() {
         "append-only main table has no updated_at: {sql}"
     );
     assert!(!sql.contains("deleted_at"), "no soft-delete band");
+    // Slice B part 2 (issue #284): the lineage pointer — a nullable
+    // self-referencing column with its own FK + table-prefixed index.
+    let main_section = sql
+        .split("Child table: recruiting.snapshot_reset_history")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        main_section.contains("predecessor_id UUID,")
+            || main_section.contains("predecessor_id UUID\n"),
+        "append-only main table carries the lineage pointer: {sql}"
+    );
+    assert!(
+        sql.contains("fk_snapshot_predecessor_id")
+            && sql.contains("REFERENCES recruiting.snapshot(id) ON DELETE SET NULL"),
+        "self FK on the lineage pointer: {sql}"
+    );
+    assert!(
+        sql.contains("idx_snapshot_predecessor_id"),
+        "lineage index: {sql}"
+    );
     assert!(
         sql.contains("GRANT SELECT, INSERT ON TABLE recruiting.snapshot TO app_user"),
         "main grant narrowed: {sql}"
@@ -329,6 +349,10 @@ async fn non_append_only_entity_emits_the_full_crud_surface() {
     let sql = table_sql(&files);
 
     assert!(sql.contains("updated_at TIMESTAMPTZ NOT NULL DEFAULT now()"));
+    assert!(
+        !sql.contains("predecessor_id"),
+        "a mutable entity has no lineage pointer (issue #284): {sql}"
+    );
     assert!(sql.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE recruiting.snapshot"));
     assert!(sql.contains(
         "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE recruiting.snapshot_reset_history"

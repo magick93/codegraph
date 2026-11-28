@@ -668,6 +668,94 @@ async fn mixed_datatype_repository_plane_compiles() {
     cargo_check(&ws);
 }
 
+/// Append-only lineage fixture (issue #284 slice B part 2): a snapshot
+/// entity whose effective operations exclude update/delete (append-only
+/// inferred), a scalar `refers` root scope, and a contained value-object
+/// child — so `create_successor` shares the create body (child inserts
+/// included), and `successors_of` / `latest_for_root` / `as_of` read
+/// through the shared row tail.
+const LINEAGE_MOX: &str = r#"
+package ledger
+
+/// The account a ledger snapshot belongs to.
+class AccountType {
+    String name
+}
+
+/// One note on a snapshot (a contained value object).
+class NoteType {
+    String text
+}
+
+/// An append-only ledger snapshot.
+class SnapshotType {
+    String label
+    Int [0..1] amount
+    refers AccountType [1..1] account
+    contains NoteType[] notes
+}
+"#;
+
+const LINEAGE_DOMAINS_TOML: &str = r#"
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.ledger]
+label = "Ledger"
+schema_dir = "ledger"
+postgres_schema = "ledger"
+
+[domains.ledger.entity_config.SnapshotType]
+operations = ["create", "read", "list"]
+"#;
+
+/// Append-only lineage variant (issue #284): the trait, the SeaORM impl
+/// (`create_successor` + the lineage reads) and the entity model's
+/// `predecessor_id` column compile together.
+#[tokio::test]
+async fn append_only_lineage_plane_compiles() {
+    let root = std::env::temp_dir().join("repository-pin-lineage");
+    write_file(&root.join("model.mox"), LINEAGE_MOX);
+    let (app_dir, domain_types_dir) = generate_tree(
+        "lineage",
+        Some(LINEAGE_DOMAINS_TOML),
+        false,
+        Some(&[root.join("model.mox")]),
+        None,
+    )
+    .await;
+
+    let impl_src =
+        fs::read_to_string(app_dir.join("src/domain/ledger/snapshot/repository_impl.rs"))
+            .expect("snapshot repository impl");
+    for needle in [
+        "async fn create_successor(",
+        "predecessor_id: Set(Some(predecessor_id)),",
+        "async fn successors_of(",
+        "Column::AccountId.eq(account_id)",
+        "async fn as_of(",
+    ] {
+        assert!(
+            impl_src.contains(needle),
+            "impl lacks {needle}:\n{impl_src}"
+        );
+    }
+    let trait_src = fs::read_to_string(app_dir.join("src/domain/ledger/snapshot/repository.rs"))
+        .expect("snapshot repository trait");
+    assert!(
+        trait_src.contains("async fn latest_for_root("),
+        "{trait_src}"
+    );
+    // The mutable account carries no lineage surface.
+    let account = fs::read_to_string(app_dir.join("src/domain/ledger/account/repository.rs"))
+        .expect("account repository trait");
+    assert!(!account.contains("create_successor"), "{account}");
+
+    let ws = tree_root("lineage").join("ws");
+    assemble_workspace(&app_dir, &domain_types_dir, &ws);
+    cargo_check(&ws);
+}
+
 /// Design-finders variant (issue #449): the `.ddd` design's finders emit
 /// trait methods + SeaORM impl blocks (EXISTS subqueries, `eq_arg`
 /// binding) — compile them too. Since DD9 (issue #659) the same fixture

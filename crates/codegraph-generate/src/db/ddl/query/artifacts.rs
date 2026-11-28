@@ -147,6 +147,45 @@ pub(super) fn add_hierarchy_artifacts(
     }
 }
 
+/// Append-only lineage (issue #284): a nullable self-referencing
+/// `predecessor_id` column + FK + index on every append-only table — the
+/// pointer a successor snapshot row carries to the row it supersedes
+/// (see [`crate::lineage`]). Table-prefixed index name: SQLite index
+/// names are database-global.
+pub(super) fn add_lineage_artifacts(
+    append_only: bool,
+    artifacts: &mut DdlAccumulators,
+    schema_name: &str,
+    table_name: &str,
+) {
+    if !append_only {
+        return;
+    }
+    let column = crate::lineage::PREDECESSOR_COLUMN;
+    artifacts.columns.push(ColumnDef {
+        name: column.to_string(),
+        pg_type: "UUID".to_string(),
+        nullable: true,
+        default: None,
+        is_primary_key: false,
+        is_array: false,
+    });
+    artifacts.foreign_keys.push(ForeignKeyDef {
+        column: column.to_string(),
+        column_name: column.to_string(),
+        references_schema: schema_name.to_string(),
+        references_table: table_name.to_string(),
+        references_column: "id".to_string(),
+        is_codelist: false,
+        on_delete: "SET NULL".to_string(),
+    });
+    artifacts.indexes.push(IndexDef {
+        name: format!("idx_{table_name}_{column}"),
+        columns: vec![column.to_string()],
+        unique: false,
+    });
+}
+
 pub(super) fn add_tree_columns(
     root: &codegraph_core::types::CompositionNode,
     table_name: &str,

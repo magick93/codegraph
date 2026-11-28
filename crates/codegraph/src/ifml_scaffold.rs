@@ -1,12 +1,12 @@
 //! `ifml-scaffold`: emit a starter IFML DSL file (CRUD views + navigation)
-//! from JSON Schemas and classifier config. This is the authoring-loop entry
+//! from the domain model — `.mox` / `.rosetta` sources (primary, issue
+//! #285) or legacy JSON Schemas + classifier config. This is the authoring-loop entry
 //! point: domain objects surface as editable IFML views, which downstream
 //! IFML tooling (ingest, route generation, LSP) then consume.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use codegraph_backend::{BackendConfig, create_backend};
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{PropertyNode, SchemaNode};
 use codegraph_type_contracts::RefClassificationKind;
@@ -18,9 +18,17 @@ const MAX_LIST_FIELDS: usize = 5;
 const MAX_VO_SUBFIELDS: usize = 8;
 
 pub struct IfmlScaffoldArgs<'a> {
-    pub schemas: &'a Path,
-    pub classifier: &'a Path,
+    /// Legacy JSON Schema directory (optional when `.mox` / `.rosetta`
+    /// sources are given — issue #285).
+    pub schemas: Option<&'a Path>,
+    /// classifier.toml (only meaningful for JSON Schema input; defaults
+    /// otherwise, mirroring `run`).
+    pub classifier: Option<&'a Path>,
     pub config_path: &'a Path,
+    /// Primary `.mox` model sources.
+    pub mox_files: &'a [PathBuf],
+    /// Primary `.rosetta` model sources.
+    pub rosetta_files: &'a [PathBuf],
     pub output: &'a Path,
     pub force: bool,
     pub domains: &'a [String],
@@ -62,96 +70,52 @@ pub async fn ifml_scaffold(args: IfmlScaffoldArgs<'_>) -> Result<()> {
         schemas,
         classifier,
         config_path,
+        mox_files,
+        rosetta_files,
         output,
         force,
         domains,
     } = args;
 
-    let domain_config = codegraph_config::config::parse_domain_config(config_path)
-        .map_err(|e| Error::Config(e.to_string()))?;
-    let classifier_config = codegraph_classifier::config::parse_classifier_config(classifier)
-        .map_err(|e| Error::Config(e.to_string()))?;
-
-    let backend_config = BackendConfig::default();
-    let be = create_backend(&backend_config)
-        .await
-        .map_err(|e| Error::Config(e.to_string()))?;
-
-    let empty_entities = HashSet::new();
-    let ingest_result = crate::ingest::async_ingest::ingest_schemas(
-        be.ingestor(),
+    // Issue #285: ingest + classify through the run's own front door, so a
+    // `.mox` / `.rosetta` model scaffolds exactly the entities `run`
+    // generates. Everything below reads the classified graph only.
+    let crate::driver::ClassifiedModel {
+        backend: be,
+        domain_config,
+        classification,
+    } = crate::driver::ingest_classified_model(crate::driver::ScaffoldSources {
         schemas,
-        &classifier_config,
-        &empty_entities,
-        &codegraph_config::UiOverrideConfig::default(),
-        &domain_config.defaults.type_suffix,
-    )
+        classifier,
+        config_path,
+        mox_files,
+        rosetta_files,
+    })
     .await?;
-    println!(
-        "Ingested {} schemas from {}",
-        ingest_result.schemas_created,
-        schemas.display()
-    );
-
-    let classifier_types: HashSet<String> = classifier_config
-        .primitive_wrappers
-        .keys()
-        .cloned()
-        .chain(classifier_config.array_wrappers.keys().cloned())
-        .chain(classifier_config.range_wrappers.keys().cloned())
-        .chain(
-            classifier_config
-                .composite_wrappers
-                .iter()
-                .map(|cw| cw.schema.clone()),
-        )
-        .collect();
-    let all_data = be.querier().get_classification_data().await?;
-    let auto_classifier = crate::classify::AutoClassifier::new(
-        classifier_types,
-        classifier_config.naming_rules.clone(),
-    );
 
     let filter: HashSet<&str> = domains.iter().map(|s| s.as_str()).collect();
     let mut selected: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut all_entity_titles: HashSet<String> = HashSet::new();
-
-    let mut sorted_domain_names: Vec<&String> = domain_config.domains.keys().collect();
-    sorted_domain_names.sort();
-    for domain_name in &sorted_domain_names {
+    for result in &classification {
+        let domain_name = &result.domain;
         if !filter.is_empty() && !filter.contains(domain_name.as_str()) {
             continue;
         }
         let entry = &domain_config.domains[domain_name.as_str()];
-        let domain_schemas: Vec<_> = all_data
-            .iter()
-            .filter(|d| d.domain.as_deref() == Some(domain_name.as_str()))
-            .cloned()
-            .collect();
-        let result = auto_classifier.classify_domain(domain_name, entry, &domain_schemas);
         let titles: BTreeSet<String> = result
             .entities
             .iter()
             .map(|e| e.title.clone())
             .chain(entry.entities.iter().cloned())
             .collect();
-        all_entity_titles.extend(titles.clone());
-        selected.insert((*domain_name).clone(), titles);
+        selected.insert(domain_name.clone(), titles);
     }
 
-    if all_entity_titles.is_empty() {
+    if selected.values().all(BTreeSet::is_empty) {
         return Err(Error::Config(
             "no entities found to scaffold views for — check --domains config and --domain filter"
                 .to_string(),
         ));
     }
-
-    crate::ingest::async_ingest::reclassify_with_entities(
-        be.ingestor(),
-        be.querier(),
-        &all_entity_titles,
-    )
-    .await?;
 
     let schemas_by_title: HashMap<String, SchemaNode> = be
         .querier()

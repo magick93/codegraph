@@ -6,6 +6,7 @@ pub mod boundary_map;
 pub mod command;
 pub mod cornucopia_repo;
 pub mod cornucopia_repo_include;
+mod cornucopia_repo_lineage;
 pub mod design;
 pub mod dto;
 pub mod dto_boundaries;

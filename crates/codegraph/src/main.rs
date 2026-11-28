@@ -173,14 +173,18 @@ async fn main() -> codegraph::error::Result<()> {
         cli::Commands::IfmlScaffold {
             schemas,
             classifier,
+            mox_files,
+            rosetta_files,
             config,
             output,
             force,
             domain,
         } => {
             codegraph::ifml_scaffold::ifml_scaffold(codegraph::ifml_scaffold::IfmlScaffoldArgs {
-                schemas: &schemas,
-                classifier: &classifier,
+                schemas: schemas.as_deref(),
+                classifier: classifier.as_deref(),
+                mox_files: &mox_files,
+                rosetta_files: &rosetta_files,
                 config_path: &config,
                 output: &output,
                 force,

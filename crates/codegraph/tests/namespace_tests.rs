@@ -671,6 +671,150 @@ async fn namespace_domain_conflict_is_warning() {
     );
 }
 
+/// A two-domain config for the issue #281 pins: `[domains.common]` +
+/// `[domains.cdm]` with the given extra TOML appended (namespace
+/// declarations, depends_on).
+fn cdm_config(extra: &str) -> String {
+    format!(
+        "[domains.common]\n\
+         label = \"Common\"\n\
+         schema_dir = \"common\"\n\
+         postgres_schema = \"common\"\n\n\
+         [domains.cdm]\n\
+         label = \"CDM\"\n\
+         schema_dir = \"cdm\"\n\
+         postgres_schema = \"cdm\"\n\
+         {extra}"
+    )
+}
+
+/// Seed `fqn` with one member schema living in `domain`.
+async fn member(engine: &MockEngine, fqn: &str, title: &str, domain: &str) {
+    engine.ingest_namespace(&ns(fqn, None, None)).await.unwrap();
+    let id = format!("{domain}/{title}");
+    engine
+        .ingest_schema(&schema(&id, title, domain))
+        .await
+        .unwrap();
+    engine
+        .ingest_edge(&id, fqn, EdgeType::InNamespace, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cross_domain_imports_report_once_per_domain_pair() {
+    // Issue #281: three cdm.* → common imports cross ONE domain pair, so
+    // they need ONE depends_on edge and get ONE finding naming every
+    // import (real CDM needed ~140 per-import errors).
+    let engine = MockEngine::new();
+    member(&engine, "shared.kernel", "KernelType", "common").await;
+    for (fqn, title) in [
+        ("cdm.base.datetime", "DateType"),
+        ("cdm.base.math", "MathType"),
+        ("cdm.event", "EventType"),
+    ] {
+        member(&engine, fqn, title, "cdm").await;
+        engine
+            .ingest_namespace_import(&import(fqn, "shared.kernel", true, None))
+            .await
+            .unwrap();
+    }
+    let issues = validation_issues(&engine, &cdm_config("")).await;
+    let missing: Vec<_> = issues
+        .iter()
+        .filter(|(c, _)| c == "namespace_import_undeclared_dependency")
+        .collect();
+    assert_eq!(missing.len(), 1, "one finding per domain pair: {issues:?}");
+    let message = &missing[0].1;
+    for needle in [
+        "'cdm'",
+        "'common'",
+        "3 import(s)",
+        "cdm.base.math",
+        "cdm.event",
+    ] {
+        assert!(message.contains(needle), "{needle} missing: {message}");
+    }
+}
+
+#[tokio::test]
+async fn an_ancestor_declaration_assigns_every_descendant() {
+    // `[namespaces."cdm"] domain = "cdm"` covers `cdm.base.datetime`
+    // with no entry of its own, so its import of a `common` namespace is
+    // cross-domain — and a `cdm.*` → `cdm.*` import is same-domain even
+    // though no member schema says so.
+    let engine = MockEngine::new();
+    engine
+        .ingest_namespace(&ns("cdm.base.datetime", None, None))
+        .await
+        .unwrap();
+    engine
+        .ingest_namespace(&ns("cdm.base.math", None, None))
+        .await
+        .unwrap();
+    member(&engine, "shared.kernel", "KernelType", "common").await;
+    engine
+        .ingest_namespace_import(&import("cdm.base.datetime", "cdm.base.math", true, None))
+        .await
+        .unwrap();
+    engine
+        .ingest_namespace_import(&import("cdm.base.datetime", "shared.kernel", true, None))
+        .await
+        .unwrap();
+    let config = cdm_config("\n[namespaces.\"cdm\"]\ndomain = \"cdm\"\n");
+    let issues = validation_issues(&engine, &config).await;
+    let missing: Vec<_> = issues
+        .iter()
+        .filter(|(c, _)| c == "namespace_import_undeclared_dependency")
+        .collect();
+    assert_eq!(missing.len(), 1, "{issues:?}");
+    assert!(missing[0].1.contains("shared.kernel"), "{issues:?}");
+    assert!(!missing[0].1.contains("cdm.base.math"), "{issues:?}");
+}
+
+#[tokio::test]
+async fn a_parent_spanning_domains_is_not_a_conflict() {
+    // Issue #281: `cdm.base` has no member schemas of its own; its
+    // children legitimately live in two domains. Only DIRECT members
+    // count, so the parent does not warn.
+    let engine = MockEngine::new();
+    engine
+        .ingest_namespace(&ns("cdm.base", None, None))
+        .await
+        .unwrap();
+    member(&engine, "cdm.base.datetime", "DateType", "common").await;
+    member(&engine, "cdm.base.math", "MathType", "cdm").await;
+    for child in ["cdm.base.datetime", "cdm.base.math"] {
+        engine
+            .ingest_edge(child, "cdm.base", EdgeType::NamespaceParent, None)
+            .await
+            .unwrap();
+    }
+    let issues = validation_issues(&engine, &cdm_config("")).await;
+    assert!(
+        issues.iter().all(|(c, _)| c != "namespace_domain_conflict"),
+        "{issues:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_declared_domain_missing_from_domains_is_an_error() {
+    let engine = MockEngine::new();
+    member(&engine, "cdm.event", "EventType", "cdm").await;
+    let config = cdm_config("\n[namespaces.\"cdm.event\"]\ndomain = \"nowhere\"\n");
+    let issues = validation_issues(&engine, &config).await;
+    let unknown: Vec<_> = issues
+        .iter()
+        .filter(|(c, _)| c == "namespace_domain_unknown")
+        .collect();
+    assert_eq!(unknown.len(), 1, "{issues:?}");
+    assert!(
+        unknown[0].1.contains("cdm.event") && unknown[0].1.contains("nowhere"),
+        "{issues:?}"
+    );
+}
+
 // ── config grammar round-trip (dotted fqns as TOML keys) ────────────────
 
 #[test]

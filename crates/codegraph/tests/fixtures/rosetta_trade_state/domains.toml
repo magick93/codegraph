@@ -1,13 +1,13 @@
 # WP-A spike: REAL FINOS CDM TradeState fragment.
 #
-# Domain layout note (a spike finding in itself): the rosetta bridge
-# resolves a file's domain from its namespace's LAST SEGMENT (the mox
-# package fallback, mox_ingest::resolve_domain) — the #267
-# [namespaces."x"].domain assignment is NOT consulted by producers. The
-# five CDM namespaces therefore land on five domains named by their last
-# segments, and the [namespaces] entries below are declared WITHOUT
-# `domain` keys (assigning them trips namespace_domain_conflict, which
-# is exactly how the mismatch surfaces).
+# Domain layout note: the rosetta bridge resolves a file's domain as the
+# declared [namespaces."x"].domain (own entry or nearest declared
+# ancestor — issue #281), then an exact domain key, then the namespace's
+# LAST SEGMENT. This fixture deliberately keeps the last-segment layout:
+# the five CDM namespaces land on five domains named by their last
+# segments, and the [namespaces] entries below carry no `domain` key.
+# `[namespaces."cdm"] domain = "cdm"` (plus one [domains.cdm] entry)
+# would fold the whole fragment into a single domain instead.
 [defaults]
 operations = ["create", "read", "update", "delete", "list"]
 
@@ -55,7 +55,7 @@ operations = ["create", "read", "list"]
 role = "root"
 
 # The #267/#268 namespace declarations: the validation baseline. No
-# `domain` keys (see the note at the top).
+# `domain` keys — the last-segment layout above (see the note at the top).
 [namespaces."cdm.base.datetime"]
 [namespaces."cdm.base.staticdata.party"]
 [namespaces."cdm.base.staticdata.identifier"]

@@ -66,6 +66,11 @@ pub struct RepositoryContext {
     /// the trait's `super::dto_response` import list gains them (the app
     /// response module re-exports the boundary types).
     pub projection_imports: Vec<String>,
+    /// Append-only lineage methods (issue #284) — taken from the entity
+    /// tree ([`crate::ddd::repository_emitter::EntityTree::lineage`]) so
+    /// the trait declares exactly what both impls emit. `None` renders
+    /// nothing (byte-identical for every non-append-only entity).
+    pub lineage: Option<crate::ddd::repository_emitter::Lineage>,
 }
 
 pub struct RepositoryTraitGenerator {
@@ -291,10 +296,11 @@ impl EntityGenerator for RepositoryTraitGenerator {
         // unmappable ones (warning included). Rendering the raw design
         // surface here made the trait declare finders the impl skipped —
         // E0046 "not all trait items implemented" (crewbase compile gate).
-        let design_finders = RepositoryImplEmitter
+        let impl_tree = RepositoryImplEmitter
             .query_entity_tree(db, schema_title, &domain, config, parent_ref.as_deref())
-            .await?
-            .design_finders;
+            .await?;
+        let lineage = impl_tree.lineage();
+        let design_finders = impl_tree.design_finders;
 
         let loaders =
             crate::ddd::loaders::QueryLoaders::for_operations(&operations, parent_ref.is_some());
@@ -326,6 +332,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
                 .into_iter()
                 .collect(),
             design_finders,
+            lineage,
         };
 
         // Issue #268 (namespace_layout): namespaced repositories emit
