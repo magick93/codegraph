@@ -1,0 +1,38 @@
+/// The filename with its numeric sequence prefix removed
+/// (`000547_common_todo.sql` → `common_todo.sql`).
+fn migration_base_name(name: &str) -> &str {
+    name.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_')
+}
+
+/// Untracked files that are a tracked migration under a new sequence number
+/// (issue #863): same base name, same checksum, and the tracked row's own
+/// file no longer exists. Returns `(new name, checksum)` rows to record.
+fn adopt_renamed(
+    files: &[(String, PathBuf)],
+    tracked: &HashMap<String, String>,
+) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+    if tracked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let present: HashSet<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    let orphaned: HashSet<(&str, &str)> = tracked
+        .iter()
+        .filter(|(name, _)| !present.contains(name.as_str()))
+        .map(|(name, checksum)| (migration_base_name(name), checksum.as_str()))
+        .collect();
+    if orphaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for (name, path) in files {
+        if tracked.contains_key(name) {
+            continue;
+        }
+        let checksum = fnv1a_64_hex(&std::fs::read(path)?);
+        if orphaned.contains(&(migration_base_name(name), checksum.as_str())) {
+            out.push((name.clone(), checksum));
+        }
+    }
+    Ok(out)
+}
+

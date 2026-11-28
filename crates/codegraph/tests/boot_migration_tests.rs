@@ -248,6 +248,36 @@ fn boot_runner_emits_the_named_drift_error() {
     }
 }
 
+/// Rename adoption (issue #863): a renumbered migration whose base name AND
+/// checksum match a tracked row whose own file is gone is recorded, never
+/// re-applied; changed bytes still apply.
+#[test]
+fn boot_runner_adopts_renumbered_migrations_by_base_name_and_checksum() {
+    for target in [DatabaseTarget::Postgres, DatabaseTarget::Sqlite] {
+        let content = render(
+            "scaffold/boot_migrate.tera",
+            &serde_json::json!({}),
+            &project_config(target),
+        );
+        assert!(
+            content.contains("let renamed = adopt_renamed(files, &tracked)?;"),
+            "the boot runner must run rename adoption"
+        );
+        assert!(
+            content.contains("name.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_')"),
+            "the base name strips the numeric prefix with the generator's own rule"
+        );
+        assert!(
+            content.contains(".filter(|(name, _)| !present.contains(name.as_str()))"),
+            "only a tracked row whose file is gone can be renamed"
+        );
+        assert!(
+            content.contains("orphaned.contains(&(migration_base_name(name), checksum.as_str()))"),
+            "a rename needs BOTH the base name and the checksum to match"
+        );
+    }
+}
+
 /// The admin-CLI engine shares the ONE tracking table. It must no longer OWN
 /// a `schema_migrations` table (no CREATE/INSERT/SELECT-as-tracking) — but it
 /// still READS a legacy `schema_migrations` band to adopt it.
@@ -1056,4 +1086,86 @@ async fn checksum_drift_is_a_named_hard_error_and_leaves_the_db_untouched() {
 
     scratch.db.cleanup().await;
     result.expect("checksum-drift leg");
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres (Supabase image) + a cargo build of the generated app"]
+async fn renumbered_migrations_are_adopted_and_changed_ones_still_apply() {
+    let Some(base) = resolve_base_target().await.ok() else {
+        eprintln!("skipping: no reachable Postgres base target");
+        return;
+    };
+    let app = prepared_app().await.expect("prepare generated app");
+    let migrations = app.output.join("migrations");
+    let checksums = migration_checksums(&migrations);
+    // Two entity-band files (prefix >= 000500): one renumbered with the SAME
+    // bytes, one renumbered with CHANGED bytes. An `_rls.sql` file drops its
+    // own policies first, so re-applying it is safe.
+    let entity: Vec<&String> = checksums
+        .keys()
+        .filter(|n| n.as_str() >= "000500")
+        .collect();
+    let same = (*entity
+        .first()
+        .expect("the fixture band has entity migrations"))
+    .clone();
+    let changed = (*entity
+        .iter()
+        .rev()
+        .find(|n| n.ends_with("_rls.sql") && **n != &same)
+        .expect("the fixture band has an entity RLS migration"))
+    .clone();
+    let renumber = |name: &str| {
+        let base = name.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+        format!("900000_{base}")
+    };
+
+    let renamed = tempfile::TempDir::new().expect("temp dir for the renamed band");
+    for entry in std::fs::read_dir(&migrations).expect("read migrations") {
+        let path = entry.expect("migration entry").path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("file name")
+            .to_string();
+        let dest_name = if name == same || name == changed {
+            renumber(&name)
+        } else {
+            name.clone()
+        };
+        let mut bytes = std::fs::read(&path).expect("read migration");
+        if name == changed {
+            bytes.extend_from_slice(b"\n-- changed by the rename-adoption gate\n");
+        }
+        std::fs::write(renamed.path().join(dest_name), bytes).expect("write migration");
+    }
+
+    let scratch = scratch(base).await.expect("scratch database");
+    let result = async {
+        run_api_migrations_with_options(&migrations, &scratch.target, &GrantOptions::default())
+            .await
+            .map_err(|e| format!("ops band failed: {e}"))?;
+        let _server = boot(app, &scratch, renamed.path(), "renamed").await?;
+        let log = app_log(app, "renamed");
+        assert!(
+            log.contains("adopted 1 renamed file(s)"),
+            "the same-content renumbered file must be adopted, not re-applied; log:\n{log}"
+        );
+        assert!(
+            log.contains("boot-migrations: 1 applied"),
+            "only the changed renumbered file applies; log:\n{log}"
+        );
+        let rows = tracking_rows(&scratch.target).await?;
+        for name in [renumber(&same), renumber(&changed)] {
+            assert!(
+                rows.contains_key(&name),
+                "{name} must be tracked after the boot"
+            );
+        }
+        Ok::<(), String>(())
+    }
+    .await;
+
+    scratch.db.cleanup().await;
+    result.expect("rename-adoption leg");
 }
