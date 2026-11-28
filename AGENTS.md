@@ -5069,7 +5069,7 @@ non-crewbase project could `pnpm install` the generated UI.
   tracking") keeps that from re-applying anything. Known follow-up: the
   emitted crate pins `playwright = "0.0.20"`, whose build script downloads
   its driver from the retired `playwright.azureedge.net` CDN, so no compile
-  pin can run (#551 runtime substitute: none yet — recorded on #863's PR).
+  pin can run (#551 runtime substitute: none yet — tracked in #871).
   Pinned by `registry.rs::charts_capability_audit`
   (every Entity/Domain/Global capability, listed by its VERBATIM name, is
   built).
