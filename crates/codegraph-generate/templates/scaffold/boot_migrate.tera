@@ -32,6 +32,10 @@
 //! targets) already exists. Unrecognized files are NOT adopted: they apply,
 //! and a genuinely incompatible raw band fails loudly. Adopted rows record
 //! the CURRENT checksum, so drift is detectable from then on.
+//!
+//! Rename adoption (issue #863, on every boot): an untracked file whose name
+//! minus its numeric prefix AND checksum match a tracked row whose own file
+//! is gone is the same migration renumbered — it is recorded, not re-applied.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -129,7 +133,26 @@ async fn apply(
         );
     }
 
-    let adopted_names: HashSet<&str> = adopted.iter().map(|(name, _)| name.as_str()).collect();
+    // Rename adoption (issue #863): a regeneration may renumber a migration
+    // without changing its bytes. An untracked file whose base name (the
+    // filename minus its numeric prefix) AND checksum match a tracked row
+    // whose own file is gone is the same migration under a new sequence
+    // number — record it instead of re-applying it. Changed bytes never
+    // match, so changed SQL still applies.
+    let renamed = adopt_renamed(files, &tracked)?;
+    if !renamed.is_empty() {
+        insert_tracking(db, &renamed).await?;
+        println!(
+            "boot-migrations: adopted {} renamed file(s) (same content, new sequence number)",
+            renamed.len()
+        );
+    }
+
+    let adopted_names: HashSet<&str> = adopted
+        .iter()
+        .chain(renamed.iter())
+        .map(|(name, _)| name.as_str())
+        .collect();
 
     // Pass 1 — validate every tracked file BEFORE applying anything. A changed
     // file is a hard, named error; it must never be re-applied.
@@ -180,7 +203,7 @@ async fn apply(
     Ok(())
 }
 
-/// Tier 1 + tier 2: names recorded by an older tracker. Returns the filenames
+{% include "scaffold/boot_migrate/rename.tera" %}/// Tier 1 + tier 2: names recorded by an older tracker. Returns the filenames
 /// (from `files`) the legacy tables vouch for.
 async fn adopt_from_legacy_tables(
     db: &DatabaseConnection,

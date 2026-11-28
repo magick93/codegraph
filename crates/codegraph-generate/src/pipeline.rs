@@ -721,7 +721,8 @@ async fn debug_assert_repository_registry_ready(
 }
 
 /// Write per-entity output: migrations get sequential prefixes (starting at
-/// 500) and files sharing an unprefixed base name are deduplicated.
+/// 500, advancing per MIGRATION file only — issue #863) and migrations sharing
+/// an unprefixed base name are deduplicated.
 fn write_entity_results(
     entity_results: Vec<(Vec<GeneratedFile>, Vec<report::GenerationError>)>,
     report: &mut report::GenerationReport,
@@ -759,8 +760,17 @@ fn write_entity_results(
                     continue;
                 }
             }
-            let file = prefix_migration_path(file, entity_seq.get() as usize);
-            entity_seq = entity_seq.plus(1);
+            // Only a migration consumes a sequence number (issue #863): a
+            // non-migration file advancing the counter would renumber every
+            // later entity's migrations whenever an entity generator's
+            // non-migration output changed.
+            let file = if is_migration {
+                let file = prefix_migration_path(file, entity_seq.get() as usize);
+                entity_seq = entity_seq.plus(1);
+                file
+            } else {
+                file
+            };
             write_output(&file)?;
             report.files.push(file);
         }
@@ -1140,4 +1150,72 @@ pub async fn run_ifml_generators(
     }
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod migration_numbering_tests {
+    use super::write_entity_results;
+    use crate::report::GenerationReport;
+    use crate::traits::GeneratedFile;
+
+    fn file(dir: &std::path::Path, rel: &str) -> GeneratedFile {
+        GeneratedFile {
+            path: dir.join(rel),
+            content: format!("-- {rel}\n"),
+        }
+    }
+
+    fn migration_names(report: &GenerationReport) -> Vec<String> {
+        report
+            .files
+            .iter()
+            .filter(|f| {
+                f.path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|d| d == "migrations")
+            })
+            .filter_map(|f| f.path.file_name()?.to_str().map(str::to_string))
+            .collect()
+    }
+
+    /// Issue #863: only migration files consume a sequence number, so adding
+    /// non-migration entity output (e.g. the playwright-entity pages) never
+    /// renumbers a migration.
+    #[test]
+    fn non_migration_files_never_move_a_migration_number() {
+        let run = |extra: bool| {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let d = dir.path();
+            let mut entities = Vec::new();
+            for entity in ["alpha", "beta"] {
+                let mut files = vec![file(d, &format!("migrations/common_{entity}.sql"))];
+                if extra {
+                    files.push(file(d, &format!("e2e/src/pages/{entity}.rs")));
+                    files.push(file(d, &format!("e2e/src/factories/{entity}_factory.rs")));
+                }
+                files.push(file(d, &format!("migrations/common_{entity}_rls.sql")));
+                entities.push((files, Vec::new()));
+            }
+            let mut report = GenerationReport::new();
+            write_entity_results(entities, &mut report).expect("write entity results");
+            migration_names(&report)
+        };
+        let without = run(false);
+        assert_eq!(
+            without,
+            [
+                "000500_common_alpha.sql",
+                "000501_common_alpha_rls.sql",
+                "000502_common_beta.sql",
+                "000503_common_beta_rls.sql",
+            ],
+            "the entity band is contiguous from 000500"
+        );
+        assert_eq!(
+            run(true),
+            without,
+            "non-migration entity output must not renumber migrations"
+        );
+    }
 }

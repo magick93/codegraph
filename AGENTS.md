@@ -5057,13 +5057,20 @@ non-crewbase project could `pnpm install` the generated UI.
   names compare `-`/`_`-insensitively in `BuildPlan::has_*_gen`
   (`profile::plan::same_generator`) — the mismatch had also silently dropped
   `playwright-entity`, `playwright-global` and `ui-domain-layout` from every
-  profile run. `ui-domain-layout` now runs; the `playwright-entity` /
-  `playwright-global` pair (the Rust POM fixture crate) is ALSO retired from
-  the profiles: migration sequence numbers are allocated per emitted entity
-  FILE (`pipeline.rs::write_entity_results`), so turning the entity half on
-  renumbered every later entity's migrations — an existing consumer's
-  `platform._migrations` would re-apply them. Re-enable once only migration
-  files advance the counter. Pinned by `registry.rs::charts_capability_audit`
+  profile run. `ui-domain-layout` now runs, and so does the
+  `playwright-entity` / `playwright-global` pair (the Rust POM fixture crate,
+  emitted as the standalone non-member `e2e/` crate) — re-enabled by #863
+  once migration numbering stopped depending on non-migration output:
+  `pipeline.rs::write_entity_results` advances the entity migration sequence
+  for files under `migrations/` ONLY, so adding or removing any
+  non-migration entity output can never renumber a migration (pin:
+  `pipeline::migration_numbering_tests`). The fix renumbered every tree's
+  entity band once; the boot runner's rename adoption (see "Migration
+  tracking") keeps that from re-applying anything. Known follow-up: the
+  emitted crate pins `playwright = "0.0.20"`, whose build script downloads
+  its driver from the retired `playwright.azureedge.net` CDN, so no compile
+  pin can run (#551 runtime substitute: none yet — tracked in #871).
+  Pinned by `registry.rs::charts_capability_audit`
   (every Entity/Domain/Global capability, listed by its VERBATIM name, is
   built).
 - Gates: `cargo test -p codegraph --test ui_package_scope_tests` (vendoring,
@@ -5750,6 +5757,13 @@ an already-migrated database (ops-harness band, admin-CLI run, boot, or a
   whole-file in a per-file transaction (record inside it), and treats a
   CHANGED tracked file as a HARD, NAMED error naming the file, the recorded
   checksum and the current one — never a silent re-apply over an existing band.
+- **Rename adoption** (issue #863, every boot): an untracked file whose name
+  minus its numeric prefix AND checksum match a tracked row whose own file is
+  gone is the same migration renumbered — recorded, never re-applied
+  (`boot-migrations: adopted N renamed file(s)`). Changed bytes never match,
+  so changed SQL still applies. Gates:
+  `boot_migration_tests::boot_runner_adopts_renumbered_migrations_by_base_name_and_checksum`
+  + `-- --ignored renumbered_migrations_are_adopted_and_changed_ones_still_apply`.
 - **Adoption** (only when `platform._migrations` is absent or empty, BEFORE
   anything is applied): tier 1 `seaql_migrations` rows (version = full
   filename — the SeaORM migration crate / `sea-orm-cli` band; this keeps the

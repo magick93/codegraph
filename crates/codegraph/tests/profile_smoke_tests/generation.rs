@@ -248,6 +248,29 @@ async fn generation_with_ui_profile_produces_only_ui_files() {
         .unwrap();
 
     assert!(!report.has_errors(), "UI profile run should have no errors");
+    // Issue #863: the playwright pair is back in the shipped ui profile —
+    // the Rust POM crate (pages + factories + crate root) is emitted.
+    assert!(plan.has_entity_gen("playwright-entity"));
+    assert!(plan.has_global_gen("playwright-global"));
+    let emitted = |suffix: &str| {
+        report.files.iter().any(|f| {
+            f.path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .ends_with(suffix)
+        })
+    };
+    assert!(
+        emitted("e2e/Cargo.toml"),
+        "playwright-global emits the e2e crate"
+    );
+    assert!(
+        report.files.iter().any(|f| {
+            let p = f.path.to_string_lossy().replace('\\', "/");
+            p.contains("e2e/src/pages/") && p.ends_with(".rs")
+        }),
+        "playwright-entity emits a page per entity"
+    );
     // UI profile with only a CandidateType should still produce some files
     // (descriptors, shell, types, scaffold, etc.)
     println!("UI profile produced {} files", report.files.len());

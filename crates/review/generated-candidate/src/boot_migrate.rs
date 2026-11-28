@@ -30,6 +30,10 @@
 //! targets) already exists. Unrecognized files are NOT adopted: they apply,
 //! and a genuinely incompatible raw band fails loudly. Adopted rows record
 //! the CURRENT checksum, so drift is detectable from then on.
+//!
+//! Rename adoption (issue #863, on every boot): an untracked file whose name
+//! minus its numeric prefix AND checksum match a tracked row whose own file
+//! is gone is the same migration renumbered — it is recorded, not re-applied.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -119,7 +123,26 @@ async fn apply(
         );
     }
 
-    let adopted_names: HashSet<&str> = adopted.iter().map(|(name, _)| name.as_str()).collect();
+    // Rename adoption (issue #863): a regeneration may renumber a migration
+    // without changing its bytes. An untracked file whose base name (the
+    // filename minus its numeric prefix) AND checksum match a tracked row
+    // whose own file is gone is the same migration under a new sequence
+    // number — record it instead of re-applying it. Changed bytes never
+    // match, so changed SQL still applies.
+    let renamed = adopt_renamed(files, &tracked)?;
+    if !renamed.is_empty() {
+        insert_tracking(db, &renamed).await?;
+        println!(
+            "boot-migrations: adopted {} renamed file(s) (same content, new sequence number)",
+            renamed.len()
+        );
+    }
+
+    let adopted_names: HashSet<&str> = adopted
+        .iter()
+        .chain(renamed.iter())
+        .map(|(name, _)| name.as_str())
+        .collect();
 
     // Pass 1 — validate every tracked file BEFORE applying anything. A changed
     // file is a hard, named error; it must never be re-applied.
@@ -168,6 +191,44 @@ async fn apply(
 
     println!("boot-migrations: {applied} applied, {already} already applied");
     Ok(())
+}
+
+/// The filename with its numeric sequence prefix removed
+/// (`000547_common_todo.sql` → `common_todo.sql`).
+fn migration_base_name(name: &str) -> &str {
+    name.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_')
+}
+
+/// Untracked files that are a tracked migration under a new sequence number
+/// (issue #863): same base name, same checksum, and the tracked row's own
+/// file no longer exists. Returns `(new name, checksum)` rows to record.
+fn adopt_renamed(
+    files: &[(String, PathBuf)],
+    tracked: &HashMap<String, String>,
+) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+    if tracked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let present: HashSet<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    let orphaned: HashSet<(&str, &str)> = tracked
+        .iter()
+        .filter(|(name, _)| !present.contains(name.as_str()))
+        .map(|(name, checksum)| (migration_base_name(name), checksum.as_str()))
+        .collect();
+    if orphaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for (name, path) in files {
+        if tracked.contains_key(name) {
+            continue;
+        }
+        let checksum = fnv1a_64_hex(&std::fs::read(path)?);
+        if orphaned.contains(&(migration_base_name(name), checksum.as_str())) {
+            out.push((name.clone(), checksum));
+        }
+    }
+    Ok(out)
 }
 
 /// Tier 1 + tier 2: names recorded by an older tracker. Returns the filenames
