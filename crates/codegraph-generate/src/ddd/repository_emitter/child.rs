@@ -102,6 +102,22 @@ pub(crate) fn flatten_child_tables(children: &[ChildTableInfo]) -> Vec<&ChildTab
     result
 }
 
+/// The single-valued child tables an update replaces with DELETE + INSERT
+/// (issue #852): the same skip rules as the replace loop (media references
+/// are upload-handler-owned, content-free children are never written), minus
+/// collections. A non-empty result means the update must serialize on the
+/// parent row before it deletes — two interleaved replaces would otherwise
+/// both delete nothing and both insert, which the child's UNIQUE parent-FK
+/// index then refuses as a 23505 instead of serializing.
+pub(crate) fn single_row_replaced_children(children: &[ChildTableInfo]) -> Vec<&ChildTableInfo> {
+    children
+        .iter()
+        .filter(|c| {
+            !c.is_media && !c.is_array && !(c.columns.is_empty() && c.child_tables.is_empty())
+        })
+        .collect()
+}
+
 /// Build the parameterized INSERT statement text for a child-table row.
 /// Shared by `emit_child_inserts` (create) and the update replace path in
 /// `emit_update_body`; both previously duplicated this if/else verbatim.

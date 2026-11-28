@@ -3783,7 +3783,7 @@ async fn media_child_ddl_dedups_then_makes_the_parent_fk_unique() {
 /// byte-identical to a run without `[media]`; and without `[media]` the
 /// avatar child carries no index either.
 #[tokio::test]
-async fn non_media_child_ddl_is_unchanged() {
+async fn non_media_child_ddl_does_not_move_with_media() {
     let engine = GrafeoEngine::in_memory().expect("engine");
     ingest_model(&engine).await;
     ingest_non_media_child(&engine).await;
@@ -3799,10 +3799,22 @@ async fn non_media_child_ddl_is_unchanged() {
         file(&plain, "core_person_address_rls.sql"),
         "the non-media child's RLS migration must not move"
     );
-    assert!(!file(&media, "core_person_address_rls.sql").contains("CREATE UNIQUE INDEX"));
+    // Issue #852: a single-valued non-media child carries the one-row-per-
+    // parent block — never the media one, with or without `[media]`.
+    let address = file(&media, "core_person_address_rls.sql");
     assert!(
-        !file(&plain, "core_person_avatar_rls.sql").contains("CREATE UNIQUE INDEX"),
-        "no [media] ⇒ no media index"
+        address.contains("-- Single-valued child (issue #852)"),
+        "{address}"
+    );
+    assert!(!address.contains("Media overwrite-in-place"), "{address}");
+    let avatar = file(&plain, "core_person_avatar_rls.sql");
+    assert!(
+        !avatar.contains("Media overwrite-in-place"),
+        "no [media] ⇒ no media block:\n{avatar}"
+    );
+    assert!(
+        avatar.contains("-- Single-valued child (issue #852)"),
+        "no [media] ⇒ the single-valued block instead:\n{avatar}"
     );
     assert_eq!(
         file(&media, "core_person.sql"),

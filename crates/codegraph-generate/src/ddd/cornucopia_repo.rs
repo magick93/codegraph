@@ -707,6 +707,11 @@ fn emit_adapter_update(tree: &EntityTree, code: &mut CodeWriter) {
             ", &id".to_string()
         },
     );
+    // Issue #852: the unconditional parent UPDATE above (a no-op touch when
+    // nothing is updatable) takes the parent's row lock, so concurrent
+    // single-valued child replaces below serialize on it — the SeaORM leg
+    // needs an explicit `FOR UPDATE` only because its ActiveModel update may
+    // issue no SQL. The child's UNIQUE parent-FK index is the invariant.
     emit_child_replace(tree, &mut *code);
     // Junction replace (issue #539): when the update carries the field,
     // unlink existing rows and re-link the supplied ids.

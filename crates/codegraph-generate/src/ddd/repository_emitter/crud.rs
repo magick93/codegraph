@@ -720,6 +720,32 @@ impl RepositoryImplEmitter {
             wln!(code, "        }}");
         }
 
+        // Issue #852: a single-valued child is replaced with DELETE + INSERT.
+        // Lock the parent row first so concurrent updates of the same parent
+        // serialize — the ActiveModel update above may issue no SQL (and so
+        // take no row lock) when the request carries no scalar field.
+        let single_children = super::child::single_row_replaced_children(&tree.child_tables);
+        if !single_children.is_empty() {
+            let present: Vec<String> = single_children
+                .iter()
+                .map(|c| format!("cmd.{}.is_some()", c.field_name))
+                .collect();
+            wln!(code);
+            wln!(
+                code,
+                "        // Serialize single-valued child replaces on the parent row (issue #852)."
+            );
+            wln!(code, "        if {} {{", present.join(" || "));
+            wln!(
+                code,
+                "            let lock = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"SELECT id FROM {}.{} WHERE id = $1 FOR UPDATE\", vec![id.into()]);",
+                tree.schema_name,
+                q(&tree.table_name),
+            );
+            wln!(code, "            tx.query_one_raw(lock).await?;");
+            wln!(code, "        }}");
+        }
+
         // Update child tables: delete existing + re-insert when field is present
         for child in &tree.child_tables {
             // Issue #707 — THE TRAP: this loop DELETEs every child row and

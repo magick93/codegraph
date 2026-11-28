@@ -54,6 +54,9 @@ const ORG_A: &str = "11111111-1111-4111-8111-111111111111";
 const ORG_B: &str = "22222222-2222-4222-8222-222222222222";
 const PARENT_A: &str = "dddddddd-0000-4000-8000-000000000001";
 const PARENT_B: &str = "dddddddd-0000-4000-8000-000000000002";
+/// A second org-A parent: the single-valued child allows one row per parent
+/// (issue #852), so the fresh-write leg needs a parent with no child yet.
+const PARENT_A2: &str = "dddddddd-0000-4000-8000-000000000003";
 const ZERO_TENANT: &str = "00000000-0000-0000-0000-000000000000";
 
 fn fixtures_dir() -> PathBuf {
@@ -227,6 +230,7 @@ async fn child_rows_carry_the_session_org_and_evict_the_zero_tenant() {
         &format!(
             "INSERT INTO common.event_base (id, platform_organization_id, family_name, given_name, title) VALUES \
              ('{PARENT_A}', '{ORG_A}', 'A', 'Parent', 'A'), \
+             ('{PARENT_A2}', '{ORG_A}', 'A2', 'Parent', 'A2'), \
              ('{PARENT_B}', '{ORG_B}', 'B', 'Parent', 'B');"
         ),
     )
@@ -371,7 +375,7 @@ async fn child_rows_carry_the_session_org_and_evict_the_zero_tenant() {
             ORG_A,
             &format!(
                 "WITH ins AS (INSERT INTO {CHILD_SCHEMA}.{child} ({fk}{extra_cols}) \
-                 VALUES ('{PARENT_A}'{extra_vals}) \
+                 VALUES ('{PARENT_A2}'{extra_vals}) \
                  RETURNING platform_organization_id::text AS tenant) SELECT tenant FROM ins",
                 extra_cols = ", family_name, given_name",
                 extra_vals = ", 'Fresh', 'Row'",
@@ -395,6 +399,86 @@ async fn child_rows_carry_the_session_org_and_evict_the_zero_tenant() {
             &b_after,
             "0",
             &format!("{child}: org B sees nothing after A's write"),
+        );
+
+        // (4) ONE ROW PER PARENT (issue #852): the single-valued child's RLS
+        // migration made the parent FK UNIQUE, so a second row for a parent
+        // that already has one is refused by the database itself — the
+        // repository's DELETE + INSERT replace can no longer leave two.
+        let index = format!("uq_{child}_{fk}");
+        let indexed = psql_query(
+            &target,
+            &format!(
+                "SELECT count(*) FROM pg_indexes WHERE schemaname = '{CHILD_SCHEMA}' \
+                 AND tablename = '{child}' AND indexname = '{index}';"
+            ),
+        )
+        .await
+        .expect("read pg_indexes");
+        assert_eq!(indexed.trim(), "1", "{child}: the {index} index exists");
+
+        let duplicate = probe(
+            &target,
+            ORG_A,
+            &format!(
+                "INSERT INTO {CHILD_SCHEMA}.{child} ({fk}, family_name, given_name) \
+                 VALUES ('{PARENT_A}', 'Second', 'Row') RETURNING 'inserted'"
+            ),
+        )
+        .await;
+        assert!(
+            duplicate.contains("23505") || duplicate.contains("duplicate key"),
+            "{child}: a second row for one parent must be refused (#852), got: {duplicate}"
+        );
+
+        // (5) THE UPGRADE PATH for #852: a pre-#852 deployment can already
+        // hold duplicates. Reproduce one (index dropped, the owner writes an
+        // OLDER and a NEWER row beside the existing one), re-apply the child
+        // RLS migration, and prove exactly the newest survives and the index
+        // is back.
+        psql_exec(
+            &target,
+            &format!(
+                "DROP INDEX {CHILD_SCHEMA}.{index}; \
+                 ALTER TABLE {CHILD_SCHEMA}.{child} DISABLE TRIGGER {trigger}; \
+                 INSERT INTO {CHILD_SCHEMA}.{child} (platform_organization_id, {fk}, family_name, given_name, created_at) VALUES \
+                 ('{ORG_A}', '{PARENT_A}', 'Older', 'Dup', now() - interval '1 day'), \
+                 ('{ORG_A}', '{PARENT_A}', 'Newest', 'Dup', now() + interval '1 day'); \
+                 ALTER TABLE {CHILD_SCHEMA}.{child} ENABLE TRIGGER {trigger};"
+            ),
+        )
+        .await
+        .expect("seed pre-#852 duplicate child rows");
+        psql_exec(&target, &sql)
+            .await
+            .expect("re-applying the child rls migration over duplicates must succeed");
+        let survivors = psql_query(
+            &target,
+            &format!(
+                "SELECT string_agg(family_name, ',') FROM {CHILD_SCHEMA}.{child} \
+                 WHERE {fk} = '{PARENT_A}';"
+            ),
+        )
+        .await
+        .expect("read the surviving child rows");
+        assert_eq!(
+            survivors.trim(),
+            "Newest",
+            "{child}: the dedup keeps exactly the newest row per parent (#852)"
+        );
+        let reindexed = psql_query(
+            &target,
+            &format!(
+                "SELECT count(*) FROM pg_indexes WHERE schemaname = '{CHILD_SCHEMA}' \
+                 AND tablename = '{child}' AND indexname = '{index}';"
+            ),
+        )
+        .await
+        .expect("read pg_indexes after re-apply");
+        assert_eq!(
+            reindexed.trim(),
+            "1",
+            "{child}: the {index} index is rebuilt"
         );
     }
 

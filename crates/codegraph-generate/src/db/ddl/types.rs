@@ -74,11 +74,18 @@ pub struct DdlContext {
     /// child's RLS migration dedups on (newest row per parent kept, `id DESC`
     /// — the display rule) and then makes UNIQUE, so the upload handler's
     /// `INSERT … ON CONFLICT ({parent_fk}) DO UPDATE` enforces one reference
-    /// row per (parent, field). `None` everywhere else: non-media `[0..1]`
-    /// children keep their DDL byte-identical (their replace race is a
-    /// recorded follow-up).
+    /// row per (parent, field). `None` everywhere else.
     #[serde(default)]
     pub media_unique_parent_fk: Option<String>,
+    /// For a NON-media single-valued child table (issue #852 — a
+    /// `contains VO` / `contains VO[0..1]` projection): its parent-FK column.
+    /// The child's RLS migration collapses pre-#852 duplicates to the newest
+    /// row per parent (`created_at`, then `id`) and makes the column UNIQUE,
+    /// so the repository's DELETE + INSERT replace can never leave two rows.
+    /// `None` on parents, collection children and media children (which use
+    /// [`Self::media_unique_parent_fk`]).
+    #[serde(default)]
+    pub unique_parent_fk: Option<String>,
 }
 
 /// A child table's backfill source (issue #700). Every writer of a child row
@@ -194,6 +201,12 @@ pub struct ChildTableDef {
     /// tenant-scoped parent, and in the table migration for a global one
     /// (no RLS file exists there).
     pub media_reference: bool,
+    /// `true` for a SINGLE-valued child (`contains VO` / `VO[0..1]`, issue
+    /// #852): at most one row per parent row, enforced by the same UNIQUE
+    /// parent-FK index as a media reference. `false` for collections, and for
+    /// a projection whose table is also emitted as a standalone entity table
+    /// (that table may legitimately carry other rows).
+    pub single_row: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -761,3 +761,65 @@ fn dot_fetch_required_fk_reads_the_plain_uuid() {
         "a required FK must carry no Option unwrapping:\n{out}"
     );
 }
+
+// --- single-valued child replace lock (issue #852) ---
+
+fn replace_child(field: &str, is_array: bool, is_media: bool) -> ChildTableInfo {
+    ChildTableInfo {
+        field_name: field.to_string(),
+        struct_name: format!("Task{field}"),
+        sql_table_name: format!("task_{field}"),
+        sql_schema_name: "common".to_string(),
+        parent_fk_column: "task_id".to_string(),
+        is_array,
+        columns: vec![ChildColumn {
+            field_name: "note".to_string(),
+            pg_column_name: "note".to_string(),
+            rust_type: "String".to_string(),
+            is_nullable: true,
+            dto_rust_type: None,
+            pg_cast: None,
+        }],
+        child_tables: vec![],
+        is_back_ref: false,
+        is_media,
+    }
+}
+
+fn update_body(children: Vec<ChildTableInfo>) -> String {
+    let mut tree = sort_test_tree(false);
+    tree.has_update = true;
+    tree.child_tables = children;
+    let mut code = CodeWriter::new();
+    RepositoryImplEmitter.emit_update_fn(&tree, &mut code);
+    code.as_str().to_string()
+}
+
+/// A single-valued child's DELETE + INSERT replace runs under a parent-row
+/// lock, taken only when the request carries a single-valued child field and
+/// BEFORE the first child DELETE.
+#[test]
+fn single_child_replace_locks_the_parent_row_first() {
+    let body = update_body(vec![
+        replace_child("items", true, false),
+        replace_child("profile", false, false),
+    ]);
+    let gate = body.find("if cmd.profile.is_some() {").expect("lock gate");
+    let lock = body
+        .find("\"SELECT id FROM common.task WHERE id = $1 FOR UPDATE\"")
+        .expect("lock statement");
+    let first_delete = body.find("DELETE FROM").expect("child delete");
+    assert!(gate < lock && lock < first_delete, "{body}");
+    assert!(!body.contains("cmd.items.is_some()"), "{body}");
+}
+
+/// Collections and media references never take the lock: a collection has
+/// no one-row invariant, and a media reference is never replaced here.
+#[test]
+fn collection_and_media_children_take_no_lock() {
+    let body = update_body(vec![
+        replace_child("items", true, false),
+        replace_child("photo", false, true),
+    ]);
+    assert!(!body.contains("FOR UPDATE"), "{body}");
+}

@@ -107,6 +107,9 @@ pub(crate) fn child_table_rls_context(parent: &DdlContext, child: &ChildTableDef
         media_unique_parent_fk: child
             .media_reference
             .then(|| child.parent_fk_column.clone()),
+        // Non-media single-valued children (issue #852).
+        unique_parent_fk: (child.single_row && !child.media_reference)
+            .then(|| child.parent_fk_column.clone()),
     }
 }
 

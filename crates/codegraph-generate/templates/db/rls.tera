@@ -46,7 +46,22 @@ DELETE FROM {{ schema_name }}.{{ table_name | quote_pg }} AS older
  WHERE older.{{ media_unique_parent_fk | quote_pg }} = newer.{{ media_unique_parent_fk | quote_pg }}
    AND older.id < newer.id;
 
-CREATE UNIQUE INDEX IF NOT EXISTS {{ media_uq | truncate_pg }} ON {{ schema_name }}.{{ table_name | quote_pg }}({{ media_unique_parent_fk | quote_pg }});{% endif %}
+CREATE UNIQUE INDEX IF NOT EXISTS {{ media_uq | truncate_pg }} ON {{ schema_name }}.{{ table_name | quote_pg }}({{ media_unique_parent_fk | quote_pg }});{% endif %}{% if unique_parent_fk %}
+{% set single_uq = "uq_" ~ (table_name | strip_pg_quotes) ~ "_" ~ (unique_parent_fk | strip_pg_quotes) %}
+-- Single-valued child (issue #852): at most one row per parent. The
+-- repository replaces it with DELETE + INSERT under a parent-row lock; this
+-- UNIQUE index is the invariant. An existing deployment can already hold
+-- duplicates (concurrent pre-#852 updates interleaved the replace), so
+-- collapse them to the NEWEST row per parent first — `created_at`, then `id`
+-- as the tiebreak — or the index build fails. Both statements are idempotent
+-- and ride the NO FORCE window above (under FORCE the policies would hide
+-- every row from the migration owner).
+DELETE FROM {{ schema_name }}.{{ table_name | quote_pg }} AS older
+ USING {{ schema_name }}.{{ table_name | quote_pg }} AS newer
+ WHERE older.{{ unique_parent_fk | quote_pg }} = newer.{{ unique_parent_fk | quote_pg }}
+   AND (older.created_at, older.id) < (newer.created_at, newer.id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS {{ single_uq | truncate_pg }} ON {{ schema_name }}.{{ table_name | quote_pg }}({{ unique_parent_fk | quote_pg }});{% endif %}
 {% endif %}
 ALTER TABLE {{ schema_name }}.{{ table_name | quote_pg }} FORCE ROW LEVEL SECURITY;
 

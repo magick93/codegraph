@@ -31,6 +31,21 @@ UPDATE events.public_event_eventbasetype AS c
  WHERE c.public_event_id = p.id
    AND c.platform_organization_id = '00000000-0000-0000-0000-000000000000'::uuid;
 
+-- Single-valued child (issue #852): at most one row per parent. The
+-- repository replaces it with DELETE + INSERT under a parent-row lock; this
+-- UNIQUE index is the invariant. An existing deployment can already hold
+-- duplicates (concurrent pre-#852 updates interleaved the replace), so
+-- collapse them to the NEWEST row per parent first — `created_at`, then `id`
+-- as the tiebreak — or the index build fails. Both statements are idempotent
+-- and ride the NO FORCE window above (under FORCE the policies would hide
+-- every row from the migration owner).
+DELETE FROM events.public_event_eventbasetype AS older
+ USING events.public_event_eventbasetype AS newer
+ WHERE older.public_event_id = newer.public_event_id
+   AND (older.created_at, older.id) < (newer.created_at, newer.id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_public_event_eventbasetype_public_event_id ON events.public_event_eventbasetype(public_event_id);
+
 ALTER TABLE events.public_event_eventbasetype FORCE ROW LEVEL SECURITY;
 
 -- Drop all existing policies (clean slate on regeneration)

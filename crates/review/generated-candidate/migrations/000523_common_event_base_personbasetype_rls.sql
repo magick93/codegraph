@@ -31,6 +31,21 @@ UPDATE common.event_base_personbasetype AS c
  WHERE c.event_base_id = p.id
    AND c.platform_organization_id = '00000000-0000-0000-0000-000000000000'::uuid;
 
+-- Single-valued child (issue #852): at most one row per parent. The
+-- repository replaces it with DELETE + INSERT under a parent-row lock; this
+-- UNIQUE index is the invariant. An existing deployment can already hold
+-- duplicates (concurrent pre-#852 updates interleaved the replace), so
+-- collapse them to the NEWEST row per parent first — `created_at`, then `id`
+-- as the tiebreak — or the index build fails. Both statements are idempotent
+-- and ride the NO FORCE window above (under FORCE the policies would hide
+-- every row from the migration owner).
+DELETE FROM common.event_base_personbasetype AS older
+ USING common.event_base_personbasetype AS newer
+ WHERE older.event_base_id = newer.event_base_id
+   AND (older.created_at, older.id) < (newer.created_at, newer.id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_event_base_personbasetype_event_base_id ON common.event_base_personbasetype(event_base_id);
+
 ALTER TABLE common.event_base_personbasetype FORCE ROW LEVEL SECURITY;
 
 -- Drop all existing policies (clean slate on regeneration)
