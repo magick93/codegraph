@@ -8,7 +8,7 @@ use super::dto_response::{{ entity_name }}Response;
 {%- for name in projection_imports %}
 use super::dto_response::{{ name }};
 {%- endfor %}
-{% if has_create %}
+{% if has_create or lineage %}
 use super::dto_create::Create{{ entity_name }}Request;
 {% endif %}
 {% if has_update %}
@@ -143,4 +143,41 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         offset: Option<u64>,
 {% endif %}{% endif %}    ) -> Result<{% if finder.returns_many %}Vec<{{ finder.return_rust_type }}>{% else %}Option<{{ finder.return_rust_type }}>{% endif %}, Box<dyn std::error::Error + Send + Sync>>;
 {%- endfor %}
+{%- if lineage %}
+
+    /// Insert a successor snapshot of `predecessor_id` (append-only lineage).
+    async fn create_successor(
+        &self,
+        tx: &C,
+        predecessor_id: Uuid,
+        cmd: Create{{ entity_name }}Request,
+{% if parent_ref %}
+        parent_id: Uuid,
+{% endif %}
+    ) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Snapshots superseding `predecessor_id`, oldest first (append-only lineage).
+    async fn successors_of(
+        &self,
+        db: &C,
+        predecessor_id: Uuid,
+    ) -> Result<Vec<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+{%- if lineage.root %}
+
+    /// The newest snapshot for `{{ lineage.root.field_name }}` (append-only lineage).
+    async fn latest_for_root(
+        &self,
+        db: &C,
+        {{ lineage.root.field_name }}: Uuid,
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// The newest snapshot for `{{ lineage.root.field_name }}` created at or before `as_of` (append-only lineage).
+    async fn as_of(
+        &self,
+        db: &C,
+        {{ lineage.root.field_name }}: Uuid,
+        as_of: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+{%- endif %}
+{%- endif %}
 }

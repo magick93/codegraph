@@ -41,3 +41,4 @@ pub use workflows::classify::classify;
 pub use workflows::generate::generate;
 pub use workflows::ifml::ifml_generate;
 pub use workflows::run::{run, run_with_graph_cache};
+pub use workflows::scaffold::{ClassifiedModel, ScaffoldSources, ingest_classified_model};

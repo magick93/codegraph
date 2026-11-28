@@ -94,7 +94,63 @@ pub struct EntityTree {
     pub design_finders: Vec<DesignFinder>,
 }
 
+/// The append-only lineage read/write surface of an entity (issue #284 —
+/// see [`crate::lineage`]). Present exactly when the entity is append-only
+/// and creatable; `root` is present when the entity has a scalar
+/// entity-reference column to scope `latest_for_root` / `as_of` by.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Lineage {
+    pub root: Option<LineageRoot>,
+}
+
+/// The root scope column of a lineage: the entity's first scalar
+/// entity-reference column (a child entity's parent FK excluded).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LineageRoot {
+    /// Entity field name (`trade_id`) — also the trait parameter name.
+    pub field_name: String,
+    /// PostgreSQL column name.
+    pub pg_column_name: String,
+    /// SeaORM `Column` variant (`TradeId`).
+    pub variant: String,
+}
+
 impl EntityTree {
+    /// The append-only lineage surface (issue #284) — the ONE derivation
+    /// the repository trait and both repository impls read, so the planes
+    /// cannot disagree on which methods exist.
+    #[must_use]
+    pub fn lineage(&self) -> Option<Lineage> {
+        if !(self.append_only && self.has_create) {
+            return None;
+        }
+        let parent_fk = self
+            .parent_ref
+            .as_deref()
+            .map(codegraph_naming::to_snake_case);
+        let root = self
+            .direct_columns
+            .iter()
+            .filter(|c| c.is_entity_ref && !c.is_array && !c.is_media)
+            .filter(|c| matches!(c.rust_type.as_str(), "Uuid" | "uuid::Uuid"))
+            .find(|c| {
+                parent_fk.as_deref().is_none_or(|fk| {
+                    c.pg_column_name != fk
+                        && c.pg_column_name != format!("{fk}_id")
+                        && c.field_name != fk
+                })
+            })
+            .map(|c| {
+                let bare = c.field_name.strip_prefix("r#").unwrap_or(&c.field_name);
+                LineageRoot {
+                    field_name: c.field_name.clone(),
+                    pg_column_name: c.pg_column_name.clone(),
+                    variant: codegraph_naming::to_pascal_case(bare),
+                }
+            });
+        Some(Lineage { root })
+    }
+
     /// The by-id loaders this entity's query handler exposes (issue #869) —
     /// the ONE derivation every plane reads ([`crate::ddd::loaders`]).
     #[must_use]

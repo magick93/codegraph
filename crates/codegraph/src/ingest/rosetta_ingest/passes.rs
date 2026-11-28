@@ -171,9 +171,9 @@ pub(super) async fn scan_elements<'a>(
                 .entry(model.namespace.clone())
                 .or_insert_with(|| ROSETTA_NAMESPACE_SOURCE.to_string());
         }
-        // Namespaces are NOT domains (#267/#268): domain resolution
-        // mirrors the mox package fallback until the namespace
-        // assignment config lands.
+        // Namespaces are NOT domains (#267/#268): the declared
+        // `[namespaces."x"].domain` (own or nearest ancestor) wins, then
+        // the mox package fallback (exact key, last segment) — issue #281.
         let (domain, _) = resolve_domain(domain_config, &model.namespace);
         for element in &model.elements {
             let name = element.name();

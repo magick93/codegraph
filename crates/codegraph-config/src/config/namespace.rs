@@ -116,3 +116,54 @@ where
     }
     Ok(out)
 }
+
+impl super::DomainConfig {
+    /// The bounded context a namespace is DECLARED to belong to (issue
+    /// #281): the `domain` of the namespace's own `[namespaces."fqn"]`
+    /// entry, else of its nearest declared ancestor — so
+    /// `[namespaces."cdm"] domain = "cdm"` assigns every `cdm.*` namespace
+    /// to one domain. `None` when neither the namespace nor any ancestor
+    /// declares a domain; producers then fall back to their source-derived
+    /// rule (the last-segment match). The returned domain is NOT checked
+    /// against `[domains]` here — see
+    /// [`DomainConfig::declared_namespace_domain_known`].
+    pub fn declared_namespace_domain(&self, fqn: &str) -> Option<&str> {
+        let mut current = fqn;
+        loop {
+            if let Some(domain) = self
+                .namespaces
+                .get(current)
+                .and_then(|entry| entry.domain.as_deref())
+            {
+                return Some(domain);
+            }
+            let (parent, _) = current.rsplit_once('.')?;
+            current = parent;
+        }
+    }
+
+    /// [`DomainConfig::declared_namespace_domain`] restricted to domains
+    /// `[domains]` actually configures. A declaration naming an unknown
+    /// domain is not honored by producers (it would place schemas in a
+    /// bounded context nothing generates) and is reported as a validation
+    /// error instead (`namespace_domain_unknown`).
+    pub fn declared_namespace_domain_known(&self, fqn: &str) -> Option<&str> {
+        self.declared_namespace_domain(fqn)
+            .filter(|domain| self.domains.contains_key(*domain))
+    }
+
+    /// Every `[namespaces]` declaration whose `domain` names no configured
+    /// `[domains]` key, as sorted `(fqn, domain)` pairs.
+    pub fn unknown_namespace_domains(&self) -> Vec<(String, String)> {
+        let mut unknown: Vec<(String, String)> = self
+            .namespaces
+            .iter()
+            .filter_map(|(fqn, entry)| {
+                let domain = entry.domain.as_deref()?;
+                (!self.domains.contains_key(domain)).then(|| (fqn.clone(), domain.to_string()))
+            })
+            .collect();
+        unknown.sort();
+        unknown
+    }
+}

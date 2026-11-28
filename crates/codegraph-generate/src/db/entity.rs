@@ -213,6 +213,20 @@ impl EntityGenerator for SeaOrmEntityGenerator {
             !ops.iter().any(|op| op == "update" || op == "delete")
         };
         add_timestamp_columns(&mut columns, audit_policy, append_only);
+        if append_only {
+            // Issue #284: the synthetic lineage pointer the DDL emits on
+            // every append-only table (see `crate::lineage`).
+            columns.push(EntityColumn {
+                field_name: crate::lineage::PREDECESSOR_COLUMN.to_string(),
+                rust_type: "Option<Uuid>".to_string(),
+                sea_orm_type: "Uuid".to_string(),
+                column_name: crate::lineage::PREDECESSOR_COLUMN.to_string(),
+                is_primary_key: false,
+                is_nullable: true,
+                pg_cast: None,
+                sea_orm_attr: None,
+            });
+        }
 
         // Add soft-delete marker column from policy (before audit block).
         // The soft-delete policy takes precedence for the marker column name/type.

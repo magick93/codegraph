@@ -336,6 +336,9 @@ fn emit_adapter(
     // ── declared .ddd design finders (issue #449) ───────────────────────
     emit_adapter_design_finders(tree, &mut code);
 
+    // ── append-only lineage (issue #284) ────────────────────────────────
+    super::cornucopia_repo_lineage::emit_adapter_lineage(tree, &mut code);
+
     wln!(code, "}}");
 
     // ── `?include=` hydration helpers (issue #781 P1) ───────────────────
@@ -356,16 +359,37 @@ pub(crate) fn qmod(tree: &EntityTree) -> String {
 
 /// Emit create: insert parent row, then insert child rows.
 fn emit_adapter_create(tree: &EntityTree, code: &mut CodeWriter) {
+    emit_adapter_create_like(tree, false, code);
+}
+
+/// The create body, or — `successor` (issue #284) — `create_successor`:
+/// the same inserts with the lineage pointer bound last
+/// (`create_successor_{entity}`'s trailing `:predecessor_id`).
+pub(crate) fn emit_adapter_create_like(tree: &EntityTree, successor: bool, code: &mut CodeWriter) {
     let entity_name = &tree.entity_name;
     let qmod = qmod(tree);
     wln!(code);
+    if successor {
+        wln!(
+            code,
+            "    /// Insert a successor snapshot of `predecessor_id` (append-only lineage)."
+        );
+    }
     wln!(
         code,
-        "    async fn create(\n\
+        "    async fn {}(\n\
          \x20       &self,\n\
-         \x20       tx: &C,\n\
-         \x20       cmd: Create{entity_name}Request,"
+         \x20       tx: &C,",
+        if successor {
+            "create_successor"
+        } else {
+            "create"
+        }
     );
+    if successor {
+        wln!(code, "        predecessor_id: Uuid,");
+    }
+    wln!(code, "        cmd: Create{entity_name}Request,");
     if tree.parent_ref.is_some() {
         wln!(code, "        parent_id: Uuid,");
     }
@@ -386,7 +410,16 @@ fn emit_adapter_create(tree: &EntityTree, code: &mut CodeWriter) {
     if tree.parent_ref.is_some() {
         args.push("&parent_id".to_string());
     }
-    if args.is_empty() {
+    if successor {
+        // The SQL names its queries off the snake_cased entity name.
+        args.push("&predecessor_id".to_string());
+        wln!(
+            code,
+            "        let id = {qmod}::create_successor_{snake}().bind(tx, {args}).one().await.map_err(db_err)?;",
+            snake = codegraph_naming::to_snake_case(entity_name),
+            args = args.join(", "),
+        );
+    } else if args.is_empty() {
         wln!(
             code,
             "        let id = {qmod}::create_{snake}().bind(tx).one().await.map_err(db_err)?;",

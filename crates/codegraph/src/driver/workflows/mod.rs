@@ -7,3 +7,4 @@ pub(super) mod classify;
 pub(super) mod generate;
 pub(super) mod ifml;
 pub(super) mod run;
+pub(super) mod scaffold;

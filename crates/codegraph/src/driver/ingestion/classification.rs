@@ -72,7 +72,7 @@ fn classifier_types(
 /// The entity title set a classification yields: every auto-classified
 /// entity plus the legacy `entities[]` lists (backward compat during the
 /// migration).
-fn entity_names(
+pub(in crate::driver) fn entity_names(
     results: &[DomainClassificationResult],
     domain_config: &codegraph_config::config::DomainConfig,
 ) -> HashSet<String> {

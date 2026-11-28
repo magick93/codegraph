@@ -114,9 +114,11 @@ impl Fixture {
         domains: &'a [String],
     ) -> IfmlScaffoldArgs<'a> {
         IfmlScaffoldArgs {
-            schemas: &self.schemas,
-            classifier: &self.classifier,
+            schemas: Some(&self.schemas),
+            classifier: Some(&self.classifier),
             config_path: &self.config,
+            mox_files: &[],
+            rosetta_files: &[],
             output,
             force,
             domains,
@@ -434,9 +436,11 @@ entities = ["NoteType"]
 
     let output = dir.path().join("app.ifml");
     ifml_scaffold(IfmlScaffoldArgs {
-        schemas: &dir.path().join("schemas"),
-        classifier: &dir.path().join("classifier.toml"),
+        schemas: Some(&dir.path().join("schemas")),
+        classifier: Some(&dir.path().join("classifier.toml")),
         config_path: &dir.path().join("domains.toml"),
+        mox_files: &[],
+        rosetta_files: &[],
         output: &output,
         force: false,
         domains: &[],
@@ -471,4 +475,123 @@ entities = ["NoteType"]
             "non-form views stay unguarded: {unguarded}: {content}"
         );
     }
+}
+
+// ── Graph mode: .mox / .rosetta sources (issue #285) ────────────────────
+
+const TODO_MOX: &str = r#"package todo
+
+class TodoListType {
+    String name
+    String [0..1] description
+}
+
+class TodoItemType {
+    String title
+    Boolean [0..1] completed
+    refers TodoListType todoList
+}
+"#;
+
+const TODO_DOMAINS: &str = r#"[domains.todo]
+label = "Todo"
+schema_dir = "todo"
+postgres_schema = "todo"
+"#;
+
+#[tokio::test]
+async fn scaffold_from_mox_without_schemas_or_classifier() {
+    // Issue #285: a mox-first project has no schemas/ and no
+    // classifier.toml — the scaffold ingests the .mox model through the
+    // run's own front door and renders the same entities `run` generates.
+    let dir = tempfile::tempdir().unwrap();
+    let mox = dir.path().join("todo.mox");
+    fs::write(&mox, TODO_MOX).unwrap();
+    let config = dir.path().join("domains.toml");
+    fs::write(&config, TODO_DOMAINS).unwrap();
+    let output = dir.path().join("app.ifml");
+
+    ifml_scaffold(IfmlScaffoldArgs {
+        schemas: None,
+        classifier: None,
+        config_path: &config,
+        mox_files: std::slice::from_ref(&mox),
+        rosetta_files: &[],
+        output: &output,
+        force: false,
+        domains: &[],
+    })
+    .await
+    .expect("mox scaffold should succeed");
+
+    let content = fs::read_to_string(&output).unwrap();
+    let model = phero_ifml::parse_ifml(&content).expect("emitted DSL must parse");
+    let names = view_names(&model);
+    for view in [
+        "TodoListList",
+        "TodoListForm",
+        "TodoItemList",
+        "TodoItemForm",
+    ] {
+        assert!(names.iter().any(|n| n == view), "{view} missing: {names:?}");
+    }
+    assert!(content.contains("data: TodoItem;"), "{content}");
+    assert!(content.contains("title"), "{content}");
+}
+
+#[tokio::test]
+async fn scaffold_from_rosetta_cdm_fragment() {
+    // Issue #285 on the real-CDM spike fixture: the forced TradeState /
+    // Trade entities surface as views; the rosetta titles carry no type
+    // suffix, so the title lookup must find them as written.
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rosetta_trade_state");
+    let mut rosetta: Vec<std::path::PathBuf> = fs::read_dir(fixture.join("model"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "rosetta"))
+        .collect();
+    rosetta.sort();
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("app.ifml");
+
+    ifml_scaffold(IfmlScaffoldArgs {
+        schemas: None,
+        classifier: None,
+        config_path: &fixture.join("domains.toml"),
+        mox_files: &[],
+        rosetta_files: &rosetta,
+        output: &output,
+        force: false,
+        domains: &["common".to_string()],
+    })
+    .await
+    .expect("rosetta scaffold should succeed");
+
+    let content = fs::read_to_string(&output).unwrap();
+    let model = phero_ifml::parse_ifml(&content).expect("emitted DSL must parse");
+    let names = view_names(&model);
+    for view in ["TradeStateList", "TradeStateForm", "TradeList"] {
+        assert!(names.iter().any(|n| n == view), "{view} missing: {names:?}");
+    }
+    assert!(content.contains("domain \"common\""), "{content}");
+}
+
+#[tokio::test]
+async fn scaffold_without_any_model_source_is_a_config_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("domains.toml");
+    fs::write(&config, TODO_DOMAINS).unwrap();
+    let err = ifml_scaffold(IfmlScaffoldArgs {
+        schemas: None,
+        classifier: None,
+        config_path: &config,
+        mox_files: &[],
+        rosetta_files: &[],
+        output: &dir.path().join("app.ifml"),
+        force: false,
+        domains: &[],
+    })
+    .await
+    .expect_err("no model source must fail");
+    assert!(err.to_string().contains("no model source"), "{err}");
 }

@@ -788,8 +788,17 @@ fn check_rosetta_files(
         .collect();
 
     if !domain_keys.is_empty() {
+        // A namespace the config assigns (`[namespaces."x"].domain`, own or
+        // ancestor — the ingest rule, issue #281) is matched even when its
+        // last segment names no domain.
+        let resolves = |ns: &str| {
+            domain_config
+                .is_some_and(|config| crate::ingest::mox_ingest::resolve_domain(config, ns).1)
+        };
         for (file, ns, missing) in
             crate::init::rosetta_model::unmatched_namespaces(&verification, &domain_keys)
+                .into_iter()
+                .filter(|(_, ns, _)| !resolves(ns))
         {
             soft += 1;
             println!(
@@ -804,7 +813,7 @@ fn check_rosetta_files(
                 continue;
             }
             let last = crate::init::rosetta_model::namespace_last_segment(imported);
-            if !domain_keys.contains(last) {
+            if !resolves(imported) {
                 soft += 1;
                 println!(
                     "WARN rosetta — {file}: import '{imported}.*' resolves to no \

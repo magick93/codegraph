@@ -478,6 +478,9 @@ impl RepositoryImplEmitter {
         // Declared `.ddd` design finders (issue #449) — nothing renders
         // when the entity's design carries none.
         self.emit_design_finders(&tree, &mut code);
+        // Append-only lineage (issue #284) — nothing renders unless the
+        // entity is append-only and creatable.
+        self.emit_lineage_fns(&tree, &mut code);
         self.emit_footer(&mut code);
 
         // Per-segment include metadata + the include emission block live in

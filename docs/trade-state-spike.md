@@ -283,7 +283,12 @@ Two frictions, both real-CDM-shaped:
    moment the namespaces land on different domains. The fixture declares the
    5 edges; a whole-CDM import would need ~140. Working as designed, but the
    config burden is per-edge and manual.
-2. **Domain assignment ignores `[namespaces."x"].domain`** (gap G8): the
+2. **Domain assignment ignored `[namespaces."x"].domain`** (gap G8 —
+   **closed by #281**: the declared domain, own or nearest declared
+   ancestor, now wins in both bridges; `namespace_domain_conflict` judges
+   direct members only, so the intermediate-parent warnings below are gone;
+   and the cross-domain dependency error reports once per domain pair. The
+   historical finding follows): the
    rosetta bridge resolves domain via the mox last-segment fallback, so
    `cdm.event.common` → domain `common`, `cdm.base.datetime` → `datetime`,
    etc. — the bounded context "cdm" fragments into 5 domains unless you

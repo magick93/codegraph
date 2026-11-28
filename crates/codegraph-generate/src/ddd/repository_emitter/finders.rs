@@ -443,77 +443,12 @@ impl super::RepositoryImplEmitter {
     /// The shared result tail of every design finder / query: rows →
     /// `{Entity}Response` (child/junction hydration included).
     fn emit_finder_result(&self, tree: &EntityTree, finder: &DesignFinder, code: &mut CodeWriter) {
-        if finder.returns_many {
-            wln!(code, "        let rows = query.all(db)");
-            wln!(code, "            .await?;");
-            wln!(code);
-            wln!(
-                code,
-                "        let mut results = Vec::with_capacity(rows.len());"
-            );
-            wln!(code, "        for row in rows {{");
-            emit_child_reads(code, &tree.child_tables, "row.id", 3);
-            emit_junction_reads(code, &tree.junction_tables, "row.id", 3);
-            wln!(
-                code,
-                "            results.push({}Response {{",
-                tree.entity_name
-            );
-            wln!(code, "                id: row.id,");
-            for col in &tree.direct_columns {
-                if col.is_composite_range
-                    || col.field_name == "created_at"
-                    || col.field_name == "updated_at"
-                {
-                    continue;
-                }
-                emit_entity_to_dto_field(code, col, "row", "                ");
-            }
-            emit_child_field_population(code, &tree.child_tables, "                ");
-            emit_junction_field_population(code, &tree.junction_tables, "                ");
-            if tree.has_workflow {
-                wln!(code, "                workflow_state: None,");
-            }
-            wln!(code, "                created_at: row.created_at,");
-            if !tree.append_only {
-                wln!(code, "                updated_at: row.updated_at,");
-            }
-            wln!(code, "                ..Default::default()");
-            wln!(code, "            }});");
-            wln!(code, "        }}");
-            wln!(code);
-            match &finder.projection {
-                Some(projection) => {
-                    wln!(
-                        code,
-                        "        Ok(results.iter().map({}::from_row).collect())",
-                        projection.name
-                    );
-                }
-                None => {
-                    wln!(code, "        Ok(results)");
-                }
-            }
-            wln!(code, "    }}");
-        } else {
-            wln!(code, "        let row = query.one(db)");
-            wln!(code, "            .await?;");
-            wln!(code);
-            wln!(code, "        let row = match row {{");
-            wln!(code, "            Some(r) => r,");
-            wln!(code, "            None => return Ok(None),");
-            wln!(code, "        }};");
-            // Child reads key on row.id — the `id` variable is not in a
-            // finder's scope (its parameters are the declared ones). The
-            // shared construction helper closes the fn itself (the
-            // `find_by_id` contract) — do not close again.
-            emit_response_construction_for(
-                code,
-                tree,
-                "row.id",
-                finder.projection.as_ref().map(|p| p.name.as_str()),
-            );
-        }
+        emit_rows_result(
+            tree,
+            finder.returns_many,
+            finder.projection.as_ref().map(|p| p.name.as_str()),
+            code,
+        );
     }
 
     fn emit_design_finder_fn(
@@ -834,6 +769,84 @@ impl super::RepositoryImplEmitter {
                 finder.projection.as_ref().map(|p| p.name.as_str()),
             );
         }
+    }
+}
+
+/// The shared result tail of a row query (`query` in scope): rows →
+/// `{Entity}Response` (child/junction hydration included), many rows or
+/// one, optionally projected. Closes the fn. Shared by the design finders
+/// and the append-only lineage reads (issue #284).
+pub(crate) fn emit_rows_result(
+    tree: &EntityTree,
+    returns_many: bool,
+    projection: Option<&str>,
+    code: &mut CodeWriter,
+) {
+    if returns_many {
+        wln!(code, "        let rows = query.all(db)");
+        wln!(code, "            .await?;");
+        wln!(code);
+        wln!(
+            code,
+            "        let mut results = Vec::with_capacity(rows.len());"
+        );
+        wln!(code, "        for row in rows {{");
+        emit_child_reads(code, &tree.child_tables, "row.id", 3);
+        emit_junction_reads(code, &tree.junction_tables, "row.id", 3);
+        wln!(
+            code,
+            "            results.push({}Response {{",
+            tree.entity_name
+        );
+        wln!(code, "                id: row.id,");
+        for col in &tree.direct_columns {
+            if col.is_composite_range
+                || col.field_name == "created_at"
+                || col.field_name == "updated_at"
+            {
+                continue;
+            }
+            emit_entity_to_dto_field(code, col, "row", "                ");
+        }
+        emit_child_field_population(code, &tree.child_tables, "                ");
+        emit_junction_field_population(code, &tree.junction_tables, "                ");
+        if tree.has_workflow {
+            wln!(code, "                workflow_state: None,");
+        }
+        wln!(code, "                created_at: row.created_at,");
+        if !tree.append_only {
+            wln!(code, "                updated_at: row.updated_at,");
+        }
+        wln!(code, "                ..Default::default()");
+        wln!(code, "            }});");
+        wln!(code, "        }}");
+        wln!(code);
+        match projection {
+            Some(projection) => {
+                wln!(
+                    code,
+                    "        Ok(results.iter().map({}::from_row).collect())",
+                    projection
+                );
+            }
+            None => {
+                wln!(code, "        Ok(results)");
+            }
+        }
+        wln!(code, "    }}");
+    } else {
+        wln!(code, "        let row = query.one(db)");
+        wln!(code, "            .await?;");
+        wln!(code);
+        wln!(code, "        let row = match row {{");
+        wln!(code, "            Some(r) => r,");
+        wln!(code, "            None => return Ok(None),");
+        wln!(code, "        }};");
+        // Child reads key on row.id — the `id` variable is not in a
+        // finder's scope (its parameters are the declared ones). The
+        // shared construction helper closes the fn itself (the
+        // `find_by_id` contract) — do not close again.
+        emit_response_construction_for(code, tree, "row.id", projection);
     }
 }
 

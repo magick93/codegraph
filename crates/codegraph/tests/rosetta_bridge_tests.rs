@@ -437,6 +437,32 @@ async fn namespace_recorded_but_never_mapped_onto_domains() {
 }
 
 #[tokio::test]
+async fn declared_namespace_domain_wins_over_the_last_segment() {
+    // Issue #281: `[namespaces."rosetta"] domain = "pricing"` assigns the
+    // whole `rosetta.*` tree — so `rosetta.bridge` lands in `pricing`
+    // even though its last segment matches `[domains.bridge]`.
+    let g = bridge_fixture_with(|dir, _model| {
+        let toml = format!(
+            "{DOMAINS_TOML}\n[domains.pricing]\nlabel = \"Pricing\"\n\
+             schema_dir = \"pricing\"\npostgres_schema = \"pricing\"\n\n\
+             [namespaces.\"rosetta\"]\ndomain = \"pricing\"\n"
+        );
+        std::fs::write(dir.join("domains.toml"), toml).unwrap();
+    })
+    .await;
+    let schemas = g.backend.querier().list_schemas(None).await.unwrap();
+    assert!(!schemas.is_empty());
+    for schema in &schemas {
+        assert_eq!(
+            schema.domain.as_deref(),
+            Some("pricing"),
+            "schema {} ignored the declared namespace domain",
+            schema.title
+        );
+    }
+}
+
+#[tokio::test]
 async fn out_of_plane_elements_counted_as_needs_review() {
     let g = bridge_fixture().await;
     // #263 landed function nodes: the fixture's func is bridged as a

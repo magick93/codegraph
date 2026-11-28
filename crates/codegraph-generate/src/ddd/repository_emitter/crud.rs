@@ -55,6 +55,23 @@ impl CrudOp {
 
 impl RepositoryImplEmitter {
     pub(crate) fn emit_create_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
+        self.emit_create_like_fn(tree, false, code);
+    }
+
+    /// `create_successor` (issue #284): the create path verbatim — children,
+    /// junctions, range casts and all — with the lineage pointer
+    /// (`predecessor_id`) set on the inserted row. Append-only tables have
+    /// no UPDATE grant, so the pointer cannot be patched in afterwards.
+    pub(crate) fn emit_create_successor_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
+        wln!(code);
+        wln!(
+            code,
+            "    /// Insert a successor snapshot of `predecessor_id` (append-only lineage)."
+        );
+        self.emit_create_like_fn(tree, true, code);
+    }
+
+    fn emit_create_like_fn(&self, tree: &EntityTree, successor: bool, code: &mut CodeWriter) {
         // Build the body first so we can detect whether the request parameter
         // is actually referenced (flat entities emit an insert that ignores it).
         let mut body = CodeWriter::new();
@@ -66,10 +83,10 @@ impl RepositoryImplEmitter {
         // Dispatch to CrudOp::CreateActiveModel or CrudOp::CreateRawSql
         if has_range_cols {
             // Use raw SQL INSERT so range parameters get explicit casts
-            self.emit_create_raw_sql(tree, &mut body);
+            self.emit_create_raw_sql(tree, successor, &mut body);
         } else {
             // Use SeaORM ActiveModel insert (no range columns)
-            self.emit_create_active_model(tree, &mut body);
+            self.emit_create_active_model(tree, successor, &mut body);
         }
 
         // Insert child table rows (recursively handles nested children).
@@ -90,9 +107,20 @@ impl RepositoryImplEmitter {
             tree.schema_name,
             tree.table_name
         );
-        wln!(code, "    async fn create(");
+        wln!(
+            code,
+            "    async fn {}(",
+            if successor {
+                "create_successor"
+            } else {
+                "create"
+            }
+        );
         wln!(code, "        &self,");
         wln!(code, "        tx: &DatabaseTransaction,");
+        if successor {
+            wln!(code, "        predecessor_id: Uuid,");
+        }
         wln!(
             code,
             "        {cmd_ident}: Create{}Request,",
@@ -114,7 +142,7 @@ impl RepositoryImplEmitter {
     }
 
     /// Emit parent entity INSERT using SeaORM ActiveModel (no range columns).
-    fn emit_create_active_model(&self, tree: &EntityTree, code: &mut CodeWriter) {
+    fn emit_create_active_model(&self, tree: &EntityTree, successor: bool, code: &mut CodeWriter) {
         wln!(
             code,
             "        // Insert into {}.{} (direct columns)",
@@ -130,6 +158,13 @@ impl RepositoryImplEmitter {
         if let Some(ref parent_ref) = tree.parent_ref {
             let fk_field = codegraph_naming::to_snake_case(parent_ref);
             wln!(code, "            {fk_field}: Set(Some(parent_id)),");
+        }
+        if successor {
+            wln!(
+                code,
+                "            {}: Set(Some(predecessor_id)),",
+                crate::lineage::PREDECESSOR_COLUMN
+            );
         }
         let op = CrudOp::CreateActiveModel;
         for col in op.columns(tree) {
@@ -196,7 +231,7 @@ impl RepositoryImplEmitter {
     }
 
     /// Emit parent entity INSERT using raw SQL with explicit range casts.
-    fn emit_create_raw_sql(&self, tree: &EntityTree, code: &mut CodeWriter) {
+    fn emit_create_raw_sql(&self, tree: &EntityTree, successor: bool, code: &mut CodeWriter) {
         wln!(
             code,
             "        // Insert into {}.{} via raw SQL (range columns need explicit casts)",
@@ -216,6 +251,11 @@ impl RepositoryImplEmitter {
         let mut param_offset = 2usize;
         if let Some(ref parent_ref) = tree.parent_ref {
             col_names.push(q(parent_ref));
+            placeholders.push(format!("${param_offset}"));
+            param_offset += 1;
+        }
+        if successor {
+            col_names.push(q(crate::lineage::PREDECESSOR_COLUMN));
             placeholders.push(format!("${param_offset}"));
             param_offset += 1;
         }
@@ -251,6 +291,9 @@ impl RepositoryImplEmitter {
         w!(code, "            vec![id.into()");
         if tree.parent_ref.is_some() {
             w!(code, ", parent_id.into()");
+        }
+        if successor {
+            w!(code, ", predecessor_id.into()");
         }
 
         for col in &insert_cols {
