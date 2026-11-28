@@ -2537,7 +2537,11 @@ fn doctor_validates_the_s3_endpoint() {
     assert!(loopback.starts_with("ok: 0 hard"), "{loopback}");
     let remote = doctor_with_media(&s3_media("endpoint = \"http://s3.internal:9000\"")).unwrap();
     assert!(remote.starts_with("ok: 0 hard"), "{remote}");
-    assert_eq!(soft_count(&loopback), soft_count(&https), "loopback http is quiet");
+    assert_eq!(
+        soft_count(&loopback),
+        soft_count(&https),
+        "loopback http is quiet"
+    );
     assert_eq!(
         soft_count(&remote),
         soft_count(&https) + 1,

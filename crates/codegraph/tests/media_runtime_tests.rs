@@ -902,7 +902,6 @@ async fn run_provider(rustfs: &RustFs, provider: GateProvider) {
         ("APP_NAME", "media-runtime-app"),
     ]
     .into_iter()
-    .into_iter()
     .chain(adapter_env.iter().map(|(k, v)| (*k, v.as_str())))
     .collect();
     let server = axum_server::boot_server(&bin, &env, "media-runtime-app", &logs_dir())
@@ -921,17 +920,17 @@ async fn run_provider(rustfs: &RustFs, provider: GateProvider) {
         r#"[{"entity_type": "not_asset", "entity_id": "*", "action": "*"}]"#,
     )
     .await;
-    run_legs(&base, &target, &rustfs, &key_a, &key_b, &key_scoped_out).await;
+    run_legs(&base, &target, rustfs, &key_a, &key_b, &key_scoped_out).await;
     // Issue #722: the nested (child) media plane — the route the pre-#722
     // handler answered 400 on, and the ownership predicate that keeps it from
     // being an IDOR.
-    run_nested_legs(&base, &target, &rustfs, &key_a, &key_b).await;
+    run_nested_legs(&base, &target, rustfs, &key_a, &key_b).await;
     // Issue #744: the end-to-end soft-deleted-parent leg (#699) — the
     // tier-local pins (plan flag, template SQL, compile) hold or fail
     // independently of the REAL handler behaviour; this leg proves the
     // running app serves nothing for a soft-deleted parent and leaves the
     // reference row + the object intact.
-    run_soft_delete_leg(&base, &target, &rustfs, &key_a).await;
+    run_soft_delete_leg(&base, &target, rustfs, &key_a).await;
     // Issue #701: overwrite-in-place is ENFORCED — concurrent uploads land
     // one row, and a pre-#701 duplicate collapses on re-migrate.
     run_overwrite_enforcement_legs(&base, &target, &key_a, &app_dir.join("migrations")).await;
