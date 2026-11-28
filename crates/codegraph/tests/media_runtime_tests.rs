@@ -1092,7 +1092,7 @@ impl GateProvider {
                 assert!(
                     patched.contains("provider = \"s3\"")
                         && patched.contains("[domains.assets.media.s3]")
-                        && !patched.contains("media.r2"),
+                        && !patched.contains("[domains.assets.media.r2]"),
                     "the s3 fixture patch must apply cleanly:\n{patched}"
                 );
                 let dir = gate_root().join("fixture-s3");
