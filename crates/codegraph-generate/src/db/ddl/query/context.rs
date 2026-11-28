@@ -311,6 +311,7 @@ impl DdlGenerator {
             // own INSERT trigger has always stamped the session org (#700).
             tenant_backfill: None,
             media_unique_parent_fk: None,
+            unique_parent_fk: None,
         })
     }
 }

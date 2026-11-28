@@ -288,6 +288,11 @@ impl GeneratedTables {
             .contains(&(schema.to_string(), table.to_string()))
     }
 
+    /// Whether any schema emits `table` as an entity table.
+    pub(in crate::db::ddl) fn emits_table(&self, table: &str) -> bool {
+        self.schema_by_table.contains_key(table)
+    }
+
     /// The schema `table` is emitted in, when exactly one schema emits it.
     fn emitted_schema(&self, table: &str) -> Option<&str> {
         self.schema_by_table.get(table).and_then(|s| s.as_deref())

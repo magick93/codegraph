@@ -4014,15 +4014,59 @@ now a constraint plus an atomic upsert:
 - **Consumer-visible upgrade**: on the next migrate, duplicate reference rows
   are collapsed to the newest (`id DESC`) per parent. The child `_rls.sql`
   checksum changes (the #700 precedent — a tracked-file change).
-- **Scope**: media children ONLY. Non-media `[0..1]` child tables keep the
-  repository plane's DELETE+INSERT replace race and byte-identical DDL — a
-  recorded P1 follow-up (#852).
+- **Scope**: media children use the upsert. Non-media single-valued children
+  carry the same invariant since #852 (below), with a DELETE + INSERT writer.
 - Gates: `media_pipeline_tests` (`media_child_ddl_dedups_then_makes_the_parent_fk_unique`,
-  `non_media_child_ddl_is_unchanged`, `media_upload_upserts_on_the_parent_fk`),
+  `non_media_child_ddl_does_not_move_with_media`, `media_upload_upserts_on_the_parent_fk`),
   the in-crate `db::ddl::tests` render KATs (incl. the global-parent branch),
   `media_compile_tests`, and `media_runtime_tests -- --ignored` (concurrent
   uploads → one row; a pre-#701 duplicate collapses on re-migrate and the
   index exists).
+
+### Single-valued child tables are one row per parent (#852)
+
+A single-valued `contains VO` / `contains VO[0..1]` projects as a
+`{parent}_{feature}` child table that the update path replaces with DELETE +
+INSERT. Before #852 nothing enforced one row per parent, so two concurrent
+updates could interleave (both DELETEs match the old row, both INSERTs land)
+and the response hydrated an arbitrary row. #852 extends the #701 media
+invariant to every single-valued child:
+
+- **DDL**: `ChildTableDef.single_row` (`!CompositionNode.is_collection`,
+  set in `db/ddl/query/children.rs`) — EXCEPT a projection whose table is also
+  emitted as a standalone entity table (`GeneratedTables::emits_table`, the
+  composition-conflict shape: that table may carry rows of its own). The
+  child's `_rls.sql` (`DdlContext.unique_parent_fk`, beside the media-only
+  `media_unique_parent_fk`) collapses existing duplicates to the newest row
+  per parent — `(created_at, id)` DESC (child ids are random v4, so `id` alone
+  is not "newest"; media keeps its `id DESC` display rule) — and then builds
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_{child}_{parent_fk}`, both inside the
+  #700 NO FORCE window. A GLOBAL parent's table migration carries the same
+  block (`table.tera`, the #701 branch). A media child that is also
+  single-valued renders the media block only (never both).
+- **Writers**: DELETE + INSERT stays (an upsert would keep the old child id,
+  which nested grandchildren hang off; DELETE cascades them). The SeaORM
+  update locks the parent row (`SELECT id … FOR UPDATE`) before the first
+  child DELETE whenever the request carries a single-valued child field
+  (`repository_emitter/child.rs::single_row_replaced_children` — the replace
+  loop's own skip rules minus collections), because the ActiveModel update may
+  issue no SQL and so take no lock. The cornucopia adapter needs no new query:
+  its unconditional `update_{entity}` UPDATE (a no-op touch when nothing is
+  updatable) already takes the row lock before `emit_child_replace`. The
+  UNIQUE index is the invariant either way (a writer that skips the lock gets
+  23505 → 409 via #828, never a second row).
+- **Consumer-visible upgrade**: on the next migrate, duplicate rows in
+  single-valued child tables collapse to the newest by `created_at`, and those
+  child `_rls.sql` checksums change. A hand-written seed inserting two rows
+  for one parent into such a table now fails.
+- Gates: the in-crate `db::ddl::tests` (`single_row_child_*` — RLS order +
+  byte-identity of collection children, media precedence, global branch) +
+  `repository_emitter::tests` (lock precedes the DELETE, collections/media
+  take none) + `repository_compile_tests ::
+  single_child_replace_lock_compiles` (#551) +
+  `child_tenant_contract_tests -- --ignored` (live: the index exists, a
+  second row is refused 23505, pre-#852 duplicates collapse to the newest on
+  re-applying the child migration).
 
 ### Postgres schema source of truth (#702)
 

@@ -27,6 +27,7 @@ fn child(columns: Vec<ColumnDef>) -> ChildTableDef {
         check_constraints: vec![],
         child_tables: vec![],
         media_reference: false,
+        single_row: false,
     }
 }
 
@@ -211,6 +212,7 @@ fn trust_parent_context() -> DdlContext {
         append_only: false,
         tenant_backfill: None,
         media_unique_parent_fk: None,
+        unique_parent_fk: None,
     }
 }
 
@@ -245,6 +247,7 @@ fn trust_junction_child() -> ChildTableDef {
         check_constraints: vec![],
         child_tables: vec![],
         media_reference: false,
+        single_row: false,
     }
 }
 
@@ -469,6 +472,7 @@ fn rls_role_enforced_policies_use_configured_minima() {
         append_only: false,
         tenant_backfill: None,
         media_unique_parent_fk: None,
+        unique_parent_fk: None,
     };
     let sql = render_template_with_project(&tera, "db/rls.tera", &ctx, &project).unwrap();
 
@@ -594,6 +598,7 @@ fn test_context() -> DdlContext {
         append_only: false,
         tenant_backfill: None,
         media_unique_parent_fk: None,
+        unique_parent_fk: None,
     }
 }
 
@@ -908,6 +913,85 @@ fn media_child_of_a_global_parent_indexes_in_the_table_migration() {
     assert!(!render_ddl_template("db/table.tera", &scoped).contains("UNIQUE INDEX"));
     global.child_tables = vec![trust_junction_child()];
     assert!(!render_ddl_template("db/table.tera", &global).contains("UNIQUE INDEX"));
+}
+
+/// Issue #852: a NON-media single-valued child gets the same one-row-per-
+/// parent invariant as a media reference — dedup (newest by `created_at`,
+/// then `id`) then the UNIQUE parent-FK index, inside the NO FORCE window.
+/// A collection child renders byte-identically to before.
+#[test]
+fn single_row_child_rls_dedups_then_indexes_and_collections_are_untouched() {
+    let parent = trust_parent_context();
+    let collection = trust_junction_child();
+    let mut single = trust_junction_child();
+    single.single_row = true;
+
+    let collection_sql = render_ddl_template(
+        "db/rls.tera",
+        &child_table_rls_context(&parent, &collection),
+    );
+    let single_sql = render_ddl_template("db/rls.tera", &child_table_rls_context(&parent, &single));
+    assert!(!collection_sql.contains("UNIQUE INDEX"), "{collection_sql}");
+
+    let dedup = single_sql
+        .find("DELETE FROM core.trust_settlor_ids AS older")
+        .expect("dedup");
+    assert!(
+        single_sql.contains("AND (older.created_at, older.id) < (newer.created_at, newer.id);"),
+        "{single_sql}"
+    );
+    let index = single_sql
+        .find(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_trust_settlor_ids_trust_id ON \
+             core.trust_settlor_ids(trust_id);",
+        )
+        .expect("unique index");
+    let force = single_sql
+        .find("\nALTER TABLE core.trust_settlor_ids FORCE ROW LEVEL SECURITY;")
+        .expect("force");
+    assert!(dedup < index && index < force, "{single_sql}");
+    let block_start = single_sql
+        .find("\n\n-- Single-valued child")
+        .expect("block");
+    let block_end = index + single_sql[index..].find(';').expect("terminator") + 1;
+    let stripped = format!("{}{}", &single_sql[..block_start], &single_sql[block_end..]);
+    assert_eq!(stripped, collection_sql);
+}
+
+/// A media child that is also single-valued keeps the #701 media block
+/// exactly (one index, the `id DESC` display rule) — never both blocks.
+#[test]
+fn single_row_media_child_keeps_the_media_block_only() {
+    let parent = trust_parent_context();
+    let mut media = trust_junction_child();
+    media.media_reference = true;
+    let mut both = media.clone();
+    both.single_row = true;
+    assert_eq!(
+        render_ddl_template("db/rls.tera", &child_table_rls_context(&parent, &both)),
+        render_ddl_template("db/rls.tera", &child_table_rls_context(&parent, &media)),
+    );
+}
+
+/// Issue #852, the GLOBAL-parent branch: the table migration owns the block.
+#[test]
+fn single_row_child_of_a_global_parent_indexes_in_the_table_migration() {
+    let mut single = trust_junction_child();
+    single.single_row = true;
+    let mut global = trust_parent_context();
+    global.is_tenant_scoped = false;
+    global.child_tables = vec![single.clone()];
+    let sql = render_ddl_template("db/table.tera", &global);
+    let dedup = sql
+        .find("DELETE FROM core.trust_settlor_ids AS older")
+        .expect("dedup");
+    let index = sql
+        .find("CREATE UNIQUE INDEX IF NOT EXISTS uq_trust_settlor_ids_trust_id")
+        .expect("unique index");
+    assert!(dedup < index, "{sql}");
+    let mut scoped = trust_parent_context();
+    scoped.child_tables = vec![single];
+    assert!(!render_ddl_template("db/table.tera", &scoped).contains("UNIQUE INDEX"));
 }
 
 fn fk_to(schema: &str, table: &str) -> ForeignKeyDef {

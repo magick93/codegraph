@@ -1022,3 +1022,79 @@ async fn dot_include_fetch_compiles() {
     );
     cargo_check(&ws);
 }
+
+/// Single-valued child fixture (issue #852): a `contains VO[0..1]` child
+/// that itself contains a single grandchild, beside a collection child — the
+/// update's parent-row lock, the DELETE + INSERT replace and the nested
+/// grandchild insert must compile together.
+const SINGLE_CHILD_MOX: &str = r#"
+package crm
+
+/// A postal code (the grandchild value object).
+class PostcodeType {
+    String code
+}
+
+/// One address (a single-valued contained value object).
+class AddressType {
+    String street
+    contains PostcodeType [0..1] postcode
+}
+
+/// One note (a contained collection).
+class MemoType {
+    String text
+}
+
+/// A customer.
+class CustomerType {
+    String name
+    contains AddressType [0..1] address
+    contains MemoType[] memos
+}
+"#;
+
+const SINGLE_CHILD_DOMAINS_TOML: &str = r#"
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.crm]
+label = "CRM"
+schema_dir = "crm"
+postgres_schema = "crm"
+"#;
+
+/// Issue #852: the SeaORM update serializes the single-valued child replace
+/// on the parent row (`FOR UPDATE` before the child DELETE) — compile it.
+#[tokio::test]
+async fn single_child_replace_lock_compiles() {
+    let root = std::env::temp_dir().join("repository-pin-single-child");
+    write_file(&root.join("model.mox"), SINGLE_CHILD_MOX);
+    let (app_dir, domain_types_dir) = generate_tree(
+        "single-child",
+        Some(SINGLE_CHILD_DOMAINS_TOML),
+        false,
+        Some(&[root.join("model.mox")]),
+        None,
+    )
+    .await;
+
+    let impl_src = fs::read_to_string(app_dir.join("src/domain/crm/customer/repository_impl.rs"))
+        .expect("customer repository impl");
+    let lock = impl_src
+        .find("SELECT id FROM crm.customer WHERE id = $1 FOR UPDATE")
+        .unwrap_or_else(|| panic!("update lacks the parent-row lock:\n{impl_src}"));
+    let replace = impl_src
+        .find("DELETE FROM crm.customer_address WHERE")
+        .unwrap_or_else(|| panic!("update lacks the address replace:\n{impl_src}"));
+    assert!(
+        lock < replace,
+        "the lock must precede the replace:\n{impl_src}"
+    );
+    assert!(impl_src.contains("cmd.address.is_some()"), "{impl_src}");
+    assert!(!impl_src.contains("cmd.memos.is_some()"), "{impl_src}");
+
+    let ws = tree_root("single-child").join("ws");
+    assemble_workspace(&app_dir, &domain_types_dir, &ws);
+    cargo_check(&ws);
+}

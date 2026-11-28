@@ -28,6 +28,10 @@ pub(in crate::db::ddl) fn composition_node_to_child_table(
     generated_tables: &GeneratedTables,
 ) -> ChildTableDef {
     let child_table_name = codegraph_naming::child_table_name(parent_table_name, &node.field_name);
+    // Issue #852: one row per parent for a single-valued projection — unless
+    // the table is ALSO a standalone entity table (the composition-conflict
+    // shape), which may carry rows of its own.
+    let single_row = !node.is_collection && !generated_tables.emits_table(&child_table_name);
     let child_display_name = format!("{} {}", parent_display_name, node.field_name);
 
     let mut columns = Vec::new();
@@ -117,6 +121,7 @@ pub(in crate::db::ddl) fn composition_node_to_child_table(
         child_tables: nested_children,
         // Set by the DDL generator from the media plan (issue #701).
         media_reference: false,
+        single_row,
     }
 }
 

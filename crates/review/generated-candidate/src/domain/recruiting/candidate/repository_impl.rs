@@ -283,6 +283,12 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
             Err(e) => return Err(e.into()),
         }
 
+        // Serialize single-valued child replaces on the parent row (issue #852).
+        if cmd.application_process_history.is_some() || cmd.distribution_guidelines.is_some() || cmd.person_name.is_some() {
+            let lock = Statement::from_sql_and_values(DatabaseBackend::Postgres, "SELECT id FROM recruiting.candidate WHERE id = $1 FOR UPDATE", vec![id.into()]);
+            tx.query_one_raw(lock).await?;
+        }
+
         // Replace optional child row: recruiting.candidate_application_process_history
         if let Some(ref item) = cmd.application_process_history {
             let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM recruiting.candidate_application_process_history WHERE candidate_id = $1", vec![id.into()]);

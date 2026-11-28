@@ -123,6 +123,12 @@ impl RsvpRepository<sea_orm::DatabaseTransaction> for RsvpRepositoryImpl {
             Err(e) => return Err(e.into()),
         }
 
+        // Serialize single-valued child replaces on the parent row (issue #852).
+        if cmd.event.is_some() {
+            let lock = Statement::from_sql_and_values(DatabaseBackend::Postgres, "SELECT id FROM rsvp.rsvp WHERE id = $1 FOR UPDATE", vec![id.into()]);
+            tx.query_one_raw(lock).await?;
+        }
+
         // Replace optional child row: rsvp.rsvp_event
         if let Some(ref item) = cmd.event {
             let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM rsvp.rsvp_event WHERE rsvp_id = $1", vec![id.into()]);

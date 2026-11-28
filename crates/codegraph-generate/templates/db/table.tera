@@ -83,6 +83,16 @@ DELETE FROM {{ child.schema_name }}.{{ child.table_name | quote_pg }} AS older
  WHERE older.{{ child.parent_fk_column }} = newer.{{ child.parent_fk_column }}
    AND older.id < newer.id;
 
+CREATE UNIQUE INDEX IF NOT EXISTS {{ ("uq_" ~ child.table_name ~ "_" ~ child.parent_fk_column) | truncate_pg }} ON {{ child.schema_name }}.{{ child.table_name | quote_pg }}({{ child.parent_fk_column }});{% elif child.single_row and not is_tenant_scoped %}
+
+-- Single-valued child (issue #852), GLOBAL parent (no RLS migration):
+-- collapse pre-#852 duplicates to the newest row per parent (`created_at`,
+-- then `id`), then the UNIQUE index that keeps it one row per parent.
+DELETE FROM {{ child.schema_name }}.{{ child.table_name | quote_pg }} AS older
+ USING {{ child.schema_name }}.{{ child.table_name | quote_pg }} AS newer
+ WHERE older.{{ child.parent_fk_column }} = newer.{{ child.parent_fk_column }}
+   AND (older.created_at, older.id) < (newer.created_at, newer.id);
+
 CREATE UNIQUE INDEX IF NOT EXISTS {{ ("uq_" ~ child.table_name ~ "_" ~ child.parent_fk_column) | truncate_pg }} ON {{ child.schema_name }}.{{ child.table_name | quote_pg }}({{ child.parent_fk_column }});{% endif %}
 {% for fk in child.foreign_keys %}
 {% set child_fk_constraint_name = ("fk_" ~ child.table_name ~ "_" ~ fk.column_name) | truncate_pg %}
