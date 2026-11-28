@@ -112,22 +112,26 @@ impl GlobalGenerator for MediaStorageGenerator {
             .next()
             .map(|p| p.provider)
             .unwrap_or(MediaProvider::Supabase);
-        let adapter = match provider {
-            MediaProvider::Supabase => "supabase",
-            MediaProvider::R2 => "r2",
-            // The generic S3 slice is not landed; R2's adapter accepts plain
-            // S3-compatible endpoints today (R2_S3_ENDPOINT). A named error,
-            // never silent emission of a broken plane (#551 in spirit).
-            MediaProvider::S3 => {
-                return Err(crate::error::Error::Config(
-                    "media provider \"s3\" adapter lands in a follow-up slice — use provider \
-                     \"r2\" with R2_S3_ENDPOINT for S3-compatible stores today"
-                        .to_string(),
-                ));
-            }
+        // The adapter module + struct. `r2` and `s3` share the path-style
+        // SigV4 core (`media/_s3_core.tera`); the PROVIDER ROW is what differs
+        // (r2: the wrangler binding + R2's `auto` region; s3: a configured
+        // endpoint — any S3-compatible store is config, never a new variant —
+        // issue #795).
+        let (adapter, storage_struct, provider_label) = match provider {
+            MediaProvider::Supabase => ("supabase", "SupabaseStorage", "Supabase"),
+            MediaProvider::R2 => ("r2", "R2Storage", "R2"),
+            MediaProvider::S3 => ("s3", "S3Storage", "S3"),
         };
+        let (s3_endpoint, s3_region) = plan::s3_store_settings(config).unwrap_or_default();
         let ctx = json!({
             "adapters": [adapter],
+            "storage_struct": storage_struct,
+            "provider_label": provider_label,
+            "adapter": adapter,
+            // Issue #795: the s3 adapter's generation-baked store (endpoint
+            // required by the config parse; region optional).
+            "s3_endpoint": s3_endpoint,
+            "s3_region": s3_region,
             // Issue #722: the session module gains the nested parent gate
             // (`parent_exists_linked`) only when SOME media field is mounted
             // under a parent route — a root-only app keeps the exact

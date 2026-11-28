@@ -4319,7 +4319,7 @@ re-bless. #744 LANDED (PR #753 — the runtime gate drives a soft-deleted parent
 
 ### Media runtime gate against a real S3 server (#695 Stage 1)
 
-`media_runtime_tests` (`--ignored`, nightly `ifml-gate.yml`) is the media
+`media_runtime_tests` (`--ignored`, the PR `test-ops-integration` lane since #795 — it rode the nightly `ifml-gate.yml` before) is the media
 plane's BEHAVIOURAL gate — the first one. It boots **RustFS**
 (pinned by DIGEST in both the gate and the workflow — a mutable tag on a
 nightly gate can shift under the validated lane — with an anonymous `/data`
@@ -4345,9 +4345,12 @@ pre-#701 duplicate collapses on re-migrate), remove (row + object gone), the cro
 (a foreign/other-org parent id answers 404 on upload/display/remove and
 leaves the owner's row + object untouched; org B's own upload lands under
 its own key and cannot touch org A's), and 413/415 with the generated error
-envelope. `provider = "r2"` is deliberate: that adapter IS the S3 adapter
-(`R2_S3_ENDPOINT` + `R2_S3_REGION`), so the generic-store path is proven
-before a `provider = "s3"` variant exists.
+envelope. Since #795 the gate runs every leg TWICE over the same RustFS
+server: as `provider = "r2"` (the committed fixture; `R2_S3_ENDPOINT` +
+`R2_S3_REGION` env) and as the generic `provider = "s3"` (the fixture patched
+to `[media.s3] endpoint + region` pointing at RustFS, its own bucket, only the
+`S3_*` credentials in the environment — so the generation-baked store is what
+is proven).
 
 The findings the gate produced, all worth remembering:
 
@@ -4379,7 +4382,46 @@ The findings the gate produced, all worth remembering:
   legacy connection pool — the presign-upload route, non-org-first templates
   and `APP_DATABASE_URL` pool mode are compile-/string-pinned only.
 
+### The generic `provider = "s3"` adapter (#795, Stage 2 of #695)
 
+`provider = "s3"` emits `src/media/s3.rs` (`S3Storage`) instead of the
+pre-#795 hard error. **The adapter is generic, the provider row is not**: `r2`
+and `s3` share ONE path-style SigV4 core (`templates/media/_s3_core.tera`,
+included by `r2.tera` and `s3.tera` with `storage_struct` / `provider_label`
+from the generator context), and differ only in the provider row — r2 keeps
+its wrangler `[[r2_buckets]]` binding and R2's `auto` region; s3 is a config
+endpoint. A new S3-compatible store (AWS S3, RustFS, MinIO, Ceph, Garage) is a
+`[media.s3] endpoint`, never a fourth enum variant.
+
+- **Config** (`codegraph-config/src/config/media.rs`, parse-time — doctor and
+  run both fail): `provider = "s3"` REQUIRES `[media.s3].endpoint`, an
+  absolute `http(s)://` authority with no path/query (it is baked into a Rust
+  string constant, so only the authority alphabet is accepted); `region` is an
+  optional token. `plan::validate_media_provider_consistency` also requires
+  every s3 domain to declare the SAME endpoint + region (one store per app,
+  v1 — the provider rule one level down).
+- **Emitted contract**: `CONFIGURED_ENDPOINT` = the baked endpoint (trailing
+  slash normalized), `SIGV4_REGION` = the baked region or `us-east-1`.
+  Runtime: `S3_ENDPOINT` / `S3_REGION` override the baked values (one
+  generated app, several stores); credentials `S3_ACCESS_KEY_ID` /
+  `S3_SECRET_ACCESS_KEY` (missing ⇒ the slot stays `None`, the plane 503s);
+  optional `S3_PUBLIC_BASE` for public-read display. Same
+  `from_env(http, bucket, public_read, display_ttl)` constructor as r2, so
+  `scaffold/server.tera` needed no change. Presign TTL is the
+  `DEFAULT_PRESIGN_TTL_SECS` fallback (900).
+- **Doctor**: a plain `http://` endpoint on a NON-loopback host WARNs
+  (`plan::insecure_s3_endpoint`; `localhost`, `*.localhost`, `127.*`, `[::1]`
+  are the local-development allowance).
+- **Hurl**: `09_media.hurl` is unchanged (the static 401/404 legs ride every
+  provider); the happy path stays in the runtime lane.
+- **Gates**: `media_pipeline_tests` (s3 emits + the baked store + the server
+  wiring; `r2_adapter_output_is_byte_identical` — a sha256 pin captured on the
+  pre-#795 template, proving the shared core left r2 unmoved),
+  `media_compile_tests` (s3 native + wasm32 legs; the SigV4 KAT runs over BOTH
+  adapters with the AWS-published vector AND a path-style vector computed by an
+  independent Python implementation; the separator-literal pin covers both),
+  the `codegraph-config` + `media::plan` unit tests, and the runtime gate's s3
+  leg above.
 
 ### Child-table tenancy (#700 — the zero-tenant hole)
 
@@ -4461,6 +4503,7 @@ their runtime substitute.
 | command + query (hooks-gated + ext-points-gated), push dispatcher (monolith leg), hooks SPI types | `command_compile_tests` | native, scratch crate; the cornucopia command/repo legs ride #550's wasm gate + the runtime pin |
 | worker crate (cornucopia command + repository impl + dispatcher wasm leg; the #813 contained-child repository leg) | `worker_wasm_compile_tests -- --ignored` | native + wasm32 whole-worker (#550); the fixture root carries a contained value-object collection, so `find_by_id` / `list` / the design finder await a child read INSIDE the scope that holds a `?` temporary — mutation C re-introduces the non-`Send` error box and the native check must reject it (see the repository-plane error contract below) |
 | gateway crate (integration catalog) | `workers_gateway_compile_tests -- --ignored` | #521 |
+| media storage adapters (`media/{supabase,r2,s3}.tera` + the shared `_s3_core.tera`) | `media_compile_tests` | native + wasm32 per adapter (sea_orm-free on wasm32); the SigV4 core is EXECUTED (the AWS-published vector + an independently computed path-style vector) over both S3-backed adapters (#795) |
 | media route handler + session module (`api/media_route.tera`, `media/session.tera`) | `media_compile_tests` | native + wasm32 for the storage plane; the route handler and `session.rs` native-only (scratch crate stubs AppState/ApiKeyInfo, compiles the REAL storage trait + `scaffold/error.tera`; the presigned branch has its own leg). The #704 OpenAPI registration rides the same scratch tree as `src/openapi_probe.rs` — a `#[derive(utoipa::OpenApi)]` probe carrying the registration SHAPE (the paths `presign` \| `upload`, `display`, `remove`, and the presigned `PresignRequest` schema entry) with the module stem and handler names derived from the emitted media module — so that shape is COMPILED against the real handlers (the `*_media_route_handler_compiles_in_isolation` legs, through-app + presigned + depth-2 + nested). The probe MIRRORS the templates rather than consuming their output: the emitted registrations' text is held by the `media_pipeline_tests` drift pin, and the document the templates actually emit is compiled by `media_runtime_tests` (builds and boots the generated through-app app, root + nested child). The full per-domain document is not compiled here (it needs the whole app crate: every handler + DTO). Teeth: a probe registering `::bogus`, or `::presign` in through-app mode, fails E0433/E0425 (`__path_*` not found); a schema entry naming a type the module lacks fails E0425. Dropping `PresignRequest` from `components(schemas(...))` does NOT fail compilation (utoipa resolves `request_body` from the annotation) — that half is caught by the probe's derived-shape assertion + the `media_pipeline_tests` text pin |
 | full app (every generator the default plan emits) | `grafeo_e2e_tests -- grafeo_generated_code_compiles` | the whole-tree backstop; failures are not plane-attributable |
 | wrapper binary | `wrapper_compile_tests -- --ignored` | #348 |
@@ -4898,9 +4941,10 @@ cargo test -p codegraph --test profile_smoke_tests
 cargo test -p codegraph --test hurl_contract_tests    # 2, hurl golden + [hurl] manifest coupling
 cargo test -p codegraph --test ifml_auth_setup_tests  # 5, auth.setup/personas/auth specs/journeys/POM
 
-# Media plane runtime gate (#695 Stage 1) — boots RustFS in docker + builds and
-# boots the generated app; needs docker (image pulled), curl >= 8, psql, and the
-# Supabase postgres image. Nightly `ifml-gate.yml`.
+# Media plane runtime gate (#695 Stage 1, #795) — boots RustFS in docker + builds
+# and boots the generated app for the r2 AND s3 provider rows; needs docker
+# (image pulled), curl >= 8, psql, and the Supabase postgres image. CI's
+# `test-ops-integration` job.
 cargo test -p codegraph --test media_runtime_tests -- --ignored --nocapture
 
 # pherolang pin migration gate (node-free, DB-free, <1s): every fixture

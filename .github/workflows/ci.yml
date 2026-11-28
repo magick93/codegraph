@@ -129,6 +129,23 @@ jobs:
         run: cargo test -p codegraph --test service_ops_compile_gate -- --ignored --nocapture
       - name: Run cornucopia hooks runtime pins (issue #518)
         run: cargo test -p codegraph --test hooks_cornucopia_runtime_tests -- --ignored --nocapture
+      # Issue #795 (carried from #695's landing comment): the media plane's
+      # behavioural gate. It boots RustFS (a real S3-compatible server) in
+      # docker, generates + builds + boots the app for BOTH S3-backed provider
+      # rows (`r2` and the generic `s3`), and drives upload / display /
+      # overwrite / remove plus the cross-tenant denials. It needs the
+      # Supabase image this job's service already is (#708).
+      - name: Pull RustFS (media runtime gate's S3 store)
+        run: docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+      - name: Media runtime gate (#695 / #795 — RustFS, r2 + s3)
+        run: cargo test -p codegraph --test media_runtime_tests -- --ignored --nocapture
+      - name: Upload media runtime gate logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: media-runtime-logs
+          path: /tmp/opencode/ws695-media-runtime/logs/
+          if-no-files-found: ignore
       - name: Cornucopia include runtime pin (issue #781 P1)
         run: cargo test -p codegraph --test cornucopia_include_runtime_tests -- --ignored --nocapture
       - name: SQLSTATE error mapping runtime pin (issue #828 / the #810 diagnosis)

@@ -14,10 +14,14 @@
 //! migrate a per-run database, boot the emitted axum server, drive it over
 //! HTTP, and prove outcomes from BOTH sides (Postgres rows + bucket objects).
 //!
-//! **Why `provider = "r2"` and not `"s3"`:** the R2 adapter IS the S3
-//! adapter (path-style SigV4 over `MediaHttp`); Stage 1 validates it against a
-//! generic store before the `s3` provider variant exists. Two env details are
-//! load-bearing and each was a trap:
+//! **Both S3-backed provider rows (issue #795):** the gate runs every leg
+//! twice over the SAME RustFS server — once as `provider = "r2"` (the
+//! committed fixture, endpoint/region from the environment) and once as the
+//! generic `provider = "s3"` (the fixture patched to `[media.s3] endpoint +
+//! region` pointing at RustFS, each in its own bucket; only credentials ride
+//! the environment, so the generation-baked store is what is proven). The
+//! store is config, so one server exercises both rows. For the r2 leg two env
+//! details are load-bearing and each was a trap:
 //!
 //! - `R2_S3_ENDPOINT` points the adapter at RustFS (no `R2_ACCOUNT_ID`),
 //! - `R2_S3_REGION=us-east-1` — RustFS VERIFIES the SigV4 credential scope,
@@ -128,6 +132,8 @@ const RUSTFS_ACCESS_KEY: &str = "rustfsadmin";
 const RUSTFS_SECRET_KEY: &str = "rustfsadmin";
 const RUSTFS_REGION: &str = "us-east-1";
 const BUCKET: &str = "media-runtime";
+/// The generic `provider = "s3"` leg's bucket (issue #795).
+const S3_BUCKET: &str = "media-runtime-s3";
 
 /// Wildcard scopes: this gate is about the MEDIA plane's tenancy, not about
 /// the API-key scope plane (`authz_contract` owns that). Every key may act on
@@ -204,13 +210,13 @@ fn write_profiles(dir: &Path) -> PathBuf {
 
 /// Generate the fixture with the CURRENT generators into `output`. The mox
 /// model is the primary source; no JSON schemas, no classifier.
-async fn generate(profiles: &Path, output: &Path) -> PathBuf {
+async fn generate(profiles: &Path, output: &Path, config_path: &Path) -> PathBuf {
     let fixture = fixture_dir();
     let mox = fixture.join("media.mox");
     codegraph::driver::run(codegraph::driver::RunArgs {
         schemas: None,
         classifier: None,
-        config_path: &fixture.join("domains.toml"),
+        config_path,
         output,
         extension_points_path: None,
         integration_manifests: &[],
@@ -260,6 +266,10 @@ fn docker(args: &[&str]) -> Result<String, String> {
 struct RustFs {
     name: String,
     port: u16,
+    /// The bucket the current provider leg targets (issue #795: each
+    /// provider row gets its own bucket on the SAME server, so the s3 legs
+    /// start from an empty store).
+    bucket: String,
 }
 
 impl RustFs {
@@ -291,7 +301,11 @@ impl RustFs {
             &format!("RUSTFS_REGION={RUSTFS_REGION}"),
             RUSTFS_IMAGE,
         ])?;
-        let store = Self { name, port };
+        let store = Self {
+            name,
+            port,
+            bucket: BUCKET.to_string(),
+        };
         println!(
             "gate: RustFS container `{}` booting on 127.0.0.1:{} (image {RUSTFS_IMAGE}, anonymous volumes)",
             store.name, store.port
@@ -376,7 +390,7 @@ impl RustFs {
     /// The app has NO bucket-create path by design (#625 OQ2): the platform
     /// owns buckets. This signed PUT is the gate's platform side.
     fn create_bucket(&self) -> Result<(), String> {
-        let (status, body) = self.s3("PUT", &format!("/{BUCKET}"), &[])?;
+        let (status, body) = self.s3("PUT", &format!("/{}", self.bucket), &[])?;
         if status != 200 {
             return Err(format!(
                 "bucket create answered {status}: {}",
@@ -387,7 +401,7 @@ impl RustFs {
     }
 
     fn get_object(&self, key: &str) -> Result<(u16, Vec<u8>), String> {
-        self.s3("GET", &format!("/{BUCKET}/{key}"), &[])
+        self.s3("GET", &format!("/{}/{key}", self.bucket), &[])
     }
 
     fn stop(&self) {
@@ -767,39 +781,41 @@ async fn create_scoped_api_key(target: &PgTarget, org: &str, name: &str, scopes:
         .unwrap_or_else(|| panic!("create_api_key returned no key: {out}"))
 }
 
-// ── The gate ────────────────────────────────────────────────────────────
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "boots RustFS (docker) + a generated axum app; needs the Supabase postgres image"]
-async fn media_plane_end_to_end_over_rustfs() {
-    fs::create_dir_all(logs_dir()).expect("gate logs dir");
-    println!("gate: logs at {}", logs_dir().display());
-
-    // ── 0. The store, its bucket, and the preflight ─────────────────────
-    //
-    // A 30-second check that localises "is RustFS reachable and are the
-    // credentials/region right" away from "is the generated app right".
-    let rustfs = RustFs::start()
-        .await
-        .unwrap_or_else(|e| panic!("RustFS: {e}"));
-    rustfs
-        .create_bucket()
-        .unwrap_or_else(|e| panic!("RustFS bucket create: {e}"));
+/// One provider row, end to end: generate → migrate → build → boot → every
+/// leg. Issue #795 runs it twice over the SAME RustFS server — `r2` (the
+/// env-configured endpoint) and the generic `s3` (the endpoint and region
+/// baked from `[media.s3]`, no endpoint env at all) — because the store is
+/// config: one server exercises both provider rows.
+async fn run_provider(rustfs: &RustFs, provider: GateProvider) {
     println!(
-        "gate: RustFS ready on {} — signed ListBuckets + bucket `{BUCKET}` created \
-         (creds {RUSTFS_ACCESS_KEY}/…, region {RUSTFS_REGION})",
-        rustfs.endpoint()
+        "gate: ── provider `{}` (bucket `{}`) ──",
+        provider.label(),
+        rustfs.bucket
     );
-
     // ── 1. Generate + migrate ───────────────────────────────────────────
     let profiles = write_profiles(&gate_root().join("fixture"));
+    // ONE app dir for both provider legs: the s3 rebuild reuses every
+    // dependency artifact and recompiles only the app crate.
     let app_dir = gate_root().join("app");
+    let config_path = provider.domains_toml(rustfs);
     // Issue #694: the gate root persists (logs, the fixture), and the app's
     // cargo cache is a sibling (`/tmp/opencode/ws695-target`) — but the
     // generated SOURCE must be regenerated from clean, or a file an older
     // generation emitted is asserted/typechecked as this run's.
     gate_reset::reset_generated_source(&app_dir).expect("reset the generated app dir");
-    generate(&profiles, &app_dir).await;
+    generate(&profiles, &app_dir, &config_path).await;
+    println!(
+        "gate[{}]: generated from {}",
+        provider.label(),
+        config_path.display()
+    );
+    let adapter = app_dir.join(format!("src/media/{}.rs", provider.label()));
+    assert!(
+        adapter.is_file(),
+        "provider `{}` must emit its adapter module {}",
+        provider.label(),
+        adapter.display()
+    );
     let route_module =
         fs::read_to_string(app_dir.join(ROUTE_MODULE)).expect("the media route module must emit");
     assert!(
@@ -879,25 +895,19 @@ async fn media_plane_end_to_end_over_rustfs() {
     )
     .expect("the generated media app must build");
     let database_url = db.db().url();
-    let rustfs_endpoint = rustfs.endpoint();
-    let server = axum_server::boot_server(
-        &bin,
-        &[
-            ("DATABASE_URL", database_url.as_str()),
-            ("SUPABASE_JWT_SECRET", "media-runtime-gate-secret"),
-            ("APP_NAME", "media-runtime-app"),
-            // The R2 adapter's env contract (templates/media/r2.tera). The
-            // REGION is the Stage 0 fix: RustFS verifies the credential scope.
-            ("R2_ACCESS_KEY_ID", RUSTFS_ACCESS_KEY),
-            ("R2_SECRET_ACCESS_KEY", RUSTFS_SECRET_KEY),
-            ("R2_S3_ENDPOINT", rustfs_endpoint.as_str()),
-            ("R2_S3_REGION", RUSTFS_REGION),
-        ],
-        "media-runtime-app",
-        &logs_dir(),
-    )
-    .await
-    .unwrap_or_else(|e| panic!("boot the generated app: {e}"));
+    let adapter_env = provider.adapter_env(rustfs);
+    let env: Vec<(&str, &str)> = [
+        ("DATABASE_URL", database_url.as_str()),
+        ("SUPABASE_JWT_SECRET", "media-runtime-gate-secret"),
+        ("APP_NAME", "media-runtime-app"),
+    ]
+    .into_iter()
+    .into_iter()
+    .chain(adapter_env.iter().map(|(k, v)| (*k, v.as_str())))
+    .collect();
+    let server = axum_server::boot_server(&bin, &env, "media-runtime-app", &logs_dir())
+        .await
+        .unwrap_or_else(|e| panic!("boot the generated app: {e}"));
     let base = format!("http://127.0.0.1:{}", server.port);
     println!("gate: app booted on {base}");
 
@@ -996,12 +1006,121 @@ async fn media_plane_end_to_end_over_rustfs() {
         );
     }
 
-    // ── Cleanup (explicit; ScratchDb/RustFs also guard the panic path) ──
     drop(server);
+    db.cleanup().await;
+    println!("gate[{}]: per-run database dropped", provider.label());
+}
+
+/// The two S3-backed provider rows the gate drives (issue #795).
+#[derive(Debug, Clone, Copy)]
+enum GateProvider {
+    /// `provider = "r2"`: the committed fixture; the endpoint and region ride
+    /// `R2_S3_ENDPOINT` / `R2_S3_REGION` (RustFS verifies the scope, R2's
+    /// `auto` default is rejected there — the Stage 0 fix).
+    R2,
+    /// `provider = "s3"`: the fixture with `[media.s3] endpoint + region`
+    /// pointing at RustFS — ONLY credentials ride the environment, so the
+    /// generation-baked store is what the app talks to.
+    S3,
+}
+
+impl GateProvider {
+    fn label(self) -> &'static str {
+        match self {
+            Self::R2 => "r2",
+            Self::S3 => "s3",
+        }
+    }
+
+    /// The domains.toml this leg generates from.
+    fn domains_toml(self, rustfs: &RustFs) -> PathBuf {
+        let committed = fixture_dir().join("domains.toml");
+        match self {
+            Self::R2 => committed,
+            Self::S3 => {
+                let text = fs::read_to_string(&committed).expect("fixture domains.toml");
+                let patched = text
+                    .replace("provider = \"r2\"", "provider = \"s3\"")
+                    .replace(
+                        &format!("bucket = \"{BUCKET}\""),
+                        &format!("bucket = \"{S3_BUCKET}\""),
+                    )
+                    .replace(
+                        "[domains.assets.media.r2]\nbinding = \"MEDIA_BUCKET\"",
+                        &format!(
+                            "[domains.assets.media.s3]\nendpoint = \"{}\"\nregion = \"{RUSTFS_REGION}\"",
+                            rustfs.endpoint()
+                        ),
+                    );
+                assert!(
+                    patched.contains("provider = \"s3\"")
+                        && patched.contains("[domains.assets.media.s3]")
+                        && !patched.contains("media.r2"),
+                    "the s3 fixture patch must apply cleanly:\n{patched}"
+                );
+                let dir = gate_root().join("fixture-s3");
+                fs::create_dir_all(&dir).expect("s3 fixture dir");
+                let path = dir.join("domains.toml");
+                fs::write(&path, patched).expect("write the s3 domains.toml");
+                path
+            }
+        }
+    }
+
+    /// The adapter's environment contract (templates/media/{r2,s3}.tera).
+    fn adapter_env(self, rustfs: &RustFs) -> Vec<(&'static str, String)> {
+        match self {
+            Self::R2 => vec![
+                ("R2_ACCESS_KEY_ID", RUSTFS_ACCESS_KEY.to_string()),
+                ("R2_SECRET_ACCESS_KEY", RUSTFS_SECRET_KEY.to_string()),
+                ("R2_S3_ENDPOINT", rustfs.endpoint()),
+                ("R2_S3_REGION", RUSTFS_REGION.to_string()),
+            ],
+            // Deliberately NO `S3_ENDPOINT` / `S3_REGION`: the endpoint and
+            // region the app signs with must be the ones `[media.s3]` baked.
+            Self::S3 => vec![
+                ("S3_ACCESS_KEY_ID", RUSTFS_ACCESS_KEY.to_string()),
+                ("S3_SECRET_ACCESS_KEY", RUSTFS_SECRET_KEY.to_string()),
+            ],
+        }
+    }
+}
+
+// ── The gate ────────────────────────────────────────────────────────────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "boots RustFS (docker) + a generated axum app; needs the Supabase postgres image"]
+async fn media_plane_end_to_end_over_rustfs() {
+    fs::create_dir_all(logs_dir()).expect("gate logs dir");
+    println!("gate: logs at {}", logs_dir().display());
+
+    // ── 0. The store, its bucket, and the preflight ─────────────────────
+    //
+    // A 30-second check that localises "is RustFS reachable and are the
+    // credentials/region right" away from "is the generated app right".
+    let mut rustfs = RustFs::start()
+        .await
+        .unwrap_or_else(|e| panic!("RustFS: {e}"));
+    rustfs
+        .create_bucket()
+        .unwrap_or_else(|e| panic!("RustFS bucket create: {e}"));
+    println!(
+        "gate: RustFS ready on {} — signed ListBuckets + bucket `{BUCKET}` created \
+         (creds {RUSTFS_ACCESS_KEY}/…, region {RUSTFS_REGION})",
+        rustfs.endpoint()
+    );
+
+    run_provider(&rustfs, GateProvider::R2).await;
+    // Issue #795: the generic s3 provider over the SAME server, its own bucket.
+    rustfs.bucket = S3_BUCKET.to_string();
+    rustfs
+        .create_bucket()
+        .unwrap_or_else(|e| panic!("RustFS s3 bucket create: {e}"));
+    run_provider(&rustfs, GateProvider::S3).await;
+
+    // ── Cleanup (explicit; ScratchDb/RustFs also guard the panic path) ──
     rustfs.stop();
     println!("gate: RustFS container + its anonymous /data volume removed");
-    db.cleanup().await;
-    println!("gate: per-run database dropped");
     // The build tree stays: deleting it would make every run pay the full
     // dependency build again (report its size instead).
     let size = Command::new("du")
