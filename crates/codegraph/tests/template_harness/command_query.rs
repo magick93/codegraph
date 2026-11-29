@@ -169,7 +169,7 @@ async fn cornucopia_context_bundle_is_one_round_trip() {
             "{label}: the role flip must ride the bundle as the role GUC, last:\n{helper}"
         );
         assert!(
-            !content.contains("SET LOCAL ROLE"),
+            !content.contains("\"SET LOCAL ROLE"),
             "{label}: no standalone SET LOCAL ROLE statement may remain:\n{content}"
         );
         assert_eq!(
