@@ -263,9 +263,12 @@ async fn reingesting_a_case_file_replaces_the_prior_model() {
     let fixture = write_fixture();
     let engine = MockEngine::new();
     for _ in 0..2 {
-        codegraph::ingest::cmmn_ingest::ingest_cmmn_files(&engine, &[fixture.lending_cmmn.clone()])
-            .await
-            .unwrap();
+        codegraph::ingest::cmmn_ingest::ingest_cmmn_files(
+            &engine,
+            std::slice::from_ref(&fixture.lending_cmmn),
+        )
+        .await
+        .unwrap();
     }
     let models = engine.get_case_models().await.unwrap();
     assert_eq!(models.len(), 1, "upsert by source path, no duplicate");
@@ -277,13 +280,16 @@ async fn reingesting_a_case_file_replaces_the_prior_model() {
 async fn deploy_design_binding_names_the_hosting_component() {
     let fixture = write_fixture();
     let engine = MockEngine::new();
-    codegraph::ingest::cmmn_ingest::ingest_cmmn_files(&engine, &[fixture.support_cmmn.clone()])
-        .await
-        .unwrap();
+    codegraph::ingest::cmmn_ingest::ingest_cmmn_files(
+        &engine,
+        std::slice::from_ref(&fixture.support_cmmn),
+    )
+    .await
+    .unwrap();
     let compiled =
         codegraph::ingest::deploy_ingest::read_and_resolve_deploy(&fixture.deploy).unwrap();
     let graph = compiled.graph.expect("the deploy compiles");
-    &engine.ingest_deploy_model(&graph).await.unwrap();
+    engine.ingest_deploy_model(&graph).await.unwrap();
 
     let entries = codegraph_generate::cases::collect_case_entries(&engine)
         .await
@@ -476,7 +482,7 @@ fn cmmn_files_are_part_of_the_graph_cache_inputs() {
         )
         .unwrap()
     };
-    let with = collect(&[cmmn.clone()]);
+    let with = collect(std::slice::from_ref(&cmmn));
     assert!(with.iter().any(|file| file.path.ends_with("lending.cmmn")));
     let before = codegraph::artifact::inputs_hash(&with);
     let without = collect(&[]);
