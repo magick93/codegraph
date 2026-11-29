@@ -1,11 +1,12 @@
-# Media runtime gate fixture (issue #695 Stage 1).
+# Media runtime gate fixture (issue #695 Stage 1, #795 Stage 2).
 #
-# `provider = "r2"` is deliberate: the R2 adapter IS the S3 adapter
-# (`R2_S3_ENDPOINT` + `R2_S3_REGION`), so Stage 1 proves the plane against a
-# real S3 server BEFORE a `provider = "s3"` variant exists. The generated app
-# is booted with `R2_S3_ENDPOINT=http://127.0.0.1:<rustfs port>` and
-# `R2_S3_REGION=us-east-1` (RustFS verifies the SigV4 credential scope; R2's
-# default `auto` is rejected there).
+# The committed shape is the r2 provider row: the app is booted with
+# `R2_S3_ENDPOINT=http://127.0.0.1:<rustfs port>` and `R2_S3_REGION=us-east-1`
+# (RustFS verifies the SigV4 credential scope; R2's default `auto` is rejected
+# there). The gate also derives the generic s3 row from this file
+# (`GateProvider::S3` in media_runtime_tests.rs): the provider line, the bucket
+# and the `[...media.r2]` table are rewritten to a `[...media.s3]` endpoint +
+# region pointing at the same RustFS server.
 [defaults]
 api_version = "v1"
 

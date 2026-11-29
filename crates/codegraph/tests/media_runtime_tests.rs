@@ -14,10 +14,14 @@
 //! migrate a per-run database, boot the emitted axum server, drive it over
 //! HTTP, and prove outcomes from BOTH sides (Postgres rows + bucket objects).
 //!
-//! **Why `provider = "r2"` and not `"s3"`:** the R2 adapter IS the S3
-//! adapter (path-style SigV4 over `MediaHttp`); Stage 1 validates it against a
-//! generic store before the `s3` provider variant exists. Two env details are
-//! load-bearing and each was a trap:
+//! **Both S3-backed provider rows (issue #795):** the gate runs every leg
+//! twice over the SAME RustFS server — once as `provider = "r2"` (the
+//! committed fixture, endpoint/region from the environment) and once as the
+//! generic `provider = "s3"` (the fixture patched to `[media.s3] endpoint +
+//! region` pointing at RustFS, each in its own bucket; only credentials ride
+//! the environment, so the generation-baked store is what is proven). The
+//! store is config, so one server exercises both rows. For the r2 leg two env
+//! details are load-bearing and each was a trap:
 //!
 //! - `R2_S3_ENDPOINT` points the adapter at RustFS (no `R2_ACCOUNT_ID`),
 //! - `R2_S3_REGION=us-east-1` — RustFS VERIFIES the SigV4 credential scope,
@@ -70,6 +74,26 @@ use serde_json::Value;
 use test_framework::axum_server;
 use test_framework::postgres::{GateDb, resolve_base_target};
 use test_framework::process;
+
+/// Print a leg's progress line AND append it to `logs/legs.log`. CI uploads
+/// the logs dir on failure, while stdout is buried under the service-container
+/// output, so the last line of `legs.log` names the leg that was running when
+/// the gate died (the #795 lesson — the panic itself was unreadable from CI).
+macro_rules! leg {
+    ($($arg:tt)*) => {{
+        let line = format!($($arg)*);
+        println!("{line}");
+        let _ = std::fs::create_dir_all(logs_dir());
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(logs_dir().join("legs.log"))
+        {
+            use std::io::Write as _;
+            let _ = writeln!(f, "{line}");
+        }
+    }};
+}
 
 // ── Fixture identities ──────────────────────────────────────────────────
 
@@ -128,6 +152,8 @@ const RUSTFS_ACCESS_KEY: &str = "rustfsadmin";
 const RUSTFS_SECRET_KEY: &str = "rustfsadmin";
 const RUSTFS_REGION: &str = "us-east-1";
 const BUCKET: &str = "media-runtime";
+/// The generic `provider = "s3"` leg's bucket (issue #795).
+const S3_BUCKET: &str = "media-runtime-s3";
 
 /// Wildcard scopes: this gate is about the MEDIA plane's tenancy, not about
 /// the API-key scope plane (`authz_contract` owns that). Every key may act on
@@ -204,13 +230,13 @@ fn write_profiles(dir: &Path) -> PathBuf {
 
 /// Generate the fixture with the CURRENT generators into `output`. The mox
 /// model is the primary source; no JSON schemas, no classifier.
-async fn generate(profiles: &Path, output: &Path) -> PathBuf {
+async fn generate(profiles: &Path, output: &Path, config_path: &Path) -> PathBuf {
     let fixture = fixture_dir();
     let mox = fixture.join("media.mox");
     codegraph::driver::run(codegraph::driver::RunArgs {
         schemas: None,
         classifier: None,
-        config_path: &fixture.join("domains.toml"),
+        config_path,
         output,
         extension_points_path: None,
         integration_manifests: &[],
@@ -260,6 +286,10 @@ fn docker(args: &[&str]) -> Result<String, String> {
 struct RustFs {
     name: String,
     port: u16,
+    /// The bucket the current provider leg targets (issue #795: each
+    /// provider row gets its own bucket on the SAME server, so the s3 legs
+    /// start from an empty store).
+    bucket: String,
 }
 
 impl RustFs {
@@ -291,7 +321,11 @@ impl RustFs {
             &format!("RUSTFS_REGION={RUSTFS_REGION}"),
             RUSTFS_IMAGE,
         ])?;
-        let store = Self { name, port };
+        let store = Self {
+            name,
+            port,
+            bucket: BUCKET.to_string(),
+        };
         println!(
             "gate: RustFS container `{}` booting on 127.0.0.1:{} (image {RUSTFS_IMAGE}, anonymous volumes)",
             store.name, store.port
@@ -376,7 +410,7 @@ impl RustFs {
     /// The app has NO bucket-create path by design (#625 OQ2): the platform
     /// owns buckets. This signed PUT is the gate's platform side.
     fn create_bucket(&self) -> Result<(), String> {
-        let (status, body) = self.s3("PUT", &format!("/{BUCKET}"), &[])?;
+        let (status, body) = self.s3("PUT", &format!("/{}", self.bucket), &[])?;
         if status != 200 {
             return Err(format!(
                 "bucket create answered {status}: {}",
@@ -387,7 +421,7 @@ impl RustFs {
     }
 
     fn get_object(&self, key: &str) -> Result<(u16, Vec<u8>), String> {
-        self.s3("GET", &format!("/{BUCKET}/{key}"), &[])
+        self.s3("GET", &format!("/{}/{key}", self.bucket), &[])
     }
 
     fn stop(&self) {
@@ -767,39 +801,41 @@ async fn create_scoped_api_key(target: &PgTarget, org: &str, name: &str, scopes:
         .unwrap_or_else(|| panic!("create_api_key returned no key: {out}"))
 }
 
-// ── The gate ────────────────────────────────────────────────────────────
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "boots RustFS (docker) + a generated axum app; needs the Supabase postgres image"]
-async fn media_plane_end_to_end_over_rustfs() {
-    fs::create_dir_all(logs_dir()).expect("gate logs dir");
-    println!("gate: logs at {}", logs_dir().display());
-
-    // ── 0. The store, its bucket, and the preflight ─────────────────────
-    //
-    // A 30-second check that localises "is RustFS reachable and are the
-    // credentials/region right" away from "is the generated app right".
-    let rustfs = RustFs::start()
-        .await
-        .unwrap_or_else(|e| panic!("RustFS: {e}"));
-    rustfs
-        .create_bucket()
-        .unwrap_or_else(|e| panic!("RustFS bucket create: {e}"));
-    println!(
-        "gate: RustFS ready on {} — signed ListBuckets + bucket `{BUCKET}` created \
-         (creds {RUSTFS_ACCESS_KEY}/…, region {RUSTFS_REGION})",
-        rustfs.endpoint()
+/// One provider row, end to end: generate → migrate → build → boot → every
+/// leg. Issue #795 runs it twice over the SAME RustFS server — `r2` (the
+/// env-configured endpoint) and the generic `s3` (the endpoint and region
+/// baked from `[media.s3]`, no endpoint env at all) — because the store is
+/// config: one server exercises both provider rows.
+async fn run_provider(rustfs: &RustFs, provider: GateProvider) {
+    leg!(
+        "gate: ── provider `{}` (bucket `{}`) ──",
+        provider.label(),
+        rustfs.bucket
     );
-
     // ── 1. Generate + migrate ───────────────────────────────────────────
     let profiles = write_profiles(&gate_root().join("fixture"));
+    // ONE app dir for both provider legs: the s3 rebuild reuses every
+    // dependency artifact and recompiles only the app crate.
     let app_dir = gate_root().join("app");
+    let config_path = provider.domains_toml(rustfs);
     // Issue #694: the gate root persists (logs, the fixture), and the app's
     // cargo cache is a sibling (`/tmp/opencode/ws695-target`) — but the
     // generated SOURCE must be regenerated from clean, or a file an older
     // generation emitted is asserted/typechecked as this run's.
     gate_reset::reset_generated_source(&app_dir).expect("reset the generated app dir");
-    generate(&profiles, &app_dir).await;
+    generate(&profiles, &app_dir, &config_path).await;
+    println!(
+        "gate[{}]: generated from {}",
+        provider.label(),
+        config_path.display()
+    );
+    let adapter = app_dir.join(format!("src/media/{}.rs", provider.label()));
+    assert!(
+        adapter.is_file(),
+        "provider `{}` must emit its adapter module {}",
+        provider.label(),
+        adapter.display()
+    );
     let route_module =
         fs::read_to_string(app_dir.join(ROUTE_MODULE)).expect("the media route module must emit");
     assert!(
@@ -879,25 +915,18 @@ async fn media_plane_end_to_end_over_rustfs() {
     )
     .expect("the generated media app must build");
     let database_url = db.db().url();
-    let rustfs_endpoint = rustfs.endpoint();
-    let server = axum_server::boot_server(
-        &bin,
-        &[
-            ("DATABASE_URL", database_url.as_str()),
-            ("SUPABASE_JWT_SECRET", "media-runtime-gate-secret"),
-            ("APP_NAME", "media-runtime-app"),
-            // The R2 adapter's env contract (templates/media/r2.tera). The
-            // REGION is the Stage 0 fix: RustFS verifies the credential scope.
-            ("R2_ACCESS_KEY_ID", RUSTFS_ACCESS_KEY),
-            ("R2_SECRET_ACCESS_KEY", RUSTFS_SECRET_KEY),
-            ("R2_S3_ENDPOINT", rustfs_endpoint.as_str()),
-            ("R2_S3_REGION", RUSTFS_REGION),
-        ],
-        "media-runtime-app",
-        &logs_dir(),
-    )
-    .await
-    .unwrap_or_else(|e| panic!("boot the generated app: {e}"));
+    let adapter_env = provider.adapter_env(rustfs);
+    let env: Vec<(&str, &str)> = [
+        ("DATABASE_URL", database_url.as_str()),
+        ("SUPABASE_JWT_SECRET", "media-runtime-gate-secret"),
+        ("APP_NAME", "media-runtime-app"),
+    ]
+    .into_iter()
+    .chain(adapter_env.iter().map(|(k, v)| (*k, v.as_str())))
+    .collect();
+    let server = axum_server::boot_server(&bin, &env, "media-runtime-app", &logs_dir())
+        .await
+        .unwrap_or_else(|e| panic!("boot the generated app: {e}"));
     let base = format!("http://127.0.0.1:{}", server.port);
     println!("gate: app booted on {base}");
 
@@ -911,17 +940,17 @@ async fn media_plane_end_to_end_over_rustfs() {
         r#"[{"entity_type": "not_asset", "entity_id": "*", "action": "*"}]"#,
     )
     .await;
-    run_legs(&base, &target, &rustfs, &key_a, &key_b, &key_scoped_out).await;
+    run_legs(&base, &target, rustfs, &key_a, &key_b, &key_scoped_out).await;
     // Issue #722: the nested (child) media plane — the route the pre-#722
     // handler answered 400 on, and the ownership predicate that keeps it from
     // being an IDOR.
-    run_nested_legs(&base, &target, &rustfs, &key_a, &key_b).await;
+    run_nested_legs(&base, &target, rustfs, &key_a, &key_b).await;
     // Issue #744: the end-to-end soft-deleted-parent leg (#699) — the
     // tier-local pins (plan flag, template SQL, compile) hold or fail
     // independently of the REAL handler behaviour; this leg proves the
     // running app serves nothing for a soft-deleted parent and leaves the
     // reference row + the object intact.
-    run_soft_delete_leg(&base, &target, &rustfs, &key_a).await;
+    run_soft_delete_leg(&base, &target, rustfs, &key_a).await;
     // Issue #701: overwrite-in-place is ENFORCED — concurrent uploads land
     // one row, and a pre-#701 duplicate collapses on re-migrate.
     run_overwrite_enforcement_legs(&base, &target, &key_a, &app_dir.join("migrations")).await;
@@ -990,18 +1019,147 @@ async fn media_plane_end_to_end_over_rustfs() {
             bytes, payload_a,
             "the object is run_legs' re-uploaded payload"
         );
-        println!(
-            "leg soft-delete: parent deleted → display/remove 404, row intact (`{rows}`), bucket 200 + {} bytes",
+        // Restore the parent: the legs that follow (701a's concurrent
+        // uploads) address PARENT_A too, and a still-soft-deleted parent
+        // answers every one of them 404 — the #699 gate doing its job. The
+        // leg must leave the state it found (#744 landed it before #701's
+        // legs, so it had never run ahead of them).
+        psql_exec(
+            target,
+            &format!("UPDATE {PARENT_TABLE} SET deleted_at = NULL WHERE id = '{PARENT_A}';"),
+        )
+        .await
+        .expect("restore the soft-deleted parent row");
+        let restored = display(base, PARENT_A, key_a, "softdel-restored-display");
+        assert_eq!(
+            restored.status,
+            307,
+            "the restored parent serves its media again (got: {})",
+            restored.text()
+        );
+        leg!(
+            "leg soft-delete: parent deleted → display/remove 404, row intact (`{rows}`), bucket 200 + {} bytes; parent restored → 307",
             bytes.len()
         );
     }
 
-    // ── Cleanup (explicit; ScratchDb/RustFs also guard the panic path) ──
     drop(server);
+    db.cleanup().await;
+    println!("gate[{}]: per-run database dropped", provider.label());
+}
+
+/// The two S3-backed provider rows the gate drives (issue #795).
+#[derive(Debug, Clone, Copy)]
+enum GateProvider {
+    /// `provider = "r2"`: the committed fixture; the endpoint and region ride
+    /// `R2_S3_ENDPOINT` / `R2_S3_REGION` (RustFS verifies the scope, R2's
+    /// `auto` default is rejected there — the Stage 0 fix).
+    R2,
+    /// `provider = "s3"`: the fixture with `[media.s3] endpoint + region`
+    /// pointing at RustFS — ONLY credentials ride the environment, so the
+    /// generation-baked store is what the app talks to.
+    S3,
+}
+
+impl GateProvider {
+    fn label(self) -> &'static str {
+        match self {
+            Self::R2 => "r2",
+            Self::S3 => "s3",
+        }
+    }
+
+    /// The domains.toml this leg generates from.
+    fn domains_toml(self, rustfs: &RustFs) -> PathBuf {
+        let committed = fixture_dir().join("domains.toml");
+        match self {
+            Self::R2 => committed,
+            Self::S3 => {
+                let text = fs::read_to_string(&committed).expect("fixture domains.toml");
+                let patched = text
+                    .replace("provider = \"r2\"", "provider = \"s3\"")
+                    .replace(
+                        &format!("bucket = \"{BUCKET}\""),
+                        &format!("bucket = \"{S3_BUCKET}\""),
+                    )
+                    .replace(
+                        "[domains.assets.media.r2]\nbinding = \"MEDIA_BUCKET\"",
+                        &format!(
+                            "[domains.assets.media.s3]\nendpoint = \"{}\"\nregion = \"{RUSTFS_REGION}\"",
+                            rustfs.endpoint()
+                        ),
+                    );
+                assert!(
+                    patched.contains("provider = \"s3\"")
+                        && patched.contains("[domains.assets.media.s3]")
+                        && !patched.contains("[domains.assets.media.r2]"),
+                    "the s3 fixture patch must apply cleanly:\n{patched}"
+                );
+                let dir = gate_root().join("fixture-s3");
+                fs::create_dir_all(&dir).expect("s3 fixture dir");
+                let path = dir.join("domains.toml");
+                fs::write(&path, patched).expect("write the s3 domains.toml");
+                path
+            }
+        }
+    }
+
+    /// The adapter's environment contract (templates/media/{r2,s3}.tera).
+    fn adapter_env(self, rustfs: &RustFs) -> Vec<(&'static str, String)> {
+        match self {
+            Self::R2 => vec![
+                ("R2_ACCESS_KEY_ID", RUSTFS_ACCESS_KEY.to_string()),
+                ("R2_SECRET_ACCESS_KEY", RUSTFS_SECRET_KEY.to_string()),
+                ("R2_S3_ENDPOINT", rustfs.endpoint()),
+                ("R2_S3_REGION", RUSTFS_REGION.to_string()),
+            ],
+            // Deliberately NO `S3_ENDPOINT` / `S3_REGION`: the endpoint and
+            // region the app signs with must be the ones `[media.s3]` baked.
+            Self::S3 => vec![
+                ("S3_ACCESS_KEY_ID", RUSTFS_ACCESS_KEY.to_string()),
+                ("S3_SECRET_ACCESS_KEY", RUSTFS_SECRET_KEY.to_string()),
+            ],
+        }
+    }
+}
+
+// ── The gate ────────────────────────────────────────────────────────────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "boots RustFS (docker) + a generated axum app; needs the Supabase postgres image"]
+async fn media_plane_end_to_end_over_rustfs() {
+    fs::create_dir_all(logs_dir()).expect("gate logs dir");
+    // One leg trail per run (the dir persists across local runs).
+    let _ = fs::remove_file(logs_dir().join("legs.log"));
+    println!("gate: logs at {}", logs_dir().display());
+
+    // ── 0. The store, its bucket, and the preflight ─────────────────────
+    //
+    // A 30-second check that localises "is RustFS reachable and are the
+    // credentials/region right" away from "is the generated app right".
+    let mut rustfs = RustFs::start()
+        .await
+        .unwrap_or_else(|e| panic!("RustFS: {e}"));
+    rustfs
+        .create_bucket()
+        .unwrap_or_else(|e| panic!("RustFS bucket create: {e}"));
+    println!(
+        "gate: RustFS ready on {} — signed ListBuckets + bucket `{BUCKET}` created \
+         (creds {RUSTFS_ACCESS_KEY}/…, region {RUSTFS_REGION})",
+        rustfs.endpoint()
+    );
+
+    run_provider(&rustfs, GateProvider::R2).await;
+    // Issue #795: the generic s3 provider over the SAME server, its own bucket.
+    rustfs.bucket = S3_BUCKET.to_string();
+    rustfs
+        .create_bucket()
+        .unwrap_or_else(|e| panic!("RustFS s3 bucket create: {e}"));
+    run_provider(&rustfs, GateProvider::S3).await;
+
+    // ── Cleanup (explicit; ScratchDb/RustFs also guard the panic path) ──
     rustfs.stop();
     println!("gate: RustFS container + its anonymous /data volume removed");
-    db.cleanup().await;
-    println!("gate: per-run database dropped");
     // The build tree stays: deleting it would make every run pay the full
     // dependency build again (report its size instead).
     let size = Command::new("du")
@@ -1052,7 +1210,7 @@ async fn run_legs(
     let (status, bytes) = rustfs.get_object(&key_a_obj).expect("bucket read");
     assert_eq!(status, 200, "the uploaded object must exist in the bucket");
     assert_eq!(bytes, payload_a, "the bucket holds the uploaded bytes");
-    println!(
+    leg!(
         "leg 1 upload: 200, row `{rows}`, bucket 200 + {} bytes",
         bytes.len()
     );
@@ -1074,7 +1232,7 @@ async fn run_legs(
         signed.text()
     );
     assert_eq!(signed.body, payload_a, "the signed URL returns the bytes");
-    println!(
+    leg!(
         "leg 2 display: 307 → signed GET 200 + {} bytes",
         signed.body.len()
     );
@@ -1098,7 +1256,7 @@ async fn run_legs(
     let (status, bytes) = rustfs.get_object(&key_a_obj).expect("bucket read");
     assert_eq!(status, 200);
     assert_eq!(bytes, payload_b, "the object is the NEW bytes");
-    println!(
+    leg!(
         "leg 3 overwrite: one row, bucket body replaced ({} bytes)",
         bytes.len()
     );
@@ -1110,7 +1268,7 @@ async fn run_legs(
     assert_rows(&rows, "0|||", "remove: the reference row is gone");
     let (status, _) = rustfs.get_object(&key_a_obj).expect("bucket read");
     assert_eq!(status, 404, "remove: the object is gone from the bucket");
-    println!("leg 4 remove: 204, row gone, bucket 404");
+    leg!("leg 4 remove: 204, row gone, bucket 404");
 
     // A holds a row + object again — the cross-tenant legs need something to
     // attack.
@@ -1184,7 +1342,7 @@ async fn run_legs(
         "org A's object survives org B's denied requests"
     );
     assert_eq!(bytes, payload_a, "org A's bytes are unchanged");
-    println!("leg 5a foreign parent: upload/display/remove all 404; A's row + object intact");
+    leg!("leg 5a foreign parent: upload/display/remove all 404; A's row + object intact");
 
     // ── LEG 5b — org B cannot overwrite org A's row ─────────────────────
     //
@@ -1226,7 +1384,7 @@ async fn run_legs(
     let (status, bytes_b) = rustfs.get_object(&key_b_obj).expect("bucket read");
     assert_eq!(status, 200, "org B's own object exists");
     assert_eq!(bytes_b, payload_b, "org B's object holds B's bytes");
-    println!("leg 5b own-parent upload: B scoped to its own key; A untouched");
+    leg!("leg 5b own-parent upload: B scoped to its own key; A untouched");
 
     // ── LEG 5c — org B's OWN row naming org A's object key ──────────────
     //
@@ -1283,7 +1441,7 @@ async fn run_legs(
     )
     .await
     .expect("clear the poisoned row");
-    println!("leg 5c poisoned reference: display/remove 404; A's object + B's row intact");
+    leg!("leg 5c poisoned reference: display/remove 404; A's object + B's row intact");
 
     // ── LEG 6 — 413 / 415 against the corrected contract (#691) ────────
     //
@@ -1326,7 +1484,7 @@ async fn run_legs(
     let (status, bytes) = rustfs.get_object(&key_a_obj).expect("bucket read");
     assert_eq!(status, 200);
     assert_eq!(bytes, payload_a, "413/415 must not rewrite the object");
-    println!("leg 6 413/415: correct statuses + error envelopes; nothing written");
+    leg!("leg 6 413/415: correct statuses + error envelopes; nothing written");
 
     // ── LEG 7 — the session bundle itself (#690's defect class) ─────────
     //
@@ -1365,7 +1523,7 @@ async fn run_legs(
     let (status, bytes) = rustfs.get_object(&key_a_obj).expect("bucket read");
     assert_eq!(status, 200, "org A's object survives the denied calls");
     assert_eq!(bytes, payload_a, "org A's bytes are unchanged");
-    println!("leg 7 scope denial: upload/display/remove 403; row + object intact");
+    leg!("leg 7 scope denial: upload/display/remove 403; row + object intact");
 }
 
 /// Issue #722 — the nested (child-entity) media data path.
@@ -1434,7 +1592,7 @@ async fn run_overwrite_enforcement_legs(
         "1",
         "{UPLOADS} concurrent uploads leave exactly ONE reference row"
     );
-    println!("leg 701a: {UPLOADS} concurrent uploads → one reference row");
+    leg!("leg 701a: {UPLOADS} concurrent uploads → one reference row");
 
     // ── LEG 701b — upgrade: a pre-#701 duplicate collapses on re-migrate ─
     // Recreate the pre-#701 state: no index, two rows for one parent (the
@@ -1497,9 +1655,7 @@ async fn run_overwrite_enforcement_legs(
         index.contains("UNIQUE") && index.contains("(asset_id)"),
         "the unique index on the parent FK exists after re-migrate: {index}"
     );
-    println!(
-        "leg 701b: re-migrate collapsed the duplicate to the newest row; unique index present"
-    );
+    leg!("leg 701b: re-migrate collapsed the duplicate to the newest row; unique index present");
 }
 
 async fn run_nested_legs(base: &str, target: &PgTarget, rustfs: &RustFs, key_a: &str, key_b: &str) {
@@ -1544,7 +1700,7 @@ async fn run_nested_legs(base: &str, target: &PgTarget, rustfs: &RustFs, key_a: 
     let (status, bytes) = rustfs.get_object(&key_a_obj).expect("bucket read");
     assert_eq!(status, 200, "the nested upload lands in the bucket");
     assert_eq!(bytes, payload_a, "the bucket holds the nested bytes");
-    println!("leg N1 nested upload: 200, row `{rows}`");
+    leg!("leg N1 nested upload: 200, row `{rows}`");
 
     // ── LEG N2 — display: 307 → the signed URL returns the bytes ────────
     let r = nested_display(base, PERSON_A1, CONTACT_A1, key_a, "nested-display-a");
@@ -1556,7 +1712,7 @@ async fn run_nested_legs(base: &str, target: &PgTarget, rustfs: &RustFs, key_a: 
         signed.body, payload_a,
         "the signed URL serves the nested bytes"
     );
-    println!("leg N2 nested display: 307 → signed GET 200");
+    leg!("leg N2 nested display: 307 → signed GET 200");
 
     // ── LEG N3 — remove: row gone AND object gone ───────────────────────
     let r = nested_remove(base, PERSON_A1, CONTACT_A1, key_a, "nested-remove-a");
@@ -1565,7 +1721,7 @@ async fn run_nested_legs(base: &str, target: &PgTarget, rustfs: &RustFs, key_a: 
     assert_rows(&rows, "0|||", "nested remove: the child row is gone");
     let (status, _) = rustfs.get_object(&key_a_obj).expect("bucket read");
     assert_eq!(status, 404, "nested remove: the object is gone");
-    println!("leg N3 nested remove: 204, row + object gone");
+    leg!("leg N3 nested remove: 204, row + object gone");
 
     // Re-upload so the cross-tenant legs have something to attack.
     let r = nested_upload(
@@ -1614,7 +1770,7 @@ async fn run_nested_legs(base: &str, target: &PgTarget, rustfs: &RustFs, key_a: 
     let (status, bytes) = rustfs.get_object(&key_a_obj).expect("bucket read");
     assert_eq!(status, 200, "org A's nested object survives");
     assert_eq!(bytes, payload_a, "org A's nested bytes are unchanged");
-    println!("leg N4 nested cross-tenant: upload/display/remove all 404; A intact");
+    leg!("leg N4 nested cross-tenant: upload/display/remove all 404; A intact");
 
     // ── LEG N5 — link mismatch: org A's contact under a DIFFERENT parent ─
     //
@@ -1668,7 +1824,7 @@ async fn run_nested_legs(base: &str, target: &PgTarget, rustfs: &RustFs, key_a: 
         bytes, payload_a,
         "the link-mismatch denials must not rewrite the object"
     );
-    println!("leg N5 nested link mismatch: upload/display/remove all 404; row + object intact");
+    leg!("leg N5 nested link mismatch: upload/display/remove all 404; row + object intact");
 
     // ── LEG N6 — org B's OWN nested record still works ──────────────────
     let r = nested_upload(
@@ -1691,5 +1847,5 @@ async fn run_nested_legs(base: &str, target: &PgTarget, rustfs: &RustFs, key_a: 
     let (status, bytes_b) = rustfs.get_object(&key_b_obj).expect("bucket read");
     assert_eq!(status, 200);
     assert_eq!(bytes_b, payload_b);
-    println!("leg N6 nested own-tenant: B scoped to its own contact key");
+    leg!("leg N6 nested own-tenant: B scoped to its own contact key");
 }

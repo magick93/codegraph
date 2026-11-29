@@ -3855,3 +3855,184 @@ async fn media_upload_upserts_on_the_parent_fk() {
         "the separate clear statement is gone:\n{upload}"
     );
 }
+
+// ── Issue #795: the generic `provider = "s3"` adapter ───────────────────
+
+fn r2_through_app_toml() -> String {
+    format!(
+        "{BASE_TOML}\n[domains.core.media]\nprovider = \"r2\"\nupload_mode = \"through-app\"\nbucket = \"person-media\"\nmax_bytes = 5242880\naccept = [\"image/png\"]\n\n[domains.core.media.r2]\nbinding = \"MEDIA_BUCKET\"\n"
+    )
+}
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The r2 adapter must not move while the S3 core is shared with the s3
+/// adapter (issue #795: "r2 output unchanged"). The pin was captured on the
+/// pre-#795 template; a deliberate r2 change re-blesses it with an
+/// enumerated diff.
+const R2_ADAPTER_SHA256: &str = "54ca090ca8a726a4460210f0931a2d82b395e88f5fa0817de98f875a8e701bb3";
+
+#[tokio::test]
+async fn r2_adapter_output_is_byte_identical() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    let config = parse_domain_config_str(&r2_through_app_toml()).expect("toml");
+    let out = tempfile::tempdir().expect("out dir");
+    let files = run_generator(&engine, &config, out.path())
+        .await
+        .expect("files");
+    let r2_rs = &files
+        .iter()
+        .find(|f| f.path.ends_with("r2.rs"))
+        .expect("r2.rs")
+        .content;
+    assert_eq!(
+        sha256_hex(r2_rs),
+        R2_ADAPTER_SHA256,
+        "the r2 adapter moved:\n{r2_rs}"
+    );
+}
+
+fn s3_toml(mode: &str, s3_table: &str) -> String {
+    format!(
+        "{BASE_TOML}\n[domains.core.media]\nprovider = \"s3\"\nupload_mode = \"{mode}\"\nbucket = \"person-media\"\nmax_bytes = 5242880\naccept = [\"image/png\"]\n\n[domains.core.media.s3]\n{s3_table}\n"
+    )
+}
+
+/// Issue #795: `provider = "s3"` EMITS (the pre-#795 generator hard-errored)
+/// — the generic adapter, the shared SigV4 core under `S3Storage`, the
+/// generation-baked store, and the provider-free hurl contract.
+#[tokio::test]
+async fn s3_plan_emits_the_generic_s3_adapter() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    let config = parse_domain_config_str(&s3_toml(
+        "through-app",
+        "endpoint = \"https://s3.eu-west-1.amazonaws.com/\"\nregion = \"eu-west-1\"",
+    ))
+    .expect("toml");
+    let out = tempfile::tempdir().expect("out dir");
+    let files = run_generator(&engine, &config, out.path())
+        .await
+        .expect("s3 must emit, never the pre-#795 hard error");
+    let mut paths: Vec<String> = files
+        .iter()
+        .map(|f| {
+            f.path
+                .strip_prefix(out.path())
+                .unwrap()
+                .to_string_lossy()
+                .to_string()
+        })
+        .collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![
+            "hurl/09_media.hurl",
+            "src/media/http.rs",
+            "src/media/mod.rs",
+            "src/media/noop.rs",
+            "src/media/s3.rs",
+            "src/media/session.rs",
+        ],
+        "s3 emits its adapter (no r2 module, no migration)"
+    );
+    let get = |stem: &str| {
+        &files
+            .iter()
+            .find(|f| f.path.ends_with(stem))
+            .unwrap_or_else(|| panic!("{stem}"))
+            .content
+    };
+    let s3_rs = get("s3.rs");
+    for fragment in [
+        "pub struct S3Storage",
+        "impl crate::media::MediaStorage for S3Storage",
+        // The baked store (trailing slash normalized away) + region.
+        r#"pub const CONFIGURED_ENDPOINT: &str = "https://s3.eu-west-1.amazonaws.com";"#,
+        r#"const SIGV4_REGION: &str = "eu-west-1";"#,
+        // The runtime overrides + credentials.
+        r#"std::env::var("S3_ENDPOINT")"#,
+        r#"std::env::var("S3_REGION")"#,
+        r#"std::env::var("S3_ACCESS_KEY_ID")"#,
+        r#"std::env::var("S3_SECRET_ACCESS_KEY")"#,
+        r#"std::env::var("S3_PUBLIC_BASE")"#,
+        // The shared core: SigV4 + path-style.
+        "AWS4-HMAC-SHA256",
+        "UNSIGNED-PAYLOAD",
+        "canonical_uri: format!(\"/{}/{}\", self.bucket, crate::media::encode_key(key))",
+        "\"s3 put {} → {} ({})\"",
+    ] {
+        assert!(
+            s3_rs.contains(fragment),
+            "s3 adapter pin: {fragment}\n{s3_rs}"
+        );
+    }
+    for leaked in ["R2_", "r2.cloudflarestorage.com", "R2Storage", "r2 put"] {
+        assert!(
+            !s3_rs.contains(leaked),
+            "no r2 vocabulary in s3.rs: {leaked}"
+        );
+    }
+    assert!(get("mod.rs").contains("pub mod s3;"));
+    let hurl = get("09_media.hurl");
+    assert!(
+        hurl.contains("HTTP 401") && hurl.contains("HTTP 404"),
+        "the static authn/ownership legs ride every provider:\n{hurl}"
+    );
+}
+
+/// The region falls back to `us-east-1` when `[media.s3]` sets none.
+#[tokio::test]
+async fn s3_region_defaults_to_us_east_1() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    let config = parse_domain_config_str(&s3_toml(
+        "presigned",
+        "endpoint = \"http://127.0.0.1:9000\"",
+    ))
+    .expect("toml");
+    let out = tempfile::tempdir().expect("out dir");
+    let files = run_generator(&engine, &config, out.path())
+        .await
+        .expect("files");
+    let s3_rs = &files
+        .iter()
+        .find(|f| f.path.ends_with("s3.rs"))
+        .expect("s3.rs")
+        .content;
+    assert!(
+        s3_rs.contains(r#"const SIGV4_REGION: &str = "us-east-1";"#),
+        "{s3_rs}"
+    );
+    assert!(s3_rs.contains(r#"CONFIGURED_ENDPOINT: &str = "http://127.0.0.1:9000";"#));
+}
+
+/// The scaffold wires the s3 adapter into the AppState slot through the
+/// SAME constructor signature as r2 (`from_env(http, bucket, public, ttl)`).
+#[tokio::test]
+async fn s3_media_slot_constructs_s3_storage() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    let config = parse_domain_config_str(&s3_toml(
+        "through-app",
+        "endpoint = \"https://s3.example.com\"",
+    ))
+    .expect("toml");
+    let out = tempfile::tempdir().expect("out dir");
+    let files = run_scaffold(&engine, &config, out.path())
+        .await
+        .expect("scaffold");
+    let server_rs = scaffold_file(&files, out.path(), "src/server.rs");
+    assert!(
+        server_rs.contains("crate::media::s3::S3Storage::from_env("),
+        "the media slot constructs the s3 adapter:\n{server_rs}"
+    );
+}

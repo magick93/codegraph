@@ -109,13 +109,19 @@ fn default_presign_ttl() -> u64 {
     900
 }
 
+/// The generic S3-compatible store (issue #795): any path-style SigV4 store
+/// (AWS S3, RustFS, MinIO, Ceph, Garage, …) is a config endpoint, never a new
+/// provider variant.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct S3MediaConfig {
-    /// None = the AWS_REGION env decides at runtime.
+    /// SigV4 credential-scope region, baked as the adapter default. The
+    /// runtime `S3_REGION` env overrides it; absent both, `us-east-1`.
     #[serde(default)]
     pub region: Option<String>,
-    /// Self-host / MinIO endpoint. None = the AWS SDK default resolution.
+    /// Absolute `http(s)://` endpoint (REQUIRED for `provider = "s3"`; the
+    /// adapter speaks path-style `{endpoint}/{bucket}/{key}`). Baked as the
+    /// adapter default; the runtime `S3_ENDPOINT` env overrides it.
     #[serde(default)]
     pub endpoint: Option<String>,
 }
@@ -250,6 +256,47 @@ impl MediaConfig {
                 "media.s3 table present but provider = \"{}\"",
                 self.provider.as_str()
             )));
+        }
+        if self.provider == MediaProvider::S3 {
+            let endpoint = self
+                .s3
+                .as_ref()
+                .and_then(|s| s.endpoint.as_deref())
+                .map(str::trim)
+                .unwrap_or_default();
+            if endpoint.is_empty() {
+                return Err(DomainConfigError::Invalid(
+                    "provider = \"s3\" requires media.s3.endpoint (the absolute http(s):// URL \
+                     of the S3-compatible store, e.g. \"https://s3.us-east-1.amazonaws.com\")"
+                        .to_string(),
+                ));
+            }
+            let host = endpoint
+                .strip_prefix("https://")
+                .or_else(|| endpoint.strip_prefix("http://"))
+                .map(|h| h.trim_end_matches('/'))
+                .unwrap_or_default();
+            // The endpoint is baked into a generated Rust string constant:
+            // only the URL authority alphabet is accepted (no quotes,
+            // backslashes, whitespace, query or fragment).
+            let authority_char = |c: char| c.is_ascii_alphanumeric() || "-._:[]@%".contains(c);
+            if host.is_empty() || host.contains('/') || !host.chars().all(authority_char) {
+                return Err(DomainConfigError::Invalid(format!(
+                    "media.s3.endpoint must be an absolute http(s):// URL with no path \
+                     (path-style addressing appends /{{bucket}}/{{key}}): {endpoint:?}"
+                )));
+            }
+            if let Some(region) = self.s3.as_ref().and_then(|s| s.region.as_deref())
+                && (region.is_empty()
+                    || !region
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            {
+                return Err(DomainConfigError::Invalid(format!(
+                    "media.s3.region must be a non-empty region token (letters, digits, '-', \
+                     '_'): {region:?}"
+                )));
+            }
         }
         if self.provider == MediaProvider::R2 {
             let r2 = self.r2.as_ref().ok_or_else(|| {
@@ -416,6 +463,67 @@ mod tests {
         let toml = base_toml("supabase", "client-direct") + "\nkey_template = \"\"\n";
         let err = parse_domain_config_str(&toml).unwrap_err().to_string();
         assert!(err.contains("key_template"), "{err}");
+    }
+
+    // ── issue #795: provider "s3" requires an absolute endpoint ──────────
+
+    #[test]
+    fn s3_without_endpoint_is_error() {
+        let err = parse_domain_config_str(&base_toml("s3", "through-app"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("media.s3.endpoint"), "{err}");
+        let toml =
+            base_toml("s3", "through-app") + "\n[domains.core.media.s3]\nregion = \"eu-west-1\"\n";
+        let err = parse_domain_config_str(&toml).unwrap_err().to_string();
+        assert!(err.contains("media.s3.endpoint"), "{err}");
+    }
+
+    #[test]
+    fn s3_endpoint_must_be_absolute_without_a_path() {
+        for bad in [
+            "s3.example.com",
+            "https://",
+            "ftp://s3.example.com",
+            "https://s3.example.com/bucket",
+            "https://s3.example.com?x=1",
+            "https://s3\\\" .com",
+        ] {
+            let toml = base_toml("s3", "through-app")
+                + &format!("\n[domains.core.media.s3]\nendpoint = \"{bad}\"\n");
+            let err = parse_domain_config_str(&toml).unwrap_err().to_string();
+            assert!(err.contains("media.s3.endpoint"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn s3_with_endpoint_parses() {
+        for good in [
+            "https://s3.us-east-1.amazonaws.com",
+            "http://127.0.0.1:9000/",
+        ] {
+            let toml = base_toml("s3", "presigned")
+                + &format!(
+                    "\n[domains.core.media.s3]\nendpoint = \"{good}\"\nregion = \"us-east-1\"\n"
+                );
+            let cfg = parse_domain_config_str(&toml).expect(good);
+            let s3 = cfg.domains["core"]
+                .media
+                .as_ref()
+                .unwrap()
+                .s3
+                .as_ref()
+                .unwrap();
+            assert_eq!(s3.endpoint.as_deref(), Some(good));
+        }
+    }
+
+    #[test]
+    fn s3_empty_region_is_error() {
+        let toml = base_toml("s3", "through-app")
+            + "\n[domains.core.media.s3]\nendpoint = \"https://s3.example.com\"\nregion = \" \"\n";
+        let err = parse_domain_config_str(&toml).unwrap_err().to_string();
+        assert!(err.contains("media.s3.region"), "{err}");
     }
 
     // ── the vocabulary KAT (ChartKind precedent) ─────────────────────────

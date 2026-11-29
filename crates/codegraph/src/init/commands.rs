@@ -1845,6 +1845,17 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
             let Some(media) = &entry.media else {
                 continue;
             };
+            // Issue #795: a plain-http s3 endpoint ships credentials-signed
+            // requests (and the bytes) in clear text. Fine for a loopback
+            // dev store; anything else is a WARN, never silent.
+            if let Some(endpoint) = codegraph_generate::media::plan::insecure_s3_endpoint(media) {
+                soft_warnings += 1;
+                println!(
+                    "WARN media — {name}: media.s3.endpoint {endpoint:?} is plain http:// on a \
+                     non-loopback host — object bytes and signed requests travel unencrypted"
+                );
+                println!("     hint: use an https:// endpoint outside local development");
+            }
             match codegraph_generate::media::plan::validate_media_matrix_and_template(name, media) {
                 Ok(()) => println!(
                     "INFO media — {name}: {} / {} (bucket \"{}\")",

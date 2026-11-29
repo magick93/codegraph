@@ -86,6 +86,29 @@ fn r2_presigned_toml() -> String {
     )
 }
 
+/// Issue #795: the generic S3-compatible adapter (`provider = "s3"`), store
+/// endpoint + region baked from `[media.s3]`.
+fn s3_toml() -> String {
+    format!(
+        "{BASE_TOML}\n[domains.core.media.s3]\nendpoint = \"https://s3.us-east-1.amazonaws.com\"\nregion = \"us-east-1\"\n"
+    )
+    .replace(
+        "provider = \"supabase\"\nupload_mode = \"client-direct\"",
+        "provider = \"s3\"\nupload_mode = \"through-app\"",
+    )
+}
+
+/// The PATH-STYLE vector (issue #795): the AWS example credentials, date and
+/// region over a path-style request (`host: s3.amazonaws.com`, canonical URI
+/// `/examplebucket/org/a%20b/x.png` — the bucket in the path and a
+/// multi-segment key through `encode_key`), the shape both S3-backed
+/// adapters actually send. AWS publishes no path-style signature, so the
+/// expected value was computed with an INDEPENDENT implementation (Python's
+/// `hmac`/`hashlib` over the SigV4 algorithm) that reproduces
+/// [`SIGV4_KAT_EXPECTED`] exactly before computing this one.
+const SIGV4_PATH_STYLE_KAT_EXPECTED: &str =
+    "b4fa8ae47a7a52e6047749005129a0acef63e386624e1807dbd15002180567f6";
+
 /// The AWS-published S3 SigV4 GET example (AWS docs "Authenticating
 /// Requests: Using the Authorization Header"). The canonical request below
 /// was verified against the published signature before being pinned.
@@ -459,13 +482,41 @@ async fn r2_plane_compiles_native() {
     );
 }
 
+/// #551 pin (native, issue #795): the generic s3 plane compiles standalone —
+/// the shared SigV4 core under `S3Storage`.
+#[tokio::test]
+async fn s3_plane_compiles_native() {
+    let config: DomainConfig = parse_domain_config_str(&s3_toml()).expect("domains.toml");
+    let files = emit_media_plane(&config).await;
+    assert!(files.contains_key("s3"), "the s3 adapter must emit");
+    assert!(!files.contains_key("r2"), "an s3 app carries no r2 module");
+    let deps = format!(
+        "{CORE_DEPS}\n{SIG_DEPS}\n{SEA_ORM_DEPS}\nreqwest = {{ version = \"0.12\", default-features = false, features = [\"rustls-tls\"] }}\n"
+    );
+    let (ok, stdout, stderr) = run_cargo(
+        "media_s3_pin",
+        &deps,
+        &files,
+        None,
+        &["check", "--all-targets"],
+    );
+    assert!(
+        ok,
+        "the emitted s3 plane must compile standalone:\n{stdout}\n{stderr}"
+    );
+}
+
 /// Issue #632 wasm32 leg: the plane compiles for wasm32-unknown-unknown
 /// with NO reqwest — `http.rs` cfg-folds to empty and the adapter speaks
 /// the `MediaHttp` seam. (Run for BOTH adapters; the claim belongs to the
 /// adapter that claims wasm per the #551 documentation rule.)
 #[tokio::test]
 async fn media_plane_compiles_on_wasm32_without_an_http_dependency() {
-    for (label, config_str) in [("supabase", BASE_TOML.to_string()), ("r2", r2_toml())] {
+    for (label, config_str) in [
+        ("supabase", BASE_TOML.to_string()),
+        ("r2", r2_toml()),
+        ("s3", s3_toml()),
+    ] {
         let config: DomainConfig = parse_domain_config_str(&config_str).expect("domains.toml");
         let files = emit_media_plane(&config).await;
         // Deliberately NO `SEA_ORM_DEPS` here: `mod.rs` declares the session
@@ -494,11 +545,33 @@ async fn media_plane_compiles_on_wasm32_without_an_http_dependency() {
 /// the AWS-published S3 GET example. A string pin cannot prove a
 /// signature algorithm; running the emitted code can.
 #[tokio::test]
-async fn r2_sigv4_matches_the_published_aws_vector() {
-    let config: DomainConfig = parse_domain_config_str(&r2_toml()).expect("domains.toml");
-    let files = emit_media_plane(&config).await;
+async fn sigv4_core_matches_the_published_and_path_style_vectors() {
+    // Issue #795: the signing core is SHARED by the r2 and s3 adapters
+    // (`media/_s3_core.tera`); the KAT runs over each emitted module so a
+    // provider-specific drift cannot hide behind the other.
+    for (adapter, config_str) in [("r2", r2_toml()), ("s3", s3_toml())] {
+        let config: DomainConfig = parse_domain_config_str(&config_str).expect("domains.toml");
+        let files = emit_media_plane(&config).await;
+        let (virtual_hosted, path_style) = run_sigv4_kat(adapter, &files);
+        assert_eq!(
+            virtual_hosted, SIGV4_KAT_EXPECTED,
+            "{adapter}: the emitted SigV4 core must reproduce the AWS-published signature"
+        );
+        assert_eq!(
+            path_style, SIGV4_PATH_STYLE_KAT_EXPECTED,
+            "{adapter}: the emitted SigV4 core must reproduce the independently computed \
+             path-style signature (bucket in the path, multi-segment key)"
+        );
+    }
+}
+
+/// Extract the adapter's signing core VERBATIM into a scratch binary and run
+/// both vectors. Returns `(virtual_hosted_signature, path_style_signature)`.
+fn run_sigv4_kat(adapter: &str, files: &BTreeMap<String, String>) -> (String, String) {
     let mod_rs = files.get("mod").expect("mod.rs");
-    let r2_rs = files.get("r2").expect("r2 adapter emitted");
+    let adapter_rs = files
+        .get(adapter)
+        .unwrap_or_else(|| panic!("{adapter} adapter emitted"));
     // The KAT crate mirrors the compile-pin layout (lib + module tree) so
     // the adapter's `crate::media::…` paths resolve naturally. The `http`
     // module is dropped (the KAT exercises the signing core, not the
@@ -517,31 +590,74 @@ async fn r2_sigv4_matches_the_published_aws_vector() {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let main_rs = r#"use media_sigv4_kat::media::ADAPTER::{sha256_hex, SigV4Request};
 
-    let main_rs = r#"use media_sigv4_kat::media::r2::{sha256_hex, SigV4Request};
+const SECRET: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+
+fn signature_of(authorization: &str) -> String {
+    authorization
+        .rsplit(',')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches("Signature=")
+        .to_string()
+}
 
 fn main() {
     let empty_hash = sha256_hex(b"");
-    let headers = vec![
-        ("host".to_string(), "examplebucket.s3.amazonaws.com".to_string()),
-        ("range".to_string(), "bytes=0-9".to_string()),
-        ("x-amz-content-sha256".to_string(), empty_hash.clone()),
-        ("x-amz-date".to_string(), "20130524T000000Z".to_string()),
-    ];
+    // 1. The AWS-published virtual-hosted GET example.
     let req = SigV4Request {
         method: "GET",
         canonical_uri: "/test.txt".to_string(),
         canonical_query: String::new(),
-        headers,
+        headers: vec![
+            ("host".to_string(), "examplebucket.s3.amazonaws.com".to_string()),
+            ("range".to_string(), "bytes=0-9".to_string()),
+            ("x-amz-content-sha256".to_string(), empty_hash.clone()),
+            ("x-amz-date".to_string(), "20130524T000000Z".to_string()),
+        ],
+        payload_hash: empty_hash.clone(),
+        date_stamp: "20130524".to_string(),
+        amz_date: "20130524T000000Z".to_string(),
+        region: "us-east-1".to_string(),
+        service: "s3".to_string(),
+    };
+    let authorization = req.authorization("AKIAIOSFODNN7EXAMPLE", SECRET);
+    assert!(
+        authorization.contains("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,Signature="),
+        "authorization header shape: {authorization}"
+    );
+    println!("{}", signature_of(&authorization));
+    // 2. The path-style shape the adapters send: the bucket rides the path
+    //    and the key's separators stay literal (`encode_key`).
+    let path_style = SigV4Request {
+        method: "GET",
+        canonical_uri: format!(
+            "/{}/{}",
+            "examplebucket",
+            media_sigv4_kat::media::encode_key("org/a b/x.png")
+        ),
+        canonical_query: String::new(),
+        headers: vec![
+            ("host".to_string(), "s3.amazonaws.com".to_string()),
+            ("x-amz-content-sha256".to_string(), empty_hash.clone()),
+            ("x-amz-date".to_string(), "20130524T000000Z".to_string()),
+        ],
         payload_hash: empty_hash,
         date_stamp: "20130524".to_string(),
         amz_date: "20130524T000000Z".to_string(),
         region: "us-east-1".to_string(),
         service: "s3".to_string(),
     };
-    println!("{}", req.authorization("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"));
+    assert_eq!(path_style.canonical_uri, "/examplebucket/org/a%20b/x.png");
+    println!(
+        "{}",
+        signature_of(&path_style.authorization("AKIAIOSFODNN7EXAMPLE", SECRET))
+    );
 }
-"#;
+"#
+    .replace("ADAPTER", adapter);
     let scratch = tempfile::tempdir().expect("scratch crate dir");
     let root = scratch.path();
     fs::create_dir_all(root.join("src").join("media")).expect("src/media");
@@ -559,7 +675,11 @@ fn main() {
         files.get("noop").expect("noop.rs"),
     )
     .expect("media/noop.rs");
-    fs::write(root.join("src").join("media").join("r2.rs"), r2_rs).expect("media/r2.rs");
+    fs::write(
+        root.join("src").join("media").join(format!("{adapter}.rs")),
+        adapter_rs,
+    )
+    .expect("media adapter");
     fs::write(root.join("src").join("main.rs"), main_rs).expect("main.rs");
     let out = Command::new("cargo")
         .current_dir(root)
@@ -569,26 +689,16 @@ fn main() {
         .expect("cargo run must work");
     assert!(
         out.status.success(),
-        "KAT binary must run:\n{}\n{}",
+        "{adapter} KAT binary must run:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let authorization = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(
-        authorization.contains("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,Signature="),
-        "authorization header shape: {authorization}"
-    );
-    let signature = authorization
-        .rsplit(',')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .trim_start_matches("Signature=")
-        .to_string();
-    assert_eq!(
-        signature, SIGV4_KAT_EXPECTED,
-        "the emitted SigV4 core must reproduce the AWS-published signature"
-    );
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut lines = stdout.lines().map(str::to_string);
+    (
+        lines.next().unwrap_or_default(),
+        lines.next().unwrap_or_default(),
+    )
 }
 
 /// Issue #695 Stage 1's first finding, pinned node-free: the SigV4 canonical
@@ -600,23 +710,26 @@ fn main() {
 /// cannot see this (its path is one segment); this pin is the string tripwire
 /// and the runtime gate owns the behaviour.
 #[tokio::test]
-async fn r2_adapter_keeps_object_key_separators_in_the_canonical_uri() {
-    let config: DomainConfig = parse_domain_config_str(&r2_toml()).expect("domains.toml");
-    let files = emit_media_plane(&config).await;
-    let r2_rs = files.get("r2").expect("r2 adapter emitted");
-    let separator_safe =
-        "canonical_uri: format!(\"/{}/{}\", self.bucket, crate::media::encode_key(key))";
-    assert_eq!(
-        r2_rs.matches(separator_safe).count(),
-        2,
-        "BOTH the header-signed path (`s3_request`) and the presigned path must build a \
+async fn s3_backed_adapters_keep_object_key_separators_in_the_canonical_uri() {
+    // Issue #795: both S3-backed adapters share the core — pin each.
+    for (adapter, config_str) in [("r2", r2_toml()), ("s3", s3_toml())] {
+        let config: DomainConfig = parse_domain_config_str(&config_str).expect("domains.toml");
+        let files = emit_media_plane(&config).await;
+        let r2_rs = files.get(adapter).expect("adapter emitted");
+        let separator_safe =
+            "canonical_uri: format!(\"/{}/{}\", self.bucket, crate::media::encode_key(key))";
+        assert_eq!(
+            r2_rs.matches(separator_safe).count(),
+            2,
+            "BOTH the header-signed path (`s3_request`) and the presigned path must build a \
          path-style canonical URI with literal key separators:\n{r2_rs}"
-    );
-    assert!(
-        !r2_rs.contains("canonical_uri: format!(\"/{}/{}\", self.bucket, uri_encode"),
-        "the canonical URI must not percent-encode `/` in the object key (403 \
+        );
+        assert!(
+            !r2_rs.contains("canonical_uri: format!(\"/{}/{}\", self.bucket, uri_encode"),
+            "the canonical URI must not percent-encode `/` in the object key (403 \
          SignatureDoesNotMatch on any store that verifies the scope):\n{r2_rs}"
-    );
+        );
+    }
 }
 
 /// Teeth (à la #550): the pin must reject a broken trait signature — a

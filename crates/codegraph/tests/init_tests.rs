@@ -2500,9 +2500,53 @@ fn doctor_with_media(domains_extra: &str) -> Option<String> {
         graph_reachability: vec![],
     });
     match result {
-        Ok(summary) => Some(format!("ok: {} hard", summary.hard_failures)),
+        Ok(summary) => Some(format!(
+            "ok: {} hard, {} soft",
+            summary.hard_failures, summary.soft_warnings
+        )),
         Err(e) => Some(format!("{e}")),
     }
+}
+
+fn s3_media(endpoint_line: &str) -> String {
+    format!(
+        "\n[domains.common.media]\nprovider = \"s3\"\nupload_mode = \"through-app\"\nbucket = \"b\"\nmax_bytes = 1000\naccept = [\"image/png\"]\n\n[domains.common.media.s3]\n{endpoint_line}\n"
+    )
+}
+
+fn soft_count(out: &str) -> usize {
+    out.rsplit(", ")
+        .next()
+        .and_then(|t| t.strip_suffix(" soft"))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("doctor summary shape: {out}"))
+}
+
+/// Issue #795: `provider = "s3"` requires an endpoint (hard), and a plain
+/// `http://` endpoint WARNs off loopback (soft — never on a local store).
+#[test]
+fn doctor_validates_the_s3_endpoint() {
+    let missing = doctor_with_media(&s3_media("region = \"us-east-1\"")).unwrap();
+    assert!(
+        !missing.starts_with("ok: 0 hard"),
+        "s3 without an endpoint must hard-fail doctor: {missing}"
+    );
+    let https = doctor_with_media(&s3_media("endpoint = \"https://s3.example.com\"")).unwrap();
+    assert!(https.starts_with("ok: 0 hard"), "{https}");
+    let loopback = doctor_with_media(&s3_media("endpoint = \"http://127.0.0.1:9000\"")).unwrap();
+    assert!(loopback.starts_with("ok: 0 hard"), "{loopback}");
+    let remote = doctor_with_media(&s3_media("endpoint = \"http://s3.internal:9000\"")).unwrap();
+    assert!(remote.starts_with("ok: 0 hard"), "{remote}");
+    assert_eq!(
+        soft_count(&loopback),
+        soft_count(&https),
+        "loopback http is quiet"
+    );
+    assert_eq!(
+        soft_count(&remote),
+        soft_count(&https) + 1,
+        "plain http off loopback is exactly one WARN: {remote} vs {https}"
+    );
 }
 
 #[test]

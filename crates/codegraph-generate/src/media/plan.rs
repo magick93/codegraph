@@ -134,7 +134,74 @@ pub fn validate_media_provider_consistency(config: &DomainConfig) -> Result<(), 
             _ => {}
         }
     }
+    // Issue #795: the s3 adapter bakes ONE endpoint + region into the app
+    // (one store per app, v1 — the provider rule, one level down). Domains
+    // that disagree would silently share whichever came first.
+    let mut first_store: Option<(&str, S3Store<'_>)> = None;
+    for (name, entry) in &config.domains {
+        let Some(media) = &entry.media else {
+            continue;
+        };
+        if media.provider != codegraph_config::MediaProvider::S3 {
+            continue;
+        }
+        let store = s3_store(media);
+        match &first_store {
+            None => first_store = Some((name.as_str(), store)),
+            Some((first_domain, first)) if *first != store => {
+                return Err(Error::Config(format!(
+                    "media: domains \"{first_domain}\" and \"{name}\" declare different s3 \
+                     stores ({} vs {}) — one store per app in v1; align media.s3.endpoint and \
+                     media.s3.region",
+                    first.describe(),
+                    store.describe()
+                )));
+            }
+            _ => {}
+        }
+    }
     Ok(())
+}
+
+/// The s3 store identity a domain declares: (endpoint, region), normalized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct S3Store<'a> {
+    endpoint: &'a str,
+    region: Option<&'a str>,
+}
+
+impl S3Store<'_> {
+    fn describe(&self) -> String {
+        format!(
+            "endpoint {:?}, region {:?}",
+            self.endpoint,
+            self.region.unwrap_or("<default>")
+        )
+    }
+}
+
+fn s3_store(media: &MediaConfig) -> S3Store<'_> {
+    let s3 = media.s3.as_ref();
+    S3Store {
+        endpoint: s3
+            .and_then(|s| s.endpoint.as_deref())
+            .map(|e| e.trim().trim_end_matches('/'))
+            .unwrap_or_default(),
+        region: s3.and_then(|s| s.region.as_deref()).map(str::trim),
+    }
+}
+
+/// The s3 store the app's adapter bakes (issue #795): the first s3 domain's
+/// `(endpoint, region)` — `validate_media_provider_consistency` guarantees
+/// every s3 domain agrees. Endpoint normalized without a trailing slash.
+pub fn s3_store_settings(config: &DomainConfig) -> Option<(String, Option<String>)> {
+    config.domains.values().find_map(|entry| {
+        let media = entry.media.as_ref()?;
+        (media.provider == codegraph_config::MediaProvider::S3).then(|| {
+            let store = s3_store(media);
+            (store.endpoint.to_string(), store.region.map(str::to_string))
+        })
+    })
 }
 
 /// The media fields that emit HTTP routes for one entity (issue #625 PR-C):
@@ -1050,5 +1117,92 @@ mod tests {
             msg.contains("CountryType > PersonType > ContactType"),
             "the diagnostic names the chain: {msg}"
         );
+    }
+}
+
+/// Issue #795 doctor check: the s3 endpoint when it is plain `http://` on a
+/// NON-loopback host (`localhost`, `*.localhost`, `127.*`, `[::1]` are the
+/// local-development allowance). `None` for https, loopback, or non-s3.
+pub fn insecure_s3_endpoint(media: &MediaConfig) -> Option<String> {
+    if media.provider != codegraph_config::MediaProvider::S3 {
+        return None;
+    }
+    let endpoint = media.s3.as_ref()?.endpoint.as_deref()?.trim();
+    let rest = endpoint.strip_prefix("http://")?;
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    let host = host.to_ascii_lowercase();
+    let loopback = host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "::1"
+        || host.starts_with("127.");
+    (!loopback).then(|| endpoint.to_string())
+}
+
+#[cfg(test)]
+mod s3_store_tests {
+    use super::*;
+    use codegraph_config::config::parse_domain_config_str;
+
+    fn config(domains: &[(&str, &str)]) -> DomainConfig {
+        let mut toml = String::new();
+        for (name, s3) in domains {
+            toml.push_str(&format!(
+                "[domains.{name}]\nlabel = \"{name}\"\nschema_dir = \"{name}\"\npostgres_schema = \"{name}\"\n\n\
+                 [domains.{name}.media]\nprovider = \"s3\"\nupload_mode = \"through-app\"\nbucket = \"b\"\n\
+                 max_bytes = 1000\naccept = [\"image/png\"]\n\n[domains.{name}.media.s3]\n{s3}\n\n"
+            ));
+        }
+        parse_domain_config_str(&toml).expect("toml")
+    }
+
+    #[test]
+    fn s3_domains_must_share_one_store() {
+        let same = config(&[
+            ("a", "endpoint = \"https://s3.example.com\""),
+            ("b", "endpoint = \"https://s3.example.com/\""),
+        ]);
+        validate_media_provider_consistency(&same).expect("one store");
+        assert_eq!(
+            s3_store_settings(&same),
+            Some(("https://s3.example.com".to_string(), None))
+        );
+        let split = config(&[
+            ("a", "endpoint = \"https://s3.example.com\""),
+            ("b", "endpoint = \"https://other.example.com\""),
+        ]);
+        let err = validate_media_provider_consistency(&split)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("different s3 stores"), "{err}");
+        let region = config(&[
+            (
+                "a",
+                "endpoint = \"https://s3.example.com\"\nregion = \"eu-west-1\"",
+            ),
+            ("b", "endpoint = \"https://s3.example.com\""),
+        ]);
+        assert!(validate_media_provider_consistency(&region).is_err());
+    }
+
+    #[test]
+    fn plain_http_warns_only_off_loopback() {
+        for (endpoint, warns) in [
+            ("https://s3.example.com", false),
+            ("http://127.0.0.1:9000", false),
+            ("http://localhost:9000", false),
+            ("http://minio.localhost", false),
+            ("http://[::1]:9000", false),
+            ("http://s3.internal:9000", true),
+            ("http://10.0.0.5:9000", true),
+        ] {
+            let cfg = config(&[("a", &format!("endpoint = \"{endpoint}\""))]);
+            let media = cfg.domains["a"].media.as_ref().unwrap();
+            assert_eq!(insecure_s3_endpoint(media).is_some(), warns, "{endpoint}");
+        }
     }
 }
