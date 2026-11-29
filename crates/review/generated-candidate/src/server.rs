@@ -238,7 +238,9 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 
 
 
+
     let state = crate::app_state::AppState {
+
 
 
         common_code_commands: crate::domain::common::code::command::CodeCommandHandler::new(

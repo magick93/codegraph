@@ -103,13 +103,16 @@ pub fn compile_and_check_ifml(path: &Path) -> Result<IfmlCompiled> {
         );
     }
 
-    let compilation =
-        phero_ifml::compile_ifml_str(&key, &source, &project.imports).map_err(|diags| {
-            Error::IfmlModel {
-                file: key.clone(),
-                reason: render_diags(&diags),
-            }
-        })?;
+    // The IFML compile lowers the gathered domains, and the pinned
+    // compiler's Rune-builtin resolution recurses deeply — run it on the
+    // dedicated compiler thread (see `ingest::compiler_stack`).
+    let compilation = crate::ingest::compiler_stack::with_compiler_stack(|| {
+        phero_ifml::compile_ifml_str(&key, &source, &project.imports)
+    })
+    .map_err(|diags| Error::IfmlModel {
+        file: key.clone(),
+        reason: render_diags(&diags),
+    })?;
 
     // Policy imports come from the entry file's own declarations (the
     // same list the graph policy ingest walks).
@@ -132,7 +135,9 @@ pub fn compile_and_check_ifml(path: &Path) -> Result<IfmlCompiled> {
     // hard-fail; the lint channel (W0150–W0154) rides the compiled artifact
     // as warnings — a linty model still ingests.
     let domains = domain_union(&key, &project.domains)?;
-    let diags = phero_ifml::check_ifml_with_actors(&compilation, domains.as_ref(), &actor_models);
+    let diags = crate::ingest::compiler_stack::with_compiler_stack(|| {
+        phero_ifml::check_ifml_with_actors(&compilation, domains.as_ref(), &actor_models)
+    });
     let (errors, lints): (Vec<_>, Vec<_>) = diags
         .into_iter()
         .partition(|diag| diag.1.severity.is_error());
@@ -143,7 +148,9 @@ pub fn compile_and_check_ifml(path: &Path) -> Result<IfmlCompiled> {
         });
     }
 
-    let manifest = phero_ifml::manifest_ifml(&compilation, &project.imports, domains.as_ref());
+    let manifest = crate::ingest::compiler_stack::with_compiler_stack(|| {
+        phero_ifml::manifest_ifml(&compilation, &project.imports, domains.as_ref())
+    });
     Ok(IfmlCompiled {
         compilation,
         manifest,
@@ -161,14 +168,16 @@ fn domain_union(file: &str, domains: &[(String, String)]) -> Result<Option<phero
     if domains.is_empty() {
         return Ok(None);
     }
-    phero_driver::project::compile_domain_union(domains)
-        .map(Some)
-        .map_err(|message| Error::IfmlModel {
-            file: file.to_string(),
-            reason: format!(
-                "the domain union the expression checks bind against cannot be built: {message}"
-            ),
-        })
+    crate::ingest::compiler_stack::with_compiler_stack(|| {
+        phero_driver::project::compile_domain_union(domains)
+    })
+    .map(Some)
+    .map_err(|message| Error::IfmlModel {
+        file: file.to_string(),
+        reason: format!(
+            "the domain union the expression checks bind against cannot be built: {message}"
+        ),
+    })
 }
 
 /// Resolve one import path relative to the importing file's directory.

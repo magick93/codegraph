@@ -295,6 +295,12 @@ pub struct DoctorArgs {
     /// against the resolved BuildPlan topology and the domains.toml
     /// component coverage; error-severity diagnostics are hard failures.
     pub deploy_files: Vec<PathBuf>,
+    /// pherolang .cmmn case files (optional). Compile-verified against
+    /// their imported domains and pre-compiled design/actor/event/decision
+    /// artifacts (the same read+compile the ingest path uses), and their
+    /// engine lowering run; error-severity diagnostics and lowering
+    /// rejections are hard failures.
+    pub cmmn_files: Vec<PathBuf>,
     /// pherolang .ifml interaction-model files (optional). Parse-verified
     /// through the same `phero_ifml::parse_ifml_file` the ingest path uses;
     /// `import "….actor"` statements are resolved read-only through
@@ -412,6 +418,7 @@ fn check_graph_cache(args: &DoctorArgs) -> usize {
         &args.ddd_files,
         &args.evt_files,
         &args.deploy_files,
+        &args.cmmn_files,
         &args.ifml_files,
         &[],
     );
@@ -601,7 +608,7 @@ fn check_mox_files(
         }
     };
     // Union compile: one workspace, diagnostics tagged with their file path.
-    let compilation = phero_driver::compile_files(
+    let compilation = crate::ingest::compiler_stack::compile_files(
         &sources,
         &phero_driver::DomainImports {
             schemas: schema_imports,
@@ -1072,6 +1079,59 @@ fn check_evt_files(evt_files: &[PathBuf]) -> (usize, usize) {
     (hard, soft)
 }
 
+/// Validate `--cmmn-files` for doctor (pherolang#436, issue #873): every
+/// case file compiles against its imported domains and pre-compiled
+/// design/actor/event/decision artifacts through the SAME
+/// read+compile+lower helper the ingest path uses, so doctor and ingest
+/// cannot drift. Error-severity diagnostics, a missing artifact, and a
+/// lowering rejection are hard failures with the per-file rendered output;
+/// warnings count as soft. Returns the (hard_failures, soft_warnings)
+/// contributed.
+fn check_cmmn_files(cmmn_files: &[PathBuf]) -> (usize, usize) {
+    let mut hard = 0;
+    let mut soft = 0;
+    for path in cmmn_files {
+        match crate::ingest::cmmn_ingest::read_and_compile_cmmn(path) {
+            Ok(compiled) => {
+                let rendered = crate::ingest::cmmn_ingest::render_cmmn_diagnostics(&compiled);
+                if !rendered.is_empty() {
+                    println!("{rendered}");
+                }
+                let has_errors = compiled
+                    .diagnostics
+                    .iter()
+                    .any(|(_, diagnostic)| diagnostic.is_error());
+                if has_errors || compiled.model.is_none() {
+                    hard += 1;
+                    println!("FAIL cmmn — {} does not compile", path.display());
+                    println!("     hint: fix the pherolang case-model errors reported above");
+                    continue;
+                }
+                soft += compiled.diagnostics.len();
+                if let Some(model) = &compiled.model {
+                    let plan_items: usize =
+                        model.cases.iter().map(|case| case.plan_items.len()).sum();
+                    println!(
+                        "PASS cmmn — {} compiles ({} case(s), {} plan item(s), {} engine definition(s))",
+                        path.display(),
+                        model.cases.len(),
+                        plan_items,
+                        compiled.definitions.len()
+                    );
+                }
+            }
+            Err(e) => {
+                hard += 1;
+                println!("FAIL cmmn — {e}");
+                println!(
+                    "     hint: check the .cmmn file and its imported domains/designs/decisions"
+                );
+            }
+        }
+    }
+    (hard, soft)
+}
+
 /// Compile the `--deploy-files` plane for doctor (pherolang #49): every
 /// deployment file resolves its imported .ddd designs and .ifml flows and
 /// compiles through the SAME read+resolve+compile helper the ingest path
@@ -1209,7 +1269,7 @@ fn check_extension_points(
                         .map(|t| (p.display().to_string(), t))
                 })
                 .collect();
-            let compilation = phero_driver::compile_files(
+            let compilation = crate::ingest::compiler_stack::compile_files(
                 &sources,
                 &phero_driver::DomainImports {
                     schemas: phero_driver::SchemaImports::new(),
@@ -1573,7 +1633,16 @@ fn check_union_integrity(
         .map(|file| (file.display.clone(), file.model.clone()))
         .collect();
 
-    let diagnostics = phero_driver::check_integrity(&designs, &actors, &events, &deploys, &flows);
+    // The case bucket (pherolang#436, CM6) joins the union sweep: the
+    // gather compiles every `--cmmn-files` entry, so the two case checks
+    // (`X0016`/`X0017`) run over real artifacts.
+    let cases: Vec<(String, phero_ir::cmmn::CmmnModel)> = cross
+        .cases
+        .iter()
+        .map(|file| (file.display.clone(), file.model.clone()))
+        .collect();
+    let diagnostics =
+        phero_driver::check_integrity(&designs, &actors, &events, &deploys, &flows, &cases);
     if diagnostics.is_empty() {
         println!(
             "PASS union integrity — {} design(s), {} actor model(s), {} event contract(s), \
@@ -2090,6 +2159,15 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
         soft_warnings += soft;
     }
 
+    // The .cmmn case plane (pherolang#436, issue #873): compile-verify each
+    // file and run its engine lowering when provided. Not a model-source
+    // check, so it never feeds model_warnings.
+    if !args.cmmn_files.is_empty() {
+        let (hard, soft) = check_cmmn_files(&args.cmmn_files);
+        hard_failures += hard;
+        soft_warnings += soft;
+    }
+
     // The union integrity plane (pherolang #114): the cross-layer lifecycle
     // wiring the per-surface checks above cannot see. Runs over the same
     // compiled artifacts, so a model that passes per-surface can still
@@ -2103,6 +2181,7 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
         &args.ddd_files,
         &args.evt_files,
         &args.deploy_files,
+        &args.cmmn_files,
         &args.ifml_files,
     );
     {
@@ -2406,7 +2485,7 @@ pub fn cmd_add_domain(config_path: &Path, domain_name: &str, rosetta: bool) -> R
         let model_content = super::model_starter::starter_model_mox(&name, &label, "codegraph")
             .map_err(Error::Config)?;
         let mox_rel = format!("model/{name}.mox");
-        let compilation = phero_driver::compile_files(
+        let compilation = crate::ingest::compiler_stack::compile_files(
             &[(mox_rel.clone(), model_content.clone())],
             &phero_driver::DomainImports::default(),
         );
@@ -2509,7 +2588,7 @@ other = "0.1"
         let model = dir.path().join("model/billing.mox");
         assert!(model.is_file(), "add domain must create model/billing.mox");
         let content = fs::read_to_string(&model).unwrap();
-        let compilation = phero_driver::compile_files(
+        let compilation = crate::ingest::compiler_stack::compile_files(
             &[("model/billing.mox".to_string(), content)],
             &phero_driver::DomainImports::default(),
         );

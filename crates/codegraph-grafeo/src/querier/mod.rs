@@ -1,5 +1,6 @@
 mod api_model;
 mod atproto;
+mod case;
 mod charts;
 mod composition;
 mod ddd;
@@ -18,17 +19,18 @@ use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{
     ActionNode, ActorNode, ActorPolicyNode, ApiOperationNode, ApiResourceNode,
-    AtprotoNamespaceNode, CapabilityNode, ChartDefinitionNode, ChartPropertyBinding, CodeList,
-    CollectionNode, CompositeColumn, CompositeRange, CompositionTree, ConditionNode,
-    DataBindingResolution, DddModelGraph, DeployModelGraph, EnumValue, ErrorDefinitionNode,
-    EventNode, EvtModelGraph, Extension, FunctionNode, GrantEdge, HttpEndpointNode,
-    IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode, ModuleDefinitionNode,
-    MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode, NamespaceImport, NamespaceNode,
-    NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate, PermissionNode, Permit,
-    PipelineNode, PolicyNode, PropertyNode, RegulatoryNode, RegulatoryRefRecord, RelationshipNode,
-    RepositoryNode, RuleNode, RuleRefRecord, SchemaClassificationData, SchemaNode,
-    SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode, ViewContainerNode,
-    descendants, topological_namespace_order, topological_order,
+    AtprotoNamespaceNode, CapabilityNode, CaseModelGraph, ChartDefinitionNode,
+    ChartPropertyBinding, CodeList, CollectionNode, CompositeColumn, CompositeRange,
+    CompositionTree, ConditionNode, DataBindingResolution, DddModelGraph, DeployModelGraph,
+    EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, Extension, FunctionNode, GrantEdge,
+    HttpEndpointNode, IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode,
+    ModuleDefinitionNode, MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode,
+    NamespaceImport, NamespaceNode, NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate,
+    PermissionNode, Permit, PipelineNode, PolicyNode, PropertyNode, RegulatoryNode,
+    RegulatoryRefRecord, RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord,
+    SchemaClassificationData, SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode,
+    ViewComponentNode, ViewContainerNode, descendants, topological_namespace_order,
+    topological_order,
 };
 
 use self::query::{query_gql, query_gql_params, query_many, query_many_params};
@@ -780,6 +782,10 @@ impl GraphQuerier for GrafeoEngine {
 
     async fn get_deploy_models(&self) -> Result<Vec<DeployModelGraph>, GraphError> {
         self.query_deploy_models().await
+    }
+
+    async fn get_case_models(&self) -> Result<Vec<CaseModelGraph>, GraphError> {
+        self.query_case_models().await
     }
 
     async fn get_ifml_manifest(&self) -> Result<Option<IfmlManifestNode>, GraphError> {

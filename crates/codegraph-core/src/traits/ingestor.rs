@@ -1,9 +1,9 @@
 use crate::error::GraphError;
 use crate::types::{
     ActionNode, ActorPolicyModel, ApiOperationNode, ApiResourceNode, AtprotoNamespaceNode,
-    ChartDefinitionNode, CodeList, CollectionNode, CompositeColumn, CompositeRange, ConditionNode,
-    DataBindingNode, DddModelGraph, DeployModelGraph, EdgeProperties, EdgeType, EnumValue,
-    ErrorDefinitionNode, EventNode, EvtModelGraph, FunctionNode, HttpEndpointNode,
+    CaseModelGraph, ChartDefinitionNode, CodeList, CollectionNode, CompositeColumn, CompositeRange,
+    ConditionNode, DataBindingNode, DddModelGraph, DeployModelGraph, EdgeProperties, EdgeType,
+    EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, FunctionNode, HttpEndpointNode,
     IfmlManifestNode, IngestStats, InteractionNode, LexiconNode, MembershipNode,
     ModuleDefinitionNode, MoxDomainModel, NamespaceImport, NamespaceNode, ParameterDefinitionNode,
     PermissionNode, PipelineNode, PolicyNode, PropertyNode, RegulatoryEdgeKind, RegulatoryKind,
@@ -229,6 +229,15 @@ pub trait GraphIngestor: Send + Sync {
     /// names kept verbatim; resolution against the declaring file is a
     /// consumer concern, never a graph-plane one.
     async fn ingest_deploy_model(&self, model: &DeployModelGraph) -> Result<(), GraphError>;
+
+    // ── Case plane (pherolang#436, issue #873) ────────────────────────
+
+    /// Ingest one compiled `.cmmn` case artifact: the design imports its
+    /// `execute` bindings resolve through plus the declared cases (each
+    /// carrying its engine-ready `CaseDefinition` JSON lowered at ingest).
+    /// ONE node per source path (the `DeployModel` precedent): a re-ingest
+    /// REPLACES the prior model.
+    async fn ingest_case_model(&self, model: &CaseModelGraph) -> Result<(), GraphError>;
 
     // ── IFML manifest plane (pherolang #118, WS6) ─────────────────────
 

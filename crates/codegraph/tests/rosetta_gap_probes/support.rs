@@ -118,6 +118,7 @@ pub fn driver_args(p: &SchemaProject) -> codegraph::driver::RunArgs<'_> {
         ddd_files: &[],
         evt_files: &[],
         deploy_files: &[],
+        cmmn_files: &[],
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,

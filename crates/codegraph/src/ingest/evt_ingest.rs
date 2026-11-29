@@ -11,13 +11,14 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::ingest::compiler_stack::compile_evt_str;
 use codegraph_config::config::DomainConfig;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{
     EvtChannelNode, EvtCloudEventsNode, EvtDeliveryModeNode, EvtDeliveryPolicyNode, EvtEventField,
     EvtEventNode, EvtModelGraph, EvtSubscriptionNode,
 };
-use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports, compile_evt_str};
+use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports};
 
 use crate::error::{Error, Result};
 use crate::ingest::ddd_ingest::{resolve_with_suffix, short_name};

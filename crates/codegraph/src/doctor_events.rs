@@ -206,8 +206,13 @@ pub fn producer_diagnostics(
     config: &DomainConfig,
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
 ) -> Vec<String> {
-    let (cross, _) =
-        crate::doctor_graph::gather_cross_surface(&args.ddd_files, &args.evt_files, &[], &[]);
+    let (cross, _) = crate::doctor_graph::gather_cross_surface(
+        &args.ddd_files,
+        &args.evt_files,
+        &[],
+        &args.cmmn_files,
+        &[],
+    );
     producer_lines(args, Some(config), &cross, database_target)
 }
 

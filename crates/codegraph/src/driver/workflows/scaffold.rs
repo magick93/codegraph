@@ -61,6 +61,7 @@ pub async fn ingest_classified_model(sources: ScaffoldSources<'_>) -> Result<Cla
         ddd_files: &[],
         evt_files: &[],
         deploy_files: &[],
+        cmmn_files: &[],
         ifml_files: &[],
         openapi_files: &[],
     };

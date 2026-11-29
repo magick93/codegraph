@@ -125,6 +125,8 @@ pub struct UnionGather {
     pub deploys: Vec<GraphFile<DeployModel>>,
     /// `.ifml` interaction-flow artifacts.
     pub flows: Vec<GraphFile<IfmlModel>>,
+    /// `.cmmn` case artifacts (pherolang#436, issue #873).
+    pub cases: Vec<GraphFile<phero_ir::cmmn::CmmnModel>>,
     /// `.mox` files the `.ddd` / `.evt` artifacts import. The doctor
     /// events-producer check builds its scratch graph from these when
     /// `--mox-files` is absent (issue #820 slice a).
@@ -140,6 +142,7 @@ impl UnionGather {
             && self.events.is_empty()
             && self.deploys.is_empty()
             && self.flows.is_empty()
+            && self.cases.is_empty()
     }
 
     /// Whether policy-bearing artifacts are present (the sweeps' input).
@@ -202,10 +205,12 @@ pub fn gather_artifacts(
     ddd_files: &[PathBuf],
     evt_files: &[PathBuf],
     deploy_files: &[PathBuf],
+    cmmn_files: &[PathBuf],
     ifml_files: &[PathBuf],
 ) -> UnionGather {
     let mox = crate::init::commands::read_mox_sources(mox_files);
-    let (cross, _sources) = gather_cross_surface(ddd_files, evt_files, deploy_files, ifml_files);
+    let (cross, _sources) =
+        gather_cross_surface(ddd_files, evt_files, deploy_files, cmmn_files, ifml_files);
     full_gather(&mox, &cross)
 }
 
@@ -218,6 +223,7 @@ pub(crate) fn gather_cross_surface(
     ddd_files: &[PathBuf],
     evt_files: &[PathBuf],
     deploy_files: &[PathBuf],
+    cmmn_files: &[PathBuf],
     ifml_files: &[PathBuf],
 ) -> (UnionGather, std::collections::BTreeMap<String, String>) {
     let mut gather = UnionGather::default();
@@ -347,6 +353,31 @@ pub(crate) fn gather_cross_surface(
                 .map(|(p, _)| normalize_path(Path::new(p))),
         );
         gather.deploys.push(GraphFile::new(
+            compiled.path.clone(),
+            normalize_path(path),
+            imports,
+            model,
+        ));
+    }
+
+    for path in cmmn_files {
+        let compiled = match crate::ingest::cmmn_ingest::read_and_compile_cmmn(path) {
+            Ok(compiled) => compiled,
+            Err(_) => continue,
+        };
+        let Some(model) = compiled.model else {
+            continue;
+        };
+        sources.insert(compiled.path.clone(), compiled.source.clone());
+        for (import_path, import_source) in compiled.sources.iter() {
+            sources.insert(import_path.clone(), import_source.clone());
+        }
+        let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let imports = crate::ingest::cmmn_ingest::scan_case_imports(&compiled.source)
+            .iter()
+            .map(|import| normalize_path(&base_dir.join(&import.path)))
+            .collect();
+        gather.cases.push(GraphFile::new(
             compiled.path.clone(),
             normalize_path(path),
             imports,
@@ -854,7 +885,7 @@ application Payroll {
         .unwrap();
 
         // No flow input ⇒ nothing is bound ⇒ no protected-op warning.
-        let (cross, _) = gather_cross_surface(std::slice::from_ref(&ddd), &[], &[], &[]);
+        let (cross, _) = gather_cross_surface(std::slice::from_ref(&ddd), &[], &[], &[], &[]);
         assert_eq!(cross.designs.len(), 1, "the design must compile");
         assert!(
             protected_op_dead_triggers(&cross).is_empty(),
@@ -901,7 +932,7 @@ action "Unrelated" {
 "#,
         )
         .unwrap();
-        let (cross, _) = gather_cross_surface(&[ddd], &[], &[], &[ifml]);
+        let (cross, _) = gather_cross_surface(&[ddd], &[], &[], &[], &[ifml]);
         assert_eq!(cross.flows.len(), 1, "the flow must compile");
         assert_eq!(
             protected_op_dead_triggers(&cross),

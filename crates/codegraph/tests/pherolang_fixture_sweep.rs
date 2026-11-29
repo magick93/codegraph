@@ -242,6 +242,45 @@ fn sweep_evt() {
     }
 }
 
+/// Compile the `.cmmn` fixtures through the production front door (issue
+/// #873): imports resolved against the fixture's domains and pre-compiled
+/// design/actor/event/decision artifacts, then every case lowered through
+/// the reference lowering.
+fn sweep_cmmn() {
+    let root = fixtures_root();
+    let mut files = Vec::new();
+    collect(&root, &["cmmn"], &mut files);
+    files.sort();
+    assert!(!files.is_empty(), "the fixture tree found no .cmmn files");
+
+    for file in &files {
+        let compiled = codegraph::ingest::cmmn_ingest::read_and_compile_cmmn(file)
+            .unwrap_or_else(|e| panic!("{} must read and compile: {e}", file.display()));
+        let errors: Vec<String> = compiled
+            .diagnostics
+            .iter()
+            .filter(|(_, diagnostic)| diagnostic.is_error())
+            .map(|(path, diagnostic)| format!("{path}: {}", diagnostic.message))
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "pherolang .cmmn fixture {} must compile clean:\n  {}",
+            file.display(),
+            errors.join("\n  ")
+        );
+        let model = compiled
+            .model
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} produced no case artifact", file.display()));
+        assert_eq!(
+            compiled.definitions.len(),
+            model.cases.len(),
+            "{} must lower one engine definition per case",
+            file.display()
+        );
+    }
+}
+
 /// Compile + check the `.ifml` fixtures through the production front door.
 fn sweep_ifml() {
     let root = fixtures_root();
@@ -260,5 +299,6 @@ fn every_fixture_compiles_under_the_pinned_pherolang() {
     sweep_mox();
     sweep_ddd();
     sweep_evt();
+    sweep_cmmn();
     sweep_ifml();
 }

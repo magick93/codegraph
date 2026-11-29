@@ -13,7 +13,7 @@
 //!   persistence path.
 //! - **L3 conformance kit**: executable cases pinning the document format
 //!   (the committed case file lives at
-//!   `tests/fixtures/artifact_kit/graph_document_v16.md`).
+//!   `tests/fixtures/artifact_kit/graph_document_v17.md`).
 
 pub mod kit;
 
@@ -129,6 +129,7 @@ pub fn collect_run_inputs(
     ddd_files: &[std::path::PathBuf],
     evt_files: &[std::path::PathBuf],
     deploy_files: &[std::path::PathBuf],
+    cmmn_files: &[std::path::PathBuf],
     ifml_files: &[std::path::PathBuf],
     openapi_files: &[std::path::PathBuf],
 ) -> Result<Vec<InputFile>, ArtifactError> {
@@ -152,6 +153,7 @@ pub fn collect_run_inputs(
         ddd_files,
         evt_files,
         deploy_files,
+        cmmn_files,
         ifml_files,
         openapi_files,
     ] {

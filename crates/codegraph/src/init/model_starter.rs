@@ -102,7 +102,7 @@ mod tests {
             !content.contains("--classifier"),
             "run hint must not reference --classifier:\n{content}"
         );
-        let compilation = phero_driver::compile_files(
+        let compilation = crate::ingest::compiler_stack::compile_files(
             &[("model/billing.mox".to_string(), content)],
             &phero_driver::DomainImports::default(),
         );

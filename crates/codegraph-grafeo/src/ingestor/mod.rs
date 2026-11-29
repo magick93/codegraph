@@ -19,6 +19,7 @@
 mod edges;
 mod gql;
 mod nodes_authz;
+mod nodes_case;
 mod nodes_chart;
 mod nodes_ddd;
 mod nodes_deploy;
@@ -34,10 +35,10 @@ use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphIngestor;
 use codegraph_core::types::{
     ActionNode, ActorPolicyModel, ApiOperationNode, ApiResourceNode, AtprotoNamespaceNode,
-    ChartDefinitionNode, CodeList, CollectionNode, CompositeColumn, CompositeRange, ConditionKind,
-    ConditionNode, DataBindingNode, DddModelGraph, DeployModelGraph, EdgeProperties, EdgeType,
-    EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, FunctionNode, HttpEndpointNode,
-    IfmlManifestNode, IngestStats, InteractionNode, LexiconNode, MembershipNode,
+    CaseModelGraph, ChartDefinitionNode, CodeList, CollectionNode, CompositeColumn, CompositeRange,
+    ConditionKind, ConditionNode, DataBindingNode, DddModelGraph, DeployModelGraph, EdgeProperties,
+    EdgeType, EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, FunctionNode,
+    HttpEndpointNode, IfmlManifestNode, IngestStats, InteractionNode, LexiconNode, MembershipNode,
     ModuleDefinitionNode, MoxDomainModel, NamespaceImport, NamespaceNode, ParameterDefinitionNode,
     PermissionNode, PipelineNode, PolicyNode, PropertyNode, RegulatoryEdgeKind, RegulatoryKind,
     RegulatoryNode, RegulatoryOwner, RelationshipNode, RepositoryNode, RuleNode, SchemaNode,
@@ -870,6 +871,10 @@ impl GraphIngestor for GrafeoEngine {
 
     async fn ingest_deploy_model(&self, model: &DeployModelGraph) -> Result<(), GraphError> {
         self.insert_deploy_model(model).await
+    }
+
+    async fn ingest_case_model(&self, model: &CaseModelGraph) -> Result<(), GraphError> {
+        self.insert_case_model(model).await
     }
 
     async fn ingest_ifml_manifest(&self, node: &IfmlManifestNode) -> Result<(), GraphError> {

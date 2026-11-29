@@ -1,16 +1,17 @@
 use crate::error::GraphError;
 use crate::types::{
     ActionNode, ActorNode, ActorPolicyNode, ApiOperationNode, ApiResourceNode,
-    AtprotoNamespaceNode, CapabilityNode, ChartDefinitionNode, ChartPropertyBinding, CodeList,
-    CollectionNode, CompositeColumn, CompositeRange, CompositionTree, ConditionNode,
-    DataBindingResolution, DddModelGraph, DeployModelGraph, EnumValue, ErrorDefinitionNode,
-    EventNode, EvtModelGraph, Extension, FunctionNode, GrantEdge, HttpEndpointNode,
-    IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode, ModuleDefinitionNode,
-    MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode, NamespaceImport, NamespaceNode,
-    NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate, PermissionNode, Permit,
-    PipelineNode, PolicyNode, PropertyNode, RegulatoryNode, RegulatoryRefRecord, RelationshipNode,
-    RepositoryNode, RuleNode, RuleRefRecord, SchemaClassificationData, SchemaNode,
-    SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode, ViewContainerNode,
+    AtprotoNamespaceNode, CapabilityNode, CaseModelGraph, ChartDefinitionNode,
+    ChartPropertyBinding, CodeList, CollectionNode, CompositeColumn, CompositeRange,
+    CompositionTree, ConditionNode, DataBindingResolution, DddModelGraph, DeployModelGraph,
+    EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, Extension, FunctionNode, GrantEdge,
+    HttpEndpointNode, IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode,
+    ModuleDefinitionNode, MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode,
+    NamespaceImport, NamespaceNode, NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate,
+    PermissionNode, Permit, PipelineNode, PolicyNode, PropertyNode, RegulatoryNode,
+    RegulatoryRefRecord, RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord,
+    SchemaClassificationData, SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode,
+    ViewComponentNode, ViewContainerNode,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -535,6 +536,15 @@ pub trait GraphQuerier: Send + Sync {
     /// lexicographically), applications/profiles/deployments within each
     /// model by their declaration order.
     async fn get_deploy_models(&self) -> Result<Vec<DeployModelGraph>, GraphError> {
+        Ok(Vec::new())
+    }
+
+    // ── Case plane query method (pherolang#436, issue #873) ────────────
+
+    /// The compiled `.cmmn` case artifacts of the run, whole, in the
+    /// ingest shape: models grouped by `source_path` (sorted
+    /// lexicographically), cases within each model by declaration order.
+    async fn get_case_models(&self) -> Result<Vec<CaseModelGraph>, GraphError> {
         Ok(Vec::new())
     }
 

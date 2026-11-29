@@ -25,7 +25,6 @@ application Orders {
             recordMystery => OrderRepository.save emits OrderMystery;
             recordNote => OrderRepository.save emits OrderNoteRecorded;
             recordQuantity => OrderRepository.save emits OrderLineCounted;
-            duplicate => OrderRepository.save emits OrderPlaced, OrderPlaced;
             changeStatus => OrderRepository.save emits OrderStatusChanged;
             protected archive => OrderRepository.save emits OrderPlaced;
             notify => OrderRepository.findAll emits OrderPlaced;

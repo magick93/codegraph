@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::path::PathBuf;
 
-use phero_driver::{DomainImports, compile_files};
+use crate::ingest::compiler_stack::compile_files;
+use phero_driver::DomainImports;
 
 use crate::error::{Error, Result};
 use crate::ingest::schema_loader::{SchemaEntry, SchemaLoader};

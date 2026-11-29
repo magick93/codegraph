@@ -61,6 +61,7 @@ fn sod_violation_found_across_merged_policies() {
         &[],
         &[],
         &[],
+        &[],
         &[fixture_path("sod.ifml")],
     );
     let model = build_model_from(&gather).expect("graph model builds");
@@ -92,6 +93,7 @@ fn sod_violation_found_across_merged_policies() {
 fn dead_and_monotonicity_found_and_latent_not_reported() {
     let gather = gather_artifacts(
         &[fixture_path("app.mox")],
+        &[],
         &[],
         &[],
         &[],
@@ -148,6 +150,7 @@ fn clean_policy_yields_no_findings() {
         &[],
         &[],
         &[],
+        &[],
         &[fixture_path("clean.ifml")],
     );
     let model = build_model_from(&gather).expect("graph model builds");
@@ -161,7 +164,7 @@ fn clean_policy_yields_no_findings() {
 /// the sweeps have no capabilities to judge.
 #[test]
 fn mox_only_model_analyzes_to_zero_findings() {
-    let gather = gather_artifacts(&[fixture_path("app.mox")], &[], &[], &[], &[]);
+    let gather = gather_artifacts(&[fixture_path("app.mox")], &[], &[], &[], &[], &[]);
     let model = build_model_from(&gather).expect("graph model builds");
     assert!(analyze_sweeps(&model).is_empty());
 }
@@ -177,6 +180,7 @@ fn mox_only_model_analyzes_to_zero_findings() {
 fn analysis_runs_from_the_serialized_artifact_alone() {
     let gather = gather_artifacts(
         &[fixture_path("app.mox")],
+        &[],
         &[],
         &[],
         &[],
@@ -196,6 +200,7 @@ fn analysis_runs_from_the_serialized_artifact_alone() {
 fn committed_artifact_round_trips_through_disk() {
     let gather = gather_artifacts(
         &[fixture_path("app.mox")],
+        &[],
         &[],
         &[],
         &[],
@@ -221,6 +226,7 @@ fn committed_artifact_round_trips_through_disk() {
 fn reachability_reachable_target_is_no_finding() {
     let gather = gather_artifacts(
         &[fixture_path("app.mox")],
+        &[],
         &[],
         &[],
         &[],
@@ -250,6 +256,7 @@ fn reachability_reachable_target_is_no_finding() {
 fn reachability_unreachable_target_is_a_finding() {
     let gather = gather_artifacts(
         &[fixture_path("app.mox")],
+        &[],
         &[],
         &[],
         &[],
@@ -293,6 +300,7 @@ fn unresolvable_reach_reference_is_an_error() {
         &[],
         &[],
         &[],
+        &[],
         &[fixture_path("clean.ifml")],
     );
     let model = build_model_from(&gather).expect("graph model builds");
@@ -331,6 +339,7 @@ fn fail_on_findings_makes_sod_finding_hard() {
         ddd_files: Vec::new(),
         evt_files: Vec::new(),
         deploy_files: Vec::new(),
+        cmmn_files: Vec::new(),
         ifml_files: vec![ifml.clone()],
         extension_points: None,
         fail_on_findings: true,
@@ -376,6 +385,7 @@ fn graph_artifact_mode_needs_no_recompile() {
         &[],
         &[],
         &[],
+        &[],
         &[fixture_path("clean.ifml")],
     );
     let clean_model = build_model_from(&clean_gather).expect("clean model builds");
@@ -393,6 +403,7 @@ fn graph_artifact_mode_needs_no_recompile() {
         ddd_files: Vec::new(),
         evt_files: Vec::new(),
         deploy_files: Vec::new(),
+        cmmn_files: Vec::new(),
         ifml_files: vec![ifml],
         extension_points: None,
         fail_on_findings: true,
@@ -428,6 +439,7 @@ fn emit_graph_writes_the_artifact() {
         ddd_files: Vec::new(),
         evt_files: Vec::new(),
         deploy_files: Vec::new(),
+        cmmn_files: Vec::new(),
         ifml_files: vec![ifml],
         extension_points: None,
         fail_on_findings: false,
@@ -465,6 +477,7 @@ fn doctor_reachability_finding_follows_the_severity_contract() {
         ddd_files: Vec::new(),
         evt_files: Vec::new(),
         deploy_files: Vec::new(),
+        cmmn_files: Vec::new(),
         ifml_files: vec![ifml.clone()],
         extension_points: None,
         fail_on_findings: false,
@@ -514,6 +527,7 @@ fn doctor_malformed_reach_spec_is_a_hard_error() {
         ddd_files: Vec::new(),
         evt_files: Vec::new(),
         deploy_files: Vec::new(),
+        cmmn_files: Vec::new(),
         ifml_files: vec![ifml],
         extension_points: None,
         fail_on_findings: false,

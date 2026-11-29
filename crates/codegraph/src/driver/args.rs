@@ -53,6 +53,12 @@ pub struct RunArgs<'a> {
     /// deployment plane (applications/profiles/deployments). Absent/empty =
     /// no deployment ingest, generators unchanged.
     pub deploy_files: &'a [PathBuf],
+    /// pherolang `.cmmn` case files (pherolang#436, issue #873), compiled
+    /// against their imported `.mox` domains and pre-compiled design /
+    /// actor / event / decision artifacts, with every case lowered to the
+    /// cmmn-rs engine's `CaseDefinition` JSON. Absent/empty = no case
+    /// ingest, generators unchanged.
+    pub cmmn_files: &'a [PathBuf],
     pub ifml_framework: &'a [String],
     /// Optional `ifml-components.toml` mapping IFML components to
     /// handcrafted framework components. Absent = all built-in templates.
@@ -102,6 +108,7 @@ pub fn run_args_field_names() -> Vec<String> {
         ddd_files: empty_paths,
         evt_files: empty_paths,
         deploy_files: empty_paths,
+        cmmn_files: empty_paths,
         ifml_framework: empty_strings,
         ifml_components: None,
         ifml_design_system: None,
@@ -187,6 +194,7 @@ mod tests {
                 "ddd_files",
                 "evt_files",
                 "deploy_files",
+                "cmmn_files",
                 "ifml_framework",
                 "ifml_components",
                 "ifml_design_system",

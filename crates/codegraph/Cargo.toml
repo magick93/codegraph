@@ -61,6 +61,10 @@ sigil-model = { workspace = true }
 sigil-resolve = { workspace = true }
 sigil-syntax = { workspace = true }
 sigil-diag = { workspace = true }
+# The ONE reference lowering from the compiled `CmmnModel` (+ domain model) to
+# the cmmn-rs engine's `CaseDefinition` JSON (issue #873, epic #872 C1). The
+# ingest pass lowers once and the generated case runtime embeds the bytes.
+phero-backend-cmmn = { workspace = true }
 # hotpath-rs performance instrumentation (issues #469/#472): wall-clock timing,
 # alloc, and CPU-sampling signals behind the `hotpath*` features. No-op when off.
 hotpath = { version = "0.28", optional = true }

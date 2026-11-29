@@ -57,6 +57,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::ingest::compiler_stack::compile_files;
 use codegraph_classifier::projection_builder::ProjectionBuilder;
 use codegraph_config::config::DomainConfig;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
@@ -65,7 +66,7 @@ use codegraph_core::types::{
 };
 use codegraph_naming::{escape_rust_keyword, strip_suffix, to_kebab_case, to_snake_case};
 use codegraph_type_contracts::{DddFieldProjection, PgType, RefClassificationKind, TypeExpr};
-use phero_driver::{DomainImports, SchemaImports, compile_files};
+use phero_driver::{DomainImports, SchemaImports};
 use phero_ir::{ClassKind, DefaultValue, FeatureKind, PrimitiveType, TypeRef};
 
 use crate::error::{Error, Result};
