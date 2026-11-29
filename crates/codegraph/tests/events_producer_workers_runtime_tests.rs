@@ -1062,6 +1062,12 @@ async fn producer_events_publish_inside_the_cornucopia_transaction() {
             .env("CARGO_TERM_COLOR", "never")
             .output()
             .map_err(|e| format!("failed to spawn cargo: {e}"))?;
+        // The scratch build cache is dead weight once the run is over; on
+        // CI it is reclaimed so the job's later gates keep their disk (#842:
+        // the ops lane's invariant gate died of ENOSPC behind two more
+        // app-building gates). Locally it survives — a warm re-run stays
+        // warm. The run's output is already captured above.
+        gate_reset::reclaim_build_cache_on_ci(&scratch_target_dir());
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         println!("{}", stdout.lines().filter(|line| line.starts_with("leg ")).collect::<Vec<_>>().join("\n"));

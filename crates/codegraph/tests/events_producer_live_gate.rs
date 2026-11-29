@@ -569,6 +569,10 @@ async fn producer_events_publish_in_the_command_transaction() {
     }
     .await;
 
+    // The app build is dead weight once the gate has run; on CI it is
+    // reclaimed so the job's later gates keep their disk (#842). The logs
+    // live in their own directory and survive.
+    gate_reset::reclaim_build_cache_on_ci(&gate_target_dir());
     db.cleanup().await;
     if let Err(error) = result {
         panic!("events-producer live gate failed: {error}");
