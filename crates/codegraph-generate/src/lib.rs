@@ -23,6 +23,7 @@ pub mod ux;
 
 pub mod api;
 pub mod atproto;
+pub mod cases;
 pub mod charts;
 pub mod cli;
 pub mod db;

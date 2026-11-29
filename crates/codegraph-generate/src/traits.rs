@@ -320,6 +320,7 @@ pub enum GlobalGeneratorKind {
     FunctionsSql,
     MediaStorage,
     MachineKernel,
+    CaseRuntime,
 }
 
 impl GlobalGeneratorKind {
@@ -358,6 +359,7 @@ impl GlobalGeneratorKind {
             Self::PolicyRls => "policy_rls",
             Self::MediaStorage => "media_storage",
             Self::MachineKernel => "machine_kernel",
+            Self::CaseRuntime => "case_runtime",
             Self::LexiconScaffold => "lexicon_scaffold",
             Self::AtprotoClientScaffold => "atproto_client_scaffold",
             Self::AtprotoIdentity => "atproto_identity",

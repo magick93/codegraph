@@ -175,19 +175,11 @@ async fn the_planner_produces_the_documented_sentences_end_to_end() {
         "missing R3 refusal; got: {bodies:#?}"
     );
 
-    // R5 — duplicate emission (both occurrences refused, one line).
-    assert!(
-        bodies.contains(
-            &"event `OrderPlaced` is bound to operation `OrderService.duplicate` more than once \
-              and the conditions can both hold — split the operations or make the conditions \
-              exclusive"
-        ),
-        "missing R5 refusal; got: {bodies:#?}"
-    );
-    assert!(
-        !report.plans.iter().any(|plan| plan.op == "duplicate"),
-        "a duplicate emission must not yield a plan"
-    );
+    // R5 — duplicate emission. Since the a0498bf8 pherolang pin the
+    // compiler rejects a repeated `emits` name in one clause (E0416), so a
+    // COMPILED artifact can never carry the shape; the rule stays as the
+    // stale/hand-built-artifact gate and is unit-pinned on the planner
+    // directly (`r5_duplicate_emission`), the #668 word-table precedent.
 
     // R6 — a `…Changed` fact on a plain patch that cannot write the anchor.
     assert!(
@@ -318,6 +310,7 @@ async fn flag_off_plan_less_run_succeeds_over_a_model_with_refusals() {
         ddd_files: &[fixture("orders.ddd")],
         evt_files: &[fixture("orders.evt")],
         deploy_files: &[],
+        cmmn_files: &[],
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,
@@ -385,6 +378,7 @@ async fn flag_off_output_has_no_publishing_surface() {
         ddd_files: std::slice::from_ref(&ddd),
         evt_files: std::slice::from_ref(&evt),
         deploy_files: &[],
+        cmmn_files: &[],
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,
@@ -439,6 +433,7 @@ async fn flag_on_generates_the_publishing_command_and_handler() {
         ddd_files: std::slice::from_ref(&ddd),
         evt_files: std::slice::from_ref(&evt),
         deploy_files: &[],
+        cmmn_files: &[],
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,
@@ -548,6 +543,7 @@ fn doctor_args(config: &Path, profiles: &Path) -> DoctorArgs {
         ddd_files: vec![fixture("orders.ddd")],
         evt_files: vec![fixture("orders.evt")],
         deploy_files: Vec::new(),
+        cmmn_files: Vec::new(),
         ifml_files: Vec::new(),
         extension_points: None,
         fail_on_findings: false,

@@ -7,17 +7,17 @@ use crate::error::GraphError;
 use crate::traits::GraphQuerier;
 use crate::types::{
     ActionNode, ActorNode, ActorPolicyNode, ApiOperationNode, ApiResourceNode,
-    AtprotoNamespaceNode, CapabilityNode, ChartDefinitionNode, ChartPropertyBinding, CodeList,
-    CollectionNode, CompositeColumn, CompositeRange, CompositionTree, ConditionNode,
-    DataBindingResolution, DddModelGraph, DeployModelGraph, EnumValue, ErrorDefinitionNode,
-    EventNode, EvtModelGraph, Extension, FunctionNode, GrantEdge, HttpEndpointNode,
-    IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode, ModuleDefinitionNode,
-    MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode, NamespaceImport, NamespaceNode,
-    NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate, PermissionNode, Permit,
-    PipelineNode, PolicyNode, PropertyNode, RegulatoryNode, RegulatoryRefRecord, RelationshipNode,
-    RepositoryNode, RuleNode, RuleRefRecord, SchemaClassificationData, SchemaNode,
-    SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode, ViewContainerNode,
-    ref_target_candidate_title,
+    AtprotoNamespaceNode, CapabilityNode, CaseModelGraph, ChartDefinitionNode,
+    ChartPropertyBinding, CodeList, CollectionNode, CompositeColumn, CompositeRange,
+    CompositionTree, ConditionNode, DataBindingResolution, DddModelGraph, DeployModelGraph,
+    EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, Extension, FunctionNode, GrantEdge,
+    HttpEndpointNode, IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode,
+    ModuleDefinitionNode, MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode,
+    NamespaceImport, NamespaceNode, NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate,
+    PermissionNode, Permit, PipelineNode, PolicyNode, PropertyNode, RegulatoryNode,
+    RegulatoryRefRecord, RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord,
+    SchemaClassificationData, SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode,
+    ViewComponentNode, ViewContainerNode, ref_target_candidate_title,
 };
 
 /// Cached codelist-for-property value: `Option<(CodeList, render_as)>`.
@@ -96,6 +96,7 @@ pub struct CachingQuerier<'a> {
     ddd_models_cache: RwLock<Option<Vec<DddModelGraph>>>,
     evt_models_cache: RwLock<Option<Vec<EvtModelGraph>>>,
     deploy_models_cache: RwLock<Option<Vec<DeployModelGraph>>>,
+    case_models_cache: RwLock<Option<Vec<CaseModelGraph>>>,
     /// The IFML manifest, cached INCLUDING its absence (`None` inside =
     /// not yet read; a graph without a manifest node caches `Some(None)` —
     /// the read-compat answer must not re-query per consumer).
@@ -155,6 +156,7 @@ impl<'a> CachingQuerier<'a> {
             ddd_models_cache: RwLock::new(None),
             evt_models_cache: RwLock::new(None),
             deploy_models_cache: RwLock::new(None),
+            case_models_cache: RwLock::new(None),
             ifml_manifest_cache: RwLock::new(None),
             chart_definitions_cache: RwLock::new(None),
             codelists_cache: RwLock::new(None),
@@ -1165,6 +1167,15 @@ impl GraphQuerier for CachingQuerier<'_> {
         }
         let models = self.inner.get_deploy_models().await?;
         *self.deploy_models_cache.write().unwrap() = Some(models.clone());
+        Ok(models)
+    }
+
+    async fn get_case_models(&self) -> Result<Vec<CaseModelGraph>, GraphError> {
+        if let Some(models) = self.case_models_cache.read().unwrap().clone() {
+            return Ok(models);
+        }
+        let models = self.inner.get_case_models().await?;
+        *self.case_models_cache.write().unwrap() = Some(models.clone());
         Ok(models)
     }
 

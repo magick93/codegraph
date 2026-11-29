@@ -11,6 +11,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::ingest::compiler_stack::compile_ddd_str;
 use codegraph_config::config::DomainConfig;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{
@@ -20,7 +21,7 @@ use codegraph_core::types::{
     DddModuleNode, DddPagination, DddParam, DddRepositoryNode, DddRepositoryOperation,
     DddSearchField, DddSearchNode, DddServiceNode, DddServiceOperation, DddTransitionRef,
 };
-use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports, compile_ddd_str};
+use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports};
 
 use crate::error::{Error, Result};
 use crate::ingest::phero_imports::{collect_domains, discover_rosetta_files, scan_sigil_imports};

@@ -27,6 +27,11 @@ pub enum DbPoolMode {
 
 #[derive(Clone)]
 pub struct AppState {
+{%- if has_cases %}
+    /// Embedded case runtime (issue #873): definitions validated at boot,
+    /// executions persisted through the `platform.case_*` store.
+    pub case_runtime: Option<std::sync::Arc<crate::cases::CaseRuntime>>,
+{% endif %}
 {% for domain in domains %}
 {%- if domain.has_manual_functions %}
     /// Hand-owned function provider slot (issues #450/#337): the HTTP

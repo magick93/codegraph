@@ -1,0 +1,34 @@
+# Issue #873 case-runtime fixture profiles.
+#
+# `default` — monolith + sea_orm, the topology the case plane generates for
+#             (workers is a named warning until epic #872 C6 routes the
+#             engine per deployment target).
+
+[profiles.default.meta]
+name = "default"
+version = "1.0.0"
+description = "Case runtime fixture — monolith sea_orm"
+app_name = "case-runtime"
+generator_name = "case-runtime-graph"
+api_title = "Case Runtime API"
+domain_types_crate = "case_runtime_domain_types"
+domain_types_base = "domain-types"
+codegraph_workflow_base = "../../../../../crates/codegraph-workflow"
+type_contracts_base = "../../../../../crates/codegraph-type-contracts"
+
+[profiles.default.features]
+auth = true
+pagination = true
+validation_level = "strict"
+database_target = "postgres"
+persistence_provider = "sea_orm"
+deployment_topology = "monolith"
+dependency_strategy = "path"
+
+[profiles.default.api]
+generators = [
+    "ddl", "sea_orm_entity", "dto", "repository", "command", "query",
+    "handler", "router", "errors", "scaffold", "domain_types_scaffold",
+]
+output = "generated/"
+scripts.post_gen = []

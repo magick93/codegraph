@@ -1,12 +1,13 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::ingest::compiler_stack::compile_actors_str;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{
     ActorNode, ActorPolicyModel, ActorPolicyNode, CapabilityNode, DelegationRecord, GrantEdge,
     NeverBothGroup,
 };
-use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports, compile_actors_str};
+use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports};
 use phero_ifml::IfmlModel;
 use phero_ir::ActorModel;
 

@@ -103,11 +103,18 @@
 /// artifact the machine kernel emitter embeds and validates is exactly
 /// what it silently lacks. Cold re-ingest instead.
 ///
+/// Bumped to 17 for the case plane (pherolang#436, issue #873): a
+/// `:CaseModel` node per compiled `.cmmn` model, carrying the whole
+/// `CaseModelGraph` (the engine-ready `CaseDefinition` JSON included). A
+/// cached graph persisted by a pre-#873 binary carries no case node, so a
+/// warm cache would silently generate an app with no case runtime — cold
+/// re-ingest instead.
+///
 /// Bumped to 16 for grant session kinds (issue #635): the `Grant` edge
 /// gains a nullable `session_kind` prop. A cached graph persisted by a
 /// pre-#635 binary reads every grant as `any` — a `permit human X` would
 /// admit agent sessions (fail-open). Cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 16;
+pub const GRAPH_FORMAT_VERSION: u32 = 17;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -740,6 +747,16 @@ const EVT_NODE_DDL: &[&str] = &[
         )",
 ];
 
+/// Node-type DDL — the case plane (pherolang#436, issue #873): one node per
+/// compiled `.cmmn` model, the whole graph mirror serialized.
+const CASE_NODE_DDL: &[&str] = &[
+    // Case plane (pherolang#436, issue #873): ONE node per `.cmmn` model.
+    "CREATE NODE TYPE IF NOT EXISTS CaseModel (
+            source_path STRING NOT NULL,
+            model_json STRING NOT NULL
+        )",
+];
+
 /// Node-type DDL — deployment plane (pherolang #49) + the IFML manifest singleton (WS6).
 const DEPLOY_NODE_DDL: &[&str] = &[
     // Deployment plane (pherolang #49). ONE node per `.deploy` model (the
@@ -781,6 +798,7 @@ fn node_type_ddl() -> Vec<&'static str> {
         DDD_NODE_DDL,
         EVT_NODE_DDL,
         DEPLOY_NODE_DDL,
+        CASE_NODE_DDL,
     ]
     .concat()
 }

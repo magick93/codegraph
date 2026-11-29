@@ -329,7 +329,24 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     };
 {% endif %}
 
+{% if has_cases %}
+    // Embedded case runtime (issue #873): every compiled `.cmmn` definition
+    // is deserialized and validated at boot — a cmmn-json error or an engine
+    // rejection aborts startup, naming the case (fail fast, never a silently
+    // disabled case plane).
+    let case_runtime = {
+        let database_url = std::env::var("APP_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .map_err(|_| Box::<dyn std::error::Error>::from(
+                "the case runtime requires DATABASE_URL or APP_DATABASE_URL",
+            ))?;
+        Some(std::sync::Arc::new(crate::cases::CaseRuntime::new(database_url)?))
+    };
+{% endif %}
     let state = crate::app_state::AppState {
+{% if has_cases %}
+        case_runtime,
+{% endif %}
 {% for domain in domains %}
 {%- if domain.has_manual_functions %}
         {{ domain.name }}_manual_impls: None,

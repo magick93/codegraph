@@ -102,6 +102,7 @@ fn render<C: serde::Serialize>(template: &str, context: &C, project: &ProjectCon
 /// an empty per-run context is enough.
 fn empty_scaffold_context(has_admin_cli: bool) -> ScaffoldContext {
     ScaffoldContext {
+        has_cases: false,
         app_name: "boot-app".into(),
         domains: vec![],
         grant_schemas: vec!["common".into(), "platform".into()],
@@ -486,6 +487,7 @@ async fn prepared_app() -> Result<&'static PreparedApp, String> {
                 ddd_files: &[],
                 evt_files: &[],
                 deploy_files: &[],
+                cmmn_files: &[],
                 ifml_framework: &[],
                 ifml_components: None,
                 ifml_design_system: None,
@@ -578,6 +580,7 @@ async fn assert_cli_variant_compiles(root: &Path, logs: &Path) -> Result<(), Str
         ddd_files: &[],
         evt_files: &[],
         deploy_files: &[],
+        cmmn_files: &[],
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,

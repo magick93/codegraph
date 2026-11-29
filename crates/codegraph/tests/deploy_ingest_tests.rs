@@ -240,6 +240,7 @@ fn deploy_files_are_part_of_the_graph_cache_inputs() {
         std::slice::from_ref(&deploy),
         &[],
         &[],
+        &[],
     )
     .unwrap();
     assert!(
@@ -268,6 +269,7 @@ fn deploy_files_are_part_of_the_graph_cache_inputs() {
             std::slice::from_ref(&deploy),
             &[],
             &[],
+            &[],
         )
         .unwrap(),
     );
@@ -281,6 +283,7 @@ fn deploy_files_are_part_of_the_graph_cache_inputs() {
         None,
         None,
         &domains_path,
+        &[],
         &[],
         &[],
         &[],

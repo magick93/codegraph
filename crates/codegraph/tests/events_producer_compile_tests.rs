@@ -150,6 +150,7 @@ async fn generated_app_with_events_producer_compiles() {
         ddd_files: &[dir.path().join("payroll.ddd")],
         evt_files: &[dir.path().join("payroll.evt")],
         deploy_files: &[],
+        cmmn_files: &[],
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,

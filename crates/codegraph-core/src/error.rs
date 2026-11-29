@@ -73,6 +73,15 @@ pub enum Error {
         /// error comes from compilation (grouped per file).
         reason: String,
     },
+    #[error("case model error in '{file}': {reason}")]
+    CmmnModel {
+        /// The .cmmn file the error came from.
+        file: String,
+        /// Failure cause, including the rendered pherolang diagnostics when the
+        /// error comes from compilation (grouped per file) or from the
+        /// reference lowering (the engine's named generate-time rejection).
+        reason: String,
+    },
     #[error("ifml model error in '{file}': {reason}")]
     IfmlModel {
         /// The .ifml file the error came from.

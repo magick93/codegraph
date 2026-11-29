@@ -30,6 +30,7 @@ pub(super) fn compute_inputs_hash(
                 sources.ddd_files,
                 sources.evt_files,
                 sources.deploy_files,
+                sources.cmmn_files,
                 sources.ifml_files,
                 sources.openapi_files,
             )

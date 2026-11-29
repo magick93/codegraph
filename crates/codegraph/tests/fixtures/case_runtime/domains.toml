@@ -1,0 +1,15 @@
+# Issue #873 case-runtime fixture domains: one lending domain and one support
+# domain (the pherolang conformance/example cases' own packages), mox-first.
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+api_version = "v1"
+
+[domains.lending]
+label = "Lending"
+schema_dir = "lending"
+postgres_schema = "lending"
+
+[domains.support]
+label = "Support"
+schema_dir = "support"
+postgres_schema = "support"

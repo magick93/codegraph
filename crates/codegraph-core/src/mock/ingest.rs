@@ -586,6 +586,20 @@ impl GraphIngestor for MockEngine {
         Ok(())
     }
 
+    async fn ingest_case_model(&self, model: &CaseModelGraph) -> Result<(), GraphError> {
+        // Upsert by `source_path` — the `:CaseModel` node's unique key, the
+        // grafeo storage contract (models are file-scoped).
+        let mut models = self.case_models.lock().unwrap();
+        match models
+            .iter_mut()
+            .find(|existing| existing.source_path == model.source_path)
+        {
+            Some(existing) => *existing = model.clone(),
+            None => models.push(model.clone()),
+        }
+        Ok(())
+    }
+
     async fn ingest_ifml_manifest(&self, node: &IfmlManifestNode) -> Result<(), GraphError> {
         // Singleton: the run's manifest IS the manifest.
         *self.ifml_manifest.lock().unwrap() = Some(node.clone());

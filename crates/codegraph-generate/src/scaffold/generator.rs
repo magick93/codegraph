@@ -50,6 +50,11 @@ pub struct ScaffoldContext {
     /// byte-identical on flag-off runs.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub has_events: bool,
+    /// Whether the graph carries compiled `.cmmn` case artifacts
+    /// (pherolang#436, issue #873) — gates `pub mod cases;` and the
+    /// `AppState::case_runtime` slot. Skipped when false (byte-identity).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_cases: bool,
     /// Whether any modeled function carries `exposure = "event"`
     /// (issue #450 slice D) — widens the server.rs drain spawn without
     /// the webhook CRUD surface. Skipped when false (byte-identity).
@@ -483,6 +488,10 @@ impl GlobalGenerator for ScaffoldGenerator {
         // Issue #450 slice D: event-exposed functions widen the drain
         // spawn (server.rs) without the webhook CRUD surface.
         let has_function_events = !architecture.function_consumers.is_empty();
+        // Embedded case runtime (issue #873): graph-driven, like the events
+        // module — the generator embeds definitions only when the compiled
+        // `.cmmn` artifacts carry cases.
+        let has_cases = crate::cases::graph_has_cases(db).await?;
 
         let ctx = ScaffoldContext {
             app_name: project.identity.app_name.clone(),
@@ -507,6 +516,7 @@ impl GlobalGenerator for ScaffoldGenerator {
             has_labels: self.has_labels,
             has_seed: self.has_seed,
             has_events,
+            has_cases,
             has_function_events,
             has_media,
             has_machine_guards,
@@ -841,6 +851,7 @@ mod tests {
             has_labels: false,
             has_seed: false,
             has_events: false,
+            has_cases: false,
             has_function_events: false,
             has_media: false,
             has_machine_guards: false,

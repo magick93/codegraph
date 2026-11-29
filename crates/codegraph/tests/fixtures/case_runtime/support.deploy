@@ -1,0 +1,15 @@
+// Issue #873 hosting fixture: the deployment binding that decides which
+// component hosts the case runtime. The support case's design import
+// (`support.ddd`) is bound on the api component, so embedded cases resolve
+// their hosting domain to `api`.
+import "support.ddd"
+
+application SupportDesk {
+    component api: api {
+        design "support.ddd#desk"
+    }
+    component db: database {
+        storage: managed
+    }
+    connects api -> db
+}

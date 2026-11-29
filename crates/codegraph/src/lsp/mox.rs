@@ -25,11 +25,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use crate::ingest::compiler_stack::compile_files;
 use auto_lsp::anyhow;
 use auto_lsp::default::db::{BaseDatabase, BaseDb};
 use auto_lsp::lsp_types::*;
 use auto_lsp::tree_sitter::{self, Query, QueryCursor, StreamingIterator};
-use phero_driver::{DomainImports, SchemaImports, compile_files};
+use phero_driver::{DomainImports, SchemaImports};
 use phero_ir::{FeatureKind, TypeRef};
 
 use super::state::{

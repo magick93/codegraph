@@ -103,6 +103,8 @@ pub struct MockEngine {
     evt_models: Mutex<Vec<EvtModelGraph>>,
     /// Ingested `.deploy` deployment models (pherolang #49).
     deploy_models: Mutex<Vec<DeployModelGraph>>,
+    /// Ingested `.cmmn` case models (pherolang#436, issue #873).
+    case_models: Mutex<Vec<CaseModelGraph>>,
     /// The run's folded IFML control/route manifest (pherolang #118, WS6) —
     /// a singleton: a re-ingest replaces it.
     ifml_manifest: Mutex<Option<IfmlManifestNode>>,
@@ -182,6 +184,7 @@ impl MockEngine {
             ddd_models: Mutex::new(Vec::new()),
             evt_models: Mutex::new(Vec::new()),
             deploy_models: Mutex::new(Vec::new()),
+            case_models: Mutex::new(Vec::new()),
             ifml_manifest: Mutex::new(None),
             start_time: Instant::now(),
         }

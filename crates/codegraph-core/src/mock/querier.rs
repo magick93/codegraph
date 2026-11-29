@@ -931,6 +931,12 @@ impl GraphQuerier for MockEngine {
         Ok(models)
     }
 
+    async fn get_case_models(&self) -> Result<Vec<CaseModelGraph>, GraphError> {
+        let mut models = self.case_models.lock().unwrap().clone();
+        models.sort_by(|a, b| a.source_path.cmp(&b.source_path));
+        Ok(models)
+    }
+
     async fn get_ifml_manifest(&self) -> Result<Option<IfmlManifestNode>, GraphError> {
         Ok(self.ifml_manifest.lock().unwrap().clone())
     }

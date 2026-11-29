@@ -82,7 +82,7 @@ pub fn scan_mox_incompleteness(mox_files: &[PathBuf]) -> Vec<IncompleteFinding> 
             continue;
         }
         let sources = [(file.clone(), text)];
-        let compilation = phero_driver::compile_files(
+        let compilation = crate::ingest::compiler_stack::compile_files(
             &sources,
             &phero_driver::DomainImports {
                 schemas: schema_imports,
