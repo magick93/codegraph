@@ -186,6 +186,47 @@ pub(super) fn add_lineage_artifacts(
     });
 }
 
+/// Sole-identity UNIQUE index (issue #821): a class with exactly ONE `id`
+/// feature keeps it as its own column, and that column is a business
+/// identity, so duplicates are refused. On a tenant-scoped table the index
+/// is `(platform_organization_id, column)`: uniqueness per organization,
+/// so a duplicate in another org can never act as an existence oracle.
+/// The surrogate `id` stays the primary key and every FK's target.
+///
+/// Emitted only when the column is a real column of this table (a feature
+/// projecting to a child table or JSONB gets none). The column is resolved
+/// by [`crate::db::ddl::sole_identity_column`], the same derivation the
+/// `sole_identity_fk_collision` WARN reads.
+pub(super) async fn add_identity_unique_index(
+    db: &dyn GraphQuerier,
+    schema_title: &str,
+    domain: &str,
+    is_tenant_scoped: bool,
+    artifacts: &mut DdlAccumulators,
+    table_name: &str,
+) {
+    let props = match db.get_properties_in_domain(schema_title, domain).await {
+        Ok(props) if !props.is_empty() => props,
+        _ => db.get_properties(schema_title).await.unwrap_or_default(),
+    };
+    let Some(column) = crate::db::ddl::sole_identity_column(&props) else {
+        return;
+    };
+    if !artifacts.columns.iter().any(|c| c.name == column) {
+        return;
+    }
+    let mut columns = Vec::with_capacity(2);
+    if is_tenant_scoped {
+        columns.push("platform_organization_id".to_string());
+    }
+    columns.push(column.clone());
+    artifacts.indexes.push(IndexDef {
+        name: format!("uq_{table_name}_{column}"),
+        columns,
+        unique: true,
+    });
+}
+
 pub(super) fn add_tree_columns(
     root: &codegraph_core::types::CompositionNode,
     table_name: &str,

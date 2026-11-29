@@ -1043,3 +1043,35 @@ fn ambiguous_table_name_is_not_remapped() {
     assert_eq!(fks.len(), 1);
     assert_eq!(fks[0].references_schema, "b");
 }
+
+/// Issue #821: a `unique` index renders `CREATE UNIQUE INDEX`, quoting a
+/// reserved-word model column; a plain index keeps its pre-#821 bytes.
+#[test]
+fn unique_index_renders_create_unique_index() {
+    let mut ctx = trust_parent_context();
+    ctx.indexes = vec![
+        IndexDef {
+            name: "idx_trust_name".to_string(),
+            columns: vec!["name".to_string()],
+            unique: false,
+        },
+        IndexDef {
+            name: "uq_trust_order".to_string(),
+            columns: vec!["platform_organization_id".to_string(), "order".to_string()],
+            unique: true,
+        },
+    ];
+    quote_ddl_identifiers(&mut ctx);
+    let sql = render_ddl_template("db/table.tera", &ctx);
+    assert!(
+        sql.contains("CREATE INDEX IF NOT EXISTS idx_trust_name ON "),
+        "{sql}"
+    );
+    assert!(
+        sql.contains(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_trust_order ON \
+             core.trust(platform_organization_id, \"order\");"
+        ),
+        "{sql}"
+    );
+}
