@@ -310,6 +310,7 @@ async fn deploy_design_binding_names_the_hosting_component() {
 /// prefix makes the app root relative, so locate by suffix).
 fn emitted(output: &Path, suffix: &str) -> PathBuf {
     let mut stack = vec![output.to_path_buf()];
+    let mut matches: Vec<PathBuf> = Vec::new();
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -318,17 +319,21 @@ fn emitted(output: &Path, suffix: &str) -> PathBuf {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.to_string_lossy().ends_with(&format!("/{suffix}"))
-                || path.to_string_lossy().ends_with(suffix)
-            {
-                return path;
+            } else if path.to_string_lossy().ends_with(suffix) {
+                matches.push(path);
             }
         }
     }
-    panic!(
-        "no emitted file ending with `{suffix}` under {}",
-        output.display()
-    );
+    // Deterministic: shortest path, then lexicographic (suffix hunts must
+    // never depend on directory iteration order — the CI-only flake that
+    // picked `domain-types/src/lib.rs` over the app's).
+    matches.sort_by_key(|path| (path.components().count(), path.clone()));
+    matches.into_iter().next().unwrap_or_else(|| {
+        panic!(
+            "no emitted file ending with `{suffix}` under {}",
+            output.display()
+        )
+    })
 }
 
 #[tokio::test]
@@ -336,8 +341,15 @@ async fn generation_embeds_definitions_the_runtime_and_the_store() {
     let fixture = write_fixture();
     let output = generate(&fixture, true).await;
 
-    let module = std::fs::read_to_string(emitted(&output, "cases/mod.rs"))
-        .expect("the case runtime module is emitted");
+    // Locate the app tree from the emitted cases module (the profile's
+    // `output` prefix makes the app root relative, and several crates carry
+    // a `src/lib.rs`, so suffix hunts are ambiguous).
+    let module_path = emitted(&output, "cases/mod.rs");
+    let cases_dir = module_path.parent().unwrap().to_path_buf();
+    let src_dir = cases_dir.parent().unwrap().to_path_buf();
+    let app_dir = src_dir.parent().unwrap().to_path_buf();
+
+    let module = std::fs::read_to_string(&module_path).expect("the case runtime module is emitted");
     for needle in [
         "include_str!(\"definitions/commercial_loan.json\")",
         "include_str!(\"definitions/refund_desk.json\")",
@@ -353,27 +365,24 @@ async fn generation_embeds_definitions_the_runtime_and_the_store() {
     }
     // Startup fails fast: the server constructs the runtime with `?` — a
     // definition error aborts boot instead of disabling the plane.
-    let server = std::fs::read_to_string(emitted(&output, "src/server.rs")).unwrap();
+    let server = std::fs::read_to_string(src_dir.join("server.rs")).unwrap();
     assert!(server.contains("crate::cases::CaseRuntime::new(database_url)?"));
-    let app_state = std::fs::read_to_string(emitted(&output, "src/app_state.rs")).unwrap();
+    let app_state = std::fs::read_to_string(src_dir.join("app_state.rs")).unwrap();
     assert!(
         app_state.contains("pub case_runtime: Option<std::sync::Arc<crate::cases::CaseRuntime>>")
     );
-    let lib = std::fs::read_to_string(emitted(&output, "src/lib.rs")).unwrap();
+    let lib = std::fs::read_to_string(src_dir.join("lib.rs")).unwrap();
     assert!(lib.contains("pub mod cases;"));
-    let cargo = std::fs::read_to_string(emitted(&output, "Cargo.toml")).unwrap();
+    let cargo = std::fs::read_to_string(app_dir.join("Cargo.toml")).unwrap();
     assert!(cargo.contains("cmmn-engine = { git = \"https://github.com/yestechgroup/cmmn-rs\""));
     assert!(cargo.contains("postgres = { version = \"0.19\""));
 
-    let lending_definition = std::fs::read_to_string(emitted(
-        &output,
-        "src/cases/definitions/commercial_loan.json",
-    ))
-    .unwrap();
+    let lending_definition =
+        std::fs::read_to_string(cases_dir.join("definitions/commercial_loan.json")).unwrap();
     let upstream = std::fs::read_to_string(fixture_path("lending.case.json")).unwrap();
     assert_eq!(lending_definition.trim_end(), upstream.trim_end());
 
-    let repository = std::fs::read_to_string(emitted(&output, "src/cases/repository.rs")).unwrap();
+    let repository = std::fs::read_to_string(cases_dir.join("repository.rs")).unwrap();
     for needle in [
         "impl CaseRepository for PgCaseRepository",
         "platform.case_instance",
@@ -391,7 +400,7 @@ async fn generation_embeds_definitions_the_runtime_and_the_store() {
     }
 
     let migration =
-        std::fs::read_to_string(emitted(&output, "migrations/024000_case_runtime.sql")).unwrap();
+        std::fs::read_to_string(app_dir.join("migrations/024000_case_runtime.sql")).unwrap();
     for table in [
         "platform.case_definition",
         "platform.case_instance",
