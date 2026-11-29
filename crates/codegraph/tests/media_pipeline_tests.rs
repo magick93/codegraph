@@ -1227,19 +1227,32 @@ async fn run_handler_generator(
 async fn delete_handler_carries_media_cleanup_when_media_declared() {
     let engine = GrafeoEngine::in_memory().expect("engine");
     ingest_model(&engine).await;
-    let config = parse_domain_config_str(&media_toml("supabase", "client-direct")).expect("toml");
+    // Issue #884: the cleanup is a HARD-delete surface — the fixture entity
+    // must be non-auditable (`auditable = false` lands inside the existing
+    // `[domains.core]` table). The AUDITABLE twin emits the documenting
+    // comment only; `media_cleanup_tests` pins that shape through the
+    // driver.
+    let config = parse_domain_config_str(&format!(
+        "{BASE_TOML}\nauditable = false\n[domains.core.media]\nprovider = \"supabase\"\nupload_mode = \"client-direct\"\nbucket = \"person-media\"\nmax_bytes = 5242880\naccept = [\"image/png\", \"image/jpeg\"]\n"
+    ))
+    .expect("toml");
     let handler = run_handler_generator(&engine, &config, false).await;
     assert!(
         handler.contains("if let Some(storage) = &state.core_media_storage {"),
         "the cleanup dispatches through the domain slot: {handler}"
     );
     assert!(
-        handler.contains("format!(\"{org}/core/person/{id}/avatar\")"),
-        "the lowered key format (overwrite-in-place, no child-row read): {handler}"
+        handler.contains("crate::media::session::read_stored_keys("),
+        "the STORED keys are read (issue #884 — the stored reference is \
+         client-writable in presigned/client-direct modes): {handler}"
     );
     assert!(
-        handler.contains("storage.delete(&key).await"),
-        "best-effort provider delete: {handler}"
+        handler.contains("format!(\"{org}/core/person/{id}/avatar\")"),
+        "the lowered key format recomputes the EXPECTED half: {handler}"
+    );
+    assert!(
+        handler.contains("storage.delete(stored).await"),
+        "best-effort provider delete of the STORED key: {handler}"
     );
     assert!(
         handler.contains("testkit storage --gc"),

@@ -1,0 +1,32 @@
+# Media cleanup fixture (issue #884) — the byte-identity twin of
+# `domains.toml`: identical except that every `[domains.*.media]` section is
+# removed. The driver runs over BOTH; the media-less `plain` subtree must be
+# byte-identical across the two runs.
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+api_version = "v1"
+
+[domains.store]
+label = "Store"
+schema_dir = "store"
+postgres_schema = "store"
+force_value_objects = ["StoreMediaReference"]
+
+[domains.vault]
+label = "Vault"
+schema_dir = "vault"
+postgres_schema = "vault"
+auditable = false
+force_value_objects = ["VaultMediaReference"]
+
+[domains.stow]
+label = "Stow"
+schema_dir = "stow"
+postgres_schema = "stow"
+auditable = false
+force_value_objects = ["StowMediaReference"]
+
+[domains.plain]
+label = "Plain"
+schema_dir = "plain"
+postgres_schema = "plain"
