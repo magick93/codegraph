@@ -88,6 +88,7 @@ action plane is therefore NOT a prerequisite, and is not landed here.
 | Monolith leg (regression) | `cargo test -p codegraph --test events_producer_live_gate -- --ignored --nocapture` | green after the shared-helper refactor (65 s, boots the app, drives the action over HTTP) |
 | Lane pairing | `cargo test -p codegraph --test ci_local_contract` | the two new `run:` steps appear in the justfile |
 | Support matrix | `cargo test -p codegraph --lib init::support_matrix` | the ordered feature list is unchanged; the `events producer` reason no longer claims "no live gate" |
+| Cache reclamation | every gate binary including `gate_reset` | `a_build_cache_is_reclaimed_whole` (app build + scratch build, the source tree untouched), `an_absent_build_cache_is_not_an_error` |
 
 ## 3. Red → green (what each run taught)
 
@@ -149,7 +150,39 @@ the publish must sit between the write and the commit
 
 Restored after each; the clean tree is green on both layers.
 
-## 5. Findings outside the gate's scope (recorded, not fixed)
+## 5. The CI run: a disk ceiling, not a gate defect
+
+The first `test-ops-integration` run: lint, test and audit green; BOTH
+producer steps green (the workers leg 2 m 17 s — all three legs — and the
+monolith leg 3 m 32 s); and then the **design-invariant gate behind them
+failed with `No space left on device` on the runner's own diag log**, its
+step having produced no test output at all.
+
+The two gates add ~2.7 GB of build output to the job (1.8 GB for the
+monolith app build, 0.9 GB for the scratch workspace — in line with the
+job's other app-building gates), on a runner that was evidently already
+within that margin of its ceiling. Two fixes:
+
+- **Headroom, the way the `test` job already has it**: the ops job now runs
+  `jlumbroso/free-disk-space` before its toolchain step — tooling only
+  (`docker-images: false`: the job's Supabase service container is already
+  running when steps begin, and the media gate pulls RustFS mid-job).
+  `large-packages` removes azure-cli, Chrome, Firefox, PowerShell, mono,
+  LLVM, PHP, MongoDB, MySQL and gcloud — nothing the job needs; `psql` is
+  apt-installed after it.
+- **Each gate cleans up after itself**: `gate_reset::reclaim_build_cache_on_ci`
+  removes the gate's own `CARGO_TARGET_DIR` once its result is determined —
+  on CI only (`CI=true`), so a local warm re-run stays warm. The removal is
+  pinned (`a_build_cache_is_reclaimed_whole` — app build and scratch build
+  alike, the source tree untouched; `an_absent_build_cache_is_not_an_error`);
+  the `CI` predicate is a one-line env read, deliberately not unit-tested
+  (no test in this suite mutates the environment — parallel-test races).
+  It also keeps `rust-cache` from shipping the gigabytes.
+
+The rule now reads both halves: locally the cache BESIDE the swept source
+survives (#694); on CI it is reclaimed once the gate has run.
+
+## 6. Findings outside the gate's scope (recorded, not fixed)
 
 - **The monolith `events_producer_live_gate` was wired into NO lane** — it
   landed with slice (b) but appeared in neither `ci.yml` nor the justfile.
@@ -166,8 +199,14 @@ Restored after each; the clean tree is green on both layers.
   is correct. No gate compiles the generated workers workspace (they
   assemble their own), so this is latent; a consumer with a deep output
   root would hit it.
+- **The ops lane's other app-building gates do not reclaim their caches.**
+  `service_ops_hurl_gate`, `ddd_invariants_live_gate`, `media_runtime_tests`
+  and the ignored `boot_migration_tests` each leave a full app build behind
+  on the runner. `gate_reset::reclaim_build_cache_on_ci` is there for them
+  (one call once the result is determined); adopting it lane-wide is a
+  follow-up, kept out of this PR to leave those gates untouched.
 
-## 6. Deferred
+## 7. Deferred
 
 The worker-routed action plane (a publish triggered over HTTP under
 workers), statement-body publishing arms, and an operator-preinstalled

@@ -2578,6 +2578,15 @@ invokes the generated command path directly (the
   green) without hurl. The support-matrix cell (`events_producer = true`
   under workers) stays a WARN with an accurate reason: the cornucopia seam
   is live-gated, but no worker route triggers a publish over HTTP.
+- **Lane disk (found by the first CI run)**: both legs green, and the
+  design-invariant gate BEHIND them died of `No space left on device` on
+  the runner's own diag log — ~3 GB of app/scratch build output on a job
+  already at the ceiling. Two fixes: the ops job now runs `free-disk-space`
+  like the `test` job (tooling only — `docker-images: false`, its Supabase
+  service container is already running and the media gate pulls RustFS
+  mid-job), and each producer gate reclaims its OWN build cache once its
+  result is determined (`gate_reset::reclaim_build_cache_on_ci`, a no-op
+  locally).
 - **Still deferred**: the worker-routed action plane (a publish triggered
   over HTTP under workers), statement-body publishing arms, and an
   operator-preinstalled admin-owned `pgmq`.
@@ -5193,7 +5202,17 @@ artifact riding a swept tree must be re-seeded by the gate after regeneration (a
 directory resurrects an older generation's numbered contracts. Two paths sharing
 one tree share a serialized provision (a cross-process lock), not a thread
 count. Shared helpers + their pins: `tests/gate_reset.rs`,
-`tests/review_fixture_gate.rs`.
+`tests/review_fixture_gate.rs`. **The other half of the cache rule is CI**:
+the events-producer gates reclaim their OWN build cache once their result
+is determined — `gate_reset::reclaim_build_cache_on_ci` (a no-op locally,
+so a warm re-run stays warm): the runner is ephemeral, `rust-cache` would
+only ship the gigabytes, and the lane's LATER gates need the disk (#842 —
+the ops lane's design-invariant gate died of `No space left on device`
+behind two more app-building gates). The helper is there for any
+app-building gate; the ops lane's other gates have not adopted it yet (a
+recorded follow-up). That job also runs `free-disk-space` like the `test`
+job, keeping the docker images its Supabase service container and the
+media gate's RustFS pull need.
 
 ```bash
 # Rust tests

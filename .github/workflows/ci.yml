@@ -110,6 +110,24 @@ jobs:
       CODEGRAPH_REQUIRE_SUPABASE: "1"
     steps:
       - uses: actions/checkout@v7
+      # The gates in this job each build a generated app. The two
+      # events-producer legs (#820b + #842, ~3 GB of build output) landed
+      # on a job already running at the runner's ceiling, and the
+      # design-invariant gate behind them died with `No space left on
+      # device` on the runner's own diag log. Reclaim the preinstalled
+      # tooling the way the `test` job does — but keep the docker images:
+      # this job's Supabase service container is already running, and the
+      # media gate pulls RustFS mid-job.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v2.0.0
+        with:
+          preinstalled-runtimes: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: false
+          swap-storage: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           # The worker wasm gate (issue #550) cargo-checks the generated
