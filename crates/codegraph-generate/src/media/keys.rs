@@ -705,6 +705,9 @@ mod tests {
                 parent_tenant_column: Some("platform_organization_id".to_string()),
                 parent_soft_delete: true,
                 parent_link_column: None,
+                size_column: None,
+                etag_column: None,
+                original_name_column: None,
             }],
             provider_settings: MediaProviderSettings::Supabase,
         };
