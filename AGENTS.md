@@ -4423,6 +4423,100 @@ endpoint. A new S3-compatible store (AWS S3, RustFS, MinIO, Ceph, Garage) is a
   the `codegraph-config` + `media::plan` unit tests, and the runtime gate's s3
   leg above.
 
+### Media reference metadata + orphan cleanup (issue #884)
+
+Seven gaps filed from the #795 review; six are fixed here, one is recorded.
+
+- **The route's object delete is never silent (gap 1)**: the remove route's
+  best-effort byte delete logs WARN with the key and the error —
+  `media object delete failed (gc sweep will retry)`, the CRUD cleanup
+  block's wording (`media/keys.rs` `CLEANUP_WARN_MESSAGE` is the one
+  spelling) — instead of `let _ = …`.
+- **`testkit storage --gc` sweeps r2/s3 (gap 2)**: the ops manifest carries
+  an optional `[[media]]` section (`OpsMediaDomain` — domain, provider,
+  bucket, endpoint/region for s3) seeded by the ops generator from the run's
+  `[media]` config (empty ⇒ key omitted ⇒ legacy manifests byte-identical).
+  Dispatch (`storage_dispatch`): supabase (or no `[[media]]`) keeps the
+  psql `storage.objects` path byte-for-byte; r2/s3 sweep each deduped
+  `(endpoint, bucket)` store over path-style ListObjectsV2 signed with
+  `curl --aws-sigv4` (no new dependencies — #426; long spawns through
+  `run_streaming_quiet`), diffed against the SAME SQL discovery of
+  referenced keys (provider-blind, a SUPERSET per store — the sweep may
+  miss an orphan, never delete a referenced object). The listing is a
+  deliberate tag scan: keys are `[A-Za-z0-9/_-.]`; a key carrying XML
+  entities is SKIPPED with a warning, never mis-parsed into a delete.
+  Dry-run default; `--gc` deletes per orphan with per-object outcomes — any
+  failed delete is `TestFailure` (exit 1). Endpoint/region validation
+  mirrors the media config; credentials ALWAYS from
+  `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` (the media 503 convention —
+  never unsigned); CLI overrides `--s3-endpoint`/`--s3-region`; r2 resolves
+  its endpoint from `R2_S3_ENDPOINT` like the generated adapter.
+- **Parent cleanup reads the stored key (gap 3)**: the #631 cleanup block
+  is SPLIT into two pre-rendered slots — `media_key_read_block` (the
+  generated `session.rs::read_stored_keys`: bound-param SELECT of the url
+  column from the child table under the #690 bundle, BEFORE the delete) and
+  the post-delete block (each STORED key deleted after the commit). The
+  #707 guards hold: org-first templates skip keys without the session
+  org's `{org}/` prefix; any other template additionally requires strict
+  equality with the recomputed `render_key(org, id)`.
+- **Soft-deleted parents keep their bytes (gap 4, decision)**: the cleanup
+  is a HARD-delete surface keyed on `!is_auditable` — the same
+  `resolve_is_auditable` decision the repository's delete arm uses.
+  Auditable media entities emit no key read and a comment-only block
+  documenting that media is not part of a soft-delete restore and is
+  collected at hard delete / retention (the gc sweep keeps the objects —
+  the soft-deleted row still holds the key, so it stays referenced). The
+  DDL twins pin the decision cannot drift across planes
+  (`media_cleanup_tests`).
+- **Optional reference metadata (gap 5)**: `[media]` gains
+  `size_field`/`etag_field`/`original_name_field` (undeclared by default ⇒
+  byte-identical output). Declared keys resolve against the media class's
+  own properties through the SAME `find_column` as url/mime (declared but
+  missing = named config error; collision validation is snake-normalized).
+  The columns are the class's own properties — the child-table projection
+  needed no change; declare `long` for size (the route binds a bigint; a
+  TEXT column 42804s every upload). `StoredRef` gains
+  `etag: Option<String>` — the shared `_s3_core.tera` captures the ETag
+  response header (case-insensitive, quotes stripped; r2 AND s3 inherit;
+  supabase returns None), `MediaHttpResponse` gained a lowercased header
+  map. The through-app upload INSERT rides the same upsert (size = byte
+  length, etag, original_name = the multipart `file_name()` captured
+  BEFORE the byte read; NULL when absent) and the response gains
+  `size`/`etag`/`originalName`. Presigned/client-direct never populate the
+  columns app-side (documented on the presign handler); they follow the
+  model's nullability like url/mime today. The r2 sha pin was re-blessed
+  for exactly the 9-line etag capture (reverting it reproduces the old
+  hash).
+- **The key column is named `url` (gap 6, documented)**: it holds the
+  OBJECT KEY — display mints the URL per request. Documented at the INSERT
+  site (`media_route.tera`) and here; renaming the default is a recorded
+  alternative, not taken.
+- **Workers topology has no cleanup (gap 7, recorded)**: matches the #703
+  posture — the media slot lives in the monolith AppState; the CRUD
+  cleanup blocks are monolith-only and the gap is visible, not silent.
+- **Gates**: `media_pipeline_tests` (the remove-route WARN pin; the
+  metadata INSERT/response + byte-identity twin + DDL + DTO-hydration
+  pins; the updated stored-key cleanup pin), `media_plan_tests`,
+  `media_cleanup_tests` (4 driver-level pins over
+  `tests/fixtures/media_cleanup/`: read→delete ordering, the non-org-first
+  equality twin, the auditable comment-only twin + DDL twins, the
+  no-`[media]` byte-identity pair), `media_compile_tests` (the metadata
+  through-app leg; its first run caught a real E0433 in the emitted
+  session module), the `codegraph-config` media + ops-manifest tests,
+  `ops_generator_tests` (the `[[media]]` seeding + absence pins),
+  `codegraph-ops` storage unit tests (20), `handler_matrix_tests` (no-media
+  trees unmoved), and `media_runtime_tests -- --ignored` (the s3 pass
+  gains the orphan-gc leg: upload → reference row deleted over psql →
+  dry run reports EXACTLY the orphan → `--gc` deletes it (404) → re-run
+  clean, referenced survivors untouched). The runtime fixture's
+  MediaReference carries the three metadata fields, so the gate exercises a
+  metadata-declared model.
+- **Deferred**: a hard-delete/retention plane for auditable rows (when it
+  lands it should reuse `read_stored_keys` + the same #707 guards); live
+  multi-page listing in the gc leg (RustFS fixtures hold <10 keys —
+  pagination is unit-pinned with injected pages); an r2-pass orphan-gc leg
+  (the machinery is proven by the s3 pass); depth-2 cleanup emission pin.
+
 ### Child-table tenancy (#700 — the zero-tenant hole)
 
 `platform_organization_id` defaults to zeros and **no writer of a child row

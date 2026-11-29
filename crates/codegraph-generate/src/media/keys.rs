@@ -5,6 +5,24 @@
 //! strings for the generated DELETE handler's cleanup block: `{org}` and
 //! `{id}` stay runtime placeholders (the session bundle + the path param);
 //! `{domain}`/`{entity}`/`{field}` bake to literals at generation time.
+//!
+//! Issue #884 splits the single pre-rendered block into TWO and changes
+//! what it deletes:
+//!
+//! - **The key READ runs before the delete statement** (the row still
+//!   exists): the STORED keys are read from the media child table through
+//!   `crate::media::session::read_stored_keys` (bound parameters, the #690
+//!   session bundle). In `presigned` / `client-direct` modes the stored
+//!   reference is client-writable (issue #707), so the recomputed key is
+//!   not the authority — only the stored value deletes the object.
+//! - **The object DELETE runs after the delete commits**, guarded by the
+//!   #707 rule: an org-first key template deletes only keys starting with
+//!   the session org's rendered first segment; any other template deletes
+//!   only a key equal to the recomputed `render_key(org, id)`.
+//! - **Auditable entities (the default) emit NO byte delete at all** — the
+//!   CRUD delete is a SOFT delete, the row is restorable and still holds
+//!   the keys, so the bytes persist (collected at hard delete / retention).
+//!   Only the documenting comment emits.
 
 use codegraph_core::types::{KeyPlaceholder, KeySegment, KeyTemplate};
 
@@ -55,12 +73,23 @@ pub fn key_prefix_format_for(template: &KeyTemplate) -> Option<String> {
 /// One entity field's deletion-cleanup lowering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaCleanupField {
-    /// The contained-value feature (snake) — the cleanup loop emits one
-    /// key per field.
+    /// The contained-value feature (snake) — the cleanup emits one key read
+    /// + one guarded delete per field.
     pub field_snake: String,
     /// A Rust format string with `org` and `id` named args, e.g.
     /// `"{org}/core/person/{id}/avatar"`.
     pub key_format: String,
+    /// The media child table, SCHEMA-QUALIFIED with the domain key (issue
+    /// #702 — `app_user`'s search_path is `public, extensions`) — the table
+    /// the stored key is read from.
+    pub child_table: String,
+    /// The child table's parent FK column (`{parent}_id`).
+    pub parent_fk_column: String,
+    /// The url column on the child table.
+    pub url_column: String,
+    /// The tenant column on the child table (`None` for a GLOBAL parent —
+    /// the DDL's own tenancy rule).
+    pub parent_tenant_column: Option<String>,
 }
 
 /// Lower the template into the Rust format string for one field. Braces in
@@ -112,39 +141,218 @@ pub fn cleanup_fields_for(
                 &f.field_snake,
             ),
             field_snake: f.field_snake.clone(),
+            child_table: format!("{}.{}", plan.domain, f.child_table),
+            parent_fk_column: f.parent_fk_column.clone(),
+            url_column: f.url_column.clone(),
+            parent_tenant_column: f.parent_tenant_column.clone(),
         })
         .collect()
 }
 
-/// The pre-rendered cleanup block for the DELETE handler (the #338
-/// guard-block pattern — whitespace-exact so flag-off stays byte-identical).
-/// The lowered `key_format` strings are Rust format strings; `org` and `id`
-/// are bound locals inside the block.
-pub fn render_cleanup_block(domain: &str, fields: &[MediaCleanupField]) -> String {
+/// The best-effort cleanup WARN wording (issue #631 R7): a failed object
+/// delete — or a failed key read (issue #884) — only logs; the
+/// `testkit storage --gc` sweep is the backstop. ONE spelling, so the
+/// generated surfaces cannot drift.
+pub const CLEANUP_WARN_MESSAGE: &str = "media cleanup failed (gc sweep will retry)";
+
+/// The pre-rendered DELETE-handler media blocks for one entity (issue
+/// #884): `(key_read, post_delete)`. The read block executes BEFORE the
+/// delete statement (the row — and its media child rows — still exist
+/// there) and is itself a HARD-delete surface: a soft delete keeps the
+/// rows, so nothing is read; the post-delete block then carries only the
+/// documenting comment. Empty pair when the entity carries no media fields
+/// (byte identity).
+///
+/// `plan` is `None` when the domain declares no `[media]` (or the topology
+/// is workers — the media slot is monolith-only) and `hard_delete` is the
+/// handler plane's OWN `!is_auditable` decision (issue #884 gap 4): an
+/// auditable entity's delete is a SOFT delete, so no byte delete fires and
+/// only the documenting comment emits.
+pub fn handler_cleanup_blocks(
+    domain: &str,
+    plan: Option<&codegraph_core::types::MediaPlan>,
+    entity_title: &str,
+    hard_delete: bool,
+) -> (String, String) {
+    let Some(plan) = plan else {
+        return (String::new(), String::new());
+    };
+    let fields = cleanup_fields_for(plan, entity_title);
+    let org_prefix = key_prefix_format_for(&plan.key_template);
+    // The key read is a HARD-delete surface too: a soft delete keeps the
+    // row AND its media child rows (nothing is removed to collect), so
+    // reading keys there would be dead code + an unused local.
+    let read = if hard_delete {
+        render_key_read_block(domain, &fields)
+    } else {
+        String::new()
+    };
+    (
+        read,
+        render_cleanup_block(domain, &fields, org_prefix.as_deref(), hard_delete),
+    )
+}
+
+/// The pre-rendered STORED-KEY READ block (issue #884 gap 3), placed before
+/// the delete statement in the DELETE handler. Opens the #690 session
+/// bundle (`begin_scoped` — the child-table RLS policies need the request
+/// context) and reads each media field's stored keys through
+/// `crate::media::session::read_stored_keys` into `media_keys` as
+/// `(stored, expected)` pairs — `expected` is the recomputed
+/// `render_key(org, id)` the #707 non-org-first guard compares against.
+/// Starts and ends with a newline so the template can glue it between the
+/// guard block and the delete call. Empty when the entity carries no media
+/// fields (byte identity).
+pub fn render_key_read_block(domain: &str, fields: &[MediaCleanupField]) -> String {
     if fields.is_empty() {
         return String::new();
     }
-    let mut keys = String::new();
+    let mut reads = String::new();
     for f in fields {
-        keys.push_str(&format!("            format!(\"{}\"),\n", f.key_format));
+        let tenant_arg = match &f.parent_tenant_column {
+            Some(column) => format!("Some(\"{column}\")"),
+            None => "None".to_string(),
+        };
+        reads.push_str(&format!(
+            "                match crate::media::session::read_stored_keys(\n\
+             \x20                   &tx,\n\
+             \x20                   \"{table}\",\n\
+             \x20                   \"{url_column}\",\n\
+             \x20                   \"{parent_fk_column}\",\n\
+             \x20                   {tenant_arg},\n\
+             \x20                   id,\n\
+             \x20                   api_key_info.organization_id,\n\
+             \x20               )\n\
+             \x20               .await\n\
+             \x20               {{\n\
+             \x20                   Ok(keys) => {{\n\
+             \x20                       for key in keys {{\n\
+             \x20                           media_keys.push((key, format!(\"{key_format}\")));\n\
+             \x20                       }}\n\
+             \x20                   }}\n\
+             \x20                   Err(e) => {{\n\
+             \x20                       tracing::warn!(error = %e, \"{warn}\");\n\
+             \x20                   }}\n\
+             \x20               }}\n",
+            table = f.child_table,
+            url_column = f.url_column,
+            parent_fk_column = f.parent_fk_column,
+            tenant_arg = tenant_arg,
+            key_format = f.key_format,
+            warn = CLEANUP_WARN_MESSAGE,
+        ));
     }
     format!(
         "\n\
-         \x20   // Media cleanup (issue #631): overwrite-in-place keys make the object\n\
-         \x20   // key a pure function of (org, entity, id, field) — recompute and\n\
-         \x20   // delete best-effort; the `testkit storage --gc` sweep is the backstop.\n\
-         \x20   if let Some(storage) = &state.{domain}_media_storage {{\n\
-         \x20       let org = api_key_info.organization_id.to_string();\n\
-         \x20       for key in [\n\
-         {keys}\
-         \x20       ] {{\n\
-         \x20           if let Err(e) = storage.delete(&key).await {{\n\
-         \x20               tracing::warn!(key = %key, error = %e, \"media cleanup failed (gc sweep will retry)\");\n\
+         \x20   // Media cleanup key read (issue #884): collect the STORED keys\n\
+         \x20   // while the row still exists — the delete below removes the media\n\
+         \x20   // child rows, and in `presigned` / `client-direct` modes the\n\
+         \x20   // stored reference is client-writable (issue #707), so the\n\
+         \x20   // recomputed key is not the authority. Best-effort: a failed read\n\
+         \x20   // only skips the byte delete (the `testkit storage --gc` sweep is\n\
+         \x20   // the backstop).\n\
+         \x20   let mut media_keys: Vec<(String, String)> = Vec::new();\n\
+         \x20   if state.{domain}_media_storage.is_some() {{\n\
+         \x20       match crate::media::session::begin_scoped(\n\
+         \x20           &state.db,\n\
+         \x20           api_key_info.api_key_id,\n\
+         \x20           api_key_info.organization_id,\n\
+         \x20           api_key_info.user_id,\n\
+         \x20           &api_key_info.role,\n\
+         \x20       )\n\
+         \x20       .await\n\
+         \x20       {{\n\
+         \x20           Ok(tx) => {{\n\
+         \x20               let org = api_key_info.organization_id.to_string();\n\
+         {reads}\
+         \x20           }}\n\
+         \x20           Err(e) => {{\n\
+         \x20               tracing::warn!(error = %e, \"{warn}\");\n\
          \x20           }}\n\
          \x20       }}\n\
          \x20   }}\n",
         domain = domain,
-        keys = keys,
+        reads = reads,
+        warn = CLEANUP_WARN_MESSAGE,
+    )
+}
+
+/// The pre-rendered POST-DELETE cleanup block, placed after the delete
+/// command in the DELETE handler. Three shapes (issue #884):
+///
+/// - **soft delete** (`hard_delete = false`, the auditable default): a
+///   comment only — the row is restorable and still holds the keys, so the
+///   bytes persist (collected at hard delete / retention).
+/// - **hard delete, org-first key template** (`org_prefix = Some(..)`):
+///   delete each stored key that starts with the session org's rendered
+///   first segment — the #707 prefix rule.
+/// - **hard delete, any other template**: delete each stored key equal to
+///   the recomputed `render_key(org, id)` — strictly stronger than any
+///   prefix test (#707), because `storage.delete` removes ANY key.
+///
+/// Starts and ends with a newline (the template glues `Ok(...)` after it).
+/// Empty when the entity carries no media fields (byte identity).
+pub fn render_cleanup_block(
+    domain: &str,
+    fields: &[MediaCleanupField],
+    org_prefix: Option<&str>,
+    hard_delete: bool,
+) -> String {
+    if fields.is_empty() {
+        return String::new();
+    }
+    if !hard_delete {
+        return "\n\
+          \x20   // Media bytes survive this SOFT delete (issue #884): the row is\n\
+          \x20   // restorable and still holds its stored media keys, so the\n\
+          \x20   // `testkit storage --gc` sweep keeps the objects referenced. The\n\
+          \x20   // bytes are collected when the row is hard-deleted (retention\n\
+          \x20   // sweep).\n"
+            .to_string();
+    }
+    let loop_body = if let Some(prefix) = org_prefix {
+        format!(
+            "        let org = api_key_info.organization_id.to_string();\n\
+             \x20       let org_prefix = \"{prefix}\".replace(\"{{org}}\", &org);\n\
+             \x20       for (stored, _expected) in &media_keys {{\n\
+             \x20           if !stored.starts_with(&org_prefix) {{\n\
+             \x20               continue;\n\
+             \x20           }}\n\
+             \x20           if let Err(e) = storage.delete(stored).await {{\n\
+             \x20               tracing::warn!(key = %stored, error = %e, \"{warn}\");\n\
+             \x20           }}\n\
+             \x20       }}\n",
+            prefix = prefix,
+            warn = CLEANUP_WARN_MESSAGE,
+        )
+    } else {
+        format!(
+            "        for (stored, expected) in &media_keys {{\n\
+             \x20           if stored != expected {{\n\
+             \x20               // Issue #707: only the deterministic render_key(org,\n\
+             \x20               // id) may be deleted — `delete` removes ANY key.\n\
+             \x20               continue;\n\
+             \x20           }}\n\
+             \x20           if let Err(e) = storage.delete(stored).await {{\n\
+             \x20               tracing::warn!(key = %stored, error = %e, \"{warn}\");\n\
+             \x20           }}\n\
+             \x20       }}\n",
+            warn = CLEANUP_WARN_MESSAGE,
+        )
+    };
+    format!(
+        "\n\
+         \x20   // Media cleanup (issue #631 R7, #884): the keys were read from\n\
+         \x20   // the media child table BEFORE the row delete (the stored\n\
+         \x20   // reference is client-writable in `presigned` / `client-direct`\n\
+         \x20   // modes — issue #707), so each STORED key is deleted best-effort\n\
+         \x20   // after the delete commits; the `testkit storage --gc` sweep is\n\
+         \x20   // the backstop.\n\
+         \x20   if let Some(storage) = &state.{domain}_media_storage {{\n\
+         {loop_body}\
+         \x20   }}\n",
+        domain = domain,
+        loop_body = loop_body,
     )
 }
 
@@ -245,6 +453,9 @@ mod tests {
                     parent_tenant_column: Some("platform_organization_id".to_string()),
                     parent_soft_delete: true,
                     parent_link_column: None,
+                    size_column: None,
+                    etag_column: None,
+                    original_name_column: None,
                 },
                 MediaFieldPlan {
                     entity_title: "OtherType".to_string(),
@@ -260,6 +471,9 @@ mod tests {
                     parent_tenant_column: Some("platform_organization_id".to_string()),
                     parent_soft_delete: true,
                     parent_link_column: None,
+                    size_column: None,
+                    etag_column: None,
+                    original_name_column: None,
                 },
                 MediaFieldPlan {
                     entity_title: "PersonType".to_string(),
@@ -272,9 +486,12 @@ mod tests {
                     parent_fk_column: "person_id".to_string(),
                     url_column: "url".to_string(),
                     mime_column: "mime_type".to_string(),
-                    parent_tenant_column: Some("platform_organization_id".to_string()),
+                    parent_tenant_column: None,
                     parent_soft_delete: true,
                     parent_link_column: None,
+                    size_column: None,
+                    etag_column: None,
+                    original_name_column: None,
                 },
             ],
             provider_settings: MediaProviderSettings::Supabase,
@@ -289,32 +506,229 @@ mod tests {
             "only this entity's fields, in plan order"
         );
         assert_eq!(fields[1].key_format, "{org}/core/person/{id}/avatar");
+        // Issue #884: the read carries the plan's own storage facts — the
+        // child table SCHEMA-QUALIFIED with the domain key (issue #702),
+        // the parent FK + url columns, and the tenant column verbatim
+        // (`None` passes through for a global parent).
+        assert_eq!(fields[0].child_table, "core.person_banner_image");
+        assert_eq!(fields[1].child_table, "core.person_avatar");
+        assert_eq!(fields[0].parent_fk_column, "person_id");
+        assert_eq!(fields[0].url_column, "url");
+        assert_eq!(
+            fields[0].parent_tenant_column.as_deref(),
+            Some("platform_organization_id")
+        );
+        assert_eq!(fields[1].parent_tenant_column, None);
+    }
+
+    fn field(key_format: &str, tenant: Option<&str>) -> MediaCleanupField {
+        MediaCleanupField {
+            field_snake: "avatar".to_string(),
+            key_format: key_format.to_string(),
+            child_table: "core.person_avatar".to_string(),
+            parent_fk_column: "person_id".to_string(),
+            url_column: "url".to_string(),
+            parent_tenant_column: tenant.map(str::to_string),
+        }
     }
 
     #[test]
-    fn cleanup_block_renders_only_when_fields_exist() {
-        let fields = vec![MediaCleanupField {
-            field_snake: "avatar".to_string(),
-            key_format: "{org}/core/person/{id}/avatar".to_string(),
-        }];
-        let block = render_cleanup_block("core", &fields);
+    fn blocks_are_empty_without_media_fields() {
+        // Byte identity: entities without `[media]` render exactly what the
+        // pre-#884 tree rendered — nothing, in both template slots.
+        assert_eq!(render_key_read_block("core", &[]), "");
+        assert_eq!(render_cleanup_block("core", &[], Some("{org}/"), false), "");
+        assert_eq!(render_cleanup_block("core", &[], None, false), "");
+        assert_eq!(render_cleanup_block("core", &[], Some("{org}/"), true), "");
+    }
+
+    #[test]
+    fn key_read_block_reads_the_stored_keys_with_bound_params() {
+        let fields = vec![
+            field(
+                "{org}/core/person/{id}/avatar",
+                Some("platform_organization_id"),
+            ),
+            field("{org}/core/person/{id}/banner_image", None),
+        ];
+        let block = render_key_read_block("core", &fields);
+        // The read rides the #690 session bundle on the monolith pool.
+        assert!(
+            block.contains("crate::media::session::begin_scoped(\n            &state.db,"),
+            "begin_scoped on state.db: {block}"
+        );
+        assert!(
+            block.contains("api_key_info.api_key_id,\n            api_key_info.organization_id,"),
+            "session args: {block}"
+        );
+        assert!(
+            block.contains("let mut media_keys: Vec<(String, String)> = Vec::new();"),
+            "the (stored, expected) sink: {block}"
+        );
+        // One bound-param read per field, generator constants baked as
+        // literals (never interpolated request data).
+        assert!(
+            block.contains("crate::media::session::read_stored_keys(\n                    &tx,\n                    \"core.person_avatar\",\n                    \"url\",\n                    \"person_id\",\n                    Some(\"platform_organization_id\"),"),
+            "tenant-scoped read: {block}"
+        );
+        assert!(
+            block.contains("                    None,\n                    id,\n                    api_key_info.organization_id,"),
+            "global parent read (no tenant column): {block}"
+        );
+        // The expected half of each pair recomputes render_key via the
+        // lowered format string (implicit capture of the `org`/`id`
+        // locals) — the non-org-first guard compares against it.
+        assert!(
+            block.contains("media_keys.push((key, format!(\"{org}/core/person/{id}/avatar\")));"),
+            "org/id captured from the handler locals: {block}"
+        );
+        assert!(
+            block.contains(
+                "media_keys.push((key, format!(\"{org}/core/person/{id}/banner_image\")));"
+            ),
+            "per-field expected: {block}"
+        );
+        // A failed read only logs — the gc sweep is the backstop.
+        assert_eq!(
+            block.matches(CLEANUP_WARN_MESSAGE).count(),
+            3,
+            "read failures (per field + tx open) WARN with the #631 wording: {block}"
+        );
+    }
+
+    #[test]
+    fn cleanup_block_org_first_deletes_stored_keys_under_the_org_prefix() {
+        let fields = vec![field(
+            "{org}/core/person/{id}/avatar",
+            Some("platform_organization_id"),
+        )];
+        let block = render_cleanup_block("core", &fields, Some("{org}/"), true);
         assert!(
             block.contains("if let Some(storage) = &state.core_media_storage {"),
             "{block}"
         );
+        // The prefix is rendered from the session org — a PLAIN string
+        // replace, never a format! over runtime text.
+        assert!(
+            block.contains("let org_prefix = \"{org}/\".replace(\"{org}\", &org);"),
+            "the plain-string prefix render: {block}"
+        );
+        assert!(
+            block.contains("for (stored, _expected) in &media_keys {"),
+            "org-first ignores the expected half: {block}"
+        );
+        assert!(
+            block.contains("if !stored.starts_with(&org_prefix) {"),
+            "the #707 prefix guard: {block}"
+        );
+        assert!(
+            block.contains("storage.delete(stored).await"),
+            "the STORED key is what gets deleted: {block}"
+        );
         assert!(
             block.contains(
-                "for key in [\n            format!(\"{org}/core/person/{id}/avatar\"),\n        ] {"
+                "tracing::warn!(key = %stored, error = %e, \"media cleanup failed (gc sweep will retry)\");"
             ),
-            "the per-field key list: {block}"
+            "the #631 WARN wording, verbatim: {block}"
+        );
+    }
+
+    #[test]
+    fn cleanup_block_non_org_first_requires_render_key_equality() {
+        let fields = vec![field(
+            "{org}/core/person/{id}/avatar",
+            Some("platform_organization_id"),
+        )];
+        let block = render_cleanup_block("core", &fields, None, true);
+        assert!(
+            !block.contains("org_prefix"),
+            "no prefix const on a non-org-first template: {block}"
         );
         assert!(
-            block.contains("storage.delete(&key).await"),
-            "best-effort provider delete: {block}"
+            block.contains("for (stored, expected) in &media_keys {"),
+            "{block}"
         );
         assert!(
-            render_cleanup_block("core", &[]).is_empty(),
-            "flag-off ⇒ empty block"
+            block.contains("if stored != expected {"),
+            "the #707 equality guard (strictly stronger than any prefix test): {block}"
         );
+        assert!(block.contains("storage.delete(stored).await"), "{block}");
+    }
+
+    #[test]
+    fn cleanup_block_soft_delete_is_comment_only() {
+        let fields = vec![field(
+            "{org}/core/person/{id}/avatar",
+            Some("platform_organization_id"),
+        )];
+        for org_prefix in [Some("{org}/"), None] {
+            let block = render_cleanup_block("core", &fields, org_prefix, false);
+            assert!(
+                block.contains("// Media bytes survive this SOFT delete (issue #884)"),
+                "the documenting comment: {block}"
+            );
+            assert!(
+                block.contains("collected when the row is hard-deleted (retention"),
+                "the retention deferral: {block}"
+            );
+            assert!(
+                !block.contains("storage.delete") && !block.contains("media_keys"),
+                "NO byte delete and NO key read for a soft delete: {block}"
+            );
+        }
+    }
+
+    #[test]
+    fn handler_cleanup_blocks_pair_the_slots_and_stay_empty_without_media() {
+        let plan = codegraph_core::types::MediaPlan {
+            domain: "core".to_string(),
+            provider: MediaProvider::Supabase,
+            upload_mode: UploadMode::ClientDirect,
+            bucket: "person-media".to_string(),
+            key_template: template(),
+            visibility: MediaVisibility::Signed,
+            max_bytes: 100,
+            accept: vec![],
+            display_ttl_secs: 300,
+            media_classes: vec![],
+            fields: vec![MediaFieldPlan {
+                entity_title: "PersonType".to_string(),
+                entity_table: "person".to_string(),
+                entity_path_segment: "person".to_string(),
+                route_parents: vec![],
+                field_name: "avatar".to_string(),
+                field_snake: "avatar".to_string(),
+                child_table: "person_avatar".to_string(),
+                parent_fk_column: "person_id".to_string(),
+                url_column: "url".to_string(),
+                mime_column: "mime_type".to_string(),
+                parent_tenant_column: Some("platform_organization_id".to_string()),
+                parent_soft_delete: true,
+                parent_link_column: None,
+                size_column: None,
+                etag_column: None,
+                original_name_column: None,
+            }],
+            provider_settings: MediaProviderSettings::Supabase,
+        };
+        // No plan (no `[media]` / workers topology) ⇒ both slots empty.
+        assert_eq!(
+            handler_cleanup_blocks("core", None, "PersonType", false),
+            (String::new(), String::new())
+        );
+        let (read, post) = handler_cleanup_blocks("core", Some(&plan), "PersonType", true);
+        assert!(read.contains("read_stored_keys("), "{read}");
+        assert!(post.contains("storage.delete(stored)"), "{post}");
+        // The soft delete twin: NO key read (the rows survive), the
+        // documenting comment only.
+        let (read, post) = handler_cleanup_blocks("core", Some(&plan), "PersonType", false);
+        assert_eq!(read, "", "a soft delete reads nothing");
+        assert!(
+            post.contains("SOFT delete") && !post.contains("storage.delete"),
+            "{post}"
+        );
+        // The entity filter rides along: another entity's fields emit nothing.
+        let (read, post) = handler_cleanup_blocks("core", Some(&plan), "OtherType", true);
+        assert_eq!((read, post), (String::new(), String::new()));
     }
 }

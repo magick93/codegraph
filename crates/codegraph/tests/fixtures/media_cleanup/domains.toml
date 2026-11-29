@@ -1,0 +1,76 @@
+# Media cleanup fixture (issue #884).
+#
+# Four domains, each reduced to one entity:
+#
+#   store — AUDITABLE (the default) media entity: the CRUD delete is a SOFT
+#           delete, so the cleanup emits the documenting comment only (the
+#           bytes persist through the soft delete, issue #884 gap 4).
+#   vault — NON-auditable (`auditable = false`) media entity on the DEFAULT
+#           org-first key template: the DELETE handler reads the STORED keys
+#           before the row delete and deletes them under the #707 org-prefix
+#           guard.
+#   stow  — NON-auditable media entity on a NON-org-first key template: the
+#           guard is the strict render_key equality (no segment is
+#           prefix-checkable, issue #707).
+#   plain — NO `[media]` config: byte-identity twin (the driver runs twice —
+#           with and without the media sections — and the plain subtree must
+#           be byte-identical).
+#
+# One provider per app (the v1 provider rule): all media domains use
+# supabase / through-app — the blocks are upload-mode independent.
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+api_version = "v1"
+
+[domains.store]
+label = "Store"
+schema_dir = "store"
+postgres_schema = "store"
+force_value_objects = ["StoreMediaReference"]
+
+[domains.store.media]
+provider = "supabase"
+media_classes = ["StoreMediaReference"]
+upload_mode = "through-app"
+bucket = "store-media"
+max_bytes = 1048576
+accept = ["image/png"]
+
+[domains.vault]
+label = "Vault"
+schema_dir = "vault"
+postgres_schema = "vault"
+auditable = false
+force_value_objects = ["VaultMediaReference"]
+
+[domains.vault.media]
+provider = "supabase"
+media_classes = ["VaultMediaReference"]
+upload_mode = "through-app"
+bucket = "vault-media"
+max_bytes = 1048576
+accept = ["image/png"]
+
+[domains.stow]
+label = "Stow"
+schema_dir = "stow"
+postgres_schema = "stow"
+auditable = false
+force_value_objects = ["StowMediaReference"]
+
+[domains.stow.media]
+provider = "supabase"
+media_classes = ["StowMediaReference"]
+upload_mode = "through-app"
+bucket = "stow-media"
+max_bytes = 1048576
+accept = ["image/png"]
+# The non-org-first twin: `{org}` is NOT the first path segment, so no
+# segment is prefix-checkable — the cleanup guard is the full render_key
+# equality (issue #707).
+key_template = "media/{org}/{domain}/{entity}/{id}/{field}"
+
+[domains.plain]
+label = "Plain"
+schema_dir = "plain"
+postgres_schema = "plain"

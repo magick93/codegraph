@@ -1,0 +1,15 @@
+// Media cleanup fixture (issue #884) — the VAULT domain: a NON-auditable
+// media entity (hard delete) with the DEFAULT org-first key template. Its
+// DELETE handler reads the STORED keys before the row delete and deletes
+// them under the #707 org-prefix guard.
+package vault
+
+class VaultMediaReference {
+    String url
+    String mimeType
+}
+
+class VaultItem {
+    String name
+    contains VaultMediaReference[0..1] attachment
+}

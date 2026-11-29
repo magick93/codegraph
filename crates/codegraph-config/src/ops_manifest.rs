@@ -93,6 +93,36 @@ pub struct OpsManifest {
     /// it from the run's topology + domains so consumers need no edits.
     #[serde(default)]
     pub workers: Option<OpsWorkers>,
+    /// Media storage entries (`[[media]]`, issue #884 gap 2): one entry per
+    /// media-declaring domain, seeded by the ops generator from the run's
+    /// `domains.toml` `[media]` config so `testkit storage` knows where each
+    /// domain's objects live. Absent/empty keeps every storage verb on the
+    /// self-discovering Supabase path (byte-identical back-compat).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<OpsMediaDomain>,
+}
+
+/// One `[[media]]` entry — a single media-declaring domain's storage
+/// identity (issue #884 gap 2). The store endpoint is one per app; the
+/// bucket is per domain, so r2/s3 sweeps dedupe `(endpoint, bucket)` pairs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpsMediaDomain {
+    /// The `domains.toml` domain key.
+    pub domain: String,
+    /// Storage provider: `supabase` | `r2` | `s3` (the closed config
+    /// vocabulary; unknown values dispatch nothing — the sweep errors
+    /// naming the entry rather than guessing a store).
+    pub provider: String,
+    /// The bucket this domain's media objects live in.
+    pub bucket: String,
+    /// Absolute `http(s)://` store endpoint (`s3` only — r2 resolves its
+    /// endpoint from `R2_S3_ENDPOINT`/`--s3-endpoint` the same way the
+    /// generated adapter does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// SigV4 credential-scope region (`s3` only; r2 defaults to `auto`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
 }
 
 /// `[workers]` — the workers-topology suite plan (issue #75 follow-up).
@@ -447,6 +477,7 @@ mod tests {
             doctor: OpsDoctor::default(),
             workers: None,
             bundle: OpsBundle::default(),
+            media: Vec::new(),
         };
         let toml_str = toml::to_string(&m).unwrap();
         let back: OpsManifest = toml::from_str(&toml_str).unwrap();
@@ -810,6 +841,7 @@ keep = 10
                 keep: 5,
             },
             workers: None,
+            media: Vec::new(),
         };
         let serialized = toml::to_string(&m).unwrap();
         let back: OpsManifest = toml::from_str(&serialized).unwrap();
@@ -817,5 +849,93 @@ keep = 10
         assert_eq!(back.doctor.warn_free_gb_or(), 7);
         assert_eq!(back.bundle.max_mb, 64);
         assert_eq!(back.bundle.keep, 5);
+        assert!(back.media.is_empty());
+    }
+
+    // ── `[[media]]` (issue #884 gap 2) ──────────────────────────────────
+
+    fn media_entry(domain: &str, provider: &str, bucket: &str) -> OpsMediaDomain {
+        OpsMediaDomain {
+            domain: domain.to_string(),
+            provider: provider.to_string(),
+            bucket: bucket.to_string(),
+            endpoint: None,
+            region: None,
+        }
+    }
+
+    #[test]
+    fn media_section_absent_by_default_and_omitted_when_empty() {
+        let raw = r#"
+app_name = "demo-app"
+database.api = { host = "localhost", port = 5432, user = "u", password = "p", database = "postgres" }
+"#;
+        let m: OpsManifest = toml::from_str(raw).unwrap();
+        assert!(
+            m.media.is_empty(),
+            "legacy manifests without [[media]] must parse unchanged"
+        );
+        let serialized = toml::to_string(&m).unwrap();
+        assert!(
+            !serialized.contains("media"),
+            "empty media must not appear in serialized manifests: {serialized}"
+        );
+    }
+
+    #[test]
+    fn media_entries_parse_and_roundtrip() {
+        let raw = r#"
+app_name = "demo-app"
+database.api = { host = "localhost", port = 5432, user = "u", password = "p", database = "postgres" }
+
+[[media]]
+domain = "assets"
+provider = "s3"
+bucket = "media"
+endpoint = "http://127.0.0.1:9000"
+region = "us-east-1"
+
+[[media]]
+domain = "billing"
+provider = "r2"
+bucket = "billing-media"
+"#;
+        let m: OpsManifest = toml::from_str(raw).unwrap();
+        assert_eq!(m.media.len(), 2);
+        assert_eq!(m.media[0].domain, "assets");
+        assert_eq!(m.media[0].provider, "s3");
+        assert_eq!(m.media[0].bucket, "media");
+        assert_eq!(
+            m.media[0].endpoint.as_deref(),
+            Some("http://127.0.0.1:9000")
+        );
+        assert_eq!(m.media[0].region.as_deref(), Some("us-east-1"));
+        // r2 carries no endpoint/region — the sweep resolves them from the
+        // environment/CLI the same way the generated adapter does.
+        assert_eq!(m.media[1].provider, "r2");
+        assert!(m.media[1].endpoint.is_none() && m.media[1].region.is_none());
+
+        let serialized = toml::to_string(&m).unwrap();
+        let back: OpsManifest = toml::from_str(&serialized).unwrap();
+        assert_eq!(back.media, m.media);
+        assert!(
+            serialized.contains("[[media]]"),
+            "media entries serialize as an array of tables: {serialized}"
+        );
+    }
+
+    #[test]
+    fn media_supabase_entry_parses_without_store_fields() {
+        let raw = r#"
+app_name = "demo-app"
+database.api = { host = "localhost", port = 5432, user = "u", password = "p", database = "postgres" }
+
+[[media]]
+domain = "common"
+provider = "supabase"
+bucket = "media"
+"#;
+        let m: OpsManifest = toml::from_str(raw).unwrap();
+        assert_eq!(m.media, vec![media_entry("common", "supabase", "media")]);
     }
 }

@@ -88,6 +88,57 @@ pub async fn parent_exists<C: ConnectionTrait>(
         ),
     };
     Ok(conn.query_one_raw(statement).await?.is_some())
+}
+
+/// Read the STORED media keys for one field (issue #884): the keys the CRUD
+/// DELETE handler's cleanup deletes. The stored reference is client-writable
+/// in `presigned` / `client-direct` upload modes (issue #707), so the
+/// recomputed `render_key` is not the authority — the handler reads the
+/// child rows BEFORE the row delete (the delete removes them) and guards
+/// each key on its side before any provider call.
+///
+/// `table`, `url_column`, `parent_fk_column` and `tenant_column` are
+/// GENERATOR CONSTANTS (never request data); only `parent_id` and
+/// `organization_id` arrive at runtime, and both are BOUND parameters — no
+/// SQL string interpolation. A `None` tenant column is legal only for a
+/// GLOBAL parent (the DDL's own tenancy rule); the statement is then
+/// deliberately unscoped.
+///
+/// Multi-row on purpose: a table that predates the overwrite-in-place
+/// unique index (issue #701) may hold several references for one parent —
+/// every stored key is collected and the caller's #707 guard decides which
+/// may be deleted. An unreadable key value is skipped (best-effort: the
+/// `testkit storage --gc` sweep is the backstop).
+pub async fn read_stored_keys<C: ConnectionTrait>(
+    conn: &C,
+    table: &str,
+    url_column: &str,
+    parent_fk_column: &str,
+    tenant_column: Option<&str>,
+    parent_id: Uuid,
+    organization_id: Uuid,
+) -> Result<Vec<String>, DbErr> {
+    let statement = match tenant_column {
+        Some(column) => Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            format!("SELECT {url_column} AS url FROM {table} WHERE {parent_fk_column} = $1 AND {column} = $2"),
+            [sea_orm::Value::from(parent_id), sea_orm::Value::from(organization_id)],
+        ),
+        None => Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            format!("SELECT {url_column} AS url FROM {table} WHERE {parent_fk_column} = $1"),
+            [sea_orm::Value::from(parent_id)],
+        ),
+    };
+    let mut keys = Vec::new();
+    for row in conn.query_all_raw(statement).await? {
+        if let Ok(key) = row.try_get::<String>("", "url") {
+            if !key.is_empty() {
+                keys.push(key);
+            }
+        }
+    }
+    Ok(keys)
 }{% if has_nested_media %}
 
 /// Whether the owning row exists, belongs to the URL PARENT, AND belongs to

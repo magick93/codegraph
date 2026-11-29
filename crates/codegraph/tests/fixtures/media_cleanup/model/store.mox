@@ -1,0 +1,16 @@
+// Media cleanup fixture (issue #884) — the STORE domain: an AUDITABLE
+// media entity (the default). Its CRUD delete is a SOFT delete, so the
+// cleanup emits the documenting comment only — the bytes persist through
+// the soft delete (restorable) and are collected at hard delete /
+// retention.
+package store
+
+class StoreMediaReference {
+    String url
+    String mimeType
+}
+
+class StoreAsset {
+    String name
+    contains StoreMediaReference[0..1] photo
+}

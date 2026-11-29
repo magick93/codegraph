@@ -69,6 +69,7 @@ use std::time::{Duration, Instant};
 
 use codegraph_ops::db::{psql_exec, psql_exec_file, psql_query};
 use codegraph_ops::pg::PgTarget;
+use codegraph_ops::{OpsConfig, storage};
 use serde_json::Value;
 
 use test_framework::axum_server;
@@ -954,6 +955,14 @@ async fn run_provider(rustfs: &RustFs, provider: GateProvider) {
     // Issue #701: overwrite-in-place is ENFORCED — concurrent uploads land
     // one row, and a pre-#701 duplicate collapses on re-migrate.
     run_overwrite_enforcement_legs(&base, &target, &key_a, &app_dir.join("migrations")).await;
+    // Issue #884 gap 2: the ops-side orphan sweep (`testkit storage --gc`)
+    // collects what a crash between the byte put and the reference write can
+    // leave. Driven for the s3 pass only — the manifest carries the store
+    // endpoint there, and RustFS is shared with the r2 pass (whose bucket is
+    // a different one).
+    if matches!(provider, GateProvider::S3) {
+        run_orphan_gc_leg(&base, &target, rustfs, &key_a).await;
+    }
 
     // ── Issue #744: the soft-deleted parent serves no media (#699) ──────
     // #699's pins are tier-local (the plan flag cross-checked against the
@@ -1656,6 +1665,191 @@ async fn run_overwrite_enforcement_legs(
         "the unique index on the parent FK exists after re-migrate: {index}"
     );
     leg!("leg 701b: re-migrate collapsed the duplicate to the newest row; unique index present");
+}
+
+// ── Issue #884 gap 2: the ops-side orphan sweep (`testkit storage --gc`) ─
+//
+// The media plane's own upload/delete paths keep the store consistent; the
+// ops sweep exists for the classes a crash can still produce (the app killed
+// between the byte `put` and the reference write — media upload tx 2 — or a
+// failed delete). This leg manufactures one and drives the harness exactly
+// as a consumer would: upload through the app, DELETE the child-table
+// reference row over psql (the crash window, reproduced), then run the
+// sweep as a library (codegraph-ops is a codegraph dependency) — dry-run
+// reports exactly the orphaned key, `--gc` deletes it, and a ListObjects
+// afterwards proves the object is gone. Every other leg's reference rows
+// survive, so the dry run must report the orphan ONLY.
+
+/// The sweep manifest the ops generator would seed (`[[media]]` with the s3
+/// store), pointing `database.api` at the gate db so the referenced-key
+/// discovery runs against THIS run's data.
+fn write_orphan_gc_manifest(target: &PgTarget, rustfs: &RustFs) -> PathBuf {
+    let dir = gate_root().join("ops-gc");
+    fs::create_dir_all(&dir).expect("ops-gc dir");
+    let manifest = format!(
+        r#"# Issue #884 gap 2: the [[media]] plan the ops generator seeds for the
+# s3 provider row (the gate's own sweep target). Written, never committed.
+app_name = "media-runtime-app"
+output_dir = "."
+
+[servers]
+api_port = 3000
+ui_port = 5173
+bind_addr = "127.0.0.1"
+
+[database.api]
+host = "{host}"
+port = {port}
+user = "{user}"
+password = "{password}"
+database = "{db}"
+
+[[media]]
+domain = "assets"
+provider = "s3"
+bucket = "{bucket}"
+endpoint = "{endpoint}"
+region = "{region}"
+"#,
+        host = target.host,
+        port = target.port,
+        user = target.user,
+        password = target.password,
+        db = target.db,
+        bucket = S3_BUCKET,
+        endpoint = rustfs.endpoint(),
+        region = RUSTFS_REGION,
+    );
+    let path = dir.join("codegraph-ops.toml");
+    fs::write(&path, manifest).expect("write the orphan-gc manifest");
+    path
+}
+
+async fn run_orphan_gc_leg(base: &str, target: &PgTarget, rustfs: &RustFs, key_a: &str) {
+    leg!(
+        "leg orphan-gc: upload → delete the reference row → dry-run reports the key → --gc deletes it → object 404"
+    );
+    // ── 1. Upload a fresh object through the app ────────────────────────
+    let payload = b"\x89PNG\r\n\x1a\norphan-gc leg payload".to_vec();
+    let file = write_bytes("orphan-gc.png", &payload);
+    let up = upload(
+        base,
+        PARENT_A,
+        key_a,
+        &file,
+        "image/png",
+        "orphan-gc-upload",
+    );
+    assert_eq!(
+        up.status,
+        200,
+        "the orphan-gc upload must succeed (got: {})",
+        up.text()
+    );
+    // The key is the domain's key template rendered from the session org
+    // (pinned by run_legs leg 1) — constructed, never read back from the
+    // row, so optional-metadata fixture changes cannot shift this leg.
+    let key = format!("{ORG_A}/assets/asset/{PARENT_A}/photo");
+    let (status, bytes) = rustfs.get_object(&key).expect("bucket read (pre-gc)");
+    assert_eq!(status, 200, "the object must exist before the sweep");
+    assert_eq!(bytes, payload, "the object carries the leg's payload");
+    let rows = media_rows(target, PARENT_A).await;
+    assert!(
+        rows.starts_with("1|"),
+        "exactly one reference row before orphaning (count|url|…): {rows}"
+    );
+
+    // ── 2. Orphan it: drop the reference row (the crash window) ─────────
+    psql_exec(
+        target,
+        &format!("DELETE FROM {CHILD_TABLE} WHERE asset_id = '{PARENT_A}';"),
+    )
+    .await
+    .expect("delete the reference row");
+    let rows = media_rows(target, PARENT_A).await;
+    assert!(rows.starts_with("0|"), "the reference row is gone: {rows}");
+    let (status, _) = rustfs.get_object(&key).expect("bucket read (orphaned)");
+    assert_eq!(
+        status, 200,
+        "the object is now orphaned — present in the bucket, referenced by no row"
+    );
+
+    // ── 3. The sweep, from a REAL manifest (the shape the ops generator seeds)
+    let manifest_path = write_orphan_gc_manifest(target, rustfs);
+    let cfg = OpsConfig::load(&manifest_path).expect("the sweep manifest must parse");
+    assert_eq!(cfg.manifest.media.len(), 1, "one [[media]] entry seeded");
+    let creds = storage::S3Credentials {
+        access_key_id: RUSTFS_ACCESS_KEY.to_string(),
+        secret_access_key: RUSTFS_SECRET_KEY.to_string(),
+    };
+    // CLI-shaped dispatch (manifest → targets → dry run): reports only.
+    storage::run_with_credentials(&cfg, false, Some(S3_BUCKET), None, None, Some(&creds))
+        .await
+        .expect("the dry-run sweep must run");
+    // Structured assertions on the same facts the CLI print is built from.
+    let referenced = storage::referenced_keys(target)
+        .await
+        .expect("the referenced-key discovery must run");
+    assert!(
+        !referenced.contains(&key),
+        "the orphaned key must not appear in the referenced set"
+    );
+    let sweep_target = storage::S3Target {
+        endpoint: rustfs.endpoint(),
+        region: RUSTFS_REGION.to_string(),
+        bucket: S3_BUCKET.to_string(),
+    };
+    let (listed, skipped) =
+        storage::list_all_keys(&sweep_target, &creds).expect("ListObjectsV2 must run");
+    assert!(
+        skipped.is_empty(),
+        "every key this gate writes is scanner-safe: {skipped:?}"
+    );
+    assert!(
+        listed.contains(&key),
+        "the orphaned key is listed (listed {listed:?})"
+    );
+    let orphans = storage::orphaned_keys(&listed, &referenced);
+    assert_eq!(
+        orphans,
+        vec![key.clone()],
+        "the dry run must report EXACTLY the orphaned key — every other leg's \
+         object is still referenced (referenced {referenced:?})"
+    );
+
+    // ── 4. Collect ──────────────────────────────────────────────────────
+    storage::run_with_credentials(&cfg, true, Some(S3_BUCKET), None, None, Some(&creds))
+        .await
+        .expect("the collect sweep must run");
+    let (status, _) = rustfs.get_object(&key).expect("bucket read (post-gc)");
+    assert_eq!(
+        status, 404,
+        "the orphaned object must be gone after the collect sweep"
+    );
+    // Idempotent: a re-run finds nothing, and the referenced objects are
+    // untouched (org B's object, the nested contacts' objects).
+    let (listed, _) = storage::list_all_keys(&sweep_target, &creds).expect("re-list");
+    let orphans = storage::orphaned_keys(&listed, &referenced);
+    assert!(
+        orphans.is_empty(),
+        "a re-run must find no orphans: {orphans:?} (listed {listed:?})"
+    );
+    for survivor in [
+        format!("{ORG_B}/assets/asset/{PARENT_B}/photo"),
+        format!("{ORG_A}/assets/contact/{CONTACT_A1}/avatar"),
+        format!("{ORG_B}/assets/contact/{CONTACT_B}/avatar"),
+    ] {
+        let (status, _) = rustfs
+            .get_object(&survivor)
+            .expect("bucket read (survivor)");
+        assert_eq!(
+            status, 200,
+            "the sweep must not touch referenced objects: {survivor}"
+        );
+    }
+    leg!(
+        "leg orphan-gc: dry run reported exactly the orphan → --gc deleted it (404) → re-run clean, referenced objects intact"
+    );
 }
 
 async fn run_nested_legs(base: &str, target: &PgTarget, rustfs: &RustFs, key_a: &str, key_b: &str) {

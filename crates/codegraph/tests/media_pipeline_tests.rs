@@ -1227,19 +1227,32 @@ async fn run_handler_generator(
 async fn delete_handler_carries_media_cleanup_when_media_declared() {
     let engine = GrafeoEngine::in_memory().expect("engine");
     ingest_model(&engine).await;
-    let config = parse_domain_config_str(&media_toml("supabase", "client-direct")).expect("toml");
+    // Issue #884: the cleanup is a HARD-delete surface — the fixture entity
+    // must be non-auditable (`auditable = false` lands inside the existing
+    // `[domains.core]` table). The AUDITABLE twin emits the documenting
+    // comment only; `media_cleanup_tests` pins that shape through the
+    // driver.
+    let config = parse_domain_config_str(&format!(
+        "{BASE_TOML}\nauditable = false\n[domains.core.media]\nprovider = \"supabase\"\nupload_mode = \"client-direct\"\nbucket = \"person-media\"\nmax_bytes = 5242880\naccept = [\"image/png\", \"image/jpeg\"]\n"
+    ))
+    .expect("toml");
     let handler = run_handler_generator(&engine, &config, false).await;
     assert!(
         handler.contains("if let Some(storage) = &state.core_media_storage {"),
         "the cleanup dispatches through the domain slot: {handler}"
     );
     assert!(
-        handler.contains("format!(\"{org}/core/person/{id}/avatar\")"),
-        "the lowered key format (overwrite-in-place, no child-row read): {handler}"
+        handler.contains("crate::media::session::read_stored_keys("),
+        "the STORED keys are read (issue #884 — the stored reference is \
+         client-writable in presigned/client-direct modes): {handler}"
     );
     assert!(
-        handler.contains("storage.delete(&key).await"),
-        "best-effort provider delete: {handler}"
+        handler.contains("format!(\"{org}/core/person/{id}/avatar\")"),
+        "the lowered key format recomputes the EXPECTED half: {handler}"
+    );
+    assert!(
+        handler.contains("storage.delete(stored).await"),
+        "best-effort provider delete of the STORED key: {handler}"
     );
     assert!(
         handler.contains("testkit storage --gc"),
@@ -3649,7 +3662,6 @@ async fn monolith_topology_still_emits_media_route_modules() {
 }
 
 // ── Issue #701: overwrite-in-place is ENFORCED ──────────────────────────
-
 /// Render the DDL generator for `PersonType` and return `(file name, sql)`.
 async fn ddl_files(db: &dyn GraphQuerier, config: &DomainConfig) -> Vec<(String, String)> {
     use codegraph_generate::traits::EntityGenerator as _;
@@ -3876,7 +3888,19 @@ fn sha256_hex(text: &str) -> String {
 /// adapter (issue #795: "r2 output unchanged"). The pin was captured on the
 /// pre-#795 template; a deliberate r2 change re-blesses it with an
 /// enumerated diff.
-const R2_ADAPTER_SHA256: &str = "54ca090ca8a726a4460210f0931a2d82b395e88f5fa0817de98f875a8e701bb3";
+///
+/// Issue #884 gap 5 re-bless: the ONLY delta is the ETag capture at the end
+/// of `put()`'s success path (the shared `_s3_core.tera` block) — a 10-line
+/// insertion after `mime_type: mime_type.to_string(),` in the returned
+/// `StoredRef` (three doc-comment lines + the case-insensitive `etag` header
+/// lookup with surrounding quotes stripped). Removing exactly that block
+/// from the new output reproduces the pre-#884 pin `54ca090ca8a726a44602
+/// 10f0931a2d82b395e88f5fa0817de98f875a8e701bb3` byte-for-byte; nothing else
+/// in the adapter moved. `media/supabase.tera` reports `etag: None` by
+/// design (its upload response carries no exposed ETag), and `mod.tera`'s
+/// `StoredRef`/`MediaHttpResponse` gains are module-level (not rendered
+/// here).
+const R2_ADAPTER_SHA256: &str = "6ebc23bb1d2d416247927afdd1c49ab4e1ab451d5fc3efffbb021f18124ba1cd";
 
 #[tokio::test]
 async fn r2_adapter_output_is_byte_identical() {
@@ -4035,4 +4059,190 @@ async fn s3_media_slot_constructs_s3_storage() {
         server_rs.contains("crate::media::s3::S3Storage::from_env("),
         "the media slot constructs the s3 adapter:\n{server_rs}"
     );
+}
+
+// ── Issue #884: reference metadata + a loud object-delete failure ────────
+
+/// The base fixture's `MediaReferenceType` gains the metadata columns — the
+/// model shape a metadata-declaring consumer's media class carries. The
+/// props are PLAIN scalars (classification resolved at the composition
+/// layer, like the mox bridge ingests a bare `String` feature), so the DDL
+/// child table renders them under their own column names.
+fn scalar_prop(name: &str) -> PropertyNode {
+    let mut p = prop(name, RefClassificationKind::EntityReference, None);
+    p.classification_kind = None;
+    p
+}
+
+async fn ingest_metadata_columns(db: &(impl GraphIngestor + GraphQuerier)) {
+    for p in [
+        scalar_prop("size"),
+        scalar_prop("etag"),
+        scalar_prop("originalName"),
+    ] {
+        db.ingest_property("MediaReferenceType", "MediaReferenceType", &p)
+            .await
+            .expect("media reference metadata property");
+    }
+}
+
+fn media_metadata_toml(provider: &str, mode: &str) -> String {
+    format!(
+        "{}\nsize_field = \"size\"\netag_field = \"etag\"\noriginal_name_field = \"original_name\"\n",
+        media_toml(provider, mode)
+    )
+}
+
+/// The upload INSERT's exact rendered text, from `let insert` through the
+/// statement's closing `);`.
+fn insert_statement(module: &str) -> String {
+    let start = media_route_module_key(module, "let insert = Statement::from_sql_and_values(");
+    let rest = &module[start..];
+    let end = rest.find("\n    );").expect("insert statement end") + start + "\n    );".len();
+    module[start..end].to_string()
+}
+
+/// Gap 1: a failed provider delete on the REMOVE route is LOGGED with the
+/// key and the error — previously `let _ = storage.delete(...)` swallowed it
+/// and the object orphaned silently. The wording mirrors the CRUD cleanup
+/// block (`media/keys.rs::render_cleanup_block`), so both planes grep the
+/// same `gc sweep will retry` signature.
+#[tokio::test]
+async fn remove_route_logs_a_failed_object_delete() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    let config = parse_domain_config_str(&media_toml("supabase", "through-app")).expect("toml");
+    let modules = run_media_route_generator(&engine, &config).await;
+    let module = &modules[0];
+    let start = media_route_module_key(module, "pub async fn remove(");
+    let body = &module[start..];
+    assert!(
+        body.contains(
+            "tracing::warn!(key = %key, error = %e, \"media object delete failed (gc sweep will retry)\")",
+        ),
+        "the failed provider delete logs key + error:\n{body}"
+    );
+    assert!(
+        !body.contains("let _ = storage.delete"),
+        "the silent swallow is gone:\n{body}"
+    );
+}
+
+/// Gap 5: a metadata-declaring config extends the upload upsert AND the
+/// success response — every declared column rides the INSERT column list,
+/// the placeholder numbering continues from the base arity, the ON CONFLICT
+/// arm replaces it, and the populated values echo in the JSON. The
+/// client-declared filename is captured from the multipart part BEFORE the
+/// byte read consumes it.
+#[tokio::test]
+async fn metadata_declared_upload_extends_the_upsert_and_the_response() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    ingest_metadata_columns(&engine).await;
+    let config =
+        parse_domain_config_str(&media_metadata_toml("supabase", "through-app")).expect("toml");
+    let modules = run_media_route_generator(&engine, &config).await;
+    let module = &modules[0];
+
+    let capture = media_route_module_key(module, "let original_name = field.file_name()");
+    let bytes_read = media_route_module_key(module, "field.bytes().await");
+    assert!(
+        capture < bytes_read,
+        "the filename is captured before the part is consumed"
+    );
+
+    assert_eq!(
+        insert_statement(module),
+        "let insert = Statement::from_sql_and_values(\n        DatabaseBackend::Postgres,\n        format!(\"INSERT INTO {CHILD_TABLE} (person_id, platform_organization_id, url, mime_type, size, etag, original_name) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (person_id) DO UPDATE SET url = EXCLUDED.url, mime_type = EXCLUDED.mime_type, size = EXCLUDED.size, etag = EXCLUDED.etag, original_name = EXCLUDED.original_name\"),\n        [\n            Value::from(id),\n            Value::from(api_key_info.organization_id),\n            Value::from(stored.key.clone()),\n            Value::from(mime_type.clone()),\n            Value::from(data.len() as i64),\n            Value::from(stored.etag.clone()),\n            Value::from(original_name.clone()),\n        ],\n    );",
+        "column list, placeholder numbering and bind order must move together"
+    );
+
+    // The success response echoes the populated values.
+    for needle in [
+        "\"size\": data.len() as i64,",
+        "\"etag\": stored.etag,",
+        "\"originalName\": original_name,",
+    ] {
+        assert!(module.contains(needle), "response key: {needle}\n{module}");
+    }
+}
+
+/// Gap 5 byte-identity twin: the MODEL may carry the metadata columns, but
+/// until the config declares them the emitted statement and response are
+/// byte-identical to the pre-#884 shape — no capture, no column, no bind,
+/// no response key.
+#[tokio::test]
+async fn metadata_columns_undeclared_keep_the_emitted_shape_byte_identical() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    ingest_metadata_columns(&engine).await;
+    let config = parse_domain_config_str(&media_toml("supabase", "through-app")).expect("toml");
+    let modules = run_media_route_generator(&engine, &config).await;
+    let module = &modules[0];
+    assert_eq!(
+        insert_statement(module),
+        "let insert = Statement::from_sql_and_values(\n        DatabaseBackend::Postgres,\n        format!(\"INSERT INTO {CHILD_TABLE} (person_id, platform_organization_id, url, mime_type) VALUES ($1, $2, $3, $4) ON CONFLICT (person_id) DO UPDATE SET url = EXCLUDED.url, mime_type = EXCLUDED.mime_type\"),\n        [\n            Value::from(id),\n            Value::from(api_key_info.organization_id),\n            Value::from(stored.key.clone()),\n            Value::from(mime_type.clone()),\n        ],\n    );",
+        "undeclared metadata ⇒ the exact pre-#884 statement"
+    );
+    assert!(
+        !module.contains("field.file_name()"),
+        "no filename capture when the key is undeclared:\n{module}"
+    );
+    for needle in ["\"size\":", "\"etag\":", "\"originalName\":"] {
+        assert!(
+            !module.contains(needle),
+            "no response key when the key is undeclared: {needle}\n{module}"
+        );
+    }
+}
+
+/// Gap 5 (DDL): the media child table's columns come from the media class's
+/// OWN properties through the composition tree — there is no url/mime-only
+/// projection to extend — so the declared metadata columns appear in the
+/// child-table DDL as soon as the model carries them.
+#[tokio::test]
+async fn metadata_columns_flow_into_the_media_child_table_ddl() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    ingest_metadata_columns(&engine).await;
+    let config =
+        parse_domain_config_str(&media_metadata_toml("supabase", "through-app")).expect("toml");
+    let files = ddl_files(&engine, &config).await;
+    let table = file(&files, "core_person.sql");
+    let child = table
+        .split("CREATE TABLE IF NOT EXISTS core.person_avatar")
+        .nth(1)
+        .expect("the media child table renders in the parent's migration")
+        .to_string();
+    for column in ["size TEXT", "etag TEXT", "original_name TEXT"] {
+        assert!(
+            child.contains(column),
+            "the metadata column flows into the child table DDL: {column}\n{table}"
+        );
+    }
+}
+
+/// Gap 5 (hydration): the SeaORM-plane child struct hydrates media children
+/// from the same class properties, so the metadata columns ride the read
+/// side with no repository-plane change either.
+#[tokio::test]
+async fn metadata_columns_hydrate_through_the_media_child_dto() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    ingest_metadata_columns(&engine).await;
+    let config =
+        parse_domain_config_str(&media_metadata_toml("supabase", "through-app")).expect("toml");
+    let dtos = run_domain_types_dto(&engine, &config).await;
+    let response = dto_file(&dtos, "dto_response.rs");
+    let child = response
+        .split("pub struct PersonTypeMediaReferenceResponse")
+        .nth(1)
+        .expect("the media child response struct")
+        .to_string();
+    for field in ["size", "etag", "original_name"] {
+        assert!(
+            child.contains(&format!("pub {field}")),
+            "the metadata column hydrates through the child DTO: {field}\n{response}"
+        );
+    }
 }

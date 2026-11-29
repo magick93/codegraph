@@ -28,6 +28,14 @@ bucket = "media-runtime"
 # #710), leaving the handler's file check as the boundary.
 max_bytes = 1024
 accept = ["image/png"]
+# Issue #884 gap 5: the reference metadata columns, populated by the
+# through-app upload INSERT (size = the uploaded byte length, etag = the
+# provider's PUT response header, original_name = the client-declared
+# filename). The names bind against the MediaReference class's own
+# properties, snake-lowered (`originalName` → `original_name`).
+size_field = "size"
+etag_field = "etag"
+original_name_field = "original_name"
 
 [domains.assets.media.r2]
 binding = "MEDIA_BUCKET"

@@ -454,15 +454,38 @@ pub async fn build_media_plan_for_domain(
                             prop.name
                         )));
                     }
-                    let url_column = find_column(
-                        &db.get_properties(&target.title).await?,
-                        &media.url_field,
-                        &target.title,
-                    )?;
+                    let target_props = db.get_properties(&target.title).await?;
+                    let url_column =
+                        find_column(&target_props, &media.url_field, &target.title, "url_field")?;
                     let mime_column = find_column(
-                        &db.get_properties(&target.title).await?,
+                        &target_props,
                         &media.mime_field,
                         &target.title,
+                        "mime_field",
+                    )?;
+                    // Issue #884 gap 5: the optional metadata columns. A
+                    // DECLARED field missing on the media class is the same
+                    // hard config error posture as url/mime (the reference
+                    // shape must carry every column the config binds);
+                    // undeclared stays `None` and the emitted SQL keeps
+                    // today's shape.
+                    let size_column = optional_column(
+                        &target_props,
+                        media.size_field.as_deref(),
+                        &target.title,
+                        "size_field",
+                    )?;
+                    let etag_column = optional_column(
+                        &target_props,
+                        media.etag_field.as_deref(),
+                        &target.title,
+                        "etag_field",
+                    )?;
+                    let original_name_column = optional_column(
+                        &target_props,
+                        media.original_name_field.as_deref(),
+                        &target.title,
+                        "original_name_field",
                     )?;
                     let field_snake = to_snake_case(&prop.name);
                     let child_table = child_table_name(&schema.pg_table_name, &field_snake);
@@ -550,6 +573,9 @@ pub async fn build_media_plan_for_domain(
                             parent_tenant_column: parent_tenant_column.clone(),
                             parent_link_column: resolved.parent_link_column,
                             parent_soft_delete,
+                            size_column,
+                            etag_column,
+                            original_name_column,
                         });
                     }
                 }
@@ -611,10 +637,16 @@ pub async fn build_media_plan_for_domain(
     })
 }
 
-/// The url/mime column on the media class, matched snake-lowered against
-/// the configured field name; a miss is a config error naming the class
-/// and the expected column (the model must carry the reference shape).
-fn find_column(props: &[PropertyNode], expected: &str, class_title: &str) -> Result<String, Error> {
+/// The url/mime/metadata column on the media class, matched snake-lowered
+/// against the configured field name; a miss is a config error naming the
+/// class, the expected column, and the CONFIG KEY that bound it (the model
+/// must carry the reference shape).
+fn find_column(
+    props: &[PropertyNode],
+    expected: &str,
+    class_title: &str,
+    config_key: &str,
+) -> Result<String, Error> {
     props
         .iter()
         .find(|p| to_snake_case(&p.name) == expected)
@@ -622,9 +654,24 @@ fn find_column(props: &[PropertyNode], expected: &str, class_title: &str) -> Res
         .ok_or_else(|| {
             Error::Config(format!(
                 "media class \"{class_title}\" has no \"{expected}\" column — add it to the \
-                 model or point url_field/mime_field at the column the class carries"
+                 model or point {config_key} at the column the class carries"
             ))
         })
+}
+
+/// The optional metadata columns (issue #884 gap 5): undeclared ⇒ `None`
+/// (the emitted SQL keeps today's shape), declared ⇒ resolved like
+/// [`find_column`], with the same hard-error posture naming the config key.
+fn optional_column(
+    props: &[PropertyNode],
+    declared: Option<&str>,
+    class_title: &str,
+    config_key: &str,
+) -> Result<Option<String>, Error> {
+    match declared {
+        None => Ok(None),
+        Some(expected) => find_column(props, expected, class_title, config_key).map(Some),
+    }
 }
 
 /// The route path a media field is addressed under, resolved once per owning
