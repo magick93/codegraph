@@ -190,14 +190,15 @@ impl ValidationPass {
     /// `sole_identity_fk_collision` (Warning, issue #821): a class with
     /// exactly ONE `id` feature keeps that feature as its OWN column (the
     /// declared datatype forced to `UUID`); the generated surrogate `id UUID`
-    /// stays the primary key and the target of every FK. When the feature's
+    /// stays the primary key and the target of every FK, and the feature is
+    /// UNIQUE (per tenant) in the DDL. When the feature's
     /// column is spelled exactly like the parent-FK column child tables
     /// derive for the class (`codegraph_naming::child_parent_fk_column` —
     /// the ONE helper the child/DDL planes use), the same name means two
     /// different things: the business id on the root table, the surrogate
     /// reference on every child table. Name-based binders (event payloads,
     /// `?include=`, hand-written handlers) cannot tell them apart. Advisory
-    /// only — the emitted contract is unchanged.
+    /// only.
     async fn check_sole_identity_fk_collisions(db: &dyn GraphQuerier) -> Vec<ValidationIssue> {
         let mut issues = Vec::new();
         let Ok(schemas) = db.list_schemas(None).await else {
@@ -214,16 +215,14 @@ impl ValidationPass {
             let Ok(props) = props else {
                 continue;
             };
-            let ids: Vec<_> = props.iter().filter(|p| p.is_id).collect();
             // Composite natural keys (2+ `id` features) keep their declared
-            // mapping and are not the surrogate-looking shape.
-            let [sole] = ids.as_slice() else {
+            // mapping and are not the surrogate-looking shape. The column
+            // comes from the ONE derivation the DDL's UNIQUE index reads.
+            let Some(column) = codegraph_generate::db::ddl::sole_identity_column(&props) else {
                 continue;
             };
-            let column = if sole.pg_column_name.is_empty() {
-                to_snake_case(&sole.name)
-            } else {
-                sole.pg_column_name.clone()
+            let Some(sole) = props.iter().find(|p| p.is_id) else {
+                continue;
             };
             let derived_fk = codegraph_naming::child_parent_fk_column(&schema.pg_table_name);
             if column != derived_fk {
