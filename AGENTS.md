@@ -2419,10 +2419,11 @@ review-fixture drift, evt pipeline/workers and ux/policy canaries hold).
   Record: `docs/tdd/820b-events-producer-publishing.tdd.md` (teeth: ignore
   the flag → the flag-off emit golden fails; publish on `&self.db` instead
   of `&tx` → the rollback pin fails).
-- **Deferred**: a workers live gate for the publishing plane (action handlers
-  are monolith-only; the cornucopia leg is template-pinned and wasm-compiled),
-  statement-body publishing arms, and an operator-preinstalled admin-owned
-  `pgmq` (the template cannot grant as a non-owner; the standard
+- **Deferred**: ~~a workers live gate for the publishing plane~~ (LANDED —
+  #842, see "The workers/cornucopia publishing leg is live-gated" below;
+  action handlers stay monolith-only, so the gate invokes the command path
+  directly), statement-body publishing arms, and an operator-preinstalled
+  admin-owned `pgmq` (the template cannot grant as a non-owner; the standard
   migration-owned path is what the gate proves). The catalogue's marks landed
   in slice (c) — see the section above.
 
@@ -2496,11 +2497,79 @@ report is present, so no shipped profile moves and no canary re-blesses.
   mark line → the corpus catalogue assertion fails; flip
   `events_producer = true` in the shipped `profiles.toml` → the flag-off
   byte-identity pins fail).
-- **Deferred**: statement-body publishing arms, a workers live gate for the
-  publishing plane (action handlers are monolith-only; the cornucopia leg is
-  template-pinned and wasm-compiled), an operator-preinstalled admin-owned
-  `pgmq`, and a per-event *refusal* mark (unreachable until a flag-ON run can
-  write a tree with refusals — today it cannot).
+- **Deferred**: statement-body publishing arms, ~~a workers live gate for the
+  publishing plane~~ (LANDED — #842, below), an operator-preinstalled
+  admin-owned `pgmq`, and a per-event *refusal* mark (unreachable until a
+  flag-ON run can write a tree with refusals — today it cannot).
+
+### The workers/cornucopia publishing leg is live-gated (issue #842)
+
+Slice (b)'s live evidence booted the MONOLITH (SeaORM) app; the cornucopia
+`publish_{channel}_in_tx` (`&impl GenericClient`) was template-pinned and
+wasm-compiled only. `events_producer_workers_runtime_tests` closes that — in
+the issue's sanctioned scope: service-op action handlers are monolith-only
+(#338/#590), so the workers plane cannot be driven over HTTP, and the gate
+invokes the generated command path directly (the
+`hooks_cornucopia_runtime_tests` pattern). Two layers:
+
+- **Node-free PR-CI pin** `generated_workers_producer_tree_is_assembly_ready`:
+  `driver::run` over the payroll fixture with the `workers-cornucopia`
+  profile (`dependency_strategy = "path"`, `events_producer = true` — the
+  profile already pins a `domain_types_base`, so the surgery REPLACES it, a
+  duplicate key is a TOML parse error) asserts the worker crate carries every
+  file the assembly copies verbatim (`VERBATIM_FILES` — the ONE list the pin
+  and the assembly read, so they cannot drift), the cornucopia publish leg's
+  shape (`publish_{payroll,audit}_in_tx(client: &impl GenericClient, …)`,
+  two `SELECT pgmq.send($1, $2)` binds, no `ConnectionTrait`), the seam
+  INSIDE `update_impl`'s own body (write → publish → the path's ONE commit,
+  each publish binding `&tx` first), both catalogue marks naming their real
+  queues, and that the payroll worker owns the drains.
+- **Live lane** (ignored, `test-ops-integration`): scratch DB → prelude →
+  `test_framework::pgmq::apply_pgmq_band` → a wildcard-scoped API KEY ID
+  (the generated RESTRICTIVE scope policies resolve
+  `app.current_api_key_id` against a real key — a random uuid answers
+  P0403) → a scratch cargo workspace assembling the worker crate's own
+  `command.rs`, repository trait, DTOs, `events/{contracts,emit}.rs`,
+  `db_client.rs`, error planes and codelist VERBATIM over the
+  runtime-capable `cornucopia-queries` stub, the emitted `domain-types`
+  crate whole, and the ONE hand-written repository stand-in (real SQL
+  through the erased `GenericClient`; its boxes spell the #813
+  `Send + Sync` type) → `cargo test` driving `update_with_events` (the
+  call the monolith action handler makes). Legs: the typed envelope per
+  channel (payload fields, `entity_table`/`entity_id`, `traceparent`,
+  `tenant_id`); the audit queue RENAMED away → the second publish fails, the
+  save answers `Err`, the first message AND the write vanish; restored → the
+  replay leaves exactly one row per event. The scratch crate's
+  `[workspace]` table makes it its own root (cargo would otherwise walk up
+  into the repo's workspace and reject it as a non-member); the scratch
+  `CARGO_TARGET_DIR` lives beside the swept source tree (the #694 split).
+- **Fixture constraint**: under the workers topology every queue needs
+  exactly one draining worker, and an all-primitive event votes for no
+  domain (`events/placement.rs` Tier 2) — the monolith fixture's
+  `PayRunAudited { total: int }` hard-errors "no drain under the workers
+  topology". The gate's `PayRunAudited` carries
+  `payRunStatus: PayRunStatus` so both channels resolve to the payroll
+  worker.
+- **Teeth** (`docs/tdd/842-workers-producer-live-gate.tdd.md`): a no-op
+  cornucopia publish (`emit.tera`) fails the pin's `pgmq.send` assertion and
+  live leg 1; a swallowed publish error (`render.rs`) fails live leg 2
+  ("a failing second publish must fail the save, got Ok(())"); the publish
+  moved past the commit (`command_update.tera`) fails the ordering pin — the
+  FIRST cut of that pin passed vacuously (a whole-file search found the
+  delete path's commit), which is why it now reasons inside `update_impl`.
+- **Shared setup**: `prepare_pgmq`/`stage_migrations`/`apply_pgmq_band`
+  moved from the monolith gate into `test_framework/pgmq.rs`; both producer
+  gates run ONE implementation.
+- **Lane wiring**: BOTH producer gates ride `test-ops-integration` + the
+  justfile (`ops-producer-workers`, `ops-producer-monolith`) — the monolith
+  `events_producer_live_gate` had landed with slice (b) but was wired into
+  NO lane; it runs AFTER the hurl install because it skips (vacuously
+  green) without hurl. The support-matrix cell (`events_producer = true`
+  under workers) stays a WARN with an accurate reason: the cornucopia seam
+  is live-gated, but no worker route triggers a publish over HTTP.
+- **Still deferred**: the worker-routed action plane (a publish triggered
+  over HTTP under workers), statement-body publishing arms, and an
+  operator-preinstalled admin-owned `pgmq`.
 
 ## Deployment models as generator input (pherolang #49)
 
@@ -4699,7 +4768,7 @@ their runtime substitute.
 | full app (every generator the default plan emits) | `grafeo_e2e_tests -- grafeo_generated_code_compiles` | the whole-tree backstop; failures are not plane-attributable |
 | embedded case runtime (`cases/mod.rs` + `repository.rs` + definitions, #873) | `case_runtime_compile_tests` | native, scratch crate over the emitted plane + an in-memory `CaseRepository`; it also EXECUTES the generated-project "cases load and start" contract (lending + support). The Postgres repository's SQL is emission-pinned; a live round-trip gate is a recorded follow-up |
 | wrapper binary | `wrapper_compile_tests -- --ignored` | #348 |
-| runtime substitutes for live-DB planes | `hooks_cornucopia_runtime_tests` (cornucopia hooks over real Postgres, #518), `review_api_suite` (real HTTP), `media_runtime_tests` (the media data path over RustFS, #695) | compile pins for these shapes ride the stubs above |
+| runtime substitutes for live-DB planes | `hooks_cornucopia_runtime_tests` (cornucopia hooks over real Postgres, #518), `events_producer_workers_runtime_tests` (the worker crate's cornucopia command path + publish seam over real Postgres, #842 — its node-free pin is the assembly-readiness/shape check), `review_api_suite` (real HTTP), `media_runtime_tests` (the media data path over RustFS, #695) | compile pins for these shapes ride the stubs above |
 
 Adding a new Rust-emitting generator: add its compile pin in the SAME PR
 (follow `crates/codegraph/tests/README.md`); the full-app gate is a
@@ -5175,6 +5244,8 @@ cargo test -p codegraph-ops --test db_integration -- --ignored --nocapture   # n
 cargo test -p codegraph --test ops_generator_tests -- --ignored --nocapture  # slow: compiles the emitted testkit crate
 cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture  # #550: worker plane wasm32 gate (needs the wasm32-unknown-unknown target; DB-free — stubbed cornucopia-queries)
 cargo test -p codegraph --test hooks_cornucopia_runtime_tests -- --ignored --nocapture  # #518: the generated cornucopia create path fires hooks + Abort rolls back over real Postgres
+cargo test -p codegraph --test events_producer_live_gate -- --ignored --nocapture  # #820b: the SeaORM monolith publishing leg over real HTTP (publish / rollback / replay); needs hurl
+cargo test -p codegraph --test events_producer_workers_runtime_tests -- --ignored --nocapture  # #842: the worker crate's cornucopia command path publishes, rolls back and replays over real Postgres (node-free pin: same binary, no flags)
 cargo test -p codegraph --test error_mapping_runtime_tests -- --ignored --nocapture  # #828: the emitted error plane classifies by SQLSTATE (P0403/42501 → 403, 23505 → 409, 23503/23502/23514 → 422, 42P01 → 500) over real Postgres
 cargo test -p codegraph --test cornucopia_include_runtime_tests -- --ignored --nocapture  # #781 P1: the generated include SQL as app_user under the RLS session bundle (tenancy + soft delete)
 cargo test -p codegraph --test review_api_suite -- --ignored --nocapture     # live acceptance gate: fixture regen + testkit api + pool mode + authz over HTTP
@@ -8064,7 +8135,11 @@ preserves both.
 matrix (#849 §3) does not claim: `[media]`, gRPC generators, `rules`, and
 `events_producer = true` under `deployment_topology = "workers"`.
 `init/support_matrix.rs::unsupported_combinations` keys on the plan + parsed
-`domains.toml` only; graph-dependent cells stay run-path warnings. Gate: the
+`domains.toml` only; graph-dependent cells stay run-path warnings. The
+`events_producer` cell stays a WARN after #842 with an accurate reason: the
+worker crate's cornucopia publish seam is live-gated
+(`events_producer_workers_runtime_tests`), but no worker route triggers a
+publish over HTTP (the action plane is monolith-only). Gate: the
 in-crate `init::support_matrix` KATs.
 
 ### Child-table projection contract (issue #460)

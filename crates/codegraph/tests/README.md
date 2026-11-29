@@ -5,8 +5,9 @@ Layered test suite for the codegraph generator. CI lanes:
 - **PR CI (`test` job)** — node-free, DB-free: unit tests, byte-goldens,
   string pins, and the **compile pins** (below).
 - **`test-ops-integration`** — the `--ignored` tests (real Postgres:
-  ops harness, hooks runtime pin, worker wasm32 gate, wrapper compile
-  gate).
+  ops harness, hooks runtime pin, the events-producer live gates
+  (`events_producer_live_gate` + `events_producer_workers_runtime_tests`),
+  worker wasm32 gate, wrapper compile gate).
 - **Nightly** — live-app gates (`review_api_suite`, `ifml_codegen_gate`,
   `child_tenant_contract_tests`, `media_runtime_tests`).
 
@@ -78,6 +79,12 @@ AGENTS.md ("Compile-pin policy").
   extension. Schema + functions only: a gate that needs harness roles
   provisions them itself. `webhook_dispatch_pgmq_tests` replays the workers
   dispatcher's statements under tokio-postgres' untyped binding against it.
+  The module also owns the producers' shared gate setup —
+  `prepare_pgmq` (install the extension the way a project's own `0003`
+  does), `stage_migrations` (neutralise only the `CREATE EXTENSION` line
+  when the stand-in stands in) and the one-shot `apply_pgmq_band` — so
+  `events_producer_live_gate` and `events_producer_workers_runtime_tests`
+  run ONE implementation of that dance (issue #842).
 
 Gate Postgres targets (`test_framework/postgres.rs`): `apply_prelude` runs on a
 superuser ADMIN target resolved from the BASE target (that is `DATABASE_URL`'s
