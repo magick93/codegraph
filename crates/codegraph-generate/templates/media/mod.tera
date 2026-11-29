@@ -14,6 +14,11 @@ pub struct StoredRef {
     /// goes through `display_urls` (the signed posture mints per request).
     pub url: Option<String>,
     pub mime_type: String,
+    /// The provider's ETag response header at PUT time (issue #884 gap 5),
+    /// surrounding quotes stripped. `None` when the provider omits the
+    /// header (or the adapter does not expose response headers — supabase).
+    /// Persisted when the config declares `etag_field`; otherwise unused.
+    pub etag: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +90,10 @@ pub trait MediaHttp: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct MediaHttpResponse {
     pub status: u16,
+    /// Response headers, names lowercased by the transport. The ETag capture
+    /// (issue #884 gap 5) reads this; adapters must not depend on any
+    /// specific header being present, and non-UTF-8 values are dropped.
+    pub headers: std::collections::BTreeMap<String, String>,
     pub body: Vec<u8>,
 }
 

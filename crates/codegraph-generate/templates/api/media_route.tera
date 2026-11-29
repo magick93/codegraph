@@ -238,6 +238,14 @@ pub struct PresignRequest {
 /// Presign issuance (issue #625 PR-C): the app mints a short-lived PUT; the
 /// browser uploads DIRECTLY to the provider (no byte hop through the app);
 /// the reference is persisted afterwards through the normal update path.
+///
+/// Issue #884 gap 5: the bytes never pass through the app in this mode, so
+/// the app never populates the optional metadata columns (`size_field`/
+/// `etag_field`/`original_name_field` — the through-app INSERT is the only
+/// app-side writer). Like the reference itself, the client persists them —
+/// or leaves them out, where the column allows — through the normal update
+/// path. The same holds for `client-direct`, which emits no app-plane route
+/// at all.
 #[utoipa::path(
     post,
     path = "{{ route_prefix }}/{id}/{{ media_field_name }}/presign",
@@ -358,7 +366,11 @@ pub async fn upload(
         .content_type()
         .unwrap_or("application/octet-stream")
         .to_string();
-    if !mime_matches(&mime_type, ACCEPTED_MIME_TYPES) {
+{% if original_name_column %}    // Issue #884 gap 5: the client-declared filename, stored with the
+    // reference when the config declares `original_name_field`. Captured
+    // BEFORE `field.bytes()` consumes the part; absent ⇒ NULL.
+    let original_name = field.file_name().map(|s| s.to_string());
+{% endif %}    if !mime_matches(&mime_type, ACCEPTED_MIME_TYPES) {
         return Err(AppError::unsupported_media_type(format!(
             "mime type {mime_type} is not accepted (allowed: {ACCEPTED_MIME_TYPES:?})"
         )));
@@ -404,15 +416,25 @@ pub async fn upload(
     // column is bound, and the child's INSERT trigger stamps the session
     // organization; the conflict arm keeps the existing row (and its tenant)
     // and only replaces the reference. Every value is a bound parameter.
-    let insert = Statement::from_sql_and_values(
+    // NOTE: the `{{ url_column }}` column stores the OBJECT KEY, never a URL
+    // — `display` mints (signed) URLs from the key per request.
+{% if size_column or etag_column or original_name_column %}    // Issue #884 gap 5: the declared metadata columns ride the same upsert —
+    // size = the uploaded byte length, etag = the provider's PUT response
+    // header, original_name = the client-declared filename (NULL when the
+    // part carried none). Undeclared columns are omitted entirely, so a
+    // config without the keys renders the exact pre-#884 statement.
+{% endif %}    let insert = Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
-        format!("INSERT INTO {CHILD_TABLE} ({{ parent_fk_column }}{% if parent_tenant_column %}, {{ parent_tenant_column }}{% endif %}, {{ url_column }}, {{ mime_column }}) VALUES ($1{% if parent_tenant_column %}, $2, $3, $4{% else %}, $2, $3{% endif %}) ON CONFLICT ({{ parent_fk_column }}) DO UPDATE SET {{ url_column }} = EXCLUDED.{{ url_column }}, {{ mime_column }} = EXCLUDED.{{ mime_column }}"),
+        format!("INSERT INTO {CHILD_TABLE} ({{ parent_fk_column }}{% if parent_tenant_column %}, {{ parent_tenant_column }}{% endif %}, {{ url_column }}, {{ mime_column }}{% if size_column %}, {{ size_column }}{% endif %}{% if etag_column %}, {{ etag_column }}{% endif %}{% if original_name_column %}, {{ original_name_column }}{% endif %}) VALUES ($1{% if parent_tenant_column %}, $2, $3, $4{% else %}, $2, $3{% endif %}{% if size_bind_index %}, ${{ size_bind_index }}{% endif %}{% if etag_bind_index %}, ${{ etag_bind_index }}{% endif %}{% if original_name_bind_index %}, ${{ original_name_bind_index }}{% endif %}) ON CONFLICT ({{ parent_fk_column }}) DO UPDATE SET {{ url_column }} = EXCLUDED.{{ url_column }}, {{ mime_column }} = EXCLUDED.{{ mime_column }}{% if size_column %}, {{ size_column }} = EXCLUDED.{{ size_column }}{% endif %}{% if etag_column %}, {{ etag_column }} = EXCLUDED.{{ etag_column }}{% endif %}{% if original_name_column %}, {{ original_name_column }} = EXCLUDED.{{ original_name_column }}{% endif %}"),
         [
             Value::from(id),
 {% if parent_tenant_column %}            Value::from(api_key_info.organization_id),
 {% endif %}            Value::from(stored.key.clone()),
             Value::from(mime_type.clone()),
-        ],
+{% if size_column %}            Value::from(data.len() as i64),
+{% endif %}{% if etag_column %}            Value::from(stored.etag.clone()),
+{% endif %}{% if original_name_column %}            Value::from(original_name.clone()),
+{% endif %}        ],
     );
     tx.execute_raw(insert)
         .await
@@ -424,7 +446,10 @@ pub async fn upload(
     Ok(Json(serde_json::json!({
         "key": stored.key,
         "url": stored.url,
-        "mimeType": mime_type,
+        "mimeType": mime_type,{% if size_column %}
+        "size": data.len() as i64,{% endif %}{% if etag_column %}
+        "etag": stored.etag,{% endif %}{% if original_name_column %}
+        "originalName": original_name,{% endif %}
     })))
 }
 {% endif %}
@@ -622,7 +647,11 @@ pub async fn remove(
         .await
         .map_err(|e| db_err("failed to commit the media removal", e))?;
     // Best-effort byte removal AFTER the row commit: an orphaned object is
-    // collected by the `testkit storage --gc` sweep.
-    let _ = storage.delete(&key).await;
+    // collected by the `testkit storage --gc` sweep. A provider failure is
+    // never silent — the key and the error are logged (the CRUD cleanup
+    // block's wording, `media/keys.rs`) so the sweep's retry is traceable.
+    if let Err(e) = storage.delete(&key).await {
+        tracing::warn!(key = %key, error = %e, "media object delete failed (gc sweep will retry)");
+    }
     Ok(StatusCode::NO_CONTENT)
 }

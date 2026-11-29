@@ -98,6 +98,31 @@ fn s3_toml() -> String {
     )
 }
 
+/// Issue #884 gap 5: through-app with every metadata key declared — the
+/// emitted INSERT/response then carry size/etag/original_name, and the leg
+/// proves the Value types and the Option handling compile. The keys belong
+/// in the `[media]` table, so they are spliced in BEFORE the strict
+/// `[media.r2]` subsection.
+fn r2_metadata_toml() -> String {
+    r2_toml().replace(
+        "\n[domains.core.media.r2]",
+        "\nsize_field = \"size\"\netag_field = \"etag\"\noriginal_name_field = \"original_name\"\n\n[domains.core.media.r2]",
+    )
+}
+
+/// Issue #884 gap 5: the metadata-declaring fixture — the media class
+/// carries size/etag/originalName (plain scalars, the mox `String` feature
+/// shape) so the config keys resolve.
+async fn ingest_metadata_columns(db: &(impl GraphIngestor + GraphQuerier)) {
+    for name in ["size", "etag", "originalName"] {
+        let mut p = prop(name, RefClassificationKind::EntityReference, None);
+        p.classification_kind = None;
+        db.ingest_property("MediaReferenceType", "MediaReferenceType", &p)
+            .await
+            .expect("media reference metadata property");
+    }
+}
+
 /// The PATH-STYLE vector (issue #795): the AWS example credentials, date and
 /// region over a path-style request (`host: s3.amazonaws.com`, canonical URI
 /// `/examplebucket/org/a%20b/x.png` — the bucket in the path and a
@@ -342,6 +367,16 @@ async fn emit_media_plane_for(config: &DomainConfig, depth: usize) -> BTreeMap<S
         0 => ingest_model(&engine).await,
         1 => ingest_parent_and_child(&engine).await,
         _ => ingest_grandchild(&engine).await,
+    }
+    // Issue #884 gap 5: a metadata-declaring config needs the metadata
+    // columns on the media class — the plan builder resolves every declared
+    // key against the class's own properties, so the plane emission fails
+    // without them.
+    let media = config.domains.get("core").and_then(|d| d.media.as_ref());
+    if media.is_some_and(|m| {
+        m.size_field.is_some() || m.etag_field.is_some() || m.original_name_field.is_some()
+    }) {
+        ingest_metadata_columns(&engine).await;
     }
     let tera = codegraph_generate::template_engine::create_tera_with_overrides(&[])
         .expect("template engine");
@@ -898,6 +933,7 @@ async fn check_media_route_handler(
     title: &str,
     depth: usize,
     label: &str,
+    metadata_columns: bool,
     required: &[&str],
     forbidden: &[&str],
 ) {
@@ -906,6 +942,9 @@ async fn check_media_route_handler(
         0 => ingest_model(&engine).await,
         1 => ingest_parent_and_child(&engine).await,
         _ => ingest_grandchild(&engine).await,
+    }
+    if metadata_columns {
+        ingest_metadata_columns(&engine).await;
     }
     let tera = codegraph_generate::template_engine::create_tera_with_overrides(&[])
         .expect("template engine");
@@ -1031,6 +1070,7 @@ async fn emitted_media_route_handler_compiles_in_isolation() {
         "PersonType",
         0,
         "through_app",
+        false,
         &[
             "pub async fn upload",
             "pub async fn display",
@@ -1069,6 +1109,7 @@ async fn presigned_media_route_handler_compiles_in_isolation() {
         "PersonType",
         0,
         "presigned",
+        false,
         &[
             "pub async fn presign",
             "pub async fn display",
@@ -1098,6 +1139,7 @@ async fn depth_two_media_route_handler_compiles_in_isolation() {
         "AddressType",
         2,
         "depth_two_through_app",
+        false,
         &[
             "pub async fn upload",
             "Path((_grandparent_id, parent_id, id)): Path<(Uuid, Uuid, Uuid)>,",
@@ -1129,6 +1171,7 @@ async fn nested_media_route_handler_compiles_in_isolation() {
         "ContactType",
         1,
         "nested_through_app",
+        false,
         &[
             "pub async fn upload",
             "pub async fn display",
@@ -1148,6 +1191,45 @@ async fn nested_media_route_handler_compiles_in_isolation() {
             "Path(id): Path<Uuid>,",
             "crate::media::session::parent_exists(",
         ],
+    )
+    .await;
+}
+
+/// Issue #884 gap 5: the metadata-declared THROUGH-APP branch — the INSERT
+/// carrying the three bound metadata values (the `i64` size, the `Option`
+/// etag from `StoredRef`, the `Option` original name captured from the
+/// multipart part) and the response echoing them — compiled, not just
+/// string-pinned. `Value: From<Option<String>>` binding NULL on `None` is
+/// exactly the shape this leg arbitrates.
+#[tokio::test]
+async fn metadata_through_app_media_route_handler_compiles_in_isolation() {
+    let config: DomainConfig = parse_domain_config_str(&r2_metadata_toml()).expect("domains.toml");
+    check_media_route_handler(
+        &config,
+        "PersonType",
+        0,
+        "metadata_through_app",
+        true,
+        &[
+            "pub async fn upload",
+            "pub async fn display",
+            "pub async fn remove",
+            // Gap 5: the filename is captured from the part before the bytes.
+            "let original_name = field.file_name().map(|s| s.to_string());",
+            // The metadata columns ride the INSERT as bound values — the
+            // placeholder numbering continues from the base arity.
+            "INSERT INTO {CHILD_TABLE} (person_id, platform_organization_id, url, mime_type, size, etag, original_name) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "Value::from(data.len() as i64),",
+            "Value::from(stored.etag.clone()),",
+            "Value::from(original_name.clone()),",
+            // The response echoes the populated values.
+            "\"size\": data.len() as i64,",
+            "\"etag\": stored.etag,",
+            "\"originalName\": original_name,",
+            // Gap 1: the remove arm logs a failed provider delete.
+            "\"media object delete failed (gc sweep will retry)\"",
+        ],
+        &[],
     )
     .await;
 }

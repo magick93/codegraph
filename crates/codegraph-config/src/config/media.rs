@@ -142,6 +142,20 @@ fn default_mime_field() -> String {
     "mime_type".to_string()
 }
 
+/// The optional reference-metadata keys (issue #884 gap 5), with the config
+/// key spelled the way diagnostics name it — one table drives both the
+/// declaration set and the collision validation.
+const METADATA_FIELDS: [(&str, usize); 3] = [
+    ("size_field", SIZE_FIELD),
+    ("etag_field", ETAG_FIELD),
+    ("original_name_field", ORIGINAL_NAME_FIELD),
+];
+
+// Bit slots for the pairwise collision check below.
+const SIZE_FIELD: usize = 0;
+const ETAG_FIELD: usize = 1;
+const ORIGINAL_NAME_FIELD: usize = 2;
+
 /// One domain's media storage declaration. STRICT: unknown keys are parse
 /// errors (new surface — no back-compat burden; the `deny_unknown_fields`
 /// class). The `upload_mode`-vs-provider matrix and the `{...}` key
@@ -176,6 +190,18 @@ pub struct MediaConfig {
     /// Column name (snake-lowered compare) of the mime-type field.
     #[serde(default = "default_mime_field")]
     pub mime_field: String,
+    /// Optional reference-metadata columns (issue #884 gap 5), populated at
+    /// upload: the byte size, the provider's ETag response header, and the
+    /// client-declared filename. Undeclared by default — the emitted INSERT
+    /// and response stay byte-identical. Validated like the rest of the
+    /// surface: non-empty when declared, and never equal to `url_field`,
+    /// `mime_field`, or each other.
+    #[serde(default)]
+    pub size_field: Option<String>,
+    #[serde(default)]
+    pub etag_field: Option<String>,
+    #[serde(default)]
+    pub original_name_field: Option<String>,
     #[serde(default)]
     pub supabase: Option<SupabaseMediaConfig>,
     #[serde(default)]
@@ -236,6 +262,65 @@ impl MediaConfig {
                 "media_classes must name at least one contained-value class (e.g. \"MediaReference\")"
                     .to_string(),
             ));
+        }
+        // Issue #884 gap 5: the optional metadata keys. Declared means
+        // non-empty, and no two reference columns may share a name — the
+        // url/mime columns are matched snake-lowered against the media
+        // class's properties (the plan's `find_column`), so the collision
+        // check normalizes the same way (`originalName` and `original_name`
+        // are the same column).
+        let url_norm = codegraph_naming::to_snake_case(self.url_field.trim());
+        let mime_norm = codegraph_naming::to_snake_case(self.mime_field.trim());
+        let mut declared_norm: [(bool, String); 3] =
+            std::array::from_fn(|_| (false, String::new()));
+        for (key, slot) in METADATA_FIELDS {
+            let value = match slot {
+                SIZE_FIELD => self.size_field.as_deref(),
+                ETAG_FIELD => self.etag_field.as_deref(),
+                _ => self.original_name_field.as_deref(),
+            };
+            let Some(value) = value else {
+                continue;
+            };
+            if value.trim().is_empty() {
+                return Err(DomainConfigError::Invalid(format!(
+                    "media.{key} must be non-empty when declared"
+                )));
+            }
+            let norm = codegraph_naming::to_snake_case(value.trim());
+            if norm == url_norm {
+                return Err(DomainConfigError::Invalid(format!(
+                    "media.{key} = \"{value}\" collides with url_field = \"{}\" — the two \
+                     would bind the same column",
+                    self.url_field.trim()
+                )));
+            }
+            if norm == mime_norm {
+                return Err(DomainConfigError::Invalid(format!(
+                    "media.{key} = \"{value}\" collides with mime_field = \"{}\" — the two \
+                     would bind the same column",
+                    self.mime_field.trim()
+                )));
+            }
+            declared_norm[slot] = (true, norm);
+        }
+        for (key, slot) in METADATA_FIELDS {
+            let (this_declared, this_norm) = &declared_norm[slot];
+            if !this_declared {
+                continue;
+            }
+            for (other_key, other_slot) in METADATA_FIELDS {
+                if other_slot <= slot {
+                    continue;
+                }
+                let (other_declared, other_norm) = &declared_norm[other_slot];
+                if *other_declared && other_norm == this_norm {
+                    return Err(DomainConfigError::Invalid(format!(
+                        "media.{other_key} and media.{key} both name \"{this_norm}\" — the \
+                         metadata columns must be distinct"
+                    )));
+                }
+            }
         }
         // Provider-subsection agreement: a table is only legal under its own
         // provider, and r2 cannot stand without its binding.
@@ -524,6 +609,82 @@ mod tests {
             + "\n[domains.core.media.s3]\nendpoint = \"https://s3.example.com\"\nregion = \" \"\n";
         let err = parse_domain_config_str(&toml).unwrap_err().to_string();
         assert!(err.contains("media.s3.region"), "{err}");
+    }
+
+    // ── issue #884 gap 5: the optional metadata keys ─────────────────────
+
+    #[test]
+    fn metadata_fields_default_to_undeclared() {
+        let cfg = parse_domain_config_str(&base_toml("supabase", "through-app")).unwrap();
+        let m = cfg.domains["core"].media.as_ref().unwrap();
+        assert_eq!(m.size_field, None);
+        assert_eq!(m.etag_field, None);
+        assert_eq!(m.original_name_field, None);
+    }
+
+    #[test]
+    fn declared_metadata_fields_parse() {
+        let toml = base_toml("r2", "through-app")
+            + "\nsize_field = \"size\"\netag_field = \"etag\"\noriginal_name_field = \"original_name\"\n\n[domains.core.media.r2]\nbinding = \"MEDIA\"\n";
+        let cfg = parse_domain_config_str(&toml).unwrap();
+        let m = cfg.domains["core"].media.as_ref().unwrap();
+        assert_eq!(m.size_field.as_deref(), Some("size"));
+        assert_eq!(m.etag_field.as_deref(), Some("etag"));
+        assert_eq!(m.original_name_field.as_deref(), Some("original_name"));
+    }
+
+    #[test]
+    fn empty_declared_metadata_field_is_error() {
+        for key in ["size_field", "etag_field", "original_name_field"] {
+            let toml = base_toml("supabase", "through-app") + &format!("\n{key} = \"\"\n");
+            let err = parse_domain_config_str(&toml).unwrap_err().to_string();
+            assert!(err.contains(key), "{key}: {err}");
+        }
+    }
+
+    #[test]
+    fn metadata_field_colliding_with_url_field_is_error() {
+        let toml = base_toml("supabase", "through-app") + "\nsize_field = \"url\"\n";
+        let err = parse_domain_config_str(&toml).unwrap_err().to_string();
+        assert!(err.contains("size_field"), "{err}");
+        assert!(err.contains("url_field"), "{err}");
+    }
+
+    #[test]
+    fn metadata_field_colliding_with_mime_field_is_error() {
+        let toml = base_toml("supabase", "through-app") + "\netag_field = \"mime_type\"\n";
+        let err = parse_domain_config_str(&toml).unwrap_err().to_string();
+        assert!(err.contains("etag_field"), "{err}");
+        assert!(err.contains("mime_field"), "{err}");
+    }
+
+    #[test]
+    fn metadata_collision_comparison_is_snake_normalized() {
+        // `mimeType` normalizes to `mime_type`, so it collides like the plan's
+        // snake-lowered property matcher would bind it.
+        let toml = base_toml("supabase", "through-app") + "\nsize_field = \"mimeType\"\n";
+        let err = parse_domain_config_str(&toml).unwrap_err().to_string();
+        assert!(err.contains("size_field"), "{err}");
+        assert!(err.contains("mime_field"), "{err}");
+    }
+
+    #[test]
+    fn metadata_fields_colliding_with_each_other_are_error() {
+        let toml = base_toml("supabase", "through-app")
+            + "\nsize_field = \"width\"\netag_field = \"width\"\n";
+        let err = parse_domain_config_str(&toml).unwrap_err().to_string();
+        assert!(
+            err.contains("etag_field") && err.contains("size_field"),
+            "{err}"
+        );
+        // CamelCase vs snake spellings of the same name collide too.
+        let toml = base_toml("supabase", "through-app")
+            + "\noriginal_name_field = \"original_name\"\netag_field = \"originalName\"\n";
+        let err = parse_domain_config_str(&toml).unwrap_err().to_string();
+        assert!(
+            err.contains("etag_field") && err.contains("original_name_field"),
+            "{err}"
+        );
     }
 
     // ── the vocabulary KAT (ChartKind precedent) ─────────────────────────

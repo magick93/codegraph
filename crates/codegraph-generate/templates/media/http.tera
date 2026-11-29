@@ -47,6 +47,15 @@ pub mod native {
                 }
             })?;
             let status = resp.status().as_u16();
+            // Issue #884 gap 5: response headers ride the result so adapters
+            // can capture the ETag. reqwest lowercases header names already;
+            // the map normalizes defensively and drops non-UTF-8 values.
+            let mut headers = std::collections::BTreeMap::new();
+            for (name, value) in resp.headers() {
+                if let Ok(v) = value.to_str() {
+                    headers.insert(name.as_str().to_string(), v.to_string());
+                }
+            }
             let bytes = resp.bytes().await.map_err(|e| {
                 crate::media::MediaError::Provider {
                     message: format!("media response read error: {e}"),
@@ -54,6 +63,7 @@ pub mod native {
             })?;
             Ok(crate::media::MediaHttpResponse {
                 status,
+                headers,
                 body: bytes.to_vec(),
             })
         }
