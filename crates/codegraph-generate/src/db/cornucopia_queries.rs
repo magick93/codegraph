@@ -1908,3 +1908,8 @@ mod include_query_tests;
 #[cfg(test)]
 #[path = "cornucopia_crud_soft_delete_tests.rs"]
 mod crud_soft_delete_tests;
+
+// Issue #852: the update statement the cornucopia parent-row lock rides on.
+#[cfg(test)]
+#[path = "cornucopia_update_lock_tests.rs"]
+mod update_lock_tests;

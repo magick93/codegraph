@@ -1923,3 +1923,9 @@ fn update_bind_args(tree: &EntityTree) -> Vec<String> {
     }
     args
 }
+
+// Issue #852: the cornucopia leg's parent-row lock is its unconditional
+// parent UPDATE (a sibling module — the file sits near the #751 budget).
+#[cfg(test)]
+#[path = "cornucopia_repo_update_lock_tests.rs"]
+mod update_lock_tests;
