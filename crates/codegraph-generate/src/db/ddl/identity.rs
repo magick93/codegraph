@@ -36,14 +36,38 @@ mod tests {
     use super::*;
 
     fn prop(name: &str, column: &str, is_id: bool) -> PropertyNode {
-        let mut p = codegraph_core::test_fixtures::person_properties()
-            .into_iter()
-            .next()
-            .expect("fixture property");
-        p.name = name.to_string();
-        p.pg_column_name = column.to_string();
-        p.is_id = is_id;
-        p
+        PropertyNode {
+            name: name.into(),
+            prop_type: "string".into(),
+            description: None,
+            format: None,
+            is_required: true,
+            is_nullable: false,
+            is_id,
+            type_expr: None,
+            is_array: false,
+            min_items: None,
+            max_items: None,
+            pattern: None,
+            min_length: None,
+            max_length: None,
+            minimum: None,
+            maximum: None,
+            pg_column_name: column.into(),
+            pg_column_type: "UUID".into(),
+            rust_field_name: name.into(),
+            rust_field_type: "uuid::Uuid".into(),
+            sea_orm_type: "Uuid".into(),
+            render_strategy: "scalar".into(),
+            ref_target: None,
+            classification: None,
+            projection: None,
+            classification_kind: None,
+            ui_override_detail: None,
+            ui_override_list_cell: None,
+            ui_override_form: None,
+            ui_override_inline: None,
+        }
     }
 
     #[test]
