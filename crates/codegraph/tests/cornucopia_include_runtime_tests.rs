@@ -3,7 +3,7 @@
 //! The TDD (`docs/tdd/781-cornucopia-includes.tdd.md` §6 item 2) asks for the
 //! one gate the node-free pins cannot give: the generated include SQL has **no
 //! tenant predicate by design** (§1.6) — it depends entirely on the query
-//! handler's session bundle (`SET LOCAL ROLE app_user` + the five `app.*`
+//! handler's session bundle (the `app_user` role flip + the five `app.*`
 //! GUCs, §4). §9 ranks that as risk #1 and the soft-delete marker as risk #2,
 //! "both silent". A test that bypasses the bundle proves nothing, so this
 //! suite **executes the emitted SQL** as `app_user` under a session built
@@ -61,9 +61,12 @@
 //! [`set_rls_session_vars`] is the emitted `query.tera` function verbatim: the
 //! five `set_config(..., true)` GUCs in ONE statement
 //! (`app.current_api_key`, `app.current_api_key_id`, `app.organization_id`,
-//! `app.user_id`, `app.role`) followed by `SET LOCAL ROLE app_user`, inside the
-//! transaction that runs the include statement. Nothing is stubbed on the
-//! tenancy axis: `app_user` is `NOSUPERUSER`/`NOBYPASSRLS` and the tables are
+//! `app.user_id`, `app.role`) plus the role flip as the `role` GUC
+//! (`set_config('role', 'app_user', true)`, issue #215 — one round trip),
+//! inside the transaction that runs the include statement. The helpers also
+//! prove the GUC route IS `SET LOCAL ROLE`: `current_user` is `app_user`
+//! inside every scoped transaction, and reverts after commit. Nothing is
+//! stubbed on the tenancy axis: `app_user` is `NOSUPERUSER`/`NOBYPASSRLS` and the tables are
 //! `FORCE ROW LEVEL SECURITY`, so a missing bundle would flood every leg with
 //! the other tenant's rows.
 //!
@@ -699,14 +702,16 @@ enum Bind<'a> {
 }
 
 /// The emitted `query.tera` `set_rls_session_vars`, verbatim in shape: the five
-/// GUCs in ONE statement, then the role flip. Both are transaction-local.
+/// GUCs AND the role flip (the `role` GUC) in ONE statement — one round trip
+/// (issue #215). All transaction-local.
 async fn set_rls_session_vars(tx: &tokio_postgres::Transaction<'_>, org: Uuid) {
     let api_key_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();
     tx.execute(
         "SELECT set_config($1, $2, true), set_config($3, $4, true), \
                 set_config($5, $6, true), set_config($7, $8, true), \
-                set_config($9, $10, true)",
+                set_config($9, $10, true), \
+                set_config('role', 'app_user', true)",
         &[
             &"app.current_api_key",
             &api_key_id.to_string(),
@@ -721,10 +726,22 @@ async fn set_rls_session_vars(tx: &tokio_postgres::Transaction<'_>, org: Uuid) {
         ],
     )
     .await
-    .expect("set the five app.* GUCs (the emitted bundle)");
-    tx.execute("SET LOCAL ROLE app_user", &[])
+    .expect("the single-statement session bundle (GUCs + role)");
+    // The `role` GUC route is `SET LOCAL ROLE`: the transaction now runs as
+    // app_user (NOBYPASSRLS — the include legs' tenancy proofs depend on it).
+    assert_eq!(
+        current_user(tx).await,
+        "app_user",
+        "set_config('role', 'app_user', true) must switch the transaction's role"
+    );
+}
+
+async fn current_user(client: &impl tokio_postgres::GenericClient) -> String {
+    client
+        .query_one("SELECT current_user::text", &[])
         .await
-        .expect("SET LOCAL ROLE app_user (the emitted bundle)");
+        .expect("SELECT current_user")
+        .get(0)
 }
 
 /// Run one generated include statement under an `app_user` session scoped to
@@ -738,6 +755,13 @@ async fn query_scoped(client: &mut Client, org: Uuid, sql: &str, bind: Bind<'_>)
     }
     .unwrap_or_else(|e| panic!("include statement failed under app_user:\n{sql}\n{e}"));
     tx.commit().await.expect("commit scoped tx");
+    // Transaction-local, exactly like SET LOCAL ROLE: the role reverts at
+    // commit and never leaks onto the pooled connection.
+    assert_ne!(
+        current_user(&*client).await,
+        "app_user",
+        "the role GUC must revert at commit (is_local = true)"
+    );
     rows
 }
 
@@ -1045,7 +1069,7 @@ async fn cornucopia_includes_hydrate_under_rls() {
     // ── 8. Cross-tenant: an org-A source whose FK points at an org-B target ──
     //
     // The exclude statement carries NO tenant predicate: the only fence is the
-    // target table's RLS. Drop `SET LOCAL ROLE app_user` / the org GUC and this
+    // target table's RLS. Drop the `app_user` role flip / the org GUC and this
     // leg returns the org-B row — the §9 risk #1 failure mode.
     let rows = query_scoped(
         &mut client,

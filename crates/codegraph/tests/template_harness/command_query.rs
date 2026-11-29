@@ -105,6 +105,81 @@ async fn ddd_session_context_is_one_round_trip() {
     }
 }
 
+/// Issue #215: the cornucopia request-context bundle is ONE round trip.
+/// Cornucopia's `GenericClient` is extended-protocol only, so the role flip
+/// cannot be a second statement in the same payload — it rides the SAME
+/// parameterised SELECT as the `role` GUC (`set_config('role', 'app_user',
+/// true)` ≡ `SET LOCAL ROLE app_user`), in both pool modes.
+#[tokio::test]
+async fn cornucopia_context_bundle_is_one_round_trip() {
+    let mock = setup_mock().await;
+    let config = test_domain_config();
+    let tera = test_tera();
+    let project =
+        hooks_project_config(codegraph::generate::profile::PersistenceProvider::Cornucopia);
+
+    let command = generate::ddd::command::CommandGenerator::new(&std::path::PathBuf::from(
+        "/tmp/hr-graph-test-harness-rls-cornucopia-command",
+    ))
+    .generate(
+        &mock,
+        "CandidateType",
+        "recruiting",
+        &config,
+        &tera,
+        &project,
+    )
+    .await
+    .unwrap();
+    let query = generate::ddd::query::QueryGenerator::new(&std::path::PathBuf::from(
+        "/tmp/hr-graph-test-harness-rls-cornucopia-query",
+    ))
+    .generate(
+        &mock,
+        "CandidateType",
+        "recruiting",
+        &config,
+        &tera,
+        &project,
+    )
+    .await
+    .unwrap();
+
+    for (label, files, has_correlation) in
+        [("command.rs", command, true), ("query.rs", query, false)]
+    {
+        assert_eq!(files.len(), 1, "{label}: expected one file");
+        let content = &files[0].content;
+        let start = content
+            .find("async fn set_rls_session_vars(")
+            .unwrap_or_else(|| panic!("{label}: set_rls_session_vars missing:\n{content}"));
+        let end = start
+            + content[start..]
+                .find("\n}\n")
+                .unwrap_or_else(|| panic!("{label}: unterminated helper"));
+        let helper = &content[start..end];
+
+        assert_eq!(
+            helper.matches("tx.execute(").count(),
+            1,
+            "{label}: the context bundle must be exactly ONE execute (one round trip):\n{helper}"
+        );
+        assert!(
+            helper.contains("set_config('role', 'app_user', true)\""),
+            "{label}: the role flip must ride the bundle as the role GUC, last:\n{helper}"
+        );
+        assert!(
+            !content.contains("SET LOCAL ROLE"),
+            "{label}: no standalone SET LOCAL ROLE statement may remain:\n{content}"
+        );
+        assert_eq!(
+            helper.contains("\"app.correlation_id\""),
+            has_correlation,
+            "{label}: correlation_id rides the command bundle only:\n{helper}"
+        );
+    }
+}
+
 // === RLS denial → HTTP 403 mapping (#169 phase 4b) ===
 
 #[tokio::test]
