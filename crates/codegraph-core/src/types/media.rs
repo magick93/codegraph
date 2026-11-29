@@ -461,6 +461,20 @@ pub struct MediaFieldPlan {
     /// format bump.
     #[serde(default)]
     pub parent_soft_delete: bool,
+    /// Issue #884 gap 5: the optional metadata columns on the media child
+    /// table, populated at upload when the config declares them
+    /// (`size_field` / `etag_field` / `original_name_field`). `None` when
+    /// undeclared — the emitted INSERT and response stay byte-identical.
+    /// Resolution matches the class's properties snake-lowered, exactly like
+    /// `url_column`; a declared field missing on the class is a hard config
+    /// error naming the config key. Plan IR, not a graph node — no graph
+    /// format bump.
+    #[serde(default)]
+    pub size_column: Option<String>,
+    #[serde(default)]
+    pub etag_column: Option<String>,
+    #[serde(default)]
+    pub original_name_column: Option<String>,
 }
 
 impl MediaFieldPlan {

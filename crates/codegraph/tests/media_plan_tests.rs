@@ -970,3 +970,81 @@ async fn mixed_providers_across_domains_are_config_error_naming_both() {
     assert!(err.contains("r2"), "{err}");
     assert!(err.contains("one provider per app"), "{err}");
 }
+
+// ── issue #884 gap 5: the optional metadata columns ──────────────────────
+
+/// The base MediaReferenceType gains the metadata columns — the shape a
+/// metadata-declaring consumer's media class carries. Plain scalars (the
+/// mox `String` feature shape), so the composition layer resolves them
+/// like any other column.
+fn scalar_prop(name: &str) -> PropertyNode {
+    let mut p = prop(name, RefClassificationKind::EntityReference, None, false);
+    p.classification_kind = None;
+    p
+}
+
+async fn ingest_metadata_columns(db: &(impl GraphIngestor + GraphQuerier)) {
+    for p in [
+        scalar_prop("size"),
+        scalar_prop("etag"),
+        scalar_prop("originalName"),
+    ] {
+        db.ingest_property("MediaReferenceType", "MediaReferenceType", &p)
+            .await
+            .expect("media reference metadata property");
+    }
+}
+
+/// A DECLARED metadata field missing on the media class is the same hard
+/// config error posture as url/mime — it names the CONFIG KEY that bound it,
+/// never a bare column name (an undeclared key is `None` and binds nothing).
+#[tokio::test]
+async fn declared_metadata_field_missing_on_the_class_is_config_error() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    let config = parse(&(media_toml("supabase", "through-app") + "\nsize_field = \"size\"\n"));
+    let err = match build_media_plans(&engine, &config).await {
+        Err(Error::Config(msg)) => msg,
+        other => panic!("expected Error::Config, got {other:?}"),
+    };
+    assert!(err.contains("MediaReferenceType"), "{err}");
+    assert!(err.contains("size"), "{err}");
+    assert!(
+        err.contains("size_field"),
+        "the error names the config key: {err}"
+    );
+}
+
+/// Undeclared keys bind nothing — the plan's optional columns stay `None`
+/// even when the class carries same-named properties.
+#[tokio::test]
+async fn undeclared_metadata_fields_bind_nothing() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    ingest_metadata_columns(&engine).await;
+    let config = parse(&media_toml("supabase", "through-app"));
+    let plans = build_media_plans(&engine, &config).await.expect("plans");
+    let field = &plans["core"].fields[0];
+    assert!(field.size_column.is_none());
+    assert!(field.etag_column.is_none());
+    assert!(field.original_name_column.is_none());
+}
+
+/// Declared keys resolve to the media class's own property columns
+/// (snake-lowered match — `originalName` binds from `original_name_field`),
+/// carried on `MediaFieldPlan` for the route/DDL planes.
+#[tokio::test]
+async fn declared_metadata_columns_resolve_onto_the_field_plan() {
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    ingest_model(&engine).await;
+    ingest_metadata_columns(&engine).await;
+    let config = parse(
+        &(media_toml("supabase", "through-app")
+            + "\nsize_field = \"size\"\netag_field = \"etag\"\noriginal_name_field = \"original_name\"\n"),
+    );
+    let plans = build_media_plans(&engine, &config).await.expect("plans");
+    let field = &plans["core"].fields[0];
+    assert_eq!(field.size_column.as_deref(), Some("size"));
+    assert_eq!(field.etag_column.as_deref(), Some("etag"));
+    assert_eq!(field.original_name_column.as_deref(), Some("original_name"));
+}

@@ -295,6 +295,15 @@ impl crate::media::MediaStorage for {{ storage_struct }} {
                 None
             },
             mime_type: mime_type.to_string(),
+            // Issue #884 gap 5: the ETag response header, surrounding quotes
+            // stripped, captured at PUT time and persisted when the config
+            // declares `etag_field`. Case-insensitive lookup — transports
+            // differ on header casing; absent ⇒ None (the column binds NULL).
+            etag: resp
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("etag"))
+                .map(|(_, value)| value.trim().trim_matches('"').to_string()),
         })
     }
 

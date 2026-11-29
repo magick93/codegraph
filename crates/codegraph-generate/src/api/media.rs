@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::MediaRouteParent;
+use codegraph_core::types::{MediaFieldPlan, MediaRouteParent};
 use serde::Serialize;
 
 use crate::error::Result;
@@ -73,6 +73,21 @@ struct MediaRouteContext {
     parent_soft_delete: bool,
     url_column: String,
     mime_column: String,
+    /// Issue #884 gap 5: the optional metadata columns. `None` when the
+    /// config does not declare the key — every gated template block then
+    /// emits nothing and the module stays byte-identical to the pre-#884
+    /// shape.
+    size_column: Option<String>,
+    etag_column: Option<String>,
+    original_name_column: Option<String>,
+    /// The 1-based placeholder number each declared metadata column binds at
+    /// in the upload INSERT: the base arity is 3 (no tenant) or 4 (tenant),
+    /// so the columns continue from there in declaration order (size → etag
+    /// → original_name). `None` when undeclared; never 0 (Tera treats 0 as
+    /// falsy, which is the same outcome anyway).
+    size_bind_index: Option<u32>,
+    etag_bind_index: Option<u32>,
+    original_name_bind_index: Option<u32>,
     /// Presigned mode ⇒ presign issuance route (no multipart upload).
     mode_presigned: bool,
     max_bytes: u64,
@@ -168,6 +183,7 @@ impl EntityGenerator for MediaRouteGenerator {
                 &field.entity_table,
                 &field.field_snake,
             );
+            let metadata_binds = metadata_bind_indexes(field);
             let ctx = MediaRouteContext {
                 entity_name: entity_name.clone(),
                 entity_snake: entity_snake.clone(),
@@ -195,6 +211,12 @@ impl EntityGenerator for MediaRouteGenerator {
                 parent_soft_delete: field.parent_soft_delete,
                 url_column: field.url_column.clone(),
                 mime_column: field.mime_column.clone(),
+                size_column: field.size_column.clone(),
+                etag_column: field.etag_column.clone(),
+                original_name_column: field.original_name_column.clone(),
+                size_bind_index: metadata_binds.size,
+                etag_bind_index: metadata_binds.etag,
+                original_name_bind_index: metadata_binds.original_name,
                 mode_presigned: media_plan.upload_mode
                     == codegraph_core::types::UploadMode::Presigned,
                 max_bytes: media_plan.max_bytes,
@@ -223,6 +245,48 @@ impl EntityGenerator for MediaRouteGenerator {
 
         Ok(files)
     }
+}
+
+/// The 1-based placeholder number each DECLARED metadata column binds at in
+/// the upload INSERT (issue #884 gap 5). The base arity is 3 (no tenant
+/// column) or 4 (tenant bound second), so the columns continue from there in
+/// declaration order — size, then etag, then original_name — matching the
+/// template's column list order exactly.
+fn metadata_bind_indexes(field: &MediaFieldPlan) -> MetadataBindIndexes {
+    let mut next = if field.parent_tenant_column.is_some() {
+        5
+    } else {
+        4
+    };
+    let size = field.size_column.is_some().then(|| {
+        let idx = next;
+        next += 1;
+        idx
+    });
+    let etag = field.etag_column.is_some().then(|| {
+        let idx = next;
+        next += 1;
+        idx
+    });
+    let original_name = field.original_name_column.is_some().then(|| {
+        let idx = next;
+        next += 1;
+        idx
+    });
+    MetadataBindIndexes {
+        size,
+        etag,
+        original_name,
+    }
+}
+
+/// The placeholder numbers for the declared metadata columns (`None` when
+/// undeclared — the template emits nothing for that column).
+#[derive(Debug, Clone, Copy)]
+struct MetadataBindIndexes {
+    size: Option<u32>,
+    etag: Option<u32>,
+    original_name: Option<u32>,
 }
 
 /// The `Path(...)` extractor argument for a media handler (issue #722), the

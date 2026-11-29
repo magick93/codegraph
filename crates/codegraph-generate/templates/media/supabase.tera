@@ -118,6 +118,10 @@ impl crate::media::MediaStorage for SupabaseStorage {
                 None
             },
             mime_type: mime_type.to_string(),
+            // Issue #884 gap 5: Supabase Storage's upload response carries no
+            // ETag the transport surface exposes, so the adapter reports
+            // None — a declared `etag_field` column binds NULL.
+            etag: None,
         })
     }
 
