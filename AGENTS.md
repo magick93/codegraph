@@ -4062,11 +4062,16 @@ invariant to every single-valued child:
 - Gates: the in-crate `db::ddl::tests` (`single_row_child_*` — RLS order +
   byte-identity of collection children, media precedence, global branch) +
   `repository_emitter::tests` (lock precedes the DELETE, collections/media
-  take none) + `repository_compile_tests ::
-  single_child_replace_lock_compiles` (#551) +
-  `child_tenant_contract_tests -- --ignored` (live: the index exists, a
-  second row is refused 23505, pre-#852 duplicates collapse to the newest on
-  re-applying the child migration).
+  take none) + the cornucopia twins `ddd::cornucopia_repo::update_lock_tests`
+  (the parent `update_{entity}` precedes every child DELETE, also for a
+  scalar-less request) and `db::cornucopia_queries::update_lock_tests` (the
+  no-op touch statement always exists; append-only emits none) +
+  `repository_compile_tests :: single_child_replace_lock_compiles` (#551) +
+  `child_tenant_contract_tests -- --ignored` (live, in the nightly
+  `ifml-gate.yml` lane: the index exists, a second row is refused 23505,
+  pre-#852 duplicates collapse to the newest on re-applying the child
+  migration, and two CONCURRENT lock-then-replace transactions both commit
+  leaving one row — while the unlocked twin loses one writer to 23505).
 
 ### Postgres schema source of truth (#702)
 

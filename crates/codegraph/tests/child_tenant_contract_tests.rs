@@ -130,6 +130,47 @@ async fn probe(target: &PgTarget, org: &str, sql: &str) -> String {
         .to_string()
 }
 
+/// Run the repository's single-valued child replace (DELETE + INSERT) for
+/// `PARENT_A` in two concurrent `app_user` transactions; the first holds its
+/// transaction open for a while so the second overlaps it. With `lock`, each
+/// transaction first takes the parent row lock the generated writers take
+/// (issue #852). Returns each transaction's outcome (Err = psql's failure
+/// text).
+async fn concurrent_replaces(
+    target: &PgTarget,
+    child: &str,
+    fk: &str,
+    lock: bool,
+) -> Vec<Result<(), String>> {
+    let replace = |writer: &str, hold: &str| {
+        let lock_sql = if lock {
+            format!("SELECT id FROM common.event_base WHERE id = '{PARENT_A}' FOR UPDATE;\n")
+        } else {
+            String::new()
+        };
+        format!(
+            "BEGIN;\nSET LOCAL ROLE app_user;\n\
+             SELECT set_config('app.organization_id', '{ORG_A}', true);\n\
+             {lock_sql}\
+             DELETE FROM {CHILD_SCHEMA}.{child} WHERE {fk} = '{PARENT_A}';\n\
+             INSERT INTO {CHILD_SCHEMA}.{child} ({fk}, family_name, given_name) \
+             VALUES ('{PARENT_A}', '{writer}', 'Replace');\n\
+             SELECT pg_sleep({hold});\n\
+             COMMIT;"
+        )
+    };
+    let first = replace("First", "2");
+    let second = replace("Second", "0");
+    let (a, b) = tokio::join!(psql_exec(target, &first), async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        psql_exec(target, &second).await
+    });
+    [a, b]
+        .into_iter()
+        .map(|r| r.map_err(|e| e.to_string()))
+        .collect()
+}
+
 fn assert_ok(result: &str, value: &str, context: &str) {
     assert_eq!(
         result,
@@ -479,6 +520,45 @@ async fn child_rows_carry_the_session_org_and_evict_the_zero_tenant() {
             reindexed.trim(),
             "1",
             "{child}: the {index} index is rebuilt"
+        );
+
+        // (6) THE WRITERS SERIALIZE (issue #852): the index alone turns a
+        // concurrent replace into a 23505 (a 409 to the client). The parent
+        // row lock the repository takes first — SeaORM's explicit
+        // `FOR UPDATE`, cornucopia's unconditional parent UPDATE — makes the
+        // second replace WAIT and then succeed. Two app_user sessions run the
+        // repository's replace sequence concurrently (the first holds its
+        // transaction open), with and without that lock.
+        let locked = concurrent_replaces(&target, child, fk, true).await;
+        assert!(
+            locked.iter().all(|r| r.is_ok()),
+            "{child}: locked concurrent replaces must both succeed, got {locked:?}"
+        );
+        let rows = psql_query(
+            &target,
+            &format!("SELECT count(*) FROM {CHILD_SCHEMA}.{child} WHERE {fk} = '{PARENT_A}';"),
+        )
+        .await
+        .expect("count rows after the locked replaces");
+        assert_eq!(
+            rows.trim(),
+            "1",
+            "{child}: one row per parent after both commit"
+        );
+
+        // Teeth: the same sequence WITHOUT the parent lock — one writer is
+        // refused by the UNIQUE index, which is the 409 the lock prevents.
+        let unlocked = concurrent_replaces(&target, child, fk, false).await;
+        let refused: Vec<&String> = unlocked.iter().filter_map(|r| r.as_ref().err()).collect();
+        assert_eq!(
+            refused.len(),
+            1,
+            "{child}: without the lock exactly one replace must be refused, got {unlocked:?}"
+        );
+        assert!(
+            refused[0].contains("duplicate key") || refused[0].contains("23505"),
+            "{child}: the unlocked loser is a unique violation, got {}",
+            refused[0]
         );
     }
 
