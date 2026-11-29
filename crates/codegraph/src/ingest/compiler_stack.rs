@@ -128,7 +128,7 @@ mod tests {
         fn descend(depth: usize) -> usize {
             let padding = [0u8; 256];
             if depth == 0 {
-                return std::hint::black_box(padding.len());
+                return std::hint::black_box(padding.len() - padding.len());
             }
             std::hint::black_box(descend(depth - 1)) + 1
         }
