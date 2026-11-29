@@ -1,0 +1,9 @@
+// Media cleanup fixture (issue #884) — the PLAIN domain: no `[media]`
+// config and no media fields. Its handler must be byte-identical with and
+// without the media domains present (the byte-identity twin run strips the
+// `[domains.*.media]` sections).
+package plain
+
+class PlainNote {
+    String title
+}

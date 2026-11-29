@@ -1,0 +1,14 @@
+// Media cleanup fixture (issue #884) — the STOW domain: a NON-auditable
+// media entity with a NON-org-first key template. Its DELETE handler's
+// guard is the strict render_key EQUALITY (no segment is prefix-checkable).
+package stow
+
+class StowMediaReference {
+    String url
+    String mimeType
+}
+
+class StowBox {
+    String name
+    contains StowMediaReference[0..1] label
+}

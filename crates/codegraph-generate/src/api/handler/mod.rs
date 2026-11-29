@@ -423,9 +423,16 @@ pub struct HandlerContext {
     #[serde(default)]
     pub read_guard_block: String,
     #[serde(default)]
-    /// Media deletion cleanup (issue #631 R7): the pre-rendered post-delete
-    /// key-recompute + storage.delete block. Empty unless the domain
-    /// declares `[media]` and the topology is monolith.
+    /// Media cleanup key READ (issue #884 gap 3): the pre-rendered
+    /// stored-key SELECT (`read_stored_keys`, #690 bundle, bound params),
+    /// placed BEFORE the delete statement — only the STORED key deletes
+    /// the object (#707). Empty unless `[media]` + monolith + HARD delete.
+    pub media_key_read_block: String,
+    /// Media deletion cleanup (issue #631 R7): the post-delete block.
+    /// Hard deletes delete the STORED keys under the #707 guard; auditable
+    /// entities emit the documenting comment only — media bytes survive a
+    /// soft delete (issue #884 gap 4). Empty unless `[media]` + monolith.
+    #[serde(default)]
     pub media_cleanup_block: String,
     #[serde(default)]
     pub create_guard_block: String,
@@ -838,31 +845,29 @@ impl EntityGenerator for HandlerGenerator {
             }
         }
 
-        // Media deletion cleanup (issue #631 R7). Monolith topology only
-        // (the media slot lives in the monolith AppState — worker placement
-        // is the recorded deferral); the domain must declare `[media]` and
-        // the plans resolve (the driver's pre-generation pass already
-        // hard-failed on a broken config). Empty otherwise — byte-identical.
-        let media_cleanup_block = if !project.is_workers_topology()
+        // Media deletion cleanup (issues #631 R7 + #884): monolith only
+        // (the media slot is a monolith AppState surface); the cleanup
+        // fires ONLY on a HARD delete — the same `is_auditable` decision
+        // the repository's delete arm uses — so an auditable entity's
+        // media bytes survive the soft delete (comment only). Empty
+        // otherwise — byte-identical.
+        let media_plans = if !project.is_workers_topology()
             && config
                 .domains
                 .get(&domain)
                 .is_some_and(|d| d.media.is_some())
         {
-            crate::media::build_media_plans(db, config)
-                .await
-                .ok()
-                .and_then(|plans| plans.get(&domain).cloned())
-                .map(|plan| {
-                    crate::media::keys::render_cleanup_block(
-                        &domain,
-                        &crate::media::keys::cleanup_fields_for(&plan, schema_title),
-                    )
-                })
-                .unwrap_or_default()
+            crate::media::build_media_plans(db, config).await.ok()
         } else {
-            String::new()
+            None
         };
+        let (media_key_read_block, media_cleanup_block) =
+            crate::media::keys::handler_cleanup_blocks(
+                &domain,
+                media_plans.as_ref().and_then(|plans| plans.get(&domain)),
+                schema_title,
+                !is_auditable,
+            );
 
         // The child update arm's ownership prefix: at most one plane
         // claims it (the guards when they gate update, else the invariant
@@ -987,6 +992,7 @@ impl EntityGenerator for HandlerGenerator {
             delete_guarded: guard_presence.delete,
             create_invariant_block: invariant_blocks.create_block,
             update_invariant_block: invariant_blocks.update_block,
+            media_key_read_block,
             media_cleanup_block,
         };
 

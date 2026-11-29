@@ -1,0 +1,44 @@
+# Media cleanup fixture (issue #884) profiles.
+#
+# `default` — monolith + sea_orm: the topology that mounts the media route
+#             tree and carries the `{domain}_media_storage` slot the DELETE
+#             handler's cleanup reads. The cleanup block is monolith-only by
+#             construction (worker placement is the recorded deferral), so
+#             this is the only topology the pins need.
+
+[profiles.default.meta]
+name = "default"
+version = "1.0.0"
+description = "Media cleanup repro (issue #884) — monolith sea_orm"
+app_name = "media-cleanup"
+generator_name = "media-cleanup-graph"
+api_title = "Media Cleanup API"
+domain_types_crate = "media_cleanup_domain_types"
+domain_types_base = "domain-types"
+codegraph_workflow_base = "../../../../../crates/codegraph-workflow"
+type_contracts_base = "../../../../../crates/codegraph-type-contracts"
+
+[profiles.default.features]
+auth = true
+pagination = true
+validation_level = "strict"
+database_target = "postgres"
+persistence_provider = "sea_orm"
+deployment_topology = "monolith"
+dependency_strategy = "path"
+
+[profiles.default.api]
+generators = [
+    "ddl", "sea_orm_entity", "dto", "repository", "command", "query",
+    "handler", "workflow_action", "media_route", "lifecycle_trait",
+    "domain_types_dto", "domain_types_query_service",
+    "errors", "router", "links",
+    "platform_schema", "workflow_seed", "openapi",
+]
+output = "generated/"
+scripts.post_gen = []
+
+[profiles.default.cli]
+generators = ["cli_command"]
+output = "generated/"
+scripts.post_gen = []
