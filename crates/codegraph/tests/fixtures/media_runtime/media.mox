@@ -5,16 +5,17 @@ package assets
 /// declares them (`size_field`/`etag_field`/`original_name_field`), so the
 /// through-app upload INSERT populates them and the DDL carries the columns
 /// (they are the class's own properties — the child table needs no special
-/// projection). Nullable, so the runtime legs that exercise other shapes are
-/// unaffected. `size` is a `long` so the column is BIGINT — the route binds
-/// the uploaded byte length as a bigint value; a TEXT column would 42804 on
-/// every upload.
+/// projection). OPTIONAL (`[0..1]`) so the columns are nullable — the
+/// #744 poison leg inserts an app-shaped historical row over psql without
+/// them, and presigned/client-direct writers may omit them. `size` is a
+/// `long` so the column is BIGINT — the route binds the uploaded byte
+/// length as a bigint value; a TEXT column would 42804 on every upload.
 class MediaReference {
     String url
     String mimeType
-    long size
-    String etag
-    String originalName
+    long[0..1] size
+    String[0..1] etag
+    String[0..1] originalName
 }
 
 /// A media-bearing record. `contains` alone makes MediaReference a value
