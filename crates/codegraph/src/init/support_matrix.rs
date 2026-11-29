@@ -92,10 +92,12 @@ pub fn unsupported_combinations(
     if plan.events_producer {
         findings.push(SupportFinding {
             feature: "events producer",
-            reason: "events_producer = true publishes from monolith action handlers; under \
-                     workers the publishing leg is template-pinned only (no live gate, #842)"
+            reason: "events_producer = true publishes from the service-op action handlers, \
+                     which are monolith-only (#338/#590); the worker crate's cornucopia \
+                     publish seam is live-gated (#842), but no worker route triggers a \
+                     publish over HTTP"
                 .to_string(),
-            hint: "treat workers publishing as unverified until #842 lands",
+            hint: "deploy the emitting domains as a monolith until the action plane is worker-routed",
         });
     }
 
