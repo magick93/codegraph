@@ -20,7 +20,10 @@
 //!    forced to Uuid (byte-identical to the pre-#522 behavior);
 //! 3. the #821 advisory: a sole `id` whose column equals the class's derived
 //!    parent-FK column warns (`sole_identity_fk_collision`); non-colliding
-//!    and composite ids never do, and generated output does not move.
+//!    and composite ids never do;
+//! 4. the #821 contract: a sole `id` feature is UNIQUE per tenant
+//!    (`uq_{table}_{column}` over `(platform_organization_id, column)`);
+//!    composite natural keys get no constraint.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -358,8 +361,7 @@ async fn sole_id_feature_colliding_with_the_parent_fk_warns() {
 
 /// (4) The contract stays visible in the emitted DDL: the business id is its
 /// own UUID column on the root table and the child's `worker_id` references
-/// the surrogate `id` — exactly what the Warning describes. Generated output
-/// is unchanged by #821 (advisory only).
+/// the surrogate `id` — exactly what the Warning describes.
 #[tokio::test]
 async fn colliding_sole_id_keeps_its_own_column_and_children_reference_the_surrogate() {
     let (_fixture, output) = run_pipeline(COLLIDING_ID_MOX).await;
@@ -386,4 +388,47 @@ async fn non_colliding_and_composite_ids_do_not_warn() {
     assert!(identity_findings(NON_COLLIDING_ID_MOX).await.is_empty());
     assert!(identity_findings(COMPOSITE_COLLIDING_MOX).await.is_empty());
     assert!(identity_findings(COMPOSITE_MOX).await.is_empty());
+}
+
+/// (6) Issue #821: a sole `id` feature is a business identity, so the table
+/// migration makes it UNIQUE per tenant — colliding spelling or not.
+#[tokio::test]
+async fn sole_id_feature_is_unique_per_tenant() {
+    for (source, table, column) in [
+        (COLLIDING_ID_MOX, "worker", "worker_id"),
+        (NON_COLLIDING_ID_MOX, "product", "sku"),
+    ] {
+        let (_fixture, output) = run_pipeline(source).await;
+        let ddl = fs::read_to_string(
+            migration(table, &output).unwrap_or_else(|| panic!("no migration for {table}")),
+        )
+        .unwrap();
+        let expected = format!(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_{table}_{column} ON \
+             registry.{table}(platform_organization_id, {column});"
+        );
+        assert!(ddl.contains(&expected), "missing {expected:?} in:\n{ddl}");
+        assert_eq!(
+            ddl.matches("CREATE UNIQUE INDEX").count(),
+            1,
+            "exactly one identity index:\n{ddl}"
+        );
+    }
+}
+
+/// (7) Composite natural keys (2+ `id` features) get no UNIQUE constraint:
+/// their parts are plain columns, unchanged by #821.
+#[tokio::test]
+async fn composite_id_features_get_no_unique_index() {
+    for (source, table) in [
+        (COMPOSITE_COLLIDING_MOX, "worker"),
+        (COMPOSITE_MOX, "compliance_rule"),
+    ] {
+        let (_fixture, output) = run_pipeline(source).await;
+        let ddl = fs::read_to_string(
+            migration(table, &output).unwrap_or_else(|| panic!("no migration for {table}")),
+        )
+        .unwrap();
+        assert!(!ddl.contains("UNIQUE INDEX"), "{ddl}");
+    }
 }

@@ -86,8 +86,19 @@ class over its bridged (stored) feature set. Exactly **one** `id` feature ⇒
 the feature keeps its OWN column with its declared datatype forced to
 `UUID` (every layer agrees on Uuid for it). It is NOT the primary key: the
 generated surrogate `id UUID` column stays the primary key AND the target
-of every FK, and nothing enforces uniqueness on the feature (no UNIQUE, no
-link to `id`). So `class Worker { id readonly Identifier workerId }` yields
+of every FK. The feature is a business identity, so the table migration
+makes it **UNIQUE per tenant**: `CREATE UNIQUE INDEX IF NOT EXISTS
+uq_{table}_{column} ON …(platform_organization_id, {column})` (just
+`({column})` on a global table; a tenant-scoped index keeps a duplicate in
+another org from acting as an existence oracle). One derivation picks the
+column, `codegraph_generate::db::ddl::sole_identity_column` (zero or 2+
+`id` features, or a feature that IS `id`, yield none); the DDL index
+(`db/ddl/query/artifacts.rs::add_identity_unique_index`, emitted only when
+the column is a real column of the table) and the WARN below both read it.
+**Consumer migration note**: a database already holding duplicate values
+for a sole `id` feature fails the migrate naming `uq_{table}_{column}` —
+dedupe the rows first (the index is never built over silently-dropped
+data). There is still no link from the feature to `id`. So `class Worker { id readonly Identifier workerId }` yields
 `worker.worker_id UUID` (the business id) on the root table while every
 child table's `worker_id` is `REFERENCES worker(id)` (the surrogate) —
 name-based binding (event payloads, `?include=`, hand-written handlers)
@@ -95,10 +106,10 @@ must not read `{entity}_id` as the business id. When the feature's column
 equals the class's derived parent-FK column
 (`codegraph_naming::child_parent_fk_column(<table>)`), the run-path
 validation pass WARNs (`sole_identity_fk_collision`, Warning severity,
-naming the class/feature/column and the rename fix, e.g. `workerNumber`);
-generated output is unchanged. Doctor parity is a recorded follow-up
-(doctor holds no graph). UNIQUE on the feature, or unifying it with the
-primary key, stays open on #821. **Multiple** `id` features ⇒ composite
+naming the class/feature/column and the rename fix, e.g. `workerNumber`).
+Doctor parity is a recorded follow-up (doctor holds no graph); unifying
+the feature with the primary key is out of scope (it would retire the
+surrogate — an emitted-contract change across every plane). **Multiple** `id` features ⇒ composite
 natural key (the Sculptor convention) — every part keeps its declared
 mapping (String→TEXT, wraps-String→TEXT, `format "uuid"`→UUID, dates→DATE,
 …) and the generated surrogate `id UUID` column stays the storage key
@@ -4228,11 +4239,16 @@ invariant to every single-valued child:
 - Gates: the in-crate `db::ddl::tests` (`single_row_child_*` — RLS order +
   byte-identity of collection children, media precedence, global branch) +
   `repository_emitter::tests` (lock precedes the DELETE, collections/media
-  take none) + `repository_compile_tests ::
-  single_child_replace_lock_compiles` (#551) +
-  `child_tenant_contract_tests -- --ignored` (live: the index exists, a
-  second row is refused 23505, pre-#852 duplicates collapse to the newest on
-  re-applying the child migration).
+  take none) + the cornucopia twins `ddd::cornucopia_repo::update_lock_tests`
+  (the parent `update_{entity}` precedes every child DELETE, also for a
+  scalar-less request) and `db::cornucopia_queries::update_lock_tests` (the
+  no-op touch statement always exists; append-only emits none) +
+  `repository_compile_tests :: single_child_replace_lock_compiles` (#551) +
+  `child_tenant_contract_tests -- --ignored` (live, in the nightly
+  `ifml-gate.yml` lane: the index exists, a second row is refused 23505,
+  pre-#852 duplicates collapse to the newest on re-applying the child
+  migration, and two CONCURRENT lock-then-replace transactions both commit
+  leaving one row — while the unlocked twin loses one writer to 23505).
 
 ### Postgres schema source of truth (#702)
 
@@ -6937,10 +6953,22 @@ binding at `app_user` credentials to get pool mode.
 `set_rls_session_vars` (generated `command.rs`/`query.rs`) and the tree
 handler deliver ALL session context — `app.current_api_key`,
 `app.current_api_key_id`, `app.organization_id`, `app.correlation_id`,
-`app.user_id`, `app.role` — plus `SET LOCAL ROLE app_user` in ONE
-simple-query payload (`execute_unprepared` / cornucopia `batch_execute`).
-Values are typed UUIDs inlined with quote escaping (the simple protocol
-takes no bind parameters). One round trip per operation.
+`app.user_id`, `app.role` — plus the `app_user` role flip in ONE round
+trip per operation, on BOTH providers. SeaORM sends one simple-query
+payload (`execute_unprepared`, `…; SET LOCAL ROLE app_user`) with the typed
+UUIDs inlined and quotes escaped (the simple protocol takes no bind
+parameters). Cornucopia's `GenericClient` is extended-protocol only (no
+multi-statement payloads, no `batch_execute`), so its bundle is ONE
+parameterised `SELECT set_config($1,$2,true), …` whose LAST entry is
+`set_config('role', 'app_user', true)` — the `role` GUC is exactly
+`SET LOCAL ROLE` (transaction-local, reverts at commit, a no-op in app_user
+pool mode), issue #215. Both arms live once in
+`templates/ddd/_session_context.tera` (included by `command.tera` with
+`session_correlation = true` and `query.tera` with `false`). Pins:
+`template_harness :: cornucopia_context_bundle_is_one_round_trip` +
+`cornucopia_include_runtime_tests -- --ignored` (asserts `current_user` is
+`app_user` inside the transaction and reverts after commit). The workflow
+engine's `set_rls_org` is already one statement with no role flip.
 
 ### Scope enforcement in RLS (`enforce_api_key_scope`)
 

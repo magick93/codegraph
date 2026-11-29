@@ -43,7 +43,7 @@ EXCEPTION
 END $$;
 {% endfor %}
 {% for idx in indexes %}
-CREATE INDEX IF NOT EXISTS {{ idx.name | truncate_pg }} ON {{ schema_name }}.{{ table_name | quote_pg }}({% for col in idx.columns %}{{ col }}{% if not loop.last %}, {% endif %}{% endfor %});
+CREATE {% if idx.unique %}UNIQUE {% endif %}INDEX IF NOT EXISTS {{ idx.name | truncate_pg }} ON {{ schema_name }}.{{ table_name | quote_pg }}({% for col in idx.columns %}{{ col }}{% if not loop.last %}, {% endif %}{% endfor %});
 {% endfor %}
 {% for child in child_tables %}
 

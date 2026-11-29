@@ -11,6 +11,7 @@ use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
 mod accumulators;
+mod identity;
 mod query;
 mod types;
 
@@ -18,6 +19,8 @@ pub use types::{
     CheckConstraint, ChildTableDef, ColumnComment, ColumnDef, DdlContext, EmbeddingContext,
     ForeignKeyDef, FtsColumnWeight, FtsContext, IndexDef, RoleMinimum, TenantBackfill,
 };
+
+pub use identity::sole_identity_column;
 
 pub(crate) use query::{child_parent_fk_column, column_info_to_ddl};
 

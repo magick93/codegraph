@@ -67,6 +67,14 @@ pub(super) fn quote_ddl_identifiers(ctx: &mut DdlContext) {
         }
     }
     quote_child_tables(&mut ctx.child_tables);
+    // UNIQUE indexes (the #821 sole-identity index) name model columns, so
+    // a reserved-word feature must be quoted. Plain indexes keep their
+    // pre-#451 unquoted bytes.
+    for idx in ctx.indexes.iter_mut().filter(|idx| idx.unique) {
+        for col in &mut idx.columns {
+            *col = quote_if_reserved(col);
+        }
+    }
 }
 
 fn quote_columns(columns: &mut [ColumnDef]) {
