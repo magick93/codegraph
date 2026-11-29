@@ -20,8 +20,8 @@ use crate::render_template_with_project;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 use codegraph_config::DomainConfig;
 use codegraph_config::ops_manifest::{
-    OpsCapabilities, OpsDatabase, OpsDbTarget, OpsHurl, OpsManifest, OpsServers, OpsSmoke,
-    OpsWorkers,
+    OpsCapabilities, OpsDatabase, OpsDbTarget, OpsHurl, OpsManifest, OpsMediaDomain, OpsServers,
+    OpsSmoke, OpsWorkers,
 };
 
 /// Derive the API path segment for an entity schema title
@@ -79,6 +79,29 @@ fn default_api_db_target(port: u16) -> OpsDbTarget {
         grant_role: None,
         grant_strict: None,
     }
+}
+
+/// One `[[media]]` manifest entry per media-declaring domain (issue #884
+/// gap 2), in sorted domain order (the `domains` map is a HashMap — sort for
+/// deterministic output). Presence-gated: no `[media]` anywhere ⇒ an empty
+/// vec ⇒ the key is skipped on serialize ⇒ byte-identical manifest.
+pub fn media_entries_from_config(config: &DomainConfig) -> Vec<OpsMediaDomain> {
+    let mut entries: Vec<OpsMediaDomain> = config
+        .domains
+        .iter()
+        .filter_map(|(name, entry)| {
+            let media = entry.media.as_ref()?;
+            Some(OpsMediaDomain {
+                domain: name.clone(),
+                provider: media.provider.as_str().to_string(),
+                bucket: media.bucket.clone(),
+                endpoint: media.s3.as_ref().and_then(|s| s.endpoint.clone()),
+                region: media.s3.as_ref().and_then(|s| s.region.clone()),
+            })
+        })
+        .collect();
+    entries.sort_by(|a, b| a.domain.cmp(&b.domain));
+    entries
 }
 
 pub struct OpsManifestGenerator {
@@ -258,6 +281,11 @@ impl GlobalGenerator for OpsManifestGenerator {
                     ..Default::default()
                 }
             }),
+            // Media storage plan (issue #884 gap 2): one `[[media]]` entry
+            // per media-declaring domain so `testkit storage` can sweep the
+            // r2/s3 stores. Empty (no `[media]` config) ⇒ omitted from the
+            // manifest ⇒ the harness keeps its Supabase-only behavior.
+            media: media_entries_from_config(config),
         };
 
         let manifest_toml = toml::to_string_pretty(&manifest)

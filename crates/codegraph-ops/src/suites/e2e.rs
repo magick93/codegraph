@@ -1040,6 +1040,8 @@ mod tests {
             doctor: Default::default(),
             bundle: Default::default(),
             workers: None,
+
+            media: Vec::new(),
         }
     }
 

@@ -218,12 +218,16 @@ testkit dlq --requeue --limit 50")]
         #[arg(long)]
         limit: Option<u32>,
     },
-    /// Media storage garbage collection (issue #631 R7): report orphaned
-    /// objects (default) or collect them.
+    /// Media storage garbage collection (issue #631 R7 + #884 gap 2): report
+    /// orphaned objects (default) or collect them. Supabase media (and any
+    /// manifest without `[[media]]`) sweeps the storage catalog over psql;
+    /// r2/s3 media sweeps the store itself via `curl --aws-sigv4` with
+    /// credentials from S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY.
     #[command(after_help = "Examples:\n  \
 testkit storage\n  \
 testkit storage --gc\n  \
-testkit storage --gc --bucket person-media")]
+testkit storage --gc --bucket person-media\n  \
+testkit storage --gc --s3-endpoint http://127.0.0.1:9000 --s3-region us-east-1")]
     Storage {
         /// Delete the orphaned media objects (default: report only).
         #[arg(long)]
@@ -231,6 +235,16 @@ testkit storage --gc --bucket person-media")]
         /// Restrict the sweep to one bucket.
         #[arg(long)]
         bucket: Option<String>,
+        /// Override the store endpoint for the r2/s3 sweep (path-style;
+        /// absolute http(s):// with no path). Per-target default: the
+        /// manifest entry (`s3`) or `R2_S3_ENDPOINT` (`r2`).
+        #[arg(long, value_name = "URL")]
+        s3_endpoint: Option<String>,
+        /// Override the SigV4 region for the r2/s3 sweep. Per-target
+        /// default: the manifest entry (`s3`), `R2_S3_REGION` (`r2`), or
+        /// `auto`.
+        #[arg(long, value_name = "REGION")]
+        s3_region: Option<String>,
     },
     /// Full E2E: Supabase -> generate -> build -> Playwright.
     #[command(after_help = "Examples:\n  \
@@ -488,9 +502,21 @@ pub async fn main() -> i32 {
             output::bold("Dead-letter queue surface (issue #611)");
             crate::dlq::run(&config, *requeue, channel.as_deref(), limit.unwrap_or(0)).await
         }
-        Cmd::Storage { gc, bucket } => {
-            output::bold("Media storage garbage collection (issue #631 R7)");
-            crate::storage::run(&config, *gc, bucket.as_deref()).await
+        Cmd::Storage {
+            gc,
+            bucket,
+            s3_endpoint,
+            s3_region,
+        } => {
+            output::bold("Media storage garbage collection (issue #631 R7 + #884 gap 2)");
+            crate::storage::run(
+                &config,
+                *gc,
+                bucket.as_deref(),
+                s3_endpoint.as_deref(),
+                s3_region.as_deref(),
+            )
+            .await
         }
         Cmd::Replay {
             event,

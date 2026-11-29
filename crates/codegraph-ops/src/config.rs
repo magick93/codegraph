@@ -271,6 +271,8 @@ mod tests {
             doctor: Default::default(),
             bundle: Default::default(),
             workers: None,
+
+            media: Vec::new(),
         };
         manifest.output_dir = "generated-candidate".into();
         let cfg = OpsConfig::from_manifest(manifest, PathBuf::from("/tmp/repo")).unwrap();
@@ -410,6 +412,8 @@ mod tests {
             doctor: Default::default(),
             bundle: Default::default(),
             workers: None,
+
+            media: Vec::new(),
         };
         let cfg = OpsConfig::from_manifest(manifest, PathBuf::from("/tmp/repo")).unwrap();
         assert_eq!(cfg.api_db.password, "pw-from-env");

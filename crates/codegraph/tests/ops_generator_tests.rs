@@ -577,6 +577,151 @@ async fn emitted_manifest_loads_through_ops_config() {
 }
 
 // ---------------------------------------------------------------------------
+// `[[media]]` seeding (issue #884 gap 2)
+// ---------------------------------------------------------------------------
+
+/// A domains.toml declaring media on two domains (s3 + r2), parsed the way
+/// the ops generator consumes it.
+fn media_test_config() -> codegraph_config::DomainConfig {
+    codegraph_config::config::parse_domain_config_str(
+        r#"
+[domains.assets]
+label = "Assets"
+schema_dir = "assets"
+postgres_schema = "assets"
+
+[domains.assets.media]
+provider = "s3"
+upload_mode = "through-app"
+bucket = "media"
+max_bytes = 1048576
+accept = ["image/png"]
+
+[domains.assets.media.s3]
+endpoint = "http://127.0.0.1:9000"
+region = "us-east-1"
+
+[domains.billing]
+label = "Billing"
+schema_dir = "billing"
+postgres_schema = "billing"
+
+[domains.billing.media]
+provider = "r2"
+upload_mode = "through-app"
+bucket = "billing-media"
+max_bytes = 1048576
+accept = ["application/pdf"]
+
+[domains.billing.media.r2]
+binding = "BILLING_MEDIA"
+"#,
+    )
+    .unwrap()
+}
+
+/// The ops generator seeds one `[[media]]` manifest entry per media-declaring
+/// domain ({domain, provider, bucket} + endpoint/region for s3), in sorted
+/// domain order, and the manifest parses through the harness's own
+/// `OpsConfig::load` carrying them (issue #884 gap 2).
+#[tokio::test]
+async fn ops_manifest_seeds_media_entries_from_domains_toml() {
+    let (engine, _config, tera, output_dir) = mock_test_setup();
+    let config = media_test_config();
+
+    let generator = codegraph::generate::ops::OpsManifestGenerator::new(
+        output_dir.path(),
+        true,
+        true,
+        true,
+        true,
+    );
+    let files = generator
+        .generate(
+            &engine,
+            &config,
+            &[],
+            &tera,
+            &codegraph::generate::ProjectConfig::default(),
+        )
+        .await
+        .expect("ops generator failed");
+
+    let manifest = files
+        .iter()
+        .find(|f| f.path.ends_with("codegraph-ops.toml"))
+        .expect("codegraph-ops.toml");
+    let parsed: codegraph_config::ops_manifest::OpsManifest =
+        toml::from_str(&manifest.content).expect("manifest should parse as OpsManifest");
+
+    assert_eq!(
+        parsed.media.len(),
+        2,
+        "one entry per media-declaring domain"
+    );
+    // Sorted domain order (the domains map is a HashMap — determinism).
+    assert_eq!(parsed.media[0].domain, "assets");
+    assert_eq!(parsed.media[0].provider, "s3");
+    assert_eq!(parsed.media[0].bucket, "media");
+    assert_eq!(
+        parsed.media[0].endpoint.as_deref(),
+        Some("http://127.0.0.1:9000"),
+        "s3 carries the baked store endpoint"
+    );
+    assert_eq!(parsed.media[0].region.as_deref(), Some("us-east-1"));
+    assert_eq!(parsed.media[1].domain, "billing");
+    assert_eq!(parsed.media[1].provider, "r2");
+    assert_eq!(parsed.media[1].bucket, "billing-media");
+    assert!(
+        parsed.media[1].endpoint.is_none() && parsed.media[1].region.is_none(),
+        "r2 resolves endpoint/region from the environment/CLI like the adapter"
+    );
+
+    // And through the harness's own loader (paths resolved, targets wrapped):
+    let manifest_path = output_dir.path().join("codegraph-ops.toml");
+    std::fs::write(&manifest_path, &manifest.content).unwrap();
+    let cfg = codegraph_ops::OpsConfig::load(&manifest_path).expect("OpsConfig::load");
+    assert_eq!(cfg.manifest.media, parsed.media);
+}
+
+/// Presence gating: a domains.toml with no `[media]` anywhere keeps the
+/// manifest media-free (the key is skipped on serialize — byte-identical
+/// back-compat).
+#[tokio::test]
+async fn ops_manifest_without_media_config_stays_absent() {
+    let (engine, config, tera, output_dir) = mock_test_setup();
+    let generator = codegraph::generate::ops::OpsManifestGenerator::new(
+        output_dir.path(),
+        true,
+        true,
+        true,
+        true,
+    );
+    let files = generator
+        .generate(
+            &engine,
+            &config,
+            &[],
+            &tera,
+            &codegraph::generate::ProjectConfig::default(),
+        )
+        .await
+        .expect("ops generator failed");
+    let manifest = files
+        .iter()
+        .find(|f| f.path.ends_with("codegraph-ops.toml"))
+        .expect("codegraph-ops.toml");
+    let parsed: codegraph_config::ops_manifest::OpsManifest =
+        toml::from_str(&manifest.content).expect("manifest should parse as OpsManifest");
+    assert!(parsed.media.is_empty());
+    assert!(
+        !manifest.content.contains("media"),
+        "empty media must not appear in the emitted manifest:\n{}",
+        manifest.content
+    );
+}
+
+// ---------------------------------------------------------------------------
 // `run --check` / `generate --check` post-generate compile gate (issue #336)
 // ---------------------------------------------------------------------------
 
