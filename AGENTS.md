@@ -6871,10 +6871,22 @@ binding at `app_user` credentials to get pool mode.
 `set_rls_session_vars` (generated `command.rs`/`query.rs`) and the tree
 handler deliver ALL session context — `app.current_api_key`,
 `app.current_api_key_id`, `app.organization_id`, `app.correlation_id`,
-`app.user_id`, `app.role` — plus `SET LOCAL ROLE app_user` in ONE
-simple-query payload (`execute_unprepared` / cornucopia `batch_execute`).
-Values are typed UUIDs inlined with quote escaping (the simple protocol
-takes no bind parameters). One round trip per operation.
+`app.user_id`, `app.role` — plus the `app_user` role flip in ONE round
+trip per operation, on BOTH providers. SeaORM sends one simple-query
+payload (`execute_unprepared`, `…; SET LOCAL ROLE app_user`) with the typed
+UUIDs inlined and quotes escaped (the simple protocol takes no bind
+parameters). Cornucopia's `GenericClient` is extended-protocol only (no
+multi-statement payloads, no `batch_execute`), so its bundle is ONE
+parameterised `SELECT set_config($1,$2,true), …` whose LAST entry is
+`set_config('role', 'app_user', true)` — the `role` GUC is exactly
+`SET LOCAL ROLE` (transaction-local, reverts at commit, a no-op in app_user
+pool mode), issue #215. Both arms live once in
+`templates/ddd/_session_context.tera` (included by `command.tera` with
+`session_correlation = true` and `query.tera` with `false`). Pins:
+`template_harness :: cornucopia_context_bundle_is_one_round_trip` +
+`cornucopia_include_runtime_tests -- --ignored` (asserts `current_user` is
+`app_user` inside the transaction and reverts after commit). The workflow
+engine's `set_rls_org` is already one statement with no role flip.
 
 ### Scope enforcement in RLS (`enforce_api_key_scope`)
 
