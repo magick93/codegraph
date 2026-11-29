@@ -32,7 +32,12 @@ pass; nothing in this slice is thrown away.
 cannot resolve from a checkout). Fixed upstream first:
 **yestechgroup/cmmn-rs#3** (merged, `4482fed2`) pins them by rev at the same
 restingstate commit codegraph carries (one restingstate in every tree), and
-a scratch consumer proved the git path end to end before merge.
+a scratch consumer proved the git path end to end before merge. The repo was
+PRIVATE at that point, which surfaced as a CI-only failure: the PR's `test`
+job could not clone it (a runner's token has no grant on another org's
+private repo). It is now public like its siblings (pherolang, restingstate),
+which is also what every generated case runtime needs — a pinned private
+dependency would force credentials on consumers.
 
 ## The pherolang bump (`958acd0b` → `a0498bf8`)
 
