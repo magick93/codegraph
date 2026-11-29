@@ -49,7 +49,10 @@ action plane is therefore NOT a prerequisite, and is not landed here.
   policies resolve `app.current_api_key_id` against a real key, and the
   command's `set_rls_session_vars` always writes that GUC — so the harness
   provisions a wildcard-scoped key and passes its id (a random uuid answers
-  P0403). The command's own `SET LOCAL ROLE app_user` is the RLS boundary;
+  P0403). The command's own session-context bundle is the RLS boundary —
+  since #888 one round trip whose last entry is
+  `set_config('role', 'app_user', true)`, so `current_user` is `app_user`
+  inside the transaction;
   the scratch test's admin connection (the DB owner: BYPASSRLS on the
   Supabase image) seeds rows and reads the FORCE-RLS tables for assertions.
 - **Fixture delta.** Under the workers topology every pgmq queue needs

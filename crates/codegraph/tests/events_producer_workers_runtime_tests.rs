@@ -692,8 +692,9 @@ const CORRELATION_ID: Uuid = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_111
 
 /// The DB owner's connection (BYPASSRLS on the Supabase image, superuser on
 /// plain Postgres): seeds rows and reads the FORCE-RLS tables for assertions.
-/// The command under test flips to `app_user` through `SET LOCAL ROLE`, so
-/// every RLS claim rests on the generated bundle.
+/// The command under test flips to `app_user` through its session-context
+/// bundle (`set_config('role', 'app_user', true)` — the #215 one-round-trip
+/// form), so every RLS claim rests on the generated bundle.
 async fn admin_client(db_url: &str) -> Client {
     let (client, conn) = tokio_postgres::connect(db_url, tokio_postgres::NoTls)
         .await
