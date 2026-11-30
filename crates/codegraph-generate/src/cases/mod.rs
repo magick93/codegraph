@@ -220,6 +220,15 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         for warning in &events.warnings {
             eprintln!("warning: case events: {warning}");
         }
+        if (!events.triggers.is_empty() || !events.emissions.is_empty())
+            && project.database.database_target == crate::db::dialect::DatabaseTarget::Sqlite
+        {
+            return Err(Error::Config(
+                "case events: the case plane observes aggregates or publishes emissions, \
+                 which ride pgmq queues — a sqlite target has no pgmq; target postgres"
+                    .to_string(),
+            ));
+        }
         let mut files = vec![GeneratedFile {
             path: self.src_dir.join("cases/events.rs"),
             content: case_events_module(
@@ -291,6 +300,14 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             // pre-numbered files, so a static band is safe.
             content: case_runtime_migration(tera)?,
         });
+        // The events band (issue #876): its own file, so the case runtime
+        // band stays byte-stable for apps that already applied it.
+        if let Some(sql) = events::case_events_migration(tera, &events)? {
+            files.push(GeneratedFile {
+                path: self.migrations_dir.join(events::CASE_EVENTS_MIGRATION_FILE),
+                content: sql,
+            });
+        }
         Ok(files)
     }
 }
@@ -407,8 +424,11 @@ mod tests {
     /// reads), and binds the definition upsert as `$3::text::jsonb` (the
     /// sync `postgres` client refuses a `&str` for a `jsonb` parameter — the
     /// live gate's first run caught `start_case` failing against real
-    /// Postgres); the migration appends the `events_cases`/`case_emissions`
-    /// queues + the `platform.event_consumption` ledger block.
+    /// Postgres), and gains the `consumption` builder + the in-save
+    /// `events::record_consumption` call (the ledger row and version marker
+    /// commit with the update). The migration is UNCHANGED — the events
+    /// schema is its own band (`024100_case_events.sql`), so the
+    /// `024000_case_runtime.sql` an app already applied stays byte-stable.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -431,6 +451,6 @@ mod tests {
     }
 
     const PRE_SPLIT_MODULE_HASH: &str = "fdea24fca4f09028";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "e94d4f582735b21c";
-    const PRE_SPLIT_MIGRATION_HASH: &str = "3fb26251906b9849";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "b2f735a4e488a45d";
+    const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

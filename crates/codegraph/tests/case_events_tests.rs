@@ -5,7 +5,7 @@
 //!
 //! - the aggregate trigger — the `Ticket`/`Borrower` command planes (held by
 //!   identity by `RefundDesk.ticket` / `CommercialLoan.borrower`) enqueue
-//!   every update on `events_cases` INSIDE the update transaction, before
+//!   every update on `case_runtime_events` INSIDE the update transaction, before
 //!   commit; an entity no case holds keeps its command plane untouched;
 //! - the consumer + emission tables in `src/cases/events.rs`, the
 //!   in-save publish call in the store, the server spawn, the migration's
@@ -140,11 +140,35 @@ async fn aggregate_triggers_and_emissions_are_generated() {
     );
     assert!(ticket.contains("sea_orm::ConnectionTrait::execute_raw("));
     assert_eq!(ticket.matches("aggregate_change_sql(").count(), 1);
+    // No payload rides the message: the consumer re-reads the record.
+    assert!(!ticket[write..commit].contains("serde_json::to_value"));
     let borrower = read(&output, "domain/lending/borrower/command.rs");
     assert!(borrower.contains("aggregate_change_sql(\"Borrower\""));
 
     let events = read(&output, "src/cases/events.rs");
     assert!(events.contains("aggregate: \"Ticket\""));
+    // The internal queue cannot collide with an `events_*` domain/channel
+    // queue.
+    assert!(events.contains("pub const EVENTS_QUEUE: &str = \"case_runtime_events\";"));
+    assert!(events.contains("pub const DLQ: &str = \"case_runtime_events_dlq\";"));
+    // The re-read row projects through `resolve_field`: the scalar
+    // `refers User assignee` is its `assignee_id` column read back as the
+    // model's `assignee`.
+    assert!(events.contains("schema: \"support\",\n        table: \"ticket\","));
+    assert!(
+        events.contains("(\"assignee_id\", \"assignee\"),"),
+        "{events}"
+    );
+    assert!(events.contains("(\"refund_cents\", \"refundCents\"),"));
+    // Only ACTIVE cases are targets; the ledger + version marker ride the
+    // case save; the budget dead-letters.
+    assert!(events.contains("AND i.case_state = 'Active'"));
+    assert!(events.contains("ON CONFLICT (msg_id, consumer) DO NOTHING"));
+    assert!(events.contains("WHERE platform.case_file_version.version < EXCLUDED.version"));
+    assert!(
+        events
+            .contains("tx.execute(\"SELECT pgmq.send($1::text, $2::jsonb)\", &[&DLQ, &envelope])")
+    );
     assert!(events.contains("case: \"RefundDesk\",\n                item: \"ticket\""));
     assert!(events.contains("aggregate: \"Borrower\""));
     // No `.evt` ingested: every emission falls back to the case queue.
@@ -161,8 +185,22 @@ async fn aggregate_triggers_and_emissions_are_generated() {
     assert!(events.contains("INSERT INTO platform.event_consumption"));
     assert!(events.contains("format!(\"{EVENTS_QUEUE}:{}\", target.instance)"));
     assert!(events.contains("actor: format!(\"system:event:{}\", change.aggregate)"));
+    assert_eq!(
+        events.matches("fn apply_as_system(").count(),
+        1,
+        "one system-session call site"
+    );
 
     let repository = read(&output, "src/cases/repository.rs");
+    let consumption = repository
+        .find("super::events::record_consumption(&mut tx, id, consumption)?;")
+        .expect("the delivery is recorded in the case save");
+    assert!(
+        consumption
+            < repository[consumption..]
+                .find("tx.commit()")
+                .map_or(0, |o| consumption + o)
+    );
     let refresh = repository
         .find("refresh_projections(&mut tx, id, case, self.stamp.as_ref())?;")
         .unwrap();
@@ -178,9 +216,22 @@ async fn aggregate_triggers_and_emissions_are_generated() {
     );
     assert!(read(&output, "src/cases/mod.rs").contains("pub mod events;"));
     assert!(read(&output, "src/server.rs").contains("crate::cases::events::spawn(state.clone())"));
-    let migration = read(&output, "migrations/024000_case_runtime.sql");
-    assert!(migration.contains("PERFORM pgmq.create('events_cases');"));
+    // The case runtime band stays byte-stable; B4's schema is its own file.
+    let runtime_band = read(&output, "migrations/024000_case_runtime.sql");
+    assert!(!runtime_band.contains("case_runtime_events"));
+    assert!(!runtime_band.contains("event_consumption"));
+    let migration = read(&output, "migrations/024100_case_events.sql");
+    assert!(migration.contains("RAISE EXCEPTION 'case events (issue #876): pgmq is not installed"));
+    assert!(migration.contains("SELECT pgmq.create('case_runtime_events');"));
+    assert!(migration.contains("SELECT pgmq.create('case_runtime_events_dlq');"));
+    assert!(migration.contains("SELECT pgmq.create('case_emissions');"));
     assert!(migration.contains("CREATE TABLE IF NOT EXISTS platform.event_consumption"));
+    assert!(migration.contains("CREATE TABLE IF NOT EXISTS platform.case_file_version"));
+    assert!(migration.contains("ix_case_file_item_ref_id"));
+    assert!(
+        !migration.contains("GRANT ALL"),
+        "least-privilege queue grants"
+    );
 }
 
 /// An entity no case-file item holds keeps its command plane byte-identical
@@ -234,6 +285,36 @@ async fn emissions_publish_to_the_declared_channel_queues() {
         "milestone: Some(\"TicketSettled\"),\n        event: \"TicketResolved\",\n        version: Some(\"1.0.0\"),\n        queues: &[(Some(\"tickets\"), \"events_tickets\"), ],"
     ), "{events}");
     assert!(events.contains("queues: &[(Some(\"refunds\"), \"events_refunds\"), ],"));
+    // The emission's channel queues exist in the case events band itself
+    // (an emission never targets a missing queue), granted least-privilege.
+    let migration = read(&output, "migrations/024100_case_events.sql");
+    for queue in ["events_tickets", "events_refunds"] {
+        assert!(migration.contains(&format!("SELECT pgmq.create('{queue}');")));
+        assert!(migration.contains(&format!(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE pgmq.q_{queue} TO app_user;"
+        )));
+    }
+    assert!(!migration.contains("case_emissions"), "no fallback needed");
+}
+
+/// A target that cannot have pgmq (sqlite) refuses the case events plane
+/// by name instead of emitting queue calls that would fail at runtime.
+#[tokio::test]
+async fn a_sqlite_target_refuses_the_case_events_plane() {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture(root.path());
+    let profiles = root.path().join("profiles.toml");
+    let source = std::fs::read_to_string(&profiles).unwrap();
+    std::fs::write(
+        &profiles,
+        source.replace(
+            "database_target = \"postgres\"",
+            "database_target = \"sqlite\"",
+        ),
+    )
+    .unwrap();
+    let error = run(root.path(), &[]).await.expect_err("sqlite must refuse");
+    assert!(error.contains("a sqlite target has no pgmq"), "{error}");
 }
 
 async fn refusal(edit: impl Fn(&str) -> String) -> String {

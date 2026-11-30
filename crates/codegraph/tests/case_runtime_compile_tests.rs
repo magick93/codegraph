@@ -750,24 +750,30 @@ use uuid::Uuid;
 fn the_trigger_message_and_the_case_file_value() {
     let id = Uuid::new_v4();
     let org = Uuid::new_v4();
-    let value = serde_json::json!({ "ticket_no": "T'1", "refund_cents": 5, "state": "Resolved" });
-    let sql = aggregate_change_sql("Ticket", id, org, Uuid::nil(), &value);
-    let prefix = format!("SELECT pgmq.send('{EVENTS_QUEUE}', '");
-    assert!(sql.starts_with(&prefix), "{sql}");
-    assert!(sql.contains("T''1"), "single quotes doubled: {sql}");
-    let text = sql
-        .trim_start_matches(prefix.as_str())
-        .trim_end_matches("'::jsonb)")
-        .replace("''", "'");
-    let change: AggregateChange = serde_json::from_str(&text).expect("the message parses");
-    assert_eq!((change.aggregate.as_str(), change.id, change.tenant_id), ("Ticket", id, org));
-    let file = case_file_value(&change);
-    assert_eq!(file["ticketNo"], "T'1");
+    let sql = aggregate_change_sql("Ticket", id, org);
+    assert!(sql.starts_with(&format!("SELECT pgmq.send('{EVENTS_QUEUE}', jsonb_build_object(")), "{sql}");
+    assert!(sql.contains(&format!("'id', '{id}', 'tenant_id', '{org}'")), "{sql}");
+    assert!(sql.contains("to_jsonb(t) -> 'updated_at' FROM \"support\".\"ticket\" t"), "{sql}");
+    assert!(!sql.contains("'value'"), "identity + version only: {sql}");
+    let change: AggregateChange = serde_json::from_value(serde_json::json!({
+        "aggregate": "Ticket", "id": id, "tenant_id": org,
+        "version": "2026-11-30T20:24:42.765123+00:00"
+    }))
+    .expect("the message parses");
+    assert!(change.version.is_some());
+    let ticket = TRIGGERS.iter().find(|t| t.aggregate == "Ticket").expect("Ticket observed");
+    assert!(ticket.items.iter().any(|i| i.case == "RefundDesk" && i.item == "ticket"));
+    let row = serde_json::json!({
+        "id": id, "ticket_no": "T-1", "refund_cents": 5, "state": "Resolved",
+        "assignee_id": "u-1", "platform_organization_id": org, "deleted_at": null
+    });
+    let file = case_file_value(ticket, &row, id);
+    assert_eq!(file["ticketNo"], "T-1");
     assert_eq!(file["refundCents"], 5);
     assert_eq!(file["state"], "Resolved");
+    assert_eq!(file["assignee"], "u-1");
     assert_eq!(file["id"], id.to_string());
-    assert!(TRIGGERS.iter().any(|t| t.aggregate == "Ticket"
-        && t.items.iter().any(|i| i.case == "RefundDesk" && i.item == "ticket")));
+    assert!(file.get("platform_organization_id").is_none(), "only stored features");
     assert!(EMISSIONS.iter().any(|e| e.case == "RefundDesk"
         && e.milestone == Some("RefundSettled")
         && e.event == "RefundApproved"));

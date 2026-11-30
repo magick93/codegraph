@@ -200,7 +200,7 @@ impl EntityGenerator for CommandGenerator {
 
         let has_update = operations.contains(&"update".to_string());
         let case_trigger =
-            case_trigger_block(db, config, project, schema_title, &domain, has_update).await?;
+            case_trigger_block(db, config, project, schema_title, has_update).await?;
 
         let ctx = CommandContext {
             has_create: operations.contains(&"create".to_string()),
@@ -243,7 +243,6 @@ async fn case_trigger_block(
     config: &DomainConfig,
     project: &ProjectConfig,
     schema_title: &str,
-    domain: &str,
     has_update: bool,
 ) -> Result<Option<String>> {
     if !has_update
@@ -269,14 +268,8 @@ async fn case_trigger_block(
         );
         return Ok(None);
     }
-    let auditable = crate::api::handler::resolve_is_auditable(db, schema_title, config, domain)
-        .await
-        .unwrap_or(false);
-    let domain_error = format!("{}Error", codegraph_naming::to_pascal_case(domain));
     Ok(Some(crate::cases::events::render_trigger_block(
         &trigger.aggregate,
-        &domain_error,
-        auditable,
     )))
 }
 

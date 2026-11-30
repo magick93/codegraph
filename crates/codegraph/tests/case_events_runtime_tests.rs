@@ -8,19 +8,25 @@
 //! assembled VERBATIM into a scratch crate (the `case_runtime_compile_tests`
 //! shape) whose test drives the real store against that database:
 //!
-//! 1. start `RefundDesk` and create its `ticket` case-file item (by
-//!    identity: `{id, state: "Open"}`);
-//! 2. enqueue the aggregate save with the EMITTED `aggregate_change_sql` —
-//!    the statement the `Ticket` command plane runs in its update
-//!    transaction — carrying the `resolve` transition (`state: "Resolved"`);
-//! 3. drain: the consumer applies the case-file update as the system
-//!    session (`system:event:Ticket` on the history), the state-observed
-//!    milestone `TicketSettled` OCCURS, and its `TicketResolved` emission is
-//!    in the outbox queue, published in the same save;
-//! 4. replay (the `testkit replay` shape — the same envelope, a fresh
-//!    msg_id): applied nothing, history and outbox unchanged;
-//! 5. redelivery: a message whose `(msg_id, instance)` the ledger already
-//!    holds is skipped even though its value differs, and deleted.
+//! 1. a real `support.ticket` row; `RefundDesk` holding it by identity, plus
+//!    a second, TERMINATED case holding it too;
+//! 2. the `resolve` transition: the row update and the EMITTED
+//!    `aggregate_change_sql` in ONE app_user transaction (the command
+//!    plane's shape) — the message carries identity, tenant and version
+//!    only; the drain re-reads the row, applies the case-file update as the
+//!    system session (`system:event:Ticket`), `TicketSettled` OCCURS, its
+//!    `TicketResolved` emission is in the outbox, the ledger row + version
+//!    marker committed with the update, and the terminated case is untouched;
+//! 3. replay (a fresh msg_id, the same version): nothing changes;
+//! 4. out-of-order delivery: an older message delivered after a newer one
+//!    is skipped (no stale overwrite);
+//! 5. redelivery: a `(msg_id, instance)` the ledger already holds is
+//!    skipped and deleted;
+//! 6. poison (a nil organization, an unobserved aggregate) dead-letters at
+//!    once; a delivery that keeps failing dead-letters when its `read_ct`
+//!    reaches the attempt budget.
+//!
+//! The drive itself is `fixtures/case_runtime/events_drain.rs`.
 //!
 //! ```text
 //! cargo test -p codegraph --test case_events_runtime_tests -- --ignored --nocapture
@@ -271,132 +277,6 @@ async fn aggregate_transition_reaches_the_milestone_and_the_outbox_and_replay_is
     db.cleanup().await;
 }
 
-/// The drive, compiled into the scratch crate.
-const DRAIN_TEST: &str = r#"//! Issue #876 runtime drive (see case_events_runtime_tests.rs).
-
-use case_events_plane::cases::events::{aggregate_change_sql, EVENTS_QUEUE};
-use case_events_plane::cases::CaseRuntime;
-use cmmn_core::ids::{CaseFileItemId, CaseId};
-use cmmn_engine::CaseAction;
-use uuid::Uuid;
-
-/// Run a synchronous `postgres` call from the async test (the sync client
-/// drives its own runtime, which must not nest inside tokio's).
-fn sync<T>(body: impl FnOnce(&mut postgres::Client) -> T) -> T {
-    tokio::task::block_in_place(|| {
-        let url = std::env::var("CASE_EVENTS_DB_URL").expect("CASE_EVENTS_DB_URL");
-        let mut client = postgres::Client::connect(&url, postgres::NoTls).expect("connect");
-        body(&mut client)
-    })
-}
-
-fn count(sql: &str) -> i64 {
-    sync(|client| client.query_one(sql, &[]).expect(sql).get(0))
-}
-
-fn enqueue(org: Uuid, ticket: Uuid, state: &str) -> i64 {
-    let value = serde_json::json!({
-        "id": ticket,
-        "ticket_no": "T-1",
-        "title": "Broken",
-        "internal": false,
-        "refund_cents": 100,
-        "state": state,
-    });
-    let sql = aggregate_change_sql("Ticket", ticket, org, Uuid::new_v4(), &value);
-    sync(|client| client.query_one(sql.as_str(), &[]).expect("enqueue").get(0))
-}
-
-fn milestone_state(case: &cmmn_core::runtime::CaseInstance, name: &str) -> Option<String> {
-    case.plan_items
-        .values()
-        .find(|item| item.definition_id.0 == name)
-        .map(|item| format!("{:?}", item.state()))
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn transition_milestone_outbox_replay() {
-    let url = std::env::var("CASE_EVENTS_DB_URL").expect("CASE_EVENTS_DB_URL");
-    let runtime = CaseRuntime::new(url).expect("definitions validate");
-    let org = Uuid::new_v4();
-    let ticket = Uuid::new_v4();
-    let case_id = CaseId::new(Uuid::new_v4().to_string());
-    runtime.start_case(org, "RefundDesk", case_id.clone()).await.expect("start");
-    runtime
-        .apply_case(
-            org,
-            "RefundDesk",
-            case_id.clone(),
-            CaseAction::CaseFileCreate(
-                CaseFileItemId::new("ticket"),
-                Some(serde_json::json!({ "id": ticket.to_string(), "state": "Open" })),
-            ),
-        )
-        .await
-        .expect("create the ticket item");
-    let before = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
-    assert_ne!(milestone_state(&before, "TicketSettled").as_deref(), Some("Completed"));
-    let emissions = "SELECT count(*) FROM pgmq.q_case_emissions \
-                     WHERE message->>'event' = 'TicketResolved' \
-                       AND message->'case'->>'milestone' = 'TicketSettled' \
-                       AND message->>'emission' = 'outbox'";
-    assert_eq!(count(emissions), 0);
-
-    // (1) The aggregate's `resolve` transition, enqueued as the command
-    // plane enqueues it; the drain applies it as the system session.
-    enqueue(org, ticket, "Resolved");
-    let report = runtime.drain_case_events(32).await.expect("drain");
-    println!("first drain: {report:?}");
-    assert_eq!((report.applied, report.deleted, report.failed), (1, 1, 0));
-    let after = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
-    assert_eq!(milestone_state(&after, "TicketSettled").as_deref(), Some("Completed"));
-    assert_eq!(count(emissions), 1, "the milestone's emission is in the outbox");
-    assert_eq!(
-        count(&format!(
-            "SELECT count(*) FROM platform.case_sentry_history \
-              WHERE instance_id = '{}' AND actor = 'system:event:Ticket'",
-            case_id.0
-        )) > 0,
-        true,
-        "history is stamped with the system event actor"
-    );
-    assert_eq!(
-        count(&format!(
-            "SELECT count(*) FROM platform.event_consumption WHERE consumer = '{EVENTS_QUEUE}:{}'",
-            case_id.0
-        )),
-        1
-    );
-    assert_eq!(count("SELECT count(*) FROM pgmq.q_events_cases"), 0, "handled ⇒ deleted");
-
-    // (2) Replay: the same envelope with a fresh msg_id changes nothing.
-    let history = after.history().len();
-    enqueue(org, ticket, "Resolved");
-    let report = runtime.drain_case_events(32).await.expect("replay drain");
-    println!("replay drain: {report:?}");
-    assert_eq!((report.applied, report.unchanged, report.deleted), (0, 1, 1));
-    let replayed = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
-    assert_eq!(replayed.history().len(), history, "no history appended");
-    assert_eq!(count(emissions), 1, "no second emission");
-
-    // (3) Redelivery: the ledger already holds (msg_id, instance) — skipped
-    // even though the value differs, then deleted.
-    let msg_id = enqueue(org, ticket, "InProgress");
-    sync(|client| {
-        client
-            .execute(
-                "INSERT INTO platform.event_consumption (msg_id, consumer) VALUES ($1, $2)",
-                &[&msg_id, &format!("{EVENTS_QUEUE}:{}", case_id.0)],
-            )
-            .expect("pre-record the delivery")
-    });
-    let report = runtime.drain_case_events(32).await.expect("redelivery drain");
-    println!("redelivery drain: {report:?}");
-    assert_eq!((report.applied, report.unchanged, report.deleted), (0, 1, 1));
-    let redelivered = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
-    assert_eq!(redelivered.history().len(), history);
-    assert_eq!(count("SELECT count(*) FROM pgmq.q_events_cases"), 0);
-    // The pooled sync clients must not drop on a tokio worker.
-    tokio::task::block_in_place(move || drop(runtime));
-}
-"#;
+/// The drive, compiled into the scratch crate
+/// (`fixtures/case_runtime/events_drain.rs`).
+const DRAIN_TEST: &str = include_str!("fixtures/case_runtime/events_drain.rs");

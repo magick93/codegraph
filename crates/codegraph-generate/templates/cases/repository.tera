@@ -26,6 +26,9 @@ pub struct PgCaseRepository {
     /// The launches the engine call recorded (issue #875): drained into
     /// the `case_task_dispatch` outbox inside the save transaction.
     dispatch: Option<std::sync::Arc<super::executor::DispatchBuffer>>,
+    /// The event delivery a save applies (issue #876): its ledger row and
+    /// version marker are written inside the save transaction.
+    consumption: Option<super::events::CaseConsumption>,
 }
 
 fn backend(what: &str, error: impl std::fmt::Display) -> RepoError {
@@ -48,6 +51,7 @@ impl PgCaseRepository {
             organization_id,
             stamp: None,
             dispatch: None,
+            consumption: None,
         }
     }
 
@@ -55,6 +59,14 @@ impl PgCaseRepository {
     /// acting session and the case verb (issue #874).
     pub fn with_stamp(mut self, stamp: super::store::CaseStamp) -> Self {
         self.stamp = Some(stamp);
+        self
+    }
+
+    /// Records `consumption` (its ledger row + version marker) in the same
+    /// transaction as every save (issue #876): a delivery is consumed
+    /// exactly when its update commits.
+    pub fn with_consumption(mut self, consumption: super::events::CaseConsumption) -> Self {
+        self.consumption = Some(consumption);
         self
     }
 
@@ -271,6 +283,9 @@ impl CaseRepository for PgCaseRepository {
                 expected_sequence.unwrap_or(0) as usize,
             )
             .map_err(|error| backend("case emissions", error))?;
+            if let Some(consumption) = &self.consumption {
+                super::events::record_consumption(&mut tx, id, consumption)?;
+            }
             if let Some(buffer) = &self.dispatch {
                 super::outbox::insert_dispatches(
                     &mut tx,

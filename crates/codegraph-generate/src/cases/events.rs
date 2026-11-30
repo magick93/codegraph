@@ -8,15 +8,17 @@
 //!   IDENTITY (`CaseFileDesignNode::by_identity`, CM2) gets a hook in its
 //!   command plane's `update` (the shared update body — the CRUD `PUT` and
 //!   every machine-transition service op route through it): inside the
-//!   business transaction, after the write and before commit, the re-read
-//!   record is enqueued on the internal `events_cases` pgmq queue (the
-//!   transactional outbox — a rolled-back write leaves no message). The
-//!   case plane's consumer drains the queue, finds the instances whose
-//!   case-file item holds that aggregate id (the `case_file_item`
-//!   projection), and applies `CaseFileUpdate` with the record's current
-//!   value. A state-observed machine transition is ALREADY lowered by the
-//!   reference lowering to a case-file `update` on-part plus the FEEL state
-//!   test (pherolang#452), so the update IS the transition.
+//!   business transaction, after the write and before commit, the
+//!   aggregate's identity, tenant and version (`updated_at`) — never a
+//!   payload — are enqueued on the internal `case_runtime_events` pgmq queue
+//!   (the transactional outbox — a rolled-back write leaves no message). The
+//!   consumer re-reads the record under the message tenant's session, finds
+//!   the ACTIVE instances whose case-file item holds that id (the
+//!   `case_file_item` projection), and applies `CaseFileUpdate` with the
+//!   record's stored features under their model names (`resolve_field`). A
+//!   state-observed machine transition is ALREADY lowered by the reference
+//!   lowering to a case-file `update` on-part plus the FEEL state test
+//!   (pherolang#452), so the update IS the transition.
 //! - **Emissions.** Case and milestone `emits` (CM4, the EV3 outbox
 //!   contract) publish inside `PgCaseRepository::save`'s transaction: the
 //!   history the save appends is scanned for `PlanItemOccurred` (a
@@ -24,11 +26,16 @@
 //!   `pgmq.send`-ed to every pgmq queue of the `.evt` channels that publish
 //!   it — or to the case plane's own [`CASE_EMISSIONS_QUEUE`] when no
 //!   ingested channel declares the event.
-//! - **Idempotency.** The consumer keys each delivery on
-//!   `(pgmq msg_id, events_cases:<instance>)` in `platform.event_consumption`
-//!   (insert-first, released on failure) and skips an update whose value
-//!   equals the stored one — a replay (a fresh msg_id, the `testkit replay`
-//!   shape) changes no state and appends no history.
+//! - **Idempotency + ordering.** The delivery's ledger row
+//!   `(msg_id, case_runtime_events:<instance>)` (`platform.event_consumption`)
+//!   and the item's version marker (`platform.case_file_version`) are
+//!   written INSIDE the save that applies the update, so a delivery is
+//!   consumed exactly when its update commits and an older version never
+//!   overwrites a newer one; an unchanged value is skipped. A message that
+//!   spends its attempt budget, or can never succeed, moves to
+//!   [`CASE_EVENTS_DLQ`].
+//! - **Schema**: its own migration, [`CASE_EVENTS_MIGRATION_FILE`] — it
+//!   RAISEs, by name, when pgmq is missing.
 //!
 //! Upstream gaps are NAMED refusals, never a codegraph-side lowering:
 //! a bare `.evt` event on-part (`CaseDef.subscriptions`; the reference
@@ -45,7 +52,20 @@ use codegraph_core::types::{CaseCriterionNode, CaseNode, CaseOnPartNode};
 use serde::Serialize;
 
 /// The internal queue the aggregate triggers enqueue on.
-pub const CASE_EVENTS_QUEUE: &str = "events_cases";
+pub const CASE_EVENTS_QUEUE: &str = "case_runtime_events";
+
+/// The dead-letter queue of [`CASE_EVENTS_QUEUE`]: a message whose attempt
+/// budget is spent (or that can never succeed) moves here with its failure
+/// metadata (the #611 pattern).
+pub const CASE_EVENTS_DLQ: &str = "case_runtime_events_dlq";
+
+/// The case events migration (issue #876), after the case runtime band.
+/// `024000_case_runtime.sql` stays byte-stable: an app that already applied
+/// it must not hit the boot runner's checksum-drift error.
+pub const CASE_EVENTS_MIGRATION_FILE: &str = "024100_case_events.sql";
+
+/// The case events migration template.
+pub const CASE_EVENTS_MIGRATION_TEMPLATE: &str = "cases/events_migration.tera";
 
 /// The case plane's own emission queue: the destination of a case or
 /// milestone `emits` whose event no ingested `.evt` channel publishes.
@@ -70,6 +90,14 @@ pub struct AggregateTrigger {
     pub aggregate: String,
     /// The aggregate's domain.
     pub domain: String,
+    /// The Postgres schema of its table (the domain key, #702).
+    pub schema: String,
+    /// Its table.
+    pub table: String,
+    /// `(column, model feature)` for every stored scalar feature: the row
+    /// the consumer re-reads is projected back onto the case-file model's
+    /// feature names through the DTO plane's own `resolve_field`.
+    pub features: Vec<(String, String)>,
     /// Every case-file item holding it by identity, case then declaration
     /// order.
     pub items: Vec<TriggerItem>,
@@ -250,6 +278,7 @@ async fn plan_triggers(
             case: case.name.clone(),
             item: file.name.clone(),
         };
+        let domain = schema.domain.clone().unwrap_or_default();
         match plan
             .triggers
             .iter_mut()
@@ -260,11 +289,17 @@ async fn plan_triggers(
                     trigger.items.push(item);
                 }
             }
-            None => plan.triggers.push(AggregateTrigger {
-                aggregate: title,
-                domain: schema.domain.clone().unwrap_or_default(),
-                items: vec![item],
-            }),
+            None => {
+                let features = stored_feature_columns(&db.get_properties(&title).await?);
+                plan.triggers.push(AggregateTrigger {
+                    aggregate: title,
+                    schema: domain.clone(),
+                    domain,
+                    table: schema.pg_table_name.clone(),
+                    features,
+                    items: vec![item],
+                })
+            }
         }
     }
     Ok(())
@@ -334,7 +369,25 @@ pub fn case_events_module(
         tera,
         EVENTS_TEMPLATE,
         &serde_json::json!({
-            "triggers": plan.triggers,
+            "triggers": plan
+                .triggers
+                .iter()
+                .map(|trigger| {
+                    serde_json::json!({
+                        "aggregate": trigger.aggregate,
+                        "schema": trigger.schema,
+                        "table": trigger.table,
+                        "features": trigger
+                            .features
+                            .iter()
+                            .map(|(column, feature)| {
+                                serde_json::json!({ "column": column, "feature": feature })
+                            })
+                            .collect::<Vec<_>>(),
+                        "items": trigger.items,
+                    })
+                })
+                .collect::<Vec<_>>(),
             "emissions": plan
                 .emissions
                 .iter()
@@ -356,36 +409,90 @@ pub fn case_events_module(
                 .collect::<Vec<_>>(),
             "cloudevents": cloudevents,
             "events_queue": CASE_EVENTS_QUEUE,
+            "dlq": CASE_EVENTS_DLQ,
         }),
     )
 }
 
+/// `(column, model feature)` for every stored scalar feature of a class:
+/// the column through the DTO plane's `resolve_field` (a scalar `refers`
+/// is its `_id` FK column; a `…Code` codelist keeps its column spelling),
+/// the feature as the model names it. Collections (junction tables),
+/// contained value objects, composite and media wrappers (child tables or
+/// collapsed column sets) are not one column and are not copied.
+pub fn stored_feature_columns(
+    properties: &[codegraph_core::types::PropertyNode],
+) -> Vec<(String, String)> {
+    use codegraph_type_contracts::RefClassificationKind as Kind;
+    properties
+        .iter()
+        .filter(|prop| !prop.is_array)
+        .filter(|prop| {
+            !matches!(
+                prop.effective_kind(),
+                Some(Kind::ValueObject | Kind::CompositeWrapper | Kind::MediaWrapper)
+            )
+        })
+        .map(|prop| {
+            (
+                codegraph_core::types::resolve_field(prop).column_name,
+                prop.name.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The case events migration (`024100_case_events.sql`), when the plan
+/// observes an aggregate or publishes an emission; `None` otherwise (a case
+/// plane without either needs no queue and no pgmq).
+pub fn case_events_migration(
+    tera: &tera::Tera,
+    plan: &CaseEventPlan,
+) -> Result<Option<String>, crate::error::Error> {
+    if plan.triggers.is_empty() && plan.emissions.is_empty() {
+        return Ok(None);
+    }
+    let mut queues: Vec<&str> = Vec::new();
+    for emission in &plan.emissions {
+        for (_, queue) in &emission.queues {
+            if !queues.contains(&queue.as_str()) {
+                queues.push(queue);
+            }
+        }
+    }
+    crate::output::render_template(
+        tera,
+        CASE_EVENTS_MIGRATION_TEMPLATE,
+        &serde_json::json!({
+            "events_queue": CASE_EVENTS_QUEUE,
+            "dlq": CASE_EVENTS_DLQ,
+            "has_triggers": !plan.triggers.is_empty(),
+            "emission_queues": queues,
+        }),
+    )
+    .map(Some)
+}
+
 /// The pre-rendered command-plane trigger block (SeaORM): inside the update
 /// transaction, after the write and every `after_update_tx` hook, before
-/// the producer publish and the commit.
-pub fn render_trigger_block(aggregate: &str, domain_error: &str, auditable: bool) -> String {
-    let include_deleted = if auditable { ", false" } else { "" };
+/// the producer publish and the commit. The message carries only the
+/// aggregate's identity, tenant and version — the consumer re-reads the
+/// record under the tenant's session, never trusting a payload.
+pub fn render_trigger_block(aggregate: &str) -> String {
     let literal = aggregate.replace('\\', "\\\\").replace('"', "\\\"");
     format!(
         "        // Case aggregate trigger (issue #876): a case-file item holds this\n\
          \x20       // aggregate by identity, so the save is enqueued — in THIS\n\
          \x20       // transaction (the outbox) — for the case plane's consumer, which\n\
-         \x20       // applies it as a case-file update to every case holding the id.\n\
-         \x20       {{\n\
-         \x20           let changed = self\n\
-         \x20               .repo\n\
-         \x20               .find_by_id(&tx, id{include_deleted})\n\
-         \x20               .await\n\
-         \x20               .map_err({domain_error}::from_repo_err)?\n\
-         \x20               .ok_or({domain_error}::NotFound)?;\n\
-         \x20           let value = serde_json::to_value(&changed).map_err({domain_error}::from_repo_err)?;\n\
-         \x20           let sql = crate::cases::events::aggregate_change_sql(\"{literal}\", id, organization_id, correlation_id, &value);\n\
-         \x20           sea_orm::ConnectionTrait::execute_raw(\n\
-         \x20               &tx,\n\
-         \x20               sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql),\n\
-         \x20           )\n\
-         \x20           .await?;\n\
-         \x20       }}\n"
+         \x20       // re-reads the record and applies it as a case-file update.\n\
+         \x20       sea_orm::ConnectionTrait::execute_raw(\n\
+         \x20           &tx,\n\
+         \x20           sea_orm::Statement::from_string(\n\
+         \x20               sea_orm::DatabaseBackend::Postgres,\n\
+         \x20               crate::cases::events::aggregate_change_sql(\"{literal}\", id, organization_id),\n\
+         \x20           ),\n\
+         \x20       )\n\
+         \x20       .await?;\n"
     )
 }
 
@@ -565,11 +672,106 @@ mod tests {
 
     #[test]
     fn trigger_block_enqueues_inside_the_transaction() {
-        let block = render_trigger_block("Ticket", "SupportError", true);
-        assert!(block.contains(".find_by_id(&tx, id, false)"));
-        assert!(block.contains("aggregate_change_sql(\"Ticket\", id, organization_id"));
-        assert!(block.contains("execute_raw(\n                &tx,"));
-        let plain = render_trigger_block("Ticket", "SupportError", false);
-        assert!(plain.contains(".find_by_id(&tx, id)"));
+        let block = render_trigger_block("Ticket");
+        assert!(block.contains("aggregate_change_sql(\"Ticket\", id, organization_id)"));
+        assert!(block.contains("execute_raw(\n            &tx,"));
+        assert!(
+            !block.contains("find_by_id"),
+            "no payload: the consumer re-reads"
+        );
+    }
+
+    fn prop(
+        name: &str,
+        column: &str,
+        rust: &str,
+        kind: Option<codegraph_type_contracts::RefClassificationKind>,
+        is_array: bool,
+    ) -> codegraph_core::types::PropertyNode {
+        codegraph_core::types::PropertyNode {
+            name: name.into(),
+            prop_type: "string".into(),
+            description: None,
+            format: None,
+            is_required: false,
+            is_nullable: false,
+            is_id: false,
+            type_expr: None,
+            is_array,
+            min_items: None,
+            max_items: None,
+            pattern: None,
+            min_length: None,
+            max_length: None,
+            minimum: None,
+            maximum: None,
+            pg_column_name: column.into(),
+            pg_column_type: "TEXT".into(),
+            rust_field_name: rust.into(),
+            rust_field_type: "String".into(),
+            sea_orm_type: "String".into(),
+            render_strategy: "scalar".into(),
+            ref_target: None,
+            classification: None,
+            projection: None,
+            classification_kind: kind,
+            ui_override_detail: None,
+            ui_override_list_cell: None,
+            ui_override_form: None,
+            ui_override_inline: None,
+        }
+    }
+
+    /// The case-file projection is the DTO plane's `resolve_field`, never a
+    /// casing heuristic: a `…Code` codelist reads its `status_code` column
+    /// back as `statusCode` (the DTO field strips `_code`, the model does
+    /// not), a scalar `refers vendor` reads `vendor_id` back as `vendor`,
+    /// and collections / contained value objects are not copied.
+    #[test]
+    fn stored_features_project_through_resolve_field() {
+        use codegraph_type_contracts::RefClassificationKind as Kind;
+        let columns = stored_feature_columns(&[
+            prop("ticketNo", "ticket_no", "ticket_no", None, false),
+            prop(
+                "statusCode",
+                "status_code",
+                "status",
+                Some(Kind::CodelistReference),
+                false,
+            ),
+            prop(
+                "vendor",
+                "vendor",
+                "vendor",
+                Some(Kind::EntityReference),
+                false,
+            ),
+            prop(
+                "watchers",
+                "watchers",
+                "watchers",
+                Some(Kind::EntityReference),
+                true,
+            ),
+            prop(
+                "address",
+                "address",
+                "address",
+                Some(Kind::ValueObject),
+                false,
+            ),
+        ]);
+        let pairs: Vec<(&str, &str)> = columns
+            .iter()
+            .map(|(column, feature)| (column.as_str(), feature.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("ticket_no", "ticketNo"),
+                ("status_code", "statusCode"),
+                ("vendor_id", "vendor"),
+            ]
+        );
     }
 }

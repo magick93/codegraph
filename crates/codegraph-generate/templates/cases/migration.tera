@@ -238,38 +238,3 @@ BEGIN
         GRANT EXECUTE ON FUNCTION platform.case_launcher_key_active(UUID, UUID) TO app_user;
     END IF;
 END $$;
-
--- ── Case lifecycle + events (issue #876, epic #872 C4) ──────────────────
--- The aggregate-trigger queue (`events_cases`: a command plane whose
--- aggregate a case holds by identity enqueues every save inside its own
--- transaction), the case plane's own emission queue (`case_emissions`: a
--- case/milestone `emits` no `.evt` channel publishes), and the consumer
--- idempotency ledger keyed on (pgmq msg_id, `events_cases:<instance>`) —
--- the #612 table, created here too so the case plane does not depend on
--- the `event_idempotency` feature. Queues are created only where pgmq is
--- installed (the generated `0003_pgmq_setup.sql`).
-CREATE TABLE IF NOT EXISTS platform.event_consumption (
-    msg_id BIGINT NOT NULL,
-    consumer TEXT NOT NULL,
-    processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (msg_id, consumer)
-);
-
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'pgmq') THEN
-        PERFORM pgmq.create('events_cases');
-        PERFORM pgmq.create('case_emissions');
-        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
-            GRANT USAGE ON SCHEMA pgmq TO app_user;
-            GRANT ALL ON TABLE pgmq.q_events_cases TO app_user;
-            GRANT ALL ON TABLE pgmq.q_case_emissions TO app_user;
-            -- A serial-keyed queue (the functional stand-in) draws msg_id
-            -- from a sequence the publishing role must use.
-            GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA pgmq TO app_user;
-        END IF;
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
-        GRANT SELECT, INSERT, DELETE ON platform.event_consumption TO app_user;
-    END IF;
-END $$;

@@ -3217,8 +3217,8 @@ plane: no owned case ⇒ none of it is emitted (pinned by
 A case reacts to the domain instead of polling it, and publishes what it
 achieves. Planned by `codegraph-generate/src/cases/events.rs`
 (`plan_case_events`), rendered into `src/cases/events.rs`
-(`templates/cases/events.tera`) — always emitted with the case plane, its
-tables empty when nothing applies.
+(`templates/cases/events.tera` + `events/consumer.tera`) — always emitted
+with the case plane, its tables empty when nothing applies.
 
 - **Aggregate triggers.** Every aggregate a case-file item holds BY
   IDENTITY (`CaseFileDesignNode::by_identity`, CM2; class → schema through
@@ -3226,37 +3226,52 @@ tables empty when nothing applies.
   plane's shared update body (`CommandContext.case_trigger`,
   `render_trigger_block`, slotted before the producer publish block and the
   commit in `templates/ddd/command_update.tera`). The CRUD `PUT` and every
-  machine-transition service op route through that body, so both fire. The
-  block re-reads the saved record in the transaction and runs the emitted
-  `cases::events::aggregate_change_sql` (an inline-escaped
-  `pgmq.send('events_cases', …)` — the sea_orm JSONB workaround), so the
-  message commits with the write (the outbox, at-least-once). A
-  state-observed machine transition is lowered UPSTREAM to a case-file
-  `update` on-part plus the FEEL state test (pherolang#452), so the update
-  IS the transition; mox enum values are literal names, so the FEEL test
-  reads the DTO's value directly. Gating: monolith only (the case plane);
-  SeaORM only — a cornucopia monolith prints a named WARN instead; an
-  entity no case holds renders byte-identical.
+  machine-transition service op route through that body, so both fire.
+  **Only `update` triggers**: create, delete and the domains.toml
+  `workflow_action` transitions (`workflow_service.transition`) do not. The
+  block runs the emitted `cases::events::aggregate_change_sql` — a
+  `pgmq.send('case_runtime_events', jsonb_build_object(…))` carrying the
+  aggregate type, id, tenant and version (the row's `updated_at`, read in
+  the same transaction) and NO payload — so the message commits with the
+  write (the outbox, at-least-once). A state-observed machine transition is
+  lowered UPSTREAM to a case-file `update` on-part plus the FEEL state test
+  (pherolang#452), so the update IS the transition. Gating: monolith only
+  (the case plane); SeaORM only — a cornucopia monolith prints a named
+  WARN instead; an entity no case holds renders byte-identical.
 - **The consumer** (`CaseRuntime::drain_case_events`, spawned by
-  `cases::events::spawn` from `server.rs`): `pgmq.read('events_cases')`,
-  then per message the instances whose case-file item holds the aggregate
-  id (`case_file_item.value` = the id or `value->>'id'`, read under the
-  #169 scoped session through `PgCaseRepository::scoped`), and
-  `CaseFileUpdate` with the record's keys lowerCamel'd (the case-file
-  model's spelling) plus `id`. Applied as the SYSTEM session: history rows
-  carry the actor `system:event:<Aggregate>` (case authorization of system
-  actors is C5, #877 — the ONE system-session call site is
-  `cases::events::apply_as_system`, where `authz::authorize_system` wires in). A message is deleted (`pgmq.delete($1::text,
-  $2::bigint)`, the #825 rule) once every target is handled; a failed update
-  leaves it for redelivery; an unreadable message or an aggregate no case
-  observes is dropped with a WARN.
-- **Idempotency.** Insert-first ledger `(msg_id,
-  events_cases:<instance>)` in `platform.event_consumption` (released on
-  failure; the migration creates the table so the case plane does not
-  depend on the `event_idempotency` feature), plus value equality: an
-  update whose value equals the stored one is skipped — a replay (a fresh
-  msg_id, the `testkit replay` shape) appends no history and publishes
-  nothing.
+  `cases::events::spawn` from `server.rs`): `pgmq.read` (with `read_ct`),
+  then per message: RE-READ the aggregate row under the message tenant's
+  #169 scoped session (`to_jsonb` of the row; soft-deleted or invisible =
+  nothing to apply — the payload is never trusted), find the ACTIVE
+  instances whose case-file item holds the id (`case_file_item.value` = the
+  id or `value->>'id'`; suspended/completed/terminated/closed cases are not
+  updated), and apply `CaseFileUpdate` with the row's STORED features under
+  their model names — the column through the DTO plane's `resolve_field`
+  (`stored_feature_columns`: a scalar `refers vendor` reads `vendor_id`
+  back as `vendor`, a `…Code` codelist its `status_code` column back as
+  `statusCode`; collections, contained VOs, composite/media wrappers are
+  not copied) — plus `id`. Applied as the SYSTEM session: history rows
+  carry the actor `system:event:<Aggregate>`; the ONE system-session call
+  site is `cases::events::apply_as_system` (where C5's
+  `authz::authorize_system` wires in, #877).
+- **Exactly-once effect.** The delivery's ledger row `(msg_id,
+  case_runtime_events:<instance>)` (`platform.event_consumption`) and the
+  item's version marker (`platform.case_file_version`, a guarded
+  `ON CONFLICT … WHERE version < EXCLUDED.version`) are written by
+  `record_consumption` INSIDE the case save (`PgCaseRepository::
+  with_consumption`), so a delivery is consumed exactly when its update
+  commits; a duplicate or an older version refuses the save
+  (`ALREADY_CONSUMED` / `STALE_VERSION`) and counts as unchanged. A
+  pre-check skips consumed deliveries and messages/rows not newer than the
+  marker; an unchanged value is skipped — a replay or out-of-order
+  delivery changes nothing. A message is deleted (`pgmq.delete($1::text,
+  $2::bigint)`, #825) only once every target is handled. **Dead letters**
+  (`case_runtime_events_dlq`, the #611 `_dlq` metadata shape, send + delete
+  in ONE transaction): at once for a message that can never succeed
+  (unreadable, a nil organization, an unobserved aggregate), and once
+  `read_ct` reaches `CASE_EVENTS_MAX_ATTEMPTS` (default 5) for a transient
+  failure. The ledger's own rows are swept past
+  `CASE_EVENTS_LEDGER_RETENTION_DAYS` (default 30) every poll.
 - **Emissions.** `PgCaseRepository::save` calls
   `events::publish_emissions` inside its transaction after the projection
   refresh: the history the save appends (from `expected_sequence`) is
@@ -3268,10 +3283,20 @@ tables empty when nothing applies.
   `event_envelope = "cloudevents"`, with a deterministic
   `<instance>:<sequence>:<event>` id) plus `emission: "outbox"` (the EV3
   contract) and the case identity; the payload is the case-file snapshot.
-- **Migration**: an appended block in `024000_case_runtime.sql` — the
-  ledger table, and (where pgmq exists) the `events_cases` +
-  `case_emissions` queues with `app_user` grants (incl. the pgmq sequences
-  the functional stand-in draws msg_ids from).
+- **Migration** `024100_case_events.sql` (`case_events_migration`, emitted
+  only when a case observes an aggregate or emits; `024000_case_runtime.sql`
+  stays byte-stable so an applied app never hits checksum drift). It
+  RAISEs, by name, when pgmq is missing; creates the trigger queue, its
+  DLQ and every emission queue (the `.evt` channel queues too, so an
+  emission never targets a missing queue); the ledger + version-marker
+  tables (marker under tenant RLS); the two `case_file_item` lookup
+  expression indexes; and `app_user` grants of SELECT/INSERT/UPDATE/DELETE
+  on those queues only (the serving role is producer AND consumer — the
+  drain runs on the app's connection — so it needs send, read and delete,
+  but never TRUNCATE/REFERENCES/TRIGGER). A **sqlite** target with case
+  events is a named run-path refusal (no pgmq). The internal queue names
+  cannot collide with a domain or channel: the events plane only creates
+  `events_*` queues.
 - **Upstream gaps, named, never lowered here**: a bare `.evt` event
   on-part (a `CaseDef.subscriptions` entry — phero-backend-cmmn
   `GenerateError::EventOnPart`; the engine has no event on-part) and a
@@ -3284,24 +3309,33 @@ tables empty when nothing applies.
   an entity-create → case-start trigger ("raising a ticket starts the
   case").
 - **Gates**: `cargo test -p codegraph-generate --lib -- cases::events`
-  (planner KATs incl. both refusals, MockEngine) · `cargo test -p codegraph
+  (planner KATs: both refusals, the fallback queue, the `resolve_field`
+  projection incl. `statusCode`/`vendor`) · `cargo test -p codegraph
   --test case_events_tests` (node-free: the trigger inside the update
-  transaction, only held aggregates carry it, the emission tables, channel
-  resolution with `.evt` ingested, the store/server/migration wiring, both
-  upstream gaps as named run errors) · `--test case_runtime_compile_tests`
-  (the #551 pin: `events.rs` compiles and its pure surface runs) · `--test
+  transaction with no payload, only held aggregates carry it, the tables,
+  channel resolution + queue creation with `.evt` ingested, the new band
+  vs the byte-stable runtime band, the sqlite refusal, both upstream gaps
+  as named run errors) · `--test case_runtime_compile_tests` (the #551 pin:
+  `events.rs` compiles and its pure surface runs) · `--test
   case_events_runtime_tests -- --ignored` (live, CI `test-ops-integration`
-  + `just ops-case-events`: the emitted plane over real Postgres + pgmq —
-  aggregate transition → `TicketSettled` occurs → `TicketResolved` in the
-  outbox; replay and ledger redelivery change nothing) · the full-app
-  compile of the trigger block rides
+  + `just ops-case-events`; the drive is
+  `fixtures/case_runtime/events_drain.rs`: a real ticket row updated in one
+  app_user transaction with the emitted trigger statement → re-read →
+  `TicketSettled` occurs → `TicketResolved` in the outbox; a terminated
+  case untouched; replay, out-of-order and ledger redelivery change
+  nothing; poison and the attempt budget dead-letter) · the command-plane
+  block compiles in the whole app through
   `service_ops_compile_gate::generated_app_with_case_executors_compiles`.
 - **Deferred**: event payload bindings for case emissions (the snapshot is
-  v1); `.evt` subscriptions → consumers (upstream EventOnPart); the
-  domains.toml workflow transition path (`workflow_action`) and the
-  cornucopia command plane (no trigger); create-time triggers; DTO `…Code`
-  field names whose model spelling differs from the lowerCamel projection;
-  multi-valued by-identity items (the lookup matches single values).
+  v1); `.evt` subscriptions → consumers (upstream EventOnPart); triggers on
+  create/delete/`workflow_action` and in the cornucopia command plane;
+  updates to a suspended case (skipped, not queued for resume); an
+  entity-declared `version` column as the guard (codegraph emits none —
+  `updated_at` is the version; a table without it has no guard and relies
+  on the ledger + equal-value skip); multi-valued by-identity items (the
+  lookup matches single values); doctor parity for the pgmq requirement
+  (doctor holds no graph — the migration RAISE and the run-path sqlite
+  refusal are the checks).
 
 ## Namespaces as first-class citizens (issue #267)
 

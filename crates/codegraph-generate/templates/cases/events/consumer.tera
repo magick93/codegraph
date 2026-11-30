@@ -3,19 +3,23 @@
 pub struct DrainReport {
     /// Messages read.
     pub received: usize,
-    /// Case-file updates applied.
+    /// Case-file updates applied (committed with their ledger row).
     pub applied: usize,
-    /// Deliveries skipped: already consumed, or the value was unchanged.
+    /// Deliveries that changed nothing: already consumed, an older version
+    /// than the one applied, or an unchanged value.
     pub unchanged: usize,
-    /// Deliveries whose update failed (ledger released; redelivered).
+    /// Messages left for redelivery (a transient failure within budget).
     pub failed: usize,
-    /// Messages deleted from the queue (every target handled, or poison).
+    /// Messages moved to the dead-letter queue.
+    pub dead_lettered: usize,
+    /// Messages deleted after every target was handled.
     pub deleted: usize,
 }
 
 /// One read message.
 struct Delivery {
     msg_id: i64,
+    read_ct: i32,
     message: serde_json::Value,
 }
 
@@ -26,17 +30,37 @@ struct Target {
     item: String,
 }
 
+/// How a delivery ended.
+enum Outcome {
+    /// Every target handled: `(applied, unchanged)`.
+    Handled(usize, usize),
+    /// Retry later (within the attempt budget), with the reason.
+    Transient(String),
+    /// It can never succeed: dead-letter it now.
+    Permanent(String),
+}
+
 fn backend(what: &str, error: impl std::fmt::Display) -> RepoError {
     RepoError::Backend {
         message: format!("{what}: {error}"),
     }
 }
 
+fn env_i32(name: &str, default: i32) -> i32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(default)
+}
+
 impl super::CaseRuntime {
     /// One consumer poll of [`EVENTS_QUEUE`]: read up to `limit` aggregate
-    /// saves and apply each as a case-file update to every case holding the
-    /// aggregate. A message is deleted once every target is handled; a
-    /// failed update leaves it for redelivery (at-least-once).
+    /// saves and apply each as a case-file update to every ACTIVE case
+    /// holding the aggregate. A message is deleted once every target is
+    /// handled; a transient failure leaves it for redelivery until its
+    /// attempt budget ([`MAX_ATTEMPTS_ENV`]) is spent, then — like a message
+    /// that can never succeed — it moves to [`DLQ`].
     pub async fn drain_case_events(
         &self,
         limit: i32,
@@ -45,10 +69,13 @@ impl super::CaseRuntime {
             return Ok(DrainReport::default());
         }
         let pool = Arc::clone(&self.pool);
-        let deliveries = tokio::task::spawn_blocking(move || read(&pool, limit))
-            .await
-            .map_err(|error| super::CaseRuntimeError::Store(format!("case worker join: {error}")))?
-            .map_err(|error| super::CaseRuntimeError::Store(format!("read case events: {error}")))?;
+        let deliveries = tokio::task::spawn_blocking(move || {
+            sweep_ledger(&pool)?;
+            read(&pool, limit)
+        })
+        .await
+        .map_err(|error| super::CaseRuntimeError::Store(format!("case worker join: {error}")))?
+        .map_err(|error| super::CaseRuntimeError::Store(format!("read case events: {error}")))?;
         if deliveries.is_empty() {
             return Ok(DrainReport::default());
         }
@@ -65,17 +92,35 @@ impl super::CaseRuntime {
             }
         }
         let pool = Arc::clone(&self.pool);
-        tokio::task::spawn_blocking(move || drain(&pool, &engines, &buffer, deliveries))
+        let max_attempts = env_i32(MAX_ATTEMPTS_ENV, DEFAULT_MAX_ATTEMPTS);
+        tokio::task::spawn_blocking(move || drain(&pool, &engines, &buffer, deliveries, max_attempts))
             .await
             .map_err(|error| super::CaseRuntimeError::Store(format!("case worker join: {error}")))
     }
+}
+
+/// Drop this consumer's ledger rows past retention
+/// ([`LEDGER_RETENTION_DAYS_ENV`], default 30 days).
+fn sweep_ledger(pool: &super::pool::CasePool) -> Result<(), RepoError> {
+    let days = env_i32(LEDGER_RETENTION_DAYS_ENV, DEFAULT_LEDGER_RETENTION_DAYS);
+    let pattern = format!("{EVENTS_QUEUE}:%");
+    pool.with_client(|client| {
+        client
+            .execute(
+                "DELETE FROM platform.event_consumption \
+                  WHERE consumer LIKE $1::text AND processed_at < now() - make_interval(days => $2::integer)",
+                &[&pattern, &days],
+            )
+            .map(|_| ())
+            .map_err(|error| backend("event ledger retention", error))
+    })
 }
 
 fn read(pool: &super::pool::CasePool, limit: i32) -> Result<Vec<Delivery>, RepoError> {
     pool.with_client(|client| {
         let rows = client
             .query(
-                "SELECT msg_id, message FROM pgmq.read($1::text, $2::integer, $3::integer)",
+                "SELECT msg_id, read_ct, message FROM pgmq.read($1::text, $2::integer, $3::integer)",
                 &[&EVENTS_QUEUE, &VISIBILITY_SECS, &limit],
             )
             .map_err(|error| backend("pgmq read", error))?;
@@ -83,7 +128,8 @@ fn read(pool: &super::pool::CasePool, limit: i32) -> Result<Vec<Delivery>, RepoE
             .iter()
             .map(|row| Delivery {
                 msg_id: row.get(0),
-                message: row.get(1),
+                read_ct: row.get(1),
+                message: row.get(2),
             })
             .collect())
     })
@@ -94,84 +140,131 @@ fn drain(
     engines: &BTreeMap<&'static str, CaseEngine>,
     buffer: &Arc<super::executor::DispatchBuffer>,
     deliveries: Vec<Delivery>,
+    max_attempts: i32,
 ) -> DrainReport {
     let mut report = DrainReport {
         received: deliveries.len(),
         ..DrainReport::default()
     };
     for delivery in deliveries {
-        let change = match serde_json::from_value::<AggregateChange>(delivery.message) {
-            Ok(change) => change,
-            Err(error) => {
-                // Poison: no redelivery can parse it.
-                tracing::warn!(msg_id = delivery.msg_id, "case events: unreadable message dropped: {error}");
-                if delete(pool, delivery.msg_id).is_ok() {
-                    report.deleted += 1;
+        let failure = match handle(pool, engines, buffer, &delivery) {
+            Outcome::Handled(applied, unchanged) => {
+                report.applied += applied;
+                report.unchanged += unchanged;
+                // A failed delete re-delivers the message; the in-save
+                // ledger makes the redelivery a no-op.
+                match delete(pool, delivery.msg_id) {
+                    Ok(()) => report.deleted += 1,
+                    Err(error) => tracing::warn!(msg_id = delivery.msg_id, "case events: delete failed: {error}"),
                 }
                 continue;
             }
-        };
-        let Some(trigger) = TRIGGERS.iter().find(|trigger| trigger.aggregate == change.aggregate) else {
-            tracing::warn!(aggregate = %change.aggregate, "case events: no case observes this aggregate; dropped");
-            if delete(pool, delivery.msg_id).is_ok() {
-                report.deleted += 1;
-            }
-            continue;
-        };
-        let targets = match targets(pool, &change, trigger) {
-            Ok(targets) => targets,
-            Err(error) => {
-                tracing::warn!(msg_id = delivery.msg_id, "case events: target lookup failed: {error}");
+            Outcome::Permanent(reason) => reason,
+            Outcome::Transient(reason) if delivery.read_ct < max_attempts => {
+                tracing::warn!(
+                    msg_id = delivery.msg_id,
+                    attempt = delivery.read_ct,
+                    "case events: delivery failed, redelivered after the visibility timeout: {reason}"
+                );
                 report.failed += 1;
                 continue;
             }
+            Outcome::Transient(reason) => format!("attempt budget ({max_attempts}) spent: {reason}"),
         };
-        let value = case_file_value(&change);
-        let mut handled = true;
-        for target in targets {
-            let consumer = format!("{EVENTS_QUEUE}:{}", target.instance);
-            match claim(pool, delivery.msg_id, &consumer) {
-                Ok(true) => {}
-                Ok(false) => {
-                    report.unchanged += 1;
-                    continue;
-                }
-                Err(error) => {
-                    tracing::warn!(msg_id = delivery.msg_id, "case events: ledger write failed: {error}");
-                    handled = false;
-                    report.failed += 1;
-                    continue;
-                }
-            }
-            match apply_as_system(pool, engines, buffer, &change, &target, &value) {
-                Ok(true) => report.applied += 1,
-                Ok(false) => report.unchanged += 1,
-                Err(error) => {
-                    tracing::warn!(
-                        case = %target.case,
-                        instance = %target.instance,
-                        item = %target.item,
-                        "case events: case-file update failed (redelivered): {error}"
-                    );
-                    // Release the ledger row: the ledger records successes.
-                    let _ = release(pool, delivery.msg_id, &consumer);
-                    handled = false;
-                    report.failed += 1;
-                }
-            }
-        }
-        if handled {
-            match delete(pool, delivery.msg_id) {
-                Ok(()) => report.deleted += 1,
-                Err(error) => tracing::warn!(msg_id = delivery.msg_id, "case events: delete failed: {error}"),
+        tracing::warn!(msg_id = delivery.msg_id, "case events: dead-lettering the message: {failure}");
+        match dead_letter(pool, &delivery, &failure) {
+            Ok(()) => report.dead_lettered += 1,
+            Err(error) => {
+                tracing::warn!(msg_id = delivery.msg_id, "case events: dead-letter failed (retried): {error}");
+                report.failed += 1;
             }
         }
     }
     report
 }
 
-/// The case-file items holding the changed aggregate, read from the
-/// tenant's projection under the #169 scoped session (RLS-fenced).
+fn handle(
+    pool: &Arc<super::pool::CasePool>,
+    engines: &BTreeMap<&'static str, CaseEngine>,
+    buffer: &Arc<super::executor::DispatchBuffer>,
+    delivery: &Delivery,
+) -> Outcome {
+    let change = match serde_json::from_value::<AggregateChange>(delivery.message.clone()) {
+        Ok(change) => change,
+        Err(error) => return Outcome::Permanent(format!("unreadable message: {error}")),
+    };
+    if change.tenant_id.is_nil() {
+        return Outcome::Permanent("the message carries a nil session organization".to_string());
+    }
+    let Some(trigger) = TRIGGERS.iter().find(|trigger| trigger.aggregate == change.aggregate) else {
+        return Outcome::Permanent(format!("no case observes aggregate `{}`", change.aggregate));
+    };
+    let targets = match targets(pool, &change, trigger) {
+        Ok(targets) => targets,
+        Err(error) => return Outcome::Transient(format!("target lookup: {error}")),
+    };
+    if targets.is_empty() {
+        return Outcome::Handled(0, 0);
+    }
+    // Re-read the record under the message tenant's session: the message
+    // carries no payload to trust.
+    let row = match reread(pool, &change, trigger) {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            tracing::info!(
+                aggregate = %change.aggregate,
+                id = %change.id,
+                "case events: the aggregate is gone (deleted or out of scope); nothing to apply"
+            );
+            return Outcome::Handled(0, targets.len());
+        }
+        Err(error) => return Outcome::Transient(format!("re-read: {error}")),
+    };
+    let version = row
+        .get("updated_at")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<DateTime<Utc>>(value).ok());
+    let value = case_file_value(trigger, &row, change.id);
+    let (mut applied, mut unchanged, mut errors) = (0, 0, Vec::new());
+    for target in targets {
+        let consumer = format!("{EVENTS_QUEUE}:{}", target.instance);
+        match consumed_or_stale(pool, &change, delivery.msg_id, &consumer, &target, version) {
+            Ok(true) => {
+                unchanged += 1;
+                continue;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                errors.push(format!("{}: {error}", target.instance));
+                continue;
+            }
+        }
+        let consumption = CaseConsumption {
+            msg_id: delivery.msg_id,
+            consumer,
+            item: target.item.clone(),
+            version,
+        };
+        match apply_as_system(pool, engines, buffer, &change, &target, &value, consumption) {
+            Ok(true) => applied += 1,
+            Ok(false) => unchanged += 1,
+            Err(error) if error.contains(ALREADY_CONSUMED) || error.contains(STALE_VERSION) => {
+                unchanged += 1;
+            }
+            Err(error) => errors.push(format!("{}: {error}", target.instance)),
+        }
+    }
+    if errors.is_empty() {
+        Outcome::Handled(applied, unchanged)
+    } else {
+        Outcome::Transient(errors.join("; "))
+    }
+}
+
+/// The ACTIVE cases' case-file items holding the changed aggregate, read
+/// from the tenant's projection under the #169 scoped session
+/// (RLS-fenced). A suspended, completed, terminated or closed case is never
+/// updated.
 fn targets(
     pool: &Arc<super::pool::CasePool>,
     change: &AggregateChange,
@@ -187,7 +280,8 @@ fn targets(
                     "SELECT i.id FROM platform.case_file_item f \
                        JOIN platform.case_instance i ON i.id = f.instance_id \
                       WHERE i.tenant_id = $1 AND i.case_name = $2 AND f.definition_id = $3 \
-                        AND (f.value = to_jsonb($4::text) OR f.value ->> 'id' = $4::text) \
+                        AND i.case_state = 'Active' \
+                        AND (f.value ->> 'id' = $4::text OR f.value #>> '{}' = $4::text) \
                       ORDER BY i.id",
                     &[&change.tenant_id, &item.case, &item.item, &id],
                 )
@@ -204,11 +298,69 @@ fn targets(
     })
 }
 
+/// The aggregate's current row, read under the message tenant's scoped
+/// session; `None` when it is gone, soft-deleted, or not the tenant's.
+fn reread(
+    pool: &Arc<super::pool::CasePool>,
+    change: &AggregateChange,
+    trigger: &AggregateTrigger,
+) -> Result<Option<serde_json::Value>, RepoError> {
+    let repository = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id);
+    let sql = format!(
+        "SELECT to_jsonb(t) FROM {} t WHERE t.id = $1",
+        trigger.qualified_table()
+    );
+    let row: Option<serde_json::Value> = repository.scoped(|tx| {
+        tx.query_opt(sql.as_str(), &[&change.id])
+            .map(|row| row.map(|row| row.get(0)))
+            .map_err(|error| backend("aggregate re-read", error))
+    })?;
+    Ok(row.filter(|row| row.get("deleted_at").is_none_or(serde_json::Value::is_null)))
+}
+
+/// Whether the delivery is already consumed for this instance, or carries
+/// (or re-read) an aggregate version not newer than the one applied.
+fn consumed_or_stale(
+    pool: &Arc<super::pool::CasePool>,
+    change: &AggregateChange,
+    msg_id: i64,
+    consumer: &str,
+    target: &Target,
+    version: Option<DateTime<Utc>>,
+) -> Result<bool, RepoError> {
+    let consumed = pool.with_client(|client| {
+        client
+            .query_opt(
+                "SELECT 1 FROM platform.event_consumption WHERE msg_id = $1::bigint AND consumer = $2::text",
+                &[&msg_id, &consumer],
+            )
+            .map(|row| row.is_some())
+            .map_err(|error| backend("event ledger", error))
+    })?;
+    if consumed {
+        return Ok(true);
+    }
+    let repository = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id);
+    let applied: Option<DateTime<Utc>> = repository.scoped(|tx| {
+        tx.query_opt(
+            "SELECT version FROM platform.case_file_version WHERE instance_id = $1 AND item_id = $2",
+            &[&target.instance, &target.item],
+        )
+        .map(|row| row.map(|row| row.get(0)))
+        .map_err(|error| backend("case-file version", error))
+    })?;
+    let Some(applied) = applied else {
+        return Ok(false);
+    };
+    let older = |candidate: Option<DateTime<Utc>>| candidate.is_some_and(|candidate| candidate <= applied);
+    Ok(older(change.version) || older(version))
+}
+
 /// THE system-session call site of the events plane: every case action the
 /// consumer applies goes through here (one place for the system-actor
-/// authorization, epic #872 C5). Applies the update as the system session;
-/// `Ok(false)` = the stored value already equals it (a replay — nothing
-/// changes, no history is appended).
+/// authorization, epic #872 C5). Applies the update as the system session,
+/// recording `consumption` in the SAME save transaction; `Ok(false)` = the
+/// stored value already equals it (nothing changes, no history appended).
 fn apply_as_system(
     pool: &Arc<super::pool::CasePool>,
     engines: &BTreeMap<&'static str, CaseEngine>,
@@ -216,12 +368,14 @@ fn apply_as_system(
     change: &AggregateChange,
     target: &Target,
     value: &serde_json::Value,
+    consumption: CaseConsumption,
 ) -> Result<bool, String> {
     let engine = engines
         .get(target.case.as_str())
         .ok_or_else(|| format!("case `{}` is not embedded", target.case))?;
     let repository = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id)
         .with_dispatch_buffer(Arc::clone(buffer))
+        .with_consumption(consumption)
         .with_stamp(super::store::CaseStamp {
             actor: format!("system:event:{}", change.aggregate),
             action: "case_file_update".to_string(),
@@ -252,33 +406,6 @@ fn apply_as_system(
     Ok(true)
 }
 
-/// Record the delivery for `consumer` (insert-first); `false` = already
-/// consumed.
-fn claim(pool: &super::pool::CasePool, msg_id: i64, consumer: &str) -> Result<bool, RepoError> {
-    pool.with_client(|client| {
-        client
-            .execute(
-                "INSERT INTO platform.event_consumption (msg_id, consumer, processed_at) \
-                 VALUES ($1::bigint, $2::text, now()) ON CONFLICT (msg_id, consumer) DO NOTHING",
-                &[&msg_id, &consumer],
-            )
-            .map(|inserted| inserted == 1)
-            .map_err(|error| backend("event ledger", error))
-    })
-}
-
-fn release(pool: &super::pool::CasePool, msg_id: i64, consumer: &str) -> Result<(), RepoError> {
-    pool.with_client(|client| {
-        client
-            .execute(
-                "DELETE FROM platform.event_consumption WHERE msg_id = $1::bigint AND consumer = $2::text",
-                &[&msg_id, &consumer],
-            )
-            .map(|_| ())
-            .map_err(|error| backend("event ledger release", error))
-    })
-}
-
 /// Delete a handled message. The casts are load-bearing: pgmq ships
 /// `delete(text, bigint)` AND `delete(text, bigint[])`, so an untyped call
 /// is ambiguous (issue #825).
@@ -288,6 +415,34 @@ fn delete(pool: &super::pool::CasePool, msg_id: i64) -> Result<(), RepoError> {
             .execute("SELECT pgmq.delete($1::text, $2::bigint)", &[&EVENTS_QUEUE, &msg_id])
             .map(|_| ())
             .map_err(|error| backend("pgmq delete", error))
+    })
+}
+
+/// Move a message to [`DLQ`] with its failure metadata under `_dlq` (the
+/// #611 shape) — send and delete in ONE transaction, so a message is never
+/// both dead-lettered and redelivered, nor lost.
+fn dead_letter(
+    pool: &super::pool::CasePool,
+    delivery: &Delivery,
+    reason: &str,
+) -> Result<(), RepoError> {
+    let mut envelope = match &delivery.message {
+        serde_json::Value::Object(_) => delivery.message.clone(),
+        other => serde_json::json!({ "message": other }),
+    };
+    envelope["_dlq"] = serde_json::json!({
+        "consumer": EVENTS_QUEUE,
+        "errors": [reason],
+        "attempts": delivery.read_ct,
+        "failed_at": Utc::now().to_rfc3339(),
+    });
+    pool.with_client(|client| {
+        let mut tx = client.transaction().map_err(|error| backend("transaction", error))?;
+        tx.execute("SELECT pgmq.send($1::text, $2::jsonb)", &[&DLQ, &envelope])
+            .map_err(|error| backend("dead-letter send", error))?;
+        tx.execute("SELECT pgmq.delete($1::text, $2::bigint)", &[&EVENTS_QUEUE, &delivery.msg_id])
+            .map_err(|error| backend("dead-letter delete", error))?;
+        tx.commit().map_err(|error| backend("commit", error))
     })
 }
 
