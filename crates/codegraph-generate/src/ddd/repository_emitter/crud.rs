@@ -1,13 +1,10 @@
 use crate::code_writer::{CodeWriter, w, wln};
 
-use super::child::{child_insert_sql, emit_child_col_write_value, emit_child_inserts};
+use super::child::{child_insert_sql, emit_child_inserts};
 use super::dto::emit_response_construction;
-use super::helpers::{
-    is_copy_type, is_vec_string, is_vec_type, null_value_for_type, q, typed_value_expr,
-    vec_array_type_and_ctor,
-};
+use super::helpers::{DISPLAY_ARRAY, DISPLAY_SCALAR, RawBind, emit_raw_bind, q, typed_value_expr};
 use super::junction::{emit_junction_inserts, emit_junction_replace};
-use super::{ChildTableInfo, EntityTree, RepositoryImplEmitter, TreeColumn};
+use super::{ChildTableInfo, DtoValueKind, EntityTree, RepositoryImplEmitter, TreeColumn};
 
 /// The generated request parameter's name once the body reads it.
 const CMD: &str = "cmd";
@@ -103,6 +100,17 @@ pub(super) fn update_reads_cmd(tree: &EntityTree) -> bool {
         || !tree.junction_tables.is_empty()
         || !range_update_columns(tree).is_empty()
         || tree.child_tables.iter().any(ChildTableInfo::is_written)
+}
+
+/// `Some(expr)` for a nullable column's non-structured value, `expr`
+/// otherwise. The update DTO always hands over an `Option<T>`, so it is the
+/// entity column's own nullability that decides the `Set(..)` payload.
+fn wrap_nullable(nullable: bool, value_expr: &str) -> String {
+    if nullable {
+        format!("Some({value_expr})")
+    } else {
+        value_expr.to_string()
+    }
 }
 
 /// The pre-#763 emitter decided the request parameter's name by scanning
@@ -272,64 +280,45 @@ impl RepositoryImplEmitter {
                 crate::lineage::PREDECESSOR_COLUMN
             );
         }
-        let op = CrudOp::CreateActiveModel;
-        for col in op.columns(tree) {
+        for col in CrudOp::CreateActiveModel.columns(tree) {
             let entity_field = &col.field_name;
             let dto_field = col.dto_name();
             // StructuredWrapper must take priority — serde_json::to_value(), not .to_string().
-            if col.is_structured_wrapper {
-                // StructuredWrapper (scalar or array): DTO has typed struct/Vec, entity needs JSONB.
-                if col.is_nullable {
-                    if col.is_array {
-                        wln!(
-                            code,
-                            "            {entity_field}: Set(cmd.{dto_field}.map(|v| serde_json::to_value(v).unwrap_or(serde_json::Value::Null))),",
-                        );
-                    } else {
-                        wln!(
-                            code,
-                            "            {entity_field}: Set(cmd.{dto_field}.as_ref().and_then(|v| serde_json::to_value(v).ok())),",
-                        );
-                    }
-                } else {
-                    wln!(
-                        code,
-                        "            {entity_field}: Set(serde_json::to_value(cmd.{dto_field}).unwrap_or(serde_json::Value::Null)),",
-                    );
-                }
-            } else if col.dto_rust_type.is_some() {
-                if col.is_array {
-                    // Vec<CodelistEnum> → Vec<String>
-                    if col.is_nullable {
-                        wln!(
-                            code,
-                            "            {entity_field}: Set(cmd.{dto_field}.map(|v| v.into_iter().map(|x| x.to_string()).collect())),",
-                        );
-                    } else {
-                        wln!(
-                            code,
-                            "            {entity_field}: Set(cmd.{dto_field}.into_iter().map(|v| v.to_string()).collect()),",
-                        );
-                    }
-                } else if col.is_nullable {
-                    wln!(
-                        code,
-                        "            {entity_field}: Set(cmd.{dto_field}.map(|v| v.to_string())),",
-                    );
-                } else {
-                    wln!(
-                        code,
-                        "            {entity_field}: Set(cmd.{dto_field}.to_string()),",
-                    );
-                }
-            } else {
-                wln!(
-                    code,
-                    "            {}: Set(cmd.{}),",
-                    entity_field,
-                    dto_field
-                );
-            }
+            let expr = match col.dto_value_kind() {
+                DtoValueKind::StructuredWrapper {
+                    nullable: true,
+                    array: true,
+                } => format!(
+                    "cmd.{dto_field}.map(|v| serde_json::to_value(v).unwrap_or(serde_json::Value::Null))"
+                ),
+                DtoValueKind::StructuredWrapper {
+                    nullable: true,
+                    array: false,
+                } => format!("cmd.{dto_field}.as_ref().and_then(|v| serde_json::to_value(v).ok())"),
+                DtoValueKind::StructuredWrapper {
+                    nullable: false, ..
+                } => format!(
+                    "serde_json::to_value(cmd.{dto_field}).unwrap_or(serde_json::Value::Null)"
+                ),
+                DtoValueKind::Display {
+                    nullable: true,
+                    array: true,
+                } => format!("cmd.{dto_field}.map(|v| {DISPLAY_ARRAY})"),
+                DtoValueKind::Display {
+                    nullable: false,
+                    array: true,
+                } => format!("cmd.{dto_field}.into_iter().map(|v| v.to_string()).collect()"),
+                DtoValueKind::Display {
+                    nullable: true,
+                    array: false,
+                } => format!("cmd.{dto_field}.map(|v| {DISPLAY_SCALAR})"),
+                DtoValueKind::Display {
+                    nullable: false,
+                    array: false,
+                } => format!("cmd.{dto_field}.to_string()"),
+                DtoValueKind::Plain => format!("cmd.{dto_field}"),
+            };
+            wln!(code, "            {entity_field}: Set({expr}),");
         }
         wln!(code, "            ..Default::default()");
         wln!(code, "        }};");
@@ -403,85 +392,7 @@ impl RepositoryImplEmitter {
         }
 
         for col in &insert_cols {
-            let dto_field = col.dto_name();
-            let has_enum = col.dto_rust_type.is_some();
-            let clone_suffix = if is_copy_type(&col.rust_type) {
-                ""
-            } else {
-                ".clone()"
-            };
-
-            if col.is_structured_wrapper {
-                // StructuredWrapper (scalar or array): serialize to JSONB Value.
-                if col.is_nullable {
-                    w!(
-                        code,
-                        ", cmd.{dto_field}.as_ref().and_then(|v| serde_json::to_value(v).ok().map(|j| sea_orm::Value::Json(Some(Box::new(j))))).unwrap_or(sea_orm::Value::Json(None))",
-                    );
-                } else {
-                    w!(
-                        code,
-                        ", sea_orm::Value::Json(Some(Box::new(serde_json::to_value(&cmd.{dto_field}).unwrap_or_default())))",
-                    );
-                }
-            } else if col.is_nullable {
-                if is_vec_string(&col.rust_type) || (is_vec_type(&col.rust_type) && has_enum) {
-                    let map_fn = if is_vec_string(&col.rust_type) {
-                        "s"
-                    } else {
-                        "s.to_string()"
-                    };
-                    w!(
-                        code,
-                        ", cmd.{dto_field}.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some({map_fn}))).collect())))).unwrap_or({null})",
-                        null = null_value_for_type("Vec<String>"),
-                    );
-                } else if is_vec_type(&col.rust_type) {
-                    let (array_type, value_ctor) = vec_array_type_and_ctor(&col.rust_type);
-                    w!(
-                        code,
-                        ", cmd.{dto_field}.clone().map(|v| sea_orm::Value::Array({array_type}, Some(Box::new(v.into_iter().map(|s| {value_ctor}).collect())))).unwrap_or(sea_orm::Value::Array({array_type}, None))",
-                    );
-                } else if has_enum {
-                    w!(
-                        code,
-                        ", cmd.{dto_field}.as_ref().map(|v| sea_orm::Value::String(Some(v.to_string()))).unwrap_or({null})",
-                        null = null_value_for_type(&col.rust_type),
-                    );
-                } else {
-                    let typed_value = typed_value_expr(&col.rust_type, "v");
-                    w!(
-                        code,
-                        ", cmd.{dto_field}{clone_suffix}.map(|v| {typed_value}).unwrap_or({null})",
-                        null = null_value_for_type(&col.rust_type),
-                    );
-                }
-            } else if is_vec_string(&col.rust_type) || (is_vec_type(&col.rust_type) && has_enum) {
-                let map_fn = if is_vec_string(&col.rust_type) {
-                    "s"
-                } else {
-                    "s.to_string()"
-                };
-                w!(
-                    code,
-                    ", sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(cmd.{dto_field}.clone().into_iter().map(|s| sea_orm::Value::String(Some({map_fn}))).collect())))",
-                );
-            } else if is_vec_type(&col.rust_type) {
-                let (array_type, value_ctor) = vec_array_type_and_ctor(&col.rust_type);
-                w!(
-                    code,
-                    ", sea_orm::Value::Array({array_type}, Some(Box::new(cmd.{dto_field}.clone().into_iter().map(|s| {value_ctor}).collect())))",
-                );
-            } else if has_enum {
-                w!(
-                    code,
-                    ", sea_orm::Value::String(Some(cmd.{dto_field}.to_string()))",
-                );
-            } else {
-                let item_expr = format!("cmd.{dto_field}{clone_suffix}");
-                let typed_value = typed_value_expr(&col.rust_type, &item_expr);
-                w!(code, ", {typed_value}");
-            }
+            emit_raw_bind(code, &RawBind::request(col));
         }
 
         wln!(code, "],");
@@ -675,46 +586,30 @@ impl RepositoryImplEmitter {
         wln!(code, "        }};");
         for col in update_columns {
             let entity_field = &col.field_name;
-            if col.is_structured_wrapper {
+            // The expression inside `Set(..)` for a bound value `v`.
+            let expr = match col.dto_value_kind() {
                 // StructuredWrapper (scalar or array): serialize to JSONB.
-                if col.is_nullable {
-                    if col.is_array {
-                        wln!(
-                            code,
-                            "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set(Some(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))); }}",
-                        );
-                    } else {
-                        wln!(
-                            code,
-                            "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set(serde_json::to_value(v).ok()); }}",
-                        );
-                    }
-                } else {
-                    wln!(
-                        code,
-                        "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set(serde_json::to_value(v).unwrap_or(serde_json::Value::Null)); }}",
-                    );
+                DtoValueKind::StructuredWrapper {
+                    nullable: true,
+                    array: true,
+                } => "Some(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))".to_string(),
+                DtoValueKind::StructuredWrapper {
+                    nullable: true,
+                    array: false,
+                } => "serde_json::to_value(v).ok()".to_string(),
+                DtoValueKind::StructuredWrapper {
+                    nullable: false, ..
+                } => "serde_json::to_value(v).unwrap_or(serde_json::Value::Null)".to_string(),
+                DtoValueKind::Display { array: true, .. } => {
+                    wrap_nullable(col.is_nullable, DISPLAY_ARRAY)
                 }
-            } else {
-                let value_expr = if col.dto_rust_type.is_some() && col.is_array {
-                    "v.into_iter().map(|x| x.to_string()).collect()"
-                } else if col.dto_rust_type.is_some() {
-                    "v.to_string()"
-                } else {
-                    "v"
-                };
-                if col.is_nullable {
-                    wln!(
-                        code,
-                        "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set(Some({value_expr})); }}",
-                    );
-                } else {
-                    wln!(
-                        code,
-                        "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set({value_expr}); }}",
-                    );
-                }
-            }
+                DtoValueKind::Display { .. } => wrap_nullable(col.is_nullable, DISPLAY_SCALAR),
+                DtoValueKind::Plain => wrap_nullable(col.is_nullable, "v"),
+            };
+            wln!(
+                code,
+                "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set({expr}); }}"
+            );
         }
         wln!(code, "        match model.update(tx).await {{");
         wln!(code, "            Ok(_) => {{}}");
@@ -918,7 +813,7 @@ impl RepositoryImplEmitter {
         wln!(code, "{pad}        \"{insert_sql}\",");
         w!(code, "{pad}        vec![child_id.into(), id.into()");
         for col in &child.columns {
-            emit_child_col_write_value(code, col);
+            emit_raw_bind(code, &RawBind::child(col));
         }
         wln!(code, "],");
         wln!(code, "{pad}    );");

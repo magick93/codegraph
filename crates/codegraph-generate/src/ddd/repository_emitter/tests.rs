@@ -4,6 +4,7 @@ use crate::code_writer::CodeWriter;
 use super::crud::{
     CrudAction, CrudOp, create_reads_cmd, range_update_columns, request_ident, update_reads_cmd,
 };
+use super::helpers::{RawBind, emit_raw_bind};
 use super::query_search::emit_sort_ordering;
 use super::*;
 
@@ -1094,4 +1095,132 @@ fn the_request_identifier_follows_what_the_emitters_write() {
     }];
     assert!(create_reads_cmd(CrudOp::CreateActiveModel, &tree));
     assert!(update_reads_cmd(&tree));
+}
+
+// --- the value classification and the raw-SQL bind (issue #763) ---
+
+/// One classification decides which branch wins: a structured wrapper is
+/// never treated as a `Display` column, even when it carries a DTO type.
+#[test]
+fn dto_value_kind_is_decided_in_one_place() {
+    let kind = |set: fn(&mut TreeColumn)| -> DtoValueKind {
+        let mut c = make_column("x", "serde_json::Value", false, None, false, false);
+        set(&mut c);
+        c.dto_value_kind()
+    };
+    let plain = DtoValueKind::Plain;
+    assert_eq!(kind(|_| {}), plain);
+    assert_eq!(
+        kind(|c| c.is_nullable = true),
+        plain,
+        "nullability is carried only by the kinds that render it"
+    );
+    assert_eq!(
+        kind(|c| c.dto_rust_type = Some("GenderCodeList".to_string())),
+        DtoValueKind::Display {
+            nullable: false,
+            array: false
+        }
+    );
+    assert_eq!(
+        kind(|c| {
+            c.dto_rust_type = Some("TagCodeList".to_string());
+            c.is_array = true;
+            c.is_nullable = true;
+        }),
+        DtoValueKind::Display {
+            nullable: true,
+            array: true
+        }
+    );
+    assert_eq!(
+        kind(|c| c.is_structured_wrapper = true),
+        DtoValueKind::StructuredWrapper {
+            nullable: false,
+            array: false
+        }
+    );
+    assert_eq!(
+        kind(|c| {
+            c.is_structured_wrapper = true;
+            c.dto_rust_type = Some("X".to_string());
+            c.is_array = true;
+        }),
+        DtoValueKind::StructuredWrapper {
+            nullable: false,
+            array: true
+        },
+        "the structured wrapper wins over a differing DTO type"
+    );
+}
+
+/// One bind function serves the entity INSERT and the child-row INSERTs:
+/// the same column facts bind identically, apart from the accessor.
+#[test]
+fn raw_bind_is_the_same_mapping_for_request_and_child_columns() {
+    let shapes: [(&str, bool, Option<&str>); 12] = [
+        ("String", false, None),
+        ("String", true, None),
+        ("bool", false, None),
+        ("i64", false, None),
+        ("NaiveDate", true, None),
+        ("Vec<String>", false, None),
+        ("Vec<String>", true, None),
+        ("Vec<NaiveDate>", true, None),
+        ("String", false, Some("GenderCodeList")),
+        ("String", true, Some("GenderCodeList")),
+        ("Vec<String>", false, Some("TagCodeList")),
+        ("Vec<KindCodeList>", true, Some("KindCodeList")),
+    ];
+    for (rust_type, nullable, dto) in shapes {
+        let child = ChildColumn {
+            field_name: "amount".to_string(),
+            pg_column_name: "amount".to_string(),
+            rust_type: rust_type.to_string(),
+            is_nullable: nullable,
+            dto_rust_type: dto.map(str::to_string),
+            pg_cast: None,
+        };
+        let column = TreeColumn {
+            dto_field_name: Some("amount".to_string()),
+            is_array: rust_type.starts_with("Vec<"),
+            ..make_column("amount_code", rust_type, nullable, dto, false, false)
+        };
+
+        let mut from_child = CodeWriter::new();
+        emit_raw_bind(&mut from_child, &RawBind::child(&child));
+        let mut from_request = CodeWriter::new();
+        emit_raw_bind(&mut from_request, &RawBind::request(&column));
+
+        let label = format!("{rust_type} nullable={nullable} dto={dto:?}");
+        assert!(
+            from_request.as_str().contains("cmd.amount"),
+            "{label}: {}",
+            from_request.as_str()
+        );
+        assert_eq!(
+            from_child.as_str(),
+            from_request
+                .as_str()
+                .replacen("cmd.amount", "item.amount", 1),
+            "{label}"
+        );
+    }
+
+    // Only a direct column can be a structured wrapper, and it has its own
+    // two binds.
+    let mut wrapper = make_column("address", "serde_json::Value", true, None, false, true);
+    let mut code = CodeWriter::new();
+    emit_raw_bind(&mut code, &RawBind::request(&wrapper));
+    assert_eq!(
+        code.as_str(),
+        ", cmd.address.as_ref().and_then(|v| serde_json::to_value(v).ok().map(|j| sea_orm::Value::Json(Some(Box::new(j))))).unwrap_or(sea_orm::Value::Json(None))"
+    );
+    wrapper.is_nullable = false;
+    let mut code = CodeWriter::new();
+    emit_raw_bind(&mut code, &RawBind::request(&wrapper));
+    assert_eq!(
+        code.as_str(),
+        ", sea_orm::Value::Json(Some(Box::new(serde_json::to_value(&cmd.address).unwrap_or_default())))"
+    );
 }

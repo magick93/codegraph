@@ -1,5 +1,16 @@
 use codegraph_naming::quote_pg_column;
 
+use crate::code_writer::{CodeWriter, w};
+
+use super::{ChildColumn, TreeColumn};
+
+/// `Display` conversion of a bound value `v` when the DTO type differs from
+/// the stored type: a codelist vector maps each element, a scalar is
+/// `to_string()` itself. Shared by the create's `ActiveModel` assignments
+/// and the update's (issue #763).
+pub(crate) const DISPLAY_ARRAY: &str = "v.into_iter().map(|x| x.to_string()).collect()";
+pub(crate) const DISPLAY_SCALAR: &str = "v.to_string()";
+
 /// Quote a SQL identifier (table or column name) if it is a PostgreSQL reserved word.
 /// Returns the identifier with escaped double quotes (`\"`) so it can be safely
 /// embedded inside Rust string literals written by the code emitter.
@@ -147,5 +158,134 @@ pub(crate) fn typed_value_expr(rust_type: &str, value_expr: &str) -> String {
             )
         }
         _ => format!("sea_orm::Value::String(Some({}.to_string()))", value_expr),
+    }
+}
+
+/// What a raw-SQL bind needs to know about a column: the facts `TreeColumn`
+/// and `ChildColumn` share, plus the structured-wrapper flag only a direct
+/// column carries.
+pub(crate) struct RawBind<'a> {
+    /// The generated expression that reads the value, e.g. `cmd.amount` or
+    /// `item.note`.
+    accessor: String,
+    rust_type: &'a str,
+    is_nullable: bool,
+    has_dto_type: bool,
+    is_structured_wrapper: bool,
+}
+
+impl<'a> RawBind<'a> {
+    /// A direct entity column, read from the create request through its DTO
+    /// field name.
+    pub(crate) fn request(col: &'a TreeColumn) -> Self {
+        Self {
+            accessor: format!("cmd.{}", col.dto_name()),
+            rust_type: &col.rust_type,
+            is_nullable: col.is_nullable,
+            has_dto_type: col.dto_rust_type.is_some(),
+            is_structured_wrapper: col.is_structured_wrapper,
+        }
+    }
+
+    /// A child-table column, read from the loop's `item`. Child columns are
+    /// never structured wrappers.
+    pub(crate) fn child(col: &'a ChildColumn) -> Self {
+        Self {
+            accessor: format!("item.{}", col.field_name),
+            rust_type: &col.rust_type,
+            is_nullable: col.is_nullable,
+            has_dto_type: col.dto_rust_type.is_some(),
+            is_structured_wrapper: false,
+        }
+    }
+}
+
+/// Emit one bind for a raw-SQL parameter list — the `, <expr>` that follows
+/// the previous bind. THE one home of the DTO → `sea_orm::Value` mapping for
+/// bound parameters (issue #763): the entity INSERT and every child-row
+/// INSERT, on create and on update, bind through it.
+pub(crate) fn emit_raw_bind(code: &mut CodeWriter, col: &RawBind<'_>) {
+    let accessor = col.accessor.as_str();
+    if col.is_structured_wrapper {
+        // StructuredWrapper (scalar or array): serialize to JSONB Value.
+        if col.is_nullable {
+            w!(
+                code,
+                ", {accessor}.as_ref().and_then(|v| serde_json::to_value(v).ok().map(|j| sea_orm::Value::Json(Some(Box::new(j))))).unwrap_or(sea_orm::Value::Json(None))"
+            );
+        } else {
+            w!(
+                code,
+                ", sea_orm::Value::Json(Some(Box::new(serde_json::to_value(&{accessor}).unwrap_or_default())))"
+            );
+        }
+        return;
+    }
+
+    let clone_suffix = if is_copy_type(col.rust_type) {
+        ""
+    } else {
+        ".clone()"
+    };
+    let has_enum = col.has_dto_type;
+
+    if col.is_nullable {
+        if is_vec_string(col.rust_type) || (is_vec_type(col.rust_type) && has_enum) {
+            // Vec<String> or Vec<CodelistType> — store as TEXT[] with element-level conversion
+            let map_fn = if is_vec_string(col.rust_type) {
+                "s"
+            } else {
+                "s.to_string()"
+            };
+            w!(
+                code,
+                ", {accessor}.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some({map_fn}))).collect())))).unwrap_or({null})",
+                null = null_value_for_type("Vec<String>"),
+            );
+        } else if is_vec_type(col.rust_type) {
+            // Vec<NaiveDate> or other non-string Vec — use typed array
+            let (array_type, value_ctor) = vec_array_type_and_ctor(col.rust_type);
+            w!(
+                code,
+                ", {accessor}.clone().map(|v| sea_orm::Value::Array({array_type}, Some(Box::new(v.into_iter().map(|s| {value_ctor}).collect())))).unwrap_or(sea_orm::Value::Array({array_type}, None))"
+            );
+        } else if has_enum {
+            w!(
+                code,
+                ", {accessor}.as_ref().map(|v| sea_orm::Value::String(Some(v.to_string()))).unwrap_or({null})",
+                null = null_value_for_type(col.rust_type),
+            );
+        } else {
+            let typed_value = typed_value_expr(col.rust_type, "v");
+            w!(
+                code,
+                ", {accessor}{clone_suffix}.map(|v| {typed_value}).unwrap_or({null})",
+                null = null_value_for_type(col.rust_type),
+            );
+        }
+    } else if is_vec_string(col.rust_type) || (is_vec_type(col.rust_type) && has_enum) {
+        let map_fn = if is_vec_string(col.rust_type) {
+            "s"
+        } else {
+            "s.to_string()"
+        };
+        w!(
+            code,
+            ", sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new({accessor}.clone().into_iter().map(|s| sea_orm::Value::String(Some({map_fn}))).collect())))"
+        );
+    } else if is_vec_type(col.rust_type) {
+        let (array_type, value_ctor) = vec_array_type_and_ctor(col.rust_type);
+        w!(
+            code,
+            ", sea_orm::Value::Array({array_type}, Some(Box::new({accessor}.clone().into_iter().map(|s| {value_ctor}).collect())))"
+        );
+    } else if has_enum {
+        w!(
+            code,
+            ", sea_orm::Value::String(Some({accessor}.to_string()))"
+        );
+    } else {
+        let typed_value = typed_value_expr(col.rust_type, &format!("{accessor}{clone_suffix}"));
+        w!(code, ", {typed_value}");
     }
 }

@@ -262,6 +262,42 @@ impl TreeColumn {
     pub fn dto_name(&self) -> &str {
         self.dto_field_name.as_deref().unwrap_or(&self.field_name)
     }
+
+    /// How this column's DTO value becomes the value a write path stores.
+    /// Every write path reads this one classification, so "which branch
+    /// wins" is decided in one place: a structured wrapper first (it
+    /// serializes to JSONB), then a differing DTO type (a codelist or other
+    /// custom type, stored as its `Display` text), then a plain copy.
+    #[must_use]
+    pub fn dto_value_kind(&self) -> DtoValueKind {
+        if self.is_structured_wrapper {
+            DtoValueKind::StructuredWrapper {
+                nullable: self.is_nullable,
+                array: self.is_array,
+            }
+        } else if self.dto_rust_type.is_some() {
+            DtoValueKind::Display {
+                nullable: self.is_nullable,
+                array: self.is_array,
+            }
+        } else {
+            DtoValueKind::Plain
+        }
+    }
+}
+
+/// How a column's DTO value becomes the value a write path stores — the
+/// ONE classification behind the create's `ActiveModel` assignments, the
+/// update's assignments, and the head of a raw-SQL bind (issue #763).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtoValueKind {
+    /// A structured wrapper: the DTO carries a typed struct or vector, the
+    /// column stores JSONB.
+    StructuredWrapper { nullable: bool, array: bool },
+    /// A codelist or other custom DTO type: stored as its `Display` text.
+    Display { nullable: bool, array: bool },
+    /// The same type on both sides.
+    Plain,
 }
 
 /// Tracks a child (value object) table that the repository must persist and read.
