@@ -1,0 +1,113 @@
+-- Case runtime store (issue #873, epic #872 C1): the instance snapshot
+-- (the engine's source of truth, serialized whole) plus the queryable
+-- projections — plan-item states, the case file (aggregate references by
+-- id), the sentry history, and the definition version every instance pins.
+-- Static band 024000 (after the media band). Idempotent.
+CREATE SCHEMA IF NOT EXISTS platform;
+
+CREATE TABLE IF NOT EXISTS platform.case_definition (
+    name TEXT PRIMARY KEY,
+    version TEXT NOT NULL,
+    definition JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS platform.case_instance (
+    id UUID PRIMARY KEY,
+    case_name TEXT NOT NULL,
+    definition_version TEXT NOT NULL,
+    tenant_id UUID NOT NULL,
+    case_state TEXT NOT NULL,
+    sequence BIGINT NOT NULL,
+    body JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_case_instance_tenant
+    ON platform.case_instance (tenant_id, case_name);
+
+CREATE TABLE IF NOT EXISTS platform.case_plan_item (
+    instance_id UUID NOT NULL REFERENCES platform.case_instance(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL,
+    definition_id TEXT NOT NULL,
+    parent_id TEXT,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    performer TEXT,
+    PRIMARY KEY (instance_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS platform.case_file_item (
+    instance_id UUID NOT NULL REFERENCES platform.case_instance(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL,
+    definition_id TEXT NOT NULL,
+    value JSONB,
+    state TEXT,
+    PRIMARY KEY (instance_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS platform.case_sentry_history (
+    instance_id UUID NOT NULL REFERENCES platform.case_instance(id) ON DELETE CASCADE,
+    sequence BIGINT NOT NULL,
+    event_type TEXT NOT NULL,
+    occurred_at TIMESTAMPTZ NOT NULL,
+    detail JSONB NOT NULL,
+    PRIMARY KEY (instance_id, sequence)
+);
+
+-- Tenant isolation: the instance carries the tenant column; the projection
+-- tables inherit it through the parent row (one EXISTS per child).
+ALTER TABLE platform.case_instance ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation_case_instance ON platform.case_instance;
+CREATE POLICY tenant_isolation_case_instance ON platform.case_instance
+    USING (tenant_id = public.get_current_org_id())
+    WITH CHECK (tenant_id = public.get_current_org_id());
+
+ALTER TABLE platform.case_plan_item ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation_case_plan_item ON platform.case_plan_item;
+CREATE POLICY tenant_isolation_case_plan_item ON platform.case_plan_item
+    USING (EXISTS (
+        SELECT 1 FROM platform.case_instance i
+        WHERE i.id = instance_id AND i.tenant_id = public.get_current_org_id()
+    ))
+    WITH CHECK (EXISTS (
+        SELECT 1 FROM platform.case_instance i
+        WHERE i.id = instance_id AND i.tenant_id = public.get_current_org_id()
+    ));
+
+ALTER TABLE platform.case_file_item ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation_case_file_item ON platform.case_file_item;
+CREATE POLICY tenant_isolation_case_file_item ON platform.case_file_item
+    USING (EXISTS (
+        SELECT 1 FROM platform.case_instance i
+        WHERE i.id = instance_id AND i.tenant_id = public.get_current_org_id()
+    ))
+    WITH CHECK (EXISTS (
+        SELECT 1 FROM platform.case_instance i
+        WHERE i.id = instance_id AND i.tenant_id = public.get_current_org_id()
+    ));
+
+ALTER TABLE platform.case_sentry_history ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation_case_sentry_history ON platform.case_sentry_history;
+CREATE POLICY tenant_isolation_case_sentry_history ON platform.case_sentry_history
+    USING (EXISTS (
+        SELECT 1 FROM platform.case_instance i
+        WHERE i.id = instance_id AND i.tenant_id = public.get_current_org_id()
+    ))
+    WITH CHECK (EXISTS (
+        SELECT 1 FROM platform.case_instance i
+        WHERE i.id = instance_id AND i.tenant_id = public.get_current_org_id()
+    ));
+
+-- The serving role's DML grants (the platform-grants band's shape).
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_definition TO app_user;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_instance TO app_user;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_plan_item TO app_user;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_file_item TO app_user;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_sentry_history TO app_user;
+    END IF;
+END $$;

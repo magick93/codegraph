@@ -1,5 +1,5 @@
 //! The design/interaction/event/deployment/case ingestion passes (driver
-//! passes 1b–1g): IFML, `.ddd`, `.evt`, `.deploy`, `.cmmn`, the config-defined
+//! passes 1b–1f): IFML, `.ddd` (with the cases it owns), `.evt`, `.deploy`, the config-defined
 //! API model, modeled charts, and OpenAPI. They run AFTER the domain-plane passes so
 //! every reference resolves against the full ingested title set; `.deploy`
 //! compiles against its own `.ddd`/`.ifml` imports.
@@ -70,20 +70,6 @@ pub(in crate::driver) async fn run_design_ingest_passes(
             crate::ingest::deploy_ingest::ingest_deploy_files(be.ingestor(), sources.deploy_files)
                 .await?;
         println!("Pass 1e complete: {deploy_stats}");
-    }
-
-    // Pass 1g: Ingest pherolang .cmmn case files (pherolang#436, issue
-    // #873): compiled against their imported domains and pre-compiled
-    // design/actor/event/decision artifacts, with every case lowered to
-    // the cmmn-rs engine's `CaseDefinition` JSON through the ONE reference
-    // lowering. A compile error or a lowering rejection is a hard error
-    // (the DeployModel precedent).
-    if !sources.cmmn_files.is_empty() {
-        println!("Pass 1g: {} cmmn files to ingest", sources.cmmn_files.len());
-        let cmmn_stats =
-            crate::ingest::cmmn_ingest::ingest_cmmn_files(be.ingestor(), sources.cmmn_files)
-                .await?;
-        println!("Pass 1g complete: {cmmn_stats}");
     }
 
     // Pass 1c: Ingest API model from domain configuration

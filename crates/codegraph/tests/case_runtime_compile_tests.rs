@@ -21,6 +21,8 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+mod case_runtime_support;
+
 /// The cmmn-rs rev the emitted `Cargo.toml` pins (kept in lockstep with
 /// `templates/scaffold/cargo_toml.tera` — a drift is a compile failure here).
 const CMMN_REV: &str = "4482fed2d14cb6db31822abe911d9fbbbebbfb80";
@@ -79,9 +81,12 @@ fn emitted(output: &Path, suffix: &str) -> PathBuf {
 
 /// Generate the fixture app and return the emitted `cases/` directory.
 async fn emit_cases(root: &Path) -> PathBuf {
+    case_runtime_support::patch_support_for_generation(root);
     let output = root.join("out");
     let mox_files = vec![root.join("lending.mox"), root.join("support.mox")];
-    let cmmn_files = vec![root.join("lending.cmmn"), root.join("support.cmmn")];
+    // Cases arrive only inside their owning design (pherolang CM1, issue
+    // #872 B1): the `.ddd` files carry `case "…";` members.
+    let ddd_files = vec![root.join("lending.ddd"), root.join("support.ddd")];
     codegraph::driver::run(codegraph::driver::RunArgs {
         integration_manifests: &[],
         schemas: None,
@@ -98,10 +103,9 @@ async fn emit_cases(root: &Path) -> PathBuf {
         openapi_files: &[],
         mox_files: &mox_files,
         rosetta_files: &[],
-        ddd_files: &[],
+        ddd_files: &ddd_files,
         evt_files: &[],
         deploy_files: &[],
-        cmmn_files: &cmmn_files,
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,

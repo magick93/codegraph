@@ -239,6 +239,8 @@ impl ArtifactKind {
 /// artifacts, and carry no `formatVersion`.
 const COMMITTED_ARTIFACTS: &[(&str, ArtifactKind)] = &[
     (LIBRARY_DDD, ArtifactKind::DddModel),
+    // The upstream CM1 owned-case conformance golden (epic #872 B1).
+    ("ddd/owned-cases.ddd.json", ArtifactKind::DddModel),
     (ORDERS_EVT, ArtifactKind::EventModel),
     (SOD_ACTOR, ArtifactKind::ActorModel),
 ];

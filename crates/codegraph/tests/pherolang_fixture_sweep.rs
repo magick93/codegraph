@@ -242,40 +242,56 @@ fn sweep_evt() {
     }
 }
 
-/// Compile the `.cmmn` fixtures through the production front door (issue
-/// #873): imports resolved against the fixture's domains and pre-compiled
-/// design/actor/event/decision artifacts, then every case lowered through
-/// the reference lowering.
-fn sweep_cmmn() {
+/// Lower the OWNED cases through the production front door (issue #873,
+/// rebased onto CM1 by epic #872 B1): every `.ddd` fixture owning cases
+/// lowers one engine definition per case through the reference lowering,
+/// and every `.cmmn` fixture is owned by some `.ddd` (there is no
+/// standalone `.cmmn` input — an orphan case file would never reach the
+/// graph).
+fn sweep_owned_cases() {
     let root = fixtures_root();
-    let mut files = Vec::new();
-    collect(&root, &["cmmn"], &mut files);
-    files.sort();
-    assert!(!files.is_empty(), "the fixture tree found no .cmmn files");
+    let mut cmmn = Vec::new();
+    collect(&root, &["cmmn"], &mut cmmn);
+    assert!(!cmmn.is_empty(), "the fixture tree found no .cmmn files");
+    let mut ddd = Vec::new();
+    collect(&root, &["ddd"], &mut ddd);
+    ddd.sort();
 
-    for file in &files {
-        let compiled = codegraph::ingest::cmmn_ingest::read_and_compile_cmmn(file)
-            .unwrap_or_else(|e| panic!("{} must read and compile: {e}", file.display()));
-        let errors: Vec<String> = compiled
-            .diagnostics
-            .iter()
-            .filter(|(_, diagnostic)| diagnostic.is_error())
-            .map(|(path, diagnostic)| format!("{path}: {}", diagnostic.message))
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "pherolang .cmmn fixture {} must compile clean:\n  {}",
-            file.display(),
-            errors.join("\n  ")
+    let mut owned: Vec<std::path::PathBuf> = Vec::new();
+    for file in &ddd {
+        if file.file_name().and_then(|n| n.to_str()) == Some("invalid.ddd") {
+            continue;
+        }
+        let source = std::fs::read_to_string(file).unwrap();
+        let members = codegraph::ingest::cmmn_ingest::scan_owned_case_members(&source);
+        if members.is_empty() {
+            continue;
+        }
+        let dir = file.parent().unwrap();
+        owned.extend(
+            members
+                .iter()
+                .map(|member| dir.join(member).canonicalize().unwrap()),
         );
-        let model = compiled
-            .model
-            .as_ref()
-            .unwrap_or_else(|| panic!("{} produced no case artifact", file.display()));
-        assert_eq!(
-            compiled.definitions.len(),
-            model.cases.len(),
+        let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(file)
+            .unwrap_or_else(|e| panic!("{} must read and compile: {e}", file.display()));
+        let graph = codegraph::ingest::cmmn_ingest::owned_case_graph(&compiled)
+            .unwrap_or_else(|e| panic!("{} owned cases must lower: {e}", file.display()))
+            .unwrap_or_else(|| panic!("{} declares cases but owns none", file.display()));
+        assert!(
+            graph
+                .cases
+                .iter()
+                .all(|case| !case.definition_json.is_empty()),
             "{} must lower one engine definition per case",
+            file.display()
+        );
+    }
+    for file in &cmmn {
+        let canonical = file.canonicalize().unwrap();
+        assert!(
+            owned.contains(&canonical),
+            "{} is owned by no .ddd fixture — cases reach codegraph only through their owning design",
             file.display()
         );
     }
@@ -299,6 +315,6 @@ fn every_fixture_compiles_under_the_pinned_pherolang() {
     sweep_mox();
     sweep_ddd();
     sweep_evt();
-    sweep_cmmn();
+    sweep_owned_cases();
     sweep_ifml();
 }

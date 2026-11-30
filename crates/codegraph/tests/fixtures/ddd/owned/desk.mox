@@ -1,0 +1,17 @@
+package nz.example.desk
+
+class Ticket {
+    id readonly String ticketNo
+    int refundCents
+    contains Note[] notes opposite ticket
+}
+
+class Note {
+    container Ticket ticket opposite notes
+    String text
+}
+
+class Decision {
+    readonly String decisionId
+    readonly boolean approved
+}

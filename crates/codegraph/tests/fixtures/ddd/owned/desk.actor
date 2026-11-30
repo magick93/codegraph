@@ -1,0 +1,12 @@
+import "desk.mox"
+
+actors Desk {
+    actor Agent
+    actor Finance
+
+    capability RaiseRefund on Ticket
+
+    grant Agent {
+        permit RaiseRefund
+    }
+}

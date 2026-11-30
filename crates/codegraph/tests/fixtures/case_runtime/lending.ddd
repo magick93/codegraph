@@ -1,3 +1,7 @@
+// codegraph-authored owner (issue #872 B1): the upstream conformance
+// `lending.ddd` (pherolang tests/conformance/cmmn) carries no `case` member,
+// so this copy adds one — the lending module owns `lending.cmmn` (CM1,
+// ADR 0014) and the case travels inside the design artifact.
 import "lending.mox";
 
 application Lending {
@@ -6,5 +10,6 @@ application Lending {
         service CreditAssessmentService {
             CreditAssessmentResult assess(FinancialStatements statements, Borrower borrower) capability AssessCredit emits FinancialStatementsReceived, LoanApplicationSubmitted;
         }
+        case "lending.cmmn";
     }
 }

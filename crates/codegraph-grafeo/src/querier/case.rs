@@ -37,7 +37,12 @@ mod round_trip_tests {
     //! Issue #873: pins the storage contract — one `:CaseModel` node per
     //! file read back WHOLE, models sorted by `source_path` regardless of
     //! ingest order, and a re-ingest of the same source path REPLACING the
-    //! prior model (upsert, not duplicate).
+    //! prior model (upsert, not duplicate). The fixture carries every
+    //! epic #872 B1 mirror field (owning module, version, requires +
+    //! requiresRef, emits, emission, subscriptions, actorRef, the case-file
+    //! design, executeRef/invokesRef, entry on-parts incl. the CM2
+    //! transition/domain-event arms), so the whole-model JSON round-trip
+    //! pins them.
 
     use super::*;
     use codegraph_core::traits::{GraphIngestor, GraphQuerier};
@@ -47,24 +52,58 @@ mod round_trip_tests {
             format!(
                 r#"{{
                     "source_path": "{source_path}",
-                    "design_imports": [
-                        {{"source": "support.ddd", "alias": "support"}}
-                    ],
                     "cases": [{{
                         "name": "{case}",
+                        "module": "desk",
+                        "source": "support.cmmn",
+                        "design_imports": [
+                            {{"source": "support.ddd", "alias": "support"}}
+                        ],
                         "description": "a desk case",
+                        "version": "1.0.0",
+                        "requires": "RaiseRefund",
+                        "requires_ref": {{"name": "RaiseRefund", "declared_in": "Agent"}},
+                        "emits": [{{"name": "TicketResolved", "contract": "support.evt", "ref_json": "{{\"name\":\"TicketResolved\"}}"}}],
+                        "emission_json": "{{\"publication\":\"transactionalOutbox\"}}",
+                        "subscriptions": [{{
+                            "event": {{"name": "TicketRaised", "ref_json": "{{}}"}},
+                            "items": ["ReviewTicket"]
+                        }}],
                         "definition_json": "{{}}",
                         "definition_hash": "0123456789abcdef",
-                        "roles": [{{"name": "triage", "actor": "Agent"}}],
-                        "case_file": [
-                            {{"name": "ticket", "type_name": "Ticket", "lower": 1, "upper": 1}}
-                        ],
+                        "roles": [{{
+                            "name": "triage",
+                            "actor": "Agent",
+                            "actor_ref": {{"name": "Agent", "declared_in": "SupportDesk"}}
+                        }}],
+                        "case_file": [{{
+                            "name": "ticket",
+                            "type_name": "Ticket",
+                            "lower": 1,
+                            "upper": 1,
+                            "design": {{"module": "desk", "stereotype": "entity", "aggregate_root": true, "by_identity": true}}
+                        }}],
                         "plan_items": [{{
                             "name": "ReviewTicket",
                             "kind": "task",
                             "performer": "triage",
+                            "requires": "ReadTicket",
+                            "entry": [{{
+                                "on_parts": [
+                                    {{"type": "transition", "value": {{"item": "ticket", "trigger": "resolve", "machine": "state", "from": ["Open"], "to": "Resolved", "sole_entry": true}}}},
+                                    {{"type": "domainEvent", "value": {{"item": "ticket", "event": {{"name": "RefundRequested", "ref_json": "{{}}"}}, "operations": ["TicketService.raiseRefund"]}}}}
+                                ],
+                                "when": "decision == null"
+                            }}],
                             "children": [],
                             "required": false
+                        }}, {{
+                            "name": "AssessRefund",
+                            "kind": "service",
+                            "execute": "support.TicketService.raiseRefund",
+                            "execute_ref": {{"service": "SupportDesk.desk.TicketService", "module": "desk", "operation": "raiseRefund"}},
+                            "invokes_ref": {{"service": "AssessRefund", "contract": "support.dmn", "version": "1.0.0"}},
+                            "required": true
                         }}],
                         "ordinal": 0
                     }}]
@@ -98,6 +137,18 @@ mod round_trip_tests {
             "models sorted lexicographically by source_path"
         );
         assert_eq!(loaded[0], model("model/alpha.cmmn", "Alpha"));
+        // The fixture's keys land on real fields (a misspelt key would be
+        // silently ignored on both sides of the equality above).
+        let case = &loaded[0].cases[0];
+        assert_eq!(case.module, "desk");
+        assert_eq!(case.version.as_deref(), Some("1.0.0"));
+        assert!(case.requires_ref.is_some() && case.emission_json.is_some());
+        assert_eq!((case.emits.len(), case.subscriptions.len()), (1, 1));
+        assert!(case.roles[0].actor_ref.is_some() && case.case_file[0].design.is_some());
+        assert_eq!(case.plan_items[0].entry[0].on_parts.len(), 2);
+        assert!(
+            case.plan_items[1].execute_ref.is_some() && case.plan_items[1].invokes_ref.is_some()
+        );
         assert_eq!(loaded[1], model("model/zoo.cmmn", "Zoo"));
     }
 

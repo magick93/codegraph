@@ -58,7 +58,23 @@ tree-sitter-language = "0.1"
 # auto-lsp 0.6.2, and phero-driver brings 0.28.5 (which clears
 # RUSTSEC-2026-0308). A direct upgrade is still gated on the same auto-lsp
 # release as tree-sitter above (issue #423).
-# phero-* @ a0498bf8: the Rune + case-citizenship era (28 commits past
+# phero-* @ 4168a7a: Epic CM lands whole (9 commits past a0498bf8,
+# 2026-11-30): CM1a/b — a `.ddd` application OWNS its `.cmmn` cases
+# (`case "<path>";` members, ADR 0014; `DddModel.modules[].cases`,
+# `gather_ddd_app_imports` returns `cases`/`case_buckets`/`case_errors`,
+# `with_owned_cases` feeds them, an unprovided member is E0417);
+# CM2+CM4 — aggregate lifecycle on-parts (`OnPart::{Transition,
+# DomainEvent}`), by-identity case-file items, case `emits` + `emission`,
+# `subscriptions`; CM3 — `requires` / `requiresRef` + `Role.actorRef`;
+# CM5 — deploy awareness (`durableState`/`timers`, `caseStore`); CM7 —
+# case versioning (`CaseDef.version`, `phero_backend_cmmn::compat`);
+# CM8 — the lowering validated against the real cmmn-rs engine; and
+# `phero_backend_cmmn::generate_owned(&DddModel, &Model)`, the reference
+# lowering over a design artifact's owned cases. No FORMAT_VERSION and no
+# driver signature moved. codegraph's case plane (issue #873, epic #872
+# batch B1) now ingests cases ONLY through the owning `.ddd` — the
+# standalone `--cmmn-files` input is retired.
+# Previous pin: phero-* @ a0498bf8: the Rune + case-citizenship era (28 commits past
 # 958acd0b, 2026-11-29). The Rune epic (pherolang#417–#441, RN8–RN17) makes
 # `.rosetta` a first-class compiler Surface (`phero-rune-model` /
 # `phero-rune-resolve`, the Rune parser in `phero-syntax::rune`, sigil-cli
@@ -133,25 +149,31 @@ tree-sitter-language = "0.1"
 # stays on 69115a7 — upstream's own pin, so lockstep is a no-op.
 # Previous pin (for the history): phero-* @ 1fe0ca9 — the pherolang PR #174
 # dedup sweep; artifacts carried `rexVersion` with formatVersion 1.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "a0498bf86df546b28ce60e5fa017852caa288ca3" }
-phero-driver = { git = "https://github.com/yestechgroup/pherolang.git", rev = "a0498bf86df546b28ce60e5fa017852caa288ca3" }
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }
+phero-driver = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }
 # `phero-syntax` owns the compiler's PUBLIC word tables (`words::KEYWORDS`,
 # `words::MOX_CONTEXTUAL`) — `codegraph migrate` escapes emitted identifiers
 # from them instead of a hand-copied list (issue #668).
-phero-syntax = { git = "https://github.com/yestechgroup/pherolang.git", rev = "a0498bf86df546b28ce60e5fa017852caa288ca3" }
-phero-expr = { git = "https://github.com/yestechgroup/pherolang.git", rev = "a0498bf86df546b28ce60e5fa017852caa288ca3" }
-phero-ifml = { git = "https://github.com/yestechgroup/pherolang.git", rev = "a0498bf86df546b28ce60e5fa017852caa288ca3" }
+phero-syntax = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }
+phero-expr = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }
+phero-ifml = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }
 # `phero-backend-common` owns the ONE structural-key corpus (`STRUCTURAL_KEYS`)
 # and its inverse `camel_case` — the snake_case-shadow detector in
 # `artifact_check_tests` binary-searches exactly that list (issue #674), so
 # the corpus is not hand-copied. Dependency closure is anyhow + serde_json only.
-phero-backend-common = { git = "https://github.com/yestechgroup/pherolang.git", rev = "a0498bf86df546b28ce60e5fa017852caa288ca3" }
+phero-backend-common = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }
 # `phero-backend-cmmn` is the ONE reference lowering from the compiled
 # `phero_ir::cmmn::CmmnModel` (+ the domain model its case-file types resolve
 # against) to the cmmn-rs engine's `CaseDefinition` JSON. Issue #873 (epic
 # #872 C1) consumes it at ingest so the generated case runtime and the
 # compiler's own goldens share one lowering — never a second copy.
-phero-backend-cmmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "a0498bf86df546b28ce60e5fa017852caa288ca3" }
+phero-backend-cmmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }
+# `phero-backend-dmn` (the dsntk-backed `DecisionEngine`) and
+# `phero-backend-cedar` (Cedar emission from actor models) join the pin set
+# for epic #872's later batches (B3 decision tasks, B5 case authorization);
+# no crate links them yet.
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }
+phero-backend-cedar = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }
 # Sigil (Rune DSL / .rosetta) — issue #255. Pinned by rev like the pherolang
 # crates; depended on from `crates/codegraph` ONLY (no sigil deps may leak
 # into codegraph-generate / codegraph-core). Since the a0498bf8 pherolang

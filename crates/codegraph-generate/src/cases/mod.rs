@@ -1,0 +1,271 @@
+//! Embedded CMMN case runtime (issue #873, epic #872 C1; rebased onto
+//! pherolang CM1 by batch B1).
+//!
+//! The cases a compiled `.ddd` design application OWNS (`case "<path>";`
+//! members, ADR 0014) reach the graph as
+//! [`codegraph_core::types::CaseModelGraph`]s whose cases carry the
+//! engine-ready `CaseDefinition` JSON — the ONE reference lowering
+//! (`phero_backend_cmmn::generate_owned`) the compiler's own goldens also
+//! pin. This generator makes that plane a running part of the generated app:
+//!
+//! - **Definitions** are embedded `include_str!` constants (the machine
+//!   kernel precedent): `src/cases/definitions/{case_snake}.json`, byte for
+//!   byte the lowered definition, with the FNV-1a content hash as the
+//!   definition version every instance records.
+//! - **Startup validation** (`CaseRuntime::new`, [`runtime`]): every
+//!   embedded definition is deserialized with `cmmn-json` and validated by
+//!   `CaseEngine::new`; an error NAMES the case and aborts boot (fail fast —
+//!   never a silently disabled case plane).
+//! - **The store** ([`migration`], `migrations/024000_case_runtime.sql`,
+//!   the static band after media): `platform.case_definition`,
+//!   `platform.case_instance` (the engine snapshot body + CAS `sequence` +
+//!   definition version), and the projections — `case_plan_item`,
+//!   `case_file_item` (aggregate references by id), `case_sentry_history` —
+//!   with tenant RLS on the instance and `EXISTS`-scoped child policies.
+//! - **The repository** ([`repository`], `src/cases/repository.rs`):
+//!   `PgCaseRepository` implements `cmmn_engine::CaseRepository` (the
+//!   engine's synchronous port) over the generated app's Postgres, in the
+//!   #169 scoped session, refreshing the projections inside the save
+//!   transaction.
+//! - **Hosting** ([`hosts`]): the `.deploy` binding hosting the owning
+//!   module names the component; no binding ⇒ the monolith app.
+//!
+//! Every emitted Rust/SQL body lives in a Tera template under
+//! `templates/cases/` (one per output file), so follow-up batches touch
+//! disjoint files.
+//!
+//! Presence-gated: a graph with no case models emits ZERO files (the
+//! `media_storage`/`machine_kernel` pattern — registers unconditionally,
+//! gates inside). Workers topology is a named warning + no emission until
+//! the deployment projection (epic #872 C6) routes the engine per target.
+
+pub mod hosts;
+pub mod migration;
+pub mod repository;
+pub mod runtime;
+
+use std::path::PathBuf;
+
+use async_trait::async_trait;
+use codegraph_core::error::GraphError;
+use codegraph_core::traits::GraphQuerier;
+
+use crate::error::Error;
+use crate::project_config::ProjectConfig;
+use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
+
+pub use hosts::{CaseHost, resolve_case_hosts};
+pub use migration::{
+    CASE_RUNTIME_MIGRATION_BAND, CASE_RUNTIME_MIGRATION_FILE, case_runtime_migration,
+};
+pub use repository::case_repository_module;
+pub use runtime::case_runtime_module;
+
+/// Whether the graph carries any owned case.
+pub async fn graph_has_cases(db: &dyn GraphQuerier) -> Result<bool, GraphError> {
+    Ok(!db.get_case_models().await?.is_empty())
+}
+
+/// One embedded case: the hosting domain (component), the case name, its
+/// definition JSON, and the content-hash version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseEntry {
+    /// The hosting component name (`app` — the monolith — when no `.deploy`
+    /// binding hosts the owning module).
+    pub domain: String,
+    /// The case name.
+    pub name: String,
+    /// The lowered engine `CaseDefinition` JSON.
+    pub definition_json: String,
+    /// FNV-1a 64-bit hex over `definition_json`.
+    pub version: String,
+}
+
+/// Collect every embedded case, design-source then module/declaration
+/// order.
+pub async fn collect_case_entries(db: &dyn GraphQuerier) -> Result<Vec<CaseEntry>, GraphError> {
+    let models = db.get_case_models().await?;
+    let hosts = resolve_case_hosts(db, &models).await?;
+    let mut entries = Vec::new();
+    for model in &models {
+        for case in &model.cases {
+            let domain = hosts
+                .get(&case.name)
+                .map(|host| host.component.clone())
+                .unwrap_or_else(|| "app".to_string());
+            entries.push(CaseEntry {
+                domain,
+                name: case.name.clone(),
+                definition_json: case.definition_json.clone(),
+                version: case.definition_hash.clone(),
+            });
+        }
+    }
+    Ok(entries)
+}
+
+/// The snake_case file stem of a case name.
+pub fn case_file_stem(name: &str) -> String {
+    codegraph_naming::to_snake_case(name)
+}
+
+/// The embedded case runtime generator.
+pub struct CaseRuntimeGenerator {
+    /// The monolith app crate root (`src/` is appended internally).
+    src_dir: PathBuf,
+    /// The generated `migrations/` directory.
+    migrations_dir: PathBuf,
+    /// Whether the run targets the workers topology (the case plane is
+    /// monolith-only until epic #872 C6 routes the engine per target).
+    workers_topology: bool,
+}
+
+impl CaseRuntimeGenerator {
+    /// Creates a generator writing under `app_dir`.
+    pub fn new_with_base(app_dir: PathBuf, workers_topology: bool) -> Self {
+        Self {
+            migrations_dir: app_dir.join("migrations"),
+            src_dir: app_dir.join("src"),
+            workers_topology,
+        }
+    }
+}
+
+#[async_trait]
+impl GlobalGenerator for CaseRuntimeGenerator {
+    fn kind(&self) -> GlobalGeneratorKind {
+        GlobalGeneratorKind::CaseRuntime
+    }
+
+    async fn generate(
+        &self,
+        db: &dyn GraphQuerier,
+        _config: &codegraph_config::DomainConfig,
+        _generation_order: &[crate::GenerationEntry],
+        tera: &tera::Tera,
+        _project: &ProjectConfig,
+    ) -> Result<Vec<GeneratedFile>, Error> {
+        let entries = collect_case_entries(db).await?;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.workers_topology {
+            eprintln!(
+                "Warning: case runtime — {} embedded case(s) are not emitted under the workers \
+                 topology; the case plane is monolith-only until the deployment projection \
+                 (epic #872 C6) routes the engine per target",
+                entries.len()
+            );
+            return Ok(Vec::new());
+        }
+        let mut files = Vec::new();
+        for entry in &entries {
+            files.push(GeneratedFile {
+                path: self
+                    .src_dir
+                    .join("cases/definitions")
+                    .join(format!("{}.json", case_file_stem(&entry.name))),
+                content: format!("{}\n", entry.definition_json),
+            });
+        }
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/mod.rs"),
+            content: case_runtime_module(tera, &entries)?,
+        });
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/repository.rs"),
+            content: case_repository_module(tera)?,
+        });
+        files.push(GeneratedFile {
+            path: self.migrations_dir.join(CASE_RUNTIME_MIGRATION_FILE),
+            // The band number rides the file name; the allocator skips
+            // pre-numbered files, so a static band is safe.
+            content: case_runtime_migration(tera)?,
+        });
+        Ok(files)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tera() -> tera::Tera {
+        crate::template_engine::create_tera_with_overrides(&[]).unwrap()
+    }
+
+    fn entry(domain: &str, name: &str) -> CaseEntry {
+        CaseEntry {
+            domain: domain.to_string(),
+            name: name.to_string(),
+            definition_json: "{\"id\":\"x\"}".to_string(),
+            version: "0123456789abcdef".to_string(),
+        }
+    }
+
+    #[test]
+    fn module_embeds_one_definition_per_case() {
+        let module = case_runtime_module(
+            &tera(),
+            &[
+                entry("support", "RefundDesk"),
+                entry("lending", "CommercialLoan"),
+            ],
+        )
+        .unwrap();
+        assert!(module.contains("name: \"RefundDesk\""));
+        assert!(module.contains("name: \"CommercialLoan\""));
+        assert!(module.contains("include_str!(\"definitions/refund_desk.json\")"));
+        assert!(module.contains("include_str!(\"definitions/commercial_loan.json\")"));
+        assert!(module.contains("version: \"0123456789abcdef\""));
+        assert!(
+            module.contains("KNOWN_CASES: &str = \"\\\"RefundDesk\\\", \\\"CommercialLoan\\\"\"")
+        );
+    }
+
+    #[test]
+    fn migration_carries_the_store_tables_and_tenancy() {
+        let sql = case_runtime_migration(&tera()).unwrap();
+        for table in [
+            "platform.case_definition",
+            "platform.case_instance",
+            "platform.case_plan_item",
+            "platform.case_file_item",
+            "platform.case_sentry_history",
+        ] {
+            assert!(sql.contains(table), "missing {table}");
+        }
+        assert!(sql.contains("tenant_isolation_case_instance"));
+        assert!(sql.contains("public.get_current_org_id()"));
+    }
+
+    /// Byte identity across the #872 B1 restructure: the three emitted
+    /// bodies moved from Rust string emitters into `templates/cases/*.tera`
+    /// and must render exactly the pre-split bytes (FNV-1a pins captured
+    /// from the pre-split emitters over the same entries). A deliberate
+    /// template change re-pins here, with the diff enumerated in its PR.
+    #[test]
+    fn templates_render_the_pre_split_bytes() {
+        let tera = tera();
+        let entries = [
+            entry("support", "RefundDesk"),
+            entry("lending", "CommercialLoan"),
+        ];
+        let module = case_runtime_module(&tera, &entries).unwrap();
+        let repository = case_repository_module(&tera).unwrap();
+        let migration = case_runtime_migration(&tera).unwrap();
+        let hash = |text: &str| codegraph_core::types::fnv1a64_hex(text.as_bytes());
+        assert_eq!(
+            (hash(&module), hash(&repository), hash(&migration),),
+            (
+                PRE_SPLIT_MODULE_HASH.to_string(),
+                PRE_SPLIT_REPOSITORY_HASH.to_string(),
+                PRE_SPLIT_MIGRATION_HASH.to_string(),
+            )
+        );
+    }
+
+    const PRE_SPLIT_MODULE_HASH: &str = "7141709234b53a25";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "52090e22a112abb6";
+    const PRE_SPLIT_MIGRATION_HASH: &str = "113c26a671bc04d4";
+}

@@ -132,3 +132,115 @@ async fn repository_on_non_root_aggregate_hard_errors_and_ingests_nothing() {
         models.len()
     );
 }
+
+/// The owned-case golden (pherolang CM1, ADR 0014; issue #872 B1): the
+/// upstream conformance `owned/desk.ddd` owns `refund.cmmn`, and our front
+/// door (`read_and_compile_ddd` → `gather_ddd_app_imports` +
+/// `with_owned_cases`) carries the owned case inside the design artifact
+/// exactly as the committed upstream `owned-cases.ddd.json` does.
+///
+/// The comparison is the `cases` section, not the whole document: the
+/// upstream golden was produced with `desk.actor` handed to the DESIGN
+/// compile (`with_actors`), so its service op's `capabilityRefs[]` carry
+/// `declaredIn`; `desk.ddd` imports no `.actor` and codegraph's design
+/// front door supplies none (the owned case's own `.actor` import is
+/// resolved — every role's `actorRef` matches). Re-bless the fixture from
+/// upstream on a pin move.
+#[test]
+fn owned_cases_compile_inside_the_design_and_match_the_upstream_golden() {
+    let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(&fixture("owned/desk.ddd"))
+        .expect("owned/desk.ddd reads and compiles");
+    let errors: Vec<String> = compiled
+        .compilation
+        .diagnostics
+        .iter()
+        .filter(|(_, d)| d.is_error())
+        .map(|(file, d)| format!("{file}: {}", d.message))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "owned-case design must compile: {errors:?}"
+    );
+    let model = compiled
+        .compilation
+        .model
+        .as_ref()
+        .expect("design artifact");
+    let committed = std::fs::read_to_string(fixture("owned-cases.ddd.json")).unwrap();
+    let golden = DddModel::from_json(&committed).expect("the upstream golden parses");
+    assert_eq!(model.modules.len(), golden.modules.len());
+    assert_eq!(model.modules[0].cases.len(), 1);
+    assert_eq!(model.modules[0].cases[0].source, "refund.cmmn");
+    assert_eq!(
+        model.modules[0].cases, golden.modules[0].cases,
+        "the owned case matches the upstream golden"
+    );
+}
+
+/// Review finding on B1: the owned-case domain merge must key on RESOLVED
+/// locations. Here the design lives in a subdirectory and reaches its
+/// domain through `../model/desk.mox`, while the owned case imports the
+/// same domain from its own directory plus a case-only domain
+/// (`../model/base.mox`). Each `.mox` must be fed to the design compile
+/// exactly once (a second copy of the same package is an ambiguous
+/// declaration set), and the case-only domain must be joined.
+///
+/// (`.mox` files cannot import other `.mox` files — the pinned grammar
+/// admits only `import schema`/`import sigil` there — so every domain key
+/// is as-written relative to a design or case file.)
+#[test]
+fn owned_case_domains_merge_by_resolved_location() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("model")).unwrap();
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    write(
+        "model/desk.mox",
+        "package nz.example.desk\n\nclass Ticket {\n    id readonly String ticketNo\n    int refundCents\n}\n",
+    );
+    write(
+        "model/base.mox",
+        "package nz.example.base\n\nclass Decision {\n    readonly String decisionId\n    readonly boolean approved\n}\n",
+    );
+    write(
+        "app/desk.actor",
+        "import \"../model/desk.mox\"\n\nactors Desk {\n    actor Agent\n\n    capability RaiseRefund on Ticket\n\n    grant Agent {\n        permit RaiseRefund\n    }\n}\n",
+    );
+    write(
+        "app/app.ddd",
+        "import \"../model/desk.mox\";\n\napplication Desk {\n    base nz.example.desk\n    module desk {\n        entity Ticket root repository TicketRepository {\n            findById;\n            save;\n        }\n        case \"refund.cmmn\";\n    }\n}\n",
+    );
+    write(
+        "app/refund.cmmn",
+        "import \"./../model/desk.mox\"\nimport \"../model/base.mox\"\nimport \"desk.actor\"\nimport \"app.ddd\" as desk\n\ncase Refund {\n    roles {\n        role triage as Agent;\n    }\n    case_file {\n        Ticket[1..1] ticket;\n        Decision[0..1] decision;\n    }\n    task Review {\n        performer: triage;\n    }\n}\n",
+    );
+    let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(&root.join("app/app.ddd"))
+        .expect("app.ddd reads and compiles");
+    let errors: Vec<String> = compiled
+        .compilation
+        .diagnostics
+        .iter()
+        .filter(|(_, d)| d.is_error())
+        .map(|(file, d)| format!("{file}: {}", d.message))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "owned-case design must compile: {errors:?}"
+    );
+    let keys: Vec<&String> = compiled.mox_sources.iter().map(|(key, _)| key).collect();
+    for package in ["package nz.example.desk", "package nz.example.base"] {
+        let count = compiled
+            .mox_sources
+            .iter()
+            .filter(|(_, text)| text.contains(package))
+            .count();
+        assert_eq!(count, 1, "`{package}` is fed exactly once: {keys:?}");
+    }
+    let model = compiled
+        .compilation
+        .model
+        .as_ref()
+        .expect("design artifact");
+    assert_eq!(model.modules[0].cases.len(), 1);
+}

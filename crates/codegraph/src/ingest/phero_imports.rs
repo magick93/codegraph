@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 /// One collected `.mox` domain: the import-path-as-written key the pherolang
 /// compiler matches on, the source text, and the directory its own imports
 /// (`import "x.mox"`, `import schema "y.json"`, `import sigil "z.rosetta"`)
-/// resolve against.
+/// resolve against, plus the resolved location of the file itself (the
+/// identity two spellings of one import share).
 pub(crate) struct DomainSource {
     pub path: String,
     pub source: String,
     pub dir: PathBuf,
+    pub resolved: PathBuf,
 }
 
 /// Collect the `.mox` domain sources a pherolang surface file imports,
@@ -41,6 +43,7 @@ fn collect_domains_inner(dir: &Path, source: &str, domains: &mut Vec<DomainSourc
                         path: import.clone(),
                         source: domain_source.clone(),
                         dir: domain_dir.clone(),
+                        resolved: resolved.clone(),
                     });
                     collect_domains_inner(&domain_dir, &domain_source, domains);
                 }

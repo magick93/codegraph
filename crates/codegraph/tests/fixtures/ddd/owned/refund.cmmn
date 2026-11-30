@@ -1,0 +1,26 @@
+import "desk.mox"
+import "desk.actor"
+import "desk.ddd" as desk
+
+/// The refund work around one ticket.
+case Refund {
+    roles {
+        role triage as Agent;
+        role finance as Finance;
+    }
+    case_file {
+        Ticket[1..1] ticket;
+        Decision[0..1] decision;
+    }
+    stage Assessment {
+        entry on ticket.create;
+        task Review {
+            performer: triage;
+        }
+        service Raise {
+            execute desk.TicketService.raiseRefund;
+            entry on Review.complete when (decision == null);
+            required;
+        }
+    }
+}

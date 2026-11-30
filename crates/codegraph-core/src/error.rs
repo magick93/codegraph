@@ -75,7 +75,8 @@ pub enum Error {
     },
     #[error("case model error in '{file}': {reason}")]
     CmmnModel {
-        /// The .cmmn file the error came from.
+        /// The owning `.ddd` design file the error came from (cases reach
+        /// codegraph only inside their owning design, epic #872 B1).
         file: String,
         /// Failure cause, including the rendered pherolang diagnostics when the
         /// error comes from compilation (grouped per file) or from the
