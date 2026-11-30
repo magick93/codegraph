@@ -24,7 +24,9 @@ use codegraph_core::types::{
 use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports};
 
 use crate::error::{Error, Result};
-use crate::ingest::phero_imports::{collect_domains, discover_rosetta_files, scan_sigil_imports};
+use crate::ingest::phero_imports::{
+    DomainSource, collect_domains, discover_rosetta_files, scan_sigil_imports,
+};
 
 /// Counters for one [`ingest_ddd_files`] run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -103,6 +105,7 @@ pub async fn ingest_ddd_files(
     let schemas = querier.list_schemas(None).await.map_err(Error::Graph)?;
     let titles: HashSet<String> = schemas.iter().map(|s| s.title.clone()).collect();
 
+    let mut case_names = crate::ingest::cmmn_ingest::OwnedCaseNames::new();
     for path in ddd_paths {
         let compiled = read_and_compile_ddd(path)?;
         let has_errors = compiled
@@ -163,7 +166,9 @@ pub async fn ingest_ddd_files(
             .map_err(Error::Graph)?;
         // The cases this design owns (CM1, ADR 0014): lowered through the
         // ONE reference lowering and landed as the case plane.
-        stats.cases += crate::ingest::cmmn_ingest::ingest_owned_cases(ingestor, &compiled).await?;
+        stats.cases +=
+            crate::ingest::cmmn_ingest::ingest_owned_cases(ingestor, &compiled, &mut case_names)
+                .await?;
     }
     Ok(stats)
 }
@@ -238,10 +243,55 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
 
     // Transitive `import "x.mox"` collection (the shared .actor plumbing).
     let domains = collect_domains(dir, &source);
-    let domain_pairs: Vec<(String, String)> = domains
+
+    // Owned cases (CM1, ADR 0014; issue #872 B1): every `case "<path>";`
+    // member's `.cmmn` source plus its own compiled import buckets (designs
+    // minus this owner, actors, contracts, decision models with their
+    // tables) — the upstream gather every host compiling a design root
+    // runs, so a case resolves here exactly as `pherolang ir` resolves it.
+    // An import failure of an owned case is a HARD error (never a design
+    // compiled without the case it declares).
+    let gathered = crate::ingest::compiler_stack::gather_ddd_app_imports(&ddd_path, &source);
+    if let Some(error) = gathered.case_errors.first() {
+        return Err(Error::DddModel {
+            file: ddd_path,
+            reason: format!("an owned case's imports cannot be resolved: {error}"),
+        });
+    }
+    // Domain keys. Without owned cases a domain is keyed as written (the
+    // historical contract, byte-identical). With owned cases the design AND
+    // its cases resolve against ONE domain list, so every domain takes the
+    // upstream gather's resolved key (the spelling both compiles match) —
+    // matched by RESOLVED location, never by re-joining an as-written key
+    // onto the design's directory — and the cases' extra domains join under
+    // their own keys. Each file is fed exactly once.
+    let owns_cases = !gathered.cases.is_empty();
+    let domain_key = |domain: &DomainSource| -> String {
+        if owns_cases
+            && let Some((key, _)) = gathered
+                .domains
+                .iter()
+                .find(|(key, _)| same_file(&domain.resolved, Path::new(key)))
+        {
+            return key.clone();
+        }
+        domain.path.clone()
+    };
+    let mut domain_pairs: Vec<(String, String)> = domains
         .iter()
-        .map(|d| (d.path.clone(), d.source.clone()))
+        .map(|d| (domain_key(d), d.source.clone()))
         .collect();
+    if owns_cases {
+        for (key, text) in &gathered.domains {
+            let known = domain_pairs.iter().any(|(existing, _)| existing == key)
+                || domains
+                    .iter()
+                    .any(|d| same_file(&d.resolved, Path::new(key)));
+            if !known {
+                domain_pairs.push((key.clone(), text.clone()));
+            }
+        }
+    }
 
     let mut schema_imports = SchemaImports::new();
     let mut sigil = SigilImports::new();
@@ -261,7 +311,7 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
                         );
                         continue;
                     }
-                    schema_imports.insert(&domain.path, &decl.path, json);
+                    schema_imports.insert(domain_key(domain), &decl.path, json);
                 }
                 Err(e) => eprintln!(
                     "Warning: ddd design '{ddd_path}' domain '{}' import schema '{}' \
@@ -287,7 +337,7 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
                     continue;
                 }
             };
-            sigil.insert(&domain.path, &import_path, text.clone());
+            sigil.insert(domain_key(domain), &import_path, text.clone());
             if !sigil_sources.iter().any(|(tag, _)| tag == &import_path) {
                 sigil_sources.push((import_path.clone(), text));
             }
@@ -298,7 +348,7 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
                 }
                 match std::fs::read_to_string(&candidate) {
                     Ok(text) => {
-                        sigil.insert(&domain.path, &candidate_path, text.clone());
+                        sigil.insert(domain_key(domain), &candidate_path, text.clone());
                         sigil_sources.push((candidate_path, text));
                     }
                     Err(e) => eprintln!(
@@ -326,34 +376,6 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
         phero_driver::project::gather_ddd_machines(&ddd_path, &source, &mut |resolved| {
             std::fs::read_to_string(resolved).ok()
         });
-    // Owned cases (CM1, ADR 0014; issue #872 B1): every `case "<path>";`
-    // member's `.cmmn` source plus its own compiled import buckets (designs
-    // minus this owner, actors, contracts, decision models with their
-    // tables) — the upstream gather every host compiling a design root
-    // runs, so a case resolves here exactly as `pherolang ir` resolves it.
-    // An import failure of an owned case is a HARD error (never a design
-    // compiled without the case it declares).
-    let gathered = crate::ingest::compiler_stack::gather_ddd_app_imports(&ddd_path, &source);
-    if let Some(error) = gathered.case_errors.first() {
-        return Err(Error::DddModel {
-            file: ddd_path,
-            reason: format!("an owned case's imports cannot be resolved: {error}"),
-        });
-    }
-    // A case may import a `.mox` domain the design itself does not; join
-    // those (resolved-path keyed, the driver's matcher accepts either
-    // spelling) so the owned compile resolves its case-file types.
-    let mut domain_pairs = domain_pairs;
-    if !gathered.cases.is_empty() {
-        for (key, text) in &gathered.domains {
-            let known = domain_pairs
-                .iter()
-                .any(|(written, _)| same_file(&dir.join(written), Path::new(key)));
-            if !known {
-                domain_pairs.push((key.clone(), text.clone()));
-            }
-        }
-    }
     let inputs = gathered.with_owned_cases(
         CompileInputs::from_domains(&domain_pairs)
             .with_imports(imports)

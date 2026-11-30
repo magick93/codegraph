@@ -184,9 +184,10 @@ fn owned_graph(ddd: &Path) -> codegraph_core::types::CaseModelGraph {
 /// ingest (`ingest_owned_cases`).
 async fn ingest(engine: &MockEngine, ddds: &[PathBuf]) -> usize {
     let mut total = 0;
+    let mut names = codegraph::ingest::cmmn_ingest::OwnedCaseNames::new();
     for ddd in ddds {
         let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(ddd).unwrap();
-        total += codegraph::ingest::cmmn_ingest::ingest_owned_cases(engine, &compiled)
+        total += codegraph::ingest::cmmn_ingest::ingest_owned_cases(engine, &compiled, &mut names)
             .await
             .unwrap();
     }
@@ -635,6 +636,46 @@ async fn a_run_without_owned_cases_emits_nothing() {
     assert!(!app_state.contains("case_runtime"));
 }
 
+// ── Duplicate case names ────────────────────────────────────────────────────
+
+/// Two owning designs whose cases share a name would generate one
+/// `definitions/{case_snake}.json` and one registry key: a named hard error
+/// at ingest (review follow-up on B1), never a silently overwritten
+/// definition. Re-ingesting the SAME design is an upsert, not a collision.
+#[tokio::test]
+async fn duplicate_case_names_across_designs_are_a_hard_error() {
+    let root = tempfile::tempdir().unwrap();
+    let owned = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ddd/owned");
+    for sub in ["a", "b"] {
+        std::fs::create_dir_all(root.path().join(sub)).unwrap();
+        for file in ["desk.actor", "desk.ddd", "desk.mox", "refund.cmmn"] {
+            std::fs::copy(owned.join(file), root.path().join(sub).join(file)).unwrap();
+        }
+    }
+    let engine = MockEngine::new();
+    let mut names = codegraph::ingest::cmmn_ingest::OwnedCaseNames::new();
+    let first = root.path().join("a/desk.ddd");
+    for _ in 0..2 {
+        let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(&first).unwrap();
+        codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &compiled, &mut names)
+            .await
+            .expect("re-ingesting one design is an upsert");
+    }
+    let second = root.path().join("b/desk.ddd");
+    let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(&second).unwrap();
+    let error = codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &compiled, &mut names)
+        .await
+        .expect_err("a second design owning case `Refund` collides");
+    let message = error.to_string();
+    assert!(
+        message.contains("case 'Refund' collides with case 'Refund'")
+            && message.contains("a/desk.ddd")
+            && message.contains("b/desk.ddd")
+            && message.contains("definitions/refund.json"),
+        "{message}"
+    );
+}
+
 // ── Graph cache inputs ──────────────────────────────────────────────────────
 
 #[test]
@@ -669,6 +710,53 @@ fn owned_cmmn_files_are_part_of_the_graph_cache_inputs() {
         codegraph::artifact::inputs_hash(&collect()),
         "an owned .cmmn edit busts the cache"
     );
+}
+
+/// The owned case's DIRECT imports and its decision models' tables join the
+/// inputs too (review follow-up on B1): editing the `.dmn`'s
+/// `logic table "<path>"` markdown or the case's `.actor` busts the cache.
+#[test]
+fn owned_case_imports_and_decision_tables_are_part_of_the_graph_cache_inputs() {
+    let fixture = write_fixture();
+    let collect = || {
+        codegraph::artifact::collect_run_inputs(
+            None,
+            None,
+            &fixture.config,
+            &[],
+            &[],
+            std::slice::from_ref(&fixture.support_ddd),
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap()
+    };
+    let inputs = collect();
+    for name in [
+        "support.cmmn",
+        "support.actor",
+        "support.evt",
+        "support.dmn",
+        "refund-authority.md",
+    ] {
+        assert!(
+            inputs.iter().any(|file| file.path.ends_with(name)),
+            "{name} joins the inputs through the owning .ddd"
+        );
+    }
+    for edited in ["tables/refund-authority.md", "support.actor"] {
+        let before = codegraph::artifact::inputs_hash(&collect());
+        let path = fixture.root.path().join(edited);
+        let source = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{source}\n// edited\n")).unwrap();
+        assert_ne!(
+            before,
+            codegraph::artifact::inputs_hash(&collect()),
+            "an edit of {edited} busts the cache"
+        );
+    }
 }
 
 // ── Doctor ──────────────────────────────────────────────────────────────────

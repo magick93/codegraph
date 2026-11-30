@@ -162,18 +162,14 @@ pub fn collect_run_inputs(
             files.push(read_input_file(path)?);
         }
     }
+    // Owned cases (CM1): the owned `.cmmn` files, their direct imports and
+    // their decision tables join through the owning `.ddd` — see
+    // `owned_case_input_files` for the recorded limits (fragments, one
+    // import level).
     for ddd in ddd_files {
         let source = std::fs::read_to_string(ddd)?;
-        let dir = ddd
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        for member in crate::ingest::cmmn_ingest::scan_owned_case_members(&source) {
-            let owned = dir.join(&member);
-            // An unreadable member is the compile's E0417, not a hash error.
-            if owned.is_file() {
-                files.push(read_input_file(&owned)?);
-            }
+        for owned in crate::ingest::cmmn_ingest::owned_case_input_files(ddd, &source) {
+            files.push(read_input_file(&owned)?);
         }
     }
     Ok(files)

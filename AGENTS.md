@@ -2752,9 +2752,28 @@ its owning design.
     `postgres` client with chrono/uuid/serde_json support).
 - **Workers topology** emits nothing and WARNs once — the case plane is
   monolith-only until epic #872 C6 routes the engine per deployment target.
-- **Cache.** Every owned `.cmmn` (the `case "<path>";` members, line-scanned
-  by `cmmn_ingest::scan_owned_case_members`) joins the graph-cache inputs
-  through its owning `.ddd` (`artifact::collect_run_inputs`).
+- **Domain keys.** A design that owns cases compiles against ONE domain
+  list shared with its cases: every `.mox` takes the upstream gather's
+  resolved key, matched by RESOLVED location (`DomainSource.resolved`), and a
+  case-only domain joins under its own key — each file is fed exactly once
+  whatever spelling the design and the case use (`../model/x.mox` vs
+  `./../model/x.mox`). A case-less design keeps its as-written keys
+  (byte-identical).
+- **Unique case names.** The plane keys a case by name
+  (`definitions/{case_snake}.json`, hosting, the runtime registry), so two
+  cases whose names or snake stems collide — across owning designs or within
+  one — are a named hard `Error::CmmnModel` at ingest
+  (`cmmn_ingest::OwnedCaseNames`), before any tree is written; re-ingesting
+  one design is an upsert.
+- **Cache.** `cmmn_ingest::owned_case_input_files` joins, through the owning
+  `.ddd` (`artifact::collect_run_inputs`): every owned `.cmmn` (members read
+  from the PARSED design, so `module m { case "x.cmmn"; }` on one line is
+  found), each case's DIRECT imports (`.mox`/`.ddd`/`.actor`/`.evt`/`.dmn`)
+  and every imported `.dmn`'s `logic table "<path>"` markdown. Recorded
+  limits: owned cases declared in `.ddd` FRAGMENTS are not hashed (fragments
+  are not hashed at all — pre-existing), and imports are followed ONE level
+  (an imported `.actor`'s own imports, or another design's imports, are not
+  re-walked).
 - **Doctor** (`check_ddd_files`): the owned cases compile with the design
   (an unprovided member fails the design, E0417) and the reference lowering
   runs — a `PASS ddd cases — … owns N case(s)` line, or a hard `FAIL ddd
@@ -2776,16 +2795,18 @@ its owning design.
   (`tests/case_runtime_support::patch_support_for_generation`); the golden,
   ingest and hosting tests read the file verbatim. The epic #872 MVP (B6)
   must close these.
-- **Gates**: `cargo test -p codegraph --test case_runtime_tests` (11: the
+- **Gates**: `cargo test -p codegraph --test case_runtime_tests` (13: the
   upstream-golden byte equality for both owned cases, the graph mirror incl.
   every B1 field, upsert, no case node for a case-less design, `.deploy`
   hosting + the other-module negative, the generation contract incl. the
   fail-fast `?` wiring, the no-case byte identity, the owned-`.cmmn` cache
-  input, and doctor pass / missing-member E0417 hard fail) +
+  input plus its imports and decision tables, the duplicate-case-name hard
+  error, and doctor pass / missing-member E0417 hard fail) +
   `--test case_runtime_compile_tests` (the #551 pin: the emitted plane
   compiles against the real engine in a scratch crate and STARTS the lending
   and support cases over an in-memory repository) + `--test
   ddd_golden_tests :: owned_cases_compile_inside_the_design_and_match_the_upstream_golden`
+  + `:: owned_case_domains_merge_by_resolved_location`
   + the owned-case leg of `pherolang_fixture_sweep` (every `.cmmn` fixture
   is owned; every owning design lowers) + the Grafeo
   `querier::case::round_trip_tests` (every B1 field) + the in-crate

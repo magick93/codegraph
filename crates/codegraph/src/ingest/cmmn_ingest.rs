@@ -19,7 +19,7 @@
 //! [`Error::CmmnModel`]s naming the owning design.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use codegraph_core::traits::GraphIngestor;
 use codegraph_core::types::{
@@ -74,19 +74,99 @@ pub fn scan_case_imports(source: &str) -> Vec<CaseImport> {
         .collect()
 }
 
-/// Scan a `.ddd` source for its owned-case members (`case "<path>";`, CM1),
-/// in source order — the line-scan the graph-cache inputs use (the compile
-/// itself resolves members through the upstream gather).
+/// A `.ddd` source's owned-case members (`case "<path>";`, CM1), in source
+/// order — read from the PARSED design (root application modules, then
+/// top-level fragment modules: the upstream gather's own rule), so a member
+/// sharing a line with other tokens (`module m { case "x.cmmn"; }`) is
+/// found. An unparseable source owns nothing here (the compile reports it).
 pub fn scan_owned_case_members(source: &str) -> Vec<String> {
-    source
-        .lines()
-        .filter_map(|line| {
-            let rest = line.trim().strip_prefix("case ")?.trim();
-            let rest = rest.trim_end_matches(';').trim();
-            let path = rest.strip_prefix('"')?.strip_suffix('"')?;
-            (!path.is_empty()).then(|| path.to_string())
-        })
+    let Some(ast) = phero_syntax::parse_ddd(source).ast else {
+        return Vec::new();
+    };
+    ast.application
+        .iter()
+        .flat_map(|application| &application.modules)
+        .chain(&ast.fragments)
+        .flat_map(|module| module.cases.iter().map(|case| case.path.clone()))
         .collect()
+}
+
+/// The files an owning `.ddd` pulls into the graph-cache inputs through its
+/// owned cases: every owned `.cmmn` (resolved relative to the design), each
+/// case's DIRECT imports (`.mox`/`.ddd`/`.actor`/`.evt`/`.dmn`, resolved
+/// relative to the case), and every `.dmn` import's `logic table "<path>"`
+/// markdown (resolved relative to the `.dmn`). Files that do not exist are
+/// skipped — an unreadable member or import is the compile's diagnostic,
+/// not a hash error.
+///
+/// Recorded limits: only the root `.ddd`'s members are scanned (owned
+/// cases declared in `.ddd` FRAGMENTS are not — fragments are not hashed
+/// at all, a pre-existing gap), and imports are followed ONE level (a
+/// case's `.actor`'s own `.mox` imports, or another design's imports, are
+/// not re-walked; the `.mox` files usually ride `--mox-files` anyway).
+pub fn owned_case_input_files(ddd: &Path, source: &str) -> Vec<PathBuf> {
+    let dir = parent_dir(ddd);
+    let mut files: Vec<PathBuf> = Vec::new();
+    let push = |files: &mut Vec<PathBuf>, path: PathBuf| {
+        if path.is_file() && !files.contains(&path) && path != ddd {
+            files.push(path);
+        }
+    };
+    for member in scan_owned_case_members(source) {
+        let case_path = dir.join(&member);
+        let Ok(case_source) = std::fs::read_to_string(&case_path) else {
+            continue;
+        };
+        push(&mut files, case_path.clone());
+        let case_dir = parent_dir(&case_path).to_path_buf();
+        for import in scan_case_imports(&case_source) {
+            let resolved = case_dir.join(&import.path);
+            if import.path.ends_with(".dmn")
+                && let Ok(dmn_source) = std::fs::read_to_string(&resolved)
+            {
+                let dmn_dir = parent_dir(&resolved).to_path_buf();
+                for table in scan_dmn_tables(&dmn_source) {
+                    push(&mut files, dmn_dir.join(table));
+                }
+            }
+            push(&mut files, resolved);
+        }
+    }
+    files
+}
+
+/// The directory a file's relative imports resolve against.
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// The `logic table "<path>"` references of a `.dmn` source, in source
+/// order (a token scan: `table` followed by a string literal).
+fn scan_dmn_tables(source: &str) -> Vec<String> {
+    let mut tables = Vec::new();
+    let mut rest = source;
+    while let Some(at) = rest.find("table") {
+        let before_ok = rest[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        let after = &rest[at + "table".len()..];
+        rest = after;
+        if !before_ok || !after.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let Some(literal) = after.trim_start().strip_prefix('"') else {
+            continue;
+        };
+        if let Some((path, _)) = literal.split_once('"')
+            && !path.is_empty()
+        {
+            tables.push(path.to_string());
+        }
+    }
+    tables
 }
 
 // ── Lowering ────────────────────────────────────────────────────────────────
@@ -174,14 +254,17 @@ pub fn case_model_to_graph(
                         .collect()
                 })
                 .unwrap_or_default();
-            cases.push(case_node(
-                case,
-                &module.name,
-                &owned.source,
-                design_imports,
-                definition_json,
-                cases.len(),
-            )?);
+            cases.push(
+                case_node(
+                    case,
+                    &module.name,
+                    &owned.source,
+                    design_imports,
+                    definition_json,
+                    cases.len(),
+                )
+                .map_err(|error| in_file(error, &compiled.path))?,
+            );
         }
     }
     Ok(CaseModelGraph {
@@ -410,6 +493,21 @@ fn on_part(part: &OnPart) -> Result<CaseOnPartNode> {
     })
 }
 
+/// Attach the owning design's path to a conversion error raised below the
+/// file-aware boundary (`to_json` / `wire_keyword` know no file).
+fn in_file(error: Error, file: &str) -> Error {
+    match error {
+        Error::CmmnModel {
+            file: blank,
+            reason,
+        } if blank.is_empty() => Error::CmmnModel {
+            file: file.to_string(),
+            reason,
+        },
+        other => other,
+    }
+}
+
 /// Serialize an upstream IR value verbatim (the `*_json` mirror rule).
 fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|e| Error::CmmnModel {
@@ -465,10 +563,12 @@ fn type_name(ty: &phero_ir::TypeRef) -> String {
 pub async fn ingest_owned_cases(
     ingestor: &dyn GraphIngestor,
     compiled: &DddCompiled,
+    names: &mut OwnedCaseNames,
 ) -> Result<usize> {
     let Some(graph) = owned_case_graph(compiled)? else {
         return Ok(0);
     };
+    names.claim(&graph)?;
     let count = graph.cases.len();
     ingestor
         .ingest_case_model(&graph)
@@ -477,9 +577,77 @@ pub async fn ingest_owned_cases(
     Ok(count)
 }
 
+/// The case names one run has ingested, across every owning design. The
+/// generated plane keys a case by its name (`definitions/{case_snake}.json`,
+/// the hosting map, the runtime registry), so two cases whose names — or
+/// snake_case file stems — collide are a named hard error at ingest, before
+/// any tree is written. Re-ingesting the SAME design (an upsert) is not a
+/// collision.
+#[derive(Debug, Default)]
+pub struct OwnedCaseNames {
+    /// `(snake stem, case name, owning design path)` in claim order.
+    seen: Vec<(String, String, String)>,
+}
+
+impl OwnedCaseNames {
+    /// An empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Claim every case of one design's case graph.
+    pub fn claim(&mut self, graph: &CaseModelGraph) -> Result<()> {
+        // A design's re-ingest replaces its own claims.
+        self.seen
+            .retain(|(_, _, design)| design != &graph.source_path);
+        let mut claimed: Vec<(String, String, String)> = Vec::new();
+        for case in &graph.cases {
+            let stem = codegraph_naming::to_snake_case(&case.name);
+            if let Some((_, other, design)) = self
+                .seen
+                .iter()
+                .chain(&claimed)
+                .find(|(seen_stem, _, _)| seen_stem == &stem)
+            {
+                return Err(Error::CmmnModel {
+                    file: graph.source_path.clone(),
+                    reason: format!(
+                        "case '{}' collides with case '{other}' owned by '{design}': both \
+                         generate `src/cases/definitions/{stem}.json` and share one runtime \
+                         registry key — rename one of the cases",
+                        case.name
+                    ),
+                });
+            }
+            claimed.push((stem, case.name.clone(), graph.source_path.clone()));
+        }
+        self.seen.extend(claimed);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_case_members_are_found_when_sharing_a_line() {
+        let source = r#"
+application A {
+    module m { case "x.cmmn"; }
+    module n {
+        case "y.cmmn";
+    }
+}
+"#;
+        assert_eq!(scan_owned_case_members(source), vec!["x.cmmn", "y.cmmn"]);
+    }
+
+    #[test]
+    fn dmn_table_references_are_scanned() {
+        let source = "decision d {\n    logic table \"./tables/a.md\"\n}\n// a_table \"no.md\"\nlogic table\"b.md\"\n";
+        assert_eq!(scan_dmn_tables(source), vec!["./tables/a.md"]);
+    }
 
     #[test]
     fn scan_case_imports_reads_paths_and_aliases() {
