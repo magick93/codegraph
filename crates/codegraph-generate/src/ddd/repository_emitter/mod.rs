@@ -1,6 +1,8 @@
 mod child;
 mod context;
 mod crud;
+#[cfg(test)]
+mod crud_golden_tests;
 mod dto;
 mod emitter;
 mod finders;
