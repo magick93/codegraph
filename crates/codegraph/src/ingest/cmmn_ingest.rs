@@ -247,15 +247,28 @@ pub fn owned_case_cedar(
                 }
             };
             for block in &actors.blocks {
-                if policies.iter().any(|known| known.block == block.name) {
+                let Some(text) = files.get(&format!("{}.cedar", block.name)) else {
+                    continue;
+                };
+                if let Some(known) = policies.iter().find(|known| known.block == block.name) {
+                    // FAIL SAFE: a block two files declare differently would
+                    // lose one file's grants and forbids — refuse, named.
+                    if &known.policies != text {
+                        return (
+                            policies,
+                            Some(format!(
+                                "the actors block `{}` is declared by two policy files with \
+                                 different content",
+                                block.name
+                            )),
+                        );
+                    }
                     continue;
                 }
-                if let Some(text) = files.get(&format!("{}.cedar", block.name)) {
-                    policies.push(CaseCedarPolicyNode {
-                        block: block.name.clone(),
-                        policies: text.clone(),
-                    });
-                }
+                policies.push(CaseCedarPolicyNode {
+                    block: block.name.clone(),
+                    policies: text.clone(),
+                });
             }
         }
     }

@@ -254,8 +254,15 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             path: self.src_dir.join("cases/authz.rs"),
             content: authz::case_authz_module(tera, &authz_plan, &cedar_plan, &specs)?,
         });
+        // Two SEPARATE policy sets: the upstream actor policy (capability
+        // holds only) and the case-action policies (case verbs, exercise,
+        // the System principal) — no actor-policy splice reaches the latter.
         files.push(GeneratedFile {
-            path: self.src_dir.join("cases/policies.cedar"),
+            path: self.src_dir.join("cases/actor_policies.cedar"),
+            content: cedar::actor_policy_file(&cedar_plan),
+        });
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/case_policies.cedar"),
             content: cedar::case_policy_file(&cedar_plan, &specs),
         });
         files.push(GeneratedFile {
@@ -402,8 +409,11 @@ mod tests {
     /// Re-pinned (module only) by issue #877 (Cedar case authorization):
     /// `mod.rs` gains the `CaseRuntimeError::Policies` variant and
     /// `CaseRuntime::new` validates the embedded `policies.cedar` first
-    /// (`authz::validate_policies`, fail fast). Repository and migration
-    /// are byte-identical.
+    /// (`authz::validate_policies`, fail fast). Its review round then adds
+    /// `repository_reads.tera`'s `key_owners` read and the migration's
+    /// appended `platform.case_api_key_owner` SECURITY DEFINER block (+ its
+    /// PUBLIC/anon/authenticated/api_key revokes and the app_user grant) —
+    /// both pure additions.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -426,6 +436,6 @@ mod tests {
     }
 
     const PRE_SPLIT_MODULE_HASH: &str = "d5088508b2126a7f";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "ea4d55fd5d379e76";
-    const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "cc8497f710b40992";
+    const PRE_SPLIT_MIGRATION_HASH: &str = "1d40e7d6dde4cb19";
 }

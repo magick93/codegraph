@@ -213,10 +213,11 @@ async fn the_gate_resolves_capabilities_and_performer_roles_through_the_actor_po
     // `Role.actorRef` and `extends` (`Manager extends Agent`, so a manager
     // performs `triage`, bound to `Agent`, as well as `escalation`).
     assert!(authz.contains("\"manager\" => &[\"Support::Manager\"],"));
-    assert!(authz.contains(
-        "(\"RefundDesk\", \"triage\", Some(&[\"Support::Agent\", \"Support::Manager\"])),"
-    ));
-    assert!(authz.contains("(\"RefundDesk\", \"finance\", Some(&[\"Support::Finance\"])),"));
+    assert!(
+        authz
+            .contains("(\"RefundDesk\", \"triage\", &[\"Support::Agent\", \"Support::Manager\"]),")
+    );
+    assert!(authz.contains("(\"RefundDesk\", \"finance\", &[\"Support::Finance\"]),"));
     // Completing `ApproveRefund` exercises its `requires` (per-instance
     // SoD input); starting the case exercises the case's `requires`.
     assert!(authz.contains("discretionary: true,\n        acts_with: &[\"ApproveRefund\"],"));
@@ -225,10 +226,14 @@ async fn the_gate_resolves_capabilities_and_performer_roles_through_the_actor_po
         "pub fn authorize(\n    verb: CaseVerb,\n    case: &str,\n    item: Option<&str>,\n    info: &ApiKeyInfo,\n    facts: &CaseFacts,\n) -> Result<(), AppError>"
     ));
     assert!(authz.contains("cedar_policy::"));
-    let policies = generated.read("src/cases/policies.cedar");
+    let actor_policies = generated.read("src/cases/actor_policies.cedar");
+    let policies = generated.read("src/cases/case_policies.cedar");
+    // The layers are SEPARATE sets: nothing upstream reaches the case set.
+    assert!(!policies.contains("Support::Action::"));
+    assert!(!actor_policies.contains("Cases::"));
     // Layer 1: the upstream actor policy, verbatim — the grant `when` is a
     // Cedar condition over the bound record, inherited along `extends`.
-    assert!(policies.contains(
+    assert!(actor_policies.contains(
         "permit(principal is Support::Manager, action == Support::Action::\"RaiseRefund\", \
          resource is Support::Ticket) when {"
     ));
@@ -247,7 +252,7 @@ async fn the_gate_resolves_capabilities_and_performer_roles_through_the_actor_po
     assert!(!policies.contains("Cases::Task::\"RefundDesk/ReviewTicket\""));
     // The emitted Cargo carries the engine.
     let cargo = generated.read("Cargo.toml");
-    assert!(cargo.contains("cedar-policy = \"4\""));
+    assert!(cargo.contains("cedar-policy = \"~4.15\""));
     assert!(authz.contains("AppError::forbidden"));
 }
 
@@ -295,6 +300,30 @@ async fn the_case_actor_policy_reaches_the_graph() {
 async fn the_store_keeps_claims_and_stamps_history_with_the_actor() {
     let generated = generate().await;
     let migration = generated.read("migrations/024000_case_runtime.sql");
+    // Issue #877: the key-owner lookup per-instance SoD resolves a key to
+    // its creator through, closed to every role but the serving one.
+    for needle in [
+        "CREATE OR REPLACE FUNCTION platform.case_api_key_owner(p_key UUID, p_org UUID)",
+        "SECURITY DEFINER",
+        "REVOKE ALL ON FUNCTION platform.case_api_key_owner(UUID, UUID) FROM PUBLIC;",
+        "GRANT EXECUTE ON FUNCTION platform.case_api_key_owner(UUID, UUID) TO app_user;",
+    ] {
+        assert!(migration.contains(needle), "migration misses `{needle}`");
+    }
+    let routes = generated.read("src/cases/routes.rs");
+    // Issue #877: the write compare-and-swaps on the authorized snapshot.
+    assert!(routes.contains(".save(&instance, Some(expected))"));
+    let dispatch = generated.read("src/cases/dispatch.rs");
+    // Issue #877: the launcher's per-instance SoD is decided before the
+    // invoked marker; launcher-less completions are gated by `settle`.
+    let sod = dispatch
+        .find("faulted(\"SOD_FORBIDDEN\"")
+        .expect("SOD_FORBIDDEN fault");
+    let touch = dispatch
+        .find("runtime.touch_dispatch(row)")
+        .expect("touch_dispatch");
+    assert!(sod < touch, "the SoD check precedes the invoked marker");
+    assert!(dispatch.contains("super::authz::SystemAction::Settle"));
     for column in [
         "ADD COLUMN IF NOT EXISTS claimed_by TEXT",
         "ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ",

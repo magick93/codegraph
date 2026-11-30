@@ -203,12 +203,14 @@ pub fn case_hurl_contract(
             .iter()
             .chain(std::iter::once(&path.task))
             .all(|item| {
-                let requires = spec
-                    .items
-                    .iter()
-                    .find(|spec_item| &spec_item.item == item)
-                    .and_then(|spec_item| spec_item.requires.as_deref());
-                authz.api_key_admits(requires)
+                let requires = spec.items.iter().find(|spec_item| &spec_item.item == item);
+                let performed = requires
+                    .and_then(|spec_item| spec_item.performer.as_deref())
+                    .is_none_or(|role| authz.api_key_performs(&spec.name, role));
+                performed
+                    && authz.api_key_admits(
+                        requires.and_then(|spec_item| spec_item.requires.as_deref()),
+                    )
             })
     });
     match (&path, admitted) {

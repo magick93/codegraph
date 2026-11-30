@@ -3208,10 +3208,17 @@ plane: no owned case ⇒ none of it is emitted (pinned by
 ### Cedar case authorization (issue #877, epic #872 C5)
 
 The case gate (`cases::authz::authorize`, the B2 seam) is now evaluated by
-the REAL Cedar engine: the generated app links `cedar-policy = "4"` (emitted
-Cargo, gated on cases) and embeds `src/cases/policies.cedar`, parsed once and
+the REAL Cedar engine: the generated app links `cedar-policy = "~4.15"` (emitted Cargo, gated on
+cases; the compile pin evaluates against exactly that requirement and
+`case_runtime_compile_tests::the_emitted_cedar_pin_is_the_tested_one`
+fails on a drift) and embeds TWO SEPARATE policy sets, each parsed once and
 validated at boot (`CaseRuntime::new` → `authz::validate_policies`, fail
-fast — `CaseRuntimeError::Policies`). The policy file has two layers:
+fast — `CaseRuntimeError::Policies`): `src/cases/actor_policies.cedar`
+(evaluated ONLY for capability holds) and `src/cases/case_policies.cedar`
+(case verbs, exercised capabilities, the System principal). Nothing an
+actor policy splices verbatim (`cedar { … }`, e.g.
+`permit(principal, action, resource);`) can reach a `Cases` action or the
+System principal. The two layers:
 
 - **The actor policy, upstream's lowering.** At ingest
   (`cmmn_ingest::owned_case_cedar`) every `.actor` the owned cases import is
@@ -3224,7 +3231,11 @@ fast — `CaseRuntimeError::Policies`). The policy file has two layers:
   session-kind grant, a `when` outside Cedar's decidable subset) rides
   `CaseModelGraph.cedar_refusal` and is a HARD pre-generation error
   (`ValidationPass::check_case_authorization`, check `case_authorization`;
-  the generator refuses too) — never a policy-less gate.
+  the generator refuses too) — never a policy-less gate. Also refused,
+  named: an `actors` block named `Cases` (the case-action namespace), and
+  one block declared by two policy files with DIFFERENT content (keeping
+  either would drop the other's grants and forbids; identical content
+  dedupes).
 - **The case-action policies, codegraph's.** Upstream has no case-level
   Cedar (it knows actors and capabilities, not CMMN verbs), so codegraph
   emits them behind ONE function, `cases::cedar::case_action_policies`
@@ -3232,11 +3243,16 @@ fast — `CaseRuntimeError::Policies`). The policy file has two layers:
   item verbs `claim`/`start`/`complete`/`terminate`/`activate`/`plan`) a
   permit naming the actor types that perform the item's role (`Role.actorRef`
   + every `extends` descendant — upstream's exact-type `is` convention),
-  guarded by `context.held.contains(<requires>)`; participation permits for
+  guarded by `context.held.contains(<requires>)` — an unknown role, or one
+  binding no actor, is performed by NOBODY (fail closed; B2 treated an
+  unbound role as performed by everyone); participation permits for
   performer-less items and reads (a case role, or the case capability);
   static `never_both` forbids over `context.granted`; per-instance
-  `never_both` forbids over `context.completed`; and the System principal's
-  enumerated permits. Every forbid carries an `@reason` annotation the gate
+  `never_both` forbids over `context.completed`; the `exercise` permits +
+  forbids a dispatched operation's launcher is checked against; and the
+  System principal's enumerated permits. Comment lines fold newlines, and
+  every name `authz.tera` renders into a Rust string literal must be in the
+  identifier/path alphabet (a named generation error otherwise). Every forbid carries an `@reason` annotation the gate
   returns as the 403 message.
 
 **The decision** (`authz::decide`, the generated `authz/decide.tera`): a
@@ -3273,7 +3289,20 @@ another session can.
 A cascade a session's action caused is attributed to it. The static B2
 check stays (a session holding both sides is denied, now as a Cedar forbid).
 The worklist evaluates each row with its instance's facts (loaded once per
-instance).
+instance). **Identity**: separation of duties is per PRINCIPAL — an API key
+resolves to the user who created it (`api_keys.created_by`, through the
+SECURITY DEFINER `platform.case_api_key_owner`, PUBLIC/anon/authenticated/
+api_key revoked, app_user granted; `CaseStore::key_owners`), so a user and
+their own keys are one principal; a key with no recorded creator is its own.
+**No stale decisions**: the routes apply the action to the AUTHORIZED
+snapshot and the save compare-and-swaps on its history length, so a history
+that moved between the decision and the write (a concurrent completion of a
+`never_both` partner, a case-file change a grant `when` read) answers 409.
+**Dispatched operations**: before invoking a launcher's task (and before
+the invoked marker, keeping B3's fence), `authz::launcher_exercise` runs
+the per-instance check for the launcher against the task's exercised
+capabilities over the instance history; a conflict faults the task
+`SOD_FORBIDDEN` without running the operation.
 
 **The System principal** (`Cases::System::"case-runtime"`) is the authority
 a task runs with when no acting session launched it (B3's launcher-less
@@ -3284,8 +3313,10 @@ capability (decision tasks included), `settle` on every bound task,
 `case_file_update` on the case-file items a design references by identity.
 A capability-gated operation is never the System's (it holds no actor
 capability): the dispatcher checks `invoke` before calling and faults the
-task `SYSTEM_FORBIDDEN` naming the capability; every other action is Cedar's
-default deny, named. The B3 outbox `SECURITY DEFINER` revokes are unchanged.
+task `SYSTEM_FORBIDDEN` naming the capability, and a launcher-less
+COMPLETION must be admitted to `settle` (else it faults
+`SYSTEM_FORBIDDEN`; a fault always settles — it never advances the case
+past its failure); every other action is Cedar's default deny, named. The B3 outbox `SECURITY DEFINER` revokes are unchanged.
 B4's consumer must call `authorize_system(SystemAction::CaseFileUpdate, …)`
 before applying an update (the permit set is generated here).
 
@@ -3307,15 +3338,21 @@ roles / agent keys get actor types at all.
   forbids, the enumerated System principal, the capability-gated op refusal
   — plus the hurl 403 KAT and the re-pinned module hash) +
   `cargo test -p codegraph --test case_api_tests` (the generated
-  `authz.rs`/`policies.cedar`/Cargo pins, agent mode) +
+  `authz.rs`/`{actor,case}_policies.cedar`/Cargo/key-owner migration/CAS
+  save/dispatcher-order pins, agent mode) +
   `--test case_runtime_compile_tests` (the #551 pin, extended: the scratch
   crate links the REAL `cedar-policy` and `tests/cedar_authz.rs` evaluates
   the emitted policy set — an unheld capability, the wrong role, a `when`
   false / unevaluable, static SoD, SoD across the instance history, and a
-  System action not permitted all 403/refuse; their admitted twins pass).
-- **Re-pin**: `cases::tests::templates_render_the_pre_split_bytes` — module
-  hash only (`Policies` variant + the boot validation); repository and
-  migration byte-identical.
+  System action not permitted all 403/refuse; their admitted twins pass;
+  plus the separate-sets pin, a user and their own key as one principal,
+  the launcher `exercise` check, and — in `case_api.rs` — a history that
+  moved between the decision and the write answering 409, red against the
+  pre-fix reload-and-apply path) + `case_outbox_runtime_tests -- --ignored`
+  (the B3 live gate, re-run green over a throwaway PG16 cluster).
+- **Re-pin**: `cases::tests::templates_render_the_pre_split_bytes` — all
+  three: module (`Policies` variant + the boot validation), repository
+  (`key_owners`), migration (the appended `case_api_key_owner` block).
 - **Upstream gaps (named, not guessed)**: `phero_backend_cedar` has no
   case-level Cedar (case verbs, role performance, `never_both` — which it
   degrades to a comment — or a system principal); codegraph emits those

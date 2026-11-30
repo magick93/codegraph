@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use axum::http::StatusCode;
 use case_runtime_plane::cases::authz::{
     authorize_as, authorize_system, validate_policies, CaseFacts, CaseVerb, Principal,
-    SystemAction, POLICIES,
+    SystemAction, ACTOR_POLICIES, CASE_POLICIES,
 };
 use case_runtime_plane::cases::store::HistoryRow;
 use case_runtime_plane::cases::CaseRuntime;
@@ -59,9 +59,9 @@ fn denied(result: Result<(), case_runtime_plane::error::AppError>) -> String {
 fn the_embedded_policy_set_parses_and_carries_both_layers() {
     validate_policies().expect("policies.cedar parses");
     // Layer 1: the upstream actor policy, verbatim (a `when` guard).
-    assert!(POLICIES.contains("action == Support::Action::\"RaiseRefund\""), "{POLICIES}");
+    assert!(ACTOR_POLICIES.contains("action == Support::Action::\"RaiseRefund\""), "{ACTOR_POLICIES}");
     // Layer 2: the case-action policies codegraph emits.
-    assert!(POLICIES.contains("resource == Cases::Item::\"RefundDesk/ApproveRefund\""));
+    assert!(CASE_POLICIES.contains("resource == Cases::Item::\"RefundDesk/ApproveRefund\""));
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn separation_of_duties_is_enforced_across_the_instance_history() {
             "case_id": "sod-1", "item": "x", "definition": "ApproveRefund"}}),
     };
     let history = vec![started("user:raiser"), completed("user:approver")];
-    let mut facts = CaseFacts::of_instance("RefundDesk", &instance, &history, "user:raiser");
+    let mut facts = CaseFacts::of_instance("RefundDesk", &instance, &history, "user:raiser", &BTreeMap::new());
     assert!(facts.completed.contains("RaiseRefund"), "{:?}", facts.completed);
     facts.case_file = ticket(500);
     let raiser = principal("user:raiser", &["Support::Finance"], &["ApproveRefund"]);
@@ -198,10 +198,10 @@ fn separation_of_duties_is_enforced_across_the_instance_history() {
         StatusCode::FORBIDDEN
     );
     // Another session — whose history holds no `RaiseRefund` — completes it.
-    let mut other = CaseFacts::of_instance("RefundDesk", &instance, &history, "user:other");
+    let mut other = CaseFacts::of_instance("RefundDesk", &instance, &history, "user:other", &BTreeMap::new());
     assert!(other.completed.is_empty());
     // A completed item exercises its own `requires`.
-    let approver = CaseFacts::of_instance("RefundDesk", &instance, &history, "user:approver");
+    let approver = CaseFacts::of_instance("RefundDesk", &instance, &history, "user:approver", &BTreeMap::new());
     assert!(approver.completed.contains("ApproveRefund"), "{:?}", approver.completed);
     other.case_file = ticket(500);
     let other_finance = principal("user:other", &["Support::Finance"], &["ApproveRefund"]);
@@ -227,4 +227,74 @@ fn the_system_principal_has_only_its_enumerated_permits() {
     let refused =
         authorize_system(SystemAction::CaseFileUpdate, "RefundDesk", "requested_cents").unwrap_err();
     assert!(refused.contains("not permitted to case_file_update"), "{refused}");
+}
+
+#[test]
+fn the_layers_evaluate_against_separate_policy_sets() {
+    use case_runtime_plane::cases::authz::{actor_policy_set, case_policy_set};
+    actor_policy_set().expect("actor set parses");
+    case_policy_set().expect("case set parses");
+    // No upstream (actor-policy) text reaches the set case verbs and the
+    // System principal are evaluated against — a verbatim `cedar { … }`
+    // splice cannot widen them.
+    assert!(!CASE_POLICIES.contains("Support::Action::"), "{CASE_POLICIES}");
+    assert!(!CASE_POLICIES.contains("forbid(principal is Support::"), "{CASE_POLICIES}");
+    assert!(!ACTOR_POLICIES.contains("Cases::"), "{ACTOR_POLICIES}");
+    // The upstream `forbid … ResolveTicket … when { resource.internal }`
+    // splice lives in the actor set only.
+    assert!(ACTOR_POLICIES.contains("forbid(principal is Support::Manager"));
+}
+
+/// A user and the API key they created are ONE principal: the key's
+/// earlier start of the refund desk (exercising `RaiseRefund`) bars the
+/// user from approving it — and vice versa.
+#[test]
+fn a_users_own_api_key_is_the_same_principal() {
+    use case_runtime_plane::cases::authz::{sod_identity, stamped_keys};
+    let runtime = CaseRuntime::new("postgres://unused").unwrap();
+    let repository: Arc<dyn CaseRepository> = Arc::new(Cases::default());
+    let instance = runtime
+        .service_with("RefundDesk", repository)
+        .unwrap()
+        .start_case(CaseId::new("sod-key"), chrono::Utc::now())
+        .unwrap()
+        .case;
+    let key = uuid::Uuid::new_v4();
+    let user = uuid::Uuid::new_v4();
+    let history = vec![HistoryRow {
+        sequence: 0,
+        event_type: "CaseStarted".to_string(),
+        occurred_at: chrono::Utc::now(),
+        actor: Some(format!("api_key:{key}")),
+        action: Some("start_case".to_string()),
+        detail: json!({"CaseStarted": {"case_id": "sod-key"}}),
+    }];
+    let me = format!("user:{user}");
+    assert_eq!(stamped_keys(&history, &me), vec![key]);
+    let owners = BTreeMap::from([(key, user)]);
+    assert_eq!(sod_identity(&format!("api_key:{key}"), &owners), me);
+    let mut facts = CaseFacts::of_instance("RefundDesk", &instance, &history, &me, &owners);
+    assert!(facts.completed.contains("RaiseRefund"), "{:?}", facts.completed);
+    facts.case_file = ticket(500);
+    let finance = principal(&me, &["Support::Finance"], &["ApproveRefund"]);
+    let why = denied(authorize_as(&finance, CaseVerb::Complete, "RefundDesk", Some("ApproveRefund"), &facts));
+    assert!(why.contains("separation of duties"), "{why}");
+    // An ownerless key is its own principal.
+    let unowned = CaseFacts::of_instance("RefundDesk", &instance, &history, &me, &BTreeMap::new());
+    assert!(unowned.completed.is_empty());
+}
+
+/// A dispatched operation's launcher is checked against what it already
+/// exercised in the instance (the dispatcher's pre-invoke check).
+#[test]
+fn a_launcher_exercise_is_checked_against_the_history() {
+    use case_runtime_plane::cases::authz::authorize_exercise;
+    let mut facts = CaseFacts::default();
+    // `ApproveRefund` exercises `ApproveRefund`, `never_both` with `RaiseRefund`.
+    authorize_exercise("user:l", "RefundDesk", "ApproveRefund", &facts).expect("clean history");
+    facts.completed.insert("RaiseRefund".to_string());
+    let why = authorize_exercise("user:l", "RefundDesk", "ApproveRefund", &facts).unwrap_err();
+    assert!(why.contains("separation of duties"), "{why}");
+    // An item exercising nothing is never in conflict.
+    authorize_exercise("user:l", "RefundDesk", "ReviewTicket", &facts).expect("no capability");
 }

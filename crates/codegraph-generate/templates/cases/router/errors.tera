@@ -27,6 +27,7 @@ fn repo_error(error: RepoError) -> AppError {
 
 /// Engine and store errors onto the shared error vocabulary: unknown →
 /// 404, an illegal lifecycle transition → 409, an unexecutable task → 501.
+#[allow(dead_code)] // the routes apply to the authorized snapshot (#877); kept for service calls
 fn service_error(error: ServiceError) -> AppError {
     match error {
         ServiceError::CaseNotFound { .. } => AppError::not_found(error.to_string()),

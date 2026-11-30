@@ -105,11 +105,11 @@ pub struct RolePerformers {
     pub case: String,
     /// The role.
     pub role: String,
-    /// The role binds an actor (`false` = every session performs it).
+    /// The role binds an actor.
     pub bound: bool,
-    /// `None` = an unbound role (every session performs it); otherwise the
-    /// bound actor and its `extends` descendants as Cedar types.
-    pub types: Option<Vec<String>>,
+    /// The bound actor and its `extends` descendants as Cedar types; EMPTY
+    /// for a role binding no actor — performed by nobody (fail closed).
+    pub types: Vec<String>,
 }
 
 /// One automated task the System principal may act on.
@@ -202,8 +202,25 @@ pub async fn case_cedar_plan(
             plan.refusal = model.cedar_refusal.clone();
         }
         for set in &model.cedar_policies {
-            if !plan.upstream.iter().any(|known| known.block == set.block) {
-                plan.upstream.push(set.clone());
+            if set.block == CASES_NAMESPACE && plan.refusal.is_none() {
+                plan.refusal = Some(format!(
+                    "the actors block `{CASES_NAMESPACE}` collides with the case-action \
+                     policies' Cedar namespace — rename the block"
+                ));
+            }
+            match plan.upstream.iter().find(|known| known.block == set.block) {
+                None => plan.upstream.push(set.clone()),
+                Some(known) if known.policies == set.policies => {}
+                Some(_) => {
+                    if plan.refusal.is_none() {
+                        plan.refusal = Some(format!(
+                            "the actors block `{}` is declared by two policy files with \
+                             different content — one Cedar namespace cannot carry both (keeping \
+                             one would drop the other's grants and forbids)",
+                            set.block
+                        ));
+                    }
+                }
             }
         }
     }
@@ -310,12 +327,16 @@ pub async fn case_cedar_plan(
                 case: spec.name.clone(),
                 role: role.name.clone(),
                 bound: role.actor.is_some(),
-                types: role.actor.as_ref().map(|bound| {
-                    descendants(bound)
-                        .iter()
-                        .filter_map(|actor| actor_type(actor))
-                        .collect()
-                }),
+                types: role
+                    .actor
+                    .as_ref()
+                    .map(|bound| {
+                        descendants(bound)
+                            .iter()
+                            .filter_map(|actor| actor_type(actor))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             });
         }
         for item in &spec.items {
@@ -425,17 +446,20 @@ fn push_permits(
     }
 }
 
-/// The principal scopes performing `role` of `case` (`None` = any).
+/// The principal scopes performing `role` of `case`. FAIL CLOSED: an
+/// unknown role, or one binding no actor, has no scope — no permit.
 fn role_scopes(plan: &CaseCedarPlan, case: &str, role: &str) -> Vec<Option<String>> {
-    match plan
-        .performers
+    plan.performers
         .iter()
         .find(|performers| performers.case == case && performers.role == role)
-        .and_then(|performers| performers.types.as_ref())
-    {
-        None => vec![None],
-        Some(types) => types.iter().cloned().map(Some).collect(),
-    }
+        .map(|performers| performers.types.iter().cloned().map(Some).collect())
+        .unwrap_or_default()
+}
+
+/// A comment line's text: newlines folded so a name or reason can never
+/// end the comment and inject a policy.
+fn comment(text: &str) -> String {
+    text.replace(['\n', '\r'], " ")
 }
 
 /// Participation: performing any case role, or (via a separate permit)
@@ -506,7 +530,7 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
             .to_string(),
     ];
     for spec in specs {
-        out.push(format!("// case {}", spec.name));
+        out.push(format!("// case {}", comment(&spec.name)));
         let case_uid = uid("Cases::Case", &spec.name);
         let start_required: Vec<String> = spec.requires.iter().cloned().collect();
         push_permits(
@@ -550,6 +574,35 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
             }
         }
     }
+    out.push(
+        "// exercising a plan item's capabilities (a dispatched operation's launcher,\n\
+         // issue #877): per-instance `never_both` over `context.completed`"
+            .to_string(),
+    );
+    for (case, item, capabilities) in &plan.acts_with {
+        let task_uid = uid("Cases::Task", &format!("{case}/{item}"));
+        out.push(format!(
+            "permit(principal is Cases::Session, action == {}, resource == {task_uid});",
+            uid("Cases::Action", "exercise")
+        ));
+        for capability in capabilities {
+            let partners = plan.partners(capability);
+            if partners.is_empty() {
+                continue;
+            }
+            out.push(format!(
+                "@reason({})\nforbid(principal, action == {}, resource == {task_uid}) when {{ \
+                 context.completed.containsAny({}) }};",
+                lit(&format!(
+                    "separation of duties: the launching session exercised `{}` in this case \
+                     instance, which is `never_both` with `{capability}`",
+                    partners.join("`/`")
+                )),
+                uid("Cases::Action", "exercise"),
+                set(&partners),
+            ));
+        }
+    }
     let system = uid("Cases::System", SYSTEM_PRINCIPAL_ID);
     out.push(
         "// the System principal (issue #877): the authority a task runs with when no acting\n\
@@ -563,7 +616,10 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
                 "permit(principal == {system}, action == {}, resource == {task_uid});",
                 uid("Cases::Action", "invoke")
             )),
-            Some(reason) => out.push(format!("// not invoked by the System principal: {reason}")),
+            Some(reason) => out.push(format!(
+                "// not invoked by the System principal: {}",
+                comment(reason)
+            )),
         }
         out.push(format!(
             "permit(principal == {system}, action == {}, resource == {task_uid});",
@@ -582,18 +638,24 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
     text
 }
 
-/// The generated `src/cases/policies.cedar`: the upstream actor-policy sets
-/// (verbatim, block order) then the case-action policies.
-pub fn case_policy_file(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String {
-    let mut parts: Vec<String> = plan
+/// The generated `src/cases/actor_policies.cedar`: the upstream actor-policy
+/// sets, verbatim, block order — evaluated ONLY for capability holds.
+pub fn actor_policy_file(plan: &CaseCedarPlan) -> String {
+    let parts: Vec<String> = plan
         .upstream
         .iter()
         .map(|set| set.policies.trim_end().to_string())
         .collect();
-    parts.push(case_action_policies(plan, specs).trim_end().to_string());
     let mut text = parts.join("\n\n");
     text.push('\n');
     text
+}
+
+/// The generated `src/cases/case_policies.cedar`: the case-action policies —
+/// a SEPARATE policy set, so no actor-policy splice reaches a `Cases`
+/// action or the System principal.
+pub fn case_policy_file(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String {
+    case_action_policies(plan, specs)
 }
 
 #[cfg(test)]
@@ -611,7 +673,7 @@ mod tests {
                 case: "Desk".into(),
                 role: "clerk".into(),
                 bound: true,
-                types: Some(vec!["Desk::Agent".into(), "Desk::Lead".into()]),
+                types: vec!["Desk::Agent".into(), "Desk::Lead".into()],
             }],
             never_both: vec![vec!["Raise".into(), "Approve".into()]],
             system_tasks: vec![
@@ -677,8 +739,126 @@ mod tests {
             "permit(principal, action == Cases::Action::\"start_case\", resource == \
              Cases::Case::\"Desk\") when { context.held.contains(\"Raise\") };"
         ));
-        // A performer-less item: the unbound role admits everyone.
+        // A performer-less item: participation through the BOUND role.
         assert!(text.contains("resource == Cases::Item::\"Desk/Note\");"));
+        // FAIL CLOSED: the unbound role `anyone` admits nobody — no
+        // unscoped, unguarded permit on the item.
+        assert!(!text.contains(
+            "permit(principal, action in [Cases::Action::\"claim\", Cases::Action::\"start\", \
+             Cases::Action::\"complete\", Cases::Action::\"terminate\", \
+             Cases::Action::\"activate\", Cases::Action::\"plan\"], resource == \
+             Cases::Item::\"Desk/Note\");"
+        ));
+    }
+
+    #[test]
+    fn an_unknown_or_unbound_performer_role_fails_closed() {
+        let mut specs = specs();
+        specs[0].items[0].performer = Some("ghost".into());
+        let text = case_action_policies(&plan(), &specs);
+        assert!(!text.contains("resource == Cases::Item::\"Desk/Approve\") when { context.held"));
+        specs[0].items[0].performer = Some("anyone".into());
+        let text = case_action_policies(&plan(), &specs);
+        assert!(!text.contains("resource == Cases::Item::\"Desk/Approve\") when { context.held"));
+    }
+
+    #[test]
+    fn comments_fold_newlines() {
+        let mut plan = plan();
+        plan.system_tasks[0].invoke_refused =
+            Some("x\npermit(principal, action, resource);".into());
+        let text = case_action_policies(&plan, &specs());
+        assert!(!text.contains("\npermit(principal, action, resource);"));
+        assert!(text.contains("// not invoked by the System principal: x permit("));
+    }
+
+    #[test]
+    fn the_layers_are_separate_policy_files() {
+        let mut plan = plan();
+        plan.upstream = vec![CaseCedarPolicyNode {
+            block: "Desk".into(),
+            policies: "permit(principal, action, resource);\n".into(),
+        }];
+        // A verbatim splice lands ONLY in the actor file, never in the set
+        // the case verbs and the System principal are evaluated against.
+        assert!(actor_policy_file(&plan).contains("permit(principal, action, resource);"));
+        assert!(
+            !case_policy_file(&plan, &specs()).contains("permit(principal, action, resource);")
+        );
+    }
+
+    #[test]
+    fn a_launcher_exercise_carries_the_per_instance_forbid() {
+        let mut plan = plan();
+        plan.acts_with = vec![("Desk".into(), "Assess".into(), vec!["Approve".into()])];
+        let text = case_action_policies(&plan, &specs());
+        assert!(text.contains(
+            "permit(principal is Cases::Session, action == Cases::Action::\"exercise\", \
+             resource == Cases::Task::\"Desk/Assess\");"
+        ));
+        assert!(text.contains(
+            "forbid(principal, action == Cases::Action::\"exercise\", resource == \
+             Cases::Task::\"Desk/Assess\") when { context.completed.containsAny([\"Raise\"]) };"
+        ));
+    }
+
+    async fn plan_over(blocks: &[(&str, &str)]) -> CaseCedarPlan {
+        use codegraph_core::traits::GraphIngestor;
+        let engine = codegraph_core::mock::MockEngine::builder().build();
+        for (index, (block, policies)) in blocks.iter().enumerate() {
+            engine
+                .ingest_case_model(&codegraph_core::types::CaseModelGraph {
+                    source_path: format!("design{index}.ddd"),
+                    cases: vec![],
+                    decision_models: vec![],
+                    cedar_policies: vec![CaseCedarPolicyNode {
+                        block: block.to_string(),
+                        policies: policies.to_string(),
+                    }],
+                    cedar_refusal: None,
+                })
+                .await
+                .unwrap();
+        }
+        let authz = crate::profile::ApiKeyAuthz {
+            mode: crate::profile::ApiKeyMode::Bypass,
+            unmodified_grants: GrantSessionKind::Any,
+        };
+        case_cedar_plan(&engine, authz, &[], &CaseExecutorPlan::default())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_actors_block_named_cases_is_refused() {
+        let plan = plan_over(&[("Cases", "permit(principal, action, resource);")]).await;
+        assert!(
+            plan.refusal
+                .as_deref()
+                .is_some_and(|r| r.contains("`Cases`"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_block_declared_twice_with_different_content_is_refused() {
+        let same = plan_over(&[
+            ("Desk", "forbid(principal, action, resource);"),
+            ("Desk", "forbid(principal, action, resource);"),
+        ])
+        .await;
+        assert_eq!(same.refusal, None);
+        assert_eq!(same.upstream.len(), 1);
+        let differ = plan_over(&[
+            ("Desk", "permit(principal, action, resource);"),
+            ("Desk", "forbid(principal, action, resource);"),
+        ])
+        .await;
+        assert!(
+            differ
+                .refusal
+                .as_deref()
+                .is_some_and(|r| r.contains("declared by two policy files"))
+        );
     }
 
     #[test]

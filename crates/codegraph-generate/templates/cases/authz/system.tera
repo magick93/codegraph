@@ -22,10 +22,13 @@ impl SystemAction {
 
 /// May the case plane's System principal (no acting session) do `action`
 /// on `target` of `case` (a task for invoke/settle, a case-file item for
-/// case_file_update)? Only the enumerated permits in `policies.cedar`
-/// admit; everything else is Cedar's default deny, named.
+/// case_file_update)? Only the enumerated permits in `case_policies.cedar`
+/// admit; everything else is Cedar's default deny, named. Enforced today
+/// at the dispatcher (`invoke` before a launcher-less call, `settle` before
+/// a launcher-less completion); `CaseFileUpdate` is the seam the
+/// aggregate-trigger consumer (epic #872 C4) calls.
 pub fn authorize_system(action: SystemAction, case: &str, target: &str) -> Result<(), String> {
-    let policies = policy_set()?;
+    let policies = case_policy_set()?;
     let principal = entity_uid("Cases::System", SYSTEM_PRINCIPAL_ID)?;
     let resource = match action {
         SystemAction::CaseFileUpdate => entity_uid("Cases::CaseFile", &format!("{case}/{target}"))?,
@@ -54,4 +57,40 @@ pub fn authorize_system(action: SystemAction, case: &str, target: &str) -> Resul
         "the case plane's System principal is not permitted to {} `{case}.{target}`",
         action.as_str()
     ))
+}
+
+/// The per-instance `never_both` check for a task's launcher (issue #877):
+/// may the launcher EXERCISE the task's capabilities given what it (or any
+/// API key it created) already exercised in the instance? `Err` = the
+/// history could not be read (a transient failure — retry).
+pub async fn launcher_exercise(
+    runtime: &super::CaseRuntime,
+    row: &super::dispatch::DispatchRow,
+    case: &cmmn_core::runtime::CaseInstance,
+    launcher: &super::executor::TaskLauncher,
+    item: &str,
+) -> Result<Result<(), String>, String> {
+    if item_spec(&row.case_name, item).is_none_or(|spec| spec.acts_with.is_empty()) {
+        return Ok(Ok(()));
+    }
+    let repository = runtime.repository(row.tenant_id);
+    let instance_id = row.instance_id;
+    let actor = launcher.actor.clone();
+    let (history, owners) = tokio::task::spawn_blocking(move || {
+        let history = repository.history(instance_id)?;
+        let owners = repository.key_owners(&stamped_keys(&history, &actor))?;
+        Ok::<_, cmmn_engine::RepoError>((history, owners))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    let facts = CaseFacts::of_instance(
+        &row.case_name,
+        case,
+        &history,
+        &launcher.actor,
+        &owners,
+    );
+    let identity = sod_identity(&launcher.actor, &owners);
+    Ok(authorize_exercise(&identity, &row.case_name, item, &facts))
 }

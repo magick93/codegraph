@@ -1,20 +1,62 @@
-static POLICY_SET: OnceLock<Result<PolicySet, String>> = OnceLock::new();
+static ACTOR_POLICY_SET: OnceLock<Result<PolicySet, String>> = OnceLock::new();
+static CASE_POLICY_SET: OnceLock<Result<PolicySet, String>> = OnceLock::new();
 
-/// The parsed policy set (parsed once).
-pub fn policy_set() -> Result<&'static PolicySet, String> {
-    POLICY_SET
-        .get_or_init(|| {
-            PolicySet::from_str(POLICIES)
-                .map_err(|error| format!("policies.cedar does not parse: {error}"))
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+fn parse_once(
+    cell: &'static OnceLock<Result<PolicySet, String>>,
+    file: &str,
+    text: &str,
+) -> Result<&'static PolicySet, String> {
+    cell.get_or_init(|| {
+        PolicySet::from_str(text).map_err(|error| format!("{file} does not parse: {error}"))
+    })
+    .as_ref()
+    .map_err(Clone::clone)
 }
 
-/// FAIL FAST: `CaseRuntime::new` aborts boot when the embedded policy set
+/// The actor policy's set — evaluated ONLY for capability holds. Isolated
+/// from the case-action set, so nothing an actor policy splices verbatim
+/// (`cedar { … }`) can reach a `Cases` action or the System principal.
+pub fn actor_policy_set() -> Result<&'static PolicySet, String> {
+    parse_once(&ACTOR_POLICY_SET, "actor_policies.cedar", ACTOR_POLICIES)
+}
+
+/// The case-action set — evaluated ONLY for case verbs, exercised
+/// capabilities and the System principal.
+pub fn case_policy_set() -> Result<&'static PolicySet, String> {
+    parse_once(&CASE_POLICY_SET, "case_policies.cedar", CASE_POLICIES)
+}
+
+/// FAIL FAST: `CaseRuntime::new` aborts boot when an embedded policy set
 /// does not parse — never a silently open (or silently closed) gate.
 pub fn validate_policies() -> Result<(), String> {
-    policy_set().map(|_| ())
+    actor_policy_set()?;
+    case_policy_set().map(|_| ())
+}
+
+/// The separation-of-duties identity of a stamped actor: an API key
+/// resolves to the user who created it (`owners`), so a user and their own
+/// keys are ONE principal; a key with no recorded creator stays itself.
+pub fn sod_identity(actor: &str, owners: &BTreeMap<Uuid, Uuid>) -> String {
+    actor
+        .strip_prefix("api_key:")
+        .and_then(|key| Uuid::parse_str(key).ok())
+        .and_then(|key| owners.get(&key))
+        .map_or_else(|| actor.to_string(), |owner| format!("user:{owner}"))
+}
+
+/// The API keys stamped on `history` plus `actor`'s own — the keys whose
+/// owners [`sod_identity`] needs.
+pub fn stamped_keys(history: &[super::store::HistoryRow], actor: &str) -> Vec<Uuid> {
+    let mut keys: Vec<Uuid> = history
+        .iter()
+        .filter_map(|row| row.actor.as_deref())
+        .chain(std::iter::once(actor))
+        .filter_map(|stamped| stamped.strip_prefix("api_key:"))
+        .filter_map(|key| Uuid::parse_str(key).ok())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 /// The case facts a decision reads: the case file (the bound records) and
@@ -38,7 +80,8 @@ impl CaseFacts {
         }
     }
 
-    /// Facts of a stored instance, for `actor`: its case file, and every
+    /// Facts of a stored instance, for `actor` (compared by its
+    /// [`sod_identity`] under `owners`): its case file, and every
     /// capability `actor` exercised in it — read from the sentry history:
     /// STARTING the case exercises the case's `requires` (opening a refund
     /// desk IS raising the refund, CM3), and a `PlanItemCompleted` row
@@ -50,7 +93,9 @@ impl CaseFacts {
         instance: &cmmn_core::runtime::CaseInstance,
         history: &[super::store::HistoryRow],
         actor: &str,
+        owners: &BTreeMap<Uuid, Uuid>,
     ) -> Self {
+        let me = sod_identity(actor, owners);
         let case_file = instance
             .case_file
             .items
@@ -58,7 +103,11 @@ impl CaseFacts {
             .filter_map(|(id, item)| item.value.clone().map(|value| (id.0.clone(), value)))
             .collect();
         let mut completed = BTreeSet::new();
-        for row in history.iter().filter(|row| row.actor.as_deref() == Some(actor)) {
+        for row in history.iter().filter(|row| {
+            row.actor
+                .as_deref()
+                .is_some_and(|stamped| sod_identity(stamped, owners) == me)
+        }) {
             if row.detail.get("CaseStarted").is_some() {
                 if let Some(requires) = case_spec(case).and_then(|spec| spec.requires) {
                     completed.insert(requires.to_string());
@@ -216,15 +265,13 @@ fn holds(
     Ok(false)
 }
 
+/// FAIL CLOSED: an unknown role, or one binding no actor, is performed by
+/// nobody.
 fn role_performed(principal: &Principal, case: &str, role: &str) -> bool {
-    match PERFORMERS
+    PERFORMERS
         .iter()
         .find(|(c, r, _)| *c == case && *r == role)
-        .and_then(|(_, _, types)| *types)
-    {
-        None => true,
-        Some(types) => principal.types.iter().any(|ty| types.contains(&ty.as_str())),
-    }
+        .is_some_and(|(_, _, types)| principal.types.iter().any(|ty| types.contains(&ty.as_str())))
 }
 
 /// Why a decision denied.
@@ -247,13 +294,14 @@ pub fn decide(
     if principal.bypass {
         return Ok(());
     }
-    let policies = policy_set().map_err(Denial::Internal)?;
+    let actor_policies = actor_policy_set().map_err(Denial::Internal)?;
+    let policies = case_policy_set().map_err(Denial::Internal)?;
     let mut needed: Vec<&str> = Vec::new();
     needed.extend(case.requires);
     needed.extend(item.and_then(|item| item.requires));
     let mut held: Vec<&str> = Vec::new();
     for capability in needed.iter().copied() {
-        if holds(policies, principal, case.name, capability, facts).map_err(Denial::Internal)? {
+        if holds(actor_policies, principal, case.name, capability, facts).map_err(Denial::Internal)? {
             held.push(capability);
         }
     }
@@ -322,3 +370,40 @@ pub fn decide(
     ))
 }
 
+
+/// May the session identified `identity` (its [`sod_identity`]) EXERCISE
+/// the capabilities completing `item` of `case` exercises, given what it
+/// already exercised in the instance (`facts.completed`)? The per-instance
+/// `never_both` check a dispatched operation runs for its launcher before
+/// the call (issue #877); `Err` names the conflict.
+pub fn authorize_exercise(
+    identity: &str,
+    case: &str,
+    item: &str,
+    facts: &CaseFacts,
+) -> Result<(), String> {
+    let Some(spec) = item_spec(case, item) else {
+        return Err(format!("case `{case}` declares no plan item `{item}`"));
+    };
+    if spec.acts_with.is_empty() {
+        return Ok(());
+    }
+    let context = Context::from_json_value(
+        serde_json::json!({ "completed": facts.completed }),
+        None,
+    )
+    .map_err(|error| format!("context: {error}"))?;
+    let verdict = evaluate(
+        case_policy_set()?,
+        entity_uid("Cases::Session", identity)?,
+        entity_uid("Cases::Action", "exercise")?,
+        entity_uid("Cases::Task", &format!("{case}/{item}"))?,
+        context,
+        &Entities::empty(),
+    )?;
+    verdict.map_err(|reasons| {
+        reasons.into_iter().next().unwrap_or_else(|| {
+            format!("`{identity}` may not exercise `{case}.{item}`")
+        })
+    })
+}

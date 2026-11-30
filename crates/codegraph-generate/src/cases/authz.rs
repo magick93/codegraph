@@ -94,6 +94,16 @@ impl CaseAuthzPlan {
             || capability.is_none_or(|capability| self.role_admits(API_KEY_ROLE, capability))
     }
 
+    /// Whether an API-key session performs `role` of `case` (bypass: every
+    /// gate passes) — the hurl planner's role admission.
+    pub fn api_key_performs(&self, case: &str, role: &str) -> bool {
+        self.bypass
+            || self
+                .performs
+                .iter()
+                .any(|(session, c, r)| session == API_KEY_ROLE && c == case && r == role)
+    }
+
     /// Whether the Cedar gate DETERMINISTICALLY denies an API-key session a
     /// target requiring `capability` (issue #877, the hurl 403 legs): under
     /// `api_key_mode = "agent"`, the key holds no grant of it at all — not
@@ -169,10 +179,8 @@ pub async fn case_authz_plan(
     for case in cases {
         for role in &case.roles {
             let Some(bound) = &role.actor else {
-                // An unbound role is performed by every session.
-                for session in SESSION_ROLES.iter().chain([&API_KEY_ROLE]) {
-                    performs.insert((session.to_string(), case.name.clone(), role.name.clone()));
-                }
+                // FAIL CLOSED (issue #877): a role binding no actor is
+                // performed by nobody — the Cedar gate's own rule.
                 continue;
             };
             for session in SESSION_ROLES {
@@ -235,6 +243,59 @@ struct AuthzContext<'a> {
     system_principal: &'static str,
 }
 
+/// Whether `name` is safe inside a generated Rust string literal: the
+/// identifier/path alphabet the DSL produces — never a quote, backslash or
+/// newline.
+fn literal_safe(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '.' | '/' | '-' | ' '))
+}
+
+/// Every name `authz.tera` renders into a Rust string literal passes
+/// [`literal_safe`]; anything else is a named generation error, never an
+/// escaped-at-best literal.
+fn check_literal_names(
+    cedar: &super::cedar::CaseCedarPlan,
+    cases: &[CaseSpec],
+) -> Result<(), Error> {
+    let mut names: Vec<&str> = Vec::new();
+    for case in cases {
+        names.push(&case.name);
+        names.extend(case.requires.as_deref());
+        names.extend(case.roles.iter().map(|role| role.name.as_str()));
+        names.extend(case.case_file.iter().map(String::as_str));
+        for item in &case.items {
+            names.extend([item.item.as_str(), item.kind.as_str()]);
+            names.extend(item.performer.as_deref());
+            names.extend(item.requires.as_deref());
+        }
+    }
+    for (role, types) in cedar.role_types.iter().chain(&cedar.granted) {
+        names.push(role);
+        names.extend(types.iter().map(String::as_str));
+    }
+    for capability in &cedar.capabilities {
+        names.extend([
+            capability.name.as_str(),
+            capability.action_type.as_str(),
+            capability.resource_type.as_str(),
+        ]);
+    }
+    for record in &cedar.records {
+        names.extend(record.item.as_deref());
+    }
+    for performer in &cedar.performers {
+        names.extend(performer.types.iter().map(String::as_str));
+    }
+    match names.into_iter().find(|name| !literal_safe(name)) {
+        None => Ok(()),
+        Some(name) => Err(Error::Config(format!(
+            "case authorization: the name {name:?} cannot be rendered into the generated gate \
+             (only letters, digits, `_`, `:`, `.`, `/`, `-` and spaces)"
+        ))),
+    }
+}
+
 /// Render the generated `src/cases/authz.rs` (the Cedar gate, issue #877).
 pub fn case_authz_module(
     tera: &tera::Tera,
@@ -242,6 +303,7 @@ pub fn case_authz_module(
     cedar: &super::cedar::CaseCedarPlan,
     cases: &[CaseSpec],
 ) -> Result<String, Error> {
+    check_literal_names(cedar, cases)?;
     let items = cases
         .iter()
         .flat_map(|case| {
@@ -401,7 +463,7 @@ mod tests {
         let module = case_authz_module(&tera, &plan, &cedar, &specs()).unwrap();
         assert!(module.contains("name: \"Raise\",\n        action_type: \"Desk::Action\","));
         assert!(module.contains("conditional: true,"));
-        assert!(module.contains("include_str!(\"policies.cedar\")"));
+        assert!(module.contains("include_str!(\"case_policies.cedar\")"));
     }
 
     #[tokio::test]
@@ -425,5 +487,24 @@ mod tests {
         // Bypass stays: API-key sessions pass every gate.
         assert!(module.contains("pub const API_KEY_BYPASS: bool = true;"));
         assert!(plan.api_key_admits(Some("Approve")));
+    }
+
+    #[test]
+    fn a_name_unsafe_in_a_rust_literal_is_a_named_error() {
+        let mut specs = specs();
+        specs[0].items[0].item = "Refund\"); evil(\"".into();
+        let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
+        let error = case_authz_module(
+            &tera,
+            &CaseAuthzPlan::default(),
+            &crate::cases::cedar::CaseCedarPlan::default(),
+            &specs,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot be rendered into the generated gate")
+        );
     }
 }

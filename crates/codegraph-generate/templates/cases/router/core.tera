@@ -66,27 +66,7 @@ fn load(ctx: &CaseContext<'_>, case: &str, id: Uuid) -> Result<CaseInstance, App
     Ok(instance)
 }
 
-/// The Cedar facts of a stored instance for the acting session (issue
-/// #877): its case file, and — for item actions — the capabilities the
-/// session exercised completing earlier items, read from the sentry history
-/// (per-instance separation of duties).
-fn instance_facts(
-    ctx: &CaseContext<'_>,
-    case: &str,
-    id: Uuid,
-    instance: &CaseInstance,
-    with_history: bool,
-) -> Result<CaseFacts, AppError> {
-    let history = if with_history {
-        ctx.store
-            .history(ctx.info.organization_id, id)
-            .map_err(repo_error)?
-    } else {
-        Vec::new()
-    };
-    Ok(CaseFacts::of_instance(case, instance, &history, &ctx.actor()))
-}
-
+{% include "cases/router/apply.tera" %}
 /// The live instance of a plan item (repetition can instantiate a
 /// definition more than once), deterministically: a non-terminal instance
 /// the caller has claimed, else the first non-terminal one, else the first —
@@ -111,21 +91,6 @@ fn item_instance(
         .or_else(|| of_item().find(|plan_item| !plan_item.is_terminal()))
         .or_else(|| of_item().next())
         .map(|plan_item| plan_item.id.clone())
-}
-
-/// Apply one action under the acting session's stamp.
-fn apply(
-    ctx: &CaseContext<'_>,
-    case: &str,
-    id: Uuid,
-    stamp: CaseStamp,
-    action: CaseAction,
-) -> Result<CaseInstance, AppError> {
-    let (service, _repository) = ctx.executing_service(case, Some(stamp))?;
-    service
-        .apply_case(&CaseId::new(id.to_string()), action, Utc::now())
-        .map(|update| update.case)
-        .map_err(service_error)
 }
 
 fn view(ctx: &CaseContext<'_>, case: &str, instance: &CaseInstance) -> Result<CaseView, AppError> {
@@ -433,7 +398,7 @@ pub fn item_action_on(
         CaseVerb::Terminate => CaseAction::Terminate(target),
         _ => CaseAction::Start(target),
     };
-    let updated = apply(ctx, case, id, stamp, engine_action)?;
+    let updated = apply(ctx, case, instance, stamp, engine_action)?;
     view(ctx, case, &updated)
 }
 
@@ -474,7 +439,7 @@ pub fn plan_discretionary_on(
     let updated = apply(
         ctx,
         case,
-        id,
+        instance,
         ctx.stamp(CaseVerb::Plan),
         CaseAction::Plan {
             item: option.item,
