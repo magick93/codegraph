@@ -126,7 +126,7 @@ async fn service_and_decision_tasks_bind_to_generated_code() {
         "service: \"TicketService\"",
         "operation: \"raiseRefund\"",
         "record_item: \"ticket\"",
-        "params: &[(\"ticket\", \"ticket\")]",
+        "params: &[]",
         // The declared `throws` vocabulary maps back to the task's fault.
         "declared_errors: &[(\"NOT_FOUND\", \"NotFound\")]",
         "reference: \"RefundDecisions.AssessRefund\"",
@@ -208,8 +208,8 @@ async fn an_unbindable_service_task_is_a_named_pre_generation_refusal() {
     // capability, whose policy never reaches the graph here.
     let ddd = root.path().join("support.ddd");
     let source = read(&ddd).replace(
-        "boolean raiseRefund(Ticket ticket, int cents)",
-        "boolean raiseRefund(String ticketNo, int cents)",
+        case_runtime_support::RAISE_REFUND_DELEGATION,
+        case_runtime_support::RAISE_REFUND_VERBATIM,
     );
     std::fs::write(&ddd, source).unwrap();
     let error = run(root.path())
@@ -237,4 +237,100 @@ fn find_opt(output: &Path, suffix: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The planner's refusals over the fixture graph (the
+/// `ValidationPass::check_case_executors` source), so a pin can name the
+/// exact refusal instead of the driver's bare error count.
+async fn refusals(root: &Path) -> Vec<String> {
+    let engine = codegraph_grafeo::GrafeoEngine::in_memory().unwrap();
+    let config = codegraph_config::config::parse_domain_config(&root.join("domains.toml")).unwrap();
+    let mox = vec![root.join("lending.mox"), root.join("support.mox")];
+    let ddd = vec![root.join("lending.ddd"), root.join("support.ddd")];
+    codegraph::ingest::mox_ingest::ingest_mox_files(
+        &engine,
+        &engine,
+        &mox,
+        &config,
+        &config.defaults.type_suffix,
+    )
+    .await
+    .unwrap();
+    codegraph::ingest::ddd_ingest::ingest_ddd_files(&engine, &engine, &ddd, &config)
+        .await
+        .unwrap();
+    let mut names = codegraph::ingest::cmmn_ingest::OwnedCaseNames::new();
+    for file in &ddd {
+        let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(file).unwrap();
+        codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &compiled, &mut names)
+            .await
+            .unwrap();
+    }
+    codegraph::generate::cases::case_executor_refusals(
+        &engine,
+        &config,
+        &codegraph::generate::ddd::service_ops::BodyRenderContext::default(),
+    )
+    .await
+    .unwrap()
+}
+
+fn patched_fixture() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture(root.path());
+    case_runtime_support::patch_support_for_generation(root.path());
+    root
+}
+
+#[tokio::test]
+async fn the_generation_fixture_binds_every_task() {
+    let root = patched_fixture();
+    assert_eq!(refusals(root.path()).await, Vec::<String>::new());
+}
+
+/// A 501 seam is refused, never wired: a task bound to it would fault on
+/// every run.
+#[tokio::test]
+async fn a_seam_operation_is_a_named_refusal() {
+    let root = patched_fixture();
+    let ddd = root.path().join("support.ddd");
+    // Abstract (no delegation, no body) but signature-bound to `Ticket`, so
+    // the seam is the ONLY reason it cannot run.
+    let source = read(&ddd).replace(
+        case_runtime_support::RAISE_REFUND_DELEGATION,
+        "            boolean raiseRefund(Ticket ticket, int cents) throws NotFound;\n",
+    );
+    std::fs::write(&ddd, source).unwrap();
+    let refusals = refusals(root.path()).await;
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(
+        refusals[0].starts_with("case `RefundDesk` service task `AssessRefund`: operation `TicketService.raiseRefund` has no executable lowering (the route answers 501"),
+        "{refusals:?}"
+    );
+}
+
+/// An op of an entity whose route nests under a parent needs the parent id
+/// its `{op}_exec` callable takes — the case file carries none, so the task
+/// is refused at plan time (never an `{op}_exec` call with the wrong arity).
+#[tokio::test]
+async fn a_nested_child_entity_operation_is_a_named_refusal() {
+    let root = patched_fixture();
+    let config = root.path().join("domains.toml");
+    let text = read(&config);
+    std::fs::write(
+        &config,
+        format!(
+            "{text}\n[domains.support.entity_config.Ticket]\nrole = \"child\"\nparent = \"User\"\nparent_ref = \"assignee_id\"\n"
+        ),
+    )
+    .unwrap();
+    let refusals = refusals(root.path()).await;
+    assert!(
+        refusals.iter().any(|refusal| refusal.starts_with(
+            "case `RefundDesk` service task `AssessRefund`: operation `TicketService.raiseRefund` acts on an entity whose route nests under a parent"
+        )),
+        "{refusals:?}"
+    );
+    // The run refuses before any tree.
+    assert!(run(root.path()).await.is_err());
 }

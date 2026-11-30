@@ -9,6 +9,11 @@
 //! tenant; the scope policies treat a key-less session as tenancy-only,
 //! and the actor-policy gates evaluate the API-key arm — bypassed under
 //! `api_key_mode = "bypass"`, agent-admitting grants under `"agent"`).
+//!
+//! **Known gap (issue #877):** the system session is NOT the principal who
+//! launched the task, so a case task can run an operation its launcher could
+//! not call directly (a confused deputy). Running each op as the launching
+//! principal follows the actor-stamped case history (epic #872 B2).
 {% if operations | length == 0 %}#![allow(dead_code, unused_imports)]
 {% endif %}
 use axum::http::HeaderMap;

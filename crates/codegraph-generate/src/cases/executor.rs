@@ -212,16 +212,15 @@ pub async fn plan_case_executors(
 }
 
 /// The named refusals of [`plan_case_executors`] (the
-/// `ValidationPass::check_case_executors` source).
+/// `ValidationPass::check_case_executors` source). `body` must be the
+/// context generation plans with (topology and API-key modes included), so
+/// validation and generation refuse exactly the same tasks.
 pub async fn case_executor_refusals(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
+    body: &BodyRenderContext,
 ) -> Result<Vec<String>, GraphError> {
-    Ok(
-        plan_case_executors(db, config, &BodyRenderContext::default())
-            .await?
-            .refusals,
-    )
+    Ok(plan_case_executors(db, config, body).await?.refusals)
 }
 
 /// The service a resolved `executeRef` names: the last segment of the
@@ -375,10 +374,24 @@ enum RouteAddressing {
 }
 
 /// The route shape the handler template picks (`service_op.tera`): create
-/// and collection projection reads are collection-level; a child op needs
-/// the parent id the case file does not carry.
+/// and collection projection reads are collection-level; a child op, and
+/// any op of an entity whose route nests under a parent, needs the parent
+/// id(s) the case file does not carry (the `{op}_exec` callable takes
+/// `parent_id` and, at depth 2, the grandparent id); a 501 seam would
+/// fault on every run, so it is refused rather than wired.
 fn route_addressing(route: &ServiceOpRoute) -> RouteAddressing {
+    if route.render_facts.nested_child {
+        return RouteAddressing::Refused(
+            "acts on an entity whose route nests under a parent — its callable needs the \
+             parent id(s), which no case-file item supplies (recorded follow-up)"
+                .to_string(),
+        );
+    }
     match &route.execution {
+        ExecutionKind::Seam { reason } => RouteAddressing::Refused(format!(
+            "has no executable lowering (the route answers 501: {reason}) — a case task \
+             bound to it would fault on every run"
+        )),
         ExecutionKind::ChildOp { .. } => RouteAddressing::Refused(
             "is an aggregate child operation — its route needs the parent id, which no case-file \
              item supplies (recorded follow-up)"

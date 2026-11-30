@@ -18,28 +18,39 @@ use std::path::Path;
 ///   (`self.findById(ticketNo)`) and reads `TicketState.Resolved`, both
 ///   outside the #662 lowering subset, so the copy drops the op.
 ///
-/// - the case service tasks' operations must bind an entity for the case
-///   executor (issue #875): `raiseRefund` binds only through its
-///   `RaiseRefund` capability, whose `.actor` policy reaches the graph only
-///   through an `.ifml` import (a case's own `.actor` imports are not
-///   ingested), so the copy types its first parameter `Ticket ticket` (the
-///   signature binding — and the `ticket` case-file item supplies it); the
-///   lending `assess` would bind its FIRST class parameter
-///   (`FinancialStatements`, held by the multi-valued `financials`), so the
-///   copy puts `Borrower borrower` first. `raiseRefund` also declares
-///   `throws NotFound` so the declared-error fault mapping has
-///   a real binding to drive.
+/// - the case service tasks' operations must bind an entity AND lower to an
+///   executable route for the case executor (issue #875 — a 501 seam is a
+///   named refusal): the verbatim `raiseRefund` is abstract and binds only
+///   through its `RaiseRefund` capability, whose `.actor` policy reaches the
+///   graph only through an `.ifml` import (a case's own `.actor` imports are
+///   not ingested), so the copy makes it a `save` delegation on
+///   `TicketRepository` declaring `throws NotFound` (the declared-error
+///   fault mapping's real binding); the lending `assess` is abstract too, so
+///   the copy designs `Borrower` with a repository and makes `assess` its
+///   `findById` delegation.
 ///
 /// Generation runs over a copy with those resolved; the golden, ingest and
 /// hosting tests read the file verbatim. Recorded as follow-up gaps for the
 /// epic #872 MVP (B6), which must run `examples/support` as written.
+/// The verbatim `raiseRefund` declaration (abstract, capability-bound).
+pub const RAISE_REFUND_VERBATIM: &str = "            boolean raiseRefund(String ticketNo, int cents) capability RaiseRefund emits RefundRequested { refundCents = cents; };\n";
+
+/// The generation copy's `raiseRefund`: an executable `save` delegation.
+pub const RAISE_REFUND_DELEGATION: &str =
+    "            raiseRefund => TicketRepository.save throws NotFound;\n";
+
 pub fn patch_support_for_generation(root: &Path) {
     let lending = root.join("lending.ddd");
     let source = std::fs::read_to_string(&lending).unwrap();
-    let patched = source.replace(
-        "assess(FinancialStatements statements, Borrower borrower)",
-        "assess(Borrower borrower, FinancialStatements statements)",
-    );
+    let patched = source
+        .replace(
+            "            CreditAssessmentResult assess(FinancialStatements statements, Borrower borrower) capability AssessCredit emits FinancialStatementsReceived, LoanApplicationSubmitted;\n",
+            "            assess => BorrowerRepository.findById;\n",
+        )
+        .replace(
+            "        case \"lending.cmmn\";",
+            "        entity Borrower scaffold\n            repository BorrowerRepository {\n                findById;\n                findAll;\n                save;\n                delete;\n            }\n        case \"lending.cmmn\";",
+        );
     assert_ne!(patched, source, "the lending.ddd generation patch applies");
     std::fs::write(&lending, patched).unwrap();
 
@@ -55,14 +66,7 @@ pub fn patch_support_for_generation(root: &Path) {
             "            title;\n            state;",
         )
         .replace("            refundable = refundCents > 0;\n", "")
-        .replace(
-            "boolean raiseRefund(String ticketNo, int cents)",
-            "boolean raiseRefund(Ticket ticket, int cents)",
-        )
-        .replace(
-            "emits RefundRequested { refundCents = cents; };",
-            "emits RefundRequested { refundCents = cents; } throws NotFound;",
-        );
+        .replace(RAISE_REFUND_VERBATIM, RAISE_REFUND_DELEGATION);
     // `updateTicket`'s statement body (`self.findById(ticketNo)` and the
     // `TicketState.Resolved` enum read) is outside the #662 lowering subset.
     let start = patched

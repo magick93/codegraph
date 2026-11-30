@@ -205,6 +205,7 @@ pub struct AppState {
              postgres = {{ version = \"0.19\", features = [\"with-chrono-0_4\", \"with-uuid-1\", \"with-serde_json-1\"] }}\n\
              uuid = {{ version = \"1\", features = [\"v4\", \"serde\"] }}\n\
              chrono = {{ version = \"0.4\", features = [\"serde\"] }}\n\
+             serde = {{ version = \"1\", features = [\"derive\"] }}\n\
              serde_json = \"1\"\n\
              thiserror = \"2\"\n\
              tracing = \"0.1\"\n\

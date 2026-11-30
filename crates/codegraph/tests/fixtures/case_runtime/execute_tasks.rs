@@ -26,6 +26,9 @@ const TICKET: &str = "7d1a3f4e-2b6c-4d8e-9f01-23456789abcd";
 #[derive(Default)]
 struct InMemory {
     cases: Mutex<BTreeMap<String, (CaseInstance, u64)>>,
+    /// When set, the NEXT save answers a compare-and-swap conflict (another
+    /// writer moved the case).
+    conflict_once: std::sync::atomic::AtomicBool,
 }
 
 impl CaseRepository for InMemory {
@@ -39,6 +42,16 @@ impl CaseRepository for InMemory {
     }
 
     fn save(&self, case: &CaseInstance, expected: Option<u64>) -> Result<(), RepoError> {
+        if self
+            .conflict_once
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(RepoError::Conflict {
+                case_id: case.id.to_string(),
+                expected,
+                actual: expected.map(|sequence| sequence + 1),
+            });
+        }
         let mut cases = self.cases.lock().unwrap();
         let stored = cases.get(&case.id.0).map(|(_, sequence)| *sequence);
         if expected != stored {
@@ -154,7 +167,8 @@ fn a_service_task_completes_only_when_its_operation_succeeded() {
     };
     let call = executor::operation_call(&case, &target).expect("the case file supplies the call");
     assert_eq!(call.record_id.map(|id| id.to_string()).as_deref(), Some(TICKET));
-    assert!(call.body.as_ref().is_some_and(|body| body.get("ticket").is_some()));
+    // The `save` delegation declares no parameters: no body.
+    assert_eq!(call.body, None);
 
     // The op committed → settle: the task completes, the decision launches.
     let OperationVerdict::Settle(outcome) = executor::operation_verdict(&target, Ok(())) else {
@@ -167,7 +181,7 @@ fn a_service_task_completes_only_when_its_operation_succeeded() {
             Arc::clone(&buffer),
             &case_id,
             &pending.plan_item_instance,
-            move |_| outcome,
+            move |_| outcome.clone(),
         )
         .expect("the settle saves");
     let Settlement::Settled { case, fault_sequence } = settled else {
@@ -245,7 +259,7 @@ fn a_declared_error_faults_the_task_with_the_declared_name() {
             Arc::clone(&buffer),
             &case_id,
             &pending.plan_item_instance,
-            move |_| outcome,
+            move |_| outcome.clone(),
         )
         .expect("the fault saves")
     else {
@@ -310,4 +324,69 @@ fn a_decision_task_writes_its_outcome_to_the_case_file() {
     // and 2500 cents (≤ 5000, the desk's table row 1) — eligible without
     // finance approval.
     assert_eq!(assessment, &serde_json::json!("approved at the desk"));
+}
+
+/// A compare-and-swap conflict on the settle save reloads the case and
+/// re-applies the SAME outcome (the operation is never re-invoked): the
+/// outcome closure runs once per attempt and the task still completes.
+#[test]
+fn a_settle_conflict_reloads_and_reapplies_the_outcome() {
+    let runtime = CaseRuntime::new("postgres://unused").expect("definitions and models load");
+    let repository = Arc::new(InMemory::default());
+    let buffer: Arc<DispatchBuffer> = Arc::default();
+    let (case_id, _service) = launch_assessment(&runtime, &repository, &buffer);
+    let pending = only_pending(&buffer, "support.TicketService.raiseRefund");
+    repository
+        .conflict_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let applied = std::sync::atomic::AtomicUsize::new(0);
+    let settled = runtime
+        .settle_with(
+            "RefundDesk",
+            repository.as_ref(),
+            Arc::clone(&buffer),
+            &case_id,
+            &pending.plan_item_instance,
+            |_| {
+                applied.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                TaskOutcome::Completed { outputs: Vec::new() }
+            },
+        )
+        .expect("the conflict is absorbed");
+    let Settlement::Settled { case, .. } = settled else {
+        panic!("an active task settles");
+    };
+    assert_eq!(state(&case, "AssessRefund"), PlanItemState::Completed);
+    assert_eq!(
+        applied.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the stored outcome is re-applied over the reloaded case"
+    );
+}
+
+/// The outcome round-trips through the outbox's JSON column.
+#[test]
+fn the_outcome_round_trips_through_its_stored_json() {
+    for outcome in [
+        TaskOutcome::Completed {
+            outputs: vec![("assessment".to_string(), serde_json::json!("ok"))],
+        },
+        TaskOutcome::Faulted {
+            error: "NotFound".to_string(),
+            message: "gone".to_string(),
+            declared: true,
+        },
+    ] {
+        let value = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(serde_json::from_value::<TaskOutcome>(value).unwrap(), outcome);
+    }
+}
+
+#[test]
+fn backoff_is_exponential_and_capped() {
+    use case_runtime_plane::cases::dispatch::{BACKOFF_MAX_SECS, backoff_secs};
+    assert_eq!(backoff_secs(1), 5);
+    assert_eq!(backoff_secs(2), 10);
+    assert_eq!(backoff_secs(3), 20);
+    assert_eq!(backoff_secs(40), BACKOFF_MAX_SECS);
 }

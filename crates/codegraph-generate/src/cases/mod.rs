@@ -289,7 +289,10 @@ mod tests {
     /// Postgres `service` (the private `engine` lookup it replaces is gone);
     /// `repository.rs` gains the optional dispatch buffer, its builder, and
     /// the outbox insert inside the save transaction; the migration gains
-    /// the appended `platform.case_task_dispatch` block.
+    /// the appended `platform.case_task_dispatch` block (its B3-review
+    /// revision adds the `outcome`/`next_attempt_at` columns and the due
+    /// index; `mod.rs` adds `record_outcome` and the conflict-retrying,
+    /// claim-fenced settle/finish signatures).
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -311,7 +314,7 @@ mod tests {
         );
     }
 
-    const PRE_SPLIT_MODULE_HASH: &str = "f7a018690a845555";
+    const PRE_SPLIT_MODULE_HASH: &str = "d59a3ac935636c24";
     const PRE_SPLIT_REPOSITORY_HASH: &str = "81a878877379a84c";
-    const PRE_SPLIT_MIGRATION_HASH: &str = "e4b1bfdf345d9b21";
+    const PRE_SPLIT_MIGRATION_HASH: &str = "f3911de6eb761e52";
 }

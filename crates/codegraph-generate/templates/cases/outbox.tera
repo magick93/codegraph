@@ -3,24 +3,38 @@
 //!
 //! [`insert_dispatches`] runs INSIDE the case store's save transaction (the
 //! launches and the case state that activated them commit together);
-//! [`claim`] and [`finish`] are the dispatcher's own short transactions.
+//! [`claim`], [`record_outcome`] and [`finish`] are the dispatcher's own
+//! short transactions. Every post-claim write is FENCED on the claim
+//! (`claimed_at` + `attempts`): a dispatcher whose claim was reclaimed can
+//! never overwrite the row's newer state.
+//!
+//! Row lifecycle: `pending` (launched, or a transient failure backing off)
+//! → `running` (claimed) → `committed` (the operation's outcome is stored;
+//! the settle failed and is retried FROM the stored outcome) → `completed`
+//! / `faulted` / `settled` (terminal; `settled` = the task was no longer
+//! active).
 
 use postgres::Transaction;
 use uuid::Uuid;
 
-use super::dispatch::{DispatchRow, DispatchStatus, STALE_CLAIM_SECS};
-use super::executor::PendingDispatch;
+use super::dispatch::{DispatchRow, DispatchStatus, STALE_CLAIM_SECS, backoff_secs};
+use super::executor::{PendingDispatch, TaskOutcome};
 
-/// Write launched tasks as outbox rows (idempotent on the key).
+/// Write launched tasks as outbox rows (idempotent on the key). A case id
+/// that is not a uuid is a hard error — the store never silently drops a
+/// launch.
 pub fn insert_dispatches(
     tx: &mut Transaction<'_>,
     tenant_id: Uuid,
     pending: &[PendingDispatch],
-) -> Result<(), postgres::Error> {
+) -> Result<(), String> {
     for dispatch in pending {
-        let Ok(instance_id) = Uuid::parse_str(&dispatch.case_id.0) else {
-            continue;
-        };
+        let instance_id = Uuid::parse_str(&dispatch.case_id.0).map_err(|error| {
+            format!(
+                "case id `{}` of launched task `{}` is not a uuid: {error}",
+                dispatch.case_id, dispatch.plan_item_instance
+            )
+        })?;
         tx.execute(
             "INSERT INTO platform.case_task_dispatch \
                (instance_id, plan_item_instance, tenant_id, case_name, reference) \
@@ -33,27 +47,29 @@ pub fn insert_dispatches(
                 &dispatch.case,
                 &dispatch.reference,
             ],
-        )?;
+        )
+        .map_err(|error| format!("insert dispatch: {error}"))?;
     }
     Ok(())
 }
 
-/// Claim up to `limit` pending (or stale `running`) rows.
+/// Claim up to `limit` due rows: `pending`/`committed` whose backoff has
+/// elapsed, or a `running` claim older than [`STALE_CLAIM_SECS`].
 pub fn claim(database_url: &str, limit: i64) -> Result<Vec<DispatchRow>, postgres::Error> {
     let mut client = postgres::Client::connect(database_url, postgres::NoTls)?;
     let mut tx = client.transaction()?;
     let rows = tx.query(
         "UPDATE platform.case_task_dispatch d \
-            SET status = 'running', attempts = d.attempts + 1, claimed_at = now() \
+            SET status = 'running', attempts = d.attempts + 1, claimed_at = clock_timestamp() \
           WHERE (d.instance_id, d.plan_item_instance) IN ( \
               SELECT instance_id, plan_item_instance FROM platform.case_task_dispatch \
-               WHERE status = 'pending' \
+               WHERE (status IN ('pending', 'committed') AND next_attempt_at <= now()) \
                   OR (status = 'running' AND claimed_at < now() - make_interval(secs => $2)) \
                ORDER BY created_at \
                LIMIT $1 \
                FOR UPDATE SKIP LOCKED) \
          RETURNING d.tenant_id, d.case_name, d.instance_id, d.plan_item_instance, \
-                   d.reference, d.attempts",
+                   d.reference, d.attempts, d.claimed_at, d.outcome",
         &[&limit, &(STALE_CLAIM_SECS as f64)],
     )?;
     tx.commit()?;
@@ -66,16 +82,49 @@ pub fn claim(database_url: &str, limit: i64) -> Result<Vec<DispatchRow>, postgre
             plan_item_instance: row.get(3),
             reference: row.get(4),
             attempts: row.get(5),
+            claimed_at: row.get(6),
+            // An unreadable stored outcome is treated as none: the task is
+            // then re-run only if it is still active (logged by the caller).
+            outcome: row
+                .get::<_, Option<serde_json::Value>>(7)
+                .and_then(|value| serde_json::from_value::<TaskOutcome>(value).ok()),
         })
         .collect())
 }
 
-/// Record how a claimed dispatch ended (a retry releases it to `pending`).
+/// Store a committed operation's outcome on the claimed row (fenced).
+/// Returns whether the claim still owned the row.
+pub fn record_outcome(
+    database_url: &str,
+    row: &DispatchRow,
+    outcome: &TaskOutcome,
+) -> Result<bool, postgres::Error> {
+    let value = serde_json::to_value(outcome).unwrap_or(serde_json::Value::Null);
+    let mut client = postgres::Client::connect(database_url, postgres::NoTls)?;
+    let updated = client.execute(
+        "UPDATE platform.case_task_dispatch SET outcome = $5 \
+          WHERE instance_id = $1 AND plan_item_instance = $2 \
+            AND claimed_at = $3 AND attempts = $4",
+        &[
+            &row.instance_id,
+            &row.plan_item_instance,
+            &row.claimed_at,
+            &row.attempts,
+            &value,
+        ],
+    )?;
+    Ok(updated == 1)
+}
+
+/// Record how a claimed dispatch ended (fenced on the claim). A transient
+/// failure returns the row to `pending`, a failed settle of a stored
+/// outcome to `committed` — both after an exponential backoff. Returns
+/// whether the claim still owned the row.
 pub fn finish(
     database_url: &str,
     row: &DispatchRow,
     status: &DispatchStatus,
-) -> Result<(), postgres::Error> {
+) -> Result<bool, postgres::Error> {
     let (state, error_name, error_message, sequence): (&str, Option<&str>, Option<&str>, Option<i64>) =
         match status {
             DispatchStatus::Completed => ("completed", None, None, None),
@@ -91,21 +140,30 @@ pub fn finish(
                 sequence.map(|sequence| sequence as i64),
             ),
             DispatchStatus::Retry(reason) => ("pending", None, Some(reason.as_str()), None),
+            DispatchStatus::SettleRetry(reason) => {
+                ("committed", None, Some(reason.as_str()), None)
+            }
         };
+    let delay = backoff_secs(row.attempts) as f64;
     let mut client = postgres::Client::connect(database_url, postgres::NoTls)?;
-    client.execute(
+    let updated = client.execute(
         "UPDATE platform.case_task_dispatch \
-            SET status = $3, error_name = $4, error_message = $5, fault_sequence = $6, \
-                finished_at = CASE WHEN $3 = 'pending' THEN NULL ELSE now() END \
-          WHERE instance_id = $1 AND plan_item_instance = $2",
+            SET status = $5, error_name = $6, error_message = $7, fault_sequence = $8, \
+                next_attempt_at = now() + make_interval(secs => $9), \
+                finished_at = CASE WHEN $5 IN ('pending', 'committed') THEN NULL ELSE now() END \
+          WHERE instance_id = $1 AND plan_item_instance = $2 \
+            AND claimed_at = $3 AND attempts = $4",
         &[
             &row.instance_id,
             &row.plan_item_instance,
+            &row.claimed_at,
+            &row.attempts,
             &state,
             &error_name,
             &error_message,
             &sequence,
+            &delay,
         ],
     )?;
-    Ok(())
+    Ok(updated == 1)
 }

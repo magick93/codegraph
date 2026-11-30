@@ -30,8 +30,8 @@ use cmmn_core::definition::TaskCompositionKind;
 use cmmn_core::ids::{CaseFileItemId, CaseId, PlanItemInstanceId};
 use cmmn_core::runtime::{CaseFileItemState, CaseInstance, PlanItemState};
 use cmmn_engine::{
-    CaseAction, CaseEngine, CaseRepository, ServiceError, TaskExecutionError, TaskExecutor,
-    TaskRequest, TaskResult,
+    CaseAction, CaseEngine, CaseRepository, RepoError, ServiceError, TaskExecutionError,
+    TaskExecutor, TaskRequest, TaskResult,
 };
 
 /// How a bound operation's route is addressed.
@@ -227,8 +227,12 @@ pub fn with_task_executors(
         .with_task_executor(TaskCompositionKind::Decision, executor)
 }
 
-/// A finished task's outcome.
-#[derive(Debug, Clone, PartialEq)]
+/// A finished task's outcome. Serialized onto the outbox row the moment the
+/// operation commits (`case_task_dispatch.outcome`), so a settle that fails
+/// — or a crash before it — settles from the STORED outcome and never
+/// re-runs the operation.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskOutcome {
     /// The task completed; `outputs` are written to the named case-file
     /// items before the completion.
@@ -395,73 +399,4 @@ pub fn decision_outputs(
     }
 }
 
-/// The result of [`settle`].
-#[derive(Debug, Clone)]
-pub enum Settlement {
-    /// The outcome was applied and saved.
-    Settled {
-        /// The saved case.
-        case: CaseInstance,
-        /// The history sequence of the fault, when the task faulted (the
-        /// event the recorded error name belongs to).
-        fault_sequence: Option<u64>,
-    },
-    /// The task is no longer `Active` (already settled, or terminated by
-    /// the case) — nothing to do (idempotent re-dispatch).
-    AlreadySettled,
-}
-
-/// Settle a launched task: load the case, compute the outcome against it,
-/// apply the output writes and `Complete` (or `Fault`) through the engine,
-/// and save ONCE (compare-and-swap on the loaded sequence). `engine` must
-/// carry the case's task executors and `repository` the same dispatch
-/// buffer, so tasks the completion activates are enqueued in this save.
-pub fn settle(
-    engine: &CaseEngine,
-    repository: &dyn CaseRepository,
-    case_id: &CaseId,
-    instance: &PlanItemInstanceId,
-    outcome: impl FnOnce(&CaseInstance) -> TaskOutcome,
-    at: DateTime<Utc>,
-) -> Result<Settlement, ServiceError> {
-    let Some(mut case) = repository.load(case_id)? else {
-        return Err(ServiceError::CaseNotFound {
-            case_id: case_id.to_string(),
-        });
-    };
-    let active = case
-        .plan_item(instance)
-        .is_some_and(|item| item.state() == PlanItemState::Active);
-    if !active {
-        return Ok(Settlement::AlreadySettled);
-    }
-    let expected = case.history().len() as u64;
-    let mut fault_sequence = None;
-    match outcome(&case) {
-        TaskOutcome::Completed { outputs } => {
-            for (item, value) in outputs {
-                let id = CaseFileItemId::new(item);
-                let exists = case
-                    .case_file
-                    .item(&id)
-                    .is_some_and(|instance| instance.state().is_some());
-                let action = if exists {
-                    CaseAction::CaseFileUpdate(id, Some(value))
-                } else {
-                    CaseAction::CaseFileCreate(id, Some(value))
-                };
-                engine.apply(&mut case, action, at)?;
-            }
-            engine.apply(&mut case, CaseAction::Complete(instance.clone()), at)?;
-        }
-        TaskOutcome::Faulted { .. } => {
-            fault_sequence = Some(case.history().len() as u64);
-            engine.apply(&mut case, CaseAction::Fault(instance.clone()), at)?;
-        }
-    }
-    repository.save(&case, Some(expected))?;
-    Ok(Settlement::Settled {
-        case,
-        fault_sequence,
-    })
-}
+{% include "cases/executor/settle.tera" %}

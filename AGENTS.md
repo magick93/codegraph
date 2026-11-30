@@ -2825,29 +2825,51 @@ its owning design.
     `CaseTaskExecutor` therefore answers `completed = false` ("launched")
     and records a `PendingDispatch`; the store writes it as a
     `platform.case_task_dispatch` OUTBOX row in the SAME CAS save that
-    activated the task (`PgCaseRepository::with_dispatch_buffer`). A tokio
-    dispatcher (`cases::dispatch::spawn`, started by `server.rs`) claims the
-    row (`FOR UPDATE SKIP LOCKED`, stale `running` claims reclaimed after
-    300 s), awaits the bound op in-process, then `executor::settle`s the
-    task — output writes + `Complete` (or `Fault`) through the engine and ONE
-    CAS save — in a SEPARATE transaction. **A task completes only after its
-    operation committed.** Idempotent on `(instance, plan_item_instance)`:
-    the outbox key is unique and settling a non-`Active` task is a no-op; a
-    crash between the op's commit and the settle re-runs the op
-    (at-least-once). Undeclared 5xx results retry (5 attempts, then
-    `RetriesExhausted` fault). The outbox is a system surface (no tenant
-    RLS); the op and the settle run under the row's tenant.
+    activated the task (`PgCaseRepository::with_dispatch_buffer`; a non-uuid
+    case id is a hard store error, never a dropped launch). A tokio
+    dispatcher (`cases::dispatch::spawn`, started by `server.rs`) claims due
+    rows (`FOR UPDATE SKIP LOCKED`; `next_attempt_at` backoff; stale
+    `running` claims reclaimed after 300 s), awaits the bound op in-process,
+    then settles the task — output writes + `Complete` (or `Fault`) through
+    the engine and ONE CAS save — in a SEPARATE transaction. **A task
+    completes only after its operation committed.** The settle is
+    exactly-once, the op at-least-once:
+    - nothing runs unless the plan item is still `Active` (a stale reclaim,
+      another replica's settle, or a task the case terminated while pending
+      returns `settled` without re-running a committed op — both arms);
+    - the op's outcome is STORED on the row (`outcome` JSONB, status
+      `committed`) the moment it returns, before the settle: a failed settle
+      or a crash settles from the stored outcome on the next claim and never
+      re-runs the op; a CAS `Conflict` reloads the case and re-applies the
+      same outcome (`executor::settle_retrying`, 3 attempts);
+    - an exhausted budget (`attempts > 5`) faults `RetriesExhausted` WITHOUT
+      running, through the same stored-outcome path (an exhaust-settle
+      failure cannot loop back to the op); transient failures (undeclared
+      5xx, store errors) back off exponentially (5 s doubling, 300 s cap);
+    - every write after the claim (`record_outcome`, `finish`) is fenced on
+      `claimed_at` + `attempts`; a failed `finish` is logged and the batch
+      continues (the claim goes stale and is reclaimed).
+
+    The one re-run window left is a crash between the op's commit and its
+    outcome being stored. The outbox is a system surface (no tenant RLS);
+    the op and the settle run under the row's tenant.
   - **The op callable**: every service-op handler's body is extracted into
     `pub async fn service_op_{snake}_exec(state, api_key_info, headers,
     <path ids>, body)` and the axum handler is a thin wrapper
     (`templates/api/handler/service_op.tera`, the `exec_*` strings on
-    `PathExtractors`). The dispatcher calls it as the case plane's SYSTEM
-    session (an API-key-shaped principal with a nil key id — tenancy-only
-    scope policies; the actor-policy gates evaluate the API-key arm).
-    `executeRef` resolves to the route through `routes_for_entity`; the
-    record of an item-addressed route is the ONE single-valued case-file
-    item whose class resolves to the bound entity; the body carries the
-    case-file items named like the op's parameters.
+    `PathExtractors`, now `api/handler/path_extractors.rs`). `executeRef`
+    resolves to the route through `routes_for_entity`; the record of an
+    item-addressed route is the ONE single-valued case-file item whose class
+    resolves to the bound entity; the body carries the case-file items named
+    like the op's parameters.
+  - **Known gap — the principal (#877).** The dispatcher calls `_exec` as
+    the case plane's SYSTEM session for the row's tenant (an API-key-shaped
+    principal with a nil key id: tenancy-only scope policies; the
+    actor-policy gates evaluate the API-key arm — bypassed under
+    `api_key_mode = "bypass"`), NOT as the principal who launched the task.
+    A case task can therefore run an operation its launcher could not call
+    directly (a confused deputy). Running each op as the launching principal
+    follows epic #872 B2's actor-stamped history.
   - **Throws → Fault**: a failed call whose envelope code is in the op's
     `throws` (prelude `NOT_FOUND`/`CONFLICT`, declared variants via
     `ddd::errors::declared_error_defs`) faults the task with the DECLARED
@@ -2857,48 +2879,68 @@ its owning design.
   - **Decision tasks**: the case's gathered `.dmn` models (+ `logic table`
     markdown) now ride the graph (`CaseModelGraph.decision_models`, plan
     item `decision_inputs`/`decision_outputs`/`decision_model`;
-    **`GRAPH_FORMAT_VERSION` 18 → 19**) and embed under
+    **`GRAPH_FORMAT_VERSION` 18 → 19**; an unreadable model or table is a
+    hard ingest error naming the file) and embed under
     `src/cases/decisions/`, pinned to the `invokesRef` contract; the
     generated app gains `phero-ir` + `phero-backend-dmn` (the dsntk fork)
     only when a decision task exists, and `CaseRuntime::new` builds every
     engine at boot (fail fast). Because the lowering emits NO input/output
     mappings, the executor cannot see the case file inline, so decisions
     ride the same outbox: the dispatcher evaluates the service against the
-    loaded case file (`inputs` items by name) and writes the result to the
+    case file loaded at settle time (`inputs` items by name; re-evaluated on
+    a conflict reload — no side effect) and writes the result to the
     `outputs` items (a single output takes the whole value) plus the
-    completion in ONE save (recorded upstream gap: lower
-    `DecisionTaskBinding.inputs/outputs` to engine mappings, then the
-    evaluation can move inline).
+    completion in ONE save.
   - **Pre-generation refusals** (`ValidationPass::check_case_executors`,
-    check `case_executor`, Error): no `executeRef`/`invokesRef`; an op not
-    in the design graph, `protected`, binding no entity, or emitting no
-    route; an aggregate child op (needs a parent id); an item-addressed op
-    with zero, several, or a multi-valued case-file item holding its
-    record; an unresolvable `throws` entry; a decision model not gathered or
-    an input/output naming no case-file item. Skipped under workers (the
-    plane is not emitted).
-  - **Known gaps (fixtures)**: a capability-bound op binds an entity only
-    when its `.actor` policy reaches the graph (through an `.ifml` import —
-    a case's own `.actor` imports are not ingested), so the generation copy
-    of `support.ddd` types `raiseRefund(Ticket ticket, …)` (and adds
-    `throws NotFound`); the lending copy puts `Borrower` first in `assess`.
-    Non-`auto` process tasks land `Enabled`: their activation (B2's
-    `activate` route) is what launches them.
+    check `case_executor`, Error; planned with the generation route context
+    — topology and API-key modes from the run's options): no
+    `executeRef`/`invokesRef`; an op not in the design graph, `protected`,
+    binding no entity, or emitting no route; a 501 seam (abstract /
+    unlowerable op — it would fault on every run); an aggregate child op, or
+    ANY op of an entity whose route nests under a parent (the `_exec`
+    callable takes the parent/grandparent ids, which no case-file item
+    supplies); an item-addressed op with zero, several, or a multi-valued
+    case-file item holding its record; an unresolvable `throws` entry; a
+    decision model not gathered or an input/output naming no case-file
+    item. Skipped under workers (the plane is not emitted).
+  - **Known gaps (fixtures)**: the verbatim support/lending service ops are
+    abstract (501 seams) and capability-bound (a capability's `.actor`
+    policy reaches the graph only through an `.ifml` import — a case's own
+    `.actor` imports are not ingested), so the generation copies make
+    `raiseRefund` a `TicketRepository.save` delegation (`throws NotFound`)
+    and design `Borrower` with a repository so `assess` delegates to
+    `findById` (`tests/case_runtime_support`). Non-`auto` process tasks
+    land `Enabled`: their activation (B2's `activate` route) is what
+    launches them.
   - **Gates**: `cargo test -p codegraph --test case_executor_tests` (node-
     free: the binding table, the `_exec` calls, the embedded model, the
-    outbox + dispatcher wiring, the named refusal) + `--test
-    case_runtime_compile_tests` (the scratch crate now runs
+    outbox + dispatcher wiring, and the planner's refusals over the fixture
+    graph — none for the generation copy, a named one for a 501 seam and
+    for a nested child entity's op, the driver refusal for an unbindable
+    op) + `--test case_runtime_compile_tests` (the scratch crate runs
     `tests/fixtures/case_runtime/execute_tasks.rs` over the real engine +
     dsntk: a launch that completes only on settle, idempotent re-settle, a
-    declared `NotFound` fault with its history sequence, and the decision's
-    "approved at the desk" outcome written to `assessment`) + `--test
-    service_ops_compile_gate -- --ignored
+    CAS conflict reloaded and re-applied, the stored-outcome JSON
+    round-trip, the backoff curve, a declared `NotFound` fault with its
+    history sequence, and the decision's "approved at the desk" outcome
+    written to `assessment`) + `--test service_ops_compile_gate -- --ignored
     generated_app_with_case_executors_compiles` (the whole app, operation
     seam against the real handlers; its first run caught `main.tera`
     declaring `mod cases;` only in the admin-CLI branch — the binary
     re-declares the module tree, so every CLI-less case app failed E0433;
     fixed) + `handler_matrix_tests` (re-blessed: the `_exec` extraction is
     a pure insertion in the three service-op permutations).
+  - **Upstream gaps (recorded for pherolang)**: the reference lowering
+    emits decision tasks as `Process` compositions with `mappings: []` —
+    lowering `DecisionTaskBinding.inputs/outputs` to engine mappings would
+    let the evaluation move inline into the executor; service tasks carry
+    no input mapping either, so an op's body is assembled by matching its
+    parameter names to case-file item names (a codegraph convention, not a
+    modeled mapping). Codegraph-side: application-scope `.ddd` errors fold
+    only into domains named like a hosting module (`desk` ≠ `support`), so
+    a declared `TicketAlreadyResolved` is unreachable from the support
+    domain's `throws`; a live Postgres round-trip of the outbox/dispatcher
+    is a recorded follow-up (the SQL is emission-pinned).
 - **Deferred (recorded)**: C2, C4–C9 (case API/worklist,
   lifecycle events, enforced authorization, deployment projection, audit,
   scenario tests, instance versioning); `.dmn` graph ingest (#671); `.ddd`

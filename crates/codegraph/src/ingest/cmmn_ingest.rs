@@ -305,8 +305,8 @@ fn link_decision_models(
 /// The gathered decision models as graph nodes (issue #875): the compiled
 /// `DmnModel` JSON plus every `logic table "<path>"` markdown, read
 /// relative to the `.dmn` file and keyed by the path AS WRITTEN (the key
-/// `DecisionEngine::new` resolves tables by). An unreadable table is a hard
-/// error naming the model — an embedded decision model missing its table
+/// `DecisionEngine::new` resolves tables by). An unreadable model or table
+/// is a hard error naming the file — an embedded decision model missing its table
 /// would only fail at the generated app's boot.
 fn decision_model_nodes(
     design: &str,
@@ -318,7 +318,10 @@ fn decision_model_nodes(
             file: design.to_string(),
             reason: format!("decision model '{key}' cannot be serialized: {error}"),
         })?;
-        let source = std::fs::read_to_string(key).unwrap_or_default();
+        let source = std::fs::read_to_string(key).map_err(|error| Error::CmmnModel {
+            file: design.to_string(),
+            reason: format!("decision model '{key}' cannot be re-read for its tables: {error}"),
+        })?;
         let dmn_dir = parent_dir(Path::new(key)).to_path_buf();
         let mut tables = Vec::new();
         for path in scan_dmn_tables(&source) {

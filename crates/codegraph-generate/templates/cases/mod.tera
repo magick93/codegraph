@@ -188,7 +188,8 @@ impl CaseRuntime {
     }
 
     /// Settle a launched task over ANY repository (issue #875, see
-    /// [`executor::settle`]): tasks the completion launches go to `buffer`.
+    /// [`executor::settle_retrying`]): tasks the completion launches go to
+    /// `buffer`; a compare-and-swap conflict reloads and re-applies `outcome`.
     pub fn settle_with(
         &self,
         case: &str,
@@ -196,10 +197,10 @@ impl CaseRuntime {
         buffer: Arc<executor::DispatchBuffer>,
         case_id: &CaseId,
         instance: &cmmn_core::ids::PlanItemInstanceId,
-        outcome: impl FnOnce(&CaseInstance) -> executor::TaskOutcome,
+        outcome: impl Fn(&CaseInstance) -> executor::TaskOutcome,
     ) -> Result<executor::Settlement, CaseRuntimeError> {
         let engine = self.executing_engine(case, buffer)?;
-        executor::settle(&engine, repository, case_id, instance, outcome, Utc::now())
+        executor::settle_retrying(&engine, repository, case_id, instance, outcome, Utc::now())
             .map_err(CaseRuntimeError::Service)
     }
 
@@ -211,7 +212,7 @@ impl CaseRuntime {
         case: &str,
         case_id: CaseId,
         instance: cmmn_core::ids::PlanItemInstanceId,
-        outcome: impl FnOnce(&CaseInstance) -> executor::TaskOutcome + Send + 'static,
+        outcome: impl Fn(&CaseInstance) -> executor::TaskOutcome + Send + 'static,
     ) -> Result<executor::Settlement, CaseRuntimeError> {
         let buffer: Arc<executor::DispatchBuffer> = Arc::default();
         let engine = self.executing_engine(case, Arc::clone(&buffer))?;
@@ -219,7 +220,7 @@ impl CaseRuntime {
             .repository(organization_id)
             .with_dispatch_buffer(buffer);
         tokio::task::spawn_blocking(move || {
-            executor::settle(&engine, &repository, &case_id, &instance, outcome, Utc::now())
+            executor::settle_retrying(&engine, &repository, &case_id, &instance, outcome, Utc::now())
         })
         .await
         .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
@@ -243,12 +244,30 @@ impl CaseRuntime {
             .map_err(|error| CaseRuntimeError::Store(format!("claim dispatches: {error}")))
     }
 
-    /// Record how a claimed dispatch ended.
+    /// Store a committed operation's outcome on its (still claimed) outbox
+    /// row, BEFORE the settle: a failed settle or a crash then settles from
+    /// it instead of re-running the operation. `false` = the claim was lost.
+    pub async fn record_outcome(
+        &self,
+        row: &dispatch::DispatchRow,
+        outcome: &executor::TaskOutcome,
+    ) -> Result<bool, CaseRuntimeError> {
+        let database_url = self.database_url.clone();
+        let row = row.clone();
+        let outcome = outcome.clone();
+        tokio::task::spawn_blocking(move || outbox::record_outcome(&database_url, &row, &outcome))
+            .await
+            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| CaseRuntimeError::Store(format!("record outcome: {error}")))
+    }
+
+    /// Record how a claimed dispatch ended, fenced on the claim
+    /// (`claimed_at` + `attempts`); `false` = another claim owns the row.
     pub async fn finish_dispatch(
         &self,
         row: &dispatch::DispatchRow,
         status: &dispatch::DispatchStatus,
-    ) -> Result<(), CaseRuntimeError> {
+    ) -> Result<bool, CaseRuntimeError> {
         let database_url = self.database_url.clone();
         let row = row.clone();
         let status = status.clone();

@@ -6,10 +6,32 @@
 //! row runs its bound target IN-PROCESS (a `.ddd` operation through its
 //! extracted `{op}_exec` callable{% if has_decisions %}, or an embedded decision service{% endif %}) and
 //! then settles the task in a SEPARATE transaction, so a task completes only
-//! after its operation committed. Re-dispatch is idempotent on
-//! `(instance_id, plan_item_instance)`: settling a task that is no longer
-//! `Active` is a no-op, and a claim older than [`STALE_CLAIM_SECS`] (a
-//! crashed dispatcher) is reclaimed — at-least-once delivery.
+//! after its operation committed.
+//!
+//! Exactly-once settle, at-least-once operation:
+//! - before running anything the task must still be `Active` (a stale
+//!   reclaim, another replica's settle, or a task the case terminated while
+//!   pending never re-runs a committed operation);
+//! - the operation's outcome is STORED on the row the moment it returns,
+//!   before the settle; a failed settle (or a crash) settles from the stored
+//!   outcome on the next claim and never re-runs the operation, and a
+//!   compare-and-swap conflict reloads the case and re-applies the outcome;
+//! - an exhausted budget ([`MAX_ATTEMPTS`]) faults the task WITHOUT running
+//!   it, through the same stored-outcome path;
+//! - transient failures back off exponentially ([`backoff_secs`]);
+//! - every write after the claim is fenced on it (`claimed_at` +
+//!   `attempts`).
+//!
+//! The one remaining re-run window is a crash between the operation's
+//! commit and its outcome being stored (at-least-once).
+//!
+//! **Known gap — the principal (issue #877).** The operation runs as the
+//! case plane's SYSTEM session for the row's tenant (an API-key-shaped
+//! principal with no key id: tenancy-only scope policies, the actor-policy
+//! gates' API-key arm), NOT as the principal who launched the task. A case
+//! task can therefore run an operation its launcher could not call
+//! directly. Running ops as the launching principal lands with the
+//! actor-stamped case history (epic #872 B2) and its authorization plane.
 //!
 //! The outbox is a system surface (no tenant RLS — the dispatcher drains
 //! every tenant); the operation and the settle run under the row's tenant
@@ -17,11 +39,12 @@
 
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use cmmn_core::ids::{CaseId, PlanItemInstanceId};
 use uuid::Uuid;
 
 use super::executor::{self, OperationVerdict, Settlement, TaskOutcome, TaskTarget};
-use super::{CaseRuntime, CaseRuntimeError};
+use super::CaseRuntime;
 use crate::app_state::AppState;
 
 /// How often the dispatcher polls the outbox.
@@ -30,11 +53,25 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Rows claimed per poll.
 pub const BATCH: i64 = 16;
 
-/// Attempts before a transiently failing task faults.
+/// Attempts before a transiently failing task faults (without running).
 pub const MAX_ATTEMPTS: i32 = 5;
 
 /// A `running` claim older than this is reclaimed.
 pub const STALE_CLAIM_SECS: i64 = 300;
+
+/// The first retry delay; doubles per attempt.
+pub const BACKOFF_BASE_SECS: i64 = 5;
+
+/// The retry delay cap.
+pub const BACKOFF_MAX_SECS: i64 = 300;
+
+/// The exponential backoff after `attempts` attempts.
+pub fn backoff_secs(attempts: i32) -> i64 {
+    let exponent = attempts.saturating_sub(1).clamp(0, 16) as u32;
+    BACKOFF_BASE_SECS
+        .saturating_mul(1_i64 << exponent)
+        .min(BACKOFF_MAX_SECS)
+}
 
 /// One claimed outbox row.
 #[derive(Debug, Clone)]
@@ -49,8 +86,12 @@ pub struct DispatchRow {
     pub plan_item_instance: String,
     /// The task's `processRef`.
     pub reference: String,
-    /// Attempts so far (this claim included).
+    /// Attempts so far (this claim included) — part of the claim fence.
     pub attempts: i32,
+    /// When this claim was taken — part of the claim fence.
+    pub claimed_at: DateTime<Utc>,
+    /// The stored outcome of an operation that already committed.
+    pub outcome: Option<TaskOutcome>,
 }
 
 /// How a dispatch ended.
@@ -69,8 +110,11 @@ pub enum DispatchStatus {
     },
     /// The task was no longer active (idempotent re-dispatch).
     AlreadySettled,
-    /// A transient failure: released back to `pending`.
+    /// Nothing committed: back to `pending` after a backoff.
     Retry(String),
+    /// The outcome is stored but the settle failed: back to `committed`
+    /// after a backoff — the next claim settles from the stored outcome.
+    SettleRetry(String),
 }
 
 /// Spawn the dispatcher loop when the app carries the case runtime.
@@ -80,15 +124,18 @@ pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
         let mut interval = tokio::time::interval(POLL_INTERVAL);
         loop {
             interval.tick().await;
-            if let Err(error) = dispatch_once(&state).await {
-                tracing::warn!("case task dispatch: {error}");
+            match dispatch_once(&state).await {
+                Ok(_) => {}
+                Err(error) => tracing::warn!("case task dispatch: {error}"),
             }
         }
     }))
 }
 
-/// Claim and run one batch of pending dispatches; returns how many ran.
-pub async fn dispatch_once(state: &AppState) -> Result<usize, CaseRuntimeError> {
+/// Claim and run one batch of due dispatches; returns how many ran. A row
+/// whose final write fails is logged and the batch continues (its claim
+/// goes stale and is reclaimed).
+pub async fn dispatch_once(state: &AppState) -> Result<usize, super::CaseRuntimeError> {
     let Some(runtime) = state.case_runtime.as_ref() else {
         return Ok(0);
     };
@@ -96,11 +143,7 @@ pub async fn dispatch_once(state: &AppState) -> Result<usize, CaseRuntimeError> 
     let count = rows.len();
     for row in rows {
         let status = run_dispatch(state, runtime, &row).await;
-        let status = match status {
-            Ok(status) => status,
-            Err(error) => DispatchStatus::Retry(error.to_string()),
-        };
-        if let DispatchStatus::Retry(reason) = &status {
+        if let DispatchStatus::Retry(reason) | DispatchStatus::SettleRetry(reason) = &status {
             tracing::warn!(
                 case = %row.case_name,
                 instance = %row.instance_id,
@@ -109,39 +152,41 @@ pub async fn dispatch_once(state: &AppState) -> Result<usize, CaseRuntimeError> 
                 "case task dispatch retry: {reason}"
             );
         }
-        let status = match status {
-            DispatchStatus::Retry(reason) if row.attempts >= MAX_ATTEMPTS => {
-                fault_after_retries(runtime, &row, reason).await
-            }
-            other => other,
-        };
-        runtime.finish_dispatch(&row, &status).await?;
+        match runtime.finish_dispatch(&row, &status).await {
+            Ok(true) => {}
+            Ok(false) => tracing::warn!(
+                case = %row.case_name,
+                instance = %row.instance_id,
+                task = %row.plan_item_instance,
+                "case task dispatch: the claim was lost before finishing (another claim owns the row)"
+            ),
+            Err(error) => tracing::warn!(
+                case = %row.case_name,
+                instance = %row.instance_id,
+                task = %row.plan_item_instance,
+                "case task dispatch: recording the result failed: {error}"
+            ),
+        }
     }
     Ok(count)
 }
 
-/// The final attempt of a transiently failing task faults it.
-async fn fault_after_retries(
-    runtime: &CaseRuntime,
-    row: &DispatchRow,
-    reason: String,
-) -> DispatchStatus {
-    let outcome = TaskOutcome::Faulted {
-        error: "RetriesExhausted".to_string(),
-        message: reason,
+fn faulted(error: &str, message: String) -> TaskOutcome {
+    TaskOutcome::Faulted {
+        error: error.to_string(),
+        message,
         declared: false,
-    };
-    match settle(runtime, row, move |_| outcome).await {
-        Ok(status) => status,
-        Err(error) => DispatchStatus::Retry(error.to_string()),
     }
 }
 
+/// Settle the task with `outcome`; `committed` says the outcome is already
+/// stored on the row (a failed settle then retries from it).
 async fn settle(
     runtime: &CaseRuntime,
     row: &DispatchRow,
-    outcome: impl FnOnce(&cmmn_core::runtime::CaseInstance) -> TaskOutcome + Send + 'static,
-) -> Result<DispatchStatus, CaseRuntimeError> {
+    committed: bool,
+    outcome: impl Fn(&cmmn_core::runtime::CaseInstance) -> TaskOutcome + Send + Sync + 'static,
+) -> DispatchStatus {
     let recorded = std::sync::Arc::new(std::sync::Mutex::new(None::<TaskOutcome>));
     let sink = std::sync::Arc::clone(&recorded);
     let settlement = runtime
@@ -158,83 +203,118 @@ async fn settle(
                 outcome
             },
         )
-        .await?;
+        .await;
     let outcome = recorded.lock().ok().and_then(|mut slot| slot.take());
-    Ok(match (settlement, outcome) {
-        (Settlement::AlreadySettled, _) => DispatchStatus::AlreadySettled,
+    match (settlement, outcome) {
+        (Err(error), _) if committed => DispatchStatus::SettleRetry(error.to_string()),
+        (Err(error), _) => DispatchStatus::Retry(error.to_string()),
+        (Ok(Settlement::AlreadySettled), _) => DispatchStatus::AlreadySettled,
         (
-            Settlement::Settled { fault_sequence, .. },
+            Ok(Settlement::Settled { fault_sequence, .. }),
             Some(TaskOutcome::Faulted { error, message, .. }),
         ) => DispatchStatus::Faulted {
             error,
             message,
             sequence: fault_sequence,
         },
-        (Settlement::Settled { .. }, _) => DispatchStatus::Completed,
-    })
+        (Ok(Settlement::Settled { .. }), _) => DispatchStatus::Completed,
+    }
 }
 
-async fn run_dispatch(
-    state: &AppState,
+/// Store the outcome on the row, then settle from it.
+async fn commit_and_settle(
     runtime: &CaseRuntime,
     row: &DispatchRow,
-) -> Result<DispatchStatus, CaseRuntimeError> {
+    outcome: TaskOutcome,
+) -> DispatchStatus {
+    match runtime.record_outcome(row, &outcome).await {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!(
+            case = %row.case_name,
+            task = %row.plan_item_instance,
+            "case task dispatch: the claim was lost before storing the outcome"
+        ),
+        Err(error) => tracing::warn!(
+            case = %row.case_name,
+            task = %row.plan_item_instance,
+            "case task dispatch: storing the outcome failed: {error}"
+        ),
+    }
+    settle(runtime, row, true, move |_| outcome.clone()).await
+}
+
+async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &DispatchRow) -> DispatchStatus {
+    // A stored outcome (the operation already committed) settles WITHOUT
+    // running anything again.
+    if let Some(outcome) = row.outcome.clone() {
+        return settle(runtime, row, true, move |_| outcome.clone()).await;
+    }
     let Some(binding) = executor::binding(&row.case_name, &row.reference) else {
-        let outcome = TaskOutcome::Faulted {
-            error: "UnboundTask".to_string(),
-            message: format!(
+        let outcome = faulted(
+            "UnboundTask",
+            format!(
                 "case `{}`: task reference `{}` is bound to no generated executor",
                 row.case_name, row.reference
             ),
-            declared: false,
-        };
-        return settle(runtime, row, move |_| outcome).await;
+        );
+        return commit_and_settle(runtime, row, outcome).await;
     };
+    // The task must still be active before anything runs.
+    let case = match runtime
+        .load_case(row.tenant_id, CaseId::new(row.instance_id.to_string()))
+        .await
+    {
+        Ok(Some(case)) => case,
+        Ok(None) => return DispatchStatus::AlreadySettled,
+        Err(error) => return DispatchStatus::Retry(error.to_string()),
+    };
+    let instance = PlanItemInstanceId::new(row.plan_item_instance.clone());
+    if !executor::is_active(&case, &instance) {
+        return DispatchStatus::AlreadySettled;
+    }
+    // An exhausted budget faults the task without running it (the fault
+    // is stored first, so a failing settle never loops back to the op).
+    if row.attempts > MAX_ATTEMPTS {
+        let outcome = faulted(
+            "RetriesExhausted",
+            format!("the task failed transiently {MAX_ATTEMPTS} times"),
+        );
+        return commit_and_settle(runtime, row, outcome).await;
+    }
     match binding.target {
         TaskTarget::Operation(target) => {
-            let Some(case) = runtime
-                .load_case(row.tenant_id, CaseId::new(row.instance_id.to_string()))
-                .await?
-            else {
-                return Ok(DispatchStatus::AlreadySettled);
-            };
             let verdict = match executor::operation_call(&case, &target) {
                 Ok(call) => executor::operation_verdict(
                     &target,
                     super::operations::invoke(state, row.tenant_id, &target, call).await,
                 ),
-                Err(reason) => OperationVerdict::Settle(TaskOutcome::Faulted {
-                    error: "CaseFileUnavailable".to_string(),
-                    message: reason,
-                    declared: false,
-                }),
+                Err(reason) => {
+                    OperationVerdict::Settle(faulted("CaseFileUnavailable", reason))
+                }
             };
             match verdict {
-                OperationVerdict::Settle(outcome) => settle(runtime, row, move |_| outcome).await,
-                OperationVerdict::Retry(reason) => Ok(DispatchStatus::Retry(reason)),
+                OperationVerdict::Settle(outcome) => commit_and_settle(runtime, row, outcome).await,
+                OperationVerdict::Retry(reason) => DispatchStatus::Retry(reason),
             }
         }
         TaskTarget::Decision(target) => {
-{% if has_decisions %}            settle(runtime, row, move |case| {
+            // A decision has no side effect: it is evaluated against the
+            // case file at settle time (re-evaluated on a conflict reload).
+{% if has_decisions %}            settle(runtime, row, false, move |case| {
                 let inputs = executor::decision_inputs(case, &target);
                 match super::decisions::evaluate(target.model, target.service, &inputs) {
                     Ok(result) => TaskOutcome::Completed {
                         outputs: executor::decision_outputs(&target, &result),
                     },
-                    Err(message) => TaskOutcome::Faulted {
-                        error: "DecisionFailed".to_string(),
-                        message,
-                        declared: false,
-                    },
+                    Err(message) => faulted("DecisionFailed", message),
                 }
             })
             .await
-{% else %}            let outcome = TaskOutcome::Faulted {
-                error: "DecisionUnavailable".to_string(),
-                message: format!("decision service `{}` is not embedded", target.service),
-                declared: false,
-            };
-            settle(runtime, row, move |_| outcome).await
+{% else %}            let outcome = faulted(
+                "DecisionUnavailable",
+                format!("decision service `{}` is not embedded", target.service),
+            );
+            commit_and_settle(runtime, row, outcome).await
 {% endif %}        }
     }
 }

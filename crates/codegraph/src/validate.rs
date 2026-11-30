@@ -161,7 +161,7 @@ impl ValidationPass {
         issues.extend(r23);
         issues.extend(r24);
         issues.extend(r25);
-        issues.extend(Self::check_case_executors(db, config, workers_topology).await);
+        issues.extend(Self::check_case_executors(db, config, &options).await);
         issues
     }
 
@@ -172,15 +172,26 @@ impl ValidationPass {
     /// unbindable task is a HARD error naming the case, the task and the
     /// reason — before any tree is written. Under the workers topology the
     /// case plane is not emitted (epic #872 C6), so nothing is checked.
+    ///
+    /// Plans with the generation-time route context: the topology and the
+    /// API-key modes ride the options exactly as `from_project` sets them;
+    /// the context's remaining fields (crate name, DTO casing, ux sort) only
+    /// shape rendered text and never decide a refusal.
     async fn check_case_executors(
         db: &dyn GraphQuerier,
         config: &DomainConfig,
-        workers_topology: bool,
+        options: &ValidationOptions,
     ) -> Vec<ValidationIssue> {
-        if workers_topology {
+        if options.workers_topology {
             return Vec::new();
         }
-        let Ok(refusals) = codegraph_generate::cases::case_executor_refusals(db, config).await
+        let body = codegraph_generate::ddd::service_ops::BodyRenderContext {
+            workers_topology: options.workers_topology,
+            api_key_authz: options.api_key_authz,
+            ..Default::default()
+        };
+        let Ok(refusals) =
+            codegraph_generate::cases::case_executor_refusals(db, config, &body).await
         else {
             return Vec::new();
         };

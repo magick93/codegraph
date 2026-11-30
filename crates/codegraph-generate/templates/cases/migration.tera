@@ -121,7 +121,11 @@ END $$;
 -- re-dispatch is idempotent. A system surface (no tenant RLS — the
 -- dispatcher drains every tenant); `tenant_id` scopes the run. A fault
 -- records the error name (the declared `throws` name, else the code) with
--- the history `fault_sequence` it belongs to.
+-- the history `fault_sequence` it belongs to. `outcome` is the committed
+-- operation's result, stored BEFORE the settle (status `committed` until the
+-- settle lands), so a failed settle never re-runs the operation;
+-- `next_attempt_at` is the exponential backoff; `claimed_at` + `attempts`
+-- fence every post-claim write.
 CREATE TABLE IF NOT EXISTS platform.case_task_dispatch (
     instance_id UUID NOT NULL REFERENCES platform.case_instance(id) ON DELETE CASCADE,
     plan_item_instance TEXT NOT NULL,
@@ -133,13 +137,15 @@ CREATE TABLE IF NOT EXISTS platform.case_task_dispatch (
     error_name TEXT,
     error_message TEXT,
     fault_sequence BIGINT,
+    outcome JSONB,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     claimed_at TIMESTAMPTZ,
     finished_at TIMESTAMPTZ,
     PRIMARY KEY (instance_id, plan_item_instance)
 );
-CREATE INDEX IF NOT EXISTS ix_case_task_dispatch_pending
-    ON platform.case_task_dispatch (status, created_at);
+CREATE INDEX IF NOT EXISTS ix_case_task_dispatch_due
+    ON platform.case_task_dispatch (status, next_attempt_at);
 
 DO $$
 BEGIN
