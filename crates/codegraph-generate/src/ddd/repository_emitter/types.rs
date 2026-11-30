@@ -163,6 +163,24 @@ impl EntityTree {
             self.parent_ref.is_some(),
         )
     }
+
+    /// Whether any direct column needs an explicit PostgreSQL cast in the
+    /// INSERT — a range or geometry column that is not a composite-range
+    /// collapse. The ONE predicate behind the create dispatch and the
+    /// header's raw-SQL import decision.
+    ///
+    /// Deliberately NOT the update's range filter
+    /// (`crud::range_update_columns`): that one also skips workflow-managed
+    /// and media columns, and the create path must keep choosing the raw-SQL
+    /// INSERT on the strength of a cast column even when the INSERT then
+    /// drops that column (issue #763 — the two predicates look alike and
+    /// are not).
+    #[must_use]
+    pub fn has_range_columns(&self) -> bool {
+        self.direct_columns
+            .iter()
+            .any(|c| c.pg_cast.is_some() && !c.is_composite_range)
+    }
 }
 
 #[allow(dead_code)]
@@ -250,6 +268,19 @@ pub struct ChildTableInfo {
     /// without `[media]`, and for `presigned` / client-direct (the client IS
     /// the writer there) — byte-identical.
     pub is_media: bool,
+}
+
+impl ChildTableInfo {
+    /// Whether the write paths emit SQL for this child — the ONE skip rule
+    /// behind create's child inserts, update's delete-and-reinsert loop and
+    /// the #852 lock selection. A media reference is written only by the
+    /// upload handler (issue #707 — the request DTOs omit it, so an ordinary
+    /// `PUT` must not delete it), and a child with neither data columns nor
+    /// nested children has nothing to write.
+    #[must_use]
+    pub fn is_written(&self) -> bool {
+        !self.is_media && !(self.columns.is_empty() && self.child_tables.is_empty())
+    }
 }
 
 /// Tracks a junction (many-to-many) table persisted and read via raw SQL.

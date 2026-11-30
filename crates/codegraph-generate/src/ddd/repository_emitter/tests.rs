@@ -1,6 +1,7 @@
 use crate::api::include_path::{IncludeSegment, ResolvedIncludePath};
 use crate::code_writer::CodeWriter;
 
+use super::crud::{CrudOp, range_update_columns};
 use super::query_search::emit_sort_ordering;
 use super::*;
 
@@ -822,4 +823,131 @@ fn collection_and_media_children_take_no_lock() {
         replace_child("photo", false, true),
     ]);
     assert!(!body.contains("FOR UPDATE"), "{body}");
+}
+
+// --- shared write-path predicates (issue #763) ---
+
+/// A child entity carrying one column of every kind the write filters
+/// distinguish, including all three parent-FK spellings.
+fn filter_matrix_tree() -> EntityTree {
+    let mut tree = sort_test_tree(false);
+    tree.parent_ref = Some("WorkerType".to_string());
+
+    let with = |field: &str, set: fn(&mut TreeColumn)| -> TreeColumn {
+        let mut c = make_column(field, "String", false, None, false, false);
+        set(&mut c);
+        c
+    };
+    let mut by_field = make_column("WorkerType", "Uuid", false, None, false, false);
+    by_field.pg_column_name = "owner".to_string();
+    let mut by_pg_name = make_column("parent", "Uuid", false, None, false, false);
+    by_pg_name.pg_column_name = "WorkerType".to_string();
+    let mut by_convention = make_column("worker_type_id", "Uuid", false, None, false, false);
+    by_convention.field_name = "parent_fk".to_string();
+
+    tree.direct_columns = vec![
+        make_column("name", "String", false, None, false, false),
+        with("status", |c| c.is_workflow_managed = true),
+        with("photo", |c| c.is_media = true),
+        with("collapsed", |c| c.is_composite_range = true),
+        with("validity", |c| c.pg_cast = Some("tstzrange".to_string())),
+        with("status_range", |c| {
+            c.is_workflow_managed = true;
+            c.pg_cast = Some("tstzrange".to_string());
+        }),
+        with("photo_range", |c| {
+            c.is_media = true;
+            c.pg_cast = Some("tstzrange".to_string());
+        }),
+        by_field,
+        by_pg_name,
+        by_convention,
+    ];
+    tree
+}
+
+fn names<'a>(columns: &[&'a TreeColumn]) -> Vec<&'a str> {
+    columns.iter().map(|c| c.field_name.as_str()).collect()
+}
+
+/// Both create paths write exactly the request columns: never a
+/// workflow-managed, media, composite-range or parent-FK column — under any
+/// of the three FK spellings — and cast columns included.
+#[test]
+fn create_columns_skip_the_parent_fk_and_unwritable_kinds() {
+    let tree = filter_matrix_tree();
+    let expected = vec!["name", "validity"];
+    assert_eq!(names(&CrudOp::CreateActiveModel.columns(&tree)), expected);
+    assert_eq!(names(&CrudOp::CreateRawSql.columns(&tree)), expected);
+}
+
+/// The update writes every request column but the cast ones — those belong
+/// to its range block. Unlike the create, it does NOT exclude the parent-FK
+/// columns (pre-existing behaviour, recorded here): only `parent_id` is a
+/// parameter of the create.
+#[test]
+fn update_columns_hand_cast_columns_to_the_range_block() {
+    let tree = filter_matrix_tree();
+    assert_eq!(
+        names(&CrudOp::Update.columns(&tree)),
+        vec!["name", "WorkerType", "parent", "parent_fk"]
+    );
+}
+
+/// The range block's filter is deliberately NOT `has_range_columns`: the
+/// create dispatch counts a cast column even when it is workflow-managed or
+/// media (and so dropped from the INSERT), the range block does not. A
+/// composite-range collapse counts for neither.
+#[test]
+fn range_update_columns_are_stricter_than_has_range_columns() {
+    let tree = filter_matrix_tree();
+    assert!(tree.has_range_columns());
+    assert_eq!(names(&range_update_columns(&tree)), vec!["validity"]);
+
+    let mut collapsed = sort_test_tree(false);
+    let mut span = make_column("span", "String", false, None, false, false);
+    span.is_composite_range = true;
+    span.pg_cast = Some("tstzrange".to_string());
+    collapsed.direct_columns = vec![span];
+    assert!(!collapsed.has_range_columns());
+    assert!(range_update_columns(&collapsed).is_empty());
+}
+
+/// A tree with no parent reference has no parent-FK column to exclude, even
+/// one that happens to end in `_id`.
+#[test]
+fn without_a_parent_reference_no_column_is_the_parent_fk() {
+    let mut tree = sort_test_tree(false);
+    tree.direct_columns = vec![make_column("owner_id", "Uuid", false, None, false, false)];
+    assert_eq!(
+        names(&CrudOp::CreateActiveModel.columns(&tree)),
+        vec!["owner_id"]
+    );
+}
+
+/// `is_written` is the one skip rule: media references and content-free
+/// children are never written, a shell whose only content is nested
+/// children is — and the #852 lock selection is its single-valued subset.
+#[test]
+fn is_written_skips_media_and_content_free_children() {
+    assert!(replace_child("profile", false, false).is_written());
+    assert!(!replace_child("photo", false, true).is_written());
+
+    let mut shell = replace_child("shell", false, false);
+    shell.columns = vec![];
+    assert!(!shell.is_written());
+    shell.child_tables = vec![replace_child("inner", false, false)];
+    assert!(shell.is_written());
+
+    let children = vec![
+        replace_child("items", true, false),
+        replace_child("profile", false, false),
+        replace_child("photo", false, true),
+        shell,
+    ];
+    let locked: Vec<&str> = super::child::single_row_replaced_children(&children)
+        .iter()
+        .map(|c| c.field_name.as_str())
+        .collect();
+    assert_eq!(locked, vec!["profile", "shell"]);
 }

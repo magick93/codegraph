@@ -1283,10 +1283,7 @@ impl RepositoryImplEmitter {
         wln!(code);
         wln!(code, "use async_trait::async_trait;");
         wln!(code, "use sea_orm::{{");
-        let has_range_cols = tree
-            .direct_columns
-            .iter()
-            .any(|c| c.pg_cast.is_some() && !c.is_composite_range);
+        let has_range_cols = tree.has_range_columns();
         // Only count child tables that actually produce raw SQL inserts
         // (empty children are skipped by emit_child_inserts).
         let has_meaningful_children = tree

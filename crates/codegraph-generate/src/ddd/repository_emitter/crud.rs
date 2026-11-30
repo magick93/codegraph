@@ -14,43 +14,62 @@ use super::{EntityTree, RepositoryImplEmitter, TreeColumn};
 /// so all paths stay consistent — adding a new variant forces
 /// defining its filter and field name at compile time.
 #[derive(Clone, Copy)]
-enum CrudOp {
+pub(super) enum CrudOp {
     CreateActiveModel,
     CreateRawSql,
     Update,
 }
 
 impl CrudOp {
-    fn columns<'a>(&self, tree: &'a EntityTree) -> Vec<&'a TreeColumn> {
+    /// The direct columns this operation writes from the request.
+    pub(super) fn columns<'a>(&self, tree: &'a EntityTree) -> Vec<&'a TreeColumn> {
+        tree.direct_columns
+            .iter()
+            .filter(|c| self.writes(c, tree))
+            .collect()
+    }
+
+    /// Whether this operation writes `c`. No operation writes a
+    /// workflow-managed, composite-range or media column. A create also
+    /// leaves the parent FK alone — it arrives as `parent_id`, not in the
+    /// request — while the update instead leaves cast columns to its range
+    /// block.
+    fn writes(&self, c: &TreeColumn, tree: &EntityTree) -> bool {
+        if c.is_workflow_managed || c.is_composite_range || c.is_media {
+            return false;
+        }
         match self {
-            CrudOp::CreateActiveModel => tree
-                .direct_columns
-                .iter()
-                .filter(|c| !c.is_workflow_managed && !c.is_composite_range && !c.is_media)
-                .filter(|c| !Self::is_parent_fk(c, tree))
-                .collect(),
-            CrudOp::CreateRawSql => tree
-                .direct_columns
-                .iter()
-                .filter(|c| !c.is_workflow_managed && !c.is_composite_range && !c.is_media)
-                .filter(|c| !Self::is_parent_fk(c, tree))
-                .collect(),
-            CrudOp::Update => tree
-                .direct_columns
-                .iter()
-                .filter(|c| !c.is_workflow_managed && !c.is_media && !c.is_composite_range)
-                .filter(|c| c.pg_cast.is_none())
-                .collect(),
+            CrudOp::CreateActiveModel | CrudOp::CreateRawSql => !Self::is_parent_fk(c, tree),
+            CrudOp::Update => c.pg_cast.is_none(),
         }
     }
 
+    /// The column carrying a child entity's parent FK, matched by field
+    /// name, by PostgreSQL name, and by the `{parent}_id` convention.
     fn is_parent_fk(c: &TreeColumn, tree: &EntityTree) -> bool {
-        tree.parent_ref.as_ref().is_some_and(|pr| {
-            c.field_name.eq_ignore_ascii_case(pr)
-                || c.pg_column_name.eq_ignore_ascii_case(pr)
-                || c.pg_column_name == format!("{}_id", codegraph_naming::to_snake_case(pr))
-        })
+        let Some(parent_ref) = tree.parent_ref.as_deref() else {
+            return false;
+        };
+        if c.field_name.eq_ignore_ascii_case(parent_ref)
+            || c.pg_column_name.eq_ignore_ascii_case(parent_ref)
+        {
+            return true;
+        }
+        c.pg_column_name == format!("{}_id", codegraph_naming::to_snake_case(parent_ref))
     }
+}
+
+/// The columns the update's range block writes: the cast columns the
+/// request carries. NOT [`EntityTree::has_range_columns`] — that one decides
+/// which create path runs, and it does not exclude workflow-managed or media
+/// columns.
+pub(super) fn range_update_columns(tree: &EntityTree) -> Vec<&TreeColumn> {
+    tree.direct_columns
+        .iter()
+        .filter(|c| {
+            !c.is_workflow_managed && !c.is_composite_range && !c.is_media && c.pg_cast.is_some()
+        })
+        .collect()
 }
 
 impl RepositoryImplEmitter {
@@ -75,14 +94,10 @@ impl RepositoryImplEmitter {
         // Build the body first so we can detect whether the request parameter
         // is actually referenced (flat entities emit an insert that ignores it).
         let mut body = CodeWriter::new();
-        let has_range_cols = tree
-            .direct_columns
-            .iter()
-            .any(|c| c.pg_cast.is_some() && !c.is_composite_range);
 
         // Dispatch to CrudOp::CreateActiveModel or CrudOp::CreateRawSql
-        if has_range_cols {
-            // Use raw SQL INSERT so range parameters get explicit casts
+        // Use raw SQL INSERT so range parameters get explicit casts
+        if tree.has_range_columns() {
             self.emit_create_raw_sql(tree, successor, &mut body);
         } else {
             // Use SeaORM ActiveModel insert (no range columns)
@@ -579,10 +594,14 @@ impl RepositoryImplEmitter {
             tree.schema_name,
             tree.table_name
         );
-        let has_updatable_cols = tree.direct_columns.iter().any(|c| {
-            !c.is_workflow_managed && !c.is_composite_range && !c.is_media && c.pg_cast.is_none()
-        });
-        let mut_kw = if has_updatable_cols { "mut " } else { "" };
+        // The same filter the assignments below run through: `mut` only
+        // when at least one column is assigned.
+        let update_columns = CrudOp::Update.columns(tree);
+        let mut_kw = if update_columns.is_empty() {
+            ""
+        } else {
+            "mut "
+        };
         wln!(
             code,
             "        let {}model = crate::entity::{}::ActiveModel {{",
@@ -592,8 +611,7 @@ impl RepositoryImplEmitter {
         wln!(code, "            id: Set(id),");
         wln!(code, "            ..Default::default()");
         wln!(code, "        }};");
-        let op = CrudOp::Update;
-        for col in op.columns(tree) {
+        for col in update_columns {
             let entity_field = &col.field_name;
             if col.is_structured_wrapper {
                 // StructuredWrapper (scalar or array): serialize to JSONB.
@@ -650,16 +668,7 @@ impl RepositoryImplEmitter {
 
         // Update range columns via a single raw SQL UPDATE with explicit casts.
         // All range columns are collected into one statement to avoid per-column round-trips.
-        let range_cols: Vec<&TreeColumn> = tree
-            .direct_columns
-            .iter()
-            .filter(|c| {
-                !c.is_workflow_managed
-                    && !c.is_composite_range
-                    && !c.is_media
-                    && c.pg_cast.is_some()
-            })
-            .collect();
+        let range_cols = range_update_columns(tree);
         if !range_cols.is_empty() {
             // All update DTO fields are Option<T>, so we only emit the UPDATE when at
             // least one range field is present. Build the SET clause and values dynamically.
@@ -753,11 +762,7 @@ impl RepositoryImplEmitter {
             // the upload handler and is absent from the request DTO, so
             // skipping it on INSERT alone would make an ordinary `PUT` DELETE
             // the uploaded row. Skip the whole replace (delete AND insert).
-            if child.is_media {
-                continue;
-            }
-            // Skip child tables with no data columns and no nested children.
-            if child.columns.is_empty() && child.child_tables.is_empty() {
+            if !child.is_written() {
                 continue;
             }
             let col_names: Vec<String> =
@@ -803,12 +808,7 @@ impl RepositoryImplEmitter {
                     delete_sql
                 );
                 wln!(code, "            tx.execute_raw(del).await?;");
-                let item_var = if child.columns.is_empty() && child.child_tables.is_empty() {
-                    "_item"
-                } else {
-                    "item"
-                };
-                wln!(code, "            for {} in items {{", item_var);
+                wln!(code, "            for item in items {{");
                 wln!(code, "                let child_id = Uuid::new_v4();");
                 wln!(
                     code,
@@ -833,15 +833,9 @@ impl RepositoryImplEmitter {
                     child.sql_schema_name,
                     child.sql_table_name
                 );
-                let item_var = if child.columns.is_empty() && child.child_tables.is_empty() {
-                    "_item"
-                } else {
-                    "item"
-                };
                 wln!(
                     code,
-                    "        if let Some(ref {}) = cmd.{} {{",
-                    item_var,
+                    "        if let Some(ref item) = cmd.{} {{",
                     child.field_name
                 );
                 wln!(

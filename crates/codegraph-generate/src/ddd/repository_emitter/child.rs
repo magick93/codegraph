@@ -103,18 +103,15 @@ pub(crate) fn flatten_child_tables(children: &[ChildTableInfo]) -> Vec<&ChildTab
 }
 
 /// The single-valued child tables an update replaces with DELETE + INSERT
-/// (issue #852): the same skip rules as the replace loop (media references
-/// are upload-handler-owned, content-free children are never written), minus
-/// collections. A non-empty result means the update must serialize on the
-/// parent row before it deletes — two interleaved replaces would otherwise
-/// both delete nothing and both insert, which the child's UNIQUE parent-FK
-/// index then refuses as a 23505 instead of serializing.
+/// (issue #852): the written children (see [`ChildTableInfo::is_written`])
+/// minus the collections. A non-empty result means the update must serialize
+/// on the parent row before it deletes — two interleaved replaces would
+/// otherwise both delete nothing and both insert, which the child's UNIQUE
+/// parent-FK index then refuses as a 23505 instead of serializing.
 pub(crate) fn single_row_replaced_children(children: &[ChildTableInfo]) -> Vec<&ChildTableInfo> {
     children
         .iter()
-        .filter(|c| {
-            !c.is_media && !c.is_array && !(c.columns.is_empty() && c.child_tables.is_empty())
-        })
+        .filter(|c| c.is_written() && !c.is_array)
         .collect()
 }
 
@@ -191,14 +188,10 @@ pub(crate) fn emit_child_inserts(
 ) {
     let pad = "    ".repeat(indent);
     for child in children {
-        // Issue #707: a media reference is owned by the dedicated upload
-        // handler — the repository must never write it (the request DTOs omit
-        // it, so there is nothing to bind).
-        if child.is_media {
-            continue;
-        }
-        // Skip child tables with no data columns — nothing meaningful to insert
-        if child.columns.is_empty() && child.child_tables.is_empty() {
+        // Media references are upload-handler-owned (issue #707) and
+        // content-free children have nothing to insert — `is_written` is
+        // the one rule, shared with update's replace loop.
+        if !child.is_written() {
             continue;
         }
 
@@ -233,14 +226,9 @@ pub(crate) fn emit_child_inserts(
                 child.sql_schema_name,
                 child.sql_table_name
             );
-            let item_var = if child.columns.is_empty() && child.child_tables.is_empty() {
-                "_item"
-            } else {
-                "item"
-            };
             wln!(
                 code,
-                "{pad}for {item_var} in &{item_accessor}.{field} {{",
+                "{pad}for item in &{item_accessor}.{field} {{",
                 field = child.field_name
             );
             emit_child_insert_body(code, child, &sql, &row_id_var, parent_id_var, indent, &pad);
@@ -251,14 +239,9 @@ pub(crate) fn emit_child_inserts(
                 child.sql_schema_name,
                 child.sql_table_name
             );
-            let item_var = if child.columns.is_empty() && child.child_tables.is_empty() {
-                "_item"
-            } else {
-                "item"
-            };
             wln!(
                 code,
-                "{pad}if let Some(ref {item_var}) = {item_accessor}.{field} {{",
+                "{pad}if let Some(ref item) = {item_accessor}.{field} {{",
                 field = child.field_name
             );
             emit_child_insert_body(code, child, &sql, &row_id_var, parent_id_var, indent, &pad);
