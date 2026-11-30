@@ -299,6 +299,20 @@ pub async fn run_doctor(config: &OpsConfig) -> OpsResult<()> {
             Some(n) => output::ok(format!("hurl dir: {} ({n} entries)", hurl_dir.display())),
             None => output::warn(format!("hurl dir missing: {}", hurl_dir.display())),
         }
+        // Issue #899: a `[hurl].skip` entry naming no contract is stale.
+        if let (Some(hurl), Ok(entries)) = (&config.manifest.hurl, std::fs::read_dir(hurl_dir)) {
+            let names: Vec<String> = entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".hurl"))
+                .collect();
+            for entry in hurl.unmatched_skips(&names) {
+                output::warn(format!(
+                    "hurl skip entry {entry:?} matches no file in {} — stale [hurl].skip entry",
+                    hurl_dir.display()
+                ));
+            }
+        }
     }
     if let Some(supabase_dir) = &config.supabase_dir {
         if supabase_dir.is_dir() {

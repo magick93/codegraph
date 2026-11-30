@@ -459,7 +459,7 @@
 		return tones[String(value).toLowerCase()] ?? 'outline';
 	}
 
-	const UX_MONEY_OPTS = {{ ux.money_options }};
+	const UX_MONEY_OPTS: Intl.NumberFormatOptions = {{ ux.money_options }};
 
 	const UX_NUMBER_FMT = new Intl.NumberFormat('{{ ux.locale }}');
 	const UX_DATE_FMT = new Intl.DateTimeFormat('{{ ux.locale }}', { dateStyle: 'medium' });

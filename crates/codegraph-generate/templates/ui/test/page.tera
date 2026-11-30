@@ -297,7 +297,7 @@ export class {{ entity_name }}Page extends BasePage {
 
   /** `{module}-field-{name}` — a detail-page field value slot. */
   field(name: string): Locator {
-    return this.page.locator({% if project.testid_module %}`[data-testid="${testids.{{ module_name }}.field(name)}"]`{% else %}`[data-testid="${this.module}-field-${name}"]`{% endif %});
+    return this.page.locator({% if project.testid_module %}`[data-testid="${testids.{{ module_name }}.field(name as Parameters<typeof testids.{{ module_name }}.field>[0])}"]`{% else %}`[data-testid="${this.module}-field-${name}"]`{% endif %});
   }
 
   detailHeading(): Locator {

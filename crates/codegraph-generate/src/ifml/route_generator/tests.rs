@@ -1360,6 +1360,12 @@ fn timeline_render_replaces_the_table_block() {
         rendered.contains("{formatMoney(item.total_amount)}"),
         "{rendered}"
     );
+    // Issue #900: an unannotated object literal widens `style` to `string`,
+    // which `Intl.NumberFormat` rejects under svelte-check.
+    assert!(
+        rendered.contains("const UX_MONEY_OPTS: Intl.NumberFormatOptions = "),
+        "money options must carry the Intl type annotation:\n{rendered}"
+    );
     assert!(
         rendered.contains("'grid.status': {"),
         "preview chips join the page tone map:\n{rendered}"

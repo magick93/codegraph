@@ -15,6 +15,10 @@ use crate::migrate::run_api_migrations_with_options;
 use crate::output;
 use crate::proc::{ManagedProcess, Supervisor};
 use crate::results::SuiteFailure;
+
+/// The stage-8 RLS-isolation contract the generator emits (mirrors
+/// `codegraph_generate::api::hurl_contract::ISOLATION_FILE`).
+const ISOLATION_FILE: &str = "08_rls_isolation.hurl";
 use crate::wait::wait_for_url;
 
 mod capture;
@@ -878,6 +882,18 @@ async fn stage_hurl(
                 .map(|e| e.path())
                 .collect();
             files.sort();
+            // Issue #899: a skip entry naming no file is always stale config
+            // (the contract was renamed or removed) — say so, by name.
+            let names: Vec<String> = files
+                .iter()
+                .filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect();
+            for entry in hurl.unmatched_skips(&names) {
+                output::warn(format!(
+                    "hurl skip entry {entry:?} matches no file in {} — stale [hurl].skip entry",
+                    hurl_dir.display()
+                ));
+            }
             // A configured hurl dir with nothing runnable is almost always a
             // mistake (the generator's contracts were swept, or skip swallows
             // everything) — never silently run zero API contracts.
@@ -885,7 +901,7 @@ async fn stage_hurl(
                 .iter()
                 .filter(|f| {
                     f.file_name()
-                        .map(|n| !hurl.skip.contains(&n.to_string_lossy().into_owned()))
+                        .map(|n| !hurl.skips(&n.to_string_lossy()))
                         .unwrap_or(false)
                 })
                 .collect();
@@ -900,7 +916,7 @@ async fn stage_hurl(
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                if hurl.skip.contains(&name) {
+                if hurl.skips(&name) {
                     continue;
                 }
                 let mut attempts_used = 0u32;
@@ -1174,12 +1190,29 @@ async fn stage_rls_isolation(
     output::section("8. Cross-tenant RLS isolation");
     config.metrics.begin("RLS cross-tenant isolation");
 
+    // The stage-8 file is the skip entry naming the RLS-isolation contract
+    // (matched on its unnumbered key, issue #899) — never just the FIRST
+    // skip entry, which re-targets whenever the list is reordered.
     let isolation_file = config
         .manifest
         .hurl
         .as_ref()
-        .and_then(|h| h.skip.first().cloned())
-        .unwrap_or_else(|| "08_rls_isolation.hurl".to_string());
+        .and_then(|h| {
+            h.skip
+                .iter()
+                .find(|entry| {
+                    codegraph_config::ops_manifest::hurl_skip_key(entry)
+                        == codegraph_config::ops_manifest::hurl_skip_key(ISOLATION_FILE)
+                })
+                .map(|entry| {
+                    if entry.ends_with(".hurl") {
+                        entry.clone()
+                    } else {
+                        ISOLATION_FILE.to_string()
+                    }
+                })
+        })
+        .unwrap_or_else(|| ISOLATION_FILE.to_string());
     let isolation_path = config
         .manifest
         .hurl

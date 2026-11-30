@@ -116,6 +116,26 @@ mapping (String→TEXT, wraps-String→TEXT, `format "uuid"`→UUID, dates→DAT
 (natural-key parts are plain columns; no UNIQUE; never warns). Gates:
 `cargo test -p codegraph --test mox_identity_tests`.
 
+**Datatypes map by their wrapped base (issue #896)**: a declared `format`
+wins (`uuid`/`date`/`date-time`/`email`/`uri`/`json`/`decimal`, unknown →
+TEXT); with no format a datatype maps exactly like a feature typed with the
+primitive it `wraps` — `type AmountCents wraps int` is `INTEGER`/`i32`,
+`wraps double` `DOUBLE PRECISION`/`f64`, `wraps long` `BIGINT`/`i64`, `wraps
+boolean`/`date` likewise, `wraps String` stays `TEXT`/`String`; an opaque or
+unrecognized base is TEXT with a warning. ONE mapping
+(`mox_ingest::DatatypeFacts` + `datatype_pg_type`, reading
+`DatatypeDef.platform`) feeds the class bridge AND the `.evt` payload
+lowering (`DatatypeLowering`), so a column and an event field cannot
+disagree (#898); `prop_type` reports the base's JSON type. Sigil-imported
+Rune type aliases ride the same rule (`number` → `double`). **Consumer
+migration note**: an existing database holding such a column as TEXT needs
+`ALTER TABLE … ALTER COLUMN … TYPE INTEGER USING col::integer` (or the
+matching type); the boot runner names the changed migration as checksum
+drift. `GRAPH_FORMAT_VERSION` 20 → 21. Gates: `mox_ingest_tests ::
+datatype_without_format_maps_by_its_wrapped_base`, the in-crate
+`platform_spellings_parse_into_primitives` + `evt_ingest ::
+payload_datatypes_lower_by_their_wrapped_base`.
+
 **Explicit table names (the `table` annotation, issue #668)**: `class X
 table "pay_run_rows"` (upstream pherolang#177 `ClassDef::table_name`) is the
 effective storage table on EVERY plane — the mox bridge writes the declared
@@ -4481,9 +4501,13 @@ Rust integration tests deferred.
 `crates/codegraph-generate/src/api/hurl_contract.rs` +
 `templates/hurl/{entity,auth,rls_isolation}.tera`; capability
 `hurl_contract` ON in default/fullstack (+enterprise, + the init scaffold
-template). Per-entity `{nn:02}_{domain}_{entity}.hurl` numbered from 10 in
-entity generation order (codelists are seed tables, not contract surface —
-they don't number and can't anchor): LIST envelope, CREATE 201 + `data.id`
+template). Per-entity `20_{domain}_{entity}.hurl` — a CONSTANT prefix, never
+positional (issue #899: a generation-order number shifted every later file
+when an entity was added and silently re-targeted `[hurl].skip` entries;
+each contract is self-contained, so lexical order is cosmetic; `20` stays
+clear of the 10–17 band consumers' hand-authored files use) — for every
+entity (codelists are seed tables, not contract surface — they get no
+contract and can't anchor): LIST envelope, CREATE 201 + `data.id`
 capture (required FK parents created first via preceding POSTs with their
 own captures), GET field echo, zero-uuid 404, PUT roundtrip, DELETE 204 +
 GET 404 — `{{api_key}}` everywhere, minimal required-field bodies
@@ -5860,6 +5884,12 @@ cargo test -p codegraph --test cornucopia_include_compile_tests  # #781 P1 cornu
 cargo test -p codegraph --test command_compile_tests     # 1, command/query + dispatcher + hooks types
 cargo test -p codegraph --test case_runtime_compile_tests  # 1, the emitted case plane compiles against cmmn-rs and STARTS both owned cases (#873, #872 B1)
 
+# Template-owned TypeScript type-check gate (#900) — ignored, needs node+npm:
+# tsc --noEmit --strict over the emitted POM tree (testid_module on) and the
+# IFML page's money declaration (`UX_MONEY_OPTS: Intl.NumberFormatOptions`;
+# the POM narrows `field(name)` into the typed testids union).
+cargo test -p codegraph --test ui_typecheck_gate -- --ignored --nocapture
+
 # Committed review fixture drift pin (#747) — node-free PR-CI; holds the
 # committed `crates/review/generated-candidate` bytes to the flag-OFF
 # recipe's output. A stale tree, a wiped whitelisted tree, or a
@@ -5989,7 +6019,7 @@ files + the pnpm workspace + the 22 vendored UI package files) + one
 | `codegraph-ops.toml` | Seeded ops manifest with `mox_files = ["model/<d>.mox", ...]` (no `schemas_dir`/`classifier` keys; see "Ops Harness" section). With `--rosetta`: `rosetta_files = ["model/<d>.rosetta", ...]` instead |
 | `ops/testkit/Cargo.toml`, `ops/testkit/src/main.rs` | Testkit workspace member |
 | `hurl/health.hurl` | Health-check hurl file |
-| `justfile` | Recipes: `generate`/`classify`/`doctor` (all pass `--mox-files model/<d>.mox` per domain), `api`, `e2e`, `full`, `clean`. With `--rosetta`: recipes pass `--rosetta-files model/<d>.rosetta` instead |
+| `justfile` | Recipes: `generate`/`classify`/`doctor` (all `cargo run --release -p {graph}` — a debug graph binary makes a cold ingest ~40-50× slower, issue #895; the CI workflow's generate step likewise; pinned by `init_tests :: assert_graph_invocations_are_release`) (all pass `--mox-files model/<d>.mox` per domain), `api`, `e2e`, `full`, `clean`. With `--rosetta`: recipes pass `--rosetta-files model/<d>.rosetta` instead |
 | `.gitignore` | Ignores `generated/` |
 | `README.md` | Getting-started readme (mox-first quickstart + layout) |
 | `.github/workflows/ci.yml` | CI workflow (generate job runs mox-first) |
@@ -6062,8 +6092,15 @@ non-crewbase project could `pnpm install` the generated UI.
   type-only findings: the G1 `$env` move, `Record` casts in list pages, a
   ux-spec `columnValues` call the page class lacks).
 - The `ui-shell` plan-name mismatch is
-  FIXED (#859): `ui-shell` is retired from every profile (its top-level route
-  tree conflicts with `(app)`; plan-less runs still emit it), and generator
+  FIXED (#859), and since #897 `ui-shell` is RETIRED for good: its
+  top-level route tree resolves to the same URLs as `(app)`, so SvelteKit
+  refuses the project. No run constructs it (profiled or plan-less); a
+  profile may still name it (`profile::RETIRED_GENERATORS` keeps old
+  profiles parsing) but `BuildPlan` drops it with a warning and `codegraph
+  doctor` WARNs naming it (`init/retired_generators.rs`). The pipeline also
+  hard-errors when two emitted `+page.svelte` files map to one route once
+  `(group)` segments are stripped (`quality_gates::check_route_uniqueness`)
+  — a "0 errors" run can no longer hand SvelteKit a conflicting tree. Generator
   names compare `-`/`_`-insensitively in `BuildPlan::has_*_gen`
   (`profile::plan::same_generator`) — the mismatch had also silently dropped
   `playwright-entity`, `playwright-global` and `ui-domain-layout` from every
@@ -6314,8 +6351,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `20` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v20.md`.
+  `21` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v21.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -6329,7 +6366,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 21` while the constant is 20), NOT derived from
+  (`formatVersion 22` while the constant is 21), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -6338,7 +6375,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815, #872 B1, #875 and #898 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898 and #896 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -6360,7 +6397,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `.ddd` and its CM1–CM4/CM7 mirror fields, epic #872 B1), 18→19 the
   case executor's embedded `.dmn` decision models + decision-task
   inputs/outputs (#875), 19→20 the `.evt` payload datatype lowering
-  (`EvtEventField.datatype`, #898) —
+  (`EvtEventField.datatype`, #898), 20→21 datatypes mapping by their
+  wrapped base (#896) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -6369,7 +6407,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v20 / storage gen 2)` when the
+  (inputs hash …, N nodes; graph format v21 / storage gen 2)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.
@@ -6715,6 +6753,23 @@ gateway 8787 and worker base 8791 needs no manifest edits. Absent
 + `codegraph-ops` `worker_plan_supports_a_ten_domain_default_profile_consumer`.
 The live 10-domain boot gate is a recorded follow-up (it needs a full
 workers fixture + Postgres).
+
+### `[hurl].skip` matches the unnumbered contract (issue #899)
+
+A `[hurl].skip` entry matches a file by exact basename OR by the same
+unnumbered key (`codegraph_config::ops_manifest::hurl_skip_key` strips
+`.hurl` and a leading `NN_`/`NNx_` ordering prefix), so
+`28_leave_leave_request_actions.hurl`, `leave_leave_request_actions.hurl`
+and `leave_leave_request_actions` all name the same contract — an entry
+written against a pre-#899 positional number keeps naming its contract.
+Both runners (`api`, `workers`) and `testkit doctor` WARN once per entry
+that matches no file (`OpsHurl::unmatched_skips` — always a stale entry).
+The workers `DEFAULT_HURL_SKIPS` stay EXACT (they name consumers'
+hand-authored files; an unnumbered match could swallow a generated
+contract). Stage 8 picks the skip entry whose key is `rls_isolation`, never
+`skip.first()`. Gates: `cargo test -p codegraph-config --lib hurl_skip`,
+`cargo test -p codegraph-ops --lib skip`, and `hurl_contract_tests ::
+adding_an_entity_never_renames_an_existing_contract`.
 
 ### The api suite regenerates from clean (issue #796)
 

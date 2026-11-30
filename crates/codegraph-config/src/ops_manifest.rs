@@ -343,6 +343,60 @@ impl Default for OpsHurl {
     }
 }
 
+/// The key a `[hurl].skip` entry and a hurl file name are compared on
+/// (issue #899): the basename without `.hurl` and without a leading ordering
+/// prefix (`28_`, `12b_`). Generated contract names used to carry a
+/// positional number that shifted whenever an entity was added, silently
+/// re-targeting skip entries; comparing on the unnumbered key keeps an entry
+/// pointed at the contract it was written for (`28_leave_request.hurl`,
+/// `leave_request.hurl` and `leave_request` all name the same contract).
+pub fn hurl_skip_key(name: &str) -> &str {
+    let name = name.trim();
+    let name = name.strip_suffix(".hurl").unwrap_or(name);
+    let digits = name.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return name;
+    }
+    let rest = &name[digits..];
+    let rest = match rest.as_bytes().first() {
+        Some(b) if b.is_ascii_lowercase() && rest.as_bytes().get(1) == Some(&b'_') => &rest[1..],
+        _ => rest,
+    };
+    match rest.strip_prefix('_') {
+        Some(key) if !key.is_empty() => key,
+        _ => name,
+    }
+}
+
+/// Whether a `[hurl].skip` entry names `file_name`: an exact basename match,
+/// or the same unnumbered [`hurl_skip_key`].
+pub fn hurl_skip_matches(entry: &str, file_name: &str) -> bool {
+    entry == file_name || hurl_skip_key(entry) == hurl_skip_key(file_name)
+}
+
+impl OpsHurl {
+    /// Whether any `skip` entry names `file_name` ([`hurl_skip_matches`]).
+    pub fn skips(&self, file_name: &str) -> bool {
+        self.skip
+            .iter()
+            .any(|entry| hurl_skip_matches(entry, file_name))
+    }
+
+    /// The `skip` entries that name none of `file_names` — always a stale
+    /// config (the contract was renamed or removed), so the runners warn.
+    pub fn unmatched_skips<'a, S: AsRef<str>>(&'a self, file_names: &[S]) -> Vec<&'a str> {
+        self.skip
+            .iter()
+            .filter(|entry| {
+                !file_names
+                    .iter()
+                    .any(|name| hurl_skip_matches(entry, name.as_ref()))
+            })
+            .map(String::as_str)
+            .collect()
+    }
+}
+
 /// Entity-level smoke config for the `api` suite's curl CRUD checks.
 /// The generic harness cannot know a consumer's entities, so consumers
 /// configure one here (e.g. `recruiting/candidate`) and the suite exercises
@@ -420,6 +474,54 @@ impl OpsManifest {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         toml::from_str(&raw).map_err(|e| format!("invalid manifest {}: {e}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod hurl_skip_tests {
+    use super::*;
+
+    #[test]
+    fn skip_key_strips_the_ordering_prefix_and_extension() {
+        assert_eq!(hurl_skip_key("28_leave_leave_request_actions.hurl"), "leave_leave_request_actions");
+        assert_eq!(hurl_skip_key("12b_ird_sync_review.hurl"), "ird_sync_review");
+        assert_eq!(hurl_skip_key("leave_leave_request_actions.hurl"), "leave_leave_request_actions");
+        assert_eq!(hurl_skip_key("leave_leave_request_actions"), "leave_leave_request_actions");
+        assert_eq!(hurl_skip_key("08_rls_isolation.hurl"), "rls_isolation");
+        // A bare number is its own key (nothing to strip into).
+        assert_eq!(hurl_skip_key("42.hurl"), "42");
+    }
+
+    #[test]
+    fn a_renumbered_contract_still_matches_its_old_entry() {
+        // The issue's table: the pre-change name still names the contract.
+        assert!(hurl_skip_matches(
+            "14_time_leave_request_actions.hurl",
+            "20_time_leave_request_actions.hurl"
+        ));
+        assert!(hurl_skip_matches("time_timecard_actions", "20_time_timecard_actions.hurl"));
+        // A different contract never matches, whatever its number.
+        assert!(!hurl_skip_matches(
+            "14_time_leave_request_actions.hurl",
+            "14_time_timecard_actions.hurl"
+        ));
+        assert!(!hurl_skip_matches("time_timecard", "20_time_timecard_actions.hurl"));
+    }
+
+    #[test]
+    fn unmatched_entries_are_reported_by_name() {
+        let hurl = OpsHurl {
+            skip: vec![
+                "08_rls_isolation.hurl".to_string(),
+                "30_core_person_actions.hurl".to_string(),
+                "gone_contract".to_string(),
+            ],
+            ..OpsHurl::default()
+        };
+        let files = ["08_rls_isolation.hurl", "20_core_person_actions.hurl"];
+        assert!(hurl.skips("20_core_person_actions.hurl"));
+        assert!(!hurl.skips("20_core_person.hurl"));
+        assert_eq!(hurl.unmatched_skips(&files), vec!["gone_contract"]);
     }
 }
 
