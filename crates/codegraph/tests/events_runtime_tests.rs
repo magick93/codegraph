@@ -90,6 +90,7 @@ fn orders_evt_model() -> codegraph_core::types::EvtModelGraph {
     let field = |name: &str| EvtEventField {
         name: name.to_string(),
         type_json: serde_json::json!({"type": "primitive", "value": "string"}),
+        datatype: None,
         resolved_title: None,
     };
     codegraph_core::types::EvtModelGraph {
@@ -507,6 +508,7 @@ async fn run_scenarios(target: &PgTarget) -> anyhow::Result<()> {
         deployment_topology: codegraph::profile::DeploymentTopology::Monolith,
         dependency_strategy: codegraph::profile::DependencyStrategy::Rev,
         event_envelope: codegraph::generate::events::EnvelopeVariant::Native,
+        events_transport: codegraph::generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: true,
         event_archive: true,

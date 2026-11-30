@@ -375,7 +375,7 @@ async fn drain_events_into_jobs(
 /// owner (the one-draining-worker placement invariant covers it).
 /// Returns true when the message was moved AND deleted.
 async fn dead_letter(
-    source: &dyn ClientSource,
+    source: &dyn crate::db_client::ClientSource,
     queue: &str,
     msg_id: i64,
     read_ct: i32,

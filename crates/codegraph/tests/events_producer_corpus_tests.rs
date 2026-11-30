@@ -112,6 +112,11 @@ application Corpus {
             start => JobRepository.save emits JobStarted transition Start;
             touch => JobRepository.save emits JobTouched transition Start;
             retouch => JobRepository.save emits JobTouched;
+            relabel(String label) emits JobRelabelled throws NotFound => JobRepository {
+                let job = self.findById("current") else error NotFound("Job", "current");
+                job.label = label;
+                let saved = self.save(job);
+            }
         }
     }
 }
@@ -188,6 +193,10 @@ const DOCUMENTED_REFUSALS: &[&str] = &[
     "event `JobMislabelled` (operation `JobService.mislabel`) payload field `attempts` is \
      `String` but `JobResponse.attempts` is `i32` — v1 does not coerce the value types; align \
      the model",
+    // R4 — a statement body with TWO saves is two transactions (issue #844):
+    // no publish can be placed without contradicting the later write.
+    "event `JobRelabelledTwice` is bound to operation `JobService.relabelTwice` which has no \
+     runtime site (statement-body) — the event cannot fire; bind it to an executing operation",
 ];
 
 /// The catalogue's unbound mark — rendered for a declared event no operation
@@ -206,6 +215,7 @@ const REFUSED_PAIRS: &[(&str, &str)] = &[
     ("ShipmentArchived", "archive"),
     ("ShipmentBrowsed", "browse"),
     ("JobMislabelled", "mislabel"),
+    ("JobRelabelledTwice", "relabelTwice"),
 ];
 
 fn write_config(dir: &Path) -> PathBuf {
@@ -335,7 +345,9 @@ async fn full_corpus_yields_every_documented_first_blocker_and_no_partial_plan()
         .collect();
     assert_eq!(
         planned.keys().copied().collect::<Vec<_>>(),
-        vec!["JobStarted", "ShipmentBooked"],
+        // `JobRelabelled` is the single-save statement body (issue #844): its
+        // one write site is the body's only transaction, so it publishes.
+        vec!["JobRelabelled", "JobStarted", "ShipmentBooked"],
         "the full corpus plans exactly its clean A/B pairs; got: {planned:?}"
     );
 }
@@ -477,6 +489,31 @@ async fn clean_subset_publishes_and_the_catalogue_carries_the_exact_marks() {
         job.contains("previous_state:"),
         "class B carries the transition source state: {job}"
     );
+    // The single-save statement body (issue #844) publishes through its one
+    // write site: the lowered body calls `update_with_events` with the op's
+    // outgoing event — never the plain `update`.
+    let handler = on_files
+        .iter()
+        .find(|(path, content)| {
+            path.starts_with("src/api/corpus/") && content.contains("fn service_op_relabel")
+        })
+        .map(|(_, content)| content.as_str())
+        .unwrap_or_else(|| panic!("missing the relabel handler; files: {:?}", on_files.keys()));
+    let relabel = handler
+        .split("fn service_op_relabel")
+        .nth(1)
+        .and_then(|tail| tail.split("\npub async fn ").next())
+        .expect("the relabel handler body");
+    assert!(
+        relabel.contains("_commands.update_with_events(")
+            && relabel.contains("JobOutgoingEvent::JobRelabelled")
+            && relabel.contains("extract_traceparent(&headers)"),
+        "the body's single save publishes inside its transaction:\n{relabel}"
+    );
+    assert!(
+        !relabel.contains("__CODEGRAPH_PRODUCER_OUTGOING__"),
+        "the outgoing slot is always filled:\n{relabel}"
+    );
 
     // The catalogue marks — the drift pin between the planner and the
     // catalogue plane. Exact lines, exact queues.
@@ -492,6 +529,9 @@ async fn clean_subset_publishes_and_the_catalogue_carries_the_exact_marks() {
          (arm: transition; queue: events_jobs)",
         "Runtime publication: published at runtime by JobService.touch, \
          JobService.retouch (arm: transition; queue: events_jobs)",
+        // The single-save statement body (issue #844): a plain patch.
+        "Runtime publication: published at runtime by JobService.relabel \
+         (arm: patch; queue: events_jobs)",
     ] {
         assert!(
             catalogue.contains(mark),
@@ -503,7 +543,7 @@ async fn clean_subset_publishes_and_the_catalogue_carries_the_exact_marks() {
         catalogue
             .matches("Runtime publication: published at runtime")
             .count(),
-        3,
+        4,
         "exactly the planned events carry a published mark:\n{catalogue}"
     );
     assert!(

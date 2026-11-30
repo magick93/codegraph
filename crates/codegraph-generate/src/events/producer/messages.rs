@@ -203,6 +203,15 @@ pub fn r12(event: &str) -> String {
     )
 }
 
+/// R12 (issue #543) — the event's only channels bind Cloudflare Queues,
+/// which cannot join the command's database transaction.
+#[must_use]
+pub fn r12_cloudflare(event: &str) -> String {
+    format!(
+        "event `{event}` is published only on Cloudflare Queues channels — the transactional producer publishes inside the command's database transaction, which a Cloudflare Queue cannot join; publish it on a pgmq channel, or from application code"
+    )
+}
+
 /// W1 — surrogate identity binding.
 #[must_use]
 pub fn w1(entity: &str, alt: &str) -> String {

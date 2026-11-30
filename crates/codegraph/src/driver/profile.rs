@@ -110,6 +110,7 @@ pub(super) fn resolve_run_profile(
                 api_key_mode: plan.api_key_authz.mode,
                 unmodified_grants: plan.api_key_authz.unmodified_grants,
                 event_envelope: plan.event_envelope.as_str().to_string(),
+                events_transport: plan.events_transport.as_str().to_string(),
                 event_idempotency: plan.event_idempotency,
                 event_archive: plan.event_archive,
                 events_producer: plan.events_producer,
@@ -282,6 +283,7 @@ pub(super) fn resolve_ifml_profile(
         project_config.codegen.api_key_mode = plan.api_key_authz.mode;
         project_config.codegen.unmodified_grants = plan.api_key_authz.unmodified_grants;
         project_config.codegen.event_envelope = plan.event_envelope.as_str().to_string();
+        project_config.codegen.events_transport = plan.events_transport.as_str().to_string();
         project_config.codegen.event_idempotency = plan.event_idempotency;
         project_config.codegen.event_archive = plan.event_archive;
         project_config.codegen.events_producer = plan.events_producer;

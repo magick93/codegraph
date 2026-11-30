@@ -16,10 +16,10 @@ pub mod placement;
 pub mod producer;
 
 pub use model::{
-    ChildTrigger, DeliveryGuarantee, DeliveryPolicy, DrainDelivery, EnvelopeVariant,
+    CfChannel, ChildTrigger, DeliveryGuarantee, DeliveryPolicy, DrainDelivery, EnvelopeVariant,
     EventArchitecture, EventChannel, EventDefinition, EventFieldDef, EventSubscription,
-    FunctionConsumer, PgmqChannel, Publication, PublicationSource, QueueInfo, Transport,
-    TransportCapabilities, TriggerPublication,
+    EventsTransport, FunctionConsumer, PgmqChannel, Publication, PublicationSource, QueueInfo,
+    Transport, TransportCapabilities, TransportSelection, TriggerPublication,
 };
 
 pub(crate) use model::trigger_publication_from_context;

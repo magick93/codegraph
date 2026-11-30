@@ -2107,7 +2107,8 @@ reconciliation").
   (`max_attempts`, `backoff_seconds`, a declared `dead_letter` channel
   name) and `effectively_once` (dedup keys unmodeled — lowers to
   at-least-once) warn once as recorded deferrals.
-- **Deferred**: `Transport::CloudflareQueues` (issue #543); Leg 3 hooks
+- **Deferred**: ~~`Transport::CloudflareQueues` (issue #543)~~ (LANDED —
+  see "Cloudflare Queues as an events transport (issue #543)"); Leg 3 hooks
   contract retirement (issue #505); CloudEvents envelope variant (the
   declarative `cloud_events` attribute input landed — the envelope
   emission is the remaining slice); per-queue delivery folds (the v1
@@ -2433,7 +2434,8 @@ review-fixture drift, evt pipeline/workers and ux/policy canaries hold).
 - **Deferred**: ~~a workers live gate for the publishing plane~~ (LANDED —
   #842, see "The workers/cornucopia publishing leg is live-gated" below;
   action handlers stay monolith-only, so the gate invokes the command path
-  directly), statement-body publishing arms, and an operator-preinstalled
+  directly), ~~statement-body publishing arms~~ (single-write bodies LANDED —
+  #844, below; multi-write bodies stay R4), and an operator-preinstalled
   admin-owned `pgmq` (the template cannot grant as a non-owner; the standard
   migration-owned path is what the gate proves). The catalogue's marks landed
   in slice (c) — see the section above.
@@ -2508,7 +2510,8 @@ report is present, so no shipped profile moves and no canary re-blesses.
   mark line → the corpus catalogue assertion fails; flip
   `events_producer = true` in the shipped `profiles.toml` → the flag-off
   byte-identity pins fail).
-- **Deferred**: statement-body publishing arms, ~~a workers live gate for the
+- **Deferred**: ~~statement-body publishing arms~~ (single-write bodies —
+  #844), ~~a workers live gate for the
   publishing plane~~ (LANDED — #842, below), an operator-preinstalled
   admin-owned `pgmq`, and a per-event *refusal* mark (unreachable until a
   flag-ON run can write a tree with refusals — today it cannot).
@@ -2588,8 +2591,150 @@ invokes the generated command path directly (the
   result is determined (`gate_reset::reclaim_build_cache_on_ci`, a no-op
   locally).
 - **Still deferred**: the worker-routed action plane (a publish triggered
-  over HTTP under workers), statement-body publishing arms, and an
-  operator-preinstalled admin-owned `pgmq`.
+  over HTTP under workers), multi-write statement-body publishing (needs an
+  upstream arm-scoping construct — #844), and an operator-preinstalled
+  admin-owned `pgmq`.
+
+### Single-write statement bodies publish (issue #844)
+
+A `.ddd` statement body (`ExecutionKind::Body`, the #662 lowering) issues one
+`commands.update` per flushing `self.save(..)` — each its own transaction —
+so slice (b) refused every emitting body as R4 `statement-body`. A body with
+EXACTLY ONE write site now publishes inside that site's transaction through
+the slice-b seam; two or more write sites stay the named refusal (a publish
+per save would emit facts a later write contradicts; arm-scoped emission is
+an upstream construct).
+
+- **Lowering** (`ddd/body_lower.rs`): `BodyPlan.write_sites` counts the
+  flushes (each flushing save + the end-of-body inferred-transition flush);
+  when it is 1, `lower_body` re-runs the SAME lowering with the flush calling
+  `update_with_events(…, PUBLISH_OUTGOING_SLOT, extract_traceparent(&headers))`
+  into `BodyPlan.publishing_block`. `block` never moves (byte identity).
+  `BodyPlan::block_for(publish_arg)` is the one splice:
+  `service_ops/render/basic.rs::body_block` fills the slot only for a
+  publishing op.
+- **Arm** (`events/producer/collect.rs::classify_arm`): a body with a
+  publishing block is `Transition(state)` when it keeps the inferred machine
+  edge (`BodyPlan.state`), else `Patch`; a body that assigns the state field
+  owns the machine and publishes as a patch (transition facts answer R9).
+  `api/handler/producer.rs::attach_publish_args` accepts those Body routes.
+- **Semantics**: the publish runs only when the flush runs (never on the
+  empty-patch / idempotent-read branch); a raise after the save leaves the
+  write AND its event committed, as it leaves the write committed today.
+- **Gates**: `cargo test -p codegraph-generate --lib -- ddd::body_lower
+  events::producer` (the single/two-save KATs + the arm KATs) +
+  `--test events_producer_corpus_tests` (the corpus `relabelTwice` op pins
+  the R4 sentence; `relabel` plans; the CLEAN subset's handler calls
+  `update_with_events` with `JobOutgoingEvent::JobRelabelled` and the
+  catalogue marks it) + `--test events_producer_compile_tests -- --ignored`
+  (the #551 pin, extended with the single-save `adjust` body). Record:
+  `docs/tdd/844-statement-body-publishing.tdd.md`.
+- **Deferred**: multi-write bodies (decision-gated on an upstream
+  arm-scoping construct, the EV2 direction); a live-gate body leg (the
+  compile pin + corpus pins cover the emitted shape).
+
+### Declared-id payloads bind their column (issue #898)
+
+An aggregate whose sole `id` feature is `id readonly Identifier leaveRequestId`
+(`type Identifier wraps String`) keeps that column, forced to `UUID`
+(#522/#821). The `.evt` payload `leaveRequestId: Identifier` used to lower to
+`serde_json::Value` (`events/model.rs::map_field` resolved datatypes against
+graph schemas, and datatypes are none), so the producer refused the
+pherolang-clean binding (R7 `serde_json::Value` vs `uuid::Uuid`; the reported
+R9 did not reproduce on the issue's own fixture at this pin).
+
+- **Ingest** (`ingest/evt_ingest.rs::DatatypeLowering`): built from the
+  event compile's `domains_model` (the union the field types were lowered
+  against). A datatype-typed field records `EvtEventField.datatype:
+  EvtDatatypeNode { name, format, sole_identity, rust_type }`. ONE datatype,
+  ONE Rust type: `sole_identity` (the datatype types some class's sole `id`
+  feature, the bridge's own counting over `ordered_bridge_features`) ⇒
+  `uuid::Uuid`; otherwise the bridge's own mapping
+  (`mox_ingest::datatype_pg_type`, extracted so the class bridge and the event
+  lowering share it). `map_field` consults it after the phero primitive
+  family and before schemas. **`GRAPH_FORMAT_VERSION` 18 → 19.**
+- **Binding**: unchanged planner — the record match binds the declared column
+  for any spelling (`agreementId` → `agreement_id`); W1 stays the no-column
+  surrogate arm. A failed `{Entity}Response` surface build (the only remaining
+  route to R9 for a bound entity) now warns naming the error instead of
+  vanishing (`collect.rs`).
+- **Gates**: `cargo test -p codegraph --test
+  events_producer_declared_id_tests` (the issue's fixture plans with zero
+  refusals and binds the declared columns as `uuid::Uuid`; doctor prints no
+  producer refusal; the pherolang↔producer parity check — every emission the
+  compiler binds with its contract never refuses R9) + the planner KATs
+  `declared_entity_id_binds_the_identity_column` /
+  `declared_id_with_a_non_entity_name_binds_the_identity_column` + the
+  artifact-kit bump tests. Teeth: disabling the datatype lowering fails the
+  fixture test with both R7 sentences. Record:
+  `docs/tdd/898-declared-id-payloads.tdd.md`.
+
+### Cloudflare Queues as an events transport (issue #543)
+
+`events_transport = "cloudflare_queues"` (profiles.toml `[features]`, strict;
+default `"pgmq"` = byte-identical) binds every DSL channel to a Cloudflare
+Queue instead of pgmq. The abstraction lives in the model, not in
+generated-code traits: consumers branch on `TransportCapabilities`.
+
+- **Config** (`profile/plan.rs`): `BuildPlan.events_transport` →
+  `ProjectConfig.codegen.events_transport`. Hard `Error::Config`s: the value
+  without `deployment_topology = "workers"` (a Cloudflare Queue is a Worker
+  binding), and together with `event_idempotency` / `event_archive` (both key
+  on the pgmq `msg_id` a Cloudflare message does not carry — recorded v1
+  deferral).
+- **Model** (`events/model.rs`): `Transport::CloudflareQueues(CfChannel {
+  binding: EVENTS_{CHANNEL}, queue_name: {app}-events-{channel} })`,
+  capabilities `{persisted, push}` (not transactional, not ordered).
+  `TransportSelection::from_project` is the ONE binding input
+  (`EventArchitecture::from_graph_with`, `declared_channels_with`; the old
+  entry points default to pgmq). Only DSL channels rebind: the per-domain
+  trigger channels publish with `pgmq.send` inside Postgres and stay pgmq, so
+  constraint 1 of the issue holds by construction (a channel named like a
+  domain gets its OWN Cloudflare queue — no collapse). `bound_channels()` =
+  persisted (pgmq + CF); `pgmq_channels()` feeds the drains and the pgmq
+  setup migration; `cf_channels()` the Cloudflare plane.
+- **Placement** (`events/placement.rs`): the same owner tiers; each CF queue
+  gets exactly one consumer worker (`worker_cf_queues`), consumers ride it,
+  and `drains_any` counts it (the `has_events` gate).
+- **Emission**: `events/emit.tera` (cornucopia leg) gains `EventSink`
+  (wasm32: `env.queue(binding).send` on the worker event loop via
+  `spawn_local` + oneshot — `Send`-safe from axum; native: inline
+  `dispatch_registered`, no Cloudflare queue offline) and a CF publish fn
+  `publish_{channel}(sink: &EventSink, …) -> Result<(), String>` with the
+  same envelope. `worker.tera`'s `#[event(queue)]` becomes a
+  `MessageBatch<serde_json::Value>` handler branching on
+  `message_batch.queue()` (event queues → `dispatch_registered`, ack on zero
+  failures, `retry()` otherwise; the webhook queue → `DeliveryJob`) only when
+  the worker consumes a CF queue — otherwise the typed webhook handler is
+  byte-identical. `worker_wrangler.tera` emits `[[queues.producers]]` per CF
+  channel and the owner's `[[queues.consumers]]` with `max_retries` (the
+  at-least-once default) and `dead_letter_queue = "{queue}-dlq"`
+  (`scaffold/worker.rs::attach_cf_event_queues`). Docs: AsyncAPI
+  `x-cloudflare-queues {queue, binding}`, `events.md` transport column
+  `cloudflare-queues`.
+- **Producer**: the transactional producer stays pgmq-only (a Cloudflare
+  Queue cannot join the command's transaction); an event published only on
+  CF channels refuses with the R12 Cloudflare sentence
+  (`messages::r12_cloudflare`), on the run path, in validation
+  (`ValidationOptions.events_transport`) and in doctor.
+- **Gates**: `cargo test -p codegraph-generate --lib -- cloudflare
+  events_transport` (binding, capabilities, pgmq-setup exclusion, strict
+  parse, the topology/idempotency/archive refusals) + `cargo test -p
+  codegraph --test evt_workers_tests` (emit sink, wrangler producer/consumer
+  + DLQ, the queue handler branch, no pgmq drain of the CF channel; the
+  flag-off twin unchanged) + `--test worker_wasm_compile_tests
+  generated_worker_with_cloudflare_event_queues_checks -- --ignored` (the
+  #551 pin: native + wasm32). Record:
+  `docs/tdd/543-cloudflare-queues-transport.tdd.md`.
+- **Found by the compile pin**: it is the first gate to compile the events
+  plane under workers WITH `.evt` input — the #611 dead-letter fn in
+  `webhook/dispatch_worker.tera` named an unimported `ClientSource` (E0405 on
+  every workers + `.evt` app); the path is now qualified (`has_events`-gated,
+  flag-off unchanged).
+- **Deferred**: `sqlite + workers` (workers require cornucopia, which is
+  Postgres-only today); idempotency/archive over CF; `.deploy` queue
+  component settings carrying the binding name (pherolang #49 slice 2);
+  per-channel transport choice (the v1 selection is project-wide).
 
 ## Deployment models as generator input (pherolang #49)
 
@@ -5953,8 +6098,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `18` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v18.md`.
+  `19` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v19.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -5968,7 +6113,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 19` while the constant is 18), NOT derived from
+  (`formatVersion 20` while the constant is 19), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -5977,7 +6122,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815 and #872 B1 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1 and #898 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -5996,7 +6141,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   kinds (the `Grant` edge's `session_kind` prop, #635), 16→17 the case plane
   (the `:CaseModel` node carrying the whole `CaseModelGraph`, #873),
   17→18 artifact-owned cases (the `CaseModelGraph` keyed by the owning
-  `.ddd` and its CM1–CM4/CM7 mirror fields, epic #872 B1) —
+  `.ddd` and its CM1–CM4/CM7 mirror fields, epic #872 B1), 18→19 the
+  `.evt` payload datatype lowering (`EvtEventField.datatype`, #898) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -6005,7 +6151,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v18 / storage gen 2)` when the
+  (inputs hash …, N nodes; graph format v19 / storage gen 2)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.

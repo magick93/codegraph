@@ -63,6 +63,7 @@ fn field(name: &str, type_json: serde_json::Value, resolved: Option<&str>) -> Ev
     EvtEventField {
         name: name.to_string(),
         type_json,
+        datatype: None,
         resolved_title: resolved.map(|t| t.to_string()),
     }
 }
@@ -138,6 +139,7 @@ async fn run_monolith(idempotency: bool) -> BTreeMap<String, String> {
         deployment_topology: codegraph::profile::DeploymentTopology::Monolith,
         dependency_strategy: codegraph::profile::DependencyStrategy::Rev,
         event_envelope: codegraph::generate::events::EnvelopeVariant::Native,
+        events_transport: codegraph::generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: idempotency,
         event_archive: false,

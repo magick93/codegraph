@@ -91,6 +91,7 @@ fn field(name: &str, type_json: serde_json::Value, resolved: Option<&str>) -> Ev
     EvtEventField {
         name: name.to_string(),
         type_json,
+        datatype: None,
         resolved_title: resolved.map(|t| t.to_string()),
     }
 }
@@ -185,6 +186,7 @@ fn workers_plan() -> codegraph::profile::BuildPlan {
         deployment_topology: codegraph::profile::DeploymentTopology::Workers,
         dependency_strategy: codegraph::profile::DependencyStrategy::Rev,
         event_envelope: codegraph::generate::events::EnvelopeVariant::Native,
+        events_transport: codegraph::generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: false,
         event_archive: false,
@@ -216,6 +218,14 @@ fn workers_project() -> codegraph::generate::ProjectConfig {
 }
 
 async fn run_workers(db: &codegraph_core::mock::MockEngine) -> BTreeMap<String, String> {
+    run_workers_with(db, &workers_plan(), &workers_project()).await
+}
+
+async fn run_workers_with(
+    db: &codegraph_core::mock::MockEngine,
+    plan: &codegraph::profile::BuildPlan,
+    project: &codegraph::generate::ProjectConfig,
+) -> BTreeMap<String, String> {
     let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
     let tera = codegraph::generate::template_engine::create_tera(&template_dir).unwrap();
     let output_dir = tempfile::TempDir::new().unwrap();
@@ -233,12 +243,12 @@ async fn run_workers(db: &codegraph_core::mock::MockEngine) -> BTreeMap<String, 
             ext_points: None,
             integration_manifests: None,
             seed_config: None,
-            build_plan: Some(&workers_plan()),
+            build_plan: Some(plan),
             profile_name: "default",
             ifml_frameworks: vec![],
             ifml_components: None,
             ux_rules: None,
-            project_config: Some(&workers_project()),
+            project_config: Some(project),
             emdash_plugins: None,
             domain_config_dir: None,
         })
@@ -398,4 +408,76 @@ async fn no_evt_keeps_worker_output_free_of_the_events_plane() {
     // And the gated worker surfaces differ by exactly the events gating.
     assert!(read(&files_on, "workers/sales/src/lib.rs").contains("pub mod events;"));
     assert!(!lib_off.contains("pub mod events;"));
+}
+
+// ── Cloudflare Queues transport (issue #543) ────────────────────────────
+
+#[tokio::test]
+async fn cloudflare_queues_bind_the_channel_and_wire_the_queue_consumer() {
+    let db = db_with(Some(orders_evt_model())).await;
+    let mut plan = workers_plan();
+    plan.events_transport = codegraph::generate::events::EventsTransport::CloudflareQueues;
+    let mut project = workers_project();
+    project.codegen.events_transport = "cloudflare_queues".to_string();
+    project.identity.app_name = "acme".to_string();
+    let files = run_workers_with(&db, &plan, &project).await;
+
+    // The publish leg: the channel publishes through the Cloudflare queue
+    // sink, never `pgmq.send`.
+    let emit = read(&files, "workers/sales/src/events/emit.rs");
+    assert!(emit.contains("pub struct EventSink"), "{emit}");
+    assert!(
+        emit.contains("pub async fn publish_orders(\n    sink: &EventSink,"),
+        "{emit}"
+    );
+    assert!(
+        emit.contains("sink.send(\"EVENTS_ORDERS\", envelope)"),
+        "{emit}"
+    );
+    assert!(
+        !emit.contains("pgmq.send"),
+        "no pgmq publish for a CF channel: {emit}"
+    );
+
+    // wrangler: the producer binding + the owning worker's consumer, with a
+    // dead-letter queue.
+    let wrangler = read(&files, "workers/sales/wrangler.toml");
+    assert!(
+        wrangler.contains(
+            "[[queues.producers]]\nbinding = \"EVENTS_ORDERS\"\nqueue = \"acme-events-orders\""
+        ),
+        "{wrangler}"
+    );
+    assert!(
+        wrangler.contains("[[queues.consumers]]\nqueue = \"acme-events-orders\""),
+        "{wrangler}"
+    );
+    assert!(
+        wrangler.contains("dead_letter_queue = \"acme-events-orders-dlq\""),
+        "{wrangler}"
+    );
+
+    // The push consumer: one queue entry point dispatching envelopes to the
+    // registered consumers; the pgmq drain never drains the CF channel.
+    let worker = read(&files, "workers/sales/src/worker.rs");
+    assert!(worker.contains("#[event(queue)]"), "{worker}");
+    assert!(
+        worker.contains("message_batch: MessageBatch<serde_json::Value>"),
+        "{worker}"
+    );
+    assert!(
+        worker
+            .contains("crate::events::consumers::dispatch_registered(&*state.client_source, body)"),
+        "{worker}"
+    );
+    assert!(
+        !worker.contains("dispatch_cycle(&state, \"orders\""),
+        "the CF channel is not a pgmq drain target: {worker}"
+    );
+    // The consumer still lands on the owning worker.
+    let consumers = read(&files, "workers/sales/src/events/consumers.rs");
+    assert!(
+        consumers.contains("pub trait AuditWorkerHandler"),
+        "{consumers}"
+    );
 }

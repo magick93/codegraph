@@ -26,7 +26,88 @@ pub struct EventContext {
     pub entity_table: Option<&'static str>,
     pub entity_id: Option<Uuid>,
 {% endif %}}
-{% for channel in channels %}
+{% if has_cf %}
+/// The publish handle for Cloudflare-Queues-bound channels (issue #543).
+///
+/// wasm32: the worker `Env` — each publish resolves `env.queue(binding)`.
+/// native (local development — no Cloudflare queue exists offline): the
+/// client source the registered consumers run against; a publish dispatches
+/// inline. Cloudflare Queues are not transactional: a publish never joins a
+/// database transaction.
+#[derive(Clone)]
+pub struct EventSink {
+    #[cfg(target_arch = "wasm32")]
+    env: worker::Env,
+    #[cfg(not(target_arch = "wasm32"))]
+    source: std::sync::Arc<dyn crate::db_client::ClientSource>,
+}
+
+impl EventSink {
+    /// The sink over a worker environment.
+    #[cfg(target_arch = "wasm32")]
+    pub fn new(env: worker::Env) -> Self {
+        Self { env }
+    }
+
+    /// The sink over the consumers' client source (inline dispatch).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new(source: std::sync::Arc<dyn crate::db_client::ClientSource>) -> Self {
+        Self { source }
+    }
+
+    /// The sink an application state carries.
+    pub fn from_state(state: &crate::app_state::AppState) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::new(state.env.clone())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self::new(state.client_source.clone())
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn send(&self, binding: &'static str, envelope: serde_json::Value) -> Result<(), String> {
+        // `Queue::send` awaits a JS promise (`!Send`); run it on the worker
+        // event loop so a publish stays callable from a `Send` axum handler
+        // (the `dispatch_cycle_send` pattern).
+        let env = self.env.clone();
+        let (tx, rx) = futures_channel::oneshot::channel();
+        worker::wasm_bindgen_futures::spawn_local(async move {
+            let result = match env.queue(binding) {
+                Ok(queue) => queue.send(envelope).await.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(result);
+        });
+        rx.await
+            .map_err(|_| "worker loop task dropped".to_string())?
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn send(&self, _binding: &'static str, envelope: serde_json::Value) -> Result<(), String> {
+        let outcomes =
+            crate::events::consumers::dispatch_registered(&*self.source, envelope).await;
+        let failed: Vec<String> = outcomes
+            .into_iter()
+            .filter(|outcome| !outcome.ok)
+            .map(|outcome| {
+                format!(
+                    "{}: {}",
+                    outcome.consumer,
+                    outcome.error.unwrap_or_default()
+                )
+            })
+            .collect();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+}
+{% endif %}{% for channel in channels %}
 /// Events published on the `{{ channel.name }}` channel.
 #[derive(Debug, Clone)]
 pub enum {{ channel.enum_name }} {
@@ -73,7 +154,55 @@ impl {{ channel.enum_name }} {
     }
 }
 
-/// Publish an event onto the `{{ channel.name }}` channel (pgmq queue
+{% if channel.cf_binding %}/// Publish an event onto the `{{ channel.name }}` channel (Cloudflare queue
+/// `{{ channel.cf_queue_name }}`, binding `{{ channel.cf_binding }}`; issue
+/// #543). The envelope is the pgmq one; the consuming worker's
+/// `#[event(queue)]` handler dispatches it to the registered consumers.
+pub async fn publish_{{ channel.name_snake }}(
+    sink: &EventSink,
+    event: {{ channel.enum_name }},
+    ctx: &EventContext,
+) -> Result<(), String> {
+{% if project.event_envelope == "cloudevents" %}    // CloudEvents 1.0 structured envelope (issue #609): the declared event
+    // name is `type`, the payload rides `data`, and the native identity
+    // keys survive as CE extension attributes. `id` is a publish-time
+    // UUID — distinct from the pgmq msg_id the queue assigns.
+    let envelope = serde_json::json!({
+        "specversion": "1.0",
+        "id": uuid::Uuid::new_v4().to_string(),
+        "type": event.event_name(),
+        "source": event.ce_source(),
+        "time": chrono::Utc::now().to_rfc3339(),
+        "datacontenttype": "application/json",
+        "data": event.payload(),
+        "version": event.event_version(),
+        "channel": "{{ channel.name }}",
+        "domain": event.domain(),
+        "correlationid": ctx.correlation_id.to_string(),
+        "tenantid": ctx.tenant_id.to_string(),
+        "traceparent": ctx.traceparent.as_deref(),
+{% if project.events_producer %}        "entitytable": ctx.entity_table,
+        "entityid": ctx.entity_id,
+{% endif %}    });
+{% else %}    let envelope = serde_json::json!({
+        "event": event.event_name(),
+        "version": event.event_version(),
+        "channel": "{{ channel.name }}",
+        "payload": event.payload(),
+        "event_type": event.event_name(),
+        "domain": event.domain(),
+{% if project.events_producer %}        "entity_table": ctx.entity_table,
+        "entity_id": ctx.entity_id,
+{% else %}        "entity_table": serde_json::Value::Null,
+        "entity_id": serde_json::Value::Null,
+{% endif %}        "tenant_id": ctx.tenant_id,
+        "occurred_at": chrono::Utc::now().to_rfc3339(),
+        "correlation_id": ctx.correlation_id,
+        "traceparent": ctx.traceparent.as_deref(),
+    });
+{% endif %}    sink.send("{{ channel.cf_binding }}", envelope).await
+}
+{% else %}/// Publish an event onto the `{{ channel.name }}` channel (pgmq queue
 /// `{{ channel.queue }}`). The envelope carries the declared event name as
 /// both `event` and `event_type` so webhook subscription matching and the
 /// typed consumer routing share one message shape.
@@ -142,7 +271,7 @@ pub async fn publish_{{ channel.name_snake }}_in_tx(
         .await?;
     Ok(())
 }
-{% endfor %}{% else %}use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+{% endif %}{% endfor %}{% else %}use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use uuid::Uuid;
 {% if contracts_use %}{{ contracts_use }}
 {% endif %}

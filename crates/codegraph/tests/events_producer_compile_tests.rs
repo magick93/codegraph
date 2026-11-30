@@ -55,6 +55,11 @@ application Payroll {
         service PayRunService {
             inject PayRunRepository;
             approve => PayRunRepository.save emits PayRunPosted transition Approve;
+            adjust(int total) emits PayRunAdjusted throws NotFound => PayRunRepository {
+                let run = self.findById("current") else error NotFound("PayRun", "current");
+                run.total = total;
+                let saved = self.save(run);
+            }
         }
     }
 }
@@ -73,8 +78,14 @@ event PayRunPosted version "1.0.0" {
     organizationId: String;
 }
 
+// Issue #844: published by the single-save statement body `adjust`.
+event PayRunAdjusted version "1.0.0" {
+    total: int;
+}
+
 channel payroll {
     publishes PayRunPosted;
+    publishes PayRunAdjusted;
 }
 "#;
 
@@ -188,6 +199,17 @@ async fn generated_app_with_events_producer_compiles() {
         "{handler}"
     );
     assert!(handler.contains("fn extract_traceparent("), "{handler}");
+    // Issue #844: the single-save statement body publishes through its one
+    // write site.
+    let adjust = handler
+        .split("fn service_op_adjust")
+        .nth(1)
+        .expect("the adjust body handler");
+    assert!(
+        adjust.contains("update_with_events(")
+            && adjust.contains("PayRunOutgoingEvent::PayRunAdjusted"),
+        "{adjust}"
+    );
     let emit = fs::read_to_string(output.join("src/events/emit.rs")).unwrap();
     assert!(
         emit.contains("pub async fn publish_payroll_in_tx("),

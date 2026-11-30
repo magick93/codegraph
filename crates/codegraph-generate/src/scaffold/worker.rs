@@ -249,6 +249,13 @@ pub struct WorkerDomain {
     /// its own trigger queue (the extra dispatch-cycle drain targets, as
     /// channel names — `events_{name}` is derived at both ends).
     pub extra_event_queues: Vec<String>,
+    /// Every Cloudflare-Queues-bound DSL channel (issue #543): an
+    /// events-bearing worker publishes on all of them (wrangler producers).
+    pub cf_event_producers: Vec<CfEventQueue>,
+    /// The Cloudflare queues THIS worker consumes (issue #543): the event
+    /// placement's one owner per queue (wrangler consumers + the
+    /// `#[event(queue)]` dispatch branch).
+    pub cf_event_consumers: Vec<CfEventQueue>,
     /// Whether this domain's worker carries the push-integration dispatcher
     /// (issue #553): the domain has at least one push-covered entity, i.e.
     /// the generator emits `src/integration_dispatch.rs` into THIS crate.
@@ -297,6 +304,57 @@ pub struct WorkerScaffoldContext {
     /// from the domains: true when any domain enables observability (the
     /// gateway is the shared entry point, so its logs are useful then too).
     pub gateway_observability: bool,
+}
+
+/// One Cloudflare-Queues-bound event channel as a worker sees it (issue
+/// #543).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CfEventQueue {
+    /// The DSL channel name.
+    pub channel: String,
+    /// The wrangler queue binding.
+    pub binding: String,
+    /// The Cloudflare queue name.
+    pub queue_name: String,
+    /// Delivery attempts before the queue dead-letters the message.
+    pub max_retries: u32,
+}
+
+/// Attach the Cloudflare queue facts (issue #543) to every events-bearing
+/// worker: all CF channels as producers, the placed ones as consumers.
+pub fn attach_cf_event_queues(
+    domains: &mut [WorkerDomain],
+    arch: &crate::events::EventArchitecture,
+    placement: Option<&crate::events::placement::EventPlacement>,
+) {
+    let max_retries = crate::events::DeliveryPolicy::at_least_once_default().max_retries;
+    let all: Vec<CfEventQueue> = arch
+        .cf_channels()
+        .map(|(channel, cf)| CfEventQueue {
+            channel: channel.name.clone(),
+            binding: cf.binding.clone(),
+            queue_name: cf.queue_name.clone(),
+            max_retries,
+        })
+        .collect();
+    if all.is_empty() {
+        return;
+    }
+    let Some(placement) = placement else {
+        return;
+    };
+    for domain in domains.iter_mut() {
+        if !domain.has_events {
+            continue;
+        }
+        domain.cf_event_producers = all.clone();
+        let consumed = placement.cf_queues_for(&domain.name);
+        domain.cf_event_consumers = all
+            .iter()
+            .filter(|queue| consumed.contains(&queue.channel))
+            .cloned()
+            .collect();
+    }
 }
 
 /// Build the per-domain worker contexts from the shared scaffold domains.
@@ -455,6 +513,8 @@ pub fn build_worker_domains(
                 hooks_api_path: String::new(),
                 has_events,
                 extra_event_queues,
+                cf_event_producers: Vec::new(),
+                cf_event_consumers: Vec::new(),
                 has_integration_dispatch: push_covered_domains.contains(&d.name),
                 media_r2: d.media.as_ref().and_then(|m| {
                     if m.provider == "r2" {
@@ -605,6 +665,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             arch.drain,
             has_machine_guards,
         );
+        attach_cf_event_queues(&mut domains, &arch, event_placement.as_ref());
         for domain in &mut domains {
             // The domain-types crate is scaffolded INSIDE the output
             // (`{output}/crates/…`) — output-anchored, the same
