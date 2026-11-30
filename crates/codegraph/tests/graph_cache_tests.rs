@@ -68,7 +68,6 @@ fn cache_run_args<'a>(fx: &'a CacheFixture, output: &'a Path) -> codegraph::driv
         ddd_files: &[],
         evt_files: &[],
         deploy_files: &[],
-        cmmn_files: &[],
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,

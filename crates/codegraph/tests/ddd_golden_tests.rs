@@ -132,3 +132,47 @@ async fn repository_on_non_root_aggregate_hard_errors_and_ingests_nothing() {
         models.len()
     );
 }
+
+/// The owned-case golden (pherolang CM1, ADR 0014; issue #872 B1): the
+/// upstream conformance `owned/desk.ddd` owns `refund.cmmn`, and our front
+/// door (`read_and_compile_ddd` → `gather_ddd_app_imports` +
+/// `with_owned_cases`) carries the owned case inside the design artifact
+/// exactly as the committed upstream `owned-cases.ddd.json` does.
+///
+/// The comparison is the `cases` section, not the whole document: the
+/// upstream golden was produced with `desk.actor` handed to the DESIGN
+/// compile (`with_actors`), so its service op's `capabilityRefs[]` carry
+/// `declaredIn`; `desk.ddd` imports no `.actor` and codegraph's design
+/// front door supplies none (the owned case's own `.actor` import is
+/// resolved — every role's `actorRef` matches). Re-bless the fixture from
+/// upstream on a pin move.
+#[test]
+fn owned_cases_compile_inside_the_design_and_match_the_upstream_golden() {
+    let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(&fixture("owned/desk.ddd"))
+        .expect("owned/desk.ddd reads and compiles");
+    let errors: Vec<String> = compiled
+        .compilation
+        .diagnostics
+        .iter()
+        .filter(|(_, d)| d.is_error())
+        .map(|(file, d)| format!("{file}: {}", d.message))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "owned-case design must compile: {errors:?}"
+    );
+    let model = compiled
+        .compilation
+        .model
+        .as_ref()
+        .expect("design artifact");
+    let committed = std::fs::read_to_string(fixture("owned-cases.ddd.json")).unwrap();
+    let golden = DddModel::from_json(&committed).expect("the upstream golden parses");
+    assert_eq!(model.modules.len(), golden.modules.len());
+    assert_eq!(model.modules[0].cases.len(), 1);
+    assert_eq!(model.modules[0].cases[0].source, "refund.cmmn");
+    assert_eq!(
+        model.modules[0].cases, golden.modules[0].cases,
+        "the owned case matches the upstream golden"
+    );
+}

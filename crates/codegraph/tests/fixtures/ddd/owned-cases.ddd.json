@@ -1,0 +1,255 @@
+{
+  "formatVersion": 3,
+  "pheroVersion": "0.4.0",
+  "domainFingerprint": {
+    "algorithm": "sha256",
+    "value": "1ee38ee6dc4107215beb41a8cc07ad019e1d93fbb09bd9212f5ac79e8120e324",
+    "packages": [
+      "nz.example.desk"
+    ]
+  },
+  "application": {
+    "name": "Desk",
+    "base": "nz.example.desk"
+  },
+  "modules": [
+    {
+      "name": "desk",
+      "services": [
+        {
+          "name": "TicketService",
+          "operations": [
+            {
+              "name": "raiseRefund",
+              "returnType": {
+                "type": "primitive",
+                "value": "boolean"
+              },
+              "params": [
+                {
+                  "name": "ticketNo",
+                  "type": {
+                    "type": "primitive",
+                    "value": "string"
+                  }
+                },
+                {
+                  "name": "cents",
+                  "type": {
+                    "type": "primitive",
+                    "value": "int"
+                  }
+                }
+              ],
+              "capabilities": [
+                "RaiseRefund"
+              ],
+              "capabilityRefs": [
+                {
+                  "name": "RaiseRefund",
+                  "declaredIn": "Desk"
+                }
+              ]
+            }
+          ],
+          "dependencies": [
+            "TicketRepository"
+          ],
+          "dependencyRefs": [
+            {
+              "kind": "repository",
+              "qualifiedName": "Desk.desk.TicketRepository",
+              "module": "desk"
+            }
+          ]
+        }
+      ],
+      "designs": [
+        {
+          "class": "Ticket",
+          "typeRef": {
+            "type": "class",
+            "value": {
+              "package": "nz.example.desk",
+              "name": "Ticket"
+            }
+          },
+          "stereotype": "entity",
+          "flags": {
+            "auditable": true,
+            "optimisticLocking": true
+          },
+          "isAggregateRoot": true,
+          "repository": {
+            "name": "TicketRepository",
+            "operations": [
+              {
+                "name": "findById",
+                "builtin": "findById"
+              },
+              {
+                "name": "save",
+                "builtin": "save"
+              }
+            ]
+          }
+        },
+        {
+          "class": "Decision",
+          "typeRef": {
+            "type": "class",
+            "value": {
+              "package": "nz.example.desk",
+              "name": "Decision"
+            }
+          },
+          "stereotype": "value",
+          "semantics": {
+            "identity": "none",
+            "immutable": true,
+            "deepImmutable": true,
+            "equality": "structural"
+          }
+        }
+      ],
+      "cases": [
+        {
+          "source": "refund.cmmn",
+          "case": {
+            "name": "Refund",
+            "description": "The refund work around one ticket.",
+            "roles": [
+              {
+                "name": "triage",
+                "actor": "Agent",
+                "actorRef": {
+                  "name": "Agent",
+                  "declaredIn": "Desk"
+                }
+              },
+              {
+                "name": "finance",
+                "actor": "Finance",
+                "actorRef": {
+                  "name": "Finance",
+                  "declaredIn": "Desk"
+                }
+              }
+            ],
+            "caseFile": [
+              {
+                "name": "ticket",
+                "type": {
+                  "type": "class",
+                  "value": {
+                    "package": "nz.example.desk",
+                    "name": "Ticket"
+                  }
+                },
+                "multiplicity": {
+                  "lower": 1,
+                  "upper": {
+                    "finite": 1
+                  }
+                },
+                "design": {
+                  "module": "desk",
+                  "stereotype": "entity",
+                  "aggregateRoot": true,
+                  "byIdentity": true
+                }
+              },
+              {
+                "name": "decision",
+                "type": {
+                  "type": "class",
+                  "value": {
+                    "package": "nz.example.desk",
+                    "name": "Decision"
+                  }
+                },
+                "multiplicity": {
+                  "lower": 0,
+                  "upper": {
+                    "finite": 1
+                  }
+                },
+                "design": {
+                  "module": "desk",
+                  "stereotype": "value"
+                }
+              }
+            ],
+            "planItems": [
+              {
+                "name": "Assessment",
+                "kind": {
+                  "type": "stage",
+                  "value": {
+                    "children": [
+                      "Review",
+                      "Raise"
+                    ]
+                  }
+                },
+                "entry": [
+                  {
+                    "onParts": [
+                      {
+                        "type": "caseFile",
+                        "value": {
+                          "item": "ticket",
+                          "transition": "create"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "name": "Review",
+                "kind": {
+                  "type": "task",
+                  "value": {
+                    "performer": "triage"
+                  }
+                }
+              },
+              {
+                "name": "Raise",
+                "kind": {
+                  "type": "service",
+                  "value": {
+                    "execute": "desk.TicketService.raiseRefund",
+                    "executeRef": {
+                      "service": "Desk.desk.TicketService",
+                      "module": "desk",
+                      "operation": "raiseRefund"
+                    }
+                  }
+                },
+                "entry": [
+                  {
+                    "onParts": [
+                      {
+                        "type": "item",
+                        "value": {
+                          "item": "Review",
+                          "event": "complete"
+                        }
+                      }
+                    ],
+                    "when": "decision == null"
+                  }
+                ],
+                "control": {
+                  "required": true
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -164,11 +164,6 @@ pub enum Commands {
         /// deployment plane
         #[arg(long)]
         deploy_files: Vec<PathBuf>,
-        /// Paths to pherolang .cmmn case files; compiled against their
-        /// imported domains and design/actor/event/decision artifacts, with
-        /// every case lowered to the cmmn-rs engine's CaseDefinition JSON
-        #[arg(long)]
-        cmmn_files: Vec<PathBuf>,
         /// IFML framework targets for code generation (e.g. svelte, react)
         #[arg(long)]
         ifml_framework: Vec<String>,
@@ -410,14 +405,6 @@ pub enum Commands {
         /// Error-severity diagnostics are hard failures
         #[arg(long)]
         deploy_files: Vec<PathBuf>,
-
-        /// Paths to pherolang .cmmn case files; compile-verified against
-        /// their imported domains and design/actor/event/decision artifacts,
-        /// with every case lowered to the cmmn-rs engine's CaseDefinition
-        /// JSON. Error-severity diagnostics and lowering rejections are hard
-        /// failures
-        #[arg(long)]
-        cmmn_files: Vec<PathBuf>,
 
         /// Paths to pherolang .ifml interaction-model files; parse-verified
         /// and their `import "….actor"` policy imports resolved. Errors

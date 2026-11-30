@@ -1,6 +1,7 @@
-//! The graph-native mirror of one compiled pherolang `.cmmn` case artifact
-//! (`phero_ir::cmmn::CmmnModel`, pherolang#436 / CM6) plus its lowered
-//! cmmn-rs engine definition.
+//! The graph-native mirror of the cases a compiled pherolang `.ddd` design
+//! application OWNS (`phero_ir::ddd::DddModel.modules[].cases`, CM1 /
+//! ADR 0014 — each a `phero_ir::cmmn::CaseDef`) plus their lowered cmmn-rs
+//! engine definitions.
 //!
 //! codegraph-core takes no phero-* deps, so this module carries the case
 //! plane in plain Rust: plan-item kinds cross as their authored keywords,
@@ -9,25 +10,26 @@
 //! compiler's own goldens also use (issue #873 — never a second copy).
 //!
 //! The artifact is file-scoped (the [`crate::types::DeployModelGraph`]
-//! precedent): one [`CaseModelGraph`] per source path, everything as
-//! authored, resolution a consumer computation.
+//! precedent): one [`CaseModelGraph`] per OWNING `.ddd` source path,
+//! everything as authored, resolution a consumer computation. Resolved
+//! companions the compiler carries (`requiresRef`, `executeRef`,
+//! `invokesRef`, `actorRef`, the case-file `design`) mirror as small typed
+//! nodes; the event references (`EventRef` — arm + payload bindings) also
+//! keep their verbatim phero-ir JSON (`ref_json`) so a consumer that may
+//! depend on phero-ir rehydrates them without a lossy re-model.
 
 use serde::{Deserialize, Serialize};
 
-/// One compiled `.cmmn` case artifact: the design imports its `execute`
-/// bindings resolve into plus the declared cases, in declaration order.
+/// The cases one compiled `.ddd` design application owns, in module then
+/// declaration order (the reference lowering's order).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseModelGraph {
-    /// The `.cmmn` source file the model was compiled from. Groups the
-    /// models on read: one `CaseModelGraph` per source path.
+    /// The OWNING `.ddd` source file the cases were compiled with. Groups
+    /// the models on read: one `CaseModelGraph` per design root. A `.deploy`
+    /// `design "<path>#<Module>"` binding resolving to this file (and the
+    /// case's [`CaseNode::module`]) is what hosts the case.
     pub source_path: String,
-    /// `import "<path>" as <alias>` design bindings, in declaration order —
-    /// the alias map the `execute <alias>.Service.op` qualified names
-    /// resolve through (a `.deploy` `design "<path>#<Module>"` binding on
-    /// the same path is what hosts the case, issue #873).
-    #[serde(default)]
-    pub design_imports: Vec<CaseDesignImportNode>,
-    /// Declared cases, in declaration order.
+    /// Owned cases, in module then declaration order.
     #[serde(default)]
     pub cases: Vec<CaseNode>,
 }
@@ -48,9 +50,43 @@ pub struct CaseDesignImportNode {
 pub struct CaseNode {
     /// Case name, unique within its artifact.
     pub name: String,
+    /// The `.ddd` module that owns the case (`case "<path>";` member) — the
+    /// case's host module (CM1).
+    #[serde(default)]
+    pub module: String,
+    /// The owned case file path **as written** in the `case "<path>";`
+    /// member (`OwnedCase.source`, a host-independent identity).
+    #[serde(default)]
+    pub source: String,
+    /// The owned `.cmmn` file's own `import "<path>" as <alias>` design
+    /// bindings, in declaration order — the alias map its
+    /// `execute <alias>.Service.op` names resolve through.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub design_imports: Vec<CaseDesignImportNode>,
     /// Human-readable description from the declaration's doc comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The `version "X.Y.Z"` metadata (CM7), as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The capability starting the case requires (CM3), as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<String>,
+    /// The resolved companion of [`Self::requires`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_ref: Option<CaseCapabilityRefNode>,
+    /// The events the case's outcome publishes (CM4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emits: Vec<CaseEventRefNode>,
+    /// The producer contract of the case's emissions, verbatim phero-ir
+    /// `EmissionContract` JSON (always the transactional outbox upstream);
+    /// present exactly when the case or one of its milestones emits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emission_json: Option<String>,
+    /// The case's subscriptions (CM4): consumed `.evt` events with the plan
+    /// items whose criteria watch them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subscriptions: Vec<CaseSubscriptionNode>,
     /// The engine-ready `CaseDefinition` JSON, pretty-printed by the ONE
     /// reference lowering (`phero_backend_cmmn::generate`). Generation
     /// embeds these bytes verbatim; the definition version an instance
@@ -80,6 +116,154 @@ pub struct CaseRoleNode {
     /// The bound `.actor` surface actor, when the case binds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
+    /// The resolved companion of [`Self::actor`] (CM3): the actor and its
+    /// declaring `.actor` artifact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_ref: Option<CaseActorRefNode>,
+}
+
+/// A resolved actor reference (`phero_ir::cmmn::ActorRef`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseActorRefNode {
+    /// The actor name.
+    pub name: String,
+    /// The declaring `.actor` artifact.
+    pub declared_in: String,
+}
+
+/// A resolved capability reference (`phero_ir::ddd::CapabilityRef`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseCapabilityRefNode {
+    /// The capability name.
+    pub name: String,
+    /// The declaring actor block, when an `.actor` artifact was supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_in: Option<String>,
+}
+
+/// A resolved event reference (`phero_ir::ddd::EventRef`): the identity
+/// plus the verbatim phero-ir JSON (arm + payload bindings included).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseEventRefNode {
+    /// The event name.
+    pub name: String,
+    /// The declaring `.evt` contract, when supplied at compile time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
+    /// The whole `EventRef`, serialized by phero-ir.
+    pub ref_json: String,
+}
+
+/// One case subscription (`phero_ir::cmmn::CaseSubscription`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseSubscriptionNode {
+    /// The consumed event.
+    pub event: CaseEventRefNode,
+    /// The plan items whose criteria watch it, in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+}
+
+/// A resolved service-operation reference (`phero_ir::cmmn::OperationRef`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseOperationRefNode {
+    /// `<Application>.<module>.<Service>`.
+    pub service: String,
+    /// The module declaring the service.
+    pub module: String,
+    /// The operation name.
+    pub operation: String,
+}
+
+/// A resolved decision reference (`phero_ir::ddd::DecisionRef`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseDecisionRefNode {
+    /// The decision service name.
+    pub service: String,
+    /// The declaring `.dmn` artifact (the case file's import as written).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
+    /// The resolved version of the invoked service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// The design a case-file item's class resolves to
+/// (`phero_ir::cmmn::CaseDesignRef`, CM2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseFileDesignNode {
+    /// The module declaring the design.
+    pub module: String,
+    /// The design stereotype keyword (`entity` / `value` / `dto`).
+    pub stereotype: String,
+    /// The aggregate-root verdict, when decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregate_root: Option<bool>,
+    /// `true` when the item holds the aggregate BY IDENTITY.
+    #[serde(default)]
+    pub by_identity: bool,
+}
+
+/// An entry or exit criterion (`phero_ir::cmmn::Criterion`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseCriterionNode {
+    /// The on-parts, in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_parts: Vec<CaseOnPartNode>,
+    /// The `when` if-part, verbatim source text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+}
+
+/// One on-part (`phero_ir::cmmn::OnPart`); transition keywords cross as
+/// their wire spellings (`complete`, `update`, ...).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum CaseOnPartNode {
+    /// A standard event of a plan item.
+    Item {
+        /// The watched plan item.
+        item: String,
+        /// The standard event keyword.
+        event: String,
+    },
+    /// A transition of a case-file item.
+    CaseFile {
+        /// The watched case-file item.
+        item: String,
+        /// The transition keyword.
+        transition: String,
+    },
+    /// A domain event from an imported `.evt` contract, by name.
+    Event(String),
+    /// A machine transition of the aggregate a case-file item references
+    /// (CM2).
+    Transition {
+        /// The watched case-file item.
+        item: String,
+        /// The trigger.
+        trigger: String,
+        /// The machine's state field.
+        machine: String,
+        /// Source states, sorted.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        from: Vec<String>,
+        /// Target state.
+        to: String,
+        /// Observing the state become `to` IS observing the trigger.
+        #[serde(default)]
+        sole_entry: bool,
+    },
+    /// A domain event an operation emits on the referenced aggregate (CM2).
+    DomainEvent {
+        /// The watched case-file item.
+        item: String,
+        /// The resolved emitted event.
+        event: CaseEventRefNode,
+        /// Every emitting operation, `<Service>.<operation>`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        operations: Vec<String>,
+    },
 }
 
 /// A typed case-file item: a named slot in the case file holding domain
@@ -98,6 +282,9 @@ pub struct CaseFileItemNode {
     /// Inclusive upper cardinality bound; `None` is unbounded (`*`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upper: Option<u32>,
+    /// The design the item's class resolves to (CM2), when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<CaseFileDesignNode>,
 }
 
 /// The authored plan-item kind keyword (the closed wire vocabulary).
@@ -124,9 +311,30 @@ pub struct CasePlanItemNode {
     /// `alias.Service.operation` qualified name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execute: Option<String>,
+    /// The resolved companion of [`Self::execute`] (CM1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execute_ref: Option<CaseOperationRefNode>,
     /// The invoked decision service for a decision task, as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invokes: Option<String>,
+    /// The resolved companion of [`Self::invokes`] (CM1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invokes_ref: Option<CaseDecisionRefNode>,
+    /// The capability completing the item requires (CM3), as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<String>,
+    /// The resolved companion of [`Self::requires`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_ref: Option<CaseCapabilityRefNode>,
+    /// Events a milestone publishes when it occurs (CM4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emits: Vec<CaseEventRefNode>,
+    /// Entry criteria, in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry: Vec<CaseCriterionNode>,
+    /// Exit criteria, in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit: Vec<CaseCriterionNode>,
     /// Child plan-item names for a stage, in declaration order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<String>,

@@ -1,28 +1,32 @@
-//! Issue #873 (epic #872 C1) — the embedded CMMN case runtime.
+//! Issue #873 (epic #872 C1, rebased onto pherolang CM1 by batch B1) — the
+//! embedded CMMN case runtime, fed by the cases a `.ddd` design OWNS.
 //!
-//! The `.cmmn` artifact reaches codegraph through the CM6 surface
-//! (pherolang#436): `compile_cmmn_str` against the imported domains and the
-//! pre-compiled design/actor/event/decision artifacts, then the ONE
-//! reference lowering (`phero_backend_cmmn::generate`) to the cmmn-rs
-//! engine's `CaseDefinition` JSON.
+//! Cases reach codegraph only through their owning design (`case "<path>";`
+//! members, ADR 0014): `read_and_compile_ddd` gathers the owned `.cmmn`
+//! sources through `gather_ddd_app_imports` + `with_owned_cases`, and the
+//! ONE reference lowering (`phero_backend_cmmn::generate_owned`) produces
+//! the cmmn-rs engine's `CaseDefinition` JSON.
 //!
 //! The contract pinned here (node-free):
 //!
 //! - **One lowering.** Our ingest's definitions are byte-identical to the
-//!   upstream goldens (`lending.case.json` / `support.case.json`) — the
-//!   compiler's own examples — so a generated app executes exactly what the
-//!   compiler validated.
-//! - **The graph mirror.** Cases, roles, case-file items (types + bounds),
-//!   plan items (kinds, performers, `execute`/`invokes` bindings, stage
-//!   children), and the definition version (FNV-1a of the JSON) land on
-//!   `CaseModelGraph`, sorted by source path, upsert by source path.
-//! - **Hosting.** The `.deploy` `design "<path>#<Module>"` binding on the
-//!   case's imported design names the hosting component.
+//!   upstream goldens (`lending.case.json` / `support.case.json`).
+//! - **The graph mirror.** Cases (owning module, version, `requires` +
+//!   `requiresRef`, `emits`, emission, subscriptions), roles (+ `actorRef`),
+//!   case-file items (types, bounds, `design`), plan items (kinds,
+//!   performers, `execute`/`executeRef`, `invokes`/`invokesRef`,
+//!   `requires`, milestone `emits`, entry/exit on-parts, stage children)
+//!   and the definition version land on `CaseModelGraph`, one per owning
+//!   `.ddd`, upsert by source path.
+//! - **Hosting.** The `.deploy` `design "<path>#<Module>"` binding hosting
+//!   the owning module names the hosting component.
 //! - **Generation.** Definitions are embedded `include_str!` constants, the
 //!   runtime fails fast at startup, the store migration carries the
 //!   instance/plan-item/case-file/sentry tables with tenant RLS, and the
-//!   app wiring (AppState slot, `pub mod cases;`) is presence-gated.
-//! - **Cache.** A `.cmmn` edit busts the persisted-graph inputs hash.
+//!   app wiring is presence-gated.
+//! - **Cache.** An owned `.cmmn` edit busts the persisted-graph inputs hash.
+//! - **Doctor.** `--ddd-files` compiles and lowers the owned cases; a
+//!   missing owned `.cmmn` is E0417, a hard failure.
 //!
 //! The compile half ("the lending and support cases load and start") lives in
 //! `case_runtime_compile_tests`.
@@ -31,7 +35,11 @@ use std::path::{Path, PathBuf};
 
 use codegraph_core::mock::MockEngine;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
+use codegraph_core::types::CaseOnPartNode;
 use tempfile::TempDir;
+
+mod case_runtime_support;
+use case_runtime_support::patch_support_for_generation;
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")
@@ -41,14 +49,31 @@ fn fixture_path(name: &str) -> PathBuf {
     fixture_dir().join(name)
 }
 
+const FIXTURE_FILES: &[&str] = &[
+    "lending.mox",
+    "lending.ddd",
+    "lending.evt",
+    "lending.actor",
+    "lending.cmmn",
+    "support.mox",
+    "support.ddd",
+    "support.evt",
+    "support.actor",
+    "support.dmn",
+    "support.cmmn",
+    "support.deploy",
+    "domains.toml",
+    "profiles.toml",
+];
+
 struct Fixture {
     root: TempDir,
     config: PathBuf,
     profiles: PathBuf,
     lending_mox: PathBuf,
     support_mox: PathBuf,
-    lending_cmmn: PathBuf,
-    support_cmmn: PathBuf,
+    lending_ddd: PathBuf,
+    support_ddd: PathBuf,
     deploy: PathBuf,
 }
 
@@ -56,22 +81,7 @@ struct Fixture {
 /// lands inside the checkout (the `machine_read_shape_tests` shape).
 fn write_fixture() -> Fixture {
     let root = tempfile::tempdir().unwrap();
-    for file in [
-        "lending.mox",
-        "lending.ddd",
-        "lending.evt",
-        "lending.actor",
-        "lending.cmmn",
-        "support.mox",
-        "support.ddd",
-        "support.evt",
-        "support.actor",
-        "support.dmn",
-        "support.cmmn",
-        "support.deploy",
-        "domains.toml",
-        "profiles.toml",
-    ] {
+    for file in FIXTURE_FILES {
         std::fs::copy(fixture_path(file), root.path().join(file)).unwrap();
     }
     std::fs::create_dir_all(root.path().join("tables")).unwrap();
@@ -85,28 +95,26 @@ fn write_fixture() -> Fixture {
         profiles: root.path().join("profiles.toml"),
         lending_mox: root.path().join("lending.mox"),
         support_mox: root.path().join("support.mox"),
-        lending_cmmn: root.path().join("lending.cmmn"),
-        support_cmmn: root.path().join("support.cmmn"),
+        lending_ddd: root.path().join("lending.ddd"),
+        support_ddd: root.path().join("support.ddd"),
         deploy: root.path().join("support.deploy"),
         root,
     }
 }
 
-async fn generate(fixture: &Fixture, deploy: bool) -> PathBuf {
-    let output = fixture.root.path().join("out");
-    let mox_files = vec![fixture.lending_mox.clone(), fixture.support_mox.clone()];
-    let cmmn_files = vec![fixture.lending_cmmn.clone(), fixture.support_cmmn.clone()];
-    let deploy_files = if deploy {
-        vec![fixture.deploy.clone()]
-    } else {
-        Vec::new()
-    };
-    codegraph::driver::run(codegraph::driver::RunArgs {
+fn run_args<'a>(
+    fixture: &'a Fixture,
+    output: &'a Path,
+    mox_files: &'a [PathBuf],
+    ddd_files: &'a [PathBuf],
+    deploy_files: &'a [PathBuf],
+) -> codegraph::driver::RunArgs<'a> {
+    codegraph::driver::RunArgs {
         integration_manifests: &[],
         schemas: None,
         classifier: None,
         config_path: &fixture.config,
-        output: &output,
+        output,
         extension_points_path: None,
         profile_name: "default",
         variant: None,
@@ -115,43 +123,90 @@ async fn generate(fixture: &Fixture, deploy: bool) -> PathBuf {
         template_dir: &[],
         ifml_files: &[],
         openapi_files: &[],
-        mox_files: &mox_files,
+        mox_files,
         rosetta_files: &[],
-        ddd_files: &[],
+        ddd_files,
         evt_files: &[],
-        deploy_files: &deploy_files,
-        cmmn_files: &cmmn_files,
+        deploy_files,
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,
         ux_rules: None,
         codegraph_rev: None,
         check: false,
-    })
+    }
+}
+
+async fn generate(fixture: &Fixture, deploy: bool) -> PathBuf {
+    patch_support_for_generation(fixture.root.path());
+    let output = fixture.root.path().join("out");
+    let mox_files = vec![fixture.lending_mox.clone(), fixture.support_mox.clone()];
+    let ddd_files = vec![fixture.lending_ddd.clone(), fixture.support_ddd.clone()];
+    let deploy_files = if deploy {
+        vec![fixture.deploy.clone()]
+    } else {
+        Vec::new()
+    };
+    codegraph::driver::run(run_args(
+        fixture,
+        &output,
+        &mox_files,
+        &ddd_files,
+        &deploy_files,
+    ))
     .await
     .expect("the case fixture generates");
     output
+}
+
+/// Compile one owning design and lower its owned cases.
+fn owned_graph(ddd: &Path) -> codegraph_core::types::CaseModelGraph {
+    let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(ddd)
+        .unwrap_or_else(|e| panic!("{} must compile: {e}", ddd.display()));
+    let errors: Vec<String> = compiled
+        .compilation
+        .diagnostics
+        .iter()
+        .filter(|(_, d)| d.is_error())
+        .map(|(path, d)| format!("{path}: {}", d.message))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{} must compile clean: {errors:?}",
+        ddd.display()
+    );
+    codegraph::ingest::cmmn_ingest::owned_case_graph(&compiled)
+        .unwrap_or_else(|e| panic!("{} owned cases must lower: {e}", ddd.display()))
+        .unwrap_or_else(|| panic!("{} owns no case", ddd.display()))
+}
+
+/// Ingest the owned cases of the given designs through the production
+/// ingest (`ingest_owned_cases`).
+async fn ingest(engine: &MockEngine, ddds: &[PathBuf]) -> usize {
+    let mut total = 0;
+    for ddd in ddds {
+        let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(ddd).unwrap();
+        total += codegraph::ingest::cmmn_ingest::ingest_owned_cases(engine, &compiled)
+            .await
+            .unwrap();
+    }
+    total
 }
 
 // ── D1: one lowering, byte-identical to the upstream goldens ────────────────
 
 #[test]
 fn lowering_matches_the_upstream_goldens() {
-    for (cmmn, golden) in [
-        ("lending.cmmn", "lending.case.json"),
-        ("support.cmmn", "support.case.json"),
+    for (ddd, golden) in [
+        ("lending.ddd", "lending.case.json"),
+        ("support.ddd", "support.case.json"),
     ] {
-        let compiled = codegraph::ingest::cmmn_ingest::read_and_compile_cmmn(&fixture_path(cmmn))
-            .unwrap_or_else(|error| panic!("{cmmn} must compile: {error}"));
-        assert_eq!(
-            compiled.definitions.len(),
-            1,
-            "{cmmn} lowers exactly one case"
-        );
+        let graph = owned_graph(&fixture_path(ddd));
+        assert_eq!(graph.cases.len(), 1, "{ddd} owns exactly one case");
         let expected = std::fs::read_to_string(fixture_path(golden)).unwrap();
         assert_eq!(
-            compiled.definitions[0].json, expected,
-            "{cmmn} must lower byte-identically to the upstream golden {golden}"
+            graph.cases[0].definition_json, expected,
+            "{ddd}'s owned case must lower byte-identically to the upstream golden {golden}"
         );
     }
 }
@@ -162,14 +217,12 @@ fn lowering_matches_the_upstream_goldens() {
 async fn ingest_lands_cases_roles_case_file_and_plan_items() {
     let fixture = write_fixture();
     let engine = MockEngine::new();
-    let stats = codegraph::ingest::cmmn_ingest::ingest_cmmn_files(
+    let cases = ingest(
         &engine,
-        &[fixture.lending_cmmn.clone(), fixture.support_cmmn.clone()],
+        &[fixture.lending_ddd.clone(), fixture.support_ddd.clone()],
     )
-    .await
-    .unwrap();
-    assert_eq!(stats.files, 2);
-    assert_eq!(stats.cases, 2);
+    .await;
+    assert_eq!(cases, 2);
 
     let models = engine.get_case_models().await.unwrap();
     assert_eq!(
@@ -177,16 +230,21 @@ async fn ingest_lands_cases_roles_case_file_and_plan_items() {
             .iter()
             .map(|model| model.source_path.rsplit('/').next().unwrap())
             .collect::<Vec<_>>(),
-        vec!["lending.cmmn", "support.cmmn"],
-        "models sorted by source path"
+        vec!["lending.ddd", "support.ddd"],
+        "one model per OWNING design, sorted by source path"
     );
 
     let lending = models
         .iter()
-        .find(|model| model.source_path.ends_with("lending.cmmn"))
+        .find(|model| model.source_path.ends_with("lending.ddd"))
         .unwrap();
     let case = &lending.cases[0];
     assert_eq!(case.name, "CommercialLoan");
+    assert_eq!(case.module, "lending", "the owning module is recorded");
+    assert_eq!(case.source, "lending.cmmn", "the member path as written");
+    assert_eq!(case.design_imports.len(), 1);
+    assert_eq!(case.design_imports[0].source, "lending.ddd");
+    assert_eq!(case.design_imports[0].alias.as_deref(), Some("lending"));
     assert_eq!(case.roles.len(), 2);
     assert_eq!(case.roles[0].name, "relationship_manager");
     assert_eq!(case.roles[0].actor.as_deref(), Some("RelationshipManager"));
@@ -215,6 +273,10 @@ async fn ingest_lands_cases_roles_case_file_and_plan_items() {
         service.execute.as_deref(),
         Some("lending.CreditAssessmentService.assess")
     );
+    let execute_ref = service.execute_ref.as_ref().expect("executeRef mirrors");
+    assert_eq!(execute_ref.module, "lending");
+    assert_eq!(execute_ref.operation, "assess");
+    assert!(execute_ref.service.ends_with("CreditAssessmentService"));
     assert!(service.required);
     let stage = case
         .plan_items
@@ -230,7 +292,15 @@ async fn ingest_lands_cases_roles_case_file_and_plan_items() {
             "AssessmentComplete".to_string()
         ]
     );
-    assert!(stage.children.iter().all(|child| !child.is_empty()));
+    assert!(
+        stage
+            .entry
+            .iter()
+            .flat_map(|criterion| &criterion.on_parts)
+            .any(|part| matches!(part, CaseOnPartNode::Item { item, event } if item == "ApplicationReady" && event == "occur")),
+        "entry on-parts mirror: {:?}",
+        stage.entry
+    );
     let milestone = case
         .plan_items
         .iter()
@@ -245,9 +315,48 @@ async fn ingest_lands_cases_roles_case_file_and_plan_items() {
 
     let support = models
         .iter()
-        .find(|model| model.source_path.ends_with("support.cmmn"))
+        .find(|model| model.source_path.ends_with("support.ddd"))
         .unwrap();
-    let decision = support.cases[0]
+    let desk = &support.cases[0];
+    assert_eq!(desk.name, "RefundDesk");
+    assert_eq!(desk.module, "desk");
+    assert_eq!(desk.version.as_deref(), Some("1.0.0"), "CM7 version");
+    assert_eq!(
+        desk.requires.as_deref(),
+        Some("RaiseRefund"),
+        "CM3 requires"
+    );
+    assert_eq!(
+        desk.requires_ref.as_ref().map(|r| r.name.as_str()),
+        Some("RaiseRefund")
+    );
+    assert_eq!(
+        desk.emits
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["TicketResolved"],
+        "CM4 case emits"
+    );
+    assert!(desk.emits[0].ref_json.contains("TicketResolved"));
+    assert!(
+        desk.emission_json.is_some(),
+        "an emitting case carries the outbox contract"
+    );
+    let triage = desk.roles.iter().find(|r| r.name == "triage").unwrap();
+    assert_eq!(
+        triage.actor_ref.as_ref().map(|a| a.name.as_str()),
+        Some("Agent"),
+        "CM3 actorRef"
+    );
+    let ticket = desk.case_file.iter().find(|i| i.name == "ticket").unwrap();
+    let design = ticket
+        .design
+        .as_ref()
+        .expect("the ticket item resolves to its design");
+    assert_eq!(design.module, "desk");
+    assert_eq!(design.stereotype, "entity");
+    let decision = desk
         .plan_items
         .iter()
         .find(|item| item.name == "AssessAuthority")
@@ -256,22 +365,72 @@ async fn ingest_lands_cases_roles_case_file_and_plan_items() {
         decision.invokes.as_deref(),
         Some("RefundDecisions.AssessRefund")
     );
+    assert_eq!(
+        decision.invokes_ref.as_ref().map(|d| d.service.as_str()),
+        Some("AssessRefund"),
+        "invokesRef mirrors the resolved decision service"
+    );
+    let approve = desk
+        .plan_items
+        .iter()
+        .find(|item| item.name == "ApproveRefund")
+        .unwrap();
+    assert_eq!(approve.requires.as_deref(), Some("ApproveRefund"));
+    let settled = desk
+        .plan_items
+        .iter()
+        .find(|item| item.name == "RefundSettled")
+        .unwrap();
+    assert_eq!(
+        settled
+            .emits
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["RefundApproved"],
+        "milestone emits"
+    );
+    let ticket_settled = desk
+        .plan_items
+        .iter()
+        .find(|item| item.name == "TicketSettled")
+        .unwrap();
+    assert!(
+        ticket_settled
+            .entry
+            .iter()
+            .flat_map(|criterion| &criterion.on_parts)
+            .any(|part| matches!(
+                part,
+                CaseOnPartNode::Transition { item, trigger, to, sole_entry: true, .. }
+                    if item == "ticket" && trigger == "resolve" && to == "Resolved"
+            )),
+        "the machine-transition on-part mirrors: {:?}",
+        ticket_settled.entry
+    );
 }
 
 #[tokio::test]
-async fn reingesting_a_case_file_replaces_the_prior_model() {
+async fn reingesting_a_design_replaces_the_prior_case_model() {
     let fixture = write_fixture();
     let engine = MockEngine::new();
     for _ in 0..2 {
-        codegraph::ingest::cmmn_ingest::ingest_cmmn_files(
-            &engine,
-            std::slice::from_ref(&fixture.lending_cmmn),
-        )
-        .await
-        .unwrap();
+        ingest(&engine, std::slice::from_ref(&fixture.lending_ddd)).await;
     }
     let models = engine.get_case_models().await.unwrap();
     assert_eq!(models.len(), 1, "upsert by source path, no duplicate");
+}
+
+#[tokio::test]
+async fn a_case_less_design_ingests_no_case_model() {
+    let engine = MockEngine::new();
+    let ingested = ingest(
+        &engine,
+        &[Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ddd/library.ddd")],
+    )
+    .await;
+    assert_eq!(ingested, 0);
+    assert!(engine.get_case_models().await.unwrap().is_empty());
 }
 
 // ── Hosting: the .deploy design binding ─────────────────────────────────────
@@ -280,12 +439,11 @@ async fn reingesting_a_case_file_replaces_the_prior_model() {
 async fn deploy_design_binding_names_the_hosting_component() {
     let fixture = write_fixture();
     let engine = MockEngine::new();
-    codegraph::ingest::cmmn_ingest::ingest_cmmn_files(
+    ingest(
         &engine,
-        std::slice::from_ref(&fixture.support_cmmn),
+        &[fixture.lending_ddd.clone(), fixture.support_ddd.clone()],
     )
-    .await
-    .unwrap();
+    .await;
     let compiled =
         codegraph::ingest::deploy_ingest::read_and_resolve_deploy(&fixture.deploy).unwrap();
     let graph = compiled.graph.expect("the deploy compiles");
@@ -300,7 +458,44 @@ async fn deploy_design_binding_names_the_hosting_component() {
         .expect("the support case is embedded");
     assert_eq!(
         refund.domain, "api",
-        "the component binding `design \"support.ddd#desk\"` hosts the case"
+        "the component binding `design \"support.ddd#desk\"` hosts the owning module"
+    );
+    let loan = entries
+        .iter()
+        .find(|entry| entry.name == "CommercialLoan")
+        .expect("the lending case is embedded");
+    assert_eq!(
+        loan.domain, "app",
+        "no binding hosts lending ⇒ the monolith default"
+    );
+}
+
+#[tokio::test]
+async fn a_binding_for_another_module_does_not_host_the_case() {
+    let fixture = write_fixture();
+    let engine = MockEngine::new();
+    ingest(&engine, std::slice::from_ref(&fixture.support_ddd)).await;
+    let source = std::fs::read_to_string(&fixture.deploy).unwrap();
+    std::fs::write(
+        &fixture.deploy,
+        source.replace(
+            "design \"support.ddd#desk\"",
+            "design \"support.ddd#people\"",
+        ),
+    )
+    .unwrap();
+    let compiled =
+        codegraph::ingest::deploy_ingest::read_and_resolve_deploy(&fixture.deploy).unwrap();
+    engine
+        .ingest_deploy_model(&compiled.graph.expect("the deploy compiles"))
+        .await
+        .unwrap();
+    let entries = codegraph_generate::cases::collect_case_entries(&engine)
+        .await
+        .unwrap();
+    assert_eq!(
+        entries[0].domain, "app",
+        "a binding hosting a different module of the same design does not host the case"
     );
 }
 
@@ -381,6 +576,14 @@ async fn generation_embeds_definitions_the_runtime_and_the_store() {
         std::fs::read_to_string(cases_dir.join("definitions/commercial_loan.json")).unwrap();
     let upstream = std::fs::read_to_string(fixture_path("lending.case.json")).unwrap();
     assert_eq!(lending_definition.trim_end(), upstream.trim_end());
+    let support_definition =
+        std::fs::read_to_string(cases_dir.join("definitions/refund_desk.json")).unwrap();
+    let upstream = std::fs::read_to_string(fixture_path("support.case.json")).unwrap();
+    assert_eq!(
+        support_definition.trim_end(),
+        upstream.trim_end(),
+        "the generation patch leaves the owned case's lowering untouched"
+    );
 
     let repository = std::fs::read_to_string(cases_dir.join("repository.rs")).unwrap();
     for needle in [
@@ -419,39 +622,13 @@ async fn generation_embeds_definitions_the_runtime_and_the_store() {
 }
 
 #[tokio::test]
-async fn a_run_without_case_files_emits_nothing() {
+async fn a_run_without_owned_cases_emits_nothing() {
     let fixture = write_fixture();
     let output = fixture.root.path().join("out-none");
     let mox_files = vec![fixture.lending_mox.clone()];
-    codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
-        config_path: &fixture.config,
-        output: &output,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(fixture.profiles.clone()),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        cmmn_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        ux_rules: None,
-        codegraph_rev: None,
-        check: false,
-    })
-    .await
-    .expect("a case-less run generates");
+    codegraph::driver::run(run_args(&fixture, &output, &mox_files, &[], &[]))
+        .await
+        .expect("a case-less run generates");
     assert!(!output.join("src/cases").exists());
     assert!(!output.join("migrations/024000_case_runtime.sql").exists());
     let app_state = std::fs::read_to_string(emitted(&output, "src/app_state.rs")).unwrap();
@@ -461,102 +638,103 @@ async fn a_run_without_case_files_emits_nothing() {
 // ── Graph cache inputs ──────────────────────────────────────────────────────
 
 #[test]
-fn cmmn_files_are_part_of_the_graph_cache_inputs() {
-    let root = tempfile::tempdir().unwrap();
-    let domains_path = root.path().join("domains.toml");
-    std::fs::write(
-        &domains_path,
-        "[domains.lending]\nlabel = \"Lending\"\nschema_dir = \"lending\"\npostgres_schema = \"lending\"\n",
-    )
-    .unwrap();
-    let cmmn = root.path().join("lending.cmmn");
-    std::fs::write(
-        &cmmn,
-        std::fs::read_to_string(fixture_path("lending.cmmn")).unwrap(),
-    )
-    .unwrap();
-    let collect = |cmmn: &[PathBuf]| {
+fn owned_cmmn_files_are_part_of_the_graph_cache_inputs() {
+    let fixture = write_fixture();
+    let collect = || {
         codegraph::artifact::collect_run_inputs(
             None,
             None,
-            &domains_path,
+            &fixture.config,
             &[],
             &[],
+            std::slice::from_ref(&fixture.lending_ddd),
             &[],
             &[],
-            &[],
-            cmmn,
             &[],
             &[],
         )
         .unwrap()
     };
-    let with = collect(std::slice::from_ref(&cmmn));
-    assert!(with.iter().any(|file| file.path.ends_with("lending.cmmn")));
+    let with = collect();
+    assert!(
+        with.iter().any(|file| file.path.ends_with("lending.cmmn")),
+        "the owned case file joins the inputs through its owning .ddd"
+    );
     let before = codegraph::artifact::inputs_hash(&with);
-    let without = collect(&[]);
+    let cmmn = fixture.root.path().join("lending.cmmn");
+    let source = std::fs::read_to_string(&cmmn).unwrap();
+    std::fs::write(&cmmn, format!("{source}\n// edited\n")).unwrap();
     assert_ne!(
         before,
-        codegraph::artifact::inputs_hash(&without),
-        "a .cmmn file is a cache input"
+        codegraph::artifact::inputs_hash(&collect()),
+        "an owned .cmmn edit busts the cache"
     );
 }
 
 // ── Doctor ──────────────────────────────────────────────────────────────────
 
-#[test]
-fn doctor_verifies_case_files() {
-    let args = codegraph::init::commands::DoctorArgs {
+fn doctor_args(
+    ddd_files: Vec<PathBuf>,
+    mox_files: Vec<PathBuf>,
+) -> codegraph::init::commands::DoctorArgs {
+    codegraph::init::commands::DoctorArgs {
         config: fixture_path("domains.toml"),
         schemas: None,
         classifier: None,
         profiles_config: Some(fixture_path("profiles.toml")),
-        mox_files: vec![fixture_path("lending.mox"), fixture_path("support.mox")],
+        mox_files,
         rosetta_files: vec![],
-        ddd_files: vec![],
+        ddd_files,
         evt_files: vec![],
         deploy_files: vec![],
-        cmmn_files: vec![fixture_path("lending.cmmn"), fixture_path("support.cmmn")],
         ifml_files: vec![],
         extension_points: None,
         fail_on_findings: false,
         graph_artifact: None,
         emit_graph: None,
         graph_reachability: vec![],
-    };
-    let summary = codegraph::init::commands::cmd_doctor(&args).expect("doctor runs");
-    assert_eq!(summary.hard_failures, 0, "both case files compile");
+    }
 }
 
 #[test]
-fn doctor_fails_a_broken_case_file() {
-    let root = tempfile::tempdir().unwrap();
-    let broken = root.path().join("broken.cmmn");
-    std::fs::write(
-        &broken,
-        "import \"missing.mox\"\ncase Broken {\n    stage S {\n        task T { performer: nobody; }\n    }\n}\n",
-    )
-    .unwrap();
-    let args = codegraph::init::commands::DoctorArgs {
-        config: fixture_path("domains.toml"),
-        schemas: None,
-        classifier: None,
-        profiles_config: Some(fixture_path("profiles.toml")),
-        mox_files: vec![fixture_path("lending.mox")],
-        rosetta_files: vec![],
-        ddd_files: vec![],
-        evt_files: vec![],
-        deploy_files: vec![],
-        cmmn_files: vec![broken],
-        ifml_files: vec![],
-        extension_points: None,
-        fail_on_findings: false,
-        graph_artifact: None,
-        emit_graph: None,
-        graph_reachability: vec![],
-    };
+fn doctor_verifies_owned_cases() {
+    let args = doctor_args(
+        vec![fixture_path("lending.ddd"), fixture_path("support.ddd")],
+        vec![fixture_path("lending.mox"), fixture_path("support.mox")],
+    );
+    let summary = codegraph::init::commands::cmd_doctor(&args).expect("doctor runs");
+    assert_eq!(
+        summary.hard_failures, 0,
+        "both designs and their owned cases compile and lower"
+    );
+}
+
+#[test]
+fn doctor_fails_a_design_whose_owned_case_file_is_missing() {
+    let fixture = write_fixture();
+    std::fs::remove_file(fixture.root.path().join("lending.cmmn")).unwrap();
+    let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(&fixture.lending_ddd)
+        .expect("the design reads");
+    assert!(
+        compiled
+            .compilation
+            .diagnostics
+            .iter()
+            .any(|(_, d)| d.is_error() && d.message.contains("E0417")),
+        "an unprovided owned case is the driver's E0417: {:?}",
+        compiled
+            .compilation
+            .diagnostics
+            .iter()
+            .map(|(_, d)| d.message.clone())
+            .collect::<Vec<_>>()
+    );
+    let args = doctor_args(
+        vec![fixture.lending_ddd.clone()],
+        vec![fixture.lending_mox.clone()],
+    );
     let error = codegraph::init::commands::cmd_doctor(&args)
-        .expect_err("a broken .cmmn is a hard doctor failure");
+        .expect_err("a missing owned .cmmn is a hard doctor failure");
     assert!(
         error.to_string().contains("hard check"),
         "the hard failure is reported: {error}"

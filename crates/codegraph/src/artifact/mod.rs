@@ -13,7 +13,7 @@
 //!   persistence path.
 //! - **L3 conformance kit**: executable cases pinning the document format
 //!   (the committed case file lives at
-//!   `tests/fixtures/artifact_kit/graph_document_v17.md`).
+//!   `tests/fixtures/artifact_kit/graph_document_v18.md`).
 
 pub mod kit;
 
@@ -119,6 +119,9 @@ fn collect_schema_dir_into(
 /// targets, IFML `.actor` imports, `.ddd`/`.evt` imported `.mox` domains,
 /// `.deploy` imported designs/flows) are NOT tracked yet — editing one of
 /// those invalidates the cache only when its importing file changes too.
+/// The one exception is a `.ddd` file's OWNED cases (CM1): every
+/// `case "<path>";` member's `.cmmn` source is an input, since cases reach
+/// the graph only through their owning design (issue #872 B1).
 #[allow(clippy::too_many_arguments)]
 pub fn collect_run_inputs(
     schemas: Option<&Path>,
@@ -129,7 +132,6 @@ pub fn collect_run_inputs(
     ddd_files: &[std::path::PathBuf],
     evt_files: &[std::path::PathBuf],
     deploy_files: &[std::path::PathBuf],
-    cmmn_files: &[std::path::PathBuf],
     ifml_files: &[std::path::PathBuf],
     openapi_files: &[std::path::PathBuf],
 ) -> Result<Vec<InputFile>, ArtifactError> {
@@ -153,12 +155,25 @@ pub fn collect_run_inputs(
         ddd_files,
         evt_files,
         deploy_files,
-        cmmn_files,
         ifml_files,
         openapi_files,
     ] {
         for path in group {
             files.push(read_input_file(path)?);
+        }
+    }
+    for ddd in ddd_files {
+        let source = std::fs::read_to_string(ddd)?;
+        let dir = ddd
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        for member in crate::ingest::cmmn_ingest::scan_owned_case_members(&source) {
+            let owned = dir.join(&member);
+            // An unreadable member is the compile's E0417, not a hash error.
+            if owned.is_file() {
+                files.push(read_input_file(&owned)?);
+            }
         }
     }
     Ok(files)

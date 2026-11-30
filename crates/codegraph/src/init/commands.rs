@@ -295,12 +295,6 @@ pub struct DoctorArgs {
     /// against the resolved BuildPlan topology and the domains.toml
     /// component coverage; error-severity diagnostics are hard failures.
     pub deploy_files: Vec<PathBuf>,
-    /// pherolang .cmmn case files (optional). Compile-verified against
-    /// their imported domains and pre-compiled design/actor/event/decision
-    /// artifacts (the same read+compile the ingest path uses), and their
-    /// engine lowering run; error-severity diagnostics and lowering
-    /// rejections are hard failures.
-    pub cmmn_files: Vec<PathBuf>,
     /// pherolang .ifml interaction-model files (optional). Parse-verified
     /// through the same `phero_ifml::parse_ifml_file` the ingest path uses;
     /// `import "….actor"` statements are resolved read-only through
@@ -418,7 +412,6 @@ fn check_graph_cache(args: &DoctorArgs) -> usize {
         &args.ddd_files,
         &args.evt_files,
         &args.deploy_files,
-        &args.cmmn_files,
         &args.ifml_files,
         &[],
     );
@@ -930,6 +923,35 @@ fn check_ddd_files(
                         services,
                         searches
                     );
+                    // The cases the design owns (CM1, issue #872 B1): an
+                    // unprovided `case` member already failed the compile
+                    // above (E0417); here the ONE reference lowering runs,
+                    // so a construct the engine cannot express is a hard
+                    // failure too (the run path's `Error::CmmnModel`).
+                    if crate::ingest::cmmn_ingest::design_owns_cases(model) {
+                        match crate::ingest::cmmn_ingest::owned_case_graph(&compiled) {
+                            Ok(Some(graph)) => {
+                                let plan_items: usize =
+                                    graph.cases.iter().map(|case| case.plan_items.len()).sum();
+                                println!(
+                                    "PASS ddd cases — {} owns {} case(s) ({} plan item(s)), \
+                                     lowered to the cmmn-rs engine definition",
+                                    path.display(),
+                                    graph.cases.len(),
+                                    plan_items
+                                );
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                hard += 1;
+                                println!("FAIL ddd cases — {e}");
+                                println!(
+                                    "     hint: the owned case uses a construct the cmmn-rs \
+                                     engine cannot express"
+                                );
+                            }
+                        }
+                    }
                     // Repository names of the model (across modules) —
                     // the delegation leg of the graph-free binding
                     // predicate below (`bind_entity` accepts repository
@@ -1073,59 +1095,6 @@ fn check_evt_files(evt_files: &[PathBuf]) -> (usize, usize) {
                 hard += 1;
                 println!("FAIL evt — {e}");
                 println!("     hint: check the .evt file and its imported .mox domains");
-            }
-        }
-    }
-    (hard, soft)
-}
-
-/// Validate `--cmmn-files` for doctor (pherolang#436, issue #873): every
-/// case file compiles against its imported domains and pre-compiled
-/// design/actor/event/decision artifacts through the SAME
-/// read+compile+lower helper the ingest path uses, so doctor and ingest
-/// cannot drift. Error-severity diagnostics, a missing artifact, and a
-/// lowering rejection are hard failures with the per-file rendered output;
-/// warnings count as soft. Returns the (hard_failures, soft_warnings)
-/// contributed.
-fn check_cmmn_files(cmmn_files: &[PathBuf]) -> (usize, usize) {
-    let mut hard = 0;
-    let mut soft = 0;
-    for path in cmmn_files {
-        match crate::ingest::cmmn_ingest::read_and_compile_cmmn(path) {
-            Ok(compiled) => {
-                let rendered = crate::ingest::cmmn_ingest::render_cmmn_diagnostics(&compiled);
-                if !rendered.is_empty() {
-                    println!("{rendered}");
-                }
-                let has_errors = compiled
-                    .diagnostics
-                    .iter()
-                    .any(|(_, diagnostic)| diagnostic.is_error());
-                if has_errors || compiled.model.is_none() {
-                    hard += 1;
-                    println!("FAIL cmmn — {} does not compile", path.display());
-                    println!("     hint: fix the pherolang case-model errors reported above");
-                    continue;
-                }
-                soft += compiled.diagnostics.len();
-                if let Some(model) = &compiled.model {
-                    let plan_items: usize =
-                        model.cases.iter().map(|case| case.plan_items.len()).sum();
-                    println!(
-                        "PASS cmmn — {} compiles ({} case(s), {} plan item(s), {} engine definition(s))",
-                        path.display(),
-                        model.cases.len(),
-                        plan_items,
-                        compiled.definitions.len()
-                    );
-                }
-            }
-            Err(e) => {
-                hard += 1;
-                println!("FAIL cmmn — {e}");
-                println!(
-                    "     hint: check the .cmmn file and its imported domains/designs/decisions"
-                );
             }
         }
     }
@@ -1634,7 +1603,7 @@ fn check_union_integrity(
         .collect();
 
     // The case bucket (pherolang#436, CM6) joins the union sweep: the
-    // gather compiles every `--cmmn-files` entry, so the two case checks
+    // gather carries every design's OWNED cases (CM1), so the case checks
     // (`X0016`/`X0017`) run over real artifacts.
     let cases: Vec<(String, phero_ir::cmmn::CmmnModel)> = cross
         .cases
@@ -2159,15 +2128,6 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
         soft_warnings += soft;
     }
 
-    // The .cmmn case plane (pherolang#436, issue #873): compile-verify each
-    // file and run its engine lowering when provided. Not a model-source
-    // check, so it never feeds model_warnings.
-    if !args.cmmn_files.is_empty() {
-        let (hard, soft) = check_cmmn_files(&args.cmmn_files);
-        hard_failures += hard;
-        soft_warnings += soft;
-    }
-
     // The union integrity plane (pherolang #114): the cross-layer lifecycle
     // wiring the per-surface checks above cannot see. Runs over the same
     // compiled artifacts, so a model that passes per-surface can still
@@ -2181,7 +2141,6 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
         &args.ddd_files,
         &args.evt_files,
         &args.deploy_files,
-        &args.cmmn_files,
         &args.ifml_files,
     );
     {

@@ -50,6 +50,18 @@ where
 // call site switches by path only. Every domain-lowering compile goes
 // through them.
 
+/// [`phero_driver::project::gather_ddd_app_imports`] on the compiler
+/// thread, reading every import from disk. The gather COMPILES the owned
+/// cases' imported designs/actors/contracts/decisions (CM1), so it needs
+/// the compiler's stack like any other compile.
+pub fn gather_ddd_app_imports(path: &str, source: &str) -> phero_driver::project::DddAppImports {
+    with_compiler_stack(|| {
+        phero_driver::project::gather_ddd_app_imports(path, source, &mut |resolved| {
+            std::fs::read_to_string(resolved).ok()
+        })
+    })
+}
+
 /// [`phero_driver::compile_files`] on the compiler thread.
 pub fn compile_files(
     sources: &[(String, String)],

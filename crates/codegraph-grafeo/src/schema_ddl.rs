@@ -103,6 +103,14 @@
 /// artifact the machine kernel emitter embeds and validates is exactly
 /// what it silently lacks. Cold re-ingest instead.
 ///
+/// Bumped to 18 for artifact-owned cases (pherolang CM1–CM8, epic #872
+/// batch B1): a `:CaseModel` is now keyed by the OWNING `.ddd` file and its
+/// `CaseModelGraph` mirror gains the owning module, the case version,
+/// `requires`/`requiresRef`, `emits`/`emission`, subscriptions, role
+/// `actorRef`, the case-file `design`, plan-item `executeRef`/`invokesRef`/
+/// `requiresRef`/`emits`, and the entry/exit criteria (on-parts). A warm
+/// pre-B1 cache would serve the standalone-`.cmmn` shape — cold re-ingest.
+///
 /// Bumped to 17 for the case plane (pherolang#436, issue #873): a
 /// `:CaseModel` node per compiled `.cmmn` model, carrying the whole
 /// `CaseModelGraph` (the engine-ready `CaseDefinition` JSON included). A
@@ -114,7 +122,7 @@
 /// gains a nullable `session_kind` prop. A cached graph persisted by a
 /// pre-#635 binary reads every grant as `any` — a `permit human X` would
 /// admit agent sessions (fail-open). Cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 17;
+pub const GRAPH_FORMAT_VERSION: u32 = 18;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

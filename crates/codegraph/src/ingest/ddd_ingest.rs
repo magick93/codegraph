@@ -42,6 +42,9 @@ pub struct DddIngestStats {
     /// Modeled DTO boundaries ingested (DD3, issue #667) — mirror,
     /// projection, and standalone forms alike.
     pub dto_shapes: usize,
+    /// Owned cases (CM1) lowered and ingested as the case plane (issue
+    /// #872 B1).
+    pub cases: usize,
     /// Design class / search entity names that matched no ingested schema
     /// title (exact or +`type_suffix`); the node keeps `None` and the miss
     /// warns on stderr.
@@ -64,6 +67,10 @@ impl std::fmt::Display for DddIngestStats {
         // changes the stats line, so the pre-#667 output is byte-identical.
         if self.dto_shapes > 0 {
             write!(f, ", {} dto boundaries", self.dto_shapes)?;
+        }
+        // Only a design owning cases changes the stats line.
+        if self.cases > 0 {
+            write!(f, ", {} cases", self.cases)?;
         }
         Ok(())
     }
@@ -154,6 +161,9 @@ pub async fn ingest_ddd_files(
             .ingest_ddd_model(&graph)
             .await
             .map_err(Error::Graph)?;
+        // The cases this design owns (CM1, ADR 0014): lowered through the
+        // ONE reference lowering and landed as the case plane.
+        stats.cases += crate::ingest::cmmn_ingest::ingest_owned_cases(ingestor, &compiled).await?;
     }
     Ok(stats)
 }
@@ -173,6 +183,11 @@ pub struct DddCompiled {
     /// plus the discovered sibling candidates (tagged with their resolved
     /// paths).
     pub sigil_sources: Vec<(String, String)>,
+    /// The owned `.cmmn` case files (CM1, ADR 0014) as
+    /// `(resolved path, source text)`, in gather order — every
+    /// `case "<path>";` member of the design root. A member that could not
+    /// be read is absent here and the driver's E0417 names it.
+    pub case_sources: Vec<(String, String)>,
     /// The compile result.
     pub compilation: phero_driver::DddCompilation,
 }
@@ -191,6 +206,12 @@ impl DddCompiled {
             .map(|(_, source)| source.as_str())
             .or_else(|| {
                 self.sigil_sources
+                    .iter()
+                    .find(|(name, _)| name == path)
+                    .map(|(_, source)| source.as_str())
+            })
+            .or_else(|| {
+                self.case_sources
                     .iter()
                     .find(|(name, _)| name == path)
                     .map(|(_, source)| source.as_str())
@@ -305,17 +326,57 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
         phero_driver::project::gather_ddd_machines(&ddd_path, &source, &mut |resolved| {
             std::fs::read_to_string(resolved).ok()
         });
-    let inputs = CompileInputs::from_domains(&domain_pairs)
-        .with_imports(imports)
-        .with_machines(machine_sources);
+    // Owned cases (CM1, ADR 0014; issue #872 B1): every `case "<path>";`
+    // member's `.cmmn` source plus its own compiled import buckets (designs
+    // minus this owner, actors, contracts, decision models with their
+    // tables) — the upstream gather every host compiling a design root
+    // runs, so a case resolves here exactly as `pherolang ir` resolves it.
+    // An import failure of an owned case is a HARD error (never a design
+    // compiled without the case it declares).
+    let gathered = crate::ingest::compiler_stack::gather_ddd_app_imports(&ddd_path, &source);
+    if let Some(error) = gathered.case_errors.first() {
+        return Err(Error::DddModel {
+            file: ddd_path,
+            reason: format!("an owned case's imports cannot be resolved: {error}"),
+        });
+    }
+    // A case may import a `.mox` domain the design itself does not; join
+    // those (resolved-path keyed, the driver's matcher accepts either
+    // spelling) so the owned compile resolves its case-file types.
+    let mut domain_pairs = domain_pairs;
+    if !gathered.cases.is_empty() {
+        for (key, text) in &gathered.domains {
+            let known = domain_pairs
+                .iter()
+                .any(|(written, _)| same_file(&dir.join(written), Path::new(key)));
+            if !known {
+                domain_pairs.push((key.clone(), text.clone()));
+            }
+        }
+    }
+    let inputs = gathered.with_owned_cases(
+        CompileInputs::from_domains(&domain_pairs)
+            .with_imports(imports)
+            .with_machines(machine_sources),
+    );
     let compilation = compile_ddd_str(&ddd_path, &source, &inputs);
     Ok(DddCompiled {
         path: ddd_path,
         source,
         mox_sources: domain_pairs,
         sigil_sources,
+        case_sources: gathered.cases,
         compilation,
     })
+}
+
+/// `true` when two paths name the same file: canonicalized where both
+/// exist, lexically compared otherwise.
+pub(crate) fn same_file(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
 }
 
 /// Render a compilation's diagnostics per file with the pherolang renderer:

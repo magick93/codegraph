@@ -60,7 +60,6 @@ pub async fn run_with_graph_cache(
         ddd_files,
         evt_files,
         deploy_files,
-        cmmn_files,
         ifml_framework,
         ifml_components,
         ifml_design_system,
@@ -99,7 +98,6 @@ pub async fn run_with_graph_cache(
         ddd_files,
         evt_files,
         deploy_files,
-        cmmn_files,
         ifml_files,
         openapi_files,
     };

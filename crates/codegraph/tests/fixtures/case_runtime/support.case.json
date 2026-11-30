@@ -271,7 +271,8 @@
         "kind": {
           "Stage": {
             "children": [
-              "Assessment"
+              "Assessment",
+              "TicketSettled"
             ],
             "auto_complete": true
           }
@@ -309,6 +310,21 @@
         "entry_criteria": [],
         "exit_criteria": [],
         "control": null
+      },
+      "TicketSettled": {
+        "id": "TicketSettled",
+        "name": "TicketSettled",
+        "kind": {
+          "Milestone": {}
+        },
+        "entry_criteria": [
+          {
+            "id": "crit_TicketSettled_entry_0",
+            "sentry_ref": "sentry_TicketSettled_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "control": null
       }
     },
     "sentries": {
@@ -336,7 +352,7 @@
         ],
         "if_part": {
           "language": "Feel",
-          "source": "decision = null"
+          "source": "decision = {}"
         }
       },
       "sentry_AssessRefund_entry_0": {
@@ -351,7 +367,7 @@
         ],
         "if_part": {
           "language": "Feel",
-          "source": "decision = null"
+          "source": "decision = {}"
         }
       },
       "sentry_Assessment_entry_0": {
@@ -401,6 +417,21 @@
           }
         ],
         "if_part": null
+      },
+      "sentry_TicketSettled_entry_0": {
+        "id": "sentry_TicketSettled_entry_0",
+        "on_parts": [
+          {
+            "CaseFileItem": {
+              "source": "ticket",
+              "transition": "Update"
+            }
+          }
+        ],
+        "if_part": {
+          "language": "Feel",
+          "source": "ticket.state = \"Resolved\""
+        }
       }
     },
     "planning_tables": {

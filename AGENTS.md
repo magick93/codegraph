@@ -2658,49 +2658,68 @@ component coverage — the second warns, the first is hard).
   targets (standalone/dockerCompose/kubernetes backends do not exist yet
   — pherolang #49 slice 2).
 
-## Case plane: the embedded CMMN runtime (issue #873, epic #872 C1)
+## Case plane: the embedded CMMN runtime (issue #873, epic #872 C1 + B1)
 
-The `.cmmn` artifact (pherolang#436, CM6) is a first-class input, and the
-compiled cases become a RUNNING runtime in the generated app:
-`codegraph run --mox-files model.mox --cmmn-files case.cmmn ...` (driver
-**Pass 1g**, after `.deploy`; the `.cmmn` also rides `codegraph doctor`).
-Upstream CM1 (`DddModel.cases` — cases inside the `.ddd` artifact) is still
-OPEN, so C1 rides the standalone `.cmmn` surface: when CM1 lands the ingest
-grows a `DddModel.cases` reader beside this path, same graph plane, same
-lowering.
+A `.ddd` design application OWNS its `.cmmn` cases (pherolang CM1,
+ADR 0014: a `case "<path>";` module member), and the owned cases become a
+RUNNING runtime in the generated app: `codegraph run --mox-files model.mox
+--ddd-files design.ddd ...` — the cases ride the `.ddd` pass (driver
+**Pass 1c**, its stats line gains `, N cases` only when a design owns
+some) and `codegraph doctor --ddd-files`. **There is no standalone
+`--cmmn-files` input** (removed in epic #872 batch B1 — under D1 the design
+artifact is the contract): a `.cmmn` file reaches codegraph only through
+its owning design.
 
-- **One lowering, goldens.** `ingest/cmmn_ingest.rs` compiles the file
-  against its five import buckets (transitive `.mox` domains with their
-  `import schema`/`import sigil` content, pre-compiled `.ddd` designs via
-  `read_and_compile_ddd`, `.evt` contracts, `.actor` policies, and `.dmn`
-  decisions — the decisions compile IN-MEMORY only, the #671 deferral, with
-  their `logic table "<path>"` markdown resolved relative to the `.dmn`
-  file) through `compile_cmmn_str`, hard-errors on error-severity
-  diagnostics (`Error::CmmnModel`, the `DeployModel` precedent), and lowers
-  every case through **`phero_backend_cmmn::generate`** — the ONE reference
-  lowering the compiler's own goldens pin. The node-free gate
+- **Front door + one lowering, goldens.**
+  `ingest/ddd_ingest.rs::read_and_compile_ddd` runs the upstream
+  `phero_driver::project::gather_ddd_app_imports` (on the 32 MiB compiler
+  stack — the gather COMPILES the owned cases' imported designs/actors/
+  contracts/decisions, the `.dmn` tables included) and feeds the result
+  through `with_owned_cases`; a non-empty `case_errors` is a hard
+  `Error::DddModel`, an unprovided member is the driver's E0417 (a design
+  compile error, so a hard ingest/doctor failure). The owned sources ride
+  `DddCompiled.case_sources`. `ingest/cmmn_ingest.rs` lowers every owned case
+  through **`phero_backend_cmmn::generate_owned(&DddModel, &Model)`** — the
+  ONE reference lowering the compiler's own goldens pin. The node-free gate
   byte-compares our output against pherolang's
   `tests/conformance/cmmn/lending.case.json` and
   `examples/artifacts/support.case.json`. Lowering rejections
-  (`GenerateError`, the Cedar convention) are hard errors naming the case.
+  (`GenerateError`, the Cedar convention) are hard `Error::CmmnModel`s
+  naming the owning design.
 - **Graph plane.** `CaseModelGraph` (codegraph-core `types/case.rs`) — one
-  per `.cmmn` file, the `.deploy` `model_json` precedent: `design_imports`
-  (path + alias) plus `cases` (name, description, the engine-ready
-  `definition_json`, its FNV-1a `definition_hash` = the definition version,
-  roles with their `.actor` bindings, typed case-file items with bounds,
-  and flat plan items — kind keyword, performer, `execute`/`invokes`
-  bindings, stage children, `required`). Trait:
-  `ingest_case_model`/`get_case_models` (Mock upserts by source path and
-  sorts; Grafeo `:CaseModel` node; CachingQuerier first-read-wins).
-  **`GRAPH_FORMAT_VERSION` 16 → 17** (a warm pre-#873 cache carries no case
-  node — cold re-ingest instead).
-- **Hosting** (`cases::resolve_case_hosts`): the `.deploy`
-  `design "<path>[#<Module>]"` binding whose RESOLVED source equals one of
-  the case's imported designs names the hosting component (both sides
-  normalized against their declaring file's directory, never the as-written
-  spelling). No `.deploy` ⇒ the monolith app is the default host.
+  per OWNING `.ddd` file (`source_path`), the `.deploy` `model_json`
+  precedent. Each `CaseNode` carries the owning `module` (= the case's host
+  module), the member `source` as written, the owned file's own
+  `design_imports` (path + alias), `description`, `version` (CM7),
+  `requires` + `requires_ref` (CM3), `emits` + `emission_json` +
+  `subscriptions` (CM4), the engine-ready `definition_json` + its FNV-1a
+  `definition_hash` (= the definition version), roles (+ `actor_ref`),
+  case-file items (type, bounds, `design { module, stereotype,
+  aggregate_root, by_identity }`), and flat plan items (kind keyword,
+  performer, `execute` + `execute_ref {service, module, operation}`,
+  `invokes` + `invokes_ref {service, contract, version}`, `requires` +
+  `requires_ref`, milestone `emits`, `entry`/`exit` criteria with their
+  on-parts — `Item`/`CaseFile`/`Event`/CM2 `Transition`/`DomainEvent` —
+  and `when` if-parts, stage children, `required`). Event references keep
+  the verbatim phero-ir `EventRef` JSON (`ref_json`; arm + payload
+  bindings) beside their identity. All new fields are serde-defaulted /
+  skip-if-empty. Trait: `ingest_case_model`/`get_case_models` (Mock upserts
+  by source path and sorts; Grafeo `:CaseModel` node; CachingQuerier
+  first-read-wins). **`GRAPH_FORMAT_VERSION` 16 → 17** introduced the plane
+  (#873), **17 → 18** the owned-case shape (B1).
+- **Hosting** (`cases::hosts::resolve_case_hosts`): the `.deploy`
+  `design "<path>[#<Module>]"` binding whose resolved path (against the
+  `.deploy` file's directory) is the owning design file, and whose
+  `#<Module>` — when written — is the owning module, names the hosting
+  component. No binding ⇒ the monolith app (`app`) is the default host.
 - **Generation** (`CaseRuntimeGenerator`, Global, presence-gated — registers
-  unconditionally, emits zero files without cases):
+  unconditionally, emits zero files without cases). The module is a
+  directory, `codegraph-generate/src/cases/{mod,runtime,repository,
+  migration,hosts}.rs`, and every emitted Rust/SQL body is a Tera template
+  (`templates/cases/{mod,repository,migration}.tera`) so follow-up batches
+  touch disjoint files; the B1 split is byte-identical, pinned by
+  `cases::tests::templates_render_the_pre_split_bytes` (FNV-1a of the three
+  renders captured from the pre-split emitters):
   - `src/cases/definitions/{case_snake}.json` — the lowered bytes verbatim;
   - `src/cases/mod.rs` — the static definition registry (`include_str!`,
     the machine-kernel precedent) + `CaseRuntime`, whose `new` deserializes
@@ -2733,27 +2752,52 @@ lowering.
     `postgres` client with chrono/uuid/serde_json support).
 - **Workers topology** emits nothing and WARNs once — the case plane is
   monolith-only until epic #872 C6 routes the engine per deployment target.
-- **Doctor** (`check_cmmn_files`) compiles every `--cmmn-files` entry
-  through the same front door and runs the lowering; the union-integrity
-  gather compiles them too, so pherolang's case checks (`X0016`/`X0017`)
-  run over real artifacts.
-- **Gates**: `cargo test -p codegraph --test case_runtime_tests` (9: the
-  upstream-golden byte equality for both cases, the graph mirror, upsert,
-  `.deploy` hosting, the generation contract incl. the fail-fast `?`
-  wiring, the no-case byte identity, the cache-input group, and doctor
-  pass/fail) + `--test case_runtime_compile_tests` (the #551 pin: the
-  emitted plane compiles against the real engine in a scratch crate and
-  STARTS the lending and support cases over an in-memory repository) + the
-  `.cmmn` legs of `pherolang_fixture_sweep` + the standing canaries.
-- **Deferred (recorded)**: CM1's `DddModel.cases` reader; CM8's upstream CI
-  validation of the lowering (our startup fail-fast + goldens cover the
-  consumer side); C2–C9 (case API/worklist, executor wiring, lifecycle
-  events, enforced authorization, deployment projection, audit, scenario
-  tests, instance versioning); `.dmn` graph ingest (#671); a live
-  Postgres round-trip gate for the store (the compile gate proves the
-  repository compiles and the engine starts; the SQL is pinned by
-  emission and `public.get_current_org_id()` is the platform helper's own
-  contract).
+- **Cache.** Every owned `.cmmn` (the `case "<path>";` members, line-scanned
+  by `cmmn_ingest::scan_owned_case_members`) joins the graph-cache inputs
+  through its owning `.ddd` (`artifact::collect_run_inputs`).
+- **Doctor** (`check_ddd_files`): the owned cases compile with the design
+  (an unprovided member fails the design, E0417) and the reference lowering
+  runs — a `PASS ddd cases — … owns N case(s)` line, or a hard `FAIL ddd
+  cases` on a lowering rejection. The union-integrity gather carries every
+  design's owned cases as one case artifact per design, so pherolang's case
+  checks (`X0016`/`X0017`) run over real artifacts.
+- **Fixtures**: `tests/fixtures/case_runtime/` carries upstream
+  `examples/support` verbatim (`support.ddd` owns `support.cmmn`, Ticket
+  machine, `version`/`requires`/`emits`) and the conformance lending case
+  under a codegraph-authored owning `lending.ddd` (the upstream conformance
+  `lending.ddd` owns nothing — the copy adds `case "lending.cmmn";`);
+  `tests/fixtures/ddd/owned/` + `owned-cases.ddd.json` are the upstream
+  CM1 conformance pair. **Known gap**: the verbatim `support.ddd` does not
+  generate whole under codegraph (`raise(NewTicket)` cannot map onto
+  `CreateTicketRequest` — #767/#522; the `TicketSummary` projection's
+  `ticketNo` String-vs-Uuid select and boolean derive — #522/#768;
+  `updateTicket`'s body is outside the #662 subset). Generation-path tests
+  run over a copy with those three resolved
+  (`tests/case_runtime_support::patch_support_for_generation`); the golden,
+  ingest and hosting tests read the file verbatim. The epic #872 MVP (B6)
+  must close these.
+- **Gates**: `cargo test -p codegraph --test case_runtime_tests` (11: the
+  upstream-golden byte equality for both owned cases, the graph mirror incl.
+  every B1 field, upsert, no case node for a case-less design, `.deploy`
+  hosting + the other-module negative, the generation contract incl. the
+  fail-fast `?` wiring, the no-case byte identity, the owned-`.cmmn` cache
+  input, and doctor pass / missing-member E0417 hard fail) +
+  `--test case_runtime_compile_tests` (the #551 pin: the emitted plane
+  compiles against the real engine in a scratch crate and STARTS the lending
+  and support cases over an in-memory repository) + `--test
+  ddd_golden_tests :: owned_cases_compile_inside_the_design_and_match_the_upstream_golden`
+  + the owned-case leg of `pherolang_fixture_sweep` (every `.cmmn` fixture
+  is owned; every owning design lowers) + the Grafeo
+  `querier::case::round_trip_tests` (every B1 field) + the in-crate
+  `cases::tests` + the standing canaries.
+- **Deferred (recorded)**: C2–C9 (case API/worklist, executor wiring,
+  lifecycle events, enforced authorization, deployment projection, audit,
+  scenario tests, instance versioning); `.dmn` graph ingest (#671); `.ddd`
+  fragments' owned cases (the design front door compiles the root only, as
+  before); a live Postgres round-trip gate for the store (the compile gate
+  proves the repository compiles and the engine starts; the SQL is pinned
+  by emission and `public.get_current_org_id()` is the platform helper's
+  own contract).
 
 ## Namespaces as first-class citizens (issue #267)
 
@@ -5256,7 +5300,7 @@ cargo test -p codegraph --test mox_plane_compile_tests   # 3, mox plane native +
 cargo test -p codegraph --test repository_compile_tests  # 5, SeaORM repository impl + design finders + media DTO/repository (#719)
 cargo test -p codegraph --test cornucopia_include_compile_tests  # #781 P1 cornucopia include plane (#551 pin, stubbed cornucopia-queries)
 cargo test -p codegraph --test command_compile_tests     # 1, command/query + dispatcher + hooks types
-cargo test -p codegraph --test case_runtime_compile_tests  # 1, the emitted case plane compiles against cmmn-rs and STARTS both cases (#873)
+cargo test -p codegraph --test case_runtime_compile_tests  # 1, the emitted case plane compiles against cmmn-rs and STARTS both owned cases (#873, #872 B1)
 
 # Committed review fixture drift pin (#747) — node-free PR-CI; holds the
 # committed `crates/review/generated-candidate` bytes to the flag-OFF
@@ -5712,8 +5756,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `17` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v17.md`.
+  `18` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v18.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -5727,7 +5771,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 17` while the constant is 16), NOT derived from
+  (`formatVersion 19` while the constant is 18), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -5736,7 +5780,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815 bump moved both).
+  one stale and CI's `test` job caught it; the #815 and #872 B1 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -5753,7 +5797,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   #667), 14→15 the machine kernel mirror (`machine_ir_json` +
   `machine_provenance_json` on the design, #815), 15→16 grant session
   kinds (the `Grant` edge's `session_kind` prop, #635), 16→17 the case plane
-  (the `:CaseModel` node carrying the whole `CaseModelGraph`, #873) —
+  (the `:CaseModel` node carrying the whole `CaseModelGraph`, #873),
+  17→18 artifact-owned cases (the `CaseModelGraph` keyed by the owning
+  `.ddd` and its CM1–CM4/CM7 mirror fields, epic #872 B1) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -5762,7 +5808,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v17 / storage gen 2)` when the
+  (inputs hash …, N nodes; graph format v18 / storage gen 2)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.
@@ -7536,7 +7582,8 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.10.30` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.0` (0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ a0498bf8 (yestechgroup/pherolang) — the Rune + case-citizenship era (28 commits past the 958acd0b machine-reference pin). The Rune epic (pherolang#417–#441, RN8–RN17) makes `.rosetta` a first-class compiler Surface (`phero-rune-model`/`phero-rune-resolve`, the Rune parser in `phero_syntax::rune`, sigil-cli retired) and upstream now VENDORS its staged `sigil-diag`/`sigil-syntax` crates in-tree, so there is no shared sigil rev to lockstep with any more — our rosetta ingest keeps consuming the yestechgroup/sigil pin directly. CM6 (pherolang#436) lands `.cmmn` cross-layer citizenship: `compile_cmmn_str` with the five import buckets, `execute <alias>.Service.op` resolving against the design, criterion graph edges, and the `E0600`–`E0649` diagnostic band — the surface issue #873's C1 consumes (CM1's `DddModel.cases` is still open upstream). Epic EV (pherolang#435) adds `ServiceOperation.emitted_refs` + `emission` (the outbox producer contract) beside the unchanged `emits` string list, so the events-producer mirror (#820) is wire-compatible. Also carried: `E0416` (a repeated `emits` name in one clause is now a compile error — the R5 planner rule stays as the stale-artifact gate, unit-pinned on the planner). `DDD_MODEL_FORMAT_VERSION` stays 3, `phero_syntax::words` (the `migrate` escape tables) and the restingstate pin are unchanged. `phero-backend-cmmn` joins the pin set — the ONE reference lowering from `CmmnModel` to the cmmn-rs engine's `CaseDefinition` JSON. **Stack depth**: the pinned compiler resolves the Rune builtin models on every domain lowering and its Rune expression parser recurses per nesting level — on a 2 MiB thread (the tokio worker default, where the async driver and every consumer's `#[tokio::main]` run the ingest) a model with `import sigil` overflows. Every phero compile therefore runs on a dedicated 32 MiB thread (`ingest/compiler_stack.rs::with_compiler_stack`, with transparent `compile_*` wrappers; the ingest, doctor, LSP, migrate and IFML paths all route through it). Upstream should grow the parser stack (`stacker`) or parse iteratively; the helper can then go. Gate: `pherolang_fixture_sweep` + `ddd_pipeline_tests` (the library fixture imports sigil).
+  - `phero-*` @ 4168a7a (yestechgroup/pherolang) — Epic CM lands whole (9 commits past a0498bf8): CM1a/b — a `.ddd` application OWNS its `.cmmn` cases (`case "<path>";`, ADR 0014; `DddModel.modules[].cases: Vec<OwnedCase>`, `gather_ddd_app_imports` returns `cases`/`case_buckets`/`case_errors`, `with_owned_cases` feeds them, an unprovided member is E0417); CM2+CM4 aggregate lifecycle on-parts (`OnPart::{Transition, DomainEvent}`, by-identity case-file items, case `emits`/`emission`/`subscriptions`); CM3 `requires`/`requiresRef` + `Role.actorRef`; CM5 deploy awareness (`durableState`/`timers`, `caseStore`); CM7 case versioning (`CaseDef.version`, `phero_backend_cmmn::compat`); CM8 the lowering validated against the real cmmn-rs engine; and `phero_backend_cmmn::generate_owned`. No driver signature and no FORMAT_VERSION moved (`library.ddd.json` needed no re-bless). codegraph's case plane now ingests cases only through the owning `.ddd` (the `--cmmn-files` input is retired — see "Case plane"); `GRAPH_FORMAT_VERSION` 17 → 18 rides the bump. `phero-backend-dmn` (the dsntk-backed `DecisionEngine`) and `phero-backend-cedar` join the workspace pin set for epic #872's later batches; no crate links them yet (cargo reports them as unused workspace deps). The committed `workers_gate` fixture lock moved in the same change. Gate: `pherolang_fixture_sweep` + `case_runtime_tests` + `ddd_golden_tests`.
+  - Previous pin: `phero-*` @ a0498bf8 (yestechgroup/pherolang) — the Rune + case-citizenship era (28 commits past the 958acd0b machine-reference pin). The Rune epic (pherolang#417–#441, RN8–RN17) makes `.rosetta` a first-class compiler Surface (`phero-rune-model`/`phero-rune-resolve`, the Rune parser in `phero_syntax::rune`, sigil-cli retired) and upstream now VENDORS its staged `sigil-diag`/`sigil-syntax` crates in-tree, so there is no shared sigil rev to lockstep with any more — our rosetta ingest keeps consuming the yestechgroup/sigil pin directly. CM6 (pherolang#436) lands `.cmmn` cross-layer citizenship: `compile_cmmn_str` with the five import buckets, `execute <alias>.Service.op` resolving against the design, criterion graph edges, and the `E0600`–`E0649` diagnostic band — the surface issue #873's C1 consumes (CM1's `DddModel.cases` is still open upstream). Epic EV (pherolang#435) adds `ServiceOperation.emitted_refs` + `emission` (the outbox producer contract) beside the unchanged `emits` string list, so the events-producer mirror (#820) is wire-compatible. Also carried: `E0416` (a repeated `emits` name in one clause is now a compile error — the R5 planner rule stays as the stale-artifact gate, unit-pinned on the planner). `DDD_MODEL_FORMAT_VERSION` stays 3, `phero_syntax::words` (the `migrate` escape tables) and the restingstate pin are unchanged. `phero-backend-cmmn` joins the pin set — the ONE reference lowering from `CmmnModel` to the cmmn-rs engine's `CaseDefinition` JSON. **Stack depth**: the pinned compiler resolves the Rune builtin models on every domain lowering and its Rune expression parser recurses per nesting level — on a 2 MiB thread (the tokio worker default, where the async driver and every consumer's `#[tokio::main]` run the ingest) a model with `import sigil` overflows. Every phero compile therefore runs on a dedicated 32 MiB thread (`ingest/compiler_stack.rs::with_compiler_stack`, with transparent `compile_*` wrappers; the ingest, doctor, LSP, migrate and IFML paths all route through it). Upstream should grow the parser stack (`stacker`) or parse iteratively; the helper can then go. Gate: `pherolang_fixture_sweep` + `ddd_pipeline_tests` (the library fixture imports sigil).
   - `cmmn-rs` @ 4482fed2 (yestechgroup/cmmn-rs) — the CMMN 1.1 engine (`cmmn-core`/`cmmn-json`/`cmmn-engine`) generated case runtimes embed (#873), pinned by rev; its `xstate-core`/`xstate-ir` deps are git-pinned to the same restingstate rev codegraph carries (yestechgroup/cmmn-rs#3 made the crates git-consumable), so exactly ONE restingstate version exists in the tree.
   - Previous pin: `phero-*` @ 958acd0b (yestechgroup/pherolang) — the machine-reference era (pherolang#387/#388): `.ddd` machines may be authored in TypeScript/XState (`machine <field>: <Enum> from "path.machine.ts";`) and the compiled artifact embeds the canonical `xstate_ir::Machine` JSON (`machineIr`) + provenance (`machineProvenance`: path/machineId/contentSha256); `DDD_MODEL_FORMAT_VERSION` 2 → 3. Also carried: resolved event identities (`Design.emits` vs `.evt` contracts), intent traceability (`.intent`), DF1–DF4 design-contract hardening, and the `extend` child-op alias RETIRED (the grammar accepts only `children <Class>`). `phero-ir|driver|expr|ifml|syntax|backend-common` are the crates we consume; sigil stays on 69115a7 (upstream's own pin, so lockstep is a no-op). Gate: `pherolang_fixture_sweep` (+ `DDD_GOLDEN_BLESS=1` when the artifact stamps move). Previous pins: `phero-*` @ 4f497e1 (v0.4.0 + the shared surface kernel, epic pherolang#328 SK1–SK6 via PRs #336/#337), `phero-*` @ 298267e (the 0.3 rebrand + DDD epic DD1–DD9, `docs/pherolang-upgrade.md`), and `rex-*` @ 1fe0ca9 (the 0.2-era PR #174 dedup sweep — artifacts then carried `rexVersion` with `formatVersion` 1).
   - `xstate-core` @ da0c804d (yestechgroup/restingstate) — the machine kernel (issue #815, Lane 1 of epic #812): re-exports `xstate_ir` (the `Machine` IR the pherolang artifact embeds as `machineIr`), the fail-closed `validate_machine_json` boundary, and the interpreter/snapshot surface Stages 2–3 build on. Pinned by rev; pherolang itself pins this same rev for its machine-reference work, so exactly ONE restingstate version exists in the tree — **move only in lockstep with a `phero-*` bump**. `default-features = false` (tokio-free, wasm32-safe). Gate: `machine_kernel_tests`.

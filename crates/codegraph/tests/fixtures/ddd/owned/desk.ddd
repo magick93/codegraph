@@ -1,0 +1,20 @@
+// A design application that owns a case (CM1, ADR 0014): the desk module
+// owns refund.cmmn, which compiles inside the design and travels in its
+// artifact.
+import "desk.mox";
+
+application Desk {
+    base nz.example.desk
+    module desk {
+        service TicketService {
+            inject TicketRepository;
+            boolean raiseRefund(String ticketNo, int cents) capability RaiseRefund;
+        }
+        entity Ticket root repository TicketRepository {
+            findById;
+            save;
+        }
+        value Decision
+        case "refund.cmmn";
+    }
+}

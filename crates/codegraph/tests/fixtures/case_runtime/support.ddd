@@ -1,9 +1,10 @@
 // Support-desk application design over support.mox, tied by name to the
 // support.actor capabilities: the desk module designs the ticket queue
-// (entity with a scaffolded repository, an immutable refund decision, and a
-// full-text search projection) plus its transport boundaries — a standalone
-// input DTO and a projected read-side summary — while the people module
-// mirrors the user register as a read-side DTO.
+// (entity with a scaffolded repository and a state machine, an immutable
+// refund decision, and a full-text search projection) plus its transport
+// boundaries — a standalone input DTO and a projected read-side summary —
+// while the people module mirrors the user register as a read-side DTO. The desk module owns the
+// refund-desk case (support.cmmn), which travels inside the design artifact.
 import "support.mox";
 
 application SupportDesk {
@@ -48,6 +49,15 @@ application SupportDesk {
                 save;
                 delete;
                 protected Ticket findByTitle(String title);
+            }
+            /// The ticket's lifecycle: claimed by a helper, then resolved —
+            /// the refund-desk case watches `resolve` (pherolang#452).
+            machine state: TicketState {
+                initial Open;
+                Open -> InProgress via claim;
+                Open -> Resolved via resolve;
+                InProgress -> Resolved via resolve;
+                terminal Resolved;
             }
         /// One refund decision under strict value semantics: no identity,
         /// deep-immutable, structural equality — so every stored feature of
@@ -95,6 +105,9 @@ application SupportDesk {
             }
             capability ReadTicket
         }
+        /// The refund-desk work around a ticket (CM1, ADR 0014): the desk
+        /// module owns the case, so the design artifact carries it.
+        case "support.cmmn";
     }
     module people {
         /// The user register is read through this projection only.
