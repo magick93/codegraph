@@ -102,7 +102,7 @@ impl PgCaseRepository {
             self.scoped_session(&mut tx)?;
             tx.execute(
                 "INSERT INTO platform.case_definition (name, version, definition) \
-                 VALUES ($1, $2, $3::jsonb) \
+                 VALUES ($1, $2, $3::text::jsonb) \
                  ON CONFLICT (name) DO UPDATE SET version = EXCLUDED.version, \
                    definition = EXCLUDED.definition, updated_at = now()",
                 &[&case, &version, &definition_json],
@@ -261,6 +261,16 @@ impl CaseRepository for PgCaseRepository {
                 }
             }
             refresh_projections(&mut tx, id, case, self.stamp.as_ref())?;
+            // Case and milestone emissions (issue #876): the events the
+            // history this save appends declares, published in THIS
+            // transaction (the outbox) — a failed save publishes nothing.
+            super::events::publish_emissions(
+                &mut tx,
+                self.organization_id,
+                case,
+                expected_sequence.unwrap_or(0) as usize,
+            )
+            .map_err(|error| backend("case emissions", error))?;
             if let Some(buffer) = &self.dispatch {
                 super::outbox::insert_dispatches(
                     &mut tx,

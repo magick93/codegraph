@@ -1,0 +1,313 @@
+/// What one consumer poll did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DrainReport {
+    /// Messages read.
+    pub received: usize,
+    /// Case-file updates applied.
+    pub applied: usize,
+    /// Deliveries skipped: already consumed, or the value was unchanged.
+    pub unchanged: usize,
+    /// Deliveries whose update failed (ledger released; redelivered).
+    pub failed: usize,
+    /// Messages deleted from the queue (every target handled, or poison).
+    pub deleted: usize,
+}
+
+/// One read message.
+struct Delivery {
+    msg_id: i64,
+    message: serde_json::Value,
+}
+
+/// One case-file item holding the changed aggregate.
+struct Target {
+    instance: Uuid,
+    case: String,
+    item: String,
+}
+
+fn backend(what: &str, error: impl std::fmt::Display) -> RepoError {
+    RepoError::Backend {
+        message: format!("{what}: {error}"),
+    }
+}
+
+impl super::CaseRuntime {
+    /// One consumer poll of [`EVENTS_QUEUE`]: read up to `limit` aggregate
+    /// saves and apply each as a case-file update to every case holding the
+    /// aggregate. A message is deleted once every target is handled; a
+    /// failed update leaves it for redelivery (at-least-once).
+    pub async fn drain_case_events(
+        &self,
+        limit: i32,
+    ) -> Result<DrainReport, super::CaseRuntimeError> {
+        if TRIGGERS.is_empty() {
+            return Ok(DrainReport::default());
+        }
+        let pool = Arc::clone(&self.pool);
+        let deliveries = tokio::task::spawn_blocking(move || read(&pool, limit))
+            .await
+            .map_err(|error| super::CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| super::CaseRuntimeError::Store(format!("read case events: {error}")))?;
+        if deliveries.is_empty() {
+            return Ok(DrainReport::default());
+        }
+        let buffer: Arc<super::executor::DispatchBuffer> = Arc::default();
+        let mut engines = BTreeMap::new();
+        for trigger in TRIGGERS {
+            for target in trigger.items {
+                if !engines.contains_key(target.case) {
+                    engines.insert(
+                        target.case,
+                        self.executing_engine(target.case, Arc::clone(&buffer))?,
+                    );
+                }
+            }
+        }
+        let pool = Arc::clone(&self.pool);
+        tokio::task::spawn_blocking(move || drain(&pool, &engines, &buffer, deliveries))
+            .await
+            .map_err(|error| super::CaseRuntimeError::Store(format!("case worker join: {error}")))
+    }
+}
+
+fn read(pool: &super::pool::CasePool, limit: i32) -> Result<Vec<Delivery>, RepoError> {
+    pool.with_client(|client| {
+        let rows = client
+            .query(
+                "SELECT msg_id, message FROM pgmq.read($1::text, $2::integer, $3::integer)",
+                &[&EVENTS_QUEUE, &VISIBILITY_SECS, &limit],
+            )
+            .map_err(|error| backend("pgmq read", error))?;
+        Ok(rows
+            .iter()
+            .map(|row| Delivery {
+                msg_id: row.get(0),
+                message: row.get(1),
+            })
+            .collect())
+    })
+}
+
+fn drain(
+    pool: &Arc<super::pool::CasePool>,
+    engines: &BTreeMap<&'static str, CaseEngine>,
+    buffer: &Arc<super::executor::DispatchBuffer>,
+    deliveries: Vec<Delivery>,
+) -> DrainReport {
+    let mut report = DrainReport {
+        received: deliveries.len(),
+        ..DrainReport::default()
+    };
+    for delivery in deliveries {
+        let change = match serde_json::from_value::<AggregateChange>(delivery.message) {
+            Ok(change) => change,
+            Err(error) => {
+                // Poison: no redelivery can parse it.
+                tracing::warn!(msg_id = delivery.msg_id, "case events: unreadable message dropped: {error}");
+                if delete(pool, delivery.msg_id).is_ok() {
+                    report.deleted += 1;
+                }
+                continue;
+            }
+        };
+        let Some(trigger) = TRIGGERS.iter().find(|trigger| trigger.aggregate == change.aggregate) else {
+            tracing::warn!(aggregate = %change.aggregate, "case events: no case observes this aggregate; dropped");
+            if delete(pool, delivery.msg_id).is_ok() {
+                report.deleted += 1;
+            }
+            continue;
+        };
+        let targets = match targets(pool, &change, trigger) {
+            Ok(targets) => targets,
+            Err(error) => {
+                tracing::warn!(msg_id = delivery.msg_id, "case events: target lookup failed: {error}");
+                report.failed += 1;
+                continue;
+            }
+        };
+        let value = case_file_value(&change);
+        let mut handled = true;
+        for target in targets {
+            let consumer = format!("{EVENTS_QUEUE}:{}", target.instance);
+            match claim(pool, delivery.msg_id, &consumer) {
+                Ok(true) => {}
+                Ok(false) => {
+                    report.unchanged += 1;
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(msg_id = delivery.msg_id, "case events: ledger write failed: {error}");
+                    handled = false;
+                    report.failed += 1;
+                    continue;
+                }
+            }
+            match apply_as_system(pool, engines, buffer, &change, &target, &value) {
+                Ok(true) => report.applied += 1,
+                Ok(false) => report.unchanged += 1,
+                Err(error) => {
+                    tracing::warn!(
+                        case = %target.case,
+                        instance = %target.instance,
+                        item = %target.item,
+                        "case events: case-file update failed (redelivered): {error}"
+                    );
+                    // Release the ledger row: the ledger records successes.
+                    let _ = release(pool, delivery.msg_id, &consumer);
+                    handled = false;
+                    report.failed += 1;
+                }
+            }
+        }
+        if handled {
+            match delete(pool, delivery.msg_id) {
+                Ok(()) => report.deleted += 1,
+                Err(error) => tracing::warn!(msg_id = delivery.msg_id, "case events: delete failed: {error}"),
+            }
+        }
+    }
+    report
+}
+
+/// The case-file items holding the changed aggregate, read from the
+/// tenant's projection under the #169 scoped session (RLS-fenced).
+fn targets(
+    pool: &Arc<super::pool::CasePool>,
+    change: &AggregateChange,
+    trigger: &AggregateTrigger,
+) -> Result<Vec<Target>, RepoError> {
+    let repository = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id);
+    let id = change.id.to_string();
+    repository.scoped(|tx| {
+        let mut found = Vec::new();
+        for item in trigger.items {
+            let rows = tx
+                .query(
+                    "SELECT i.id FROM platform.case_file_item f \
+                       JOIN platform.case_instance i ON i.id = f.instance_id \
+                      WHERE i.tenant_id = $1 AND i.case_name = $2 AND f.definition_id = $3 \
+                        AND (f.value = to_jsonb($4::text) OR f.value ->> 'id' = $4::text) \
+                      ORDER BY i.id",
+                    &[&change.tenant_id, &item.case, &item.item, &id],
+                )
+                .map_err(|error| backend("case-file lookup", error))?;
+            for row in rows {
+                found.push(Target {
+                    instance: row.get(0),
+                    case: item.case.to_string(),
+                    item: item.item.to_string(),
+                });
+            }
+        }
+        Ok(found)
+    })
+}
+
+/// THE system-session call site of the events plane: every case action the
+/// consumer applies goes through here (one place for the system-actor
+/// authorization, epic #872 C5). Applies the update as the system session;
+/// `Ok(false)` = the stored value already equals it (a replay — nothing
+/// changes, no history is appended).
+fn apply_as_system(
+    pool: &Arc<super::pool::CasePool>,
+    engines: &BTreeMap<&'static str, CaseEngine>,
+    buffer: &Arc<super::executor::DispatchBuffer>,
+    change: &AggregateChange,
+    target: &Target,
+    value: &serde_json::Value,
+) -> Result<bool, String> {
+    let engine = engines
+        .get(target.case.as_str())
+        .ok_or_else(|| format!("case `{}` is not embedded", target.case))?;
+    let repository = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id)
+        .with_dispatch_buffer(Arc::clone(buffer))
+        .with_stamp(super::store::CaseStamp {
+            actor: format!("system:event:{}", change.aggregate),
+            action: "case_file_update".to_string(),
+            claim_guard: None,
+            launcher: None,
+        });
+    let case_id = CaseId::new(target.instance.to_string());
+    let item = CaseFileItemId::new(target.item.clone());
+    let stored = cmmn_engine::CaseRepository::load(&repository, &case_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("case instance {} vanished", target.instance))?;
+    if stored
+        .case_file
+        .item(&item)
+        .and_then(|instance| instance.value.as_ref())
+        == Some(value)
+    {
+        return Ok(false);
+    }
+    let service = CaseService::new(engine.clone(), Arc::new(repository));
+    service
+        .apply_case(
+            &case_id,
+            CaseAction::CaseFileUpdate(item, Some(value.clone())),
+            Utc::now(),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+/// Record the delivery for `consumer` (insert-first); `false` = already
+/// consumed.
+fn claim(pool: &super::pool::CasePool, msg_id: i64, consumer: &str) -> Result<bool, RepoError> {
+    pool.with_client(|client| {
+        client
+            .execute(
+                "INSERT INTO platform.event_consumption (msg_id, consumer, processed_at) \
+                 VALUES ($1::bigint, $2::text, now()) ON CONFLICT (msg_id, consumer) DO NOTHING",
+                &[&msg_id, &consumer],
+            )
+            .map(|inserted| inserted == 1)
+            .map_err(|error| backend("event ledger", error))
+    })
+}
+
+fn release(pool: &super::pool::CasePool, msg_id: i64, consumer: &str) -> Result<(), RepoError> {
+    pool.with_client(|client| {
+        client
+            .execute(
+                "DELETE FROM platform.event_consumption WHERE msg_id = $1::bigint AND consumer = $2::text",
+                &[&msg_id, &consumer],
+            )
+            .map(|_| ())
+            .map_err(|error| backend("event ledger release", error))
+    })
+}
+
+/// Delete a handled message. The casts are load-bearing: pgmq ships
+/// `delete(text, bigint)` AND `delete(text, bigint[])`, so an untyped call
+/// is ambiguous (issue #825).
+fn delete(pool: &super::pool::CasePool, msg_id: i64) -> Result<(), RepoError> {
+    pool.with_client(|client| {
+        client
+            .execute("SELECT pgmq.delete($1::text, $2::bigint)", &[&EVENTS_QUEUE, &msg_id])
+            .map(|_| ())
+            .map_err(|error| backend("pgmq delete", error))
+    })
+}
+
+/// Spawn the aggregate-trigger consumer when the app carries the case
+/// runtime and a case observes an aggregate.
+pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+    if TRIGGERS.is_empty() {
+        return None;
+    }
+    state.case_runtime.as_ref()?;
+    Some(tokio::spawn(async move {
+        let mut interval = tokio::time::interval(POLL_INTERVAL);
+        loop {
+            interval.tick().await;
+            let Some(runtime) = state.case_runtime.as_ref() else {
+                return;
+            };
+            if let Err(error) = runtime.drain_case_events(BATCH).await {
+                tracing::warn!("case events: {error}");
+            }
+        }
+    }))
+}

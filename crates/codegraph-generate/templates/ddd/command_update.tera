@@ -90,7 +90,7 @@
 
         {% endif %}
 
-{% if producer %}{{ producer.publish_block }}{% endif %}        tx.commit().await?;
+{% if case_trigger %}{{ case_trigger }}{% endif %}{% if producer %}{{ producer.publish_block }}{% endif %}        tx.commit().await?;
         tracing::info!(entity_id = %id, event = "updated", "{{ entity_name }}");
 
         {% if project.hooks_api_crate %}

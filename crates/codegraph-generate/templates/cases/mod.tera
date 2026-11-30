@@ -9,6 +9,9 @@
 
 {% if has_decisions %}pub mod decisions;
 {% endif %}pub mod dispatch;
+// Case lifecycle + events (issue #876, epic #872 C4): aggregate triggers,
+// case/milestone emissions.
+pub mod events;
 pub mod executor;
 mod operations;
 mod outbox;

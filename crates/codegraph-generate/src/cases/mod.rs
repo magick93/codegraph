@@ -40,6 +40,7 @@
 //! the deployment projection (epic #872 C6) routes the engine per target.
 
 pub mod authz;
+pub mod events;
 pub mod executor;
 pub mod hosts;
 pub mod hurl;
@@ -59,6 +60,10 @@ use crate::error::Error;
 use crate::project_config::ProjectConfig;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 
+pub use events::{
+    AggregateTrigger, CASE_EMISSIONS_QUEUE, CASE_EVENTS_QUEUE, CaseEmission, CaseEventPlan,
+    case_event_refusals, case_events_module, plan_case_events, trigger_for_entity,
+};
 pub use executor::{
     CaseExecutorPlan, case_executor_refusals, plan_case_executors, render_executor_plane,
 };
@@ -205,7 +210,24 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         if let Some(refusal) = plan.refusals.first() {
             return Err(Error::Config(format!("case executor: {refusal}")));
         }
-        let mut files = Vec::new();
+        // Lifecycle + events (issue #876): aggregate triggers and the
+        // case/milestone emissions. Refusals surface pre-generation through
+        // `ValidationPass::check_case_events`.
+        let events = plan_case_events(db, config).await?;
+        if let Some(refusal) = events.refusals.first() {
+            return Err(Error::Config(format!("case events: {refusal}")));
+        }
+        for warning in &events.warnings {
+            eprintln!("warning: case events: {warning}");
+        }
+        let mut files = vec![GeneratedFile {
+            path: self.src_dir.join("cases/events.rs"),
+            content: case_events_module(
+                tera,
+                &events,
+                project.codegen.event_envelope == "cloudevents",
+            )?,
+        }];
         for file in render_executor_plane(tera, &plan)? {
             files.push(GeneratedFile {
                 path: self.src_dir.join("cases").join(file.relative),
@@ -377,6 +399,16 @@ mod tests {
     /// DEFINER` functions now revoke `EXECUTE` from `PUBLIC` (and from
     /// `anon`/`authenticated`/`api_key` where those roles exist) — the
     /// default grant would have exposed them to every role.
+    ///
+    /// Re-pinned by issue #876 (lifecycle + events): `mod.tera` declares
+    /// `pub mod events;`; `repository.tera` adds the in-save
+    /// `events::publish_emissions` call after the projection refresh, widens
+    /// the reads' `scoped` helper to `pub(super)` (the consumer's projection
+    /// reads), and binds the definition upsert as `$3::text::jsonb` (the
+    /// sync `postgres` client refuses a `&str` for a `jsonb` parameter — the
+    /// live gate's first run caught `start_case` failing against real
+    /// Postgres); the migration appends the `events_cases`/`case_emissions`
+    /// queues + the `platform.event_consumption` ledger block.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -398,7 +430,7 @@ mod tests {
         );
     }
 
-    const PRE_SPLIT_MODULE_HASH: &str = "bcefecf2e9064768";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "ea4d55fd5d379e76";
-    const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
+    const PRE_SPLIT_MODULE_HASH: &str = "fdea24fca4f09028";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "e94d4f582735b21c";
+    const PRE_SPLIT_MIGRATION_HASH: &str = "3fb26251906b9849";
 }

@@ -3212,6 +3212,97 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   `70 + index` with no collision check against hand-authored contracts or a
   case count past 19 (the `80_`/`90_` hand-authored precedent).
 
+### Case lifecycle + events (issue #876, epic #872 C4)
+
+A case reacts to the domain instead of polling it, and publishes what it
+achieves. Planned by `codegraph-generate/src/cases/events.rs`
+(`plan_case_events`), rendered into `src/cases/events.rs`
+(`templates/cases/events.tera`) — always emitted with the case plane, its
+tables empty when nothing applies.
+
+- **Aggregate triggers.** Every aggregate a case-file item holds BY
+  IDENTITY (`CaseFileDesignNode::by_identity`, CM2; class → schema through
+  `schema_title_for_class`) gets ONE pre-rendered block in its command
+  plane's shared update body (`CommandContext.case_trigger`,
+  `render_trigger_block`, slotted before the producer publish block and the
+  commit in `templates/ddd/command_update.tera`). The CRUD `PUT` and every
+  machine-transition service op route through that body, so both fire. The
+  block re-reads the saved record in the transaction and runs the emitted
+  `cases::events::aggregate_change_sql` (an inline-escaped
+  `pgmq.send('events_cases', …)` — the sea_orm JSONB workaround), so the
+  message commits with the write (the outbox, at-least-once). A
+  state-observed machine transition is lowered UPSTREAM to a case-file
+  `update` on-part plus the FEEL state test (pherolang#452), so the update
+  IS the transition; mox enum values are literal names, so the FEEL test
+  reads the DTO's value directly. Gating: monolith only (the case plane);
+  SeaORM only — a cornucopia monolith prints a named WARN instead; an
+  entity no case holds renders byte-identical.
+- **The consumer** (`CaseRuntime::drain_case_events`, spawned by
+  `cases::events::spawn` from `server.rs`): `pgmq.read('events_cases')`,
+  then per message the instances whose case-file item holds the aggregate
+  id (`case_file_item.value` = the id or `value->>'id'`, read under the
+  #169 scoped session through `PgCaseRepository::scoped`), and
+  `CaseFileUpdate` with the record's keys lowerCamel'd (the case-file
+  model's spelling) plus `id`. Applied as the SYSTEM session: history rows
+  carry the actor `system:event:<Aggregate>` (case authorization of system
+  actors is C5, #877 — the ONE system-session call site is
+  `cases::events::apply_as_system`, where `authz::authorize_system` wires in). A message is deleted (`pgmq.delete($1::text,
+  $2::bigint)`, the #825 rule) once every target is handled; a failed update
+  leaves it for redelivery; an unreadable message or an aggregate no case
+  observes is dropped with a WARN.
+- **Idempotency.** Insert-first ledger `(msg_id,
+  events_cases:<instance>)` in `platform.event_consumption` (released on
+  failure; the migration creates the table so the case plane does not
+  depend on the `event_idempotency` feature), plus value equality: an
+  update whose value equals the stored one is skipped — a replay (a fresh
+  msg_id, the `testkit replay` shape) appends no history and publishes
+  nothing.
+- **Emissions.** `PgCaseRepository::save` calls
+  `events::publish_emissions` inside its transaction after the projection
+  refresh: the history the save appends (from `expected_sequence`) is
+  scanned for `PlanItemOccurred` (a milestone `emits`) and `CaseCompleted`
+  (the case `emits`), and each event is `pgmq.send`-ed to every queue of the
+  ingested `.evt` channels publishing it (`events_{channel}`), else to the
+  case plane's own `case_emissions` queue (a generation WARN names it). The
+  envelope is the native events-plane shape (or CloudEvents 1.0 under
+  `event_envelope = "cloudevents"`, with a deterministic
+  `<instance>:<sequence>:<event>` id) plus `emission: "outbox"` (the EV3
+  contract) and the case identity; the payload is the case-file snapshot.
+- **Migration**: an appended block in `024000_case_runtime.sql` — the
+  ledger table, and (where pgmq exists) the `events_cases` +
+  `case_emissions` queues with `app_user` grants (incl. the pgmq sequences
+  the functional stand-in draws msg_ids from).
+- **Upstream gaps, named, never lowered here**: a bare `.evt` event
+  on-part (a `CaseDef.subscriptions` entry — phero-backend-cmmn
+  `GenerateError::EventOnPart`; the engine has no event on-part) and a
+  machine-transition / domain-event on-part that is not state-observed
+  (`GenerateError::LifecycleOnPart`). Both already fail the ingest's
+  lowering (hard `Error::DddModel`); `ValidationPass::check_case_events`
+  (check `case_events`, Error) refuses them again for a stale or hand-built
+  graph. NOT expressible upstream at all (no IR on-part, so nothing to
+  refuse): a repository-SAVE on-part distinct from a case-file update, and
+  an entity-create → case-start trigger ("raising a ticket starts the
+  case").
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::events`
+  (planner KATs incl. both refusals, MockEngine) · `cargo test -p codegraph
+  --test case_events_tests` (node-free: the trigger inside the update
+  transaction, only held aggregates carry it, the emission tables, channel
+  resolution with `.evt` ingested, the store/server/migration wiring, both
+  upstream gaps as named run errors) · `--test case_runtime_compile_tests`
+  (the #551 pin: `events.rs` compiles and its pure surface runs) · `--test
+  case_events_runtime_tests -- --ignored` (live, CI `test-ops-integration`
+  + `just ops-case-events`: the emitted plane over real Postgres + pgmq —
+  aggregate transition → `TicketSettled` occurs → `TicketResolved` in the
+  outbox; replay and ledger redelivery change nothing) · the full-app
+  compile of the trigger block rides
+  `service_ops_compile_gate::generated_app_with_case_executors_compiles`.
+- **Deferred**: event payload bindings for case emissions (the snapshot is
+  v1); `.evt` subscriptions → consumers (upstream EventOnPart); the
+  domains.toml workflow transition path (`workflow_action`) and the
+  cornucopia command plane (no trigger); create-time triggers; DTO `…Code`
+  field names whose model spelling differs from the lowerCamel projection;
+  multi-valued by-identity items (the lookup matches single values).
+
 ## Namespaces as first-class citizens (issue #267)
 
 Namespace = where a type lives + what it can see (hierarchical, dotted,

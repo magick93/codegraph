@@ -138,7 +138,8 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
     // Every emitted module of the case plane, verbatim: the runtime, the
     // Postgres store, the API (issue #874 — authz, store seam, routes) and
     // the executor plane (issue #875 — executor, dispatcher, outbox,
-    // decisions), except `operations.rs`, the one app-side seam (it calls
+    // decisions) and the events plane (issue #876 — triggers consumer,
+    // emissions), except `operations.rs`, the one app-side seam (it calls
     // the whole app's `{op}_exec` handlers), which the scratch crate stubs.
     for module in [
         "mod.rs",
@@ -151,6 +152,7 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         "dispatch.rs",
         "outbox.rs",
         "decisions.rs",
+        "events.rs",
     ] {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
@@ -277,6 +279,7 @@ pub struct ApiKeyInfo {
     )
     .unwrap();
     std::fs::write(root.path().join("tests/case_api.rs"), CASE_API_TEST).unwrap();
+    std::fs::write(root.path().join("tests/case_events.rs"), CASE_EVENTS_TEST).unwrap();
     std::fs::write(
         root.path().join("tests/start_cases.rs"),
         r#"//! The generated-project contract (issue #873): the embedded `lending`
@@ -407,6 +410,7 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "a_conditional_only_grant_is_denied_fail_closed ... ok",
         "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
         "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
+        "the_trigger_message_and_the_case_file_value ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }
@@ -729,5 +733,43 @@ fn the_start_body_seeds_the_case_file_and_discretionary_items_plan() {
     assert!(planned.items.iter().any(|i| i.item == "Escalate"));
     // A non-discretionary item is not planned.
     assert_eq!(plan_discretionary_on(&ctx, "RefundDesk", id, "ReviewTicket").unwrap_err().status, StatusCode::NOT_FOUND);
+}
+"##;
+
+/// The case events plane (issue #876): the trigger statement the command
+/// plane runs, the case-file value the consumer applies, and the emitted
+/// trigger/emission tables.
+const CASE_EVENTS_TEST: &str = r##"//! Issue #876: the emitted events plane's pure surface.
+
+use case_runtime_plane::cases::events::{
+    aggregate_change_sql, case_file_value, AggregateChange, EMISSIONS, EVENTS_QUEUE, TRIGGERS,
+};
+use uuid::Uuid;
+
+#[test]
+fn the_trigger_message_and_the_case_file_value() {
+    let id = Uuid::new_v4();
+    let org = Uuid::new_v4();
+    let value = serde_json::json!({ "ticket_no": "T'1", "refund_cents": 5, "state": "Resolved" });
+    let sql = aggregate_change_sql("Ticket", id, org, Uuid::nil(), &value);
+    let prefix = format!("SELECT pgmq.send('{EVENTS_QUEUE}', '");
+    assert!(sql.starts_with(&prefix), "{sql}");
+    assert!(sql.contains("T''1"), "single quotes doubled: {sql}");
+    let text = sql
+        .trim_start_matches(prefix.as_str())
+        .trim_end_matches("'::jsonb)")
+        .replace("''", "'");
+    let change: AggregateChange = serde_json::from_str(&text).expect("the message parses");
+    assert_eq!((change.aggregate.as_str(), change.id, change.tenant_id), ("Ticket", id, org));
+    let file = case_file_value(&change);
+    assert_eq!(file["ticketNo"], "T'1");
+    assert_eq!(file["refundCents"], 5);
+    assert_eq!(file["state"], "Resolved");
+    assert_eq!(file["id"], id.to_string());
+    assert!(TRIGGERS.iter().any(|t| t.aggregate == "Ticket"
+        && t.items.iter().any(|i| i.case == "RefundDesk" && i.item == "ticket")));
+    assert!(EMISSIONS.iter().any(|e| e.case == "RefundDesk"
+        && e.milestone == Some("RefundSettled")
+        && e.event == "RefundApproved"));
 }
 "##;
