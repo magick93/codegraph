@@ -2,7 +2,9 @@ use crate::code_writer::{CodeWriter, w, wln};
 
 use super::child::{child_insert_sql, emit_child_inserts};
 use super::dto::emit_response_construction;
-use super::helpers::{DISPLAY_ARRAY, DISPLAY_SCALAR, RawBind, emit_raw_bind, q, typed_value_expr};
+use super::helpers::{
+    DISPLAY_ARRAY, DISPLAY_SCALAR, RawBind, emit_instrument, emit_raw_bind, q, typed_value_expr,
+};
 use super::junction::{emit_junction_inserts, emit_junction_replace};
 use super::{ChildTableInfo, DtoValueKind, EntityTree, RepositoryImplEmitter, TreeColumn};
 
@@ -223,12 +225,7 @@ impl RepositoryImplEmitter {
         assert_reads_cmd_agrees(method, tree, reads_cmd, body.as_str());
         let cmd_ident = request_ident(reads_cmd);
 
-        wln!(
-            code,
-            "    #[tracing::instrument(skip(self, tx), fields(db.operation = \"insert\", db.table = \"{}.{}\"))]",
-            tree.schema_name,
-            tree.table_name
-        );
+        emit_instrument(code, tree, "insert", "tx");
         wln!(code, "    async fn {method}(");
         wln!(code, "        &self,");
         wln!(code, "        tx: &DatabaseTransaction,");
@@ -421,12 +418,7 @@ impl RepositoryImplEmitter {
             scoped.then(|| codegraph_naming::to_pascal_case(tree.parent_ref.as_deref().unwrap()));
 
         wln!(code);
-        wln!(
-            code,
-            "    #[tracing::instrument(skip(self, db), fields(db.operation = \"{operation}\", db.table = \"{}.{}\"))]",
-            tree.schema_name,
-            tree.table_name
-        );
+        emit_instrument(code, tree, operation, "db");
         wln!(code, "    async fn {fn_name}(");
         wln!(code, "        &self,");
         wln!(code, "        db: &DatabaseTransaction,");
@@ -518,12 +510,7 @@ impl RepositoryImplEmitter {
         let cmd_ident = request_ident(reads_cmd);
 
         wln!(code);
-        wln!(
-            code,
-            "    #[tracing::instrument(skip(self, tx), fields(db.operation = \"update\", db.table = \"{}.{}\"))]",
-            tree.schema_name,
-            tree.table_name
-        );
+        emit_instrument(code, tree, "update", "tx");
         wln!(code, "    async fn update(");
         wln!(code, "        &self,");
         wln!(code, "        tx: &DatabaseTransaction,");
@@ -823,12 +810,7 @@ impl RepositoryImplEmitter {
 
     pub(crate) fn emit_delete_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
         wln!(code);
-        wln!(
-            code,
-            "    #[tracing::instrument(skip(self, tx), fields(db.operation = \"delete\", db.table = \"{}.{}\"))]",
-            tree.schema_name,
-            tree.table_name
-        );
+        emit_instrument(code, tree, "delete", "tx");
         wln!(code, "    async fn delete(");
         wln!(code, "        &self,");
         wln!(code, "        tx: &DatabaseTransaction,");

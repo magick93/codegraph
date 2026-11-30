@@ -1,8 +1,8 @@
 use codegraph_naming::quote_pg_column;
 
-use crate::code_writer::{CodeWriter, w};
+use crate::code_writer::{CodeWriter, w, wln};
 
-use super::{ChildColumn, TreeColumn};
+use super::{ChildColumn, EntityTree, TreeColumn};
 
 /// `Display` conversion of a bound value `v` when the DTO type differs from
 /// the stored type: a codelist vector maps each element, a scalar is
@@ -288,4 +288,21 @@ pub(crate) fn emit_raw_bind(code: &mut CodeWriter, col: &RawBind<'_>) {
         let typed_value = typed_value_expr(col.rust_type, &format!("{accessor}{clone_suffix}"));
         w!(code, ", {typed_value}");
     }
+}
+
+/// The `tracing::instrument` attribute every CRUD repository method carries.
+/// `skip` names the connection parameter the generated method takes — `tx`
+/// for the writes, `db` for the reads — which is never instrumented.
+pub(crate) fn emit_instrument(
+    code: &mut CodeWriter,
+    tree: &EntityTree,
+    operation: &str,
+    skip: &str,
+) {
+    wln!(
+        code,
+        "    #[tracing::instrument(skip(self, {skip}), fields(db.operation = \"{operation}\", db.table = \"{}.{}\"))]",
+        tree.schema_name,
+        tree.table_name
+    );
 }

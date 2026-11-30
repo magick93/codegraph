@@ -5,8 +5,11 @@
 //! canaries cannot prove that for most of this file. The committed
 //! review fixture reaches no raw-SQL insert, no `find_by_id_scoped`, no
 //! `create_successor`, no junction replace, no range `UPDATE`, no array
-//! structured wrapper, no enum array and no geometry cast, so those
-//! branches were pinned by nothing but their own source text.
+//! structured wrapper, no enum array and no geometry cast. Five of those
+//! — the raw-SQL insert, the junction replace, the range `UPDATE`, the
+//! enum array and the geometry cast — were pinned by nothing but their
+//! own source text; the other three had one narrow pin each (a
+//! single-entity snapshot or a `contains` check).
 //!
 //! These goldens close the gap. Every case below is a synthetic
 //! [`EntityTree`] chosen to reach a specific emitter branch; each one runs
