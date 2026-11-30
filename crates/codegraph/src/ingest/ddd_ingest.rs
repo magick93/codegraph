@@ -166,9 +166,13 @@ pub async fn ingest_ddd_files(
             .map_err(Error::Graph)?;
         // The cases this design owns (CM1, ADR 0014): lowered through the
         // ONE reference lowering and landed as the case plane.
-        stats.cases +=
-            crate::ingest::cmmn_ingest::ingest_owned_cases(ingestor, &compiled, &mut case_names)
-                .await?;
+        stats.cases += crate::ingest::cmmn_ingest::ingest_owned_cases(
+            ingestor,
+            querier,
+            &compiled,
+            &mut case_names,
+        )
+        .await?;
     }
     Ok(stats)
 }

@@ -24,6 +24,7 @@ impl CaseContext<'_> {
         CaseStamp {
             actor: self.actor(),
             action: verb.as_str().to_string(),
+            claim_guard: None,
         }
     }
 }
@@ -39,6 +40,13 @@ fn not_implemented(message: String) -> AppError {
 }
 
 fn repo_error(error: RepoError) -> AppError {
+    if let RepoError::Backend { message } = &error {
+        // The in-transaction claim guard (the store refused a save over
+        // another session's claim).
+        if let Some(detail) = message.strip_prefix(CLAIM_HELD) {
+            return AppError::conflict(detail.trim().to_string());
+        }
+    }
     match error {
         RepoError::NotFound { .. } => AppError::not_found(error.to_string()),
         RepoError::AlreadyExists { .. } | RepoError::Conflict { .. } => {
@@ -59,20 +67,44 @@ fn service_error(error: ServiceError) -> AppError {
     }
 }
 
+/// Exhaustive (no wildcard): a new engine error is a compile error here,
+/// never a silent 500.
 fn engine_error(error: EngineError) -> AppError {
     match &error {
         EngineError::Transition(TransitionError::UnknownInstance { .. }) => {
             AppError::not_found(error.to_string())
         }
+        // The action is illegal from the current state of the case or item
+        // (a missing task-input mapping included): the caller may retry
+        // once the case moves.
         EngineError::Transition(_)
         | EngineError::CaseNotActive(_)
         | EngineError::Planning(_)
         | EngineError::Timer(_)
-        | EngineError::UserEventOnNonUserListener { .. } => AppError::conflict(error.to_string()),
+        | EngineError::UserEventOnNonUserListener { .. }
+        | EngineError::TaskMapping(_) => AppError::conflict(error.to_string()),
+        // A sentry/rule expression cannot evaluate over the case file the
+        // request supplied (e.g. a seeded value of the wrong type).
+        EngineError::Expression(_) => AppError::validation(error.to_string(), Vec::new()),
         EngineError::UnsupportedTask { .. } => not_implemented(format!(
             "{error} — the case's automated tasks have no executor yet (epic #872 C3)"
         )),
-        _ => AppError::internal(error.to_string()),
+        // A definition defect, not a request conflict: the sentries cycle
+        // past the engine's quiescence cap (a retry cannot succeed), or the
+        // embedded definition/instance pair is inconsistent.
+        EngineError::DidNotQuiesce(_)
+        | EngineError::Definition(_)
+        | EngineError::DefinitionMismatch { .. }
+        | EngineError::TimerDuration { .. } => AppError::internal(error.to_string()),
+    }
+}
+
+/// `service_with` failures: an unknown case name is a 404, anything else a
+/// 500.
+fn runtime_error(error: CaseRuntimeError) -> AppError {
+    match error {
+        CaseRuntimeError::UnknownCase { .. } => AppError::not_found(error.to_string()),
+        other => AppError::internal(other.to_string()),
     }
 }
 
@@ -87,9 +119,16 @@ fn load(ctx: &CaseContext<'_>, case: &str, id: Uuid) -> Result<CaseInstance, App
     Ok(instance)
 }
 
-/// The live instance of a plan item: the first non-terminal one, else the
-/// first (repetition can instantiate a definition more than once).
-fn item_instance(instance: &CaseInstance, item: &str) -> Option<PlanItemInstanceId> {
+/// The live instance of a plan item (repetition can instantiate a
+/// definition more than once), deterministically: a non-terminal instance
+/// the caller has claimed, else the first non-terminal one, else the first —
+/// in creation order (`plan_items` is an insertion-ordered `IndexMap`).
+fn item_instance(
+    instance: &CaseInstance,
+    item: &str,
+    claims: &BTreeMap<String, String>,
+    actor: &str,
+) -> Option<PlanItemInstanceId> {
     let of_item = || {
         instance
             .plan_items
@@ -97,7 +136,11 @@ fn item_instance(instance: &CaseInstance, item: &str) -> Option<PlanItemInstance
             .filter(move |plan_item| plan_item.definition_id.0 == item)
     };
     of_item()
-        .find(|plan_item| !plan_item.is_terminal())
+        .find(|plan_item| {
+            !plan_item.is_terminal()
+                && claims.get(&plan_item.id.0).is_some_and(|holder| holder == actor)
+        })
+        .or_else(|| of_item().find(|plan_item| !plan_item.is_terminal()))
         .or_else(|| of_item().next())
         .map(|plan_item| plan_item.id.clone())
 }
@@ -107,16 +150,14 @@ fn apply(
     ctx: &CaseContext<'_>,
     case: &str,
     id: Uuid,
-    verb: CaseVerb,
+    stamp: CaseStamp,
     action: CaseAction,
 ) -> Result<CaseInstance, AppError> {
-    let repository = ctx
-        .store
-        .repository(ctx.info.organization_id, Some(ctx.stamp(verb)));
+    let repository = ctx.store.repository(ctx.info.organization_id, Some(stamp));
     let service = ctx
         .runtime
         .service_with(case, repository)
-        .map_err(|error| AppError::not_found(error.to_string()))?;
+        .map_err(runtime_error)?;
     service
         .apply_case(&CaseId::new(id.to_string()), action, Utc::now())
         .map(|update| update.case)
@@ -215,22 +256,26 @@ pub fn start_case_on(ctx: &CaseContext<'_>, case: &str, body: &[u8]) -> Result<C
         .repository(ctx.info.organization_id, Some(ctx.stamp(CaseVerb::StartCase)));
     let service = ctx
         .runtime
-        .service_with(case, repository)
-        .map_err(|error| AppError::not_found(error.to_string()))?;
-    let mut instance = service
-        .start_case(CaseId::new(id.to_string()), Utc::now())
-        .map(|update| update.case)
-        .map_err(service_error)?;
+        .service_with(case, repository.clone())
+        .map_err(runtime_error)?;
+    // ATOMIC: the case starts and its case file is seeded IN MEMORY, then
+    // ONE create-style save persists it — a failing seed leaves no
+    // half-seeded case behind.
+    let engine = service.engine();
+    let now = Utc::now();
+    let (mut instance, _) = engine
+        .start(CaseId::new(id.to_string()), now)
+        .map_err(engine_error)?;
     for (item, value) in request.case_file {
-        instance = service
-            .apply_case(
-                &CaseId::new(id.to_string()),
+        engine
+            .apply(
+                &mut instance,
                 CaseAction::CaseFileCreate(CaseFileItemId::new(item), Some(value)),
-                Utc::now(),
+                now,
             )
-            .map(|update| update.case)
-            .map_err(service_error)?;
+            .map_err(engine_error)?;
     }
+    repository.save(&instance, None).map_err(repo_error)?;
     view(ctx, case, &instance)
 }
 
@@ -316,13 +361,17 @@ pub fn item_action_on(
     let spec = authz::item_spec(case, item)
         .ok_or_else(|| AppError::not_found(format!("case `{case}` declares no `{item}`")))?;
     let instance = load(ctx, case, id)?;
-    let Some(target) = item_instance(&instance, item) else {
+    let actor = ctx.actor();
+    let claims = ctx
+        .store
+        .claims(ctx.info.organization_id, id)
+        .map_err(repo_error)?;
+    let Some(target) = item_instance(&instance, item, &claims, &actor) else {
         return Err(AppError::not_found(format!(
             "plan item `{item}` has no instance in case `{id}` (a discretionary item \
              is planned first)"
         )));
     };
-    let actor = ctx.actor();
     if verb == CaseVerb::Claim {
         if !spec.human {
             return Err(AppError::conflict(format!(
@@ -346,23 +395,26 @@ pub fn item_action_on(
             ))),
         };
     }
+    // A human task another session has claimed cannot be started,
+    // completed or terminated by anyone else (409). An UNCLAIMED task may
+    // be acted on by any session the gate admits. Fast-fail here; the store
+    // re-checks inside the save transaction (`CaseStamp::claim_guard`,
+    // row-locked), so a claim racing this request cannot be bypassed.
+    let mut stamp = ctx.stamp(verb);
     if spec.human {
-        let claims = ctx
-            .store
-            .claims(ctx.info.organization_id, id)
-            .map_err(repo_error)?;
         if let Some(holder) = claims.get(&target.0).filter(|holder| **holder != actor) {
             return Err(AppError::conflict(format!(
                 "plan item `{item}` is claimed by `{holder}`"
             )));
         }
+        stamp.claim_guard = Some(target.0.clone());
     }
     let engine_action = match verb {
         CaseVerb::Complete => CaseAction::Complete(target),
         CaseVerb::Terminate => CaseAction::Terminate(target),
         _ => CaseAction::Start(target),
     };
-    let updated = apply(ctx, case, id, verb, engine_action)?;
+    let updated = apply(ctx, case, id, stamp, engine_action)?;
     view(ctx, case, &updated)
 }
 
@@ -385,13 +437,13 @@ pub fn plan_discretionary_on(
     let service = ctx
         .runtime
         .service_with(case, ctx.store.repository(ctx.info.organization_id, None))
-        .map_err(|error| AppError::not_found(error.to_string()))?;
+        .map_err(runtime_error)?;
     let option = service
         .engine()
         .planning_options(&instance)
         .map_err(engine_error)?
         .into_iter()
-        .find(|option| option.definition.0 == item || option.name == item)
+        .find(|option| option.definition.0 == item)
         .ok_or_else(|| {
             AppError::conflict(format!(
                 "discretionary item `{item}` cannot be planned now (its stage is not \
@@ -402,7 +454,7 @@ pub fn plan_discretionary_on(
         ctx,
         case,
         id,
-        CaseVerb::Plan,
+        ctx.stamp(CaseVerb::Plan),
         CaseAction::Plan {
             item: option.item,
             context: option.context,

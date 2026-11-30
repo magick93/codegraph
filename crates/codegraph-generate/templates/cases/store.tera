@@ -26,7 +26,15 @@ pub struct CaseStamp {
     pub actor: String,
     /// The case verb (`start_case`, `complete`, `plan`, …).
     pub action: String,
+    /// A human-task plan item instance the action targets: the save
+    /// refuses (inside its transaction, the row locked) when another actor
+    /// holds that item's claim.
+    pub claim_guard: Option<String>,
 }
+
+/// The marker a store error carries when the in-transaction claim guard
+/// refused a save (the routes answer 409 with the rest of the message).
+pub const CLAIM_HELD: &str = "CASE_CLAIM_HELD:";
 
 /// The outcome of a worklist claim.
 #[derive(Debug, Clone, PartialEq, Eq)]

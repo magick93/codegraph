@@ -11,6 +11,14 @@ pub const ROUTER_TEMPLATE: &str = "cases/router.tera";
 /// The store seam's template.
 pub const STORE_TEMPLATE: &str = "cases/store.tera";
 
+/// The store connection pool's template.
+pub const POOL_TEMPLATE: &str = "cases/pool.tera";
+
+/// Render the generated `src/cases/pool.rs`.
+pub fn case_pool_module(tera: &tera::Tera) -> Result<String, Error> {
+    crate::output::render_template(tera, POOL_TEMPLATE, &serde_json::json!({}))
+}
+
 /// Render the generated `src/cases/routes.rs`.
 pub fn case_routes_module(tera: &tera::Tera, api_version: &str) -> Result<String, Error> {
     crate::output::render_template(

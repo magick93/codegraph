@@ -7,14 +7,15 @@ impl PgCaseRepository {
         &self,
         body: impl FnOnce(&mut Transaction<'_>) -> Result<T, RepoError>,
     ) -> Result<T, RepoError> {
-        let mut client = self.connect()?;
-        let mut tx = client
-            .transaction()
-            .map_err(|error| backend("transaction", error))?;
-        self.scoped_session(&mut tx)?;
-        let value = body(&mut tx)?;
-        tx.commit().map_err(|error| backend("commit", error))?;
-        Ok(value)
+        self.pool.with_client(|client| {
+            let mut tx = client
+                .transaction()
+                .map_err(|error| backend("transaction", error))?;
+            self.scoped_session(&mut tx)?;
+            let value = body(&mut tx)?;
+            tx.commit().map_err(|error| backend("commit", error))?;
+            Ok(value)
+        })
     }
 
     /// Claims a plan item for `actor`: only an `Enabled`/`Active` item that

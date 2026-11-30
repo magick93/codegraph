@@ -11,6 +11,7 @@ mod repository;
 // The case API (issue #874, epic #872 C2): the authorization seam, the
 // store seam, and the routes mounted at `/api/{v}/cases`.
 pub mod authz;
+pub mod pool;
 pub mod routes;
 pub mod store;
 
@@ -91,7 +92,9 @@ pub enum CaseRuntimeError {
 /// Postgres store every operation persists through.
 pub struct CaseRuntime {
     engines: BTreeMap<&'static str, CaseEngine>,
-    database_url: String,
+    /// The store's connection pool, shared by every org-scoped repository
+    /// (sized by `CASE_DB_POOL_SIZE`, filled lazily).
+    pool: Arc<pool::CasePool>,
 }
 
 impl CaseRuntime {
@@ -116,7 +119,7 @@ impl CaseRuntime {
         }
         Ok(Self {
             engines,
-            database_url: database_url.into(),
+            pool: Arc::new(pool::CasePool::from_env(database_url)),
         })
     }
 
@@ -143,7 +146,7 @@ impl CaseRuntime {
     /// A store scoped to `organization_id` (the tenancy column plus the
     /// #169 session bundle on every statement).
     pub fn repository(&self, organization_id: uuid::Uuid) -> PgCaseRepository {
-        PgCaseRepository::new(&self.database_url, organization_id)
+        PgCaseRepository::new(self.pool.clone(), organization_id)
     }
 
     /// Builds the case service for `case` over ANY repository.

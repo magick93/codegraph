@@ -2880,7 +2880,17 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   merges each owned case's `.actor` imports (`ifml_actor_import::
   resolve_actor_models` + the new `merge_actor_models`) and ingests them via
   `ingest_actor_policy`, each file once per run (`OwnedCaseNames.
-  actor_files`). Before #874 a case-only policy never reached the graph
+  actor_files`). The graph carries ONE policy node (Grafeo MERGE+SETs it,
+  the mock replaces it), so every policy source — the IFML imports and each
+  owning design's cases, in either order — writes through
+  `ifml_actor_import::ingest_actor_policy_merged`: the stored node is
+  unioned with the new one (blocks, `never_both` groups compared as sets,
+  purposes, delegations — deduped) and a grant the graph already carries
+  (actor, capability, effect, `when`, session kind) is not inserted again.
+  Without it a case's policy silently dropped the IFML pass's `never_both`
+  groups and with them the service-op SoD gates (pinned both orders by
+  `case_api_tests :: an_ifml_never_both_survives_the_case_policy_ingest` /
+  `a_case_never_both_survives_a_later_ifml_policy_ingest`, over Grafeo). Before #874 a case-only policy never reached the graph
   (only `.ifml` imports ingested policies), so every case gate would have
   denied every human session.
 - **Store**: the migration's appended block adds `case_plan_item.claimed_by`/
@@ -2892,15 +2902,43 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   (`user:<id>` / `api_key:<id>`) and the case verb (`PgCaseRepository::
   with_stamp`). Claims: only an `Enabled`/`Active` human task, unclaimed or
   already the actor's (idempotent); another session's claim answers 409 on
-  claim/start/complete/terminate. The worklist is every `Enabled`/`Active`
+  claim/start/complete/terminate. **Decision**: a human task claimed by one
+  session cannot be started, completed or terminated by anyone else (409);
+  an UNCLAIMED task may be acted on by any session the gate admits (claiming
+  is optional). The route fast-fails, and the store enforces the claim
+  INSIDE the save transaction: a stamped action carries
+  `CaseStamp.claim_guard` (the targeted item instance), and
+  `PgCaseRepository::save` locks that `case_plan_item` row (`FOR UPDATE`)
+  before the CAS write and refuses another actor's claim (a
+  `CLAIM_HELD`-marked store error the routes answer 409) — never
+  check-then-act. The item instance a route acts on is deterministic: a
+  non-terminal instance the caller has claimed, else the first non-terminal
+  one, else the first, in creation order (`plan_items` is an
+  insertion-ordered `IndexMap`).
+- **Atomic start**: the case starts and its `case_file` seed is applied IN
+  MEMORY (`CaseEngine::start` + `apply`), then ONE create-style save
+  persists it — a failing seed leaves no half-seeded case.
+- **Connection pool** (`src/cases/pool.rs` ← `templates/cases/pool.tera`):
+  `CasePool` (a `Mutex<Vec<postgres::Client>>`, no new dependency), built
+  once in `CaseRuntime::new` and sized by `CASE_DB_POOL_SIZE` (default 8
+  idle clients); connections open lazily, every store call runs through
+  `CasePool::with_client`, and a client whose operation failed is dropped,
+  never reused. The worklist is every `Enabled`/`Active`
   human (`User`) task the caller may complete (the same `authorize`
   predicate), across the organization's instances.
 - **Errors**: `ServiceError::CaseNotFound`/`RepoError::NotFound`/
   `TransitionError::UnknownInstance` → 404; `CaseExists`/`RepoError::
   Conflict`/`AlreadyExists`, `EngineError::{Transition, CaseNotActive,
-  Planning, Timer, UserEventOnNonUserListener}` → 409;
-  `EngineError::UnsupportedTask` → 501 (an automated task with no executor —
-  epic #872 C3 wires them); everything else → 500.
+  Planning, Timer, UserEventOnNonUserListener, TaskMapping}` → 409;
+  `EngineError::Expression` → 422 (an if-part cannot evaluate over the case
+  file the request supplied); `EngineError::UnsupportedTask` → 501 (an
+  automated task with no executor — epic #872 C3 wires them);
+  `DidNotQuiesce`/`Definition`/`DefinitionMismatch`/`TimerDuration` → 500
+  (definition defects: a retry cannot succeed, so 409 would mislead). The
+  match is exhaustive — a new engine error is a compile error, never a
+  silent 500. `service_with` failures are 404 only for an unknown case name,
+  otherwise 500. Discretionary planning matches the item by its definition
+  id only.
 - **OpenAPI**: `OpenApiContext.cases` / `PerDomainOpenApiContext.cases`
   (`OpenApiCase { name, module }`; the domain document registers the cases
   its module owns; empty under the workers topology) register the six paths,
@@ -2922,7 +2960,9 @@ plane: no owned case ⇒ none of it is emitted (pinned by
 - **Gates**: `cargo test -p codegraph-generate --lib -- cases::authz` (3:
   an unconditional permit is held, a conditional-only permit is not — the
   #877 denial text rendered —, a `never_both` holder is denied while key
-  bypass stays) + `cargo test -p codegraph --test case_api_tests` (7, node-free:
+  bypass stays) + `cargo test -p codegraph --test case_api_tests` (13, node-free — incl. the
+  review hardening pins: in-transaction claim guard, atomic start, the pool,
+  exhaustive engine-error mapping, and the merged policy in both orders:
   routes + server nest + error mapping, the gate's capability/performer
   resolution through `actorRef` + `extends`, the case policy reaching the
   graph, the claim/history store shape, OpenAPI registration, the hurl
@@ -2949,7 +2989,12 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   evaluating per-grant `when` and per-instance history SoD in the case gate
   (Cedar, C5/#877 — until then both fail closed / statically); the
   discretionary item's `authorized_roles` (the lowering emits none today);
-  claim release/reassignment; paging the worklist.
+  claim release/reassignment; paging the worklist; `platform.case_definition`
+  is a GLOBAL upsert (keyed by case name, not tenant — the embedded
+  definitions are identical across tenants, but the row is written by every
+  start; a per-deployment seed is the follow-up); the hurl case band numbers
+  `70 + index` with no collision check against hand-authored contracts or a
+  case count past 19 (the `80_`/`90_` hand-authored precedent).
 
 ## Namespaces as first-class citizens (issue #267)
 

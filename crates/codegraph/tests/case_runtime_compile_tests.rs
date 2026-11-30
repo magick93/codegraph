@@ -135,6 +135,7 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
     for module in [
         "mod.rs",
         "repository.rs",
+        "pool.rs",
         "authz.rs",
         "store.rs",
         "routes.rs",
@@ -360,6 +361,7 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "a_session_without_the_capability_is_forbidden ... ok",
         "a_conditional_only_grant_is_denied_fail_closed ... ok",
         "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
+        "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }
@@ -430,6 +432,7 @@ use uuid::Uuid;
 #[derive(Default)]
 struct Cases {
     cases: Mutex<BTreeMap<String, CaseInstance>>,
+    saves: Mutex<usize>,
 }
 
 impl CaseRepository for Cases {
@@ -438,6 +441,7 @@ impl CaseRepository for Cases {
     }
 
     fn save(&self, case: &CaseInstance, expected: Option<u64>) -> Result<(), RepoError> {
+        *self.saves.lock().unwrap() += 1;
         let mut cases = self.cases.lock().unwrap();
         let stored = cases.get(&case.id.0).map(|stored| stored.history().len() as u64);
         match (expected, stored) {
@@ -668,6 +672,8 @@ fn the_start_body_seeds_the_case_file_and_discretionary_items_plan() {
     let body = br#"{"case_file": {"ticket": {"ticketNo": "T-1", "title": "Broken", "internal": false, "refundCents": 100, "state": "open", "needsRefund": true}}}"#;
     let started = start_case_on(&ctx, "RefundDesk", body).expect("start with a ticket");
     assert!(started.case_file.contains_key("ticket"));
+    // ATOMIC start: the case and its seeded case file land in ONE save.
+    assert_eq!(*store.cases.saves.lock().unwrap(), 1, "one create-style save");
     let id = Uuid::parse_str(&started.id).unwrap();
     // Before the Assessment stage is active nothing can be planned (409).
     let early = plan_discretionary_on(&ctx, "RefundDesk", id, "Escalate").unwrap_err();

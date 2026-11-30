@@ -204,6 +204,10 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             content: authz::case_authz_module(tera, &authz_plan, &specs)?,
         });
         files.push(GeneratedFile {
+            path: self.src_dir.join("cases/pool.rs"),
+            content: routes::case_pool_module(tera)?,
+        });
+        files.push(GeneratedFile {
             path: self.src_dir.join("cases/store.rs"),
             content: routes::case_store_module(tera)?,
         });
@@ -298,7 +302,10 @@ mod tests {
     /// `authz`/`routes`/`store` modules; `repository.tera` gains the history
     /// stamp, the claim-preserving UPSERT + append-only history refresh and
     /// the claim/claims/worklist/history reads; `migration.tera` appends the
-    /// claim + actor/action columns.
+    /// claim + actor/action columns. The B2 review then moved the module to
+    /// the pooled store (`pub mod pool;`, the `CasePool` field) and the
+    /// repository onto `CasePool::with_client` + the in-transaction claim
+    /// guard.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -320,7 +327,7 @@ mod tests {
         );
     }
 
-    const PRE_SPLIT_MODULE_HASH: &str = "f32d95e0830c5b16";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "9685edf7ad2a1caa";
+    const PRE_SPLIT_MODULE_HASH: &str = "1c0b62667d2baa75";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "7e54638657fd4354";
     const PRE_SPLIT_MIGRATION_HASH: &str = "92e87adbb85d1afc";
 }

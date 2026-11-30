@@ -180,9 +180,9 @@ async fn routes_are_nested_under_cases_and_call_the_engine() {
             "EngineError::Transition(TransitionError::UnknownInstance { .. }) => {\n            AppError::not_found"
         )
     );
-    assert!(routes.contains(
-        "| EngineError::UserEventOnNonUserListener { .. } => AppError::conflict(error.to_string()),"
-    ));
+    assert!(
+        routes.contains("| EngineError::TaskMapping(_) => AppError::conflict(error.to_string()),")
+    );
     let server = generated.read("src/server.rs");
     assert!(server.contains(".nest(\"/cases\", crate::cases::routes::case_routes())"));
     let module = generated.read("src/cases/mod.rs");
@@ -240,7 +240,7 @@ async fn the_case_actor_policy_reaches_the_graph() {
     for ddd in ["support.ddd", "lending.ddd"] {
         let compiled =
             codegraph::ingest::ddd_ingest::read_and_compile_ddd(&root.path().join(ddd)).unwrap();
-        codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &compiled, &mut names)
+        codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &engine, &compiled, &mut names)
             .await
             .unwrap();
     }
@@ -385,4 +385,200 @@ async fn a_run_without_cases_emits_no_case_api() {
             }
         }
     }
+}
+
+// ── The case policy MERGES with the graph's policy (B2 review #1) ───────────
+
+const ALPHA_MOX: &str = "package alpha\n\nclass Doc {\n    String title\n}\n";
+
+const ALPHA_ACTOR: &str = r#"
+import "alpha.mox"
+
+actors Alpha {
+    actor Clerk
+
+    capability Prepare on Doc
+    capability Approve on Doc
+
+    grant Clerk {
+        permit Prepare
+    }
+
+    never_both { Prepare, Approve }
+}
+"#;
+
+const ALPHA_IFML: &str = r#"
+domain "alpha" { schema "alpha"; }
+
+import "alpha.actor"
+
+view "DocList" {
+    landmark: true;
+
+    component "grid" {
+        type: list;
+        data: Doc;
+        fields: [title];
+    }
+}
+"#;
+
+async fn ingest_ifml_policy(engine: &codegraph_grafeo::GrafeoEngine, dir: &Path) {
+    std::fs::write(dir.join("alpha.mox"), ALPHA_MOX).unwrap();
+    std::fs::write(dir.join("alpha.actor"), ALPHA_ACTOR).unwrap();
+    std::fs::write(dir.join("app.ifml"), ALPHA_IFML).unwrap();
+    let model = phero_ifml::parse_ifml_file(&dir.join("app.ifml")).expect("parse .ifml");
+    let imported = codegraph::ifml_actor_import::ingest_actor_imports(
+        engine,
+        engine,
+        &model,
+        &dir.join("app.ifml"),
+    )
+    .await
+    .expect("ifml policy ingests");
+    assert_eq!(imported, 1);
+}
+
+async fn ingest_case_policies(engine: &codegraph_grafeo::GrafeoEngine, root: &Path) {
+    let mut names = codegraph::ingest::cmmn_ingest::OwnedCaseNames::new();
+    for ddd in ["support.ddd", "lending.ddd"] {
+        let compiled =
+            codegraph::ingest::ddd_ingest::read_and_compile_ddd(&root.join(ddd)).unwrap();
+        codegraph::ingest::cmmn_ingest::ingest_owned_cases(engine, engine, &compiled, &mut names)
+            .await
+            .unwrap();
+    }
+}
+
+async fn assert_both_policies(engine: &codegraph_grafeo::GrafeoEngine) {
+    let policy = engine
+        .get_actor_policy()
+        .await
+        .unwrap()
+        .expect("the merged policy node");
+    let groups: Vec<Vec<String>> = policy
+        .never_both
+        .iter()
+        .map(|group| {
+            let mut capabilities = group.capabilities.clone();
+            capabilities.sort();
+            capabilities
+        })
+        .collect();
+    for expected in [["Approve", "Prepare"], ["ApproveRefund", "RaiseRefund"]] {
+        assert!(
+            groups.iter().any(|group| group == &expected),
+            "never_both {expected:?} must survive the other pass: {groups:?}"
+        );
+    }
+    assert_eq!(
+        groups.len(),
+        2,
+        "no never_both group is duplicated: {groups:?}"
+    );
+    // Grants are not double-inserted when the same policy is seen twice.
+    let grants = engine.get_grants().await.unwrap();
+    let clerk = grants
+        .iter()
+        .filter(|grant| grant.actor == "Clerk" && grant.capability == "Prepare")
+        .count();
+    assert_eq!(clerk, 1, "the IFML grant is inserted once");
+    let finance = grants
+        .iter()
+        .filter(|grant| grant.actor == "Finance" && grant.capability == "ApproveRefund")
+        .count();
+    assert_eq!(finance, 1, "the case grant is inserted once");
+}
+
+#[tokio::test]
+async fn an_ifml_never_both_survives_the_case_policy_ingest() {
+    let root = write_fixture();
+    let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("engine");
+    ingest_ifml_policy(&engine, root.path()).await;
+    ingest_case_policies(&engine, root.path()).await;
+    assert_both_policies(&engine).await;
+}
+
+#[tokio::test]
+async fn a_case_never_both_survives_a_later_ifml_policy_ingest() {
+    let root = write_fixture();
+    let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("engine");
+    ingest_case_policies(&engine, root.path()).await;
+    ingest_ifml_policy(&engine, root.path()).await;
+    // A re-ingest of the same IFML policy adds nothing.
+    ingest_ifml_policy(&engine, root.path()).await;
+    assert_both_policies(&engine).await;
+}
+
+// ── B2 review hardening ─────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn the_claim_is_enforced_inside_the_save_transaction() {
+    let generated = generate().await;
+    let repository = generated.read("src/cases/repository.rs");
+    // The save locks the targeted plan item and refuses another actor's
+    // claim in the SAME transaction as the CAS write (not check-then-act).
+    let save = &repository[repository.find("fn save(").unwrap()..];
+    let guard = save
+        .find("WHERE instance_id = $1 AND item_id = $2 FOR UPDATE")
+        .unwrap();
+    let cas = save.find("UPDATE platform.case_instance").unwrap();
+    assert!(guard < cas, "the claim guard runs before the CAS write");
+    assert!(save.contains("super::store::CLAIM_HELD"));
+    let store = generated.read("src/cases/store.rs");
+    assert!(store.contains("pub claim_guard: Option<String>,"));
+    let routes = generated.read("src/cases/routes.rs");
+    assert!(routes.contains("stamp.claim_guard = Some(target.0.clone());"));
+    assert!(routes.contains("message.strip_prefix(CLAIM_HELD)"));
+}
+
+#[tokio::test]
+async fn start_seeds_the_case_file_before_its_only_save() {
+    let generated = generate().await;
+    let routes = generated.read("src/cases/routes.rs");
+    let start = &routes[routes.find("pub fn start_case_on(").unwrap()
+        ..routes.find("pub fn read_case_on(").unwrap()];
+    assert!(start.contains(".start(CaseId::new(id.to_string()), now)"));
+    assert!(start.contains("CaseAction::CaseFileCreate("));
+    assert!(start.contains("repository.save(&instance, None)"));
+    assert!(!start.contains("apply_case"), "no per-item saves");
+    assert!(!start.contains("start_case("), "no save before the seed");
+}
+
+#[tokio::test]
+async fn the_store_pools_its_connections() {
+    let generated = generate().await;
+    let pool = generated.read("src/cases/pool.rs");
+    assert!(pool.contains("pub const CASE_DB_POOL_SIZE_ENV: &str = \"CASE_DB_POOL_SIZE\";"));
+    assert!(pool.contains("pub const DEFAULT_CASE_DB_POOL_SIZE: usize = 8;"));
+    assert!(pool.contains("pub fn with_client<T>("));
+    let module = generated.read("src/cases/mod.rs");
+    assert!(module.contains("pub mod pool;"));
+    assert!(module.contains("pool: Arc::new(pool::CasePool::from_env(database_url)),"));
+    assert!(module.contains("PgCaseRepository::new(self.pool.clone(), organization_id)"));
+    let repository = generated.read("src/cases/repository.rs");
+    assert!(
+        !repository.contains("postgres::Client::connect"),
+        "every call goes through the pool"
+    );
+}
+
+#[tokio::test]
+async fn engine_errors_map_exhaustively_and_planning_matches_definitions() {
+    let generated = generate().await;
+    let routes = generated.read("src/cases/routes.rs");
+    let engine = &routes
+        [routes.find("fn engine_error(").unwrap()..routes.find("fn runtime_error(").unwrap()];
+    assert!(!engine.contains("_ =>"), "no wildcard arm:\n{engine}");
+    assert!(engine.contains("EngineError::Expression(_) => AppError::validation("));
+    assert!(engine.contains("EngineError::DidNotQuiesce(_)"));
+    assert!(routes.contains(
+        "CaseRuntimeError::UnknownCase { .. } => AppError::not_found(error.to_string()),"
+    ));
+    assert!(!routes.contains("map_err(|error| AppError::not_found(error.to_string()))"));
+    assert!(routes.contains(".find(|option| option.definition.0 == item)"));
+    assert!(!routes.contains("option.name == item"));
+    // Deterministic item resolution: the caller's claimed instance first.
+    assert!(routes.contains("claims.get(&plan_item.id.0).is_some_and(|holder| holder == actor)"));
 }

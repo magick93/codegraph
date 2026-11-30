@@ -562,6 +562,7 @@ fn type_name(ty: &phero_ir::TypeRef) -> String {
 /// of cases ingested (zero — and no graph write — for a case-less design).
 pub async fn ingest_owned_cases(
     ingestor: &dyn GraphIngestor,
+    querier: &dyn codegraph_core::traits::GraphQuerier,
     compiled: &DddCompiled,
     names: &mut OwnedCaseNames,
 ) -> Result<usize> {
@@ -578,11 +579,11 @@ pub async fn ingest_owned_cases(
     // #874, epic #872 C2): the case API gates resolve `requires` and the
     // performer roles through the SAME policy plane the service-op gates
     // read (`PolicySurface::from_graph`). Each actor file lands once per run.
+    // MERGED with the graph's stored policy (the IFML pass's, an earlier
+    // design's): the policy node is a singleton, and replacing it would drop
+    // their `never_both` groups.
     if let Some(policy) = owned_case_actor_policy(compiled, names) {
-        ingestor
-            .ingest_actor_policy(&policy)
-            .await
-            .map_err(Error::Graph)?;
+        crate::ifml_actor_import::ingest_actor_policy_merged(ingestor, querier, policy).await?;
     }
     Ok(count)
 }
