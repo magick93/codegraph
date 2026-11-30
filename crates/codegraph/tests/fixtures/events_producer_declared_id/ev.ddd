@@ -1,0 +1,16 @@
+import "ev.mox";
+
+application Ev {
+    base nz.example.ev
+
+    module ev {
+        service S {
+            inject LeaveRequestRepository;
+            inject EmploymentAgreementRepository;
+            create => LeaveRequestRepository.save emits LeaveRequested;
+            sign => EmploymentAgreementRepository.save emits AgreementSigned;
+        }
+        entity LeaveRequest scaffold repository LeaveRequestRepository { findById; save; }
+        entity EmploymentAgreement scaffold repository EmploymentAgreementRepository { findById; save; }
+    }
+}

@@ -236,11 +236,12 @@ pub fn asyncapi_document(arch: &EventArchitecture, variant: EnvelopeVariant) -> 
         channel_name: String,
         events: Vec<String>,
         trigger: bool,
+        bindings: Value,
     ) {
         let entry = channels.entry(queue.clone()).or_insert_with(|| {
             let mut c = json!({
                 "address": queue.clone(),
-                "bindings": { "x-pgmq": { "queue": queue.clone() } },
+                "bindings": bindings,
                 "messages": {},
             });
             if trigger {
@@ -259,8 +260,20 @@ pub fn asyncapi_document(arch: &EventArchitecture, variant: EnvelopeVariant) -> 
     }
 
     for channel in arch.channels.iter() {
-        let queue = match &channel.transport {
-            crate::events::Transport::Pgmq(pgmq) => pgmq.queue.clone(),
+        let (queue, bindings) = match &channel.transport {
+            crate::events::Transport::Pgmq(pgmq) => (
+                pgmq.queue.clone(),
+                json!({ "x-pgmq": { "queue": pgmq.queue.clone() } }),
+            ),
+            // Issue #543: AsyncAPI registers no Cloudflare Queues protocol
+            // either — an extension binding, never a lying transport.
+            crate::events::Transport::CloudflareQueues(cf) => (
+                cf.queue_name.clone(),
+                json!({ "x-cloudflare-queues": {
+                    "queue": cf.queue_name.clone(),
+                    "binding": cf.binding.clone(),
+                } }),
+            ),
             crate::events::Transport::Unbound => {
                 // Unbound channels publish nowhere on this target — the
                 // doc records them without an address.
@@ -317,6 +330,7 @@ pub fn asyncapi_document(arch: &EventArchitecture, variant: EnvelopeVariant) -> 
             channel.name.clone(),
             events.clone(),
             false,
+            bindings,
         );
         let op_key = format!("publish{}", pascal(&queue));
         let mut op = json!({
@@ -341,6 +355,7 @@ pub fn asyncapi_document(arch: &EventArchitecture, variant: EnvelopeVariant) -> 
                 channel.name.clone(),
                 Vec::new(),
                 true,
+                json!({ "x-pgmq": { "queue": pgmq.queue.clone() } }),
             );
         }
     }
@@ -360,8 +375,8 @@ pub fn asyncapi_document(arch: &EventArchitecture, variant: EnvelopeVariant) -> 
             if publishes.is_empty() {
                 continue;
             }
-            if let crate::events::Transport::Pgmq(pgmq) = &channel.transport {
-                attached.push(pgmq.queue.clone());
+            if let Some((queue, _)) = channel_address(&channel.transport) {
+                attached.push(queue);
             }
         }
         for (idx, queue) in attached.iter().enumerate() {
@@ -575,9 +590,9 @@ pub fn catalogue_markdown(
         writeln!(out, "|---|---|---|").unwrap();
         for channel in arch.channels.iter() {
             if channel.publications.iter().any(|p| p.event == event.name)
-                && let crate::events::Transport::Pgmq(pgmq) = &channel.transport
+                && let Some((queue, label)) = channel_address(&channel.transport)
             {
-                writeln!(out, "| {} | `{}` | pgmq |", channel.name, pgmq.queue).unwrap();
+                writeln!(out, "| {} | `{}` | {} |", channel.name, queue, label).unwrap();
                 published = true;
             }
         }
@@ -655,9 +670,11 @@ pub fn catalogue_markdown(
     for event in arch.events.iter() {
         for channel in arch.channels.iter() {
             if channel.publications.iter().any(|p| p.event == event.name)
-                && let crate::events::Transport::Pgmq(pgmq) = &channel.transport
+                && let Some((queue, _)) = channel_address(&channel.transport)
             {
-                writeln!(out, "  {} --> q_{}", event.name, pgmq.queue).unwrap();
+                // Mermaid node ids stay identifier-shaped (Cloudflare queue
+                // names carry dashes).
+                writeln!(out, "  {} --> q_{}", event.name, queue.replace('-', "_")).unwrap();
             }
         }
     }
@@ -679,6 +696,18 @@ pub fn catalogue_markdown(
     DocArtifact {
         rel_path: "docs/events.md".to_string(),
         content: out,
+    }
+}
+
+/// A persisted channel's queue address and transport label (pgmq or
+/// Cloudflare Queues, issue #543); `None` for an unbound channel.
+fn channel_address(transport: &crate::events::Transport) -> Option<(String, &'static str)> {
+    match transport {
+        crate::events::Transport::Pgmq(pgmq) => Some((pgmq.queue.clone(), transport.label())),
+        crate::events::Transport::CloudflareQueues(cf) => {
+            Some((cf.queue_name.clone(), transport.label()))
+        }
+        crate::events::Transport::Unbound => None,
     }
 }
 
@@ -786,6 +815,7 @@ mod producer_mark_tests {
     #[test]
     fn mark_pluralizes_arms_and_queues_on_one_line() {
         let mut inputs = ProducerInputs {
+            cf_only_events: Default::default(),
             events: vec![event("StatusPlaced")],
             sites: vec![
                 site(
@@ -825,6 +855,7 @@ mod producer_mark_tests {
     #[test]
     fn mark_singularizes_and_names_the_unbound_case() {
         let inputs = ProducerInputs {
+            cf_only_events: Default::default(),
             events: vec![event("StatusPlaced"), event("StatusDropped")],
             sites: vec![site("amend", EmissionArm::Patch, &["StatusPlaced"])],
             entities: BTreeMap::from([(

@@ -65,6 +65,9 @@ sigil-diag = { workspace = true }
 # the cmmn-rs engine's `CaseDefinition` JSON (issue #873, epic #872 C1). The
 # ingest pass lowers once and the generated case runtime embeds the bytes.
 phero-backend-cmmn = { workspace = true }
+# The Cedar policy sets of the cases' actor policy (issue #877, epic #872 C5) —
+# the ONE upstream lowering, run at ingest over the compiled `.actor` model.
+phero-backend-cedar = { workspace = true }
 # hotpath-rs performance instrumentation (issues #469/#472): wall-clock timing,
 # alloc, and CPU-sampling signals behind the `hotpath*` features. No-op when off.
 hotpath = { version = "0.28", optional = true }

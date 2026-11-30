@@ -833,6 +833,7 @@ mod charts_capability_audit {
             deployment_topology: topology,
             dependency_strategy: DependencyStrategy::Rev,
             event_envelope: crate::events::EnvelopeVariant::Native,
+            events_transport: crate::events::EventsTransport::Pgmq,
             api_key_authz: crate::profile::ApiKeyAuthz::default(),
             event_idempotency: false,
             event_archive: false,

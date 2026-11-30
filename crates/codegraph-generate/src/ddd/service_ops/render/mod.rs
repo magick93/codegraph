@@ -67,7 +67,7 @@ pub fn render_execution_block(op: &ServiceOpRoute) -> String {
         ExecutionKind::Delete => basic::delete_block(op),
         ExecutionKind::Read => basic::READ_BLOCK.to_string(),
         ExecutionKind::Seam { reason } => basic::seam_block(op.record_load, reason),
-        ExecutionKind::Body { plan } => basic::body_block(plan),
+        ExecutionKind::Body { plan } => basic::body_block(plan, op.publish_arg.as_deref()),
         ExecutionKind::Update { state } => update::update_block(op, state.as_ref()),
         ExecutionKind::ChildOp {
             action,
@@ -158,6 +158,8 @@ mod tests {
                         state: None,
                         body_manages_state: None,
                         saves: false,
+                        write_sites: 0,
+                        publishing_block: None,
                         assigned_fields: Vec::new(),
                         may_refuse: false,
                         responses: Vec::new(),

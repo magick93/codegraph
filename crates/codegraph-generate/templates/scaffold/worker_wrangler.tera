@@ -41,7 +41,24 @@ queue = "{{ queue_name }}"
 max_batch_size = 10
 max_retries = {{ queue_max_retries }}
 {% if queue_max_concurrency %}max_concurrency = {{ queue_max_concurrency }}
-{% endif %}{% endif %}
+{% endif %}{% endif %}{% for queue in cf_event_producers %}
+
+# Event channel `{{ queue.channel }}` on Cloudflare Queues (issue #543):
+# publishers resolve the binding through `env.queue`.
+[[queues.producers]]
+binding = "{{ queue.binding }}"
+queue = "{{ queue.queue_name }}"
+{% endfor %}{% for queue in cf_event_consumers %}
+
+# This worker owns the `{{ queue.channel }}` event queue: its `#[event(queue)]`
+# handler dispatches every message to the registered consumers; a message
+# that still fails after `max_retries` moves to the dead-letter queue.
+[[queues.consumers]]
+queue = "{{ queue.queue_name }}"
+max_batch_size = 10
+max_retries = {{ queue.max_retries }}
+dead_letter_queue = "{{ queue.queue_name }}-dlq"
+{% endfor %}
 {% for binding in service_bindings %}
 
 [[services]]

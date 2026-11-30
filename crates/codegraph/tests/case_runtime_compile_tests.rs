@@ -27,6 +27,24 @@ mod case_runtime_support;
 /// `templates/scaffold/cargo_toml.tera` — a drift is a compile failure here).
 const CMMN_REV: &str = "4482fed2d14cb6db31822abe911d9fbbbebbfb80";
 
+/// The `cedar-policy` requirement the emitted `Cargo.toml` pins (issue
+/// #877) — the scratch crate evaluates against exactly it, and
+/// `the_emitted_cedar_pin_is_the_tested_one` fails on a drift.
+const CEDAR_REQ: &str = "~4.15";
+
+#[test]
+fn the_emitted_cedar_pin_is_the_tested_one() {
+    let template = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../codegraph-generate/templates/scaffold/cargo_toml.tera"),
+    )
+    .unwrap();
+    assert!(
+        template.contains(&format!("cedar-policy = \"{CEDAR_REQ}\"")),
+        "the emitted cedar-policy pin drifted from the compile pin's {CEDAR_REQ}"
+    );
+}
+
 /// The pherolang rev the emitted `Cargo.toml` pins for the decision-task
 /// dependencies (issue #875; lockstep with `cargo_toml.tera`).
 const PHERO_REV: &str = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27";
@@ -146,6 +164,9 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         "repository.rs",
         "pool.rs",
         "authz.rs",
+        // The two Cedar policy sets the gate embeds (issue #877).
+        "actor_policies.cedar",
+        "case_policies.cedar",
         "store.rs",
         "routes.rs",
         "executor.rs",
@@ -256,6 +277,7 @@ pub struct ApiKeyInfo {
              tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"time\"] }}\n\
              axum = \"0.8\"\n\
              utoipa = {{ version = \"6\", features = [\"axum_extras\", \"chrono\", \"uuid\"] }}\n\
+             cedar-policy = \"{CEDAR_REQ}\"\n\
              phero-ir = {{ git = \"https://github.com/yestechgroup/pherolang.git\", rev = \"{PHERO_REV}\" }}\n\
              phero-backend-dmn = {{ git = \"https://github.com/yestechgroup/pherolang.git\", rev = \"{PHERO_REV}\" }}\n"
         ),
@@ -280,6 +302,13 @@ pub struct ApiKeyInfo {
     .unwrap();
     std::fs::write(root.path().join("tests/case_api.rs"), CASE_API_TEST).unwrap();
     std::fs::write(root.path().join("tests/case_events.rs"), CASE_EVENTS_TEST).unwrap();
+    // The Cedar case gate over the real engine (issue #877): every denied
+    // path and its admitted twin.
+    std::fs::copy(
+        fixture_dir().join("cedar_authz.rs"),
+        root.path().join("tests/cedar_authz.rs"),
+    )
+    .unwrap();
     std::fs::write(
         root.path().join("tests/start_cases.rs"),
         r#"//! The generated-project contract (issue #873): the embedded `lending`
@@ -407,10 +436,21 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "lending_and_support_cases_load_and_start ... ok",
         "start_claim_complete_and_the_illegal_repeat ... ok",
         "a_session_without_the_capability_is_forbidden ... ok",
-        "a_conditional_only_grant_is_denied_fail_closed ... ok",
-        "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
+        "a_conditional_grant_is_evaluated_over_the_start_case_file ... ok",
         "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
         "the_trigger_message_and_the_case_file_value ... ok",
+        // The Cedar plane (issue #877), evaluated by the real engine.
+        "the_embedded_policy_set_parses_and_carries_both_layers ... ok",
+        "an_unheld_capability_is_denied ... ok",
+        "a_grant_when_is_evaluated_over_the_bound_record ... ok",
+        "the_wrong_role_is_denied ... ok",
+        "never_both_denies_a_session_holding_both_sides ... ok",
+        "separation_of_duties_is_enforced_across_the_instance_history ... ok",
+        "the_system_principal_has_only_its_enumerated_permits ... ok",
+        "the_layers_evaluate_against_separate_policy_sets ... ok",
+        "a_users_own_api_key_is_the_same_principal ... ok",
+        "a_launcher_exercise_is_checked_against_the_history ... ok",
+        "a_history_that_moved_after_the_decision_answers_409 ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }
@@ -522,6 +562,9 @@ struct Store {
     cases: Arc<Cases>,
     claims: Mutex<BTreeMap<(Uuid, String), String>>,
     stamps: Mutex<Vec<CaseStamp>>,
+    /// Runs once on the next history read — a concurrent save landing
+    /// between the gate's decision and the write (issue #877).
+    interfere: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl CaseStore for Store {
@@ -591,6 +634,10 @@ impl CaseStore for Store {
     }
 
     fn history(&self, _: Uuid, instance: Uuid) -> Result<Vec<HistoryRow>, RepoError> {
+        let hook = self.interfere.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let cases = self.cases.cases.lock().unwrap();
         Ok(cases
             .get(&instance.to_string())
@@ -693,21 +740,26 @@ fn a_session_without_the_capability_is_forbidden() {
 }
 
 #[test]
-fn a_conditional_only_grant_is_denied_fail_closed() {
+fn a_conditional_grant_is_evaluated_over_the_start_case_file() {
     let runtime = CaseRuntime::new("postgres://unused").unwrap();
     let store = Store::default();
-    // `manager` -> `Manager extends Agent`: it holds `RaiseRefund` only through
-    // Agent's `when`-guarded grant -- the gate cannot evaluate it (#877).
+    // `manager` -> `Manager extends Agent`: it holds `RaiseRefund` through
+    // Agent's `when (refundCents > 0 && refundCents <= 5000)` grant, which
+    // the Cedar gate evaluates over the seeded ticket (#877).
     let info = session("manager");
     let ctx = CaseContext { runtime: &runtime, store: &store, info: &info };
+    // No ticket: nothing to evaluate the condition over -- fail closed.
     let denied = start_case_on(&ctx, "RefundDesk", b"").unwrap_err();
     assert_eq!(denied.status, StatusCode::FORBIDDEN);
     assert!(denied.message.contains("RaiseRefund"), "{}", denied.message);
-    assert!(
-        denied.message.contains("conditional grant (when) not evaluated by the case gate until #877"),
-        "{}",
-        denied.message
-    );
+    assert!(denied.message.contains("conditional grant (when)"), "{}", denied.message);
+    // The condition is false over the seeded ticket.
+    let zero = br#"{"case_file": {"ticket": {"ticketNo": "T-0", "title": "Broken", "internal": false, "refundCents": 0, "state": "open", "needsRefund": false}}}"#;
+    assert_eq!(start_case_on(&ctx, "RefundDesk", zero).unwrap_err().status, StatusCode::FORBIDDEN);
+    // ...and true.
+    let body = br#"{"case_file": {"ticket": {"ticketNo": "T-1", "title": "Broken", "internal": false, "refundCents": 100, "state": "open", "needsRefund": true}}}"#;
+    let started = start_case_on(&ctx, "RefundDesk", body).expect("the grant's condition holds");
+    assert_eq!(started.state, "Active");
 }
 
 #[test]
@@ -733,6 +785,40 @@ fn the_start_body_seeds_the_case_file_and_discretionary_items_plan() {
     assert!(planned.items.iter().any(|i| i.item == "Escalate"));
     // A non-discretionary item is not planned.
     assert_eq!(plan_discretionary_on(&ctx, "RefundDesk", id, "ReviewTicket").unwrap_err().status, StatusCode::NOT_FOUND);
+}
+
+/// Issue #877: the gate decides over snapshot S0; a concurrent save moves
+/// the history before the write; the write compare-and-swaps on S0's
+/// history length and answers 409 — never acting on a stale authorization.
+#[test]
+fn a_history_that_moved_after_the_decision_answers_409() {
+    let runtime = CaseRuntime::new("postgres://unused").unwrap();
+    let store = Store::default();
+    let info = session("api_key");
+    let ctx = CaseContext { runtime: &runtime, store: &store, info: &info };
+    let started = start_case_on(&ctx, "CommercialLoan", b"").unwrap();
+    let id = Uuid::parse_str(&started.id).unwrap();
+    item_action_on(&ctx, "CommercialLoan", id, "Intake", "activate").unwrap();
+    let cases = store.cases.clone();
+    *store.interfere.lock().unwrap() = Some(Box::new(move || {
+        let other = CaseRuntime::new("postgres://unused").unwrap();
+        let service = other.service_with("CommercialLoan", cases.clone()).unwrap();
+        // An unrelated case-file write: the raced action itself stays
+        // legal on the fresh history, so ONLY the stale-snapshot check
+        // (not a lifecycle refusal) can answer 409.
+        service
+            .apply_case(
+                &CaseId::new(id.to_string()),
+                cmmn_engine::CaseAction::CaseFileCreate(
+                    cmmn_core::ids::CaseFileItemId::new("borrower"),
+                    Some(serde_json::json!({"name": "Acme"})),
+                ),
+                chrono::Utc::now(),
+            )
+            .expect("the concurrent save lands");
+    }));
+    let raced = item_action_on(&ctx, "CommercialLoan", id, "VerifyBorrower", "start").unwrap_err();
+    assert_eq!(raced.status, StatusCode::CONFLICT, "{}", raced.message);
 }
 "##;
 
@@ -774,6 +860,20 @@ fn the_trigger_message_and_the_case_file_value() {
     assert_eq!(file["assignee"], "u-1");
     assert_eq!(file["id"], id.to_string());
     assert!(file.get("platform_organization_id").is_none(), "only stored features");
+    // The Cedar case gate (#877) admits the System principal's
+    // case-file update on EVERY item the consumer observes (otherwise its
+    // deliveries would dead-letter), and denies an item no design holds by
+    // identity — the denial `apply_as_system` dead-letters.
+    use case_runtime_plane::cases::authz::{authorize_system, SystemAction};
+    for trigger in TRIGGERS {
+        for item in trigger.items {
+            authorize_system(SystemAction::CaseFileUpdate, item.case, item.item)
+                .unwrap_or_else(|e| panic!("{}.{} must be admitted: {e}", item.case, item.item));
+        }
+    }
+    let denied = authorize_system(SystemAction::CaseFileUpdate, "RefundDesk", "requested_cents")
+        .expect_err("a by-value item is not the System principal's to update");
+    assert!(denied.contains("case_file_update"), "{denied}");
     assert!(EMISSIONS.iter().any(|e| e.case == "RefundDesk"
         && e.milestone == Some("RefundSettled")
         && e.event == "RefundApproved"));

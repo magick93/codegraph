@@ -93,6 +93,11 @@ pub struct OperationBinding {
     /// the codes a failed call maps back to the task's `fault` with the
     /// declared name recorded.
     pub declared_errors: Vec<(String, String)>,
+    /// The capabilities the operation declares (`capability X`) — what
+    /// completing the task EXERCISES for per-instance separation of duties,
+    /// and what the case plane's System principal may never exercise
+    /// (issue #877).
+    pub capabilities: Vec<String>,
 }
 
 /// A decision task bound to an embedded `.dmn` decision service.
@@ -364,6 +369,7 @@ async fn plan_operation(
         addressing,
         params,
         declared_errors,
+        capabilities: op.capabilities.clone(),
     }))
 }
 

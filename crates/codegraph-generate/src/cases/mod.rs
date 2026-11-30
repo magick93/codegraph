@@ -40,6 +40,7 @@
 //! the deployment projection (epic #872 C6) routes the engine per target.
 
 pub mod authz;
+pub mod cedar;
 pub mod events;
 pub mod executor;
 pub mod hosts;
@@ -69,11 +70,22 @@ pub use executor::{
 };
 pub use hosts::{CaseHost, resolve_case_hosts};
 pub use migration::{
-    CASE_RUNTIME_MIGRATION_BAND, CASE_RUNTIME_MIGRATION_FILE, case_runtime_migration,
+    CASE_AUTHZ_MIGRATION_FILE, CASE_RUNTIME_MIGRATION_BAND, CASE_RUNTIME_MIGRATION_FILE,
+    case_authz_migration, case_runtime_migration,
 };
 pub use repository::case_repository_module;
 pub use runtime::case_runtime_module;
 pub use spec::{CaseItemSpec, CaseRoleSpec, CaseSpec, case_spec};
+
+/// The Cedar lowering's refusal of the cases' actor policy (issue #877) —
+/// the `ValidationPass::check_case_authorization` source.
+pub async fn case_cedar_refusal(db: &dyn GraphQuerier) -> Result<Option<String>, GraphError> {
+    Ok(db
+        .get_case_models()
+        .await?
+        .iter()
+        .find_map(|model| model.cedar_refusal.clone()))
+}
 
 /// Whether the graph carries any owned case.
 pub async fn graph_has_cases(db: &dyn GraphQuerier) -> Result<bool, GraphError> {
@@ -264,9 +276,26 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         // seam, the routes, and one hurl contract per case.
         let specs = collect_case_specs(db).await?;
         let authz_plan = authz::case_authz_plan(db, project.api_key_authz(), &specs).await?;
+        // Cedar case authorization (issue #877): the upstream actor-policy
+        // sets + the case-action policies, evaluated by the generated gate.
+        let cedar_plan = cedar::case_cedar_plan(db, project.api_key_authz(), &specs, &plan).await?;
+        if let Some(refusal) = &cedar_plan.refusal {
+            return Err(Error::Config(format!("case authorization: {refusal}")));
+        }
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/authz.rs"),
-            content: authz::case_authz_module(tera, &authz_plan, &specs)?,
+            content: authz::case_authz_module(tera, &authz_plan, &cedar_plan, &specs)?,
+        });
+        // Two SEPARATE policy sets: the upstream actor policy (capability
+        // holds only) and the case-action policies (case verbs, exercise,
+        // the System principal) — no actor-policy splice reaches the latter.
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/actor_policies.cedar"),
+            content: cedar::actor_policy_file(&cedar_plan),
+        });
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/case_policies.cedar"),
+            content: cedar::case_policy_file(&cedar_plan, &specs),
         });
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/pool.rs"),
@@ -308,6 +337,10 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 content: sql,
             });
         }
+        files.push(GeneratedFile {
+            path: self.migrations_dir.join(CASE_AUTHZ_MIGRATION_FILE),
+            content: case_authz_migration(tera)?,
+        });
         Ok(files)
     }
 }
@@ -429,6 +462,20 @@ mod tests {
     /// commit with the update). The migration is UNCHANGED — the events
     /// schema is its own band (`024100_case_events.sql`), so the
     /// `024000_case_runtime.sql` an app already applied stays byte-stable.
+    ///
+    /// Re-pinned (module only) by issue #877 (Cedar case authorization):
+    /// `mod.rs` gains the `CaseRuntimeError::Policies` variant and
+    /// `CaseRuntime::new` validates the embedded `policies.cedar` first
+    /// (`authz::validate_policies`, fail fast). Its review round then adds
+    /// `repository_reads.tera`'s `key_owners` read (a pure addition). The
+    /// 024000 migration stays at master's bytes: the key-owner lookup ships
+    /// as its OWN file, `024200_case_authz.sql`, pinned separately
+    /// (`AUTHZ_MIGRATION_HASH`) — an applied migration may never change.
+    ///
+    /// Re-pinned for the #876 × #877 merge: the module and repository pins
+    /// are both features' additions together (no line changed on either
+    /// side); the 024000 migration pin is untouched — 024100 (events) and
+    /// 024200 (authz) are each their own file.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -450,7 +497,26 @@ mod tests {
         );
     }
 
-    const PRE_SPLIT_MODULE_HASH: &str = "fdea24fca4f09028";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "b2f735a4e488a45d";
+    /// The `024200_case_authz.sql` bytes (issue #877) — a new file, its own
+    /// pin; a change after release must ship as a NEW numbered migration.
+    #[test]
+    fn the_case_authz_migration_is_its_own_pinned_file() {
+        let sql = case_authz_migration(&tera()).unwrap();
+        assert!(sql.contains("CREATE OR REPLACE FUNCTION platform.case_api_key_owner"));
+        assert!(
+            !case_runtime_migration(&tera())
+                .unwrap()
+                .contains("case_api_key_owner")
+        );
+        assert_eq!(CASE_AUTHZ_MIGRATION_FILE, "024200_case_authz.sql");
+        assert_eq!(
+            codegraph_core::types::fnv1a64_hex(sql.as_bytes()),
+            AUTHZ_MIGRATION_HASH
+        );
+    }
+
+    const AUTHZ_MIGRATION_HASH: &str = "841949266ab3bd19";
+    const PRE_SPLIT_MODULE_HASH: &str = "422d7412fe283c3f";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "e33cc8b62893fa67";
     const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

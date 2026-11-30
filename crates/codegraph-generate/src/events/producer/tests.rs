@@ -143,6 +143,7 @@ fn inputs(events: Vec<EventDefinition>, sites: Vec<EmissionSite>) -> ProducerInp
         publish_targets.insert(event.name.clone(), vec![channel("orders")]);
     }
     ProducerInputs {
+        cf_only_events: Default::default(),
         events,
         sites,
         entities,
@@ -737,4 +738,68 @@ fn doctor_and_validation_surfaces_share_the_body() {
         diagnostic.doctor_line(),
         messages::doctor_line(&diagnostic.body)
     );
+}
+
+/// Issue #898 (a): the aggregate's SOLE declared id keeps its own column
+/// (forced to `uuid::Uuid`, issues #522/#821). A payload spelled after it
+/// binds that column — the record match wins over the W1 surrogate arm, so
+/// there is no refusal and no warning.
+#[test]
+fn declared_entity_id_binds_the_identity_column() {
+    let mut surface = surface();
+    surface.fields.push(field("worker_id", "uuid::Uuid"));
+    surface.alt_identities = vec!["worker_id".to_string()];
+    let mut inputs = inputs(
+        vec![event("WorkerHired", &[("workerId", "uuid::Uuid")])],
+        vec![site(&["WorkerHired"], EmissionArm::Patch)],
+    );
+    inputs
+        .entities
+        .insert(("orders".to_string(), "WorkerType".to_string()), surface);
+    let report = planner::plan(&inputs);
+    assert!(
+        report.refusals.is_empty(),
+        "unexpected refusal: {:?}",
+        report.refusals
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .all(|w| !w.body.contains("surrogate")),
+        "the declared id is not the surrogate: {:?}",
+        report.warnings
+    );
+    assert!(matches!(
+        &report.plans[0].bindings[0],
+        ProducerBinding::Record { response_field, rust_type, .. }
+            if response_field == "worker_id" && rust_type == "uuid::Uuid"
+    ));
+}
+
+/// Issue #898 (b): a declared id whose name is NOT `{entity}_id`
+/// (`agreementId` on `EmploymentAgreement`) binds the same way.
+#[test]
+fn declared_id_with_a_non_entity_name_binds_the_identity_column() {
+    let mut surface = surface();
+    surface.fields.push(field("agreement_id", "uuid::Uuid"));
+    surface.alt_identities = vec!["agreement_id".to_string()];
+    let mut inputs = inputs(
+        vec![event("AgreementSigned", &[("agreementId", "uuid::Uuid")])],
+        vec![site(&["AgreementSigned"], EmissionArm::Patch)],
+    );
+    inputs
+        .entities
+        .insert(("orders".to_string(), "WorkerType".to_string()), surface);
+    let report = planner::plan(&inputs);
+    assert!(
+        report.refusals.is_empty(),
+        "unexpected refusal: {:?}",
+        report.refusals
+    );
+    assert!(matches!(
+        &report.plans[0].bindings[0],
+        ProducerBinding::Record { response_field, payload_type, .. }
+            if response_field == "agreement_id" && payload_type == "uuid::Uuid"
+    ));
 }

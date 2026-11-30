@@ -48,10 +48,11 @@ pub use authorization::{
 };
 pub use case::{
     CASE_PLAN_ITEM_MILESTONE, CASE_PLAN_ITEM_SERVICE, CASE_PLAN_ITEM_STAGE, CASE_PLAN_ITEM_TASK,
-    CaseActorRefNode, CaseCapabilityRefNode, CaseCriterionNode, CaseDecisionModelNode,
-    CaseDecisionRefNode, CaseDecisionTableNode, CaseDesignImportNode, CaseEventRefNode,
-    CaseFileDesignNode, CaseFileItemNode, CaseModelGraph, CaseNode, CaseOnPartNode,
-    CaseOperationRefNode, CasePlanItemNode, CaseRoleNode, CaseSubscriptionNode, fnv1a64_hex,
+    CaseActorRefNode, CaseCapabilityRefNode, CaseCedarPolicyNode, CaseCriterionNode,
+    CaseDecisionModelNode, CaseDecisionRefNode, CaseDecisionTableNode, CaseDesignImportNode,
+    CaseEventRefNode, CaseFileDesignNode, CaseFileItemNode, CaseModelGraph, CaseNode,
+    CaseOnPartNode, CaseOperationRefNode, CasePlanItemNode, CaseRoleNode, CaseSubscriptionNode,
+    fnv1a64_hex,
 };
 pub use chart::{ChartDefinitionNode, ChartKind, ChartPropertyBinding};
 pub use codelist::{CodeList, EnumValue};
@@ -75,8 +76,8 @@ pub use deploy::{
 pub use discovery::{DetectionSource, Extension, ParentCandidate};
 pub use edge::{EdgeProperties, EdgeType};
 pub use events::{
-    EvtChannelNode, EvtCloudEventsNode, EvtDeliveryModeNode, EvtDeliveryPolicyNode, EvtEventField,
-    EvtEventNode, EvtModelGraph, EvtSubscriptionNode,
+    EvtChannelNode, EvtCloudEventsNode, EvtDatatypeNode, EvtDeliveryModeNode,
+    EvtDeliveryPolicyNode, EvtEventField, EvtEventNode, EvtModelGraph, EvtSubscriptionNode,
 };
 pub use field_def::{
     FieldDefinition, codelist_enum_name_from_ref, ensure_id_suffix, resolve_field,

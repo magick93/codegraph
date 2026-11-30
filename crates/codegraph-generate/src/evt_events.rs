@@ -48,7 +48,8 @@ pub(crate) async fn architecture_for(
     config: &DomainConfig,
 ) -> Result<EventArchitecture> {
     let dialect = dialect_for_target(project.database.database_target);
-    EventArchitecture::from_graph(db, &*dialect, config).await
+    let selection = crate::events::TransportSelection::from_project(project);
+    EventArchitecture::from_graph_with(db, &*dialect, config, &selection).await
 }
 
 // ── template contexts ──────────────────────────────────────────────────
@@ -88,6 +89,9 @@ struct EventFieldContext {
 #[derive(Debug, Serialize)]
 struct EmitContext {
     channels: Vec<ChannelContext>,
+    /// At least one channel binds Cloudflare Queues (issue #543): the
+    /// module gains the `EventSink` publish handle.
+    has_cf: bool,
     /// The full `use crate::events::contracts::{…};` line for the payload
     /// types the channel enums reference (empty when no channel is bound).
     contracts_use: String,
@@ -99,6 +103,10 @@ struct ChannelContext {
     name_snake: String,
     enum_name: String,
     queue: String,
+    /// The Cloudflare queue binding (issue #543); empty on pgmq channels.
+    cf_binding: String,
+    /// The Cloudflare queue name (issue #543); empty on pgmq channels.
+    cf_queue_name: String,
     variants: Vec<VariantContext>,
 }
 
@@ -350,16 +358,28 @@ fn emit_context(arch: &EventArchitecture) -> EmitContext {
                 name: channel.name.clone(),
                 name_snake: to_snake_case(&channel.name),
                 enum_name: channel_enum_name(&channel.name),
-                queue: match &channel.transport {
-                    Transport::Pgmq(pgmq) => pgmq.queue.clone(),
-                    Transport::Unbound => String::new(),
+                queue: channel
+                    .transport
+                    .pgmq_queue()
+                    .unwrap_or_default()
+                    .to_string(),
+                cf_binding: match &channel.transport {
+                    Transport::CloudflareQueues(cf) => cf.binding.clone(),
+                    _ => String::new(),
+                },
+                cf_queue_name: match &channel.transport {
+                    Transport::CloudflareQueues(cf) => cf.queue_name.clone(),
+                    _ => String::new(),
                 },
                 variants,
             }
         })
         .filter(|channel| !channel.variants.is_empty())
-        .collect();
+        .collect::<Vec<ChannelContext>>();
     EmitContext {
+        has_cf: channels
+            .iter()
+            .any(|channel| !channel.cf_binding.is_empty()),
         contracts_use: if payload_types.is_empty() {
             String::new()
         } else {

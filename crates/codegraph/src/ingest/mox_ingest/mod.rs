@@ -935,7 +935,48 @@ pub(super) fn enum_schema_node(entry: &EnumEntry<'_>, type_suffix: &str) -> Sche
 /// name-sorted map order. `list_all_properties` (the CachingQuerier warm
 /// path) has no `ORDER BY`, so insertion order is output field order and
 /// must match the JSON path byte-for-byte (issue #233).
-pub(super) fn ordered_bridge_features<'a>(
+/// The column type a `.mox` datatype projects to, from its declared
+/// `format` (no format, or an unknown one, is TEXT). The ONE mapping both the
+/// class bridge and the `.evt` payload lowering read (issue #898), so a
+/// datatype cannot type a column one way and an event field another. `warn`
+/// prints the no-format / unknown-format notes (the bridge's; the event
+/// lowering stays quiet so a model warns once).
+pub(crate) fn datatype_pg_type(
+    name: &str,
+    format: Option<&str>,
+    warn: bool,
+) -> (PgType, Option<String>) {
+    match format {
+        Some("uuid") => (PgType::Uuid, Some("uuid".to_string())),
+        Some("date") => (PgType::Date, Some("date".to_string())),
+        Some("date-time") => (PgType::Timestamptz, Some("date-time".to_string())),
+        Some(s @ ("email" | "uri")) => (PgType::Text, Some(s.to_string())),
+        Some("json") => (PgType::Jsonb, Some("json".to_string())),
+        Some("decimal") => (
+            PgType::Numeric {
+                precision: 19,
+                scale: 4,
+            },
+            Some("decimal".to_string()),
+        ),
+        Some(other) => {
+            if warn {
+                eprintln!(
+                    "Warning: mox datatype '{name}' has unknown format '{other}' — mapping to TEXT"
+                );
+            }
+            (PgType::Text, Some(other.to_string()))
+        }
+        None => {
+            if warn {
+                eprintln!("Warning: mox datatype '{name}' declares no format — mapping to TEXT");
+            }
+            (PgType::Text, None)
+        }
+    }
+}
+
+pub(crate) fn ordered_bridge_features<'a>(
     class: &'a phero_ir::ClassDef,
     class_map: &HashMap<&str, &'a phero_ir::ClassDef>,
     bridged: &HashSet<String>,
@@ -1047,53 +1088,8 @@ pub(super) fn feature_property(
         }
         (_, TypeRef::Datatype { package, name }) => {
             let format = datatype_formats.get(&(package.clone(), name.clone()));
-            match format.map(String::as_str) {
-                Some("uuid") => Mapped::Primitive {
-                    pg: PgType::Uuid,
-                    format: Some("uuid".to_string()),
-                },
-                Some("date") => Mapped::Primitive {
-                    pg: PgType::Date,
-                    format: Some("date".to_string()),
-                },
-                Some("date-time") => Mapped::Primitive {
-                    pg: PgType::Timestamptz,
-                    format: Some("date-time".to_string()),
-                },
-                Some(s @ ("email" | "uri")) => Mapped::Primitive {
-                    pg: PgType::Text,
-                    format: Some(s.to_string()),
-                },
-                Some("json") => Mapped::Primitive {
-                    pg: PgType::Jsonb,
-                    format: Some("json".to_string()),
-                },
-                Some("decimal") => Mapped::Primitive {
-                    pg: PgType::Numeric {
-                        precision: 19,
-                        scale: 4,
-                    },
-                    format: Some("decimal".to_string()),
-                },
-                Some(other) => {
-                    eprintln!(
-                        "Warning: mox datatype '{name}' has unknown format '{other}' — mapping to TEXT"
-                    );
-                    Mapped::Primitive {
-                        pg: PgType::Text,
-                        format: Some(other.to_string()),
-                    }
-                }
-                None => {
-                    eprintln!(
-                        "Warning: mox datatype '{name}' declares no format — mapping to TEXT"
-                    );
-                    Mapped::Primitive {
-                        pg: PgType::Text,
-                        format: None,
-                    }
-                }
-            }
+            let (pg, format) = datatype_pg_type(name, format.map(String::as_str), true);
+            Mapped::Primitive { pg, format }
         }
         (_, TypeRef::Primitive(p)) => Mapped::Primitive {
             pg: primitive_pg_type(*p),

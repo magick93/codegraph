@@ -44,6 +44,9 @@ use test_framework::postgres::{GateDb, resolve_base_target};
 
 /// Lockstep with `templates/scaffold/cargo_toml.tera` (and the compile pin).
 const CMMN_REV: &str = "4482fed2d14cb6db31822abe911d9fbbbebbfb80";
+/// Lockstep with the emitted `cedar-policy` pin (issue #877; the compile
+/// pin's `the_emitted_cedar_pin_is_the_tested_one` holds the template).
+const CEDAR_REQ: &str = "~4.15";
 const PHERO_REV: &str = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27";
 
 fn fixture_dir() -> PathBuf {
@@ -147,6 +150,9 @@ fn scratch_crate(cases_dir: &Path) -> tempfile::TempDir {
         "repository.rs",
         "pool.rs",
         "authz.rs",
+        // The two Cedar policy sets the case gate embeds (issue #877).
+        "actor_policies.cedar",
+        "case_policies.cedar",
         "store.rs",
         "routes.rs",
         "executor.rs",
@@ -219,6 +225,7 @@ fn scratch_crate(cases_dir: &Path) -> tempfile::TempDir {
              tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"time\"] }}\n\
              axum = \"0.8\"\n\
              utoipa = {{ version = \"6\", features = [\"axum_extras\", \"chrono\", \"uuid\"] }}\n\
+             cedar-policy = \"{CEDAR_REQ}\"\n\
              phero-ir = {{ git = \"https://github.com/yestechgroup/pherolang.git\", rev = \"{PHERO_REV}\" }}\n\
              phero-backend-dmn = {{ git = \"https://github.com/yestechgroup/pherolang.git\", rev = \"{PHERO_REV}\" }}\n"
         ),

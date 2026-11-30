@@ -108,6 +108,7 @@ fn event(
             .map(|(name, ty, resolved)| EvtEventField {
                 name: name.to_string(),
                 type_json: type_json(ty),
+                datatype: None,
                 resolved_title: resolved.map(str::to_string),
             })
             .collect(),

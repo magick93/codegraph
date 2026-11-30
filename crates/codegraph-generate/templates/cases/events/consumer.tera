@@ -225,7 +225,7 @@ fn handle(
         .cloned()
         .and_then(|value| serde_json::from_value::<DateTime<Utc>>(value).ok());
     let value = case_file_value(trigger, &row, change.id);
-    let (mut applied, mut unchanged, mut errors) = (0, 0, Vec::new());
+    let (mut applied, mut unchanged, mut errors, mut denials) = (0, 0, Vec::new(), Vec::new());
     for target in targets {
         let consumer = format!("{EVENTS_QUEUE}:{}", target.instance);
         match consumed_or_stale(pool, &change, delivery.msg_id, &consumer, &target, version) {
@@ -248,16 +248,26 @@ fn handle(
         match apply_as_system(pool, engines, buffer, &change, &target, &value, consumption) {
             Ok(true) => applied += 1,
             Ok(false) => unchanged += 1,
-            Err(error) if error.contains(ALREADY_CONSUMED) || error.contains(STALE_VERSION) => {
+            Err(ApplyError::Failed(error))
+                if error.contains(ALREADY_CONSUMED) || error.contains(STALE_VERSION) =>
+            {
                 unchanged += 1;
             }
-            Err(error) => errors.push(format!("{}: {error}", target.instance)),
+            Err(ApplyError::Failed(error)) => errors.push(format!("{}: {error}", target.instance)),
+            Err(ApplyError::Denied(reason)) => {
+                denials.push(format!("{}: denied by the case gate: {reason}", target.instance));
+            }
         }
     }
-    if errors.is_empty() {
-        Outcome::Handled(applied, unchanged)
-    } else {
+    if !errors.is_empty() {
+        // Retried: a denial recurs and dead-letters with the budget.
+        errors.extend(denials);
         Outcome::Transient(errors.join("; "))
+    } else if !denials.is_empty() {
+        // A denial never applies and never succeeds on retry.
+        Outcome::Permanent(denials.join("; "))
+    } else {
+        Outcome::Handled(applied, unchanged)
     }
 }
 
@@ -356,97 +366,7 @@ fn consumed_or_stale(
     Ok(older(change.version) || older(version))
 }
 
-/// THE system-session call site of the events plane: every case action the
-/// consumer applies goes through here (one place for the system-actor
-/// authorization, epic #872 C5). Applies the update as the system session,
-/// recording `consumption` in the SAME save transaction; `Ok(false)` = the
-/// stored value already equals it (nothing changes, no history appended).
-fn apply_as_system(
-    pool: &Arc<super::pool::CasePool>,
-    engines: &BTreeMap<&'static str, CaseEngine>,
-    buffer: &Arc<super::executor::DispatchBuffer>,
-    change: &AggregateChange,
-    target: &Target,
-    value: &serde_json::Value,
-    consumption: CaseConsumption,
-) -> Result<bool, String> {
-    let engine = engines
-        .get(target.case.as_str())
-        .ok_or_else(|| format!("case `{}` is not embedded", target.case))?;
-    let repository = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id)
-        .with_dispatch_buffer(Arc::clone(buffer))
-        .with_consumption(consumption)
-        .with_stamp(super::store::CaseStamp {
-            actor: format!("system:event:{}", change.aggregate),
-            action: "case_file_update".to_string(),
-            claim_guard: None,
-            launcher: None,
-        });
-    let case_id = CaseId::new(target.instance.to_string());
-    let item = CaseFileItemId::new(target.item.clone());
-    let stored = cmmn_engine::CaseRepository::load(&repository, &case_id)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("case instance {} vanished", target.instance))?;
-    if stored
-        .case_file
-        .item(&item)
-        .and_then(|instance| instance.value.as_ref())
-        == Some(value)
-    {
-        return Ok(false);
-    }
-    let service = CaseService::new(engine.clone(), Arc::new(repository));
-    service
-        .apply_case(
-            &case_id,
-            CaseAction::CaseFileUpdate(item, Some(value.clone())),
-            Utc::now(),
-        )
-        .map_err(|error| error.to_string())?;
-    Ok(true)
-}
-
-/// Delete a handled message. The casts are load-bearing: pgmq ships
-/// `delete(text, bigint)` AND `delete(text, bigint[])`, so an untyped call
-/// is ambiguous (issue #825).
-fn delete(pool: &super::pool::CasePool, msg_id: i64) -> Result<(), RepoError> {
-    pool.with_client(|client| {
-        client
-            .execute("SELECT pgmq.delete($1::text, $2::bigint)", &[&EVENTS_QUEUE, &msg_id])
-            .map(|_| ())
-            .map_err(|error| backend("pgmq delete", error))
-    })
-}
-
-/// Move a message to [`DLQ`] with its failure metadata under `_dlq` (the
-/// #611 shape) — send and delete in ONE transaction, so a message is never
-/// both dead-lettered and redelivered, nor lost.
-fn dead_letter(
-    pool: &super::pool::CasePool,
-    delivery: &Delivery,
-    reason: &str,
-) -> Result<(), RepoError> {
-    let mut envelope = match &delivery.message {
-        serde_json::Value::Object(_) => delivery.message.clone(),
-        other => serde_json::json!({ "message": other }),
-    };
-    envelope["_dlq"] = serde_json::json!({
-        "consumer": EVENTS_QUEUE,
-        "errors": [reason],
-        "attempts": delivery.read_ct,
-        "failed_at": Utc::now().to_rfc3339(),
-    });
-    pool.with_client(|client| {
-        let mut tx = client.transaction().map_err(|error| backend("transaction", error))?;
-        tx.execute("SELECT pgmq.send($1::text, $2::jsonb)", &[&DLQ, &envelope])
-            .map_err(|error| backend("dead-letter send", error))?;
-        tx.execute("SELECT pgmq.delete($1::text, $2::bigint)", &[&EVENTS_QUEUE, &delivery.msg_id])
-            .map_err(|error| backend("dead-letter delete", error))?;
-        tx.commit().map_err(|error| backend("commit", error))
-    })
-}
-
-/// Spawn the aggregate-trigger consumer when the app carries the case
+{% include "cases/events/apply.tera" %}/// Spawn the aggregate-trigger consumer when the app carries the case
 /// runtime and a case observes an aggregate.
 pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
     if TRIGGERS.is_empty() {

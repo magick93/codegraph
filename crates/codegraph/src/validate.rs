@@ -30,6 +30,9 @@ pub struct ValidationOptions {
     /// API-key authorization modes (issue #635) — the `api_key_authz`
     /// Warning check reads them.
     pub api_key_authz: codegraph_generate::profile::ApiKeyAuthz,
+    /// The DSL channel substrate (issue #543) — the producer's R12 resolves
+    /// channels through the same binding the events generator uses.
+    pub events_transport: codegraph_generate::events::EventsTransport,
 }
 
 pub struct ValidationPass;
@@ -131,6 +134,7 @@ impl ValidationPass {
                 options.events_producer,
                 workers_topology,
                 options.database_target,
+                options.events_transport,
             ),
             Self::check_sole_identity_fk_collisions(db),
             Self::check_api_key_authz(db, config, options.api_key_authz),
@@ -163,6 +167,7 @@ impl ValidationPass {
         issues.extend(r25);
         issues.extend(Self::check_case_executors(db, config, &options).await);
         issues.extend(Self::check_case_events(db, config, &options).await);
+        issues.extend(Self::check_case_authorization(db, &options).await);
         issues
     }
 
@@ -189,6 +194,32 @@ impl ValidationPass {
                 severity: Severity::Error,
                 entity: "(case events)".to_string(),
                 check: "case_events",
+                message,
+            })
+            .collect()
+    }
+
+    /// Case authorization (issue #877, epic #872 C5): the cases' actor
+    /// policy must lower to Cedar through the ONE upstream lowering
+    /// (`phero_backend_cedar`). Its refusal (a session-kind grant, a `when`
+    /// outside Cedar's decidable subset) is a HARD error naming why —
+    /// before any tree is written, never a policy-less case gate.
+    async fn check_case_authorization(
+        db: &dyn GraphQuerier,
+        options: &ValidationOptions,
+    ) -> Vec<ValidationIssue> {
+        if options.workers_topology {
+            return Vec::new();
+        }
+        let Ok(refusal) = codegraph_generate::cases::case_cedar_refusal(db).await else {
+            return Vec::new();
+        };
+        refusal
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(case authorization)".to_string(),
+                check: "case_authorization",
                 message,
             })
             .collect()
@@ -331,15 +362,20 @@ impl ValidationPass {
         events_producer: bool,
         workers_topology: bool,
         database_target: codegraph_generate::db::dialect::DatabaseTarget,
+        events_transport: codegraph_generate::events::EventsTransport,
     ) -> Vec<ValidationIssue> {
         if !events_producer {
             return Vec::new();
         }
-        let Ok(report) = codegraph_generate::events::producer::plan_for_graph(
+        let Ok(report) = codegraph_generate::events::producer::plan_for_graph_with(
             db,
             config,
             workers_topology,
             database_target,
+            codegraph_generate::events::TransportSelection {
+                transport: events_transport,
+                app_name: String::new(),
+            },
         )
         .await
         else {

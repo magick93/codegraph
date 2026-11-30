@@ -188,6 +188,20 @@ pub struct BodyPlan {
     pub body_manages_state: Option<String>,
     /// `true` when the body persists through `self.save(..)`.
     pub saves: bool,
+    /// How many places in the lowered body flush a write through the update
+    /// command (each flushing `self.save(..)`, plus the end-of-body flush of
+    /// an inferred transition the body never saves). Each is its own
+    /// transaction, so the events producer publishes only from a body with
+    /// EXACTLY one (issue #844).
+    #[serde(default)]
+    pub write_sites: usize,
+    /// The same lowering with its single write site calling
+    /// `update_with_events(…, PUBLISH_OUTGOING_SLOT, …)` — present exactly
+    /// when [`Self::write_sites`] is 1. The handler substitutes the slot with
+    /// the op's outgoing events when the op publishes (issue #844); otherwise
+    /// [`Self::block`] is spliced and nothing moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publishing_block: Option<String>,
     /// The aggregate fields the body assigns, cleaned of their local-root
     /// prefix (`status` for `local.status`). Additive planner facts (the
     /// events producer's W2/R6 write set, #820 slice a); empty for a body
@@ -372,7 +386,34 @@ impl Val {
 /// (naming the op and the construct), when a raise names an undeclared
 /// error, or when an assignment can never be persisted.
 pub fn lower_body(scope: &BodyScope<'_>, body: &StmtBody) -> Result<BodyPlan, Refusal> {
-    Lowerer::new(scope).run(body)
+    let mut plan = Lowerer::new(scope).run(body)?;
+    if plan.write_sites == 1 {
+        // The single write site is the whole body's only transaction, so the
+        // events producer can publish inside it (issue #844). The variant is
+        // the same lowering with the flush calling `update_with_events`.
+        let mut publishing = Lowerer::new(scope);
+        publishing.publish_slot = true;
+        plan.publishing_block = Some(publishing.run(body)?.block);
+    }
+    Ok(plan)
+}
+
+/// The placeholder a [`BodyPlan::publishing_block`] carries where the
+/// publishing op's outgoing-event argument goes (issue #844).
+pub const PUBLISH_OUTGOING_SLOT: &str = "__CODEGRAPH_PRODUCER_OUTGOING__";
+
+impl BodyPlan {
+    /// The block the handler splices: the publishing variant with its slot
+    /// filled when the op publishes and the body has one write site, the
+    /// plain block otherwise.
+    pub fn block_for(&self, publish_arg: Option<&str>) -> std::borrow::Cow<'_, str> {
+        match (publish_arg, &self.publishing_block) {
+            (Some(arg), Some(block)) => {
+                std::borrow::Cow::Owned(block.replace(PUBLISH_OUTGOING_SLOT, arg))
+            }
+            _ => std::borrow::Cow::Borrowed(&self.block),
+        }
+    }
 }
 
 /// Parse the canonical `StmtBody` JSON the driver checked.
@@ -400,6 +441,10 @@ struct Lowerer<'a> {
     assigned_fields: Vec<String>,
     uses_patch: bool,
     saves: bool,
+    /// Update-command flushes rendered so far (issue #844).
+    write_sites: usize,
+    /// Render the flush as `update_with_events` with the outgoing slot.
+    publish_slot: bool,
     may_refuse: bool,
     manages_state: bool,
     /// Local names the body assigns (they need `mut` at binding time).
@@ -416,6 +461,8 @@ impl<'a> Lowerer<'a> {
             assigned_fields: Vec::new(),
             uses_patch: false,
             saves: false,
+            write_sites: 0,
+            publish_slot: false,
             may_refuse: false,
             manages_state: false,
             mutated: Vec::new(),
@@ -546,6 +593,8 @@ impl<'a> Lowerer<'a> {
                 .manages_state
                 .then(|| self.scope.state_field.unwrap_or_default().to_string()),
             saves: self.saves,
+            write_sites: self.write_sites,
+            publishing_block: None,
             assigned_fields: self
                 .assigned_fields
                 .iter()
@@ -1383,7 +1432,18 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The update-command call that flushes `patch` through the command plane.
-    fn flush(&self, pad: &str) -> String {
+    fn flush(&mut self, pad: &str) -> String {
+        self.write_sites += 1;
+        let (method, publish_args) = if self.publish_slot {
+            (
+                "update_with_events",
+                format!(
+                    "{pad}    {PUBLISH_OUTGOING_SLOT},\n{pad}    extract_traceparent(&headers),\n"
+                ),
+            )
+        } else {
+            ("update", String::new())
+        };
         let domain_error = format!(
             "{}Error",
             codegraph_naming::to_pascal_case(self.scope.domain)
@@ -1401,7 +1461,7 @@ impl<'a> Lowerer<'a> {
             entity = self.scope.entity_name,
         ));
         out.push_str(&format!(
-            "{pad}state.{domain}_{module}_commands.update(\n\
+            "{pad}state.{domain}_{module}_commands.{method}(\n\
              {pad}    {id},\n\
              {pad}    cmd,\n\
              {pad}    {domain_types}::SourceContext::api(),\n\
@@ -1410,7 +1470,7 @@ impl<'a> Lowerer<'a> {
              {pad}    api_key_info.organization_id,\n\
              {pad}    api_key_info.user_id,\n\
              {pad}    api_key_info.role.clone(),\n\
-             {pad}).await.map_err(|error: {domain_error}| {{\n\
+             {publish_args}{pad}).await.map_err(|error: {domain_error}| {{\n\
              {pad}    AppError::from_domain_error(error.http_status(), error.to_string(), \"Failed to update {entity}\")\n\
              {pad}        .with_correlation_id(correlation_id)\n\
              {pad}}})?;\n",
@@ -2315,5 +2375,71 @@ mod tests {
         let scope = scopes(&fields, &raises, &params, None);
         let refusal = lower_body(&scope, &StmtBody::default()).expect_err("empty body");
         assert!(refusal.0.contains("empty"), "{}", refusal.0);
+    }
+
+    /// Issue #844: a body with ONE write site carries a publishing variant —
+    /// the same lowering with the flush calling `update_with_events` and the
+    /// outgoing slot — while the plain block never moves.
+    #[test]
+    fn a_single_save_body_carries_a_publishing_variant() {
+        let fields = fields();
+        let raises = raise_table();
+        let params = vec![int_param()];
+        let scope = scopes(&fields, &raises, &params, None);
+        let json = format!(
+            r#"{{"stmts":[{FIND},
+             {{"kind":"assign","path":["run","total"],"expr":"total"}},
+             {{"kind":"let","name":"saved","expr":"self.save(run)"}}]}}"#
+        );
+        let plan = lower_body(&scope, &body(&json)).expect("lowering");
+        assert_eq!(plan.write_sites, 1);
+        assert!(!plan.block.contains("update_with_events"), "{}", plan.block);
+        let publishing = plan
+            .publishing_block
+            .as_deref()
+            .expect("publishing variant");
+        assert!(
+            publishing.contains("_commands.update_with_events("),
+            "{publishing}"
+        );
+        assert!(publishing.contains(PUBLISH_OUTGOING_SLOT), "{publishing}");
+        assert!(
+            publishing.contains("extract_traceparent(&headers)"),
+            "{publishing}"
+        );
+        // The publishing variant differs ONLY at the flush.
+        assert_eq!(
+            publishing
+                .replace("update_with_events(", "update(")
+                .replace(&format!("            {PUBLISH_OUTGOING_SLOT},\n"), "")
+                .replace("            extract_traceparent(&headers),\n", ""),
+            plan.block
+        );
+        // The handler fills the slot only for a publishing op.
+        assert_eq!(plan.block_for(None), plan.block);
+        assert!(
+            plan.block_for(Some("&[X::Y]"))
+                .contains("            &[X::Y],\n")
+        );
+    }
+
+    /// Issue #844: two saves are two transactions — no publishing variant, so
+    /// the events producer keeps the R4 `statement-body` refusal.
+    #[test]
+    fn a_two_save_body_has_no_publishing_variant() {
+        let fields = fields();
+        let raises = raise_table();
+        let params = vec![int_param()];
+        let scope = scopes(&fields, &raises, &params, None);
+        let json = format!(
+            r#"{{"stmts":[{FIND},
+             {{"kind":"assign","path":["run","total"],"expr":"total"}},
+             {{"kind":"let","name":"first","expr":"self.save(run)"}},
+             {{"kind":"assign","path":["run","total"],"expr":"total"}},
+             {{"kind":"let","name":"second","expr":"self.save(run)"}}]}}"#
+        );
+        let plan = lower_body(&scope, &body(&json)).expect("lowering");
+        assert_eq!(plan.write_sites, 2);
+        assert!(plan.publishing_block.is_none());
     }
 }

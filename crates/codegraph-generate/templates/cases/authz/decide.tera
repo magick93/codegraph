@@ -1,0 +1,409 @@
+static ACTOR_POLICY_SET: OnceLock<Result<PolicySet, String>> = OnceLock::new();
+static CASE_POLICY_SET: OnceLock<Result<PolicySet, String>> = OnceLock::new();
+
+fn parse_once(
+    cell: &'static OnceLock<Result<PolicySet, String>>,
+    file: &str,
+    text: &str,
+) -> Result<&'static PolicySet, String> {
+    cell.get_or_init(|| {
+        PolicySet::from_str(text).map_err(|error| format!("{file} does not parse: {error}"))
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
+/// The actor policy's set — evaluated ONLY for capability holds. Isolated
+/// from the case-action set, so nothing an actor policy splices verbatim
+/// (`cedar { … }`) can reach a `Cases` action or the System principal.
+pub fn actor_policy_set() -> Result<&'static PolicySet, String> {
+    parse_once(&ACTOR_POLICY_SET, "actor_policies.cedar", ACTOR_POLICIES)
+}
+
+/// The case-action set — evaluated ONLY for case verbs, exercised
+/// capabilities and the System principal.
+pub fn case_policy_set() -> Result<&'static PolicySet, String> {
+    parse_once(&CASE_POLICY_SET, "case_policies.cedar", CASE_POLICIES)
+}
+
+/// FAIL FAST: `CaseRuntime::new` aborts boot when an embedded policy set
+/// does not parse — never a silently open (or silently closed) gate.
+pub fn validate_policies() -> Result<(), String> {
+    actor_policy_set()?;
+    case_policy_set().map(|_| ())
+}
+
+/// The separation-of-duties identity of a stamped actor: an API key
+/// resolves to the user who created it (`owners`), so a user and their own
+/// keys are ONE principal; a key with no recorded creator stays itself.
+pub fn sod_identity(actor: &str, owners: &BTreeMap<Uuid, Uuid>) -> String {
+    actor
+        .strip_prefix("api_key:")
+        .and_then(|key| Uuid::parse_str(key).ok())
+        .and_then(|key| owners.get(&key))
+        .map_or_else(|| actor.to_string(), |owner| format!("user:{owner}"))
+}
+
+/// The API keys stamped on `history` plus `actor`'s own — the keys whose
+/// owners [`sod_identity`] needs.
+pub fn stamped_keys(history: &[super::store::HistoryRow], actor: &str) -> Vec<Uuid> {
+    let mut keys: Vec<Uuid> = history
+        .iter()
+        .filter_map(|row| row.actor.as_deref())
+        .chain(std::iter::once(actor))
+        .filter_map(|stamped| stamped.strip_prefix("api_key:"))
+        .filter_map(|key| Uuid::parse_str(key).ok())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// The case facts a decision reads: the case file (the bound records) and
+/// the capabilities the acting session exercised completing earlier items
+/// of the instance.
+#[derive(Debug, Clone, Default)]
+pub struct CaseFacts {
+    /// Case-file item name → content.
+    pub case_file: BTreeMap<String, Value>,
+    /// The capabilities the acting session exercised completing items of
+    /// this instance (per-instance separation of duties).
+    pub completed: BTreeSet<String>,
+}
+
+impl CaseFacts {
+    /// Facts over a case file only (a start request's seed).
+    pub fn of_case_file(case_file: BTreeMap<String, Value>) -> Self {
+        Self {
+            case_file,
+            completed: BTreeSet::new(),
+        }
+    }
+
+    /// Facts of a stored instance, for `actor` (compared by its
+    /// [`sod_identity`] under `owners`): its case file, and every
+    /// capability `actor` exercised in it — read from the sentry history:
+    /// STARTING the case exercises the case's `requires` (opening a refund
+    /// desk IS raising the refund, CM3), and a `PlanItemCompleted` row
+    /// stamped with the actor exercises the item's `acts_with`. A cascade a
+    /// session's action caused is attributed to it: completing an item that
+    /// completes another is exercising both.
+    pub fn of_instance(
+        case: &str,
+        instance: &cmmn_core::runtime::CaseInstance,
+        history: &[super::store::HistoryRow],
+        actor: &str,
+        owners: &BTreeMap<Uuid, Uuid>,
+    ) -> Self {
+        let me = sod_identity(actor, owners);
+        let case_file = instance
+            .case_file
+            .items
+            .iter()
+            .filter_map(|(id, item)| item.value.clone().map(|value| (id.0.clone(), value)))
+            .collect();
+        let mut completed = BTreeSet::new();
+        for row in history.iter().filter(|row| {
+            row.actor
+                .as_deref()
+                .is_some_and(|stamped| sod_identity(stamped, owners) == me)
+        }) {
+            if row.detail.get("CaseStarted").is_some() {
+                if let Some(requires) = case_spec(case).and_then(|spec| spec.requires) {
+                    completed.insert(requires.to_string());
+                }
+                continue;
+            }
+            let definition = row
+                .detail
+                .get("PlanItemCompleted")
+                .and_then(|event| event.get("definition"))
+                .and_then(Value::as_str);
+            if let Some(spec) = definition.and_then(|item| item_spec(case, item)) {
+                completed.extend(spec.acts_with.iter().map(|capability| capability.to_string()));
+            }
+        }
+        Self {
+            case_file,
+            completed,
+        }
+    }
+}
+
+/// The principal a decision evaluates.
+#[derive(Debug, Clone)]
+pub struct Principal {
+    /// The acting session (`user:<id>` / `api_key:<id>`), the entity id.
+    pub id: String,
+    /// The Cedar actor types it evaluates as (none = a plain
+    /// `Cases::Session`, which only unscoped permits admit).
+    pub types: Vec<String>,
+    /// Every capability it holds any grant of (static `never_both`).
+    pub granted: Vec<String>,
+    /// `api_key_mode = "bypass"` and an API-key session.
+    pub bypass: bool,
+}
+
+/// The principal of an authenticated session.
+pub fn session_principal(info: &ApiKeyInfo) -> Principal {
+    let role = info.role.as_str();
+    let id = if info.api_key_id.is_nil() {
+        format!("user:{}", info.user_id)
+    } else {
+        format!("api_key:{}", info.api_key_id)
+    };
+    Principal {
+        id,
+        types: role_types(role).iter().map(|ty| ty.to_string()).collect(),
+        granted: role_granted(role).iter().map(|c| c.to_string()).collect(),
+        bypass: API_KEY_BYPASS && role == "api_key",
+    }
+}
+
+fn entity_uid(entity_type: &str, id: &str) -> Result<EntityUid, String> {
+    let name = EntityTypeName::from_str(entity_type)
+        .map_err(|error| format!("entity type `{entity_type}`: {error}"))?;
+    Ok(EntityUid::from_type_name_and_id(name, EntityId::new(id)))
+}
+
+/// A record entity whose attributes are the case-file value's Cedar
+/// primitives (booleans, integers, strings); anything else is left out, so
+/// a condition reading it errors — and errors deny.
+fn record_entity(uid: EntityUid, value: Option<&Value>) -> Result<Entity, String> {
+    let mut attrs: HashMap<String, RestrictedExpression> = HashMap::new();
+    if let Some(Value::Object(fields)) = value {
+        for (name, field) in fields {
+            let attr = match field {
+                Value::Bool(flag) => RestrictedExpression::new_bool(*flag),
+                Value::Number(number) => match number.as_i64() {
+                    Some(long) => RestrictedExpression::new_long(long),
+                    None => continue,
+                },
+                Value::String(text) => RestrictedExpression::new_string(text.clone()),
+                _ => continue,
+            };
+            attrs.insert(name.clone(), attr);
+        }
+    }
+    Entity::new(uid, attrs, HashSet::new()).map_err(|error| format!("record entity: {error}"))
+}
+
+/// One Cedar evaluation: `Some(reasons)` of the forbids that decided a
+/// denial; an evaluation error is a denial with no reason (fail closed).
+fn evaluate(
+    policies: &PolicySet,
+    principal: EntityUid,
+    action: EntityUid,
+    resource: EntityUid,
+    context: Context,
+    entities: &Entities,
+) -> Result<Result<(), Vec<String>>, String> {
+    let request = Request::new(principal, action, resource, context, None)
+        .map_err(|error| format!("request: {error}"))?;
+    let response = Authorizer::new().is_authorized(&request, policies, entities);
+    let errored = response.diagnostics().errors().next().is_some();
+    if response.decision() == Decision::Allow && !errored {
+        return Ok(Ok(()));
+    }
+    Ok(Err(response
+        .diagnostics()
+        .reason()
+        .filter_map(|id| policies.policy(id))
+        .filter_map(|policy| policy.annotation("reason").map(str::to_string))
+        .collect()))
+}
+
+fn principal_uids(principal: &Principal) -> Result<Vec<EntityUid>, String> {
+    if principal.types.is_empty() {
+        return Ok(vec![entity_uid("Cases::Session", &principal.id)?]);
+    }
+    principal
+        .types
+        .iter()
+        .map(|ty| entity_uid(ty, &principal.id))
+        .collect()
+}
+
+/// Whether the principal holds `capability` over `case`'s bound record —
+/// the actor policy's upstream layer.
+fn holds(
+    policies: &PolicySet,
+    principal: &Principal,
+    case: &str,
+    capability: &str,
+    facts: &CaseFacts,
+) -> Result<bool, String> {
+    let Some(spec) = CAPABILITIES.iter().find(|spec| spec.name == capability) else {
+        // A capability no actor block declares: nobody holds it.
+        return Ok(false);
+    };
+    let record = RECORDS
+        .iter()
+        .find(|(c, cap, _)| *c == case && *cap == capability)
+        .and_then(|(_, _, item)| *item);
+    let resource = entity_uid(spec.resource_type, record.unwrap_or("unbound"))?;
+    let entity = record_entity(
+        resource.clone(),
+        record.and_then(|item| facts.case_file.get(item)),
+    )?;
+    let entities =
+        Entities::from_entities([entity], None).map_err(|error| format!("entities: {error}"))?;
+    let action = entity_uid(spec.action_type, spec.name)?;
+    for uid in principal_uids(principal)? {
+        let verdict = evaluate(
+            policies,
+            uid,
+            action.clone(),
+            resource.clone(),
+            Context::empty(),
+            &entities,
+        )?;
+        if verdict.is_ok() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// FAIL CLOSED: an unknown role, or one binding no actor, is performed by
+/// nobody.
+fn role_performed(principal: &Principal, case: &str, role: &str) -> bool {
+    PERFORMERS
+        .iter()
+        .find(|(c, r, _)| *c == case && *r == role)
+        .is_some_and(|(_, _, types)| principal.types.iter().any(|ty| types.contains(&ty.as_str())))
+}
+
+/// Why a decision denied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Denial {
+    /// The policies deny (403), with the reason.
+    Forbidden(String),
+    /// The policy plane itself failed (500).
+    Internal(String),
+}
+
+/// THE Cedar decision for `principal` doing `verb` on `case` (and `item`).
+pub fn decide(
+    principal: &Principal,
+    verb: CaseVerb,
+    case: &CaseSpec,
+    item: Option<&CaseItemSpec>,
+    facts: &CaseFacts,
+) -> Result<(), Denial> {
+    if principal.bypass {
+        return Ok(());
+    }
+    let actor_policies = actor_policy_set().map_err(Denial::Internal)?;
+    let policies = case_policy_set().map_err(Denial::Internal)?;
+    let mut needed: Vec<&str> = Vec::new();
+    needed.extend(case.requires);
+    needed.extend(item.and_then(|item| item.requires));
+    let mut held: Vec<&str> = Vec::new();
+    for capability in needed.iter().copied() {
+        if holds(actor_policies, principal, case.name, capability, facts).map_err(Denial::Internal)? {
+            held.push(capability);
+        }
+    }
+    let context = Context::from_json_value(
+        serde_json::json!({
+            "held": held,
+            "granted": principal.granted,
+            "completed": facts.completed,
+        }),
+        None,
+    )
+    .map_err(|error| Denial::Internal(format!("context: {error}")))?;
+    let resource = match item {
+        Some(item) => entity_uid("Cases::Item", &format!("{}/{}", case.name, item.item)),
+        None => entity_uid("Cases::Case", case.name),
+    }
+    .map_err(Denial::Internal)?;
+    let action = entity_uid("Cases::Action", verb.as_str()).map_err(Denial::Internal)?;
+    let mut reasons: Vec<String> = Vec::new();
+    for uid in principal_uids(principal).map_err(Denial::Internal)? {
+        match evaluate(
+            policies,
+            uid,
+            action.clone(),
+            resource.clone(),
+            context.clone(),
+            &Entities::empty(),
+        )
+        .map_err(Denial::Internal)?
+        {
+            Ok(()) => return Ok(()),
+            Err(found) => reasons.extend(found),
+        }
+    }
+    if let Some(reason) = reasons.into_iter().next() {
+        return Err(Denial::Forbidden(reason));
+    }
+    if let Some(performer) = item.and_then(|item| item.performer) {
+        if !role_performed(principal, case.name, performer) {
+            return Err(Denial::Forbidden(format!(
+                "the session does not perform role `{performer}`"
+            )));
+        }
+    }
+    let required = match verb {
+        CaseVerb::ReadCase | CaseVerb::ReadHistory => Vec::new(),
+        CaseVerb::StartCase => case.requires.into_iter().collect(),
+        _ => item.and_then(|item| item.requires).into_iter().collect::<Vec<_>>(),
+    };
+    if let Some(capability) = required.iter().find(|c| !held.contains(c)) {
+        let conditional = principal.granted.iter().any(|g| g == capability)
+            && CAPABILITIES
+                .iter()
+                .any(|spec| spec.name == *capability && spec.conditional);
+        return Err(Denial::Forbidden(if conditional {
+            format!(
+                "capability `{capability}` is held only through a conditional grant (when) whose \
+                 condition is false — or cannot be evaluated — over the case file"
+            )
+        } else {
+            format!("capability `{capability}` required")
+        }));
+    }
+    Err(Denial::Forbidden(
+        "the session neither holds the case capability nor performs a case role".to_string(),
+    ))
+}
+
+
+/// May the session identified `identity` (its [`sod_identity`]) EXERCISE
+/// the capabilities completing `item` of `case` exercises, given what it
+/// already exercised in the instance (`facts.completed`)? The per-instance
+/// `never_both` check a dispatched operation runs for its launcher before
+/// the call (issue #877); `Err` names the conflict.
+pub fn authorize_exercise(
+    identity: &str,
+    case: &str,
+    item: &str,
+    facts: &CaseFacts,
+) -> Result<(), String> {
+    let Some(spec) = item_spec(case, item) else {
+        return Err(format!("case `{case}` declares no plan item `{item}`"));
+    };
+    if spec.acts_with.is_empty() {
+        return Ok(());
+    }
+    let context = Context::from_json_value(
+        serde_json::json!({ "completed": facts.completed }),
+        None,
+    )
+    .map_err(|error| format!("context: {error}"))?;
+    let verdict = evaluate(
+        case_policy_set()?,
+        entity_uid("Cases::Session", identity)?,
+        entity_uid("Cases::Action", "exercise")?,
+        entity_uid("Cases::Task", &format!("{case}/{item}"))?,
+        context,
+        &Entities::empty(),
+    )?;
+    verdict.map_err(|reasons| {
+        reasons.into_iter().next().unwrap_or_else(|| {
+            format!("`{identity}` may not exercise `{case}.{item}`")
+        })
+    })
+}

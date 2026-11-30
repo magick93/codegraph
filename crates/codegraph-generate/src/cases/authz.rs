@@ -93,6 +93,31 @@ impl CaseAuthzPlan {
         self.bypass
             || capability.is_none_or(|capability| self.role_admits(API_KEY_ROLE, capability))
     }
+
+    /// Whether an API-key session performs `role` of `case` (bypass: every
+    /// gate passes) — the hurl planner's role admission.
+    pub fn api_key_performs(&self, case: &str, role: &str) -> bool {
+        self.bypass
+            || self
+                .performs
+                .iter()
+                .any(|(session, c, r)| session == API_KEY_ROLE && c == case && r == role)
+    }
+
+    /// Whether the Cedar gate DETERMINISTICALLY denies an API-key session a
+    /// target requiring `capability` (issue #877, the hurl 403 legs): under
+    /// `api_key_mode = "agent"`, the key holds no grant of it at all — not
+    /// even a conditional one, whose `when` might hold — or holds it beside
+    /// a `never_both` partner.
+    pub fn api_key_denied(&self, capability: &str) -> bool {
+        let conditional = self
+            .conditional
+            .iter()
+            .any(|(role, cap)| role == API_KEY_ROLE && cap == capability);
+        !self.bypass
+            && ((!self.role_holds(API_KEY_ROLE, capability) && !conditional)
+                || self.role_conflicts(API_KEY_ROLE, capability))
+    }
 }
 
 /// Resolve the gate surface over the graph's actor policy.
@@ -154,10 +179,8 @@ pub async fn case_authz_plan(
     for case in cases {
         for role in &case.roles {
             let Some(bound) = &role.actor else {
-                // An unbound role is performed by every session.
-                for session in SESSION_ROLES.iter().chain([&API_KEY_ROLE]) {
-                    performs.insert((session.to_string(), case.name.clone(), role.name.clone()));
-                }
+                // FAIL CLOSED (issue #877): a role binding no actor is
+                // performed by nobody — the Cedar gate's own rule.
                 continue;
             };
             for session in SESSION_ROLES {
@@ -187,72 +210,136 @@ pub async fn case_authz_plan(
 }
 
 #[derive(Serialize)]
-struct HoldArm<'a> {
-    role: &'a str,
-    capability: &'a str,
-}
-
-#[derive(Serialize)]
-struct ConflictArm<'a> {
-    role: &'a str,
-    capability: &'a str,
-    partner: &'a str,
-}
-
-#[derive(Serialize)]
-struct PerformArm<'a> {
-    role: &'a str,
+struct ItemRow<'a> {
     case: &'a str,
-    case_role: &'a str,
+    item: &'a str,
+    kind: &'a str,
+    human: bool,
+    performer: Option<&'a str>,
+    requires: Option<&'a str>,
+    discretionary: bool,
+    acts_with: &'a [String],
+}
+
+#[derive(Serialize)]
+struct RefusalRow<'a> {
+    case: &'a str,
+    item: &'a str,
+    /// A Rust string literal.
+    reason: String,
 }
 
 #[derive(Serialize)]
 struct AuthzContext<'a> {
     bypass: bool,
-    holds: Vec<HoldArm<'a>>,
-    conditional: Vec<HoldArm<'a>>,
-    conflicts: Vec<ConflictArm<'a>>,
-    performs: Vec<PerformArm<'a>>,
     cases: &'a [CaseSpec],
+    items: Vec<ItemRow<'a>>,
+    role_types: &'a [(String, Vec<String>)],
+    granted: &'a [(String, Vec<String>)],
+    capabilities: &'a [super::cedar::CapabilityTarget],
+    records: &'a [super::cedar::RecordBinding],
+    performers: &'a [super::cedar::RolePerformers],
+    system_refusals: Vec<RefusalRow<'a>>,
+    system_principal: &'static str,
 }
 
-/// Render the generated `src/cases/authz.rs`.
+/// Whether `name` is safe inside a generated Rust string literal: the
+/// identifier/path alphabet the DSL produces — never a quote, backslash or
+/// newline.
+fn literal_safe(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '.' | '/' | '-' | ' '))
+}
+
+/// Every name `authz.tera` renders into a Rust string literal passes
+/// [`literal_safe`]; anything else is a named generation error, never an
+/// escaped-at-best literal.
+fn check_literal_names(
+    cedar: &super::cedar::CaseCedarPlan,
+    cases: &[CaseSpec],
+) -> Result<(), Error> {
+    let mut names: Vec<&str> = Vec::new();
+    for case in cases {
+        names.push(&case.name);
+        names.extend(case.requires.as_deref());
+        names.extend(case.roles.iter().map(|role| role.name.as_str()));
+        names.extend(case.case_file.iter().map(String::as_str));
+        for item in &case.items {
+            names.extend([item.item.as_str(), item.kind.as_str()]);
+            names.extend(item.performer.as_deref());
+            names.extend(item.requires.as_deref());
+        }
+    }
+    for (role, types) in cedar.role_types.iter().chain(&cedar.granted) {
+        names.push(role);
+        names.extend(types.iter().map(String::as_str));
+    }
+    for capability in &cedar.capabilities {
+        names.extend([
+            capability.name.as_str(),
+            capability.action_type.as_str(),
+            capability.resource_type.as_str(),
+        ]);
+    }
+    for record in &cedar.records {
+        names.extend(record.item.as_deref());
+    }
+    for performer in &cedar.performers {
+        names.extend(performer.types.iter().map(String::as_str));
+    }
+    match names.into_iter().find(|name| !literal_safe(name)) {
+        None => Ok(()),
+        Some(name) => Err(Error::Config(format!(
+            "case authorization: the name {name:?} cannot be rendered into the generated gate \
+             (only letters, digits, `_`, `:`, `.`, `/`, `-` and spaces)"
+        ))),
+    }
+}
+
+/// Render the generated `src/cases/authz.rs` (the Cedar gate, issue #877).
 pub fn case_authz_module(
     tera: &tera::Tera,
     plan: &CaseAuthzPlan,
+    cedar: &super::cedar::CaseCedarPlan,
     cases: &[CaseSpec],
 ) -> Result<String, Error> {
+    check_literal_names(cedar, cases)?;
+    let items = cases
+        .iter()
+        .flat_map(|case| {
+            case.items.iter().map(move |item| ItemRow {
+                case: &case.name,
+                item: &item.item,
+                kind: &item.kind,
+                human: item.human,
+                performer: item.performer.as_deref(),
+                requires: item.requires.as_deref(),
+                discretionary: item.discretionary,
+                acts_with: cedar.exercised(&case.name, &item.item),
+            })
+        })
+        .collect();
     let context = AuthzContext {
         bypass: plan.bypass,
-        holds: plan
-            .holds
-            .iter()
-            .map(|(role, capability)| HoldArm { role, capability })
-            .collect(),
-        conditional: plan
-            .conditional
-            .iter()
-            .map(|(role, capability)| HoldArm { role, capability })
-            .collect(),
-        conflicts: plan
-            .conflicts
-            .iter()
-            .map(|(role, capability, partner)| ConflictArm {
-                role,
-                capability,
-                partner,
-            })
-            .collect(),
-        performs: plan
-            .performs
-            .iter()
-            .map(|(role, case, case_role)| PerformArm {
-                role,
-                case,
-                case_role,
-            })
-            .collect(),
         cases,
+        items,
+        role_types: &cedar.role_types,
+        granted: &cedar.granted,
+        capabilities: &cedar.capabilities,
+        records: &cedar.records,
+        performers: &cedar.performers,
+        system_refusals: cedar
+            .system_tasks
+            .iter()
+            .filter_map(|task| {
+                task.invoke_refused.as_ref().map(|reason| RefusalRow {
+                    case: &task.case,
+                    item: &task.item,
+                    reason: format!("{reason:?}"),
+                })
+            })
+            .collect(),
+        system_principal: super::cedar::SYSTEM_PRINCIPAL_ID,
     };
     crate::output::render_template(tera, AUTHZ_TEMPLATE, &context)
 }
@@ -275,7 +362,7 @@ mod tests {
             name: name.into(),
             kind: Some("human".into()),
             extends: None,
-            block: None,
+            block: Some("Desk".into()),
         };
         let grant = |actor: &str, capability: &str, when: Option<&str>| GrantEdge {
             actor: actor.into(),
@@ -295,7 +382,7 @@ mod tests {
                     .map(|name| CapabilityNode {
                         name: name.into(),
                         class: "Ticket".into(),
-                        block: None,
+                        block: Some("Desk".into()),
                     })
                     .collect(),
                 grants: vec![
@@ -365,13 +452,18 @@ mod tests {
             plan.conditional
                 .contains(&("owner".to_string(), "Raise".to_string()))
         );
+        // The Cedar gate evaluates it (issue #877): the item permit is
+        // guarded by `context.held`, the capability's `when` is upstream's.
+        let engine = engine().await;
+        let cedar =
+            crate::cases::cedar::case_cedar_plan(&engine, bypass(), &specs(), &Default::default())
+                .await
+                .unwrap();
         let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
-        let module = case_authz_module(&tera, &plan, &specs()).unwrap();
-        assert!(module.contains("pub fn role_holds_conditionally("));
-        assert!(module.contains("(\"owner\", \"Raise\")"));
-        assert!(
-            module.contains("conditional grant (when) not evaluated by the case gate until #877")
-        );
+        let module = case_authz_module(&tera, &plan, &cedar, &specs()).unwrap();
+        assert!(module.contains("name: \"Raise\",\n        action_type: \"Desk::Action\","));
+        assert!(module.contains("conditional: true,"));
+        assert!(module.contains("include_str!(\"case_policies.cedar\")"));
     }
 
     #[tokio::test]
@@ -383,12 +475,36 @@ mod tests {
         assert!(plan.role_holds("member", "Approve"));
         assert!(plan.role_conflicts("member", "Approve"));
         assert!(!plan.role_admits("member", "Approve"));
+        let engine = engine().await;
+        let cedar =
+            crate::cases::cedar::case_cedar_plan(&engine, bypass(), &specs(), &Default::default())
+                .await
+                .unwrap();
         let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
-        let module = case_authz_module(&tera, &plan, &specs()).unwrap();
-        assert!(module.contains("(\"member\", \"Approve\") => Some(\"Prepare\"),"));
-        assert!(module.contains("separation of duties: role `{role}` holds `{partner}`"));
+        let module = case_authz_module(&tera, &plan, &cedar, &specs()).unwrap();
+        // The static SoD input: every capability the role holds any grant of.
+        assert!(module.contains("\"member\" => &[\"Approve\", \"Prepare\"],"));
         // Bypass stays: API-key sessions pass every gate.
         assert!(module.contains("pub const API_KEY_BYPASS: bool = true;"));
         assert!(plan.api_key_admits(Some("Approve")));
+    }
+
+    #[test]
+    fn a_name_unsafe_in_a_rust_literal_is_a_named_error() {
+        let mut specs = specs();
+        specs[0].items[0].item = "Refund\"); evil(\"".into();
+        let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
+        let error = case_authz_module(
+            &tera,
+            &CaseAuthzPlan::default(),
+            &crate::cases::cedar::CaseCedarPlan::default(),
+            &specs,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot be rendered into the generated gate")
+        );
     }
 }

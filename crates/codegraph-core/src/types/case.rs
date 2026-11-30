@@ -40,6 +40,31 @@ pub struct CaseModelGraph {
     /// [`CasePlanItemNode::decision_model`]. Empty when no case decides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decision_models: Vec<CaseDecisionModelNode>,
+    /// The Cedar policy sets of the actor policy the owned cases import
+    /// (issue #877, epic #872 C5): one per `actors` block, emitted at ingest
+    /// by the ONE upstream lowering (`phero_backend_cedar::generate`) over
+    /// the compiled `.actor` model and the design's domain model. The
+    /// generated case runtime evaluates them with the real Cedar engine
+    /// beside the case-action policies codegraph emits. Empty when no case
+    /// imports an actor policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cedar_policies: Vec<CaseCedarPolicyNode>,
+    /// Why the upstream Cedar lowering refused the cases' actor policy
+    /// (e.g. a session-kind grant, a `when` outside Cedar's decidable
+    /// subset) — a named generation refusal, never a silently missing
+    /// policy set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cedar_refusal: Option<String>,
+}
+
+/// One `actors` block's Cedar policy set (issue #877): the
+/// `<Block>.cedar` text `phero_backend_cedar::generate` emits, verbatim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseCedarPolicyNode {
+    /// The `actors` block name (= the Cedar namespace).
+    pub block: String,
+    /// The policy-set text.
+    pub policies: String,
 }
 
 /// One compiled `.dmn` decision model a case's decision task invokes

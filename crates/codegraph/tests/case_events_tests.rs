@@ -190,6 +190,23 @@ async fn aggregate_triggers_and_emissions_are_generated() {
         1,
         "one system-session call site"
     );
+    // The Cedar gate (#877) admits the update BEFORE anything is loaded or
+    // applied, and a denial is permanent: the message dead-letters with the
+    // reason instead of retrying or applying.
+    let site = events.find("fn apply_as_system(").unwrap();
+    let gate = events[site..]
+        .find("super::authz::SystemAction::CaseFileUpdate")
+        .map(|offset| site + offset)
+        .expect("the system call site asks the Cedar gate");
+    let update = events[site..]
+        .find("apply_update(")
+        .map(|offset| site + offset)
+        .unwrap();
+    assert!(gate < update, "authorize, then apply");
+    assert!(events.contains(".map_err(ApplyError::Denied)?;"));
+    assert!(events.contains(
+        "} else if !denials.is_empty() {\n        // A denial never applies and never succeeds on retry.\n        Outcome::Permanent(denials.join(\"; \"))"
+    ));
 
     let repository = read(&output, "src/cases/repository.rs");
     let consumption = repository

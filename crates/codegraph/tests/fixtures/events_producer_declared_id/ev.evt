@@ -1,0 +1,16 @@
+import "ev.mox"
+
+event LeaveRequested version "1.0.0" {
+    leaveRequestId: Identifier;
+    periodStart: date;
+}
+
+event AgreementSigned version "1.0.0" {
+    agreementId: Identifier;
+    signedOn: date;
+}
+
+channel ev {
+    publishes LeaveRequested;
+    publishes AgreementSigned;
+}

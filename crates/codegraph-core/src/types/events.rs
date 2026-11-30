@@ -65,7 +65,7 @@ pub struct EvtCloudEventsNode {
 }
 
 /// One typed payload field of an [`EvtEventNode`] (phero-ir `EventField`).
-/// Deliberately plain: a name and a resolved type, nothing else.
+/// A name and a resolved type, plus the lowering of a `.mox` datatype type.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvtEventField {
     /// Field name, unique within its event.
@@ -75,6 +75,31 @@ pub struct EvtEventField {
     /// The schema title the field's type resolved to at ingest; `None` when
     /// the type is primitive or unresolved.
     pub resolved_title: Option<String>,
+    /// The `.mox` datatype the field is typed by, when it is one, with the
+    /// Rust type the mox bridge projects that datatype to (issue #898).
+    /// Datatypes are not graph schemas, so without this the generate plane
+    /// cannot type the field; `None` for every other type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub datatype: Option<EvtDatatypeNode>,
+}
+
+/// The lowering of a `.mox` datatype an event payload field is typed by
+/// (issue #898): ONE datatype lowers to ONE Rust type, the one the mox bridge
+/// gives a feature of that datatype.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvtDatatypeNode {
+    /// The datatype's qualified name (`pkg::Name`).
+    pub name: String,
+    /// The declared `format`, when the datatype carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// `true` when the datatype types some class's SOLE `id` feature — the
+    /// feature whose column the identity rule (issues #522/#821) forces to
+    /// `UUID`. Such a datatype lowers to `uuid::Uuid` everywhere.
+    #[serde(default)]
+    pub sole_identity: bool,
+    /// The Rust type the field lowers to.
+    pub rust_type: String,
 }
 
 /// A declared channel with the events published on it (phero-ir `ChannelDef`

@@ -572,6 +572,8 @@ mod tests {
                 source_path: "desk.ddd".to_string(),
                 cases: vec![case],
                 decision_models: Vec::new(),
+                cedar_policies: Vec::new(),
+                cedar_refusal: None,
             })
             .await
             .unwrap();
