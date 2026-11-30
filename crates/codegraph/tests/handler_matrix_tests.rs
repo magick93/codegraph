@@ -130,6 +130,10 @@ fn attach_path_extractors(ctx: &mut Value, role: &str, depth: usize, param_name:
     ctx["path_extractor_collection_unused"] = json!(extractors.collection_unused);
     ctx["path_extractor_item_unused_parent"] = json!(extractors.item_unused_parent);
     ctx["path_extractor_child_op_add"] = json!(extractors.child_op_add);
+    ctx["exec_item_params"] = json!(extractors.exec_item_params);
+    ctx["exec_item_args"] = json!(extractors.exec_item_args);
+    ctx["exec_add_params"] = json!(extractors.exec_add_params);
+    ctx["exec_add_args"] = json!(extractors.exec_add_args);
 }
 
 fn full_crud(ctx: &mut Value) {

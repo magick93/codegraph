@@ -2658,7 +2658,7 @@ component coverage — the second warns, the first is hard).
   targets (standalone/dockerCompose/kubernetes backends do not exist yet
   — pherolang #49 slice 2).
 
-## Case plane: the embedded CMMN runtime (issue #873, epic #872 C1 + B1)
+## Case plane: the embedded CMMN runtime (issue #873, epic #872 C1 + B1 + C3)
 
 A `.ddd` design application OWNS its `.cmmn` cases (pherolang CM1,
 ADR 0014: a `case "<path>";` module member), and the owned cases become a
@@ -2811,7 +2811,223 @@ its owning design.
   is owned; every owning design lowers) + the Grafeo
   `querier::case::round_trip_tests` (every B1 field) + the in-crate
   `cases::tests` + the standing canaries.
-- **Deferred (recorded)**: C3–C9 (C2, the case API, landed — below; executor wiring,
+- **Executor wiring (issue #875, epic #872 C3)** — the engine's executor
+  seam is keyed by the task's `processRef` (the lowering writes the
+  `execute` qualified name for a service task and the `invokes` name for a
+  decision task, both as `Process` compositions with `mappings: []`);
+  `cases/executor.rs` (codegraph-generate, `plan_case_executors`) binds each
+  reference to generated code, rendered into `src/cases/{executor,dispatch,
+  operations,outbox}.rs` (+ `decisions.rs` and `decisions/` when a decision
+  task exists):
+  - **The async bridge — the recorded transaction-semantics decision.** The
+    engine runs `TaskExecutor::execute` SYNCHRONOUSLY inside `apply` on a
+    `spawn_blocking` thread; op handlers are async. The generated
+    `CaseTaskExecutor` therefore answers `completed = false` ("launched")
+    and records a `PendingDispatch`; the store writes it as a
+    `platform.case_task_dispatch` OUTBOX row in the SAME CAS save that
+    activated the task (`PgCaseRepository::with_dispatch_buffer`; a non-uuid
+    case id is a hard store error, never a dropped launch). The row is keyed
+    on the ACTIVATION — `(instance, plan item instance, activation
+    sequence)`, the history length of the launching save — so a legitimate
+    re-activation is a new row, never dropped by the idempotent insert; a
+    CAS conflict on a settle discards the launches its failed apply recorded
+    before re-applying. A tokio dispatcher (`cases::dispatch::spawn`,
+    started by `server.rs`) claims due rows (`FOR UPDATE SKIP LOCKED`;
+    `next_attempt_at` backoff; stale `running` claims reclaimed after 300 s),
+    awaits the bound op in-process, then settles the task — output writes +
+    `Complete` (or `Fault`) through the engine and ONE CAS save — in a
+    SEPARATE transaction. **A task completes only after its operation
+    committed, and no operation is ever re-invoked after it may have
+    committed:**
+    - nothing runs unless the plan item is still `Active`; immediately
+      before the call the claim is re-fenced AND the row marked invoked
+      (`op_started_at`) — a lost claim aborts the row untouched;
+    - the outcome is STORED on the row (`outcome` JSONB, 3 bounded
+      attempts) and the settle starts only once the store is CONFIRMED (a
+      lost claim or an unstorable outcome abandons the row); a failed
+      settle (or a crash after the store) settles from the stored outcome;
+      a CAS `Conflict` reloads and re-applies it
+      (`executor::settle_retrying`, 3 attempts);
+    - a row marked invoked with NO stored outcome — a crash, an outcome that
+      could not be stored, or a timed-out call — is an UNKNOWN outcome: the
+      next claim faults the task **`OutcomeLost`** (recorded on the row, for
+      operator attention), never a re-run;
+    - only a DEFINITE transient failure (an undeclared 5xx — the op
+      errored) clears the marker and retries with exponential backoff (5 s
+      doubling, 300 s cap); `attempts > 5` faults `RetriesExhausted`
+      without running; a store error loading the case counts against the
+      same budget;
+    - each op call has a timeout (`CASE_TASK_TIMEOUT_SECS`, default 120 s,
+      below the 300 s reclaim): a timeout returns the row to `pending` with
+      backoff but KEEPS the invoked marker, so the retry resolves it as
+      `OutcomeLost` rather than invoking a call whose outcome is unknown;
+    - every write after the claim (`touch`, `record_outcome`, `finish`) is
+      fenced on `claimed_at` + `attempts`; a failed `finish` is logged and
+      the batch continues.
+
+    Residual (documented): an op whose handler COMMITS and then answers a
+    5xx (e.g. a failing post-commit re-read) is retried — the dispatcher
+    cannot tell it from a pre-commit failure.
+  - **The outbox's tenancy**: `case_task_dispatch` carries tenant RLS
+    (`tenant_isolation_case_task_dispatch`, `tenant_id =
+    public.get_current_org_id()`), so the serving role reads and writes only
+    its own organization's rows; the store inserts inside the #169 scoped
+    save, and the dispatcher's per-row writes run in a transaction scoped
+    to the row's tenant. Its ONE cross-tenant path is the `SECURITY
+    DEFINER` claim function `platform.claim_case_task_dispatches(limit,
+    stale_secs)` (owner rights, touches only this table, `search_path`
+    pinned) — the least invasive choice: no owner connection is assumed
+    (the serving pool may be `APP_DATABASE_URL`). Execute privilege: both
+    definer functions REVOKE `EXECUTE` from `PUBLIC` (a function's default
+    grant) and from `anon`/`authenticated`/`api_key` where they exist (the
+    PostgREST roles on Supabase); only `app_user` — the app's own dispatcher
+    connection, never a tenant's SQL — may call them. **Live gate**: `cargo
+    test -p codegraph --test case_outbox_runtime_tests -- --ignored
+    --nocapture` (CI `test-ops-integration`, `just ops-case-outbox`)
+    generates the fixture with the current generators, applies the set,
+    re-applies the case band twice (idempotent), and asserts — as `app_user`
+    — tenant-B rows invisible / not updatable / not insertable for org A,
+    the claim crossing tenants while honouring `next_attempt_at`, a fresh
+    claim not reclaimed and a stale one reclaimed (attempts counted), two
+    concurrent claims disjoint (SKIP LOCKED), the key check (active true;
+    revoked / expired / foreign-org false), and the execute privileges.
+    Mutation-checked: a permissive policy and a dropped `REVOKE … FROM
+    PUBLIC` each fail it. Runs on plain `postgres:16` too (the GateDb
+    prelude supplies the Supabase roles).
+  - **The op callable**: every service-op handler's body is extracted into
+    `pub async fn service_op_{snake}_exec(state, api_key_info, headers,
+    <path ids>, body)` and the axum handler is a thin wrapper
+    (`templates/api/handler/service_op.tera`, the `exec_*` strings on
+    `PathExtractors`, now `api/handler/path_extractors.rs`). **Accepted
+    delta for service-op apps WITHOUT cases**: every service-op handler of
+    every app now renders as the wrapper + `_exec` pair (behavior-
+    preserving — enumerated by the `handler_matrix` re-bless: a pure
+    insertion in `root_service_ops`, `service_ops_child_roles` and
+    `grandchild_full_crud_with_service_ops`; the `_exec` fns are never
+    OpenAPI-registered). `executeRef` resolves to the route through
+    `routes_for_entity`; the record of an item-addressed route is the ONE
+    single-valued case-file item whose class resolves to the bound entity;
+    the body carries the case-file items named like the op's parameters.
+  - **Automated tasks are executor-owned**: the case API refuses
+    `complete` AND `terminate` on a plan item with an executor binding
+    (service/decision tasks) with 409 — a manual complete would skip the
+    bound operation, a manual terminate would race the dispatched one
+    (`item_action_on`; scratch pin
+    `the_case_api_refuses_to_complete_or_terminate_an_automated_task`).
+    `activate` stays (it is what launches a non-`auto` task).
+  - **The principal (#875 × #874).** A task launched by a case route
+    records its LAUNCHER on the outbox row (`launcher_actor`,
+    `launcher_user_id`, `launcher_api_key_id`, `launcher_role` — B2's
+    `CaseStamp.launcher`, the session as the route's gate saw it; the org is
+    the row's tenant). The route builds its service through
+    `CaseStore::executing_repository` (`CaseContext::executing_service`), so
+    the launches and the stamp land in the SAME pooled save transaction. A
+    dispatcher SETTLE is stamped with the settled task's launcher
+    (`dispatch::settle_stamp`, `CaseRuntime::settle_on_store`), so a task the
+    settle activates inherits it — a chain runs as its launcher. At dispatch
+    time the launcher is RE-VERIFIED (`outbox::verify_launcher`: an API key
+    still active, unexpired and of the org — `SECURITY DEFINER
+    platform.case_launcher_key_active`, since `api_keys_private` is closed
+    to the serving role; a JWT user re-resolved through the middleware's own
+    `public.resolve_jwt_context` into the same org, its CURRENT role
+    replacing the recorded one); a launcher that no longer qualifies faults
+    the task **`LAUNCHER_REVOKED`**. The op then runs AS that principal
+    (`executor::invocation_principal` → `operations::session`), so its
+    authorize fn, actor-policy gates and RLS scopes apply exactly as for the
+    launcher; a launcher lacking the op's capability gets the route's 403,
+    which FAULTS the task (`FORBIDDEN`). Service-op action routes mount NO
+    route-level `require_permission` layer (`router.tera` adds no
+    `.guard(...)` to `/actions/{op}`): the authorize fn inside `{op}_exec`
+    is their whole gate, so nothing route-level is skipped by the in-process
+    call. **Known gap (#877):** a task with no launcher anywhere in its
+    chain (an engine-only activation with no stamped save, e.g. future
+    timers) runs as the case plane's SYSTEM session (an API-key-shaped
+    principal with a nil key id — tenancy-only scope policies; the
+    actor-policy gates' API-key arm).
+  - **Throws → Fault**: a failed call whose envelope code is in the op's
+    `throws` (prelude `NOT_FOUND`/`CONFLICT`, declared variants via
+    `ddd::errors::declared_error_defs`) faults the task with the DECLARED
+    name; other 4xx fault with their code. The error name is recorded on
+    the outbox row (`error_name`, `error_message`) with `fault_sequence` —
+    the fault's history sequence, joinable with `case_sentry_history`.
+  - **Decision tasks**: the case's gathered `.dmn` models (+ `logic table`
+    markdown) now ride the graph (`CaseModelGraph.decision_models`, plan
+    item `decision_inputs`/`decision_outputs`/`decision_model`;
+    **`GRAPH_FORMAT_VERSION` 18 → 19**; an unreadable model or table is a
+    hard ingest error naming the file) and embed under
+    `src/cases/decisions/`, pinned to the `invokesRef` contract; the
+    generated app gains `phero-ir` + `phero-backend-dmn` (the dsntk fork)
+    only when a decision task exists, and `CaseRuntime::new` builds every
+    engine at boot (fail fast). Because the lowering emits NO input/output
+    mappings, the executor cannot see the case file inline, so decisions
+    ride the same outbox: the dispatcher evaluates the service against the
+    case file loaded at settle time (`inputs` items by name; re-evaluated on
+    a conflict reload — no side effect) and writes the result to the
+    `outputs` items (a single output takes the whole value) plus the
+    completion in ONE save.
+  - **Pre-generation refusals** (`ValidationPass::check_case_executors`,
+    check `case_executor`, Error; planned with the generation route context
+    — topology and API-key modes from the run's options): no
+    `executeRef`/`invokesRef`; an op not in the design graph, `protected`,
+    binding no entity, or emitting no route; a 501 seam (abstract /
+    unlowerable op — it would fault on every run); an aggregate child op, or
+    ANY op of an entity whose route nests under a parent (the `_exec`
+    callable takes the parent/grandparent ids, which no case-file item
+    supplies); an item-addressed op with zero, several, or a multi-valued
+    case-file item holding its record; an unresolvable `throws` entry; a
+    decision model not gathered or an input/output naming no case-file
+    item. Skipped under workers (the plane is not emitted).
+  - **Known gaps (fixtures)**: the verbatim support/lending service ops are
+    abstract (501 seams). Since #874 ingests a case's own `.actor` imports,
+    the verbatim `raiseRefund` BINDS `Ticket` through its `RaiseRefund`
+    capability — it is refused only as a seam (pinned) — so the generation
+    copies make `raiseRefund` a `TicketRepository.save` delegation (`throws
+    NotFound`) and design `Borrower` with a repository so `assess` delegates
+    to `findById` (`tests/case_runtime_support`). Non-`auto` process tasks
+    land `Enabled`: their activation (B2's `activate` route) is what
+    launches them.
+  - **Gates**: `cargo test -p codegraph --test case_executor_tests` (node-
+    free: the binding table, the `_exec` calls, the embedded model, the
+    outbox + dispatcher wiring, and the planner's refusals over the fixture
+    graph — none for the generation copy, a named one for a 501 seam and
+    for a nested child entity's op, the verbatim abstract op's seam
+    refusal, an unbindable op; the launcher-recording SQL, the route stamp
+    and the `invocation_principal` call) + `--test case_runtime_compile_tests` (the scratch crate runs
+    `tests/fixtures/case_runtime/execute_tasks.rs` over the real engine +
+    dsntk: a launch that completes only on settle, idempotent re-settle, a
+    CAS conflict reloaded and re-applied, the stored-outcome JSON
+    round-trip, the backoff curve, a declared `NotFound` fault with its
+    history sequence, the invocation principal (launcher vs system), a
+    launcher's 403 faulting the task, the decision's "approved at the desk"
+    outcome written to `assessment`, and — `launcher_tasks.rs`, through the
+    REAL case routes — a task launched by an `activate` action recording the
+    acting session as its launcher, a dispatcher settle stamped with that
+    launcher (chained launches inherit it), and the 409 on a manual
+    complete/terminate of an automated task; the conflict test also pins
+    that the conflicting apply's launches are discarded) + the node-free
+    pins on the fence/marker/`OutcomeLost`/`LAUNCHER_REVOKED`/timeout
+    emission, the outbox RLS + `SECURITY DEFINER` claim, the activation key,
+    and the generated `phero-*` rev == the workspace pin + `--test
+    service_ops_compile_gate -- --ignored
+    generated_app_with_case_executors_compiles` (the whole app, operation
+    seam against the real handlers; its first run caught `main.tera`
+    declaring `mod cases;` only in the admin-CLI branch — the binary
+    re-declares the module tree, so every CLI-less case app failed E0433;
+    fixed) + `handler_matrix_tests` (re-blessed: the `_exec` extraction is
+    a pure insertion in the three service-op permutations).
+  - **Upstream gaps (recorded for pherolang)**: the reference lowering
+    emits decision tasks as `Process` compositions with `mappings: []` —
+    lowering `DecisionTaskBinding.inputs/outputs` to engine mappings would
+    let the evaluation move inline into the executor; service tasks carry
+    no input mapping either, so an op's body is assembled by matching its
+    parameter names to case-file item names (a codegraph convention, not a
+    modeled mapping). Codegraph-side: application-scope `.ddd` errors fold
+    only into domains named like a hosting module (`desk` ≠ `support`), so
+    a declared `TicketAlreadyResolved` is unreachable from the support
+    domain's `throws`; a live Postgres round-trip of the outbox/dispatcher
+    is a recorded follow-up (the SQL is emission-pinned).
+- **Deferred (recorded)**: C4–C9 (C2, the case API, landed — below; C3, the
+  executor wiring, landed — above;
   lifecycle events, enforced authorization, deployment projection, audit,
   scenario tests, instance versioning); `.dmn` graph ingest (#671); `.ddd`
   fragments' owned cases (the design front door compiles the root only, as
@@ -5032,7 +5248,7 @@ their runtime substitute.
 | media storage adapters (`media/{supabase,r2,s3}.tera` + the shared `_s3_core.tera`) | `media_compile_tests` | native + wasm32 per adapter (sea_orm-free on wasm32); the SigV4 core is EXECUTED (the AWS-published vector + an independently computed path-style vector) over both S3-backed adapters (#795) |
 | media route handler + session module (`api/media_route.tera`, `media/session.tera`) | `media_compile_tests` | native + wasm32 for the storage plane; the route handler and `session.rs` native-only (scratch crate stubs AppState/ApiKeyInfo, compiles the REAL storage trait + `scaffold/error.tera`; the presigned branch has its own leg). The #704 OpenAPI registration rides the same scratch tree as `src/openapi_probe.rs` — a `#[derive(utoipa::OpenApi)]` probe carrying the registration SHAPE (the paths `presign` \| `upload`, `display`, `remove`, and the presigned `PresignRequest` schema entry) with the module stem and handler names derived from the emitted media module — so that shape is COMPILED against the real handlers (the `*_media_route_handler_compiles_in_isolation` legs, through-app + presigned + depth-2 + nested). The probe MIRRORS the templates rather than consuming their output: the emitted registrations' text is held by the `media_pipeline_tests` drift pin, and the document the templates actually emit is compiled by `media_runtime_tests` (builds and boots the generated through-app app, root + nested child). The full per-domain document is not compiled here (it needs the whole app crate: every handler + DTO). Teeth: a probe registering `::bogus`, or `::presign` in through-app mode, fails E0433/E0425 (`__path_*` not found); a schema entry naming a type the module lacks fails E0425. Dropping `PresignRequest` from `components(schemas(...))` does NOT fail compilation (utoipa resolves `request_body` from the annotation) — that half is caught by the probe's derived-shape assertion + the `media_pipeline_tests` text pin |
 | full app (every generator the default plan emits) | `grafeo_e2e_tests -- grafeo_generated_code_compiles` | the whole-tree backstop; failures are not plane-attributable |
-| embedded case runtime (`cases/mod.rs` + `repository.rs` + definitions, #873) | `case_runtime_compile_tests` | native, scratch crate over the emitted plane + an in-memory `CaseRepository`; it also EXECUTES the generated-project "cases load and start" contract (lending + support). The Postgres repository's SQL is emission-pinned; a live round-trip gate is a recorded follow-up |
+| embedded case runtime (`cases/mod.rs` + `repository.rs` + definitions, #873; the executor/dispatch/outbox/decisions plane, #875) | `case_runtime_compile_tests` + `service_ops_compile_gate -- --ignored generated_app_with_case_executors_compiles` | native, scratch crate over the emitted plane (the app-side `operations.rs` stubbed) + an in-memory `CaseRepository`; it also EXECUTES the generated-project "cases load and start" contract (lending + support) and the executor contract (launch → settle, declared-error fault, real dsntk decision outcome). The ignored leg compiles the whole app so `operations.rs` meets the real `{op}_exec` handlers. The Postgres repository/outbox SQL is emission-pinned; a live round-trip gate is a recorded follow-up |
 | wrapper binary | `wrapper_compile_tests -- --ignored` | #348 |
 | runtime substitutes for live-DB planes | `hooks_cornucopia_runtime_tests` (cornucopia hooks over real Postgres, #518), `events_producer_workers_runtime_tests` (the worker crate's cornucopia command path + publish seam over real Postgres, #842 — its node-free pin is the assembly-readiness/shape check), `review_api_suite` (real HTTP), `media_runtime_tests` (the media data path over RustFS, #695) | compile pins for these shapes ride the stubs above |
 
@@ -5953,8 +6169,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `18` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v18.md`.
+  `19` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v19.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -5968,7 +6184,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 19` while the constant is 18), NOT derived from
+  (`formatVersion 20` while the constant is 19), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -5996,7 +6212,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   kinds (the `Grant` edge's `session_kind` prop, #635), 16→17 the case plane
   (the `:CaseModel` node carrying the whole `CaseModelGraph`, #873),
   17→18 artifact-owned cases (the `CaseModelGraph` keyed by the owning
-  `.ddd` and its CM1–CM4/CM7 mirror fields, epic #872 B1) —
+  `.ddd` and its CM1–CM4/CM7 mirror fields, epic #872 B1), 18→19 the
+  case executor's embedded `.dmn` decision models + decision-task
+  inputs/outputs (#875) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -6005,7 +6223,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v18 / storage gen 2)` when the
+  (inputs hash …, N nodes; graph format v19 / storage gen 2)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.

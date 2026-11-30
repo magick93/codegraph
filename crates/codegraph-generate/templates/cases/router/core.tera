@@ -25,7 +25,32 @@ impl CaseContext<'_> {
             actor: self.actor(),
             action: verb.as_str().to_string(),
             claim_guard: None,
+            launcher: Some(super::executor::TaskLauncher {
+                actor: self.actor(),
+                user_id: self.info.user_id,
+                api_key_id: self.info.api_key_id,
+                role: self.info.role.clone(),
+            }),
         }
+    }
+
+    /// The case service whose task executors launch into an outbox buffer
+    /// the returned repository's save writes (issue #875) — the stamped
+    /// session becomes each launched task's recorded launcher.
+    fn executing_service(
+        &self,
+        case: &str,
+        stamp: Option<CaseStamp>,
+    ) -> Result<(cmmn_engine::CaseService, Arc<dyn cmmn_engine::CaseRepository>), AppError> {
+        let buffer: Arc<super::executor::DispatchBuffer> = Arc::default();
+        let repository =
+            self.store
+                .executing_repository(self.info.organization_id, stamp, Arc::clone(&buffer));
+        let service = self
+            .runtime
+            .service_with_dispatch(case, Arc::clone(&repository), buffer)
+            .map_err(runtime_error)?;
+        Ok((service, repository))
     }
 }
 
@@ -153,11 +178,7 @@ fn apply(
     stamp: CaseStamp,
     action: CaseAction,
 ) -> Result<CaseInstance, AppError> {
-    let repository = ctx.store.repository(ctx.info.organization_id, Some(stamp));
-    let service = ctx
-        .runtime
-        .service_with(case, repository)
-        .map_err(runtime_error)?;
+    let (service, _repository) = ctx.executing_service(case, Some(stamp))?;
     service
         .apply_case(&CaseId::new(id.to_string()), action, Utc::now())
         .map(|update| update.case)
@@ -251,13 +272,8 @@ pub fn start_case_on(ctx: &CaseContext<'_>, case: &str, body: &[u8]) -> Result<C
         )
         .map_err(repo_error)?;
     let id = Uuid::new_v4();
-    let repository = ctx
-        .store
-        .repository(ctx.info.organization_id, Some(ctx.stamp(CaseVerb::StartCase)));
-    let service = ctx
-        .runtime
-        .service_with(case, repository.clone())
-        .map_err(runtime_error)?;
+    let (service, repository) =
+        ctx.executing_service(case, Some(ctx.stamp(CaseVerb::StartCase)))?;
     // ATOMIC: the case starts and its case file is seeded IN MEMORY, then
     // ONE create-style save persists it — a failing seed leaves no
     // half-seeded case behind.
@@ -360,6 +376,18 @@ pub fn item_action_on(
     authz::authorize(verb, case, Some(item), ctx.info)?;
     let spec = authz::item_spec(case, item)
         .ok_or_else(|| AppError::not_found(format!("case `{case}` declares no `{item}`")))?;
+    // An automated (service/decision) task is completed or faulted by its
+    // executor alone (issue #875): a manual complete would skip the bound
+    // operation, and a manual terminate would race the dispatched one.
+    if matches!(verb, CaseVerb::Complete | CaseVerb::Terminate)
+        && super::executor::TASK_BINDINGS
+            .iter()
+            .any(|binding| binding.case == case && binding.item == item)
+    {
+        return Err(AppError::conflict(format!(
+            "plan item `{item}` is an automated task — its executor completes or faults              it; `{action}` is refused through the case API"
+        )));
+    }
     let instance = load(ctx, case, id)?;
     let actor = ctx.actor();
     let claims = ctx

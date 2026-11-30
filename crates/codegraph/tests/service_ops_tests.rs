@@ -2927,8 +2927,10 @@ async fn body_driven_selector_resolves_against_the_current_state() {
         "the body-driven arm resolves through the kernel:\n{handler}"
     );
     for op in ["service_op_archive", "service_op_declines"] {
+        // The op's lowering lives in its extracted `{op}_exec` callable
+        // (issue #875); the axum handler is a thin wrapper around it.
         let start = handler
-            .find(&format!("pub async fn {op}"))
+            .find(&format!("pub async fn {op}_exec("))
             .unwrap_or_else(|| panic!("{op} must be emitted:\n{handler}"));
         let tail = &handler[start..];
         let end = tail[1..]

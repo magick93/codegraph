@@ -18,10 +18,41 @@ use std::path::Path;
 ///   (`self.findById(ticketNo)`) and reads `TicketState.Resolved`, both
 ///   outside the #662 lowering subset, so the copy drops the op.
 ///
+/// - the case service tasks' operations must lower to an executable route
+///   for the case executor (issue #875 — a 501 seam is a named refusal): the
+///   verbatim `raiseRefund` binds `Ticket` through its `RaiseRefund`
+///   capability (the case's own `.actor` policy reaches the graph since
+///   #874) but is abstract, so the copy makes it a `save` delegation on
+///   `TicketRepository` declaring `throws NotFound` (the declared-error
+///   fault mapping's real binding); the lending `assess` is abstract too, so
+///   the copy designs `Borrower` with a repository and makes `assess` its
+///   `findById` delegation.
+///
 /// Generation runs over a copy with those resolved; the golden, ingest and
 /// hosting tests read the file verbatim. Recorded as follow-up gaps for the
 /// epic #872 MVP (B6), which must run `examples/support` as written.
+/// The verbatim `raiseRefund` declaration (abstract, capability-bound).
+pub const RAISE_REFUND_VERBATIM: &str = "            boolean raiseRefund(String ticketNo, int cents) capability RaiseRefund emits RefundRequested { refundCents = cents; };\n";
+
+/// The generation copy's `raiseRefund`: an executable `save` delegation.
+pub const RAISE_REFUND_DELEGATION: &str =
+    "            raiseRefund => TicketRepository.save throws NotFound;\n";
+
 pub fn patch_support_for_generation(root: &Path) {
+    let lending = root.join("lending.ddd");
+    let source = std::fs::read_to_string(&lending).unwrap();
+    let patched = source
+        .replace(
+            "            CreditAssessmentResult assess(FinancialStatements statements, Borrower borrower) capability AssessCredit emits FinancialStatementsReceived, LoanApplicationSubmitted;\n",
+            "            assess => BorrowerRepository.findById;\n",
+        )
+        .replace(
+            "        case \"lending.cmmn\";",
+            "        entity Borrower scaffold\n            repository BorrowerRepository {\n                findById;\n                findAll;\n                save;\n                delete;\n            }\n        case \"lending.cmmn\";",
+        );
+    assert_ne!(patched, source, "the lending.ddd generation patch applies");
+    std::fs::write(&lending, patched).unwrap();
+
     let path = root.join("support.ddd");
     let source = std::fs::read_to_string(&path).unwrap();
     let patched = source
@@ -33,7 +64,8 @@ pub fn patch_support_for_generation(root: &Path) {
             "            ticketNo;\n            title;\n            state;",
             "            title;\n            state;",
         )
-        .replace("            refundable = refundCents > 0;\n", "");
+        .replace("            refundable = refundCents > 0;\n", "")
+        .replace(RAISE_REFUND_VERBATIM, RAISE_REFUND_DELEGATION);
     // `updateTicket`'s statement body (`self.findById(ticketNo)` and the
     // `TicketState.Resolved` enum read) is outside the #662 lowering subset.
     let start = patched

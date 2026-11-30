@@ -30,6 +30,10 @@ pub struct CaseStamp {
     /// refuses (inside its transaction, the row locked) when another actor
     /// holds that item's claim.
     pub claim_guard: Option<String>,
+    /// The acting session as its gate saw it (issue #875): recorded on
+    /// every task this action launches, so the dispatcher runs the bound
+    /// operation AS this principal. `None` = no acting session.
+    pub launcher: Option<super::executor::TaskLauncher>,
 }
 
 /// The marker a store error carries when the in-transaction claim guard
@@ -90,6 +94,20 @@ pub trait CaseStore: Send + Sync {
     fn repository(&self, organization_id: Uuid, stamp: Option<CaseStamp>)
     -> Arc<dyn CaseRepository>;
 
+    /// [`Self::repository`] whose saves also write the tasks the engine
+    /// call launched into `buffer` as dispatch-outbox rows, in the SAME save
+    /// transaction (issue #875). The default ignores the buffer (stores with
+    /// no outbox, e.g. in-memory test stores).
+    fn executing_repository(
+        &self,
+        organization_id: Uuid,
+        stamp: Option<CaseStamp>,
+        buffer: Arc<super::executor::DispatchBuffer>,
+    ) -> Arc<dyn CaseRepository> {
+        let _ = buffer;
+        self.repository(organization_id, stamp)
+    }
+
     /// Upsert the embedded definition row an instance references.
     fn upsert_definition(
         &self,
@@ -130,6 +148,20 @@ impl CaseStore for super::CaseRuntime {
         stamp: Option<CaseStamp>,
     ) -> Arc<dyn CaseRepository> {
         let repository = super::CaseRuntime::repository(self, organization_id);
+        Arc::new(match stamp {
+            Some(stamp) => repository.with_stamp(stamp),
+            None => repository,
+        })
+    }
+
+    fn executing_repository(
+        &self,
+        organization_id: Uuid,
+        stamp: Option<CaseStamp>,
+        buffer: Arc<super::executor::DispatchBuffer>,
+    ) -> Arc<dyn CaseRepository> {
+        let repository = super::CaseRuntime::repository(self, organization_id)
+            .with_dispatch_buffer(buffer);
         Arc::new(match stamp {
             Some(stamp) => repository.with_stamp(stamp),
             None => repository,
