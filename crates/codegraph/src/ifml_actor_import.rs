@@ -54,13 +54,100 @@ pub async fn ingest_actor_imports(
     }
 
     let merged = merge_policies(policies);
-    ingestor
-        .ingest_actor_policy(&merged)
-        .await
-        .map_err(Error::Graph)?;
+    ingest_actor_policy_merged(ingestor, querier, merged).await?;
 
     validate_views(querier, model).await;
     Ok(imported)
+}
+
+/// Ingest `model` MERGED with the policy the graph already holds.
+///
+/// The graph carries ONE policy node (blocks, `never_both`, purposes,
+/// delegations): Grafeo MERGE+SETs it and the mock replaces it, so a second
+/// policy source (the IFML imports, then an owned case's `.actor` imports —
+/// in either order) would silently drop the first source's `never_both`
+/// groups, and with them every service-op separation-of-duties gate. The
+/// node is therefore written as the union of the stored and the new node
+/// (deduplicated, `never_both` groups compared as sets), and a grant the
+/// graph already carries (same actor, capability, effect, `when` and
+/// session kind) is not inserted again.
+pub async fn ingest_actor_policy_merged(
+    ingestor: &dyn GraphIngestor,
+    querier: &dyn GraphQuerier,
+    mut model: ActorPolicyModel,
+) -> Result<()> {
+    let grant_key = |grant: &GrantEdge| {
+        (
+            grant.actor.clone(),
+            grant.capability.clone(),
+            grant.effect.clone(),
+            grant.when.clone(),
+            grant.session_kind,
+        )
+    };
+    let mut seen: Vec<_> = querier
+        .get_grants()
+        .await
+        .map_err(Error::Graph)?
+        .iter()
+        .map(grant_key)
+        .collect();
+    model.grants.retain(|grant| {
+        let key = grant_key(grant);
+        if seen.contains(&key) {
+            false
+        } else {
+            seen.push(key);
+            true
+        }
+    });
+    if let Some(stored) = querier.get_actor_policy().await.map_err(Error::Graph)? {
+        model.policy = union_policy_nodes(stored, model.policy);
+    }
+    ingestor
+        .ingest_actor_policy(&model)
+        .await
+        .map_err(Error::Graph)
+}
+
+/// The union of two policy nodes, `first`'s order first, deduplicated
+/// (`never_both` groups compare as capability sets).
+fn union_policy_nodes(mut first: ActorPolicyNode, second: ActorPolicyNode) -> ActorPolicyNode {
+    let group_key = |group: &NeverBothGroup| {
+        let mut capabilities = group.capabilities.clone();
+        capabilities.sort();
+        capabilities.dedup();
+        capabilities
+    };
+    for block in second.blocks {
+        if !first.blocks.contains(&block) {
+            first.blocks.push(block);
+        }
+    }
+    for group in second.never_both {
+        let key = group_key(&group);
+        if !first.never_both.iter().any(|known| group_key(known) == key) {
+            first.never_both.push(group);
+        }
+    }
+    for purpose in second.purposes {
+        if !first.purposes.contains(&purpose) {
+            first.purposes.push(purpose);
+        }
+    }
+    for delegation in second.delegations {
+        if !first.delegations.contains(&delegation) {
+            first.delegations.push(delegation);
+        }
+    }
+    first
+}
+
+/// Merge compiled actor models into ONE graph policy (the import merge:
+/// deduped actors/capabilities/grants, every `never_both` group kept) —
+/// shared with the owned-case actor ingest (issue #874).
+pub fn merge_actor_models(models: &[ActorModel]) -> ActorPolicyModel {
+    merge_policies(models.iter().map(actor_policy_from_model).collect())
 }
 
 /// Resolve raw `import` paths against `base_dir` to a merged actor policy

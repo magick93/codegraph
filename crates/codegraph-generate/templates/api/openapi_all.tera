@@ -46,7 +46,14 @@ use utoipa::OpenApi;
         crate::api::{{ domain.name }}::{{ entity.module_name }}_machine::get_machine,
 {% endif %}{% endfor %}
 {% endfor %}
-    ),
+{% if cases | length > 0 %}        // The case API (issue #874).
+        crate::cases::routes::start_case,
+        crate::cases::routes::read_case,
+        crate::cases::routes::case_history,
+        crate::cases::routes::worklist,
+        crate::cases::routes::item_action,
+        crate::cases::routes::plan_discretionary,
+{% endif %}    ),
     components(schemas(
 {% for domain in domains %}
 {% for entity in domain.entities %}
@@ -74,7 +81,16 @@ use utoipa::OpenApi;
 {%- for boundary in dto_boundaries %}
         {{ project.domain_types_crate }}::dto::{{ boundary.module }}::{{ boundary.name }},
 {%- endfor %}
-        crate::error::ErrorResponse,
+{% if cases | length > 0 %}        crate::cases::routes::StartCaseRequest,
+        crate::cases::routes::CaseView,
+        crate::cases::routes::CaseItemView,
+        crate::cases::routes::CaseMilestoneView,
+        crate::cases::routes::WorkItemView,
+        crate::cases::routes::CaseHistoryEntry,
+        crate::cases::routes::CaseResponse,
+        crate::cases::routes::WorklistResponse,
+        crate::cases::routes::CaseHistoryResponse,
+{% endif %}        crate::error::ErrorResponse,
         crate::error::ErrorBody,
         crate::error::FieldError,
     )),
@@ -85,6 +101,7 @@ use utoipa::OpenApi;
         (name = "{{ entity.tag }}", description = "{{ domain.label }} / {{ entity.entity_name }} operations"),
 {% endfor %}
 {% endfor %}
-    )
+{% if cases | length > 0 %}        (name = "cases", description = "Case management: start, read, history, worklist, task actions"),
+{% endif %}    )
 )]
 pub struct AllApiDoc;

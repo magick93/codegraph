@@ -203,7 +203,7 @@ pub(crate) fn api_key_gate(
 
 /// The actors mapped to one BaseJump account role (the hydration
 /// convention).
-pub(super) fn basejump_role_actors(role: &str, actor_names: &[String]) -> Vec<String> {
+pub(crate) fn basejump_role_actors(role: &str, actor_names: &[String]) -> Vec<String> {
     let snake_match = actor_names.iter().find(|a| to_snake_case(a) == role);
     match (role, snake_match, actor_names.first(), actor_names.last()) {
         (_, Some(a), _, _) => vec![a.clone()],

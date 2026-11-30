@@ -18,12 +18,11 @@ use std::path::Path;
 ///   (`self.findById(ticketNo)`) and reads `TicketState.Resolved`, both
 ///   outside the #662 lowering subset, so the copy drops the op.
 ///
-/// - the case service tasks' operations must bind an entity AND lower to an
-///   executable route for the case executor (issue #875 — a 501 seam is a
-///   named refusal): the verbatim `raiseRefund` is abstract and binds only
-///   through its `RaiseRefund` capability, whose `.actor` policy reaches the
-///   graph only through an `.ifml` import (a case's own `.actor` imports are
-///   not ingested), so the copy makes it a `save` delegation on
+/// - the case service tasks' operations must lower to an executable route
+///   for the case executor (issue #875 — a 501 seam is a named refusal): the
+///   verbatim `raiseRefund` binds `Ticket` through its `RaiseRefund`
+///   capability (the case's own `.actor` policy reaches the graph since
+///   #874) but is abstract, so the copy makes it a `save` delegation on
 ///   `TicketRepository` declaring `throws NotFound` (the declared-error
 ///   fault mapping's real binding); the lending `assess` is abstract too, so
 ///   the copy designs `Borrower` with a repository and makes `assess` its

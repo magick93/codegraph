@@ -187,9 +187,11 @@ async fn ingest(engine: &MockEngine, ddds: &[PathBuf]) -> usize {
     let mut names = codegraph::ingest::cmmn_ingest::OwnedCaseNames::new();
     for ddd in ddds {
         let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(ddd).unwrap();
-        total += codegraph::ingest::cmmn_ingest::ingest_owned_cases(engine, &compiled, &mut names)
-            .await
-            .unwrap();
+        total += codegraph::ingest::cmmn_ingest::ingest_owned_cases(
+            engine, engine, &compiled, &mut names,
+        )
+        .await
+        .unwrap();
     }
     total
 }
@@ -657,15 +659,16 @@ async fn duplicate_case_names_across_designs_are_a_hard_error() {
     let first = root.path().join("a/desk.ddd");
     for _ in 0..2 {
         let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(&first).unwrap();
-        codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &compiled, &mut names)
+        codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &engine, &compiled, &mut names)
             .await
             .expect("re-ingesting one design is an upsert");
     }
     let second = root.path().join("b/desk.ddd");
     let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(&second).unwrap();
-    let error = codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &compiled, &mut names)
-        .await
-        .expect_err("a second design owning case `Refund` collides");
+    let error =
+        codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &engine, &compiled, &mut names)
+            .await
+            .expect_err("a second design owning case `Refund` collides");
     let message = error.to_string();
     assert!(
         message.contains("case 'Refund' collides with case 'Refund'")

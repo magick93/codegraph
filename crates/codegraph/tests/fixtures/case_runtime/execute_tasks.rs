@@ -390,3 +390,71 @@ fn backoff_is_exponential_and_capped() {
     assert_eq!(backoff_secs(3), 20);
     assert_eq!(backoff_secs(40), BACKOFF_MAX_SECS);
 }
+
+/// The operation runs AS the recorded launcher; only a task no acting
+/// session launched falls back to the system session (#877).
+#[test]
+fn the_invocation_principal_is_the_launcher() {
+    use case_runtime_plane::cases::executor::{TaskLauncher, invocation_principal};
+    let org = uuid::Uuid::new_v4();
+    let launcher = TaskLauncher {
+        actor: "user:1".to_string(),
+        user_id: uuid::Uuid::new_v4(),
+        api_key_id: uuid::Uuid::nil(),
+        role: "member".to_string(),
+    };
+    let principal = invocation_principal(org, Some(&launcher));
+    assert!(!principal.system);
+    assert_eq!(principal.organization_id, org);
+    assert_eq!(principal.user_id, launcher.user_id);
+    assert_eq!(principal.api_key_id, launcher.api_key_id);
+    assert_eq!(principal.role, "member");
+    let system = invocation_principal(org, None);
+    assert!(system.system);
+    assert!(system.user_id.is_nil() && system.api_key_id.is_nil());
+    assert_eq!(system.role, "api_key");
+}
+
+/// A launcher lacking the op's capability gets the route's 403: the task
+/// FAULTS with the recorded code — it never succeeds.
+#[test]
+fn a_launcher_without_the_capability_faults_the_task() {
+    let runtime = CaseRuntime::new("postgres://unused").expect("definitions and models load");
+    let repository = Arc::new(InMemory::default());
+    let buffer: Arc<DispatchBuffer> = Arc::default();
+    let (case_id, _service) = launch_assessment(&runtime, &repository, &buffer);
+    let pending = only_pending(&buffer, "support.TicketService.raiseRefund");
+    let binding = executor::binding("RefundDesk", &pending.reference).expect("bound");
+    let TaskTarget::Operation(target) = binding.target else {
+        panic!("a service task binds an operation");
+    };
+    let OperationVerdict::Settle(outcome) = executor::operation_verdict(
+        &target,
+        Err(OperationFailure {
+            status: 403,
+            code: "FORBIDDEN".to_string(),
+            message: "capability `RaiseRefund` is not granted".to_string(),
+        }),
+    ) else {
+        panic!("a 403 settles (never retried)");
+    };
+    assert!(
+        matches!(&outcome, TaskOutcome::Faulted { error, declared: false, .. } if error == "FORBIDDEN"),
+        "{outcome:?}"
+    );
+    let Settlement::Settled { case, fault_sequence } = runtime
+        .settle_with(
+            "RefundDesk",
+            repository.as_ref(),
+            Arc::clone(&buffer),
+            &case_id,
+            &pending.plan_item_instance,
+            move |_| outcome.clone(),
+        )
+        .expect("the fault saves")
+    else {
+        panic!("an active task settles");
+    };
+    assert_eq!(state(&case, "AssessRefund"), PlanItemState::Failed);
+    assert!(fault_sequence.is_some());
+}

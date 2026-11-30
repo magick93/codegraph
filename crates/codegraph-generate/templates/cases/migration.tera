@@ -112,6 +112,17 @@ BEGIN
     END IF;
 END $$;
 
+-- Case API (issue #874, epic #872 C2): the worklist claim on each plan item
+-- (who took the task, and when — the engine has no actor concept) and the
+-- acting session + case verb on every history row a case route appends.
+-- Additive and idempotent: an existing case store migrates in place.
+ALTER TABLE platform.case_plan_item ADD COLUMN IF NOT EXISTS claimed_by TEXT;
+ALTER TABLE platform.case_plan_item ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
+ALTER TABLE platform.case_sentry_history ADD COLUMN IF NOT EXISTS actor TEXT;
+ALTER TABLE platform.case_sentry_history ADD COLUMN IF NOT EXISTS action TEXT;
+CREATE INDEX IF NOT EXISTS ix_case_plan_item_worklist
+    ON platform.case_plan_item (state, instance_id);
+
 -- ── Case task dispatch outbox (issue #875, epic #872 C3) ────────────────
 -- A launched service/decision task's outbox row, written by the case store
 -- in the SAME compare-and-swap save that activated the task; the app's
@@ -125,7 +136,10 @@ END $$;
 -- operation's result, stored BEFORE the settle (status `committed` until the
 -- settle lands), so a failed settle never re-runs the operation;
 -- `next_attempt_at` is the exponential backoff; `claimed_at` + `attempts`
--- fence every post-claim write.
+-- fence every post-claim write. The `launcher_*` columns are the session
+-- that launched the task (the case route's stamped principal, as its gate
+-- saw it); the dispatcher runs the operation AS that principal. NULL = the
+-- engine launched it with no acting session (the system session, #877).
 CREATE TABLE IF NOT EXISTS platform.case_task_dispatch (
     instance_id UUID NOT NULL REFERENCES platform.case_instance(id) ON DELETE CASCADE,
     plan_item_instance TEXT NOT NULL,
@@ -138,6 +152,10 @@ CREATE TABLE IF NOT EXISTS platform.case_task_dispatch (
     error_message TEXT,
     fault_sequence BIGINT,
     outcome JSONB,
+    launcher_actor TEXT,
+    launcher_user_id UUID,
+    launcher_api_key_id UUID,
+    launcher_role TEXT,
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     claimed_at TIMESTAMPTZ,

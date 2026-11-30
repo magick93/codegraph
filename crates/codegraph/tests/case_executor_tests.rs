@@ -150,6 +150,9 @@ async fn service_and_decision_tasks_bind_to_generated_code() {
     let operations = read(&cases_dir.join("operations.rs"));
     let raise = "_handler::service_op_raise_refund_exec(";
     assert!(operations.contains(raise), "{operations}");
+    // The operation runs AS the recorded launcher (system session only
+    // when none was recorded, #877).
+    assert!(operations.contains("let session = session(principal);"));
     assert!(
         operations.contains("service_op_assess_exec("),
         "{operations}"
@@ -186,7 +189,20 @@ async fn service_and_decision_tasks_bind_to_generated_code() {
     // The outbox: written inside the store's save; drained by the dispatcher
     // the server spawns.
     let repository = read(&cases_dir.join("repository.rs"));
-    assert!(repository.contains("super::outbox::insert_dispatches(&mut tx"));
+    assert!(repository.contains("super::outbox::insert_dispatches("));
+    // The launch rows record the stamped launching session (#875 x #874).
+    assert!(repository.contains("self.stamp.as_ref().and_then(|stamp| stamp.launcher.as_ref())"));
+    let outbox = read(&cases_dir.join("outbox.rs"));
+    assert!(
+        outbox.contains("launcher_actor, launcher_user_id, launcher_api_key_id, launcher_role")
+    );
+    let routes = read(&cases_dir.join("routes.rs"));
+    assert!(routes.contains("launcher: Some(super::executor::TaskLauncher {"));
+    assert!(
+        routes.contains(
+            ".executing_repository(self.info.organization_id, stamp, Arc::clone(&buffer));"
+        )
+    );
     let migration = read(&app_dir.join("migrations/024000_case_runtime.sql"));
     assert!(migration.contains("CREATE TABLE IF NOT EXISTS platform.case_task_dispatch"));
     assert!(migration.contains("PRIMARY KEY (instance_id, plan_item_instance)"));
@@ -194,7 +210,7 @@ async fn service_and_decision_tasks_bind_to_generated_code() {
     assert!(server.contains("crate::cases::dispatch::spawn(state.clone())"));
     let dispatch = read(&cases_dir.join("dispatch.rs"));
     assert!(
-        dispatch.contains("super::operations::invoke(state, row.tenant_id, &target, call).await")
+        dispatch.contains("&executor::invocation_principal(row.tenant_id, row.launcher.as_ref()),")
     );
     assert!(dispatch.contains("super::decisions::evaluate(target.model, target.service, &inputs)"));
 }
@@ -204,14 +220,21 @@ async fn an_unbindable_service_task_is_a_named_pre_generation_refusal() {
     let root = tempfile::tempdir().unwrap();
     copy_fixture(root.path());
     case_runtime_support::patch_support_for_generation(root.path());
-    // Undo the signature binding: `raiseRefund` binds only through its
-    // capability, whose policy never reaches the graph here.
+    // No capability, no delegation, no class-typed slot: the op binds no
+    // entity, so it has no route a case task could call.
     let ddd = root.path().join("support.ddd");
     let source = read(&ddd).replace(
         case_runtime_support::RAISE_REFUND_DELEGATION,
-        case_runtime_support::RAISE_REFUND_VERBATIM,
+        "            boolean raiseRefund(String ticketNo, int cents) throws NotFound;\n",
     );
     std::fs::write(&ddd, source).unwrap();
+    let refusals = refusals(root.path()).await;
+    assert!(
+        refusals.iter().any(|refusal| refusal.contains(
+            "operation `TicketService.raiseRefund` binds no entity, so it has no generated route to call"
+        )),
+        "{refusals:?}"
+    );
     let error = run(root.path())
         .await
         .expect_err("an unbindable case task must refuse the run");
@@ -262,7 +285,7 @@ async fn refusals(root: &Path) -> Vec<String> {
     let mut names = codegraph::ingest::cmmn_ingest::OwnedCaseNames::new();
     for file in &ddd {
         let compiled = codegraph::ingest::ddd_ingest::read_and_compile_ddd(file).unwrap();
-        codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &compiled, &mut names)
+        codegraph::ingest::cmmn_ingest::ingest_owned_cases(&engine, &engine, &compiled, &mut names)
             .await
             .unwrap();
     }
@@ -333,4 +356,25 @@ async fn a_nested_child_entity_operation_is_a_named_refusal() {
     );
     // The run refuses before any tree.
     assert!(run(root.path()).await.is_err());
+}
+
+/// The VERBATIM upstream `raiseRefund` binds `Ticket` through its
+/// `RaiseRefund` capability — the case's own `.actor` policy reaches the
+/// graph since #874 — but it is abstract, so its route is a 501 seam: a
+/// named refusal (why the generation copy makes it a `save` delegation).
+#[tokio::test]
+async fn the_verbatim_abstract_operation_is_a_named_seam_refusal() {
+    let root = patched_fixture();
+    let ddd = root.path().join("support.ddd");
+    let source = read(&ddd).replace(
+        case_runtime_support::RAISE_REFUND_DELEGATION,
+        case_runtime_support::RAISE_REFUND_VERBATIM,
+    );
+    std::fs::write(&ddd, source).unwrap();
+    let refusals = refusals(root.path()).await;
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(
+        refusals[0].contains("operation `TicketService.raiseRefund` has no executable lowering"),
+        "{refusals:?}"
+    );
 }

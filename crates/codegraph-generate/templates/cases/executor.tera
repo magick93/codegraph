@@ -130,6 +130,66 @@ pub fn binding(case: &str, reference: &str) -> Option<&'static TaskBinding> {
         .find(|binding| binding.case == case && binding.reference == reference)
 }
 
+/// The session that launched a task, as the case route's gate saw it
+/// (issue #875): recorded on the task's outbox row so the dispatcher runs
+/// the bound operation AS this principal — its authorize fn, actor-policy
+/// gates and RLS scopes apply exactly as for the launcher.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TaskLauncher {
+    /// The stamped actor (`user:<id>` / `api_key:<id>`).
+    pub actor: String,
+    /// The JWT user (nil for an API-key session).
+    pub user_id: uuid::Uuid,
+    /// The API key (nil for a JWT session).
+    pub api_key_id: uuid::Uuid,
+    /// The organization role the gate saw.
+    pub role: String,
+}
+
+/// The principal a dispatched operation runs as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvocationPrincipal {
+    /// The case's tenant (the launcher's organization — the store is
+    /// org-scoped, so a task row's tenant IS the launching session's org).
+    pub organization_id: uuid::Uuid,
+    /// The JWT user (nil for an API-key or system session).
+    pub user_id: uuid::Uuid,
+    /// The API key (nil for a JWT or system session).
+    pub api_key_id: uuid::Uuid,
+    /// The organization role.
+    pub role: String,
+    /// `true` = no launcher was recorded: the case plane's SYSTEM session
+    /// (an API-key-shaped principal with no key id — tenancy-only scope
+    /// policies, the actor-policy gates' API-key arm). Known gap #877: an
+    /// engine-activated task with no acting session runs with the case
+    /// plane's own authority.
+    pub system: bool,
+}
+
+/// The principal a task's operation runs as: its recorded launcher, else
+/// the system session (no acting session launched it).
+pub fn invocation_principal(
+    organization_id: uuid::Uuid,
+    launcher: Option<&TaskLauncher>,
+) -> InvocationPrincipal {
+    match launcher {
+        Some(launcher) => InvocationPrincipal {
+            organization_id,
+            user_id: launcher.user_id,
+            api_key_id: launcher.api_key_id,
+            role: launcher.role.clone(),
+            system: false,
+        },
+        None => InvocationPrincipal {
+            organization_id,
+            user_id: uuid::Uuid::nil(),
+            api_key_id: uuid::Uuid::nil(),
+            role: "api_key".to_string(),
+            system: true,
+        },
+    }
+}
+
 /// A task the engine launched and the dispatcher must run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingDispatch {

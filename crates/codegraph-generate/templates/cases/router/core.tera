@@ -1,0 +1,481 @@
+// ── The synchronous core (tests drive these directly) ───────────────────────
+
+/// What every case operation runs against.
+pub struct CaseContext<'a> {
+    /// The validated engines.
+    pub runtime: &'a CaseRuntime,
+    /// The store.
+    pub store: &'a dyn CaseStore,
+    /// The authenticated session.
+    pub info: &'a ApiKeyInfo,
+}
+
+impl CaseContext<'_> {
+    /// The acting session's identity (stamped on claims and history).
+    pub fn actor(&self) -> String {
+        if self.info.api_key_id.is_nil() {
+            format!("user:{}", self.info.user_id)
+        } else {
+            format!("api_key:{}", self.info.api_key_id)
+        }
+    }
+
+    fn stamp(&self, verb: CaseVerb) -> CaseStamp {
+        CaseStamp {
+            actor: self.actor(),
+            action: verb.as_str().to_string(),
+            claim_guard: None,
+            launcher: Some(super::executor::TaskLauncher {
+                actor: self.actor(),
+                user_id: self.info.user_id,
+                api_key_id: self.info.api_key_id,
+                role: self.info.role.clone(),
+            }),
+        }
+    }
+
+    /// The case service whose task executors launch into an outbox buffer
+    /// the returned repository's save writes (issue #875) — the stamped
+    /// session becomes each launched task's recorded launcher.
+    fn executing_service(
+        &self,
+        case: &str,
+        stamp: Option<CaseStamp>,
+    ) -> Result<(cmmn_engine::CaseService, Arc<dyn cmmn_engine::CaseRepository>), AppError> {
+        let buffer: Arc<super::executor::DispatchBuffer> = Arc::default();
+        let repository =
+            self.store
+                .executing_repository(self.info.organization_id, stamp, Arc::clone(&buffer));
+        let service = self
+            .runtime
+            .service_with_dispatch(case, Arc::clone(&repository), buffer)
+            .map_err(runtime_error)?;
+        Ok((service, repository))
+    }
+}
+
+fn not_implemented(message: String) -> AppError {
+    AppError {
+        status: StatusCode::NOT_IMPLEMENTED,
+        code: "NOT_IMPLEMENTED",
+        message,
+        details: None,
+        correlation_id: None,
+    }
+}
+
+fn repo_error(error: RepoError) -> AppError {
+    if let RepoError::Backend { message } = &error {
+        // The in-transaction claim guard (the store refused a save over
+        // another session's claim).
+        if let Some(detail) = message.strip_prefix(CLAIM_HELD) {
+            return AppError::conflict(detail.trim().to_string());
+        }
+    }
+    match error {
+        RepoError::NotFound { .. } => AppError::not_found(error.to_string()),
+        RepoError::AlreadyExists { .. } | RepoError::Conflict { .. } => {
+            AppError::conflict(error.to_string())
+        }
+        other => AppError::internal(other.to_string()),
+    }
+}
+
+/// Engine and store errors onto the shared error vocabulary: unknown →
+/// 404, an illegal lifecycle transition → 409, an unexecutable task → 501.
+fn service_error(error: ServiceError) -> AppError {
+    match error {
+        ServiceError::CaseNotFound { .. } => AppError::not_found(error.to_string()),
+        ServiceError::CaseExists { .. } => AppError::conflict(error.to_string()),
+        ServiceError::Repository(repo) => repo_error(repo),
+        ServiceError::Engine(engine) => engine_error(engine),
+    }
+}
+
+/// Exhaustive (no wildcard): a new engine error is a compile error here,
+/// never a silent 500.
+fn engine_error(error: EngineError) -> AppError {
+    match &error {
+        EngineError::Transition(TransitionError::UnknownInstance { .. }) => {
+            AppError::not_found(error.to_string())
+        }
+        // The action is illegal from the current state of the case or item
+        // (a missing task-input mapping included): the caller may retry
+        // once the case moves.
+        EngineError::Transition(_)
+        | EngineError::CaseNotActive(_)
+        | EngineError::Planning(_)
+        | EngineError::Timer(_)
+        | EngineError::UserEventOnNonUserListener { .. }
+        | EngineError::TaskMapping(_) => AppError::conflict(error.to_string()),
+        // A sentry/rule expression cannot evaluate over the case file the
+        // request supplied (e.g. a seeded value of the wrong type).
+        EngineError::Expression(_) => AppError::validation(error.to_string(), Vec::new()),
+        EngineError::UnsupportedTask { .. } => not_implemented(format!(
+            "{error} — the case's automated tasks have no executor yet (epic #872 C3)"
+        )),
+        // A definition defect, not a request conflict: the sentries cycle
+        // past the engine's quiescence cap (a retry cannot succeed), or the
+        // embedded definition/instance pair is inconsistent.
+        EngineError::DidNotQuiesce(_)
+        | EngineError::Definition(_)
+        | EngineError::DefinitionMismatch { .. }
+        | EngineError::TimerDuration { .. } => AppError::internal(error.to_string()),
+    }
+}
+
+/// `service_with` failures: an unknown case name is a 404, anything else a
+/// 500.
+fn runtime_error(error: CaseRuntimeError) -> AppError {
+    match error {
+        CaseRuntimeError::UnknownCase { .. } => AppError::not_found(error.to_string()),
+        other => AppError::internal(other.to_string()),
+    }
+}
+
+fn load(ctx: &CaseContext<'_>, case: &str, id: Uuid) -> Result<CaseInstance, AppError> {
+    let instance = ctx
+        .store
+        .repository(ctx.info.organization_id, None)
+        .load(&CaseId::new(id.to_string()))
+        .map_err(repo_error)?
+        .filter(|instance| instance.definition_id.0 == case)
+        .ok_or_else(|| AppError::not_found(format!("case `{case}` instance `{id}` not found")))?;
+    Ok(instance)
+}
+
+/// The live instance of a plan item (repetition can instantiate a
+/// definition more than once), deterministically: a non-terminal instance
+/// the caller has claimed, else the first non-terminal one, else the first —
+/// in creation order (`plan_items` is an insertion-ordered `IndexMap`).
+fn item_instance(
+    instance: &CaseInstance,
+    item: &str,
+    claims: &BTreeMap<String, String>,
+    actor: &str,
+) -> Option<PlanItemInstanceId> {
+    let of_item = || {
+        instance
+            .plan_items
+            .values()
+            .filter(move |plan_item| plan_item.definition_id.0 == item)
+    };
+    of_item()
+        .find(|plan_item| {
+            !plan_item.is_terminal()
+                && claims.get(&plan_item.id.0).is_some_and(|holder| holder == actor)
+        })
+        .or_else(|| of_item().find(|plan_item| !plan_item.is_terminal()))
+        .or_else(|| of_item().next())
+        .map(|plan_item| plan_item.id.clone())
+}
+
+/// Apply one action under the acting session's stamp.
+fn apply(
+    ctx: &CaseContext<'_>,
+    case: &str,
+    id: Uuid,
+    stamp: CaseStamp,
+    action: CaseAction,
+) -> Result<CaseInstance, AppError> {
+    let (service, _repository) = ctx.executing_service(case, Some(stamp))?;
+    service
+        .apply_case(&CaseId::new(id.to_string()), action, Utc::now())
+        .map(|update| update.case)
+        .map_err(service_error)
+}
+
+fn view(ctx: &CaseContext<'_>, case: &str, instance: &CaseInstance) -> Result<CaseView, AppError> {
+    let claims = match Uuid::parse_str(&instance.id.0) {
+        Ok(id) => ctx
+            .store
+            .claims(ctx.info.organization_id, id)
+            .map_err(repo_error)?,
+        Err(_) => BTreeMap::new(),
+    };
+    let items: Vec<CaseItemView> = instance
+        .plan_items
+        .values()
+        .map(|plan_item| {
+            let spec = authz::item_spec(case, &plan_item.definition_id.0);
+            CaseItemView {
+                item: plan_item.definition_id.0.clone(),
+                instance_id: plan_item.id.0.clone(),
+                kind: spec.map_or("plan", |spec| spec.kind).to_string(),
+                state: format!("{:?}", plan_item.state()),
+                parent: plan_item.parent.as_ref().map(|parent| parent.0.clone()),
+                performer: spec.and_then(|spec| spec.performer).map(str::to_string),
+                claimed_by: claims.get(&plan_item.id.0).cloned(),
+            }
+        })
+        .collect();
+    let milestones = items
+        .iter()
+        .filter(|item| item.kind == "milestone")
+        .map(|item| CaseMilestoneView {
+            item: item.item.clone(),
+            state: item.state.clone(),
+        })
+        .collect();
+    Ok(CaseView {
+        id: instance.id.0.clone(),
+        case: case.to_string(),
+        state: format!("{:?}", instance.state()),
+        sequence: instance.history().len() as u64,
+        items,
+        milestones,
+        case_file: instance
+            .case_file
+            .items
+            .iter()
+            .filter_map(|(id, item)| item.value.clone().map(|value| (id.0.clone(), value)))
+            .collect(),
+    })
+}
+
+/// `POST /cases/{case}`: start the case (and seed its case file).
+pub fn start_case_on(ctx: &CaseContext<'_>, case: &str, body: &[u8]) -> Result<CaseView, AppError> {
+    authz::authorize(CaseVerb::StartCase, case, None, ctx.info)?;
+    let request: StartCaseRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        StartCaseRequest::default()
+    } else {
+        serde_json::from_slice(body)
+            .map_err(|error| AppError::bad_request(format!("start body: {error}")))?
+    };
+    let spec = authz::case_spec(case)
+        .ok_or_else(|| AppError::not_found(format!("case `{case}` is not embedded")))?;
+    if let Some(unknown) = request
+        .case_file
+        .keys()
+        .find(|name| !spec.case_file.contains(&name.as_str()))
+    {
+        return Err(AppError::validation(
+            format!("case `{case}` has no case-file item `{unknown}`"),
+            vec![crate::error::FieldError {
+                field: format!("case_file.{unknown}"),
+                message: format!("one of: {}", spec.case_file.join(", ")),
+            }],
+        ));
+    }
+    let definition = ctx
+        .runtime
+        .definitions()
+        .iter()
+        .find(|definition| definition.name == case)
+        .ok_or_else(|| AppError::not_found(format!("case `{case}` is not embedded")))?;
+    ctx.store
+        .upsert_definition(
+            ctx.info.organization_id,
+            case,
+            definition.version,
+            definition.definition_json,
+        )
+        .map_err(repo_error)?;
+    let id = Uuid::new_v4();
+    let (service, repository) =
+        ctx.executing_service(case, Some(ctx.stamp(CaseVerb::StartCase)))?;
+    // ATOMIC: the case starts and its case file is seeded IN MEMORY, then
+    // ONE create-style save persists it — a failing seed leaves no
+    // half-seeded case behind.
+    let engine = service.engine();
+    let now = Utc::now();
+    let (mut instance, _) = engine
+        .start(CaseId::new(id.to_string()), now)
+        .map_err(engine_error)?;
+    for (item, value) in request.case_file {
+        engine
+            .apply(
+                &mut instance,
+                CaseAction::CaseFileCreate(CaseFileItemId::new(item), Some(value)),
+                now,
+            )
+            .map_err(engine_error)?;
+    }
+    repository.save(&instance, None).map_err(repo_error)?;
+    view(ctx, case, &instance)
+}
+
+/// `GET /cases/{case}/{id}`.
+pub fn read_case_on(ctx: &CaseContext<'_>, case: &str, id: Uuid) -> Result<CaseView, AppError> {
+    authz::authorize(CaseVerb::ReadCase, case, None, ctx.info)?;
+    let instance = load(ctx, case, id)?;
+    view(ctx, case, &instance)
+}
+
+/// `GET /cases/{case}/{id}/history`.
+pub fn case_history_on(
+    ctx: &CaseContext<'_>,
+    case: &str,
+    id: Uuid,
+) -> Result<Vec<CaseHistoryEntry>, AppError> {
+    authz::authorize(CaseVerb::ReadHistory, case, None, ctx.info)?;
+    load(ctx, case, id)?;
+    Ok(ctx
+        .store
+        .history(ctx.info.organization_id, id)
+        .map_err(repo_error)?
+        .into_iter()
+        .map(|row| CaseHistoryEntry {
+            sequence: row.sequence,
+            event_type: row.event_type,
+            occurred_at: row.occurred_at.to_rfc3339(),
+            actor: row.actor,
+            action: row.action,
+            detail: row.detail,
+        })
+        .collect())
+}
+
+/// `GET /cases/worklist`: every enabled/active human task the caller may
+/// complete, across the organization's case instances.
+pub fn worklist_on(ctx: &CaseContext<'_>) -> Result<Vec<WorkItemView>, AppError> {
+    Ok(ctx
+        .store
+        .worklist(ctx.info.organization_id)
+        .map_err(repo_error)?
+        .into_iter()
+        .filter_map(|row| {
+            let spec = authz::item_spec(&row.case_name, &row.item)?;
+            let admitted = spec.human
+                && authz::authorize(CaseVerb::Complete, &row.case_name, Some(&row.item), ctx.info)
+                    .is_ok();
+            admitted.then(|| WorkItemView {
+                case: row.case_name.clone(),
+                case_id: row.instance_id.to_string(),
+                item: row.item.clone(),
+                instance_id: row.item_instance.clone(),
+                state: row.state.clone(),
+                performer: spec.performer.map(str::to_string),
+                claimed_by: row.claimed_by.clone(),
+            })
+        })
+        .collect())
+}
+
+/// `POST /cases/{case}/{id}/items/{item}/{action}`.
+pub fn item_action_on(
+    ctx: &CaseContext<'_>,
+    case: &str,
+    id: Uuid,
+    item: &str,
+    action: &str,
+) -> Result<CaseView, AppError> {
+    let verb = match action {
+        "claim" => CaseVerb::Claim,
+        "start" => CaseVerb::StartItem,
+        "complete" => CaseVerb::Complete,
+        "terminate" => CaseVerb::Terminate,
+        "activate" => CaseVerb::Activate,
+        other => {
+            return Err(AppError::not_found(format!(
+                "unknown case item action `{other}` — one of: claim, start, complete, \
+                 terminate, activate"
+            )));
+        }
+    };
+    authz::authorize(verb, case, Some(item), ctx.info)?;
+    let spec = authz::item_spec(case, item)
+        .ok_or_else(|| AppError::not_found(format!("case `{case}` declares no `{item}`")))?;
+    let instance = load(ctx, case, id)?;
+    let actor = ctx.actor();
+    let claims = ctx
+        .store
+        .claims(ctx.info.organization_id, id)
+        .map_err(repo_error)?;
+    let Some(target) = item_instance(&instance, item, &claims, &actor) else {
+        return Err(AppError::not_found(format!(
+            "plan item `{item}` has no instance in case `{id}` (a discretionary item \
+             is planned first)"
+        )));
+    };
+    if verb == CaseVerb::Claim {
+        if !spec.human {
+            return Err(AppError::conflict(format!(
+                "plan item `{item}` is not a human task — only human tasks are claimed"
+            )));
+        }
+        return match ctx
+            .store
+            .claim(ctx.info.organization_id, id, &target.0, &actor)
+            .map_err(repo_error)?
+        {
+            ClaimOutcome::Claimed => view(ctx, case, &instance),
+            ClaimOutcome::HeldBy(holder) => Err(AppError::conflict(format!(
+                "plan item `{item}` is claimed by `{holder}`"
+            ))),
+            ClaimOutcome::NotClaimable(state) => Err(AppError::conflict(format!(
+                "plan item `{item}` cannot be claimed from state `{state}`"
+            ))),
+            ClaimOutcome::Missing => Err(AppError::not_found(format!(
+                "plan item `{item}` has no stored row in case `{id}`"
+            ))),
+        };
+    }
+    // A human task another session has claimed cannot be started,
+    // completed or terminated by anyone else (409). An UNCLAIMED task may
+    // be acted on by any session the gate admits. Fast-fail here; the store
+    // re-checks inside the save transaction (`CaseStamp::claim_guard`,
+    // row-locked), so a claim racing this request cannot be bypassed.
+    let mut stamp = ctx.stamp(verb);
+    if spec.human {
+        if let Some(holder) = claims.get(&target.0).filter(|holder| **holder != actor) {
+            return Err(AppError::conflict(format!(
+                "plan item `{item}` is claimed by `{holder}`"
+            )));
+        }
+        stamp.claim_guard = Some(target.0.clone());
+    }
+    let engine_action = match verb {
+        CaseVerb::Complete => CaseAction::Complete(target),
+        CaseVerb::Terminate => CaseAction::Terminate(target),
+        _ => CaseAction::Start(target),
+    };
+    let updated = apply(ctx, case, id, stamp, engine_action)?;
+    view(ctx, case, &updated)
+}
+
+/// `POST /cases/{case}/{id}/discretionary/{item}/plan`.
+pub fn plan_discretionary_on(
+    ctx: &CaseContext<'_>,
+    case: &str,
+    id: Uuid,
+    item: &str,
+) -> Result<CaseView, AppError> {
+    authz::authorize(CaseVerb::Plan, case, Some(item), ctx.info)?;
+    let spec = authz::item_spec(case, item)
+        .ok_or_else(|| AppError::not_found(format!("case `{case}` declares no `{item}`")))?;
+    if !spec.discretionary {
+        return Err(AppError::not_found(format!(
+            "plan item `{item}` of case `{case}` is not discretionary"
+        )));
+    }
+    let instance = load(ctx, case, id)?;
+    let service = ctx
+        .runtime
+        .service_with(case, ctx.store.repository(ctx.info.organization_id, None))
+        .map_err(runtime_error)?;
+    let option = service
+        .engine()
+        .planning_options(&instance)
+        .map_err(engine_error)?
+        .into_iter()
+        .find(|option| option.definition.0 == item)
+        .ok_or_else(|| {
+            AppError::conflict(format!(
+                "discretionary item `{item}` cannot be planned now (its stage is not \
+                 active or an applicability rule is false)"
+            ))
+        })?;
+    let updated = apply(
+        ctx,
+        case,
+        id,
+        ctx.stamp(CaseVerb::Plan),
+        CaseAction::Plan {
+            item: option.item,
+            context: option.context,
+        },
+    )?;
+    view(ctx, case, &updated)
+}
+

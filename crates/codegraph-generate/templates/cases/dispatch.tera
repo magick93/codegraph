@@ -25,13 +25,16 @@
 //! The one remaining re-run window is a crash between the operation's
 //! commit and its outcome being stored (at-least-once).
 //!
-//! **Known gap — the principal (issue #877).** The operation runs as the
-//! case plane's SYSTEM session for the row's tenant (an API-key-shaped
-//! principal with no key id: tenancy-only scope policies, the actor-policy
-//! gates' API-key arm), NOT as the principal who launched the task. A case
-//! task can therefore run an operation its launcher could not call
-//! directly. Running ops as the launching principal lands with the
-//! actor-stamped case history (epic #872 B2) and its authorization plane.
+//! **The principal.** The operation runs AS the session that launched the
+//! task — the case route's stamped principal, recorded on the outbox row
+//! (`launcher_*`) — so its authorize fn, actor-policy gates and RLS scopes
+//! apply exactly as for the launcher: a launcher lacking the op's
+//! capability makes the task FAULT (403 → `FORBIDDEN`), never succeed.
+//! **Known gap (issue #877):** a task no acting session launched (an
+//! engine-only activation with no stamped save) runs as the case plane's
+//! SYSTEM session for the row's tenant (an API-key-shaped principal with no
+//! key id: tenancy-only scope policies, the actor-policy gates' API-key
+//! arm).
 //!
 //! The outbox is a system surface (no tenant RLS — the dispatcher drains
 //! every tenant); the operation and the settle run under the row's tenant
@@ -92,6 +95,9 @@ pub struct DispatchRow {
     pub claimed_at: DateTime<Utc>,
     /// The stored outcome of an operation that already committed.
     pub outcome: Option<TaskOutcome>,
+    /// The session that launched the task (`None` = the engine launched it
+    /// with no acting session — the system session runs it, #877).
+    pub launcher: Option<executor::TaskLauncher>,
 }
 
 /// How a dispatch ended.
@@ -286,7 +292,13 @@ async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &DispatchRow
             let verdict = match executor::operation_call(&case, &target) {
                 Ok(call) => executor::operation_verdict(
                     &target,
-                    super::operations::invoke(state, row.tenant_id, &target, call).await,
+                    super::operations::invoke(
+                        state,
+                        &executor::invocation_principal(row.tenant_id, row.launcher.as_ref()),
+                        &target,
+                        call,
+                    )
+                    .await,
                 ),
                 Err(reason) => {
                     OperationVerdict::Settle(faulted("CaseFileUnavailable", reason))

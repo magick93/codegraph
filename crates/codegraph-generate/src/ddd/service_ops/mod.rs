@@ -115,8 +115,11 @@ pub(crate) use transitions::dto_wire_key;
 pub(crate) use types::{FieldInfo, FieldKind, fields_for};
 pub(crate) use when_lower::{lower_invariant, rust_string_literal};
 
+// The case API gates (issue #874) read the same policy surface and the
+// same BaseJump role → actor mapping the service-op gates render from.
 #[cfg(test)]
-pub(crate) use policy::{API_KEY_ROLE, PolicySurface, render_authorize_fn};
+pub(crate) use policy::{API_KEY_ROLE, render_authorize_fn};
+pub(crate) use policy::{PolicySurface, basejump_role_actors};
 #[cfg(test)]
 pub(crate) use when_lower::{
     InjectedScope, lower_when_scoped, lower_when_to_rust, lower_when_to_rust_with_states,
@@ -135,7 +138,5 @@ use codegraph_naming::to_snake_case;
 
 #[cfg(test)]
 use execution::execution_for;
-#[cfg(test)]
-use policy::basejump_role_actors;
 #[cfg(test)]
 use routes::injected_guard_facts;
