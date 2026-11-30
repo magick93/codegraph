@@ -358,6 +358,7 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "lending_and_support_cases_load_and_start ... ok",
         "start_claim_complete_and_the_illegal_repeat ... ok",
         "a_session_without_the_capability_is_forbidden ... ok",
+        "a_conditional_only_grant_is_denied_fail_closed ... ok",
         "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
@@ -636,6 +637,24 @@ fn a_session_without_the_capability_is_forbidden() {
     let info = session("employee");
     let ctx = CaseContext { runtime: &runtime, store: &store, info: &info };
     assert_eq!(start_case_on(&ctx, "RefundDesk", b"").unwrap_err().status, StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn a_conditional_only_grant_is_denied_fail_closed() {
+    let runtime = CaseRuntime::new("postgres://unused").unwrap();
+    let store = Store::default();
+    // `manager` -> `Manager extends Agent`: it holds `RaiseRefund` only through
+    // Agent's `when`-guarded grant -- the gate cannot evaluate it (#877).
+    let info = session("manager");
+    let ctx = CaseContext { runtime: &runtime, store: &store, info: &info };
+    let denied = start_case_on(&ctx, "RefundDesk", b"").unwrap_err();
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert!(denied.message.contains("RaiseRefund"), "{}", denied.message);
+    assert!(
+        denied.message.contains("conditional grant (when) not evaluated by the case gate until #877"),
+        "{}",
+        denied.message
+    );
 }
 
 #[test]

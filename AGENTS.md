@@ -2864,10 +2864,18 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   `triage as Agent` role); read/history need participation (holds the case
   capability or performs a case role). `api_key_mode = "bypass"` (default):
   keys pass every gate (RLS still scopes); `"agent"`: keys hold the
-  agent-admitted permits and perform every case role. **Recorded v1
-  deviation**: per-grant `when` conditions are NOT evaluated (a case gate has
-  no record in scope) and `never_both` is not applied — the Cedar plane
-  (epic #872 C5/B5) replaces the body; the signature is the seam.
+  agent-admitted permits and perform every case role. **Fail closed**: only
+  an UNCONDITIONAL permit counts as held — a capability a role reaches only
+  through `when`-guarded grants is a 403 naming the capability and
+  "conditional grant (when) not evaluated by the case gate until #877" (a
+  case gate has no record to evaluate the condition over; the generated
+  `role_holds_conditionally` arms). **`never_both`** is a static check (the
+  service-op key-arm precedent): a role whose effective permit set (any
+  permit, conditional or not) holds both sides of a group touching the
+  requested capability is denied, naming the partner (`role_sod_partner`).
+  Per-instance history SoD and `when` evaluation are the Cedar plane's
+  (epic #872 C5/B5, #877); the signature is the seam. API-key bypass is
+  unchanged.
 - **The cases' `.actor` imports reach the graph**: `ingest_owned_cases`
   merges each owned case's `.actor` imports (`ifml_actor_import::
   resolve_actor_models` + the new `merge_actor_models`) and ingests them via
@@ -2911,7 +2919,10 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   enters on `ticket.create`) keeps start/read/worklist/404/history and names
   why the task legs are omitted. Under `api_key_mode = "agent"` a key not
   holding the case capability pins only the start 403.
-- **Gates**: `cargo test -p codegraph --test case_api_tests` (7, node-free:
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::authz` (3:
+  an unconditional permit is held, a conditional-only permit is not — the
+  #877 denial text rendered —, a `never_both` holder is denied while key
+  bypass stays) + `cargo test -p codegraph --test case_api_tests` (7, node-free:
   routes + server nest + error mapping, the gate's capability/performer
   resolution through `actorRef` + `extends`, the case policy reaching the
   graph, the claim/history store shape, OpenAPI registration, the hurl
@@ -2921,7 +2932,8 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   `scaffold/error.tera` envelope with an OpenAPI probe over the real
   handlers, and a scratch test drives start → activate → worklist → claim →
   start → complete → illegal repeat 409, another session's claim 409,
-  unknown instance/item/action 404, a capability 403, the start body's case
+  unknown instance/item/action 404, a capability 403, the fail-closed 403
+  for a manager holding `RaiseRefund` only via Agent's `when` grant, the start body's case
   file and discretionary planning over an in-memory store) + the in-crate
   `cases::spec`/`cases::hurl` KATs + `cases::tests` (the B1 byte-identity
   pins, re-pinned for the store/migration/module changes — see below).
@@ -2934,7 +2946,8 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   case-less model.
 - **Deferred**: a live Postgres/HTTP gate for the case routes (the compile
   pin drives the core over an in-memory store; the SQL is emission-pinned);
-  per-grant `when`/`never_both` in the case gate (Cedar, C5); the
+  evaluating per-grant `when` and per-instance history SoD in the case gate
+  (Cedar, C5/#877 — until then both fail closed / statically); the
   discretionary item's `authorized_roles` (the lowering emits none today);
   claim release/reassignment; paging the worklist.
 

@@ -10,9 +10,15 @@
 //!
 //! - a session role HOLDS a capability when the role's mapped actor (the
 //!   BaseJump convention, [`crate::ddd::service_ops::basejump_role_actors`])
-//!   carries an effective permit for it (`resolve_effective_permits`, forbid
-//!   wins). Per-grant `when` conditions are NOT evaluated — a case gate has
-//!   no record in scope; the Cedar plane (epic #872 C5/B5) replaces this.
+//!   carries an UNCONDITIONAL effective permit for it
+//!   (`resolve_effective_permits`, forbid wins). FAIL CLOSED: a capability
+//!   held only through permits carrying a grant `when` is NOT held — a case
+//!   gate has no record to evaluate it over, so it denies naming the
+//!   capability ("conditional grant (when) not evaluated by the case gate
+//!   until #877").
+//! - `never_both` (static, the service-op key-arm precedent): a role whose
+//!   effective permit set holds BOTH sides of a group that touches the
+//!   requested capability is denied. Per-instance history SoD is B5.
 //! - a session role PERFORMS a case role when its mapped actor IS the
 //!   role's bound actor (`Role.actorRef`) or extends it transitively; a role
 //!   with no binding is performed by every session.
@@ -48,8 +54,15 @@ pub const API_KEY_ROLE: &str = "api_key";
 pub struct CaseAuthzPlan {
     /// `api_key_mode = "bypass"` — key sessions pass every gate.
     pub bypass: bool,
-    /// `(session role, capability)` pairs, sorted.
+    /// `(session role, capability)` pairs held through an UNCONDITIONAL
+    /// permit, sorted.
     pub holds: Vec<(String, String)>,
+    /// `(session role, capability)` pairs held ONLY through `when`-guarded
+    /// permits (fail-closed: denied, named), sorted.
+    pub conditional: Vec<(String, String)>,
+    /// `(session role, capability, never_both partner)`: the role's
+    /// effective permits hold both sides of a `never_both` group, sorted.
+    pub conflicts: Vec<(String, String, String)>,
     /// `(session role, case, case role)` triples, sorted.
     pub performs: Vec<(String, String, String)>,
 }
@@ -60,10 +73,25 @@ impl CaseAuthzPlan {
         self.holds.iter().any(|(r, c)| r == role && c == capability)
     }
 
+    /// Whether `role` holds `capability` together with a `never_both`
+    /// partner.
+    pub fn role_conflicts(&self, role: &str, capability: &str) -> bool {
+        self.conflicts
+            .iter()
+            .any(|(r, c, _)| r == role && c == capability)
+    }
+
+    /// Whether `role` passes a gate requiring `capability` — the rendered
+    /// gate's own rule (unconditional hold, no `never_both` conflict).
+    pub fn role_admits(&self, role: &str, capability: &str) -> bool {
+        self.role_holds(role, capability) && !self.role_conflicts(role, capability)
+    }
+
     /// Whether an API-key session passes a gate requiring `capability`
     /// (the hurl planner's admission check — the rendered gate's own rule).
     pub fn api_key_admits(&self, capability: Option<&str>) -> bool {
-        self.bypass || capability.is_none_or(|capability| self.role_holds(API_KEY_ROLE, capability))
+        self.bypass
+            || capability.is_none_or(|capability| self.role_admits(API_KEY_ROLE, capability))
     }
 }
 
@@ -76,10 +104,30 @@ pub async fn case_authz_plan(
     let surface = PolicySurface::from_graph(db, authz).await?;
     let agent_mode = surface.as_ref().is_some_and(|surface| surface.agent_mode);
     let mut holds: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut conditional: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut conflicts: BTreeSet<(String, String, String)> = BTreeSet::new();
     if let Some(surface) = &surface {
         for (role, permits) in &surface.roles {
-            for capability in permits.keys() {
-                holds.insert((role.clone(), capability.clone()));
+            for (capability, whens) in permits {
+                // `None` = an unconditional permit; only `when`-guarded
+                // permits ⇒ not held (fail closed, #877 evaluates them).
+                if whens.iter().any(Option::is_none) {
+                    holds.insert((role.clone(), capability.clone()));
+                } else {
+                    conditional.insert((role.clone(), capability.clone()));
+                }
+            }
+            // Static `never_both`: the role's effective permit set (any
+            // permit, conditional or not) holding both sides of a group.
+            for group in &surface.never_both {
+                for capability in group.iter().filter(|c| permits.contains_key(*c)) {
+                    for partner in group
+                        .iter()
+                        .filter(|p| *p != capability && permits.contains_key(*p))
+                    {
+                        conflicts.insert((role.clone(), capability.clone(), partner.clone()));
+                    }
+                }
             }
         }
     }
@@ -132,6 +180,8 @@ pub async fn case_authz_plan(
     Ok(CaseAuthzPlan {
         bypass: !agent_mode,
         holds: holds.into_iter().collect(),
+        conditional: conditional.into_iter().collect(),
+        conflicts: conflicts.into_iter().collect(),
         performs: performs.into_iter().collect(),
     })
 }
@@ -140,6 +190,13 @@ pub async fn case_authz_plan(
 struct HoldArm<'a> {
     role: &'a str,
     capability: &'a str,
+}
+
+#[derive(Serialize)]
+struct ConflictArm<'a> {
+    role: &'a str,
+    capability: &'a str,
+    partner: &'a str,
 }
 
 #[derive(Serialize)]
@@ -153,6 +210,8 @@ struct PerformArm<'a> {
 struct AuthzContext<'a> {
     bypass: bool,
     holds: Vec<HoldArm<'a>>,
+    conditional: Vec<HoldArm<'a>>,
+    conflicts: Vec<ConflictArm<'a>>,
     performs: Vec<PerformArm<'a>>,
     cases: &'a [CaseSpec],
 }
@@ -170,6 +229,20 @@ pub fn case_authz_module(
             .iter()
             .map(|(role, capability)| HoldArm { role, capability })
             .collect(),
+        conditional: plan
+            .conditional
+            .iter()
+            .map(|(role, capability)| HoldArm { role, capability })
+            .collect(),
+        conflicts: plan
+            .conflicts
+            .iter()
+            .map(|(role, capability, partner)| ConflictArm {
+                role,
+                capability,
+                partner,
+            })
+            .collect(),
         performs: plan
             .performs
             .iter()
@@ -182,4 +255,140 @@ pub fn case_authz_module(
         cases,
     };
     crate::output::render_template(tera, AUTHZ_TEMPLATE, &context)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cases::spec::{CaseItemSpec, CaseRoleSpec};
+    use codegraph_core::traits::GraphIngestor;
+    use codegraph_core::types::{
+        ActorNode, ActorPolicyModel, ActorPolicyNode, CapabilityNode, GrantEdge, GrantSessionKind,
+        NeverBothGroup,
+    };
+
+    /// `Owner` holds `Approve` unconditionally and `Raise` only under a
+    /// `when`; `Member` holds both `Prepare` and `Approve`, which are
+    /// `never_both`.
+    async fn engine() -> codegraph_core::mock::MockEngine {
+        let actor = |name: &str| ActorNode {
+            name: name.into(),
+            kind: Some("human".into()),
+            extends: None,
+            block: None,
+        };
+        let grant = |actor: &str, capability: &str, when: Option<&str>| GrantEdge {
+            actor: actor.into(),
+            capability: capability.into(),
+            effect: "permit".into(),
+            when: when.map(str::to_string),
+            obligations: vec![],
+            expr_json: None,
+            session_kind: GrantSessionKind::Any,
+        };
+        let engine = codegraph_core::mock::MockEngine::builder().build();
+        engine
+            .ingest_actor_policy(&ActorPolicyModel {
+                actors: vec![actor("Owner"), actor("Member")],
+                capabilities: ["Approve", "Raise", "Prepare"]
+                    .into_iter()
+                    .map(|name| CapabilityNode {
+                        name: name.into(),
+                        class: "Ticket".into(),
+                        block: None,
+                    })
+                    .collect(),
+                grants: vec![
+                    grant("Owner", "Approve", None),
+                    grant("Owner", "Raise", Some("amount > 0")),
+                    grant("Member", "Approve", None),
+                    grant("Member", "Prepare", None),
+                ],
+                policy: ActorPolicyNode {
+                    blocks: vec![],
+                    never_both: vec![NeverBothGroup {
+                        capabilities: vec!["Prepare".into(), "Approve".into()],
+                    }],
+                    purposes: vec![],
+                    delegations: vec![],
+                },
+            })
+            .await
+            .unwrap();
+        engine
+    }
+
+    fn specs() -> Vec<CaseSpec> {
+        vec![CaseSpec {
+            name: "Desk".into(),
+            module: "desk".into(),
+            requires: Some("Approve".into()),
+            roles: vec![CaseRoleSpec {
+                name: "clerk".into(),
+                actor: None,
+            }],
+            case_file: vec![],
+            items: vec![CaseItemSpec {
+                item: "Refund".into(),
+                kind: "task".into(),
+                human: true,
+                performer: Some("clerk".into()),
+                requires: Some("Raise".into()),
+                discretionary: false,
+            }],
+        }]
+    }
+
+    fn bypass() -> crate::profile::ApiKeyAuthz {
+        crate::profile::ApiKeyAuthz {
+            mode: crate::profile::ApiKeyMode::Bypass,
+            unmodified_grants: GrantSessionKind::Any,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unconditional_permit_is_held() {
+        let plan = case_authz_plan(&engine().await, bypass(), &specs())
+            .await
+            .unwrap();
+        assert!(plan.role_admits("owner", "Approve"));
+    }
+
+    #[tokio::test]
+    async fn a_conditional_only_permit_is_not_held() {
+        let plan = case_authz_plan(&engine().await, bypass(), &specs())
+            .await
+            .unwrap();
+        assert!(!plan.role_holds("owner", "Raise"));
+        assert!(!plan.role_admits("owner", "Raise"));
+        assert!(
+            plan.conditional
+                .contains(&("owner".to_string(), "Raise".to_string()))
+        );
+        let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
+        let module = case_authz_module(&tera, &plan, &specs()).unwrap();
+        assert!(module.contains("pub fn role_holds_conditionally("));
+        assert!(module.contains("(\"owner\", \"Raise\")"));
+        assert!(
+            module.contains("conditional grant (when) not evaluated by the case gate until #877")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_never_both_holder_is_denied() {
+        let plan = case_authz_plan(&engine().await, bypass(), &specs())
+            .await
+            .unwrap();
+        // `member` holds `Approve` unconditionally, but also `Prepare`.
+        assert!(plan.role_holds("member", "Approve"));
+        assert!(plan.role_conflicts("member", "Approve"));
+        assert!(!plan.role_admits("member", "Approve"));
+        let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
+        let module = case_authz_module(&tera, &plan, &specs()).unwrap();
+        assert!(module.contains("(\"member\", \"Approve\") => Some(\"Prepare\"),"));
+        assert!(module.contains("separation of duties: role `{role}` holds `{partner}`"));
+        // Bypass stays: API-key sessions pass every gate.
+        assert!(module.contains("pub const API_KEY_BYPASS: bool = true;"));
+        assert!(plan.api_key_admits(Some("Approve")));
+    }
 }

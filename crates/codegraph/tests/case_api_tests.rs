@@ -213,6 +213,13 @@ async fn the_gate_resolves_capabilities_and_performer_roles_through_the_actor_po
     // `ResolveTicket`; nobody in the support policy holds
     // `RaiseRefund` without `Agent` (the never_both side).
     assert!(authz.contains("(\"manager\", \"ResolveTicket\")"));
+    // Fail closed: `Manager extends Agent` reaches `RaiseRefund` only through
+    // Agent's `when`-guarded grant -- a conditional arm, never a held one.
+    let conditional = &authz[authz.find("pub fn role_holds_conditionally(").unwrap()..];
+    assert!(conditional.contains("(\"manager\", \"RaiseRefund\")"));
+    let held = &authz
+        [authz.find("pub fn role_holds(").unwrap()..authz.find("pub fn role_performs(").unwrap()];
+    assert!(!held.contains("(\"manager\", \"RaiseRefund\")"));
     // Performer roles resolve through `Role.actorRef` and `extends`:
     // `Manager extends Agent`, so a manager performs `triage` (bound to
     // `Agent`) as well as `escalation` (bound to `Manager`).

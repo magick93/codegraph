@@ -6,8 +6,12 @@
 //! actor policy the cases' `.actor` imports declare:
 //!
 //! - a session role HOLDS a capability when its mapped actor carries an
-//!   effective permit for it (forbid wins). Per-grant `when` conditions are
-//!   not evaluated here — a case gate has no record in scope.
+//!   UNCONDITIONAL effective permit for it (forbid wins). FAIL CLOSED: a
+//!   capability held only through `when`-guarded grants is denied, named —
+//!   a case gate has no record to evaluate the condition over (#877).
+//! - `never_both`: a role whose effective permits hold both sides of a group
+//!   touching the requested capability is denied (static separation of
+//!   duties; per-instance history SoD is the Cedar plane's).
 //! - a session role PERFORMS a case role when its mapped actor is the role's
 //!   bound actor or extends it; an unbound role is performed by everyone.
 {% if bypass %}//! - API-key sessions pass every gate (`api_key_mode = "bypass"`; RLS
@@ -149,11 +153,55 @@ pub fn role_performs(role: &str, case: &str, case_role: &str) -> bool {
     )
 {% endif %}}
 
+/// Whether the session role holds `capability` ONLY through `when`-guarded
+/// grants (never evaluated here — fail closed until #877).
+pub fn role_holds_conditionally(role: &str, capability: &str) -> bool {
+{% if conditional | length == 0 %}    let _ = (role, capability);
+    false
+{% else %}    matches!(
+        (role, capability),
+        {% for arm in conditional %}("{{ arm.role }}", "{{ arm.capability }}"){% if not loop.last %}
+            | {% endif %}{% endfor %}
+    )
+{% endif %}}
+
+/// The `never_both` partner the session role also holds beside
+/// `capability`, if any (static separation of duties).
+pub fn role_sod_partner(role: &str, capability: &str) -> Option<&'static str> {
+{% if conflicts | length == 0 %}    let _ = (role, capability);
+    None
+{% else %}    match (role, capability) {
+{% for arm in conflicts %}        ("{{ arm.role }}", "{{ arm.capability }}") => Some("{{ arm.partner }}"),
+{% endfor %}        _ => None,
+    }
+{% endif %}}
+
 /// Whether API-key sessions pass every gate (`api_key_mode = "bypass"`).
 pub const API_KEY_BYPASS: bool = {{ bypass }};
 
-fn holds(role: &str, capability: Option<&str>) -> bool {
-    capability.is_none_or(|capability| role_holds(role, capability))
+/// The capability gate: `Ok` when no capability is required or the role
+/// holds it unconditionally without a `never_both` conflict; otherwise the
+/// denial reason, naming the capability.
+fn capability_gate(role: &str, capability: Option<&str>) -> Result<(), String> {
+    let Some(capability) = capability else {
+        return Ok(());
+    };
+    if let Some(partner) = role_sod_partner(role, capability) {
+        return Err(format!(
+            "separation of duties: role `{role}` holds `{partner}`, which is `never_both` \
+             with `{capability}`"
+        ));
+    }
+    if role_holds(role, capability) {
+        return Ok(());
+    }
+    if role_holds_conditionally(role, capability) {
+        return Err(format!(
+            "capability `{capability}` is held only through a conditional grant (when) — \
+             conditional grant (when) not evaluated by the case gate until #877"
+        ));
+    }
+    Err(format!("capability `{capability}` required"))
 }
 
 /// Whether the session takes part in the case: it holds the case's
@@ -162,7 +210,9 @@ fn holds(role: &str, capability: Option<&str>) -> bool {
 fn participates(role: &str, spec: &CaseSpec) -> bool {
     let gated = spec.requires.is_some() || !spec.roles.is_empty();
     !gated
-        || spec.requires.is_some_and(|capability| role_holds(role, capability))
+        || spec
+            .requires
+            .is_some_and(|capability| capability_gate(role, Some(capability)).is_ok())
         || spec
             .roles
             .iter()
@@ -208,16 +258,8 @@ pub fn authorize(
     }
     match verb {
         CaseVerb::StartCase => {
-            if !holds(role, spec.requires) {
-                return Err(denied(
-                    verb,
-                    case,
-                    None,
-                    format!(
-                        "capability `{}` required",
-                        spec.requires.unwrap_or_default()
-                    ),
-                ));
+            if let Err(why) = capability_gate(role, spec.requires) {
+                return Err(denied(verb, case, None, why));
             }
         }
         CaseVerb::ReadCase | CaseVerb::ReadHistory => {
@@ -262,16 +304,8 @@ pub fn authorize(
                         .to_string(),
                 ));
             }
-            if !holds(role, item_spec.requires) {
-                return Err(denied(
-                    verb,
-                    case,
-                    item,
-                    format!(
-                        "capability `{}` required",
-                        item_spec.requires.unwrap_or_default()
-                    ),
-                ));
+            if let Err(why) = capability_gate(role, item_spec.requires) {
+                return Err(denied(verb, case, item, why));
             }
         }
     }
