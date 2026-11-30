@@ -2939,11 +2939,11 @@ its owning design.
     route-level `require_permission` layer (`router.tera` adds no
     `.guard(...)` to `/actions/{op}`): the authorize fn inside `{op}_exec`
     is their whole gate, so nothing route-level is skipped by the in-process
-    call. **Known gap (#877):** a task with no launcher anywhere in its
-    chain (an engine-only activation with no stamped save, e.g. future
-    timers) runs as the case plane's SYSTEM session (an API-key-shaped
-    principal with a nil key id — tenancy-only scope policies; the
-    actor-policy gates' API-key arm).
+    call. A task with no launcher anywhere in its chain (an engine-only
+    activation with no stamped save, e.g. future timers) runs as the case
+    plane's SYSTEM principal — since #877 only through its enumerated Cedar
+    permits (see "Cedar case authorization"): a capability-gated operation
+    faults `SYSTEM_FORBIDDEN` instead of riding the API-key arm.
   - **Throws → Fault**: a failed call whose envelope code is in the op's
     `throws` (prelude `NOT_FOUND`/`CONFLICT`, declared variants via
     `ddd::errors::declared_error_defs`) faults the task with the DECLARED
@@ -3082,16 +3082,11 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   keys pass every gate (RLS still scopes); `"agent"`: keys hold the
   agent-admitted permits and perform every case role. **Fail closed**: only
   an UNCONDITIONAL permit counts as held — a capability a role reaches only
-  through `when`-guarded grants is a 403 naming the capability and
-  "conditional grant (when) not evaluated by the case gate until #877" (a
-  case gate has no record to evaluate the condition over; the generated
-  `role_holds_conditionally` arms). **`never_both`** is a static check (the
-  service-op key-arm precedent): a role whose effective permit set (any
-  permit, conditional or not) holds both sides of a group touching the
-  requested capability is denied, naming the partner (`role_sod_partner`).
-  Per-instance history SoD and `when` evaluation are the Cedar plane's
-  (epic #872 C5/B5, #877); the signature is the seam. API-key bypass is
-  unchanged.
+  through `when`-guarded grants was a 403 in B2. **Superseded by #877**:
+  the body is now Cedar (see "Cedar case authorization" below) — grant
+  `when`s evaluate over the case file, `never_both` is enforced statically
+  AND per instance from the sentry history; `authorize` gained a `facts:
+  &CaseFacts` argument. API-key bypass is unchanged.
 - **The cases' `.actor` imports reach the graph**: `ingest_owned_cases`
   merges each owned case's `.actor` imports (`ifml_actor_import::
   resolve_actor_models` + the new `merge_actor_models`) and ingests them via
@@ -3202,15 +3197,139 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   case-less model.
 - **Deferred**: a live Postgres/HTTP gate for the case routes (the compile
   pin drives the core over an in-memory store; the SQL is emission-pinned);
-  evaluating per-grant `when` and per-instance history SoD in the case gate
-  (Cedar, C5/#877 — until then both fail closed / statically); the
-  discretionary item's `authorized_roles` (the lowering emits none today);
+  the discretionary item's `authorized_roles` (the lowering emits none today);
   claim release/reassignment; paging the worklist; `platform.case_definition`
   is a GLOBAL upsert (keyed by case name, not tenant — the embedded
   definitions are identical across tenants, but the row is written by every
   start; a per-deployment seed is the follow-up); the hurl case band numbers
   `70 + index` with no collision check against hand-authored contracts or a
   case count past 19 (the `80_`/`90_` hand-authored precedent).
+
+### Cedar case authorization (issue #877, epic #872 C5)
+
+The case gate (`cases::authz::authorize`, the B2 seam) is now evaluated by
+the REAL Cedar engine: the generated app links `cedar-policy = "4"` (emitted
+Cargo, gated on cases) and embeds `src/cases/policies.cedar`, parsed once and
+validated at boot (`CaseRuntime::new` → `authz::validate_policies`, fail
+fast — `CaseRuntimeError::Policies`). The policy file has two layers:
+
+- **The actor policy, upstream's lowering.** At ingest
+  (`cmmn_ingest::owned_case_cedar`) every `.actor` the owned cases import is
+  lowered through `phero_backend_cedar::generate(&ActorModel,
+  &domains_model)` — the ONE upstream Cedar lowering — and the `<Block>.cedar`
+  text rides `CaseModelGraph.cedar_policies` (one per block, first wins);
+  generation splices it verbatim. **`GRAPH_FORMAT_VERSION` 19 → 20** (a warm
+  pre-#877 cache would carry no policy set and every capability would deny;
+  artifact kit fixture `graph_document_v20.md`). An upstream refusal (a
+  session-kind grant, a `when` outside Cedar's decidable subset) rides
+  `CaseModelGraph.cedar_refusal` and is a HARD pre-generation error
+  (`ValidationPass::check_case_authorization`, check `case_authorization`;
+  the generator refuses too) — never a policy-less gate.
+- **The case-action policies, codegraph's.** Upstream has no case-level
+  Cedar (it knows actors and capabilities, not CMMN verbs), so codegraph
+  emits them behind ONE function, `cases::cedar::case_action_policies`
+  (namespace `Cases`): per case verb (`start_case`, `read`, `history`, and the
+  item verbs `claim`/`start`/`complete`/`terminate`/`activate`/`plan`) a
+  permit naming the actor types that perform the item's role (`Role.actorRef`
+  + every `extends` descendant — upstream's exact-type `is` convention),
+  guarded by `context.held.contains(<requires>)`; participation permits for
+  performer-less items and reads (a case role, or the case capability);
+  static `never_both` forbids over `context.granted`; per-instance
+  `never_both` forbids over `context.completed`; and the System principal's
+  enumerated permits. Every forbid carries an `@reason` annotation the gate
+  returns as the 403 message.
+
+**The decision** (`authz::decide`, the generated `authz/decide.tera`): a
+session evaluates as the Cedar actor types its BaseJump role maps to
+(`basejump_role_actors`; a role mapping to none is a plain `Cases::Session`,
+which only unscoped permits admit). (1) For each capability the target
+requires, the session HOLDS it when some type is permitted
+`Block::Action::"<Capability>"` on the **bound record** — the ONE case-file
+item whose type is the capability's class (`RECORDS`), its JSON value's
+booleans/integers/strings as the resource's attributes. Grant `when`
+guards are therefore real Cedar conditions over the case file
+(`permit RaiseRefund when (refundCents > 0 && refundCents <= 5000)` admits a
+start seeding a ticket with `refundCents: 100`, denies `0`/`6000`). **Fail
+closed**: an absent record, a missing or non-primitive attribute (a
+fractional number), a class binding 0 or 2+ case-file items — the condition
+errors, and ANY evaluation error denies (Cedar skips erroring policies, which
+would fail OPEN for a forbid). (2) The case-action request runs with
+`context = { held, granted, completed }`. The start gate reads the START
+BODY's case file; reads and item verbs read the loaded instance (the routes
+now load before authorizing — `authz::targets` keeps the unknown case/item
+404 first).
+
+**Per-instance separation of duties.** `CaseFacts::of_instance` reads the
+instance's `case_sentry_history`: the `CaseStarted` row stamped with the
+acting session contributes the case's `requires` (opening a refund desk IS
+raising the refund, CM3), and every `PlanItemCompleted` row stamped with it
+contributes the item's `acts_with` — its `requires` plus the bound
+operation's declared capabilities (`OperationBinding.capabilities`, so a
+service task's launcher EXERCISED the op's capability).
+`never_both { RaiseRefund, ApproveRefund }` ⇒ the session that started the
+refund desk (or whose launch completed a `capability RaiseRefund`
+operation) cannot claim/start/complete `ApproveRefund` on the same case;
+another session can.
+A cascade a session's action caused is attributed to it. The static B2
+check stays (a session holding both sides is denied, now as a Cedar forbid).
+The worklist evaluates each row with its instance's facts (loaded once per
+instance).
+
+**The System principal** (`Cases::System::"case-runtime"`) is the authority
+a task runs with when no acting session launched it (B3's launcher-less
+dispatch, B4's aggregate-triggered case-file updates). It is NOT a bypass:
+`authz::authorize_system(SystemAction, case, target)` admits only the
+generated permits — `invoke` on a bound task whose operation declares NO
+capability (decision tasks included), `settle` on every bound task,
+`case_file_update` on the case-file items a design references by identity.
+A capability-gated operation is never the System's (it holds no actor
+capability): the dispatcher checks `invoke` before calling and faults the
+task `SYSTEM_FORBIDDEN` naming the capability; every other action is Cedar's
+default deny, named. The B3 outbox `SECURITY DEFINER` revokes are unchanged.
+B4's consumer must call `authorize_system(SystemAction::CaseFileUpdate, …)`
+before applying an update (the permit set is generated here).
+
+**`api_key_mode`** keeps the B2 semantics: `"bypass"` (default) — key
+sessions pass every case gate, per-instance SoD included (RLS still
+scopes); `"agent"` — keys evaluate as every actor type whose grants admit
+agent sessions (the union, as before), their static `never_both` set is the
+union of those grants. Session-kind grants (`permit human X`) are refused by
+upstream's Cedar lowering, so `unmodified_grants` only decides whether human
+roles / agent keys get actor types at all.
+
+- **hurl**: under `api_key_mode = "agent"` an item whose capability the key
+  provably cannot hold (no grant at all, or a `never_both` conflict — never a
+  conditional grant, whose `when` might hold) pins a deterministic
+  `COMPLETE … 403` leg (`CaseAuthzPlan::api_key_denied`); the start-denial
+  leg stays.
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::` (the Cedar
+  emitter KATs in `cases::cedar` — performer permits, static + per-instance
+  forbids, the enumerated System principal, the capability-gated op refusal
+  — plus the hurl 403 KAT and the re-pinned module hash) +
+  `cargo test -p codegraph --test case_api_tests` (the generated
+  `authz.rs`/`policies.cedar`/Cargo pins, agent mode) +
+  `--test case_runtime_compile_tests` (the #551 pin, extended: the scratch
+  crate links the REAL `cedar-policy` and `tests/cedar_authz.rs` evaluates
+  the emitted policy set — an unheld capability, the wrong role, a `when`
+  false / unevaluable, static SoD, SoD across the instance history, and a
+  System action not permitted all 403/refuse; their admitted twins pass).
+- **Re-pin**: `cases::tests::templates_render_the_pre_split_bytes` — module
+  hash only (`Policies` variant + the boot validation); repository and
+  migration byte-identical.
+- **Upstream gaps (named, not guessed)**: `phero_backend_cedar` has no
+  case-level Cedar (case verbs, role performance, `never_both` — which it
+  degrades to a comment — or a system principal); codegraph emits those
+  behind `case_action_policies`. Session-kind grants are refused upstream
+  (pherolang#181 part B), so a `.actor` carrying one makes the case plane a
+  named generation refusal. Cedar has no decimals in upstream's attribute
+  mapping: fractional case-file numbers are left out of the record (fail
+  closed).
+- **Deferred**: a role mapping that reaches every actor (BaseJump maps only
+  owner/member/manager/employee — `Finance` is reachable by no JWT role in
+  the support fixture, so the SoD/role legs are pinned at the gate, not over
+  HTTP); a live Postgres/HTTP gate for the Cedar plane; Cedar schema
+  validation of the policy set (upstream emits `<Block>.cedarschema.json`;
+  the gate evaluates schema-less).
 
 ## Namespaces as first-class citizens (issue #267)
 
@@ -6169,8 +6288,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `19` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v19.md`.
+  `20` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v20.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -6184,7 +6303,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 20` while the constant is 19), NOT derived from
+  (`formatVersion 21` while the constant is 20), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -6214,7 +6333,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   17→18 artifact-owned cases (the `CaseModelGraph` keyed by the owning
   `.ddd` and its CM1–CM4/CM7 mirror fields, epic #872 B1), 18→19 the
   case executor's embedded `.dmn` decision models + decision-task
-  inputs/outputs (#875) —
+  inputs/outputs (#875), 19→20 the cases' Cedar policy sets
+  (`cedar_policies` + `cedar_refusal` on the `CaseModelGraph`, #877) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -6223,7 +6343,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v19 / storage gen 2)` when the
+  (inputs hash …, N nodes; graph format v20 / storage gen 2)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.

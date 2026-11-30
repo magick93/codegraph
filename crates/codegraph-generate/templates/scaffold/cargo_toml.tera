@@ -77,7 +77,10 @@ anyhow = "1"{% endif %}{% if has_cases %}
 cmmn-core = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "4482fed2d14cb6db31822abe911d9fbbbebbfb80" }
 cmmn-json = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "4482fed2d14cb6db31822abe911d9fbbbebbfb80" }
 cmmn-engine = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "4482fed2d14cb6db31822abe911d9fbbbebbfb80" }
-postgres = { version = "0.19", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }{% if has_case_decisions %}
+postgres = { version = "0.19", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
+# Cedar case authorization (issue #877, epic #872 C5): the generated gate
+# evaluates the embedded `src/cases/policies.cedar` with the real engine.
+cedar-policy = "4"{% if has_case_decisions %}
 # Case decision tasks (issue #875): the embedded `.dmn` models evaluate
 # through pherolang's DecisionEngine over the dsntk fork it pins.
 phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }

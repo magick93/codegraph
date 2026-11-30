@@ -24,10 +24,11 @@ use std::path::{Path, PathBuf};
 use codegraph_core::traits::GraphIngestor;
 use codegraph_core::types::{
     CASE_PLAN_ITEM_MILESTONE, CASE_PLAN_ITEM_SERVICE, CASE_PLAN_ITEM_STAGE, CASE_PLAN_ITEM_TASK,
-    CaseActorRefNode, CaseCapabilityRefNode, CaseCriterionNode, CaseDecisionModelNode,
-    CaseDecisionRefNode, CaseDecisionTableNode, CaseDesignImportNode, CaseEventRefNode,
-    CaseFileDesignNode, CaseFileItemNode, CaseModelGraph, CaseNode, CaseOnPartNode,
-    CaseOperationRefNode, CasePlanItemNode, CaseRoleNode, CaseSubscriptionNode, fnv1a64_hex,
+    CaseActorRefNode, CaseCapabilityRefNode, CaseCedarPolicyNode, CaseCriterionNode,
+    CaseDecisionModelNode, CaseDecisionRefNode, CaseDecisionTableNode, CaseDesignImportNode,
+    CaseEventRefNode, CaseFileDesignNode, CaseFileItemNode, CaseModelGraph, CaseNode,
+    CaseOnPartNode, CaseOperationRefNode, CasePlanItemNode, CaseRoleNode, CaseSubscriptionNode,
+    fnv1a64_hex,
 };
 use phero_ir::cmmn::{CaseDef, Criterion, OnPart, PlanItemKind};
 use phero_ir::ddd::DddModel;
@@ -201,7 +202,64 @@ pub fn owned_case_graph(compiled: &DddCompiled) -> Result<Option<CaseModelGraph>
             file: compiled.path.clone(),
             reason: e.to_string(),
         })?;
-    case_model_to_graph(compiled, model, &definitions).map(Some)
+    let mut graph = case_model_to_graph(compiled, model, &definitions)?;
+    let (policies, refusal) = owned_case_cedar(compiled, domains);
+    graph.cedar_policies = policies;
+    graph.cedar_refusal = refusal;
+    Ok(Some(graph))
+}
+
+/// The Cedar policy sets of every `.actor` policy the design's owned cases
+/// import (issue #877, epic #872 C5), through the ONE upstream lowering
+/// (`phero_backend_cedar::generate`) over the compiled actor model and the
+/// design's domain model. One set per `actors` block (the first import of a
+/// repeated block wins). An upstream refusal (a session-kind grant, a
+/// `when` outside Cedar's decidable subset) is returned NAMED — the
+/// generator refuses the case plane rather than emitting a policy-less
+/// gate. An unreadable `.actor` already warned through the policy import
+/// contract (`ifml_actor_import`).
+pub fn owned_case_cedar(
+    compiled: &DddCompiled,
+    domains: &phero_ir::Model,
+) -> (Vec<CaseCedarPolicyNode>, Option<String>) {
+    let mut policies: Vec<CaseCedarPolicyNode> = Vec::new();
+    for (case_path, case_source) in &compiled.case_sources {
+        let case_dir = parent_dir(Path::new(case_path)).to_path_buf();
+        let imports: Vec<String> = scan_case_imports(case_source)
+            .into_iter()
+            .filter(|import| import.path.ends_with(".actor"))
+            .map(|import| import.path)
+            .collect();
+        if imports.is_empty() {
+            continue;
+        }
+        for actors in crate::ifml_actor_import::resolve_actor_models(&imports, &case_dir) {
+            let files = match phero_backend_cedar::generate(&actors, domains) {
+                Ok(files) => files,
+                Err(error) => {
+                    return (
+                        policies,
+                        Some(format!(
+                            "the Cedar lowering of `{case_path}`'s actor policy refused it: \
+                             {error:#}"
+                        )),
+                    );
+                }
+            };
+            for block in &actors.blocks {
+                if policies.iter().any(|known| known.block == block.name) {
+                    continue;
+                }
+                if let Some(text) = files.get(&format!("{}.cedar", block.name)) {
+                    policies.push(CaseCedarPolicyNode {
+                        block: block.name.clone(),
+                        policies: text.clone(),
+                    });
+                }
+            }
+        }
+    }
+    (policies, None)
 }
 
 /// Convert a design's owned cases (plus their lowered definitions) into the
@@ -272,6 +330,8 @@ pub fn case_model_to_graph(
         source_path: compiled.path.clone(),
         cases,
         decision_models,
+        cedar_policies: Vec::new(),
+        cedar_refusal: None,
     })
 }
 

@@ -145,6 +145,8 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         "repository.rs",
         "pool.rs",
         "authz.rs",
+        // The Cedar policy set the gate embeds (issue #877).
+        "policies.cedar",
         "store.rs",
         "routes.rs",
         "executor.rs",
@@ -254,6 +256,7 @@ pub struct ApiKeyInfo {
              tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"time\"] }}\n\
              axum = \"0.8\"\n\
              utoipa = {{ version = \"6\", features = [\"axum_extras\", \"chrono\", \"uuid\"] }}\n\
+             cedar-policy = \"4\"\n\
              phero-ir = {{ git = \"https://github.com/yestechgroup/pherolang.git\", rev = \"{PHERO_REV}\" }}\n\
              phero-backend-dmn = {{ git = \"https://github.com/yestechgroup/pherolang.git\", rev = \"{PHERO_REV}\" }}\n"
         ),
@@ -277,6 +280,13 @@ pub struct ApiKeyInfo {
     )
     .unwrap();
     std::fs::write(root.path().join("tests/case_api.rs"), CASE_API_TEST).unwrap();
+    // The Cedar case gate over the real engine (issue #877): every denied
+    // path and its admitted twin.
+    std::fs::copy(
+        fixture_dir().join("cedar_authz.rs"),
+        root.path().join("tests/cedar_authz.rs"),
+    )
+    .unwrap();
     std::fs::write(
         root.path().join("tests/start_cases.rs"),
         r#"//! The generated-project contract (issue #873): the embedded `lending`
@@ -404,9 +414,16 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "lending_and_support_cases_load_and_start ... ok",
         "start_claim_complete_and_the_illegal_repeat ... ok",
         "a_session_without_the_capability_is_forbidden ... ok",
-        "a_conditional_only_grant_is_denied_fail_closed ... ok",
+        "a_conditional_grant_is_evaluated_over_the_start_case_file ... ok",
         "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
-        "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
+        // The Cedar plane (issue #877), evaluated by the real engine.
+        "the_embedded_policy_set_parses_and_carries_both_layers ... ok",
+        "an_unheld_capability_is_denied ... ok",
+        "a_grant_when_is_evaluated_over_the_bound_record ... ok",
+        "the_wrong_role_is_denied ... ok",
+        "never_both_denies_a_session_holding_both_sides ... ok",
+        "separation_of_duties_is_enforced_across_the_instance_history ... ok",
+        "the_system_principal_has_only_its_enumerated_permits ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }
@@ -689,21 +706,26 @@ fn a_session_without_the_capability_is_forbidden() {
 }
 
 #[test]
-fn a_conditional_only_grant_is_denied_fail_closed() {
+fn a_conditional_grant_is_evaluated_over_the_start_case_file() {
     let runtime = CaseRuntime::new("postgres://unused").unwrap();
     let store = Store::default();
-    // `manager` -> `Manager extends Agent`: it holds `RaiseRefund` only through
-    // Agent's `when`-guarded grant -- the gate cannot evaluate it (#877).
+    // `manager` -> `Manager extends Agent`: it holds `RaiseRefund` through
+    // Agent's `when (refundCents > 0 && refundCents <= 5000)` grant, which
+    // the Cedar gate evaluates over the seeded ticket (#877).
     let info = session("manager");
     let ctx = CaseContext { runtime: &runtime, store: &store, info: &info };
+    // No ticket: nothing to evaluate the condition over -- fail closed.
     let denied = start_case_on(&ctx, "RefundDesk", b"").unwrap_err();
     assert_eq!(denied.status, StatusCode::FORBIDDEN);
     assert!(denied.message.contains("RaiseRefund"), "{}", denied.message);
-    assert!(
-        denied.message.contains("conditional grant (when) not evaluated by the case gate until #877"),
-        "{}",
-        denied.message
-    );
+    assert!(denied.message.contains("conditional grant (when)"), "{}", denied.message);
+    // The condition is false over the seeded ticket.
+    let zero = br#"{"case_file": {"ticket": {"ticketNo": "T-0", "title": "Broken", "internal": false, "refundCents": 0, "state": "open", "needsRefund": false}}}"#;
+    assert_eq!(start_case_on(&ctx, "RefundDesk", zero).unwrap_err().status, StatusCode::FORBIDDEN);
+    // ...and true.
+    let body = br#"{"case_file": {"ticket": {"ticketNo": "T-1", "title": "Broken", "internal": false, "refundCents": 100, "state": "open", "needsRefund": true}}}"#;
+    let started = start_case_on(&ctx, "RefundDesk", body).expect("the grant's condition holds");
+    assert_eq!(started.state, "Active");
 }
 
 #[test]

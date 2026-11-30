@@ -881,6 +881,7 @@ dependencies = [
  "hotpath",
  "insta",
  "pathdiff",
+ "phero-backend-cedar",
  "phero-backend-cmmn",
  "phero-backend-common",
  "phero-driver",
@@ -3498,6 +3499,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3673cba5b9a124916096a423b806a9f29620972c6c97b08db5f2053e9428b481"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "phero-backend-cedar"
+version = "0.4.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=4168a7aaefde548e2fc3da9ef737f6f607a2fe27#4168a7aaefde548e2fc3da9ef737f6f607a2fe27"
+dependencies = [
+ "anyhow",
+ "phero-backend-common",
+ "phero-expr",
+ "phero-ir",
+ "serde_json",
 ]
 
 [[package]]

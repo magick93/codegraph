@@ -42,10 +42,12 @@
 //! op's capability makes the task FAULT (403 → `FORBIDDEN`). Service-op
 //! action routes mount no route-level `require_permission` layer (the
 //! authorize fn inside `{op}_exec` IS their gate), so nothing route-level
-//! is skipped. **Known gap (issue #877):** a task no acting session
-//! launched anywhere in its chain runs as the case plane's SYSTEM session
-//! for the row's tenant (an API-key-shaped principal with no key id:
-//! tenancy-only scope policies, the actor-policy gates' API-key arm).
+//! is skipped. A task no acting session launched anywhere in its chain runs
+//! as the case plane's SYSTEM principal for the row's tenant (issue #877):
+//! BEFORE the call the Cedar gate (`authz::authorize_system`) must admit
+//! `Cases::System` to `invoke` the task — the enumerated permits cover only
+//! operations that declare no capability (the System principal holds no
+//! actor capability), so a capability-gated task faults `SYSTEM_FORBIDDEN`.
 
 use std::time::Duration;
 
@@ -357,6 +359,19 @@ async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &mut Dispatc
     let instance = PlanItemInstanceId::new(row.plan_item_instance.clone());
     if !executor::is_active(&case, &instance) {
         return DispatchStatus::AlreadySettled;
+    }
+    // No acting session launched the task: the case plane's System
+    // principal runs it, with ONLY its enumerated Cedar permits (issue
+    // #877) — never a blanket bypass. A capability-gated operation needs a
+    // launching actor, so the System principal faults it, named.
+    if row.launcher.is_none() {
+        if let Err(reason) = super::authz::authorize_system(
+            super::authz::SystemAction::Invoke,
+            &row.case_name,
+            binding.item,
+        ) {
+            return commit_and_settle(runtime, row, faulted("SYSTEM_FORBIDDEN", reason)).await;
+        }
     }
     match binding.target {
         TaskTarget::Operation(target) => {

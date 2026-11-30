@@ -38,7 +38,7 @@ use cmmn_engine::{CaseAction, EngineError, RepoError, ServiceError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::authz::{self, CaseVerb};
+use super::authz::{self, CaseFacts, CaseVerb};
 use super::store::{CaseStamp, CaseStore, ClaimOutcome, CLAIM_HELD};
 use super::{CaseRuntime, CaseRuntimeError};
 use crate::app_state::AppState;

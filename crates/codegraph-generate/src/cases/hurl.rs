@@ -285,6 +285,24 @@ pub fn case_hurl_contract(
             ));
         }
     }
+    // The Cedar gate's deterministic denial (issue #877): an item whose
+    // capability API-key sessions provably cannot hold (no grant at all, or
+    // a `never_both` conflict) answers 403 before the instance is touched.
+    if let Some((item, capability)) = spec.items.iter().find_map(|item| {
+        item.requires
+            .as_deref()
+            .filter(|capability| authz.api_key_denied(capability))
+            .map(|capability| (&item.item, capability))
+    }) {
+        legs.push(leg(
+            format!(
+                "COMPLETE `{item}` — agent sessions cannot hold `{capability}` (Cedar gate, 403)"
+            ),
+            "POST",
+            format!("{instance}/items/{item}/complete"),
+            403,
+        ));
+    }
     legs.push(leg(
         "UNKNOWN instance — 404".to_string(),
         "GET",
@@ -351,5 +369,49 @@ mod tests {
             "Review": task("User", true),
         }}});
         assert_eq!(first_human_task(&definition), None);
+    }
+
+    #[test]
+    fn an_item_agent_keys_cannot_hold_pins_a_cedar_403() {
+        use crate::cases::spec::{CaseItemSpec, CaseSpec};
+        let spec = CaseSpec {
+            name: "Desk".into(),
+            module: "desk".into(),
+            requires: None,
+            roles: vec![],
+            case_file: vec![],
+            items: vec![CaseItemSpec {
+                item: "Approve".into(),
+                kind: "task".into(),
+                human: true,
+                performer: None,
+                requires: Some("Approve".into()),
+                discretionary: false,
+            }],
+        };
+        let definition = json!({"plan_model": {"id": "Root", "plan_items": {
+            "Root": {"kind": {"Stage": {"children": []}}},
+        }}})
+        .to_string();
+        let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
+        // Agent mode, the key holds no grant of `Approve`: deterministic 403.
+        let agent = CaseAuthzPlan::default();
+        let contract = case_hurl_contract(&tera, "v1", &spec, &definition, &agent).unwrap();
+        assert!(contract.contains("items/Approve/complete"), "{contract}");
+        assert!(contract.contains("HTTP 403"), "{contract}");
+        // A conditional grant might hold: no leg (never a guessed status).
+        let conditional = CaseAuthzPlan {
+            conditional: vec![("api_key".into(), "Approve".into())],
+            ..Default::default()
+        };
+        let contract = case_hurl_contract(&tera, "v1", &spec, &definition, &conditional).unwrap();
+        assert!(!contract.contains("items/Approve/complete"), "{contract}");
+        // Bypass: keys pass every gate.
+        let bypass = CaseAuthzPlan {
+            bypass: true,
+            ..Default::default()
+        };
+        let contract = case_hurl_contract(&tera, "v1", &spec, &definition, &bypass).unwrap();
+        assert!(!contract.contains("HTTP 403"), "{contract}");
     }
 }

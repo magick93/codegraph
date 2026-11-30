@@ -1,0 +1,57 @@
+/// What the System principal is about to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemAction {
+    /// Run the operation bound to an automated task.
+    Invoke,
+    /// Settle an automated task with its outcome.
+    Settle,
+    /// Apply an aggregate-triggered update to a case-file item.
+    CaseFileUpdate,
+}
+
+impl SystemAction {
+    /// The `Cases::Action` entity id.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SystemAction::Invoke => "invoke",
+            SystemAction::Settle => "settle",
+            SystemAction::CaseFileUpdate => "case_file_update",
+        }
+    }
+}
+
+/// May the case plane's System principal (no acting session) do `action`
+/// on `target` of `case` (a task for invoke/settle, a case-file item for
+/// case_file_update)? Only the enumerated permits in `policies.cedar`
+/// admit; everything else is Cedar's default deny, named.
+pub fn authorize_system(action: SystemAction, case: &str, target: &str) -> Result<(), String> {
+    let policies = policy_set()?;
+    let principal = entity_uid("Cases::System", SYSTEM_PRINCIPAL_ID)?;
+    let resource = match action {
+        SystemAction::CaseFileUpdate => entity_uid("Cases::CaseFile", &format!("{case}/{target}"))?,
+        _ => entity_uid("Cases::Task", &format!("{case}/{target}"))?,
+    };
+    let verdict = evaluate(
+        policies,
+        principal,
+        entity_uid("Cases::Action", action.as_str())?,
+        resource,
+        Context::empty(),
+        &Entities::empty(),
+    )?;
+    if verdict.is_ok() {
+        return Ok(());
+    }
+    if action == SystemAction::Invoke {
+        if let Some((_, _, reason)) = SYSTEM_REFUSALS
+            .iter()
+            .find(|(c, item, _)| *c == case && *item == target)
+        {
+            return Err(format!("the case plane's System principal may not invoke `{case}.{target}`: {reason}"));
+        }
+    }
+    Err(format!(
+        "the case plane's System principal is not permitted to {} `{case}.{target}`",
+        action.as_str()
+    ))
+}

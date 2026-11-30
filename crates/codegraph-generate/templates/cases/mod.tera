@@ -88,6 +88,9 @@ pub enum CaseRuntimeError {
     /// An embedded `.dmn` decision model failed to build (issue #875).
     #[error("case decision model: {0}")]
     Decision(String),
+    /// The embedded Cedar policy set does not parse (issue #877).
+    #[error("case authorization policies: {0}")]
+    Policies(String),
     /// The case service failed (engine, store, or concurrency).
     #[error(transparent)]
     Service(#[from] cmmn_engine::ServiceError),
@@ -113,7 +116,8 @@ impl CaseRuntime {
     /// disabled case plane.
     pub fn new(database_url: impl Into<String>) -> Result<Self, CaseRuntimeError> {
 {% if has_decisions %}        decisions::validate().map_err(CaseRuntimeError::Decision)?;
-{% endif %}        let mut engines = BTreeMap::new();
+{% endif %}        authz::validate_policies().map_err(CaseRuntimeError::Policies)?;
+        let mut engines = BTreeMap::new();
         for definition in DEFINITIONS {
             let model = cmmn_json::deserialize_case_definition(definition.definition_json)
                 .map_err(|source| CaseRuntimeError::Definition {
