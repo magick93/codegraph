@@ -148,3 +148,105 @@ fn a_launched_task_records_the_launching_session() {
         }
     );
 }
+
+/// Start a refund desk through the routes as `info` and drive it to the
+/// launched `AssessRefund` task; returns the case id and the task instance.
+fn launch_through_routes(ctx: &CaseContext<'_>, store: &Store) -> (Uuid, String) {
+    let body = format!(
+        r#"{{"case_file": {{"ticket": {{"id": "{}", "needsRefund": true}}}}}}"#,
+        Uuid::new_v4()
+    );
+    let started = start_case_on(ctx, "RefundDesk", body.as_bytes()).expect("start");
+    let id = Uuid::parse_str(&started.id).unwrap();
+    for (item, verb) in [
+        ("Assessment", "activate"),
+        ("ReviewTicket", "start"),
+        ("ReviewTicket", "complete"),
+        ("AssessRefund", "activate"),
+    ] {
+        if let Err(error) = item_action_on(ctx, "RefundDesk", id, item, verb) {
+            assert!(item == "ReviewTicket" && verb == "start", "{item}/{verb}: {}", error.message);
+        }
+    }
+    let executing = store.executing.lock().unwrap();
+    let pending = executing
+        .iter()
+        .flat_map(|(_, buffer)| buffer.drain())
+        .find(|pending| pending.reference == "support.TicketService.raiseRefund")
+        .expect("AssessRefund launched");
+    (id, pending.plan_item_instance.0)
+}
+
+fn api_key_session() -> ApiKeyInfo {
+    ApiKeyInfo {
+        organization_id: Uuid::new_v4(),
+        api_key_id: Uuid::new_v4(),
+        user_id: Uuid::nil(),
+        role: "api_key".to_string(),
+    }
+}
+
+/// H2: the dispatcher's settle is stamped with the task's launcher, so a
+/// task the settle ACTIVATES records the same launcher (a chain runs as its
+/// launcher, never silently as the system session).
+#[test]
+fn a_settle_carries_the_launcher_into_the_tasks_it_activates() {
+    let runtime = CaseRuntime::new("postgres://unused").expect("definitions validate");
+    let store = Store::default();
+    let info = api_key_session();
+    let ctx = CaseContext {
+        runtime: &runtime,
+        store: &store,
+        info: &info,
+    };
+    let (id, task) = launch_through_routes(&ctx, &store);
+    let launcher = TaskLauncher {
+        actor: ctx.actor(),
+        user_id: info.user_id,
+        api_key_id: info.api_key_id,
+        role: info.role.clone(),
+    };
+    store.executing.lock().unwrap().clear();
+    runtime
+        .settle_on_store(
+            &store,
+            info.organization_id,
+            "RefundDesk",
+            &CaseId::new(id.to_string()),
+            &cmmn_core::ids::PlanItemInstanceId::new(task),
+            Some(&launcher),
+            |_| case_runtime_plane::cases::executor::TaskOutcome::Completed {
+                outputs: Vec::new(),
+            },
+        )
+        .expect("the settle saves");
+    let executing = store.executing.lock().unwrap();
+    let (stamp, _) = executing.last().expect("the settle used an executing repository");
+    let stamp = stamp.as_ref().expect("the settle save is stamped");
+    assert_eq!(stamp.launcher.as_ref(), Some(&launcher), "chained launches inherit the launcher");
+    assert_eq!(stamp.actor, launcher.actor);
+    // No launcher anywhere in the chain: the system stamp (#877).
+    let system = case_runtime_plane::cases::dispatch::settle_stamp(None);
+    assert_eq!(system.actor, "system");
+    assert_eq!(system.launcher, None);
+}
+
+/// M3: an automated task is completed or faulted by its executor alone —
+/// the case API refuses `complete` and `terminate` on it with 409.
+#[test]
+fn the_case_api_refuses_to_complete_or_terminate_an_automated_task() {
+    let runtime = CaseRuntime::new("postgres://unused").expect("definitions validate");
+    let store = Store::default();
+    let info = api_key_session();
+    let ctx = CaseContext {
+        runtime: &runtime,
+        store: &store,
+        info: &info,
+    };
+    let (id, _task) = launch_through_routes(&ctx, &store);
+    for verb in ["complete", "terminate"] {
+        let refused = item_action_on(&ctx, "RefundDesk", id, "AssessRefund", verb).unwrap_err();
+        assert_eq!(refused.status, axum::http::StatusCode::CONFLICT, "{verb}: {}", refused.message);
+        assert!(refused.message.contains("automated task"), "{}", refused.message);
+    }
+}

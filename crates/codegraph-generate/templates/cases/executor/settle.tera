@@ -78,13 +78,15 @@ pub fn settle(
 pub const SETTLE_CONFLICT_RETRIES: usize = 3;
 
 /// [`settle`], re-applied on a compare-and-swap conflict (another writer
-/// moved the case between the load and the save): the case is RELOADED and
-/// the SAME outcome applied again — bounded by
-/// [`SETTLE_CONFLICT_RETRIES`]. The operation is never re-invoked here; the
-/// outcome is a value the caller already holds.
+/// moved the case between the load and the save): the launches the failed
+/// apply recorded are DISCARDED from `buffer` (that save never happened),
+/// then the case is RELOADED and the SAME outcome applied again — bounded
+/// by [`SETTLE_CONFLICT_RETRIES`]. The operation is never re-invoked here;
+/// the outcome is a value the caller already holds.
 pub fn settle_retrying(
     engine: &CaseEngine,
     repository: &dyn CaseRepository,
+    buffer: &DispatchBuffer,
     case_id: &CaseId,
     instance: &PlanItemInstanceId,
     outcome: impl Fn(&CaseInstance) -> TaskOutcome,
@@ -95,7 +97,10 @@ pub fn settle_retrying(
         attempt += 1;
         match settle(engine, repository, case_id, instance, &outcome, at) {
             Err(ServiceError::Repository(RepoError::Conflict { .. }))
-                if attempt < SETTLE_CONFLICT_RETRIES => {}
+                if attempt < SETTLE_CONFLICT_RETRIES =>
+            {
+                buffer.drain_for(case_id);
+            }
             other => return other,
         }
     }

@@ -2826,59 +2826,108 @@ its owning design.
     and records a `PendingDispatch`; the store writes it as a
     `platform.case_task_dispatch` OUTBOX row in the SAME CAS save that
     activated the task (`PgCaseRepository::with_dispatch_buffer`; a non-uuid
-    case id is a hard store error, never a dropped launch). A tokio
-    dispatcher (`cases::dispatch::spawn`, started by `server.rs`) claims due
-    rows (`FOR UPDATE SKIP LOCKED`; `next_attempt_at` backoff; stale
-    `running` claims reclaimed after 300 s), awaits the bound op in-process,
-    then settles the task — output writes + `Complete` (or `Fault`) through
-    the engine and ONE CAS save — in a SEPARATE transaction. **A task
-    completes only after its operation committed.** The settle is
-    exactly-once, the op at-least-once:
-    - nothing runs unless the plan item is still `Active` (a stale reclaim,
-      another replica's settle, or a task the case terminated while pending
-      returns `settled` without re-running a committed op — both arms);
-    - the op's outcome is STORED on the row (`outcome` JSONB, status
-      `committed`) the moment it returns, before the settle: a failed settle
-      or a crash settles from the stored outcome on the next claim and never
-      re-runs the op; a CAS `Conflict` reloads the case and re-applies the
-      same outcome (`executor::settle_retrying`, 3 attempts);
-    - an exhausted budget (`attempts > 5`) faults `RetriesExhausted` WITHOUT
-      running, through the same stored-outcome path (an exhaust-settle
-      failure cannot loop back to the op); transient failures (undeclared
-      5xx, store errors) back off exponentially (5 s doubling, 300 s cap);
-    - every write after the claim (`record_outcome`, `finish`) is fenced on
-      `claimed_at` + `attempts`; a failed `finish` is logged and the batch
-      continues (the claim goes stale and is reclaimed).
+    case id is a hard store error, never a dropped launch). The row is keyed
+    on the ACTIVATION — `(instance, plan item instance, activation
+    sequence)`, the history length of the launching save — so a legitimate
+    re-activation is a new row, never dropped by the idempotent insert; a
+    CAS conflict on a settle discards the launches its failed apply recorded
+    before re-applying. A tokio dispatcher (`cases::dispatch::spawn`,
+    started by `server.rs`) claims due rows (`FOR UPDATE SKIP LOCKED`;
+    `next_attempt_at` backoff; stale `running` claims reclaimed after 300 s),
+    awaits the bound op in-process, then settles the task — output writes +
+    `Complete` (or `Fault`) through the engine and ONE CAS save — in a
+    SEPARATE transaction. **A task completes only after its operation
+    committed, and no operation is ever re-invoked after it may have
+    committed:**
+    - nothing runs unless the plan item is still `Active`; immediately
+      before the call the claim is re-fenced AND the row marked invoked
+      (`op_started_at`) — a lost claim aborts the row untouched;
+    - the outcome is STORED on the row (`outcome` JSONB, 3 bounded
+      attempts) and the settle starts only once the store is CONFIRMED (a
+      lost claim or an unstorable outcome abandons the row); a failed
+      settle (or a crash after the store) settles from the stored outcome;
+      a CAS `Conflict` reloads and re-applies it
+      (`executor::settle_retrying`, 3 attempts);
+    - a row marked invoked with NO stored outcome — a crash, an outcome that
+      could not be stored, or a timed-out call — is an UNKNOWN outcome: the
+      next claim faults the task **`OutcomeLost`** (recorded on the row, for
+      operator attention), never a re-run;
+    - only a DEFINITE transient failure (an undeclared 5xx — the op
+      errored) clears the marker and retries with exponential backoff (5 s
+      doubling, 300 s cap); `attempts > 5` faults `RetriesExhausted`
+      without running; a store error loading the case counts against the
+      same budget;
+    - each op call has a timeout (`CASE_TASK_TIMEOUT_SECS`, default 120 s,
+      below the 300 s reclaim): a timeout returns the row to `pending` with
+      backoff but KEEPS the invoked marker, so the retry resolves it as
+      `OutcomeLost` rather than invoking a call whose outcome is unknown;
+    - every write after the claim (`touch`, `record_outcome`, `finish`) is
+      fenced on `claimed_at` + `attempts`; a failed `finish` is logged and
+      the batch continues.
 
-    The one re-run window left is a crash between the op's commit and its
-    outcome being stored. The outbox is a system surface (no tenant RLS);
-    the op and the settle run under the row's tenant.
+    Residual (documented): an op whose handler COMMITS and then answers a
+    5xx (e.g. a failing post-commit re-read) is retried — the dispatcher
+    cannot tell it from a pre-commit failure.
+  - **The outbox's tenancy**: `case_task_dispatch` carries tenant RLS
+    (`tenant_isolation_case_task_dispatch`, `tenant_id =
+    public.get_current_org_id()`), so the serving role reads and writes only
+    its own organization's rows; the store inserts inside the #169 scoped
+    save, and the dispatcher's per-row writes run in a transaction scoped
+    to the row's tenant. Its ONE cross-tenant path is the `SECURITY
+    DEFINER` claim function `platform.claim_case_task_dispatches(limit,
+    stale_secs)` (owner rights, touches only this table, `search_path`
+    pinned) — the least invasive choice: no owner connection is assumed
+    (the serving pool may be `APP_DATABASE_URL`).
   - **The op callable**: every service-op handler's body is extracted into
     `pub async fn service_op_{snake}_exec(state, api_key_info, headers,
     <path ids>, body)` and the axum handler is a thin wrapper
     (`templates/api/handler/service_op.tera`, the `exec_*` strings on
-    `PathExtractors`, now `api/handler/path_extractors.rs`). `executeRef`
-    resolves to the route through `routes_for_entity`; the record of an
-    item-addressed route is the ONE single-valued case-file item whose class
-    resolves to the bound entity; the body carries the case-file items named
-    like the op's parameters.
+    `PathExtractors`, now `api/handler/path_extractors.rs`). **Accepted
+    delta for service-op apps WITHOUT cases**: every service-op handler of
+    every app now renders as the wrapper + `_exec` pair (behavior-
+    preserving — enumerated by the `handler_matrix` re-bless: a pure
+    insertion in `root_service_ops`, `service_ops_child_roles` and
+    `grandchild_full_crud_with_service_ops`; the `_exec` fns are never
+    OpenAPI-registered). `executeRef` resolves to the route through
+    `routes_for_entity`; the record of an item-addressed route is the ONE
+    single-valued case-file item whose class resolves to the bound entity;
+    the body carries the case-file items named like the op's parameters.
+  - **Automated tasks are executor-owned**: the case API refuses
+    `complete` AND `terminate` on a plan item with an executor binding
+    (service/decision tasks) with 409 — a manual complete would skip the
+    bound operation, a manual terminate would race the dispatched one
+    (`item_action_on`; scratch pin
+    `the_case_api_refuses_to_complete_or_terminate_an_automated_task`).
+    `activate` stays (it is what launches a non-`auto` task).
   - **The principal (#875 × #874).** A task launched by a case route
     records its LAUNCHER on the outbox row (`launcher_actor`,
     `launcher_user_id`, `launcher_api_key_id`, `launcher_role` — B2's
     `CaseStamp.launcher`, the session as the route's gate saw it; the org is
     the row's tenant). The route builds its service through
     `CaseStore::executing_repository` (`CaseContext::executing_service`), so
-    the launches and the stamp land in the SAME pooled save transaction. The
-    dispatcher runs the op AS that principal
-    (`executor::invocation_principal` → `operations::session`: same user id
-    / key id, role, org — a key session resolves its scopes by id), so its
+    the launches and the stamp land in the SAME pooled save transaction. A
+    dispatcher SETTLE is stamped with the settled task's launcher
+    (`dispatch::settle_stamp`, `CaseRuntime::settle_on_store`), so a task the
+    settle activates inherits it — a chain runs as its launcher. At dispatch
+    time the launcher is RE-VERIFIED (`outbox::verify_launcher`: an API key
+    still active, unexpired and of the org — `SECURITY DEFINER
+    platform.case_launcher_key_active`, since `api_keys_private` is closed
+    to the serving role; a JWT user re-resolved through the middleware's own
+    `public.resolve_jwt_context` into the same org, its CURRENT role
+    replacing the recorded one); a launcher that no longer qualifies faults
+    the task **`LAUNCHER_REVOKED`**. The op then runs AS that principal
+    (`executor::invocation_principal` → `operations::session`), so its
     authorize fn, actor-policy gates and RLS scopes apply exactly as for the
     launcher; a launcher lacking the op's capability gets the route's 403,
-    which FAULTS the task (`FORBIDDEN`, recorded on the row). **Known gap
-    (#877):** a task no acting session launched (an engine-only activation
-    with no stamped save) runs as the case plane's SYSTEM session (an
-    API-key-shaped principal with a nil key id — tenancy-only scope
-    policies; the actor-policy gates' API-key arm).
+    which FAULTS the task (`FORBIDDEN`). Service-op action routes mount NO
+    route-level `require_permission` layer (`router.tera` adds no
+    `.guard(...)` to `/actions/{op}`): the authorize fn inside `{op}_exec`
+    is their whole gate, so nothing route-level is skipped by the in-process
+    call. **Known gap (#877):** a task with no launcher anywhere in its
+    chain (an engine-only activation with no stamped save, e.g. future
+    timers) runs as the case plane's SYSTEM session (an API-key-shaped
+    principal with a nil key id — tenancy-only scope policies; the
+    actor-policy gates' API-key arm).
   - **Throws → Fault**: a failed call whose envelope code is in the op's
     `throws` (prelude `NOT_FOUND`/`CONFLICT`, declared variants via
     `ddd::errors::declared_error_defs`) faults the task with the DECLARED
@@ -2936,7 +2985,14 @@ its owning design.
     launcher's 403 faulting the task, the decision's "approved at the desk"
     outcome written to `assessment`, and — `launcher_tasks.rs`, through the
     REAL case routes — a task launched by an `activate` action recording the
-    acting session as its launcher) + `--test service_ops_compile_gate -- --ignored
+    acting session as its launcher, a dispatcher settle stamped with that
+    launcher (chained launches inherit it), and the 409 on a manual
+    complete/terminate of an automated task; the conflict test also pins
+    that the conflicting apply's launches are discarded) + the node-free
+    pins on the fence/marker/`OutcomeLost`/`LAUNCHER_REVOKED`/timeout
+    emission, the outbox RLS + `SECURITY DEFINER` claim, the activation key,
+    and the generated `phero-*` rev == the workspace pin + `--test
+    service_ops_compile_gate -- --ignored
     generated_app_with_case_executors_compiles` (the whole app, operation
     seam against the real handlers; its first run caught `main.tera`
     declaring `mod cases;` only in the admin-CLI branch — the binary

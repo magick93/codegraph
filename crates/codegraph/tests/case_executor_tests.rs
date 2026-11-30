@@ -205,14 +205,36 @@ async fn service_and_decision_tasks_bind_to_generated_code() {
     );
     let migration = read(&app_dir.join("migrations/024000_case_runtime.sql"));
     assert!(migration.contains("CREATE TABLE IF NOT EXISTS platform.case_task_dispatch"));
-    assert!(migration.contains("PRIMARY KEY (instance_id, plan_item_instance)"));
+    // Keyed on the ACTIVATION, so a re-activation is never dropped.
+    assert!(
+        migration.contains("PRIMARY KEY (instance_id, plan_item_instance, activation_sequence)")
+    );
+    // Tenant RLS for the serving role; the dispatcher's one cross-tenant
+    // path is the SECURITY DEFINER claim function.
+    assert!(migration.contains("CREATE POLICY tenant_isolation_case_task_dispatch"));
+    assert!(migration.contains("CREATE OR REPLACE FUNCTION platform.claim_case_task_dispatches("));
+    assert!(migration.contains("LANGUAGE sql SECURITY DEFINER"));
+    assert!(migration.contains("CREATE OR REPLACE FUNCTION platform.case_launcher_key_active("));
     let server = read(&src_dir.join("server.rs"));
     assert!(server.contains("crate::cases::dispatch::spawn(state.clone())"));
     let dispatch = read(&cases_dir.join("dispatch.rs"));
-    assert!(
-        dispatch.contains("&executor::invocation_principal(row.tenant_id, row.launcher.as_ref()),")
-    );
+    assert!(dispatch.contains("executor::invocation_principal(row.tenant_id, launcher.as_ref())"));
     assert!(dispatch.contains("super::decisions::evaluate(target.model, target.service, &inputs)"));
+    // No re-invoke after a possible commit: the pre-invoke fence + marker,
+    // the unknown-outcome fault, launcher re-verification, the op timeout.
+    for needle in [
+        "runtime.touch_dispatch(row).await",
+        "\"OutcomeLost\"",
+        "\"LAUNCHER_REVOKED\"",
+        "runtime.verify_launcher(row.tenant_id, launcher).await",
+        "tokio::time::timeout(",
+        "DispatchStatus::RetryUnknown(",
+    ] {
+        assert!(
+            dispatch.contains(needle),
+            "missing `{needle}` in cases/dispatch.rs"
+        );
+    }
 }
 
 #[tokio::test]
@@ -377,4 +399,33 @@ async fn the_verbatim_abstract_operation_is_a_named_seam_refusal() {
         refusals[0].contains("operation `TicketService.raiseRefund` has no executable lowering"),
         "{refusals:?}"
     );
+}
+
+/// The generated app's `phero-*` pin (the decision-task dependencies in
+/// `scaffold/cargo_toml.tera`) must equal the workspace's own pin — a drift
+/// would compile the embedded `.dmn` models against a different compiler.
+#[test]
+fn the_generated_phero_rev_matches_the_workspace_pin() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = read(&manifest.join("../../Cargo.toml"));
+    let template = read(&manifest.join("../codegraph-generate/templates/scaffold/cargo_toml.tera"));
+    let rev_of = |text: &str, krate: &str| -> String {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("{krate} = ")))
+            .unwrap_or_else(|| panic!("no `{krate}` pin"));
+        let start = line.find("rev = \"").expect("a rev pin") + "rev = \"".len();
+        line[start..]
+            .split('"')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    for krate in ["phero-ir", "phero-backend-dmn"] {
+        assert_eq!(
+            rev_of(&template, krate),
+            rev_of(&workspace, krate),
+            "the generated `{krate}` pin drifted from the workspace pin"
+        );
+    }
 }

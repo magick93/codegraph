@@ -339,6 +339,14 @@ fn a_settle_conflict_reloads_and_reapplies_the_outcome() {
     repository
         .conflict_once
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    // A launch the conflicting apply recorded must be discarded (that save
+    // never happened) before the outcome is re-applied.
+    buffer.push(executor::PendingDispatch {
+        case: "RefundDesk".to_string(),
+        case_id: case_id.clone(),
+        plan_item_instance: cmmn_core::ids::PlanItemInstanceId::new("stale-launch"),
+        reference: "support.TicketService.raiseRefund".to_string(),
+    });
     let applied = std::sync::atomic::AtomicUsize::new(0);
     let settled = runtime
         .settle_with(
@@ -357,6 +365,10 @@ fn a_settle_conflict_reloads_and_reapplies_the_outcome() {
         panic!("an active task settles");
     };
     assert_eq!(state(&case, "AssessRefund"), PlanItemState::Completed);
+    assert!(
+        buffer.drain().iter().all(|pending| pending.plan_item_instance.0 != "stale-launch"),
+        "the conflicting apply's launches are discarded"
+    );
     assert_eq!(
         applied.load(std::sync::atomic::Ordering::SeqCst),
         2,

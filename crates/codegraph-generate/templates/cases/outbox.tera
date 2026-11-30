@@ -3,16 +3,25 @@
 //!
 //! [`insert_dispatches`] runs INSIDE the case store's save transaction (the
 //! launches and the case state that activated them commit together);
-//! [`claim`], [`record_outcome`] and [`finish`] are the dispatcher's own
-//! short transactions. Every post-claim write is FENCED on the claim
-//! (`claimed_at` + `attempts`): a dispatcher whose claim was reclaimed can
-//! never overwrite the row's newer state.
+//! [`claim`], [`touch`], [`record_outcome`] and [`finish`] are the
+//! dispatcher's own short transactions.
 //!
-//! Row lifecycle: `pending` (launched, or a transient failure backing off)
-//! → `running` (claimed) → `committed` (the operation's outcome is stored;
-//! the settle failed and is retried FROM the stored outcome) → `completed`
-//! / `faulted` / `settled` (terminal; `settled` = the task was no longer
-//! active).
+//! **Tenancy.** The table carries tenant RLS (`app_user` sees only rows of
+//! `app.organization_id`). The dispatcher drains every tenant, so its ONE
+//! cross-tenant read is the `SECURITY DEFINER` claim function
+//! `platform.claim_case_task_dispatches`; every per-row write after the
+//! claim runs in a transaction scoped to the row's tenant (the #169 org GUC
+//! + `SET LOCAL ROLE app_user`), so RLS fences it like any other write.
+//!
+//! **Fencing.** Every post-claim write is fenced on the claim (`claimed_at`
+//! + `attempts`): a dispatcher whose claim was reclaimed can never
+//! overwrite the row's newer state.
+//!
+//! Row lifecycle: `pending` (launched, or a definite transient failure
+//! backing off) → `running` (claimed; `op_started_at` marks that the
+//! operation was invoked) → `committed` (the operation's outcome is stored;
+//! the settle is retried FROM it) → `completed` / `faulted` / `settled`
+//! (terminal; `settled` = the task was no longer active).
 
 use postgres::Transaction;
 use uuid::Uuid;
@@ -28,13 +37,16 @@ fn backend(what: &str, error: impl std::fmt::Display) -> RepoError {
     }
 }
 
-/// Write launched tasks as outbox rows (idempotent on the key), recording
-/// the launching session (`None` = the engine launched it with no acting
-/// session). A case id that is not a uuid is a hard error — the store never
-/// silently drops a launch.
+/// Write launched tasks as outbox rows, recording the launching session
+/// (`None` = no acting session launched it) and the ACTIVATION sequence (the
+/// case history length of the save that launched it): a legitimate later
+/// re-activation of the same plan item instance is a new row, never dropped
+/// by the idempotent insert. A case id that is not a uuid is a hard error —
+/// the store never silently drops a launch.
 pub fn insert_dispatches(
     tx: &mut Transaction<'_>,
     tenant_id: Uuid,
+    activation_sequence: i64,
     launcher: Option<&TaskLauncher>,
     pending: &[PendingDispatch],
 ) -> Result<(), String> {
@@ -47,13 +59,14 @@ pub fn insert_dispatches(
         })?;
         tx.execute(
             "INSERT INTO platform.case_task_dispatch \
-               (instance_id, plan_item_instance, tenant_id, case_name, reference, \
-                launcher_actor, launcher_user_id, launcher_api_key_id, launcher_role) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
-             ON CONFLICT (instance_id, plan_item_instance) DO NOTHING",
+               (instance_id, plan_item_instance, activation_sequence, tenant_id, case_name, \
+                reference, launcher_actor, launcher_user_id, launcher_api_key_id, launcher_role) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+             ON CONFLICT (instance_id, plan_item_instance, activation_sequence) DO NOTHING",
             &[
                 &instance_id,
                 &dispatch.plan_item_instance.0,
+                &activation_sequence,
                 &tenant_id,
                 &dispatch.case,
                 &dispatch.reference,
@@ -68,48 +81,43 @@ pub fn insert_dispatches(
     Ok(())
 }
 
-/// Claim up to `limit` due rows: `pending`/`committed` whose backoff has
-/// elapsed, or a `running` claim older than [`STALE_CLAIM_SECS`].
+/// Claim up to `limit` due rows across tenants through the `SECURITY
+/// DEFINER` claim function: `pending`/`committed` whose backoff elapsed, or
+/// a `running` claim older than [`STALE_CLAIM_SECS`].
 pub fn claim(pool: &CasePool, limit: i64) -> Result<Vec<DispatchRow>, RepoError> {
-    pool.with_client(|client| claim_on(client, limit).map_err(|error| backend("claim", error)))
-}
-
-fn claim_on(client: &mut postgres::Client, limit: i64) -> Result<Vec<DispatchRow>, postgres::Error> {
-    let mut tx = client.transaction()?;
-    let rows = tx.query(
-        "UPDATE platform.case_task_dispatch d \
-            SET status = 'running', attempts = d.attempts + 1, claimed_at = clock_timestamp() \
-          WHERE (d.instance_id, d.plan_item_instance) IN ( \
-              SELECT instance_id, plan_item_instance FROM platform.case_task_dispatch \
-               WHERE (status IN ('pending', 'committed') AND next_attempt_at <= now()) \
-                  OR (status = 'running' AND claimed_at < now() - make_interval(secs => $2)) \
-               ORDER BY created_at \
-               LIMIT $1 \
-               FOR UPDATE SKIP LOCKED) \
-         RETURNING d.tenant_id, d.case_name, d.instance_id, d.plan_item_instance, \
-                   d.reference, d.attempts, d.claimed_at, d.outcome, d.launcher_actor, \
-                   d.launcher_user_id, d.launcher_api_key_id, d.launcher_role",
-        &[&limit, &(STALE_CLAIM_SECS as f64)],
-    )?;
-    tx.commit()?;
-    Ok(rows
-        .iter()
-        .map(|row| DispatchRow {
-            tenant_id: row.get(0),
-            case_name: row.get(1),
-            instance_id: row.get(2),
-            plan_item_instance: row.get(3),
-            reference: row.get(4),
-            attempts: row.get(5),
-            claimed_at: row.get(6),
-            // An unreadable stored outcome is treated as none: the task is
-            // then re-run only if it is still active (logged by the caller).
-            outcome: row
-                .get::<_, Option<serde_json::Value>>(7)
-                .and_then(|value| serde_json::from_value::<TaskOutcome>(value).ok()),
-            launcher: launcher_of(row),
-        })
-        .collect())
+    pool.with_client(|client| {
+        let rows = client
+            .query(
+                "SELECT tenant_id, case_name, instance_id, plan_item_instance, reference, \
+                        attempts, claimed_at, outcome, launcher_actor, launcher_user_id, \
+                        launcher_api_key_id, launcher_role, activation_sequence, \
+                        op_started_at IS NOT NULL \
+                   FROM platform.claim_case_task_dispatches($1, $2)",
+                &[&limit, &(STALE_CLAIM_SECS as f64)],
+            )
+            .map_err(|error| backend("claim", error))?;
+        Ok(rows
+            .iter()
+            .map(|row| DispatchRow {
+                tenant_id: row.get(0),
+                case_name: row.get(1),
+                instance_id: row.get(2),
+                plan_item_instance: row.get(3),
+                reference: row.get(4),
+                attempts: row.get(5),
+                claimed_at: row.get(6),
+                // An unreadable stored outcome counts as none; with
+                // `op_started` set the row then resolves as `OutcomeLost`
+                // (never a re-run).
+                outcome: row
+                    .get::<_, Option<serde_json::Value>>(7)
+                    .and_then(|value| serde_json::from_value::<TaskOutcome>(value).ok()),
+                launcher: launcher_of(row),
+                activation_sequence: row.get(12),
+                op_started: row.get(13),
+            })
+            .collect())
+    })
 }
 
 /// The recorded launcher of a claimed row (all four columns, or none).
@@ -122,82 +130,153 @@ fn launcher_of(row: &postgres::Row) -> Option<TaskLauncher> {
     })
 }
 
-/// Store a committed operation's outcome on the claimed row (fenced).
+/// Run one fenced per-row statement in a transaction scoped to the row's
+/// tenant (RLS applies). Returns the affected row count.
+fn scoped_update(
+    pool: &CasePool,
+    row: &DispatchRow,
+    what: &str,
+    sql: &str,
+    params: &[&(dyn postgres::types::ToSql + Sync)],
+) -> Result<u64, RepoError> {
+    pool.with_client(|client| {
+        let mut tx = client
+            .transaction()
+            .map_err(|error| backend("transaction", error))?;
+        tx.batch_execute(&format!(
+            "SET LOCAL ROLE app_user; \
+             SELECT set_config('app.organization_id', '{org}', true);",
+            org = row.tenant_id,
+        ))
+        .map_err(|error| backend("tenant session", error))?;
+        let updated = tx
+            .execute(sql, params)
+            .map_err(|error| backend(what, error))?;
+        tx.commit().map_err(|error| backend("commit", error))?;
+        Ok(updated)
+    })
+}
+
+/// Refresh the claim fence and mark the operation as invoked, immediately
+/// before invoking it. `Some(new claimed_at)` = still ours; `None` = the
+/// claim was lost (the caller aborts the row and never invokes).
+pub fn touch(
+    pool: &CasePool,
+    row: &DispatchRow,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, RepoError> {
+    pool.with_client(|client| {
+        let mut tx = client
+            .transaction()
+            .map_err(|error| backend("transaction", error))?;
+        tx.batch_execute(&format!(
+            "SET LOCAL ROLE app_user; \
+             SELECT set_config('app.organization_id', '{org}', true);",
+            org = row.tenant_id,
+        ))
+        .map_err(|error| backend("tenant session", error))?;
+        let touched = tx
+            .query_opt(
+                "UPDATE platform.case_task_dispatch \
+                    SET claimed_at = clock_timestamp(), op_started_at = clock_timestamp() \
+                  WHERE instance_id = $1 AND plan_item_instance = $2 \
+                    AND activation_sequence = $3 AND claimed_at = $4 AND attempts = $5 \
+                 RETURNING claimed_at",
+                &[
+                    &row.instance_id,
+                    &row.plan_item_instance,
+                    &row.activation_sequence,
+                    &row.claimed_at,
+                    &row.attempts,
+                ],
+            )
+            .map_err(|error| backend("touch", error))?
+            .map(|touched| touched.get::<_, chrono::DateTime<chrono::Utc>>(0));
+        tx.commit().map_err(|error| backend("commit", error))?;
+        Ok(touched)
+    })
+}
+
+/// Store a finished operation's outcome on the claimed row (fenced).
 /// Returns whether the claim still owned the row.
 pub fn record_outcome(
     pool: &CasePool,
     row: &DispatchRow,
     outcome: &TaskOutcome,
 ) -> Result<bool, RepoError> {
-    let value = serde_json::to_value(outcome).unwrap_or(serde_json::Value::Null);
-    pool.with_client(|client| {
-        record_outcome_on(client, row, &value).map_err(|error| backend("record outcome", error))
-    })
-}
-
-fn record_outcome_on(
-    client: &mut postgres::Client,
-    row: &DispatchRow,
-    value: &serde_json::Value,
-) -> Result<bool, postgres::Error> {
-    let updated = client.execute(
-        "UPDATE platform.case_task_dispatch SET outcome = $5 \
-          WHERE instance_id = $1 AND plan_item_instance = $2 \
-            AND claimed_at = $3 AND attempts = $4",
+    let value = serde_json::to_value(outcome).map_err(|error| backend("encode outcome", error))?;
+    let updated = scoped_update(
+        pool,
+        row,
+        "record outcome",
+        "UPDATE platform.case_task_dispatch SET outcome = $6 \
+          WHERE instance_id = $1 AND plan_item_instance = $2 AND activation_sequence = $3 \
+            AND claimed_at = $4 AND attempts = $5",
         &[
             &row.instance_id,
             &row.plan_item_instance,
+            &row.activation_sequence,
             &row.claimed_at,
             &row.attempts,
-            value,
+            &value,
         ],
     )?;
     Ok(updated == 1)
 }
 
-/// Record how a claimed dispatch ended (fenced on the claim). A transient
-/// failure returns the row to `pending`, a failed settle of a stored
-/// outcome to `committed` — both after an exponential backoff. Returns
-/// whether the claim still owned the row.
+/// Record how a claimed dispatch ended (fenced on the claim). A definite
+/// transient failure returns the row to `pending` and CLEARS the invoked
+/// marker (the operation answered an error — it did not commit); an
+/// unknown outcome (a timed-out operation) returns it to `pending` KEEPING
+/// the marker, so the next claim resolves it as `OutcomeLost` and never
+/// re-runs it; a failed settle of a stored outcome returns it to
+/// `committed`. All three back off exponentially. Returns whether the claim
+/// still owned the row; `Abandoned` writes nothing.
 pub fn finish(pool: &CasePool, row: &DispatchRow, status: &DispatchStatus) -> Result<bool, RepoError> {
-    pool.with_client(|client| finish_on(client, row, status).map_err(|error| backend("finish", error)))
-}
-
-fn finish_on(
-    client: &mut postgres::Client,
-    row: &DispatchRow,
-    status: &DispatchStatus,
-) -> Result<bool, postgres::Error> {
-    let (state, error_name, error_message, sequence): (&str, Option<&str>, Option<&str>, Option<i64>) =
-        match status {
-            DispatchStatus::Completed => ("completed", None, None, None),
-            DispatchStatus::AlreadySettled => ("settled", None, None, None),
-            DispatchStatus::Faulted {
-                error,
-                message,
-                sequence,
-            } => (
-                "faulted",
-                Some(error.as_str()),
-                Some(message.as_str()),
-                sequence.map(|sequence| sequence as i64),
-            ),
-            DispatchStatus::Retry(reason) => ("pending", None, Some(reason.as_str()), None),
-            DispatchStatus::SettleRetry(reason) => {
-                ("committed", None, Some(reason.as_str()), None)
-            }
-        };
+    let (state, error_name, error_message, sequence, clear_started): (
+        &str,
+        Option<&str>,
+        Option<&str>,
+        Option<i64>,
+        bool,
+    ) = match status {
+        DispatchStatus::Completed => ("completed", None, None, None, false),
+        DispatchStatus::AlreadySettled => ("settled", None, None, None, false),
+        DispatchStatus::Faulted {
+            error,
+            message,
+            sequence,
+        } => (
+            "faulted",
+            Some(error.as_str()),
+            Some(message.as_str()),
+            sequence.map(|sequence| sequence as i64),
+            false,
+        ),
+        DispatchStatus::Retry(reason) => ("pending", None, Some(reason.as_str()), None, true),
+        DispatchStatus::RetryUnknown(reason) => {
+            ("pending", None, Some(reason.as_str()), None, false)
+        }
+        DispatchStatus::SettleRetry(reason) => {
+            ("committed", None, Some(reason.as_str()), None, false)
+        }
+        DispatchStatus::Abandoned(_) => return Ok(false),
+    };
     let delay = backoff_secs(row.attempts) as f64;
-    let updated = client.execute(
+    let updated = scoped_update(
+        pool,
+        row,
+        "finish",
         "UPDATE platform.case_task_dispatch \
-            SET status = $5, error_name = $6, error_message = $7, fault_sequence = $8, \
-                next_attempt_at = now() + make_interval(secs => $9), \
-                finished_at = CASE WHEN $5 IN ('pending', 'committed') THEN NULL ELSE now() END \
-          WHERE instance_id = $1 AND plan_item_instance = $2 \
-            AND claimed_at = $3 AND attempts = $4",
+            SET status = $6, error_name = $7, error_message = $8, fault_sequence = $9, \
+                next_attempt_at = now() + make_interval(secs => $10), \
+                op_started_at = CASE WHEN $11 THEN NULL ELSE op_started_at END, \
+                finished_at = CASE WHEN $6 IN ('pending', 'committed') THEN NULL ELSE now() END \
+          WHERE instance_id = $1 AND plan_item_instance = $2 AND activation_sequence = $3 \
+            AND claimed_at = $4 AND attempts = $5",
         &[
             &row.instance_id,
             &row.plan_item_instance,
+            &row.activation_sequence,
             &row.claimed_at,
             &row.attempts,
             &state,
@@ -205,7 +284,60 @@ fn finish_on(
             &error_message,
             &sequence,
             &delay,
+            &clear_started,
         ],
     )?;
     Ok(updated == 1)
+}
+
+/// Re-verify a task's launcher at dispatch time (the session may have been
+/// revoked since it launched the task). An API-key launcher: the key is
+/// still active, unexpired and of the task's organization
+/// (`platform.case_launcher_key_active`). A JWT launcher: the middleware's
+/// own `public.resolve_jwt_context` still resolves the user into the task's
+/// organization — its CURRENT role replaces the recorded one. `None` = the
+/// launcher no longer qualifies.
+pub fn verify_launcher(
+    pool: &CasePool,
+    tenant_id: Uuid,
+    launcher: &TaskLauncher,
+) -> Result<Option<TaskLauncher>, RepoError> {
+    pool.with_client(|client| {
+        if !launcher.api_key_id.is_nil() {
+            let active: bool = client
+                .query_one(
+                    "SELECT platform.case_launcher_key_active($1, $2)",
+                    &[&launcher.api_key_id, &tenant_id],
+                )
+                .map_err(|error| backend("verify api key launcher", error))?
+                .get(0);
+            return Ok(active.then(|| launcher.clone()));
+        }
+        let context: Option<serde_json::Value> = client
+            .query_one(
+                "SELECT public.resolve_jwt_context($1)",
+                &[&launcher.user_id],
+            )
+            .map_err(|error| backend("verify user launcher", error))?
+            .get(0);
+        let Some(context) = context else {
+            return Ok(None);
+        };
+        let organization = context
+            .get("organization_id")
+            .and_then(|value| value.as_str())
+            .and_then(|value| Uuid::parse_str(value).ok());
+        if organization != Some(tenant_id) {
+            return Ok(None);
+        }
+        let role = context
+            .get("role")
+            .and_then(|value| value.as_str())
+            .unwrap_or("member")
+            .to_string();
+        Ok(Some(TaskLauncher {
+            role,
+            ..launcher.clone()
+        }))
+    })
 }

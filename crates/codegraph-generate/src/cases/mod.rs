@@ -364,6 +364,14 @@ mod tests {
     /// (recording the stamp's launcher) inside the SAME pooled save
     /// transaction; the migration appends B2's claim/actor block, then the
     /// outbox block (now with the `launcher_*` columns).
+    ///
+    /// Re-pinned by the second B3 review: `mod.tera` adds `settle_on_store`
+    /// (the launcher-stamped settle), `touch_dispatch` and `verify_launcher`,
+    /// and threads the buffer into `settle_retrying`; `repository.tera`
+    /// passes the save's history length as the activation sequence; the
+    /// migration's outbox block gains `activation_sequence` (in the key),
+    /// `op_started_at`, tenant RLS, the `SECURITY DEFINER` claim function and
+    /// the launcher key check.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -385,7 +393,7 @@ mod tests {
         );
     }
 
-    const PRE_SPLIT_MODULE_HASH: &str = "55378f52fef35827";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "d9e9ef0a36e41031";
-    const PRE_SPLIT_MIGRATION_HASH: &str = "4fff3b19880b638c";
+    const PRE_SPLIT_MODULE_HASH: &str = "bcefecf2e9064768";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "ea4d55fd5d379e76";
+    const PRE_SPLIT_MIGRATION_HASH: &str = "812b926be322b3a0";
 }

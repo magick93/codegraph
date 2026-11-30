@@ -265,6 +265,7 @@ impl CaseRepository for PgCaseRepository {
                 super::outbox::insert_dispatches(
                     &mut tx,
                     self.organization_id,
+                    sequence,
                     self.stamp.as_ref().and_then(|stamp| stamp.launcher.as_ref()),
                     &buffer.drain_for(&case.id),
                 )

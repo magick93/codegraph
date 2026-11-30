@@ -376,6 +376,18 @@ pub fn item_action_on(
     authz::authorize(verb, case, Some(item), ctx.info)?;
     let spec = authz::item_spec(case, item)
         .ok_or_else(|| AppError::not_found(format!("case `{case}` declares no `{item}`")))?;
+    // An automated (service/decision) task is completed or faulted by its
+    // executor alone (issue #875): a manual complete would skip the bound
+    // operation, and a manual terminate would race the dispatched one.
+    if matches!(verb, CaseVerb::Complete | CaseVerb::Terminate)
+        && super::executor::TASK_BINDINGS
+            .iter()
+            .any(|binding| binding.case == case && binding.item == item)
+    {
+        return Err(AppError::conflict(format!(
+            "plan item `{item}` is an automated task — its executor completes or faults              it; `{action}` is refused through the case API"
+        )));
+    }
     let instance = load(ctx, case, id)?;
     let actor = ctx.actor();
     let claims = ctx
