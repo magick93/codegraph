@@ -1,0 +1,31 @@
+# hurl_contract: case {{ case }} — the case API contract (issue #874, epic #872 C2).
+# Regenerate with the codegraph pipeline. Vars: base_url, api_key.
+#
+# The legs follow the case's lowered definition from its declared start:
+# a stage or task with no entry criterion and no `auto;` waits `Enabled`
+# (the CMMN manual-activation default) and is `activate`d / `start`ed; the
+# completed task's second `complete` is the illegal-transition 409.
+{%- for note in notes %}
+# {{ note }}
+{%- endfor %}
+{% for leg in legs %}
+# {{ leg.comment }}
+{{ leg.method }} {{ leg.url }}
+Authorization: Bearer {{ "{{" }}api_key{{ "}}" }}
+{%- if leg.body %}
+Content-Type: application/json
+{{ leg.body }}
+{%- endif %}
+
+HTTP {{ leg.expect }}
+{%- if leg.capture %}
+[Captures]
+{{ leg.capture }}: jsonpath "$.data.id"
+{%- endif %}
+{%- if leg.asserts | length > 0 %}
+[Asserts]
+{%- for a in leg.asserts %}
+{{ a }}
+{%- endfor %}
+{%- endif %}
+{% endfor %}

@@ -39,10 +39,14 @@
 //! gates inside). Workers topology is a named warning + no emission until
 //! the deployment projection (epic #872 C6) routes the engine per target.
 
+pub mod authz;
 pub mod hosts;
+pub mod hurl;
 pub mod migration;
 pub mod repository;
+pub mod routes;
 pub mod runtime;
+pub mod spec;
 
 use std::path::PathBuf;
 
@@ -60,6 +64,7 @@ pub use migration::{
 };
 pub use repository::case_repository_module;
 pub use runtime::case_runtime_module;
+pub use spec::{CaseItemSpec, CaseRoleSpec, CaseSpec, case_spec};
 
 /// Whether the graph carries any owned case.
 pub async fn graph_has_cases(db: &dyn GraphQuerier) -> Result<bool, GraphError> {
@@ -104,6 +109,17 @@ pub async fn collect_case_entries(db: &dyn GraphQuerier) -> Result<Vec<CaseEntry
     Ok(entries)
 }
 
+/// The static surface (gates, roles, case file, plan items) of every owned
+/// case, in the same order as [`collect_case_entries`] (issue #874).
+pub async fn collect_case_specs(db: &dyn GraphQuerier) -> Result<Vec<CaseSpec>, GraphError> {
+    Ok(db
+        .get_case_models()
+        .await?
+        .iter()
+        .flat_map(|model| model.cases.iter().map(case_spec))
+        .collect())
+}
+
 /// The snake_case file stem of a case name.
 pub fn case_file_stem(name: &str) -> String {
     codegraph_naming::to_snake_case(name)
@@ -115,6 +131,8 @@ pub struct CaseRuntimeGenerator {
     src_dir: PathBuf,
     /// The generated `migrations/` directory.
     migrations_dir: PathBuf,
+    /// The generated `hurl/` contract directory.
+    hurl_dir: PathBuf,
     /// Whether the run targets the workers topology (the case plane is
     /// monolith-only until epic #872 C6 routes the engine per target).
     workers_topology: bool,
@@ -125,6 +143,7 @@ impl CaseRuntimeGenerator {
     pub fn new_with_base(app_dir: PathBuf, workers_topology: bool) -> Self {
         Self {
             migrations_dir: app_dir.join("migrations"),
+            hurl_dir: app_dir.join("hurl"),
             src_dir: app_dir.join("src"),
             workers_topology,
         }
@@ -143,7 +162,7 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         _config: &codegraph_config::DomainConfig,
         _generation_order: &[crate::GenerationEntry],
         tera: &tera::Tera,
-        _project: &ProjectConfig,
+        project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>, Error> {
         let entries = collect_case_entries(db).await?;
         if entries.is_empty() {
@@ -176,6 +195,40 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             path: self.src_dir.join("cases/repository.rs"),
             content: case_repository_module(tera)?,
         });
+        // The case API (issue #874): the authorization seam, the store
+        // seam, the routes, and one hurl contract per case.
+        let specs = collect_case_specs(db).await?;
+        let authz_plan = authz::case_authz_plan(db, project.api_key_authz(), &specs).await?;
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/authz.rs"),
+            content: authz::case_authz_module(tera, &authz_plan, &specs)?,
+        });
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/pool.rs"),
+            content: routes::case_pool_module(tera)?,
+        });
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/store.rs"),
+            content: routes::case_store_module(tera)?,
+        });
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/routes.rs"),
+            content: routes::case_routes_module(tera, &project.identity.api_version)?,
+        });
+        for (index, (spec, entry)) in specs.iter().zip(&entries).enumerate() {
+            files.push(GeneratedFile {
+                path: self
+                    .hurl_dir
+                    .join(hurl::case_hurl_file_name(index, &spec.name)),
+                content: hurl::case_hurl_contract(
+                    tera,
+                    &project.identity.api_version,
+                    spec,
+                    &entry.definition_json,
+                    &authz_plan,
+                )?,
+            });
+        }
         files.push(GeneratedFile {
             path: self.migrations_dir.join(CASE_RUNTIME_MIGRATION_FILE),
             // The band number rides the file name; the allocator skips
@@ -244,6 +297,15 @@ mod tests {
     /// and must render exactly the pre-split bytes (FNV-1a pins captured
     /// from the pre-split emitters over the same entries). A deliberate
     /// template change re-pins here, with the diff enumerated in its PR.
+    ///
+    /// Re-pinned by issue #874 (the case API): `mod.tera` declares the
+    /// `authz`/`routes`/`store` modules; `repository.tera` gains the history
+    /// stamp, the claim-preserving UPSERT + append-only history refresh and
+    /// the claim/claims/worklist/history reads; `migration.tera` appends the
+    /// claim + actor/action columns. The B2 review then moved the module to
+    /// the pooled store (`pub mod pool;`, the `CasePool` field) and the
+    /// repository onto `CasePool::with_client` + the in-transaction claim
+    /// guard.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -265,7 +327,7 @@ mod tests {
         );
     }
 
-    const PRE_SPLIT_MODULE_HASH: &str = "7141709234b53a25";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "52090e22a112abb6";
-    const PRE_SPLIT_MIGRATION_HASH: &str = "113c26a671bc04d4";
+    const PRE_SPLIT_MODULE_HASH: &str = "1c0b62667d2baa75";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "7e54638657fd4354";
+    const PRE_SPLIT_MIGRATION_HASH: &str = "92e87adbb85d1afc";
 }

@@ -44,7 +44,14 @@ use utoipa::OpenApi;
 {%- endfor %}{% for entity in entities %}{% if entity.has_machine %}
         crate::api::{{ domain_name }}::{{ entity.module_name }}_machine::get_machine,
 {% endif %}{% endfor %}
-    ),
+{% if cases | length > 0 %}        // The case API (issue #874).
+        crate::cases::routes::start_case,
+        crate::cases::routes::read_case,
+        crate::cases::routes::case_history,
+        crate::cases::routes::worklist,
+        crate::cases::routes::item_action,
+        crate::cases::routes::plan_discretionary,
+{% endif %}    ),
     components(schemas(
 {% for entity in entities %}
 {% if entity.has_create %}
@@ -70,12 +77,22 @@ use utoipa::OpenApi;
         crate::api::{{ domain_name }}::{{ entity.module_name }}_machine::MachineReadModelResponse,
         crate::api::{{ domain_name }}::{{ entity.module_name }}_machine::MachineTransitionEdge,
 {% endif %}{% endfor %}
-    )),
+{% if cases | length > 0 %}        crate::cases::routes::StartCaseRequest,
+        crate::cases::routes::CaseView,
+        crate::cases::routes::CaseItemView,
+        crate::cases::routes::CaseMilestoneView,
+        crate::cases::routes::WorkItemView,
+        crate::cases::routes::CaseHistoryEntry,
+        crate::cases::routes::CaseResponse,
+        crate::cases::routes::WorklistResponse,
+        crate::cases::routes::CaseHistoryResponse,
+{% endif %}    )),
     security(("ApiKeyAuth" = [])),
     tags(
 {% for entity in entities %}
         (name = "{{ entity.tag }}", description = "{{ domain_label }} / {{ entity.entity_name }} operations"),
 {% endfor %}
-    )
+{% if cases | length > 0 %}        (name = "cases", description = "Case management: start, read, history, worklist, task actions"),
+{% endif %}    )
 )]
 pub struct {{ domain_name | pascal_case }}ApiDoc;

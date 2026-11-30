@@ -1,0 +1,185 @@
+// ── Handlers ─────────────────────────────────────────────────────────────────
+
+/// Run a core operation on a blocking thread (the engine port and the store
+/// are synchronous).
+async fn blocking<T: Send + 'static>(
+    state: &AppState,
+    info: ApiKeyInfo,
+    operation: impl FnOnce(&CaseContext<'_>) -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    let runtime: Arc<CaseRuntime> = state
+        .case_runtime
+        .clone()
+        .ok_or_else(|| AppError::internal("the case runtime is not configured"))?;
+    tokio::task::spawn_blocking(move || {
+        let ctx = CaseContext {
+            runtime: runtime.as_ref(),
+            store: runtime.as_ref(),
+            info: &info,
+        };
+        operation(&ctx)
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("case worker join: {error}")))?
+}
+
+/// Start a case.
+#[utoipa::path(
+    post,
+    path = "/api/{{ api_version }}/cases/{case}",
+    tag = "cases",
+    params(("case" = String, Path, description = "The case name")),
+    request_body(content = StartCaseRequest, description = "Optional initial case file"),
+    responses(
+        (status = 201, description = "Case started", body = CaseResponse),
+        (status = 400, description = "Malformed body", body = crate::error::ErrorResponse),
+        (status = 403, description = "The session may not start the case", body = crate::error::ErrorResponse),
+        (status = 404, description = "Unknown case", body = crate::error::ErrorResponse),
+        (status = 422, description = "Unknown case-file item", body = crate::error::ErrorResponse),
+    ),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn start_case(
+    State(state): State<AppState>,
+    Extension(api_key_info): Extension<ApiKeyInfo>,
+    Path(case): Path<String>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<CaseResponse>), AppError> {
+    let data = blocking(&state, api_key_info, move |ctx| {
+        start_case_on(ctx, &case, &body)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(CaseResponse { data })))
+}
+
+/// Read a case: its state, plan items, milestones and case file.
+#[utoipa::path(
+    get,
+    path = "/api/{{ api_version }}/cases/{case}/{id}",
+    tag = "cases",
+    params(
+        ("case" = String, Path, description = "The case name"),
+        ("id" = Uuid, Path, description = "The case instance id"),
+    ),
+    responses(
+        (status = 200, description = "The case", body = CaseResponse),
+        (status = 403, description = "The session takes no part in the case", body = crate::error::ErrorResponse),
+        (status = 404, description = "Unknown case or instance", body = crate::error::ErrorResponse),
+    ),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn read_case(
+    State(state): State<AppState>,
+    Extension(api_key_info): Extension<ApiKeyInfo>,
+    Path((case, id)): Path<(String, Uuid)>,
+) -> Result<Json<CaseResponse>, AppError> {
+    let data = blocking(&state, api_key_info, move |ctx| read_case_on(ctx, &case, id)).await?;
+    Ok(Json(CaseResponse { data }))
+}
+
+/// A case's history: every engine event, with the acting session and verb
+/// of the rows a case route appended.
+#[utoipa::path(
+    get,
+    path = "/api/{{ api_version }}/cases/{case}/{id}/history",
+    tag = "cases",
+    params(
+        ("case" = String, Path, description = "The case name"),
+        ("id" = Uuid, Path, description = "The case instance id"),
+    ),
+    responses(
+        (status = 200, description = "The history", body = CaseHistoryResponse),
+        (status = 403, description = "The session takes no part in the case", body = crate::error::ErrorResponse),
+        (status = 404, description = "Unknown case or instance", body = crate::error::ErrorResponse),
+    ),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn case_history(
+    State(state): State<AppState>,
+    Extension(api_key_info): Extension<ApiKeyInfo>,
+    Path((case, id)): Path<(String, Uuid)>,
+) -> Result<Json<CaseHistoryResponse>, AppError> {
+    let data = blocking(&state, api_key_info, move |ctx| {
+        case_history_on(ctx, &case, id)
+    })
+    .await?;
+    Ok(Json(CaseHistoryResponse { data }))
+}
+
+/// The caller's worklist: enabled or active human tasks it performs.
+#[utoipa::path(
+    get,
+    path = "/api/{{ api_version }}/cases/worklist",
+    tag = "cases",
+    responses((status = 200, description = "The worklist", body = WorklistResponse)),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn worklist(
+    State(state): State<AppState>,
+    Extension(api_key_info): Extension<ApiKeyInfo>,
+) -> Result<Json<WorklistResponse>, AppError> {
+    let data = blocking(&state, api_key_info, worklist_on).await?;
+    Ok(Json(WorklistResponse { data }))
+}
+
+/// Act on a plan item: claim, start, complete, terminate, or activate.
+#[utoipa::path(
+    post,
+    path = "/api/{{ api_version }}/cases/{case}/{id}/items/{item}/{action}",
+    tag = "cases",
+    params(
+        ("case" = String, Path, description = "The case name"),
+        ("id" = Uuid, Path, description = "The case instance id"),
+        ("item" = String, Path, description = "The plan item name"),
+        ("action" = String, Path, description = "claim | start | complete | terminate | activate"),
+    ),
+    responses(
+        (status = 200, description = "The case after the action", body = CaseResponse),
+        (status = 403, description = "The session may not act on the item", body = crate::error::ErrorResponse),
+        (status = 404, description = "Unknown case, instance, item or action", body = crate::error::ErrorResponse),
+        (status = 409, description = "The lifecycle refuses the action from the item's state, or another session holds the claim", body = crate::error::ErrorResponse),
+        (status = 501, description = "An automated task has no executor", body = crate::error::ErrorResponse),
+    ),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn item_action(
+    State(state): State<AppState>,
+    Extension(api_key_info): Extension<ApiKeyInfo>,
+    Path((case, id, item, action)): Path<(String, Uuid, String, String)>,
+) -> Result<Json<CaseResponse>, AppError> {
+    let data = blocking(&state, api_key_info, move |ctx| {
+        item_action_on(ctx, &case, id, &item, &action)
+    })
+    .await?;
+    Ok(Json(CaseResponse { data }))
+}
+
+/// Plan a discretionary item into its active stage.
+#[utoipa::path(
+    post,
+    path = "/api/{{ api_version }}/cases/{case}/{id}/discretionary/{item}/plan",
+    tag = "cases",
+    params(
+        ("case" = String, Path, description = "The case name"),
+        ("id" = Uuid, Path, description = "The case instance id"),
+        ("item" = String, Path, description = "The discretionary plan item name"),
+    ),
+    responses(
+        (status = 200, description = "The case after planning", body = CaseResponse),
+        (status = 403, description = "The session may not plan the item", body = crate::error::ErrorResponse),
+        (status = 404, description = "Unknown case, instance or discretionary item", body = crate::error::ErrorResponse),
+        (status = 409, description = "The item cannot be planned now", body = crate::error::ErrorResponse),
+    ),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn plan_discretionary(
+    State(state): State<AppState>,
+    Extension(api_key_info): Extension<ApiKeyInfo>,
+    Path((case, id, item)): Path<(String, Uuid, String)>,
+) -> Result<Json<CaseResponse>, AppError> {
+    let data = blocking(&state, api_key_info, move |ctx| {
+        plan_discretionary_on(ctx, &case, id, &item)
+    })
+    .await?;
+    Ok(Json(CaseResponse { data }))
+}

@@ -17,8 +17,12 @@ use uuid::Uuid;
 
 /// The `platform`-schema case store, scoped to one organization.
 pub struct PgCaseRepository {
-    database_url: String,
+    /// The runtime's shared connection pool (`super::pool::CasePool`).
+    pool: std::sync::Arc<super::pool::CasePool>,
     organization_id: Uuid,
+    /// The acting session + verb stamped on the history rows a save
+    /// appends (issue #874); `None` for unstamped engine writes.
+    stamp: Option<super::store::CaseStamp>,
 }
 
 fn backend(what: &str, error: impl std::fmt::Display) -> RepoError {
@@ -35,18 +39,19 @@ fn case_uuid(case_id: &CaseId) -> Result<Uuid, RepoError> {
 
 impl PgCaseRepository {
     /// Creates a store scoped to `organization_id`.
-    pub fn new(database_url: impl Into<String>, organization_id: Uuid) -> Self {
+    pub fn new(pool: std::sync::Arc<super::pool::CasePool>, organization_id: Uuid) -> Self {
         Self {
-            database_url: database_url.into(),
+            pool,
             organization_id,
+            stamp: None,
         }
     }
 
-    /// Opens a connection (one per operation; the engine port is
-    /// synchronous and runs on a blocking thread).
-    fn connect(&self) -> Result<postgres::Client, RepoError> {
-        postgres::Client::connect(&self.database_url, postgres::NoTls)
-            .map_err(|error| backend("connect", error))
+    /// The same store, stamping the history rows its saves append with the
+    /// acting session and the case verb (issue #874).
+    pub fn with_stamp(mut self, stamp: super::store::CaseStamp) -> Self {
+        self.stamp = Some(stamp);
+        self
     }
 
     /// Installs the #169 session bundle on an OPEN transaction: the five
@@ -75,40 +80,43 @@ impl PgCaseRepository {
         version: &str,
         definition_json: &str,
     ) -> Result<(), RepoError> {
-        let mut client = self.connect()?;
-        let mut tx = client
-            .transaction()
-            .map_err(|error| backend("transaction", error))?;
-        self.scoped_session(&mut tx)?;
-        tx.execute(
-            "INSERT INTO platform.case_definition (name, version, definition) \
-             VALUES ($1, $2, $3::jsonb) \
-             ON CONFLICT (name) DO UPDATE SET version = EXCLUDED.version, \
-               definition = EXCLUDED.definition, updated_at = now()",
-            &[&case, &version, &definition_json],
-        )
-        .map_err(|error| backend("upsert definition", error))?;
-        tx.commit().map_err(|error| backend("commit", error))?;
-        Ok(())
+        self.pool.with_client(|client| {
+            let mut tx = client
+                .transaction()
+                .map_err(|error| backend("transaction", error))?;
+            self.scoped_session(&mut tx)?;
+            tx.execute(
+                "INSERT INTO platform.case_definition (name, version, definition) \
+                 VALUES ($1, $2, $3::jsonb) \
+                 ON CONFLICT (name) DO UPDATE SET version = EXCLUDED.version, \
+                   definition = EXCLUDED.definition, updated_at = now()",
+                &[&case, &version, &definition_json],
+            )
+            .map_err(|error| backend("upsert definition", error))?;
+            tx.commit().map_err(|error| backend("commit", error))?;
+            Ok(())
+        })
     }
 }
 
 impl CaseRepository for PgCaseRepository {
     fn load(&self, case_id: &CaseId) -> Result<Option<CaseInstance>, RepoError> {
         let id = case_uuid(case_id)?;
-        let mut client = self.connect()?;
-        let mut tx = client
-            .transaction()
-            .map_err(|error| backend("transaction", error))?;
-        self.scoped_session(&mut tx)?;
-        let row = tx
-            .query_opt(
-                "SELECT body, sequence FROM platform.case_instance \
-                 WHERE id = $1 AND tenant_id = $2",
-                &[&id, &self.organization_id],
-            )
-            .map_err(|error| backend("load", error))?;
-        tx.commit().map_err(|error| backend("commit", error))?;
+        let row = self.pool.with_client(|client| {
+            let mut tx = client
+                .transaction()
+                .map_err(|error| backend("transaction", error))?;
+            self.scoped_session(&mut tx)?;
+            let row = tx
+                .query_opt(
+                    "SELECT body, sequence FROM platform.case_instance \
+                     WHERE id = $1 AND tenant_id = $2",
+                    &[&id, &self.organization_id],
+                )
+                .map_err(|error| backend("load", error))?;
+            tx.commit().map_err(|error| backend("commit", error))?;
+            Ok(row)
+        })?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -138,122 +146,147 @@ impl CaseRepository for PgCaseRepository {
             message: error.to_string(),
         })?;
         let sequence = case.history().len() as i64;
-        let mut client = self.connect()?;
-        let mut tx = client
-            .transaction()
-            .map_err(|error| backend("transaction", error))?;
-        self.scoped_session(&mut tx)?;
-        let definition_version = tx
-            .query_opt(
-                "SELECT version FROM platform.case_definition WHERE name = $1",
-                &[&case.definition_id.0],
-            )
-            .map_err(|error| backend("definition version", error))?
-            .map(|row| row.get::<_, String>(0))
-            .unwrap_or_default();
-        match expected_sequence {
-            None => {
-                let inserted = tx
-                    .execute(
-                        "INSERT INTO platform.case_instance \
-                           (id, case_name, definition_version, tenant_id, case_state, sequence, body, created_at) \
-                         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8) \
-                         ON CONFLICT (id) DO NOTHING",
-                        &[
-                            &id,
-                            &case.definition_id.0,
-                            &definition_version,
-                            &self.organization_id,
-                            &case_state_name(case),
-                            &sequence,
-                            &body,
-                            &case.created_at,
-                        ],
-                    )
-                    .map_err(|error| backend("insert instance", error))?;
-                if inserted == 0 {
-                    return Err(RepoError::AlreadyExists {
-                        case_id: case.id.to_string(),
-                    });
-                }
-            }
-            Some(expected) => {
-                let updated = tx
-                    .execute(
-                        "UPDATE platform.case_instance \
-                            SET case_state = $3, sequence = $4, body = $5::jsonb, updated_at = now() \
-                          WHERE id = $1 AND tenant_id = $2 AND sequence = $6",
-                        &[
-                            &id,
-                            &self.organization_id,
-                            &case_state_name(case),
-                            &sequence,
-                            &body,
-                            &(expected as i64),
-                        ],
-                    )
-                    .map_err(|error| backend("update instance", error))?;
-                if updated == 0 {
-                    let stored: Option<i64> = tx
+        self.pool.with_client(|client| {
+            let mut tx = client
+                .transaction()
+                .map_err(|error| backend("transaction", error))?;
+            self.scoped_session(&mut tx)?;
+            // The claim guard (issue #874): lock the targeted plan item's row and
+            // refuse a save over another actor's claim, inside THIS transaction.
+            if let Some(stamp) = &self.stamp {
+                if let Some(item) = &stamp.claim_guard {
+                    let holder: Option<String> = tx
                         .query_opt(
-                            "SELECT sequence FROM platform.case_instance \
-                             WHERE id = $1 AND tenant_id = $2",
-                            &[&id, &self.organization_id],
+                            "SELECT claimed_by FROM platform.case_plan_item \
+                              WHERE instance_id = $1 AND item_id = $2 FOR UPDATE",
+                            &[&id, item],
                         )
-                        .map_err(|error| backend("conflict probe", error))?
-                        .map(|row| row.get(0));
-                    return match stored {
-                        None => Err(RepoError::NotFound {
-                            case_id: case.id.to_string(),
-                        }),
-                        Some(actual) => Err(RepoError::Conflict {
-                            case_id: case.id.to_string(),
-                            expected: Some(expected),
-                            actual: Some(actual as u64),
-                        }),
-                    };
+                        .map_err(|error| backend("claim guard", error))?
+                        .and_then(|row| row.get(0));
+                    if let Some(holder) = holder.filter(|holder| holder != &stamp.actor) {
+                        return Err(RepoError::Backend {
+                            message: format!(
+                                "{} plan item `{item}` is claimed by `{holder}`",
+                                super::store::CLAIM_HELD
+                            ),
+                        });
+                    }
                 }
             }
-        }
-        refresh_projections(&mut tx, id, case)?;
-        tx.commit().map_err(|error| backend("commit", error))?;
-        Ok(())
+            let definition_version = tx
+                .query_opt(
+                    "SELECT version FROM platform.case_definition WHERE name = $1",
+                    &[&case.definition_id.0],
+                )
+                .map_err(|error| backend("definition version", error))?
+                .map(|row| row.get::<_, String>(0))
+                .unwrap_or_default();
+            match expected_sequence {
+                None => {
+                    let inserted = tx
+                        .execute(
+                            "INSERT INTO platform.case_instance \
+                               (id, case_name, definition_version, tenant_id, case_state, sequence, body, created_at) \
+                             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8) \
+                             ON CONFLICT (id) DO NOTHING",
+                            &[
+                                &id,
+                                &case.definition_id.0,
+                                &definition_version,
+                                &self.organization_id,
+                                &case_state_name(case),
+                                &sequence,
+                                &body,
+                                &case.created_at,
+                            ],
+                        )
+                        .map_err(|error| backend("insert instance", error))?;
+                    if inserted == 0 {
+                        return Err(RepoError::AlreadyExists {
+                            case_id: case.id.to_string(),
+                        });
+                    }
+                }
+                Some(expected) => {
+                    let updated = tx
+                        .execute(
+                            "UPDATE platform.case_instance \
+                                SET case_state = $3, sequence = $4, body = $5::jsonb, updated_at = now() \
+                              WHERE id = $1 AND tenant_id = $2 AND sequence = $6",
+                            &[
+                                &id,
+                                &self.organization_id,
+                                &case_state_name(case),
+                                &sequence,
+                                &body,
+                                &(expected as i64),
+                            ],
+                        )
+                        .map_err(|error| backend("update instance", error))?;
+                    if updated == 0 {
+                        let stored: Option<i64> = tx
+                            .query_opt(
+                                "SELECT sequence FROM platform.case_instance \
+                                 WHERE id = $1 AND tenant_id = $2",
+                                &[&id, &self.organization_id],
+                            )
+                            .map_err(|error| backend("conflict probe", error))?
+                            .map(|row| row.get(0));
+                        return match stored {
+                            None => Err(RepoError::NotFound {
+                                case_id: case.id.to_string(),
+                            }),
+                            Some(actual) => Err(RepoError::Conflict {
+                                case_id: case.id.to_string(),
+                                expected: Some(expected),
+                                actual: Some(actual as u64),
+                            }),
+                        };
+                    }
+                }
+            }
+            refresh_projections(&mut tx, id, case, self.stamp.as_ref())?;
+            tx.commit().map_err(|error| backend("commit", error))?;
+            Ok(())
+        })
     }
 
     fn delete(&self, case_id: &CaseId) -> Result<bool, RepoError> {
         let id = case_uuid(case_id)?;
-        let mut client = self.connect()?;
-        let mut tx = client
-            .transaction()
-            .map_err(|error| backend("transaction", error))?;
-        self.scoped_session(&mut tx)?;
-        let removed = tx
-            .execute(
-                "DELETE FROM platform.case_instance WHERE id = $1 AND tenant_id = $2",
-                &[&id, &self.organization_id],
-            )
-            .map_err(|error| backend("delete", error))?;
-        tx.commit().map_err(|error| backend("commit", error))?;
-        Ok(removed > 0)
+        self.pool.with_client(|client| {
+            let mut tx = client
+                .transaction()
+                .map_err(|error| backend("transaction", error))?;
+            self.scoped_session(&mut tx)?;
+            let removed = tx
+                .execute(
+                    "DELETE FROM platform.case_instance WHERE id = $1 AND tenant_id = $2",
+                    &[&id, &self.organization_id],
+                )
+                .map_err(|error| backend("delete", error))?;
+            tx.commit().map_err(|error| backend("commit", error))?;
+            Ok(removed > 0)
+        })
     }
 
     fn list(&self) -> Result<Vec<CaseId>, RepoError> {
-        let mut client = self.connect()?;
-        let mut tx = client
-            .transaction()
-            .map_err(|error| backend("transaction", error))?;
-        self.scoped_session(&mut tx)?;
-        let rows = tx
-            .query(
-                "SELECT id FROM platform.case_instance WHERE tenant_id = $1 ORDER BY id",
-                &[&self.organization_id],
-            )
-            .map_err(|error| backend("list", error))?;
-        tx.commit().map_err(|error| backend("commit", error))?;
-        Ok(rows
-            .iter()
-            .map(|row| CaseId::new(row.get::<_, Uuid>(0).to_string()))
-            .collect())
+        self.pool.with_client(|client| {
+            let mut tx = client
+                .transaction()
+                .map_err(|error| backend("transaction", error))?;
+            self.scoped_session(&mut tx)?;
+            let rows = tx
+                .query(
+                    "SELECT id FROM platform.case_instance WHERE tenant_id = $1 ORDER BY id",
+                    &[&self.organization_id],
+                )
+                .map_err(|error| backend("list", error))?;
+            tx.commit().map_err(|error| backend("commit", error))?;
+            Ok(rows
+                .iter()
+                .map(|row| CaseId::new(row.get::<_, Uuid>(0).to_string()))
+                .collect())
+        })
     }
 }
 
@@ -262,14 +295,21 @@ fn case_state_name(case: &CaseInstance) -> String {
 }
 
 /// Replaces the instance's projections from the persisted snapshot.
+///
+/// Plan items UPSERT (issue #874): the worklist claim columns
+/// (`claimed_by`/`claimed_at`) survive every refresh. Sentry history is
+/// append-only: rows already projected keep their actor/action stamp, and
+/// the rows this save appends carry `stamp`.
 fn refresh_projections(
     tx: &mut Transaction<'_>,
     instance_id: Uuid,
     case: &CaseInstance,
+    stamp: Option<&super::store::CaseStamp>,
 ) -> Result<(), RepoError> {
+    let live: Vec<String> = case.plan_items.keys().map(|id| id.0.clone()).collect();
     tx.execute(
-        "DELETE FROM platform.case_plan_item WHERE instance_id = $1",
-        &[&instance_id],
+        "DELETE FROM platform.case_plan_item WHERE instance_id = $1 AND NOT (item_id = ANY($2))",
+        &[&instance_id, &live],
     )
     .map_err(|error| backend("clear plan items", error))?;
     for item in case.plan_items.values() {
@@ -277,7 +317,10 @@ fn refresh_projections(
         tx.execute(
             "INSERT INTO platform.case_plan_item \
                (instance_id, item_id, definition_id, parent_id, kind, state, performer) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             ON CONFLICT (instance_id, item_id) DO UPDATE SET \
+               definition_id = EXCLUDED.definition_id, parent_id = EXCLUDED.parent_id, \
+               kind = EXCLUDED.kind, state = EXCLUDED.state, performer = EXCLUDED.performer",
             &[
                 &instance_id,
                 &item.id.0,
@@ -311,16 +354,14 @@ fn refresh_projections(
         )
         .map_err(|error| backend("case file projection", error))?;
     }
-    tx.execute(
-        "DELETE FROM platform.case_sentry_history WHERE instance_id = $1",
-        &[&instance_id],
-    )
-    .map_err(|error| backend("clear sentry history", error))?;
+    let actor = stamp.map(|stamp| stamp.actor.clone());
+    let action = stamp.map(|stamp| stamp.action.clone());
     for record in case.history() {
         tx.execute(
             "INSERT INTO platform.case_sentry_history \
-               (instance_id, sequence, event_type, occurred_at, detail) \
-             VALUES ($1, $2, $3, $4, $5::jsonb)",
+               (instance_id, sequence, event_type, occurred_at, detail, actor, action) \
+             VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7) \
+             ON CONFLICT (instance_id, sequence) DO NOTHING",
             &[
                 &instance_id,
                 &(record.sequence as i64),
@@ -330,6 +371,8 @@ fn refresh_projections(
                     case_id: case.id.to_string(),
                     message: error.to_string(),
                 })?,
+                &actor,
+                &action,
             ],
         )
         .map_err(|error| backend("sentry projection", error))?;
@@ -349,3 +392,5 @@ fn event_type(event: &cmmn_core::event::CaseEvent) -> String {
         })
         .unwrap_or_else(|| "unknown".to_string())
 }
+
+{% include "cases/repository_reads.tera" %}

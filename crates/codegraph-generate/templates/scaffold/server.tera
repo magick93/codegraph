@@ -599,7 +599,10 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 {% if has_reports %}
         .nest("/reports", crate::api::report_router::report_routes())
 {% endif %}
-{% if has_webhooks %}
+{% if has_cases %}        // The case API (issue #874): start / read / history / worklist /
+        // item actions, gated by `cases::authz::authorize`.
+        .nest("/cases", crate::cases::routes::case_routes())
+{% endif %}{% if has_webhooks %}
         .nest("/webhooks", crate::webhook_router::webhook_routes())
 {% endif %}
 {% if has_atproto and project.hooks_api_crate %}

@@ -24,6 +24,20 @@ pub struct OpenApiContext {
     /// schemas beside the entity DTOs. (NO skip_serializing_if — the Tera
     /// context needs the empty vec.)
     pub dto_boundaries: Vec<OpenApiBoundary>,
+    /// The embedded cases (issue #874): non-empty ⇒ the case API paths and
+    /// schemas register once (the routes take the case name as a path
+    /// parameter). Monolith only — the case plane is not emitted under the
+    /// workers topology. (NO skip_serializing_if.)
+    pub cases: Vec<OpenApiCase>,
+}
+
+/// One embedded case documented by the case API (issue #874).
+#[derive(Debug, Clone, Serialize)]
+pub struct OpenApiCase {
+    /// The case name.
+    pub name: String,
+    /// The owning `.ddd` module — the domain document that registers it.
+    pub module: String,
 }
 
 /// One modeled DTO boundary registered as a utoipa component schema.
@@ -122,6 +136,9 @@ pub struct PerDomainOpenApiContext {
     /// too — their utoipa paths nest under the parent. (NO
     /// skip_serializing_if — the Tera context needs the empty vec.)
     pub service_ops: Vec<OpenApiServiceOp>,
+    /// The embedded cases this domain's module owns (issue #874). (NO
+    /// skip_serializing_if.)
+    pub cases: Vec<OpenApiCase>,
 }
 
 /// One service-op action endpoint registered in the per-domain OpenAPI
@@ -454,6 +471,21 @@ impl GlobalGenerator for OpenApiGenerator {
                 })
                 .collect();
 
+        // The case API (issue #874): documented exactly where the case
+        // runtime generator emits it (monolith only).
+        let cases: Vec<OpenApiCase> = if project.is_workers_topology() {
+            Vec::new()
+        } else {
+            crate::cases::collect_case_specs(db)
+                .await?
+                .into_iter()
+                .map(|spec| OpenApiCase {
+                    name: spec.name,
+                    module: spec.module,
+                })
+                .collect()
+        };
+
         let openapi_dir = self.output_dir.join("src").join("api").join("openapi");
         let mut files = Vec::new();
 
@@ -472,6 +504,7 @@ impl GlobalGenerator for OpenApiGenerator {
             version: project.identity.api_version.clone(),
             domains: domains.clone(),
             dto_boundaries: dto_boundaries.clone(),
+            cases: cases.clone(),
         };
         let all_content =
             render_template_with_project(tera, "api/openapi_all.tera", &all_ctx, project)?;
@@ -491,6 +524,11 @@ impl GlobalGenerator for OpenApiGenerator {
                 functions: domain.functions.clone(),
                 service_ops: domain.service_ops.clone(),
                 dto_boundaries: dto_boundaries.clone(),
+                cases: cases
+                    .iter()
+                    .filter(|case| case.module == domain.name)
+                    .cloned()
+                    .collect(),
             };
             let content =
                 render_template_with_project(tera, "api/openapi_domain.tera", &ctx, project)?;

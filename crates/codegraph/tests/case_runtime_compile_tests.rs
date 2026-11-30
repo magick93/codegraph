@@ -130,12 +130,19 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let src = root.path().join("src");
     std::fs::create_dir_all(src.join("cases/definitions")).unwrap();
-    std::fs::copy(cases_dir.join("mod.rs"), src.join("cases/mod.rs")).unwrap();
-    std::fs::copy(
-        cases_dir.join("repository.rs"),
-        src.join("cases/repository.rs"),
-    )
-    .unwrap();
+    // Every emitted module of the case plane, verbatim: the runtime, the
+    // Postgres store, and (issue #874) the API — authz, store seam, routes.
+    for module in [
+        "mod.rs",
+        "repository.rs",
+        "pool.rs",
+        "authz.rs",
+        "store.rs",
+        "routes.rs",
+    ] {
+        std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
+            .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
+    }
     for entry in std::fs::read_dir(cases_dir.join("definitions"))
         .unwrap()
         .flatten()
@@ -163,7 +170,44 @@ pub struct AppState {
 "#,
     )
     .unwrap();
-    std::fs::write(src.join("lib.rs"), "pub mod app_state;\npub mod cases;\n").unwrap();
+    // PIN STUB: the auth extension object (the real module is
+    // `scaffold/middleware.tera`; `ApiKeyInfo = AuthInfo` carries these).
+    std::fs::write(
+        src.join("middleware.rs"),
+        r#"//! PIN STUB — see scaffold/middleware.tera for the real module.
+
+#[derive(Clone, Debug)]
+pub struct ApiKeyInfo {
+    pub organization_id: uuid::Uuid,
+    pub api_key_id: uuid::Uuid,
+    pub user_id: uuid::Uuid,
+    pub role: String,
+}
+"#,
+    )
+    .unwrap();
+    // The REAL error envelope (`scaffold/error.tera`; the gateway variant
+    // drops only the sea_orm/tokio-postgres classifier the routes never
+    // call), so the 403/404/409 mapping compiles against the real AppError.
+    let tera = codegraph_generate::template_engine::create_tera_with_overrides(&[])
+        .expect("template engine");
+    let error_rs = codegraph_generate::render_template_with_project(
+        &tera,
+        "scaffold/error.tera",
+        &serde_json::json!({ "is_gateway": true }),
+        &codegraph_generate::ProjectConfig::default(),
+    )
+    .expect("scaffold/error.tera");
+    std::fs::write(src.join("error.rs"), error_rs).unwrap();
+    // The OpenAPI registration `api/openapi_{all,domain}.tera` emit for the
+    // case API (issue #874), compiled against the REAL routes module.
+    std::fs::write(src.join("openapi_probe.rs"), OPENAPI_PROBE).unwrap();
+    std::fs::write(
+        src.join("lib.rs"),
+        "pub mod app_state;\npub mod cases;\npub mod error;\npub mod middleware;\n\
+         pub mod openapi_probe;\n",
+    )
+    .unwrap();
 
     std::fs::write(
         root.path().join("Cargo.toml"),
@@ -178,12 +222,16 @@ pub struct AppState {
              chrono = {{ version = \"0.4\", features = [\"serde\"] }}\n\
              serde_json = \"1\"\n\
              thiserror = \"2\"\n\
-             tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\"] }}\n"
+             tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\"] }}\n\
+             axum = \"0.8\"\n\
+             serde = {{ version = \"1\", features = [\"derive\"] }}\n\
+             utoipa = {{ version = \"6\", features = [\"axum_extras\", \"chrono\", \"uuid\"] }}\n"
         ),
     )
     .unwrap();
 
     std::fs::create_dir_all(root.path().join("tests")).unwrap();
+    std::fs::write(root.path().join("tests/case_api.rs"), CASE_API_TEST).unwrap();
     std::fs::write(
         root.path().join("tests/start_cases.rs"),
         r#"//! The generated-project contract (issue #873): the embedded `lending`
@@ -305,4 +353,336 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
+    // Non-vacuous: the case API drive (issue #874) ran, not just compiled.
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for test in [
+        "lending_and_support_cases_load_and_start ... ok",
+        "start_claim_complete_and_the_illegal_repeat ... ok",
+        "a_session_without_the_capability_is_forbidden ... ok",
+        "a_conditional_only_grant_is_denied_fail_closed ... ok",
+        "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
+        "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
+    ] {
+        assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
+    }
 }
+
+/// The case API's OpenAPI registration (issue #874) — the paths and schemas
+/// `api/openapi_all.tera` / `api/openapi_domain.tera` register, compiled
+/// against the REAL routes module (a renamed handler or schema fails E0433).
+const OPENAPI_PROBE: &str = r#"//! Issue #874 pin: the case API's OpenAPI registration resolves.
+
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    paths(
+        crate::cases::routes::start_case,
+        crate::cases::routes::read_case,
+        crate::cases::routes::case_history,
+        crate::cases::routes::worklist,
+        crate::cases::routes::item_action,
+        crate::cases::routes::plan_discretionary,
+    ),
+    components(schemas(
+        crate::cases::routes::StartCaseRequest,
+        crate::cases::routes::CaseView,
+        crate::cases::routes::CaseItemView,
+        crate::cases::routes::CaseMilestoneView,
+        crate::cases::routes::WorkItemView,
+        crate::cases::routes::CaseHistoryEntry,
+        crate::cases::routes::CaseResponse,
+        crate::cases::routes::WorklistResponse,
+        crate::cases::routes::CaseHistoryResponse,
+        crate::error::ErrorResponse,
+        crate::error::ErrorBody,
+        crate::error::FieldError,
+    ))
+)]
+pub struct OpenApiProbe;
+
+/// The router assembles (every handler satisfies axum's `Handler` bound).
+pub fn router() -> axum::Router<crate::app_state::AppState> {
+    crate::cases::routes::case_routes()
+}
+"#;
+
+/// The case API driven end to end over an in-memory store (issue #874):
+/// the EMITTED `*_on` operations behind the routes, the emitted gate, the
+/// real engines — start → activate → worklist → claim → start → complete →
+/// the illegal repeat (409), the claim another session holds (409), unknown
+/// instance/item/action (404), a capability denial (403), the start body's
+/// case file, and discretionary planning.
+const CASE_API_TEST: &str = r##"//! Issue #874: the emitted case API over an in-memory store.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use axum::http::StatusCode;
+use case_runtime_plane::cases::routes::{
+    case_history_on, item_action_on, plan_discretionary_on, read_case_on, start_case_on,
+    worklist_on, CaseContext, CaseView,
+};
+use case_runtime_plane::cases::store::{CaseStamp, CaseStore, ClaimOutcome, HistoryRow, WorkRow};
+use case_runtime_plane::cases::CaseRuntime;
+use case_runtime_plane::middleware::ApiKeyInfo;
+use cmmn_core::ids::CaseId;
+use cmmn_core::runtime::CaseInstance;
+use cmmn_engine::{CaseRepository, RepoError};
+use uuid::Uuid;
+
+#[derive(Default)]
+struct Cases {
+    cases: Mutex<BTreeMap<String, CaseInstance>>,
+    saves: Mutex<usize>,
+}
+
+impl CaseRepository for Cases {
+    fn load(&self, case_id: &CaseId) -> Result<Option<CaseInstance>, RepoError> {
+        Ok(self.cases.lock().unwrap().get(&case_id.0).cloned())
+    }
+
+    fn save(&self, case: &CaseInstance, expected: Option<u64>) -> Result<(), RepoError> {
+        *self.saves.lock().unwrap() += 1;
+        let mut cases = self.cases.lock().unwrap();
+        let stored = cases.get(&case.id.0).map(|stored| stored.history().len() as u64);
+        match (expected, stored) {
+            (None, Some(_)) => Err(RepoError::AlreadyExists { case_id: case.id.to_string() }),
+            (Some(_), None) => Err(RepoError::NotFound { case_id: case.id.to_string() }),
+            (Some(expected), Some(actual)) if expected != actual => Err(RepoError::Conflict {
+                case_id: case.id.to_string(),
+                expected: Some(expected),
+                actual: Some(actual),
+            }),
+            _ => {
+                cases.insert(case.id.0.clone(), case.clone());
+                Ok(())
+            }
+        }
+    }
+
+    fn delete(&self, case_id: &CaseId) -> Result<bool, RepoError> {
+        Ok(self.cases.lock().unwrap().remove(&case_id.0).is_some())
+    }
+
+    fn list(&self) -> Result<Vec<CaseId>, RepoError> {
+        Ok(self.cases.lock().unwrap().keys().map(|id| CaseId::new(id.clone())).collect())
+    }
+}
+
+#[derive(Default)]
+struct Store {
+    cases: Arc<Cases>,
+    claims: Mutex<BTreeMap<(Uuid, String), String>>,
+    stamps: Mutex<Vec<CaseStamp>>,
+}
+
+impl CaseStore for Store {
+    fn repository(&self, _org: Uuid, stamp: Option<CaseStamp>) -> Arc<dyn CaseRepository> {
+        if let Some(stamp) = stamp {
+            self.stamps.lock().unwrap().push(stamp);
+        }
+        self.cases.clone()
+    }
+
+    fn upsert_definition(&self, _: Uuid, _: &str, _: &str, _: &str) -> Result<(), RepoError> {
+        Ok(())
+    }
+
+    fn claim(&self, _: Uuid, instance: Uuid, item: &str, actor: &str) -> Result<ClaimOutcome, RepoError> {
+        let cases = self.cases.cases.lock().unwrap();
+        let Some(case) = cases.get(&instance.to_string()) else {
+            return Ok(ClaimOutcome::Missing);
+        };
+        let Some(plan_item) = case.plan_items.values().find(|p| p.id.0 == item) else {
+            return Ok(ClaimOutcome::Missing);
+        };
+        let state = format!("{:?}", plan_item.state());
+        let mut claims = self.claims.lock().unwrap();
+        match claims.get(&(instance, item.to_string())) {
+            Some(holder) if holder != actor => Ok(ClaimOutcome::HeldBy(holder.clone())),
+            _ if state != "Enabled" && state != "Active" => Ok(ClaimOutcome::NotClaimable(state)),
+            _ => {
+                claims.insert((instance, item.to_string()), actor.to_string());
+                Ok(ClaimOutcome::Claimed)
+            }
+        }
+    }
+
+    fn claims(&self, _: Uuid, instance: Uuid) -> Result<BTreeMap<String, String>, RepoError> {
+        Ok(self
+            .claims
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((id, _), _)| *id == instance)
+            .map(|((_, item), holder)| (item.clone(), holder.clone()))
+            .collect())
+    }
+
+    fn worklist(&self, _: Uuid) -> Result<Vec<WorkRow>, RepoError> {
+        let cases = self.cases.cases.lock().unwrap();
+        let claims = self.claims.lock().unwrap();
+        let mut rows = Vec::new();
+        for case in cases.values() {
+            let instance_id = Uuid::parse_str(&case.id.0).unwrap();
+            for plan_item in case.plan_items.values() {
+                let state = format!("{:?}", plan_item.state());
+                if state == "Enabled" || state == "Active" {
+                    rows.push(WorkRow {
+                        instance_id,
+                        case_name: case.definition_id.0.clone(),
+                        item_instance: plan_item.id.0.clone(),
+                        item: plan_item.definition_id.0.clone(),
+                        state,
+                        claimed_by: claims.get(&(instance_id, plan_item.id.0.clone())).cloned(),
+                    });
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    fn history(&self, _: Uuid, instance: Uuid) -> Result<Vec<HistoryRow>, RepoError> {
+        let cases = self.cases.cases.lock().unwrap();
+        Ok(cases
+            .get(&instance.to_string())
+            .map(|case| {
+                case.history()
+                    .iter()
+                    .map(|record| HistoryRow {
+                        sequence: record.sequence as i64,
+                        event_type: "event".to_string(),
+                        occurred_at: record.timestamp,
+                        actor: None,
+                        action: None,
+                        detail: serde_json::to_value(&record.event).unwrap(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+}
+
+fn session(role: &str) -> ApiKeyInfo {
+    ApiKeyInfo {
+        organization_id: Uuid::nil(),
+        api_key_id: if role == "api_key" { Uuid::new_v4() } else { Uuid::nil() },
+        user_id: Uuid::new_v4(),
+        role: role.to_string(),
+    }
+}
+
+fn state_of(view: &CaseView, item: &str) -> String {
+    view.items
+        .iter()
+        .find(|i| i.item == item)
+        .map(|i| i.state.clone())
+        .unwrap_or_else(|| panic!("no item {item} in {:?}", view.items))
+}
+
+#[test]
+fn start_claim_complete_and_the_illegal_repeat() {
+    let runtime = CaseRuntime::new("postgres://unused").expect("definitions validate");
+    let store = Store::default();
+    let me = session("api_key");
+    let other = session("api_key");
+    let ctx = CaseContext { runtime: &runtime, store: &store, info: &me };
+    let theirs = CaseContext { runtime: &runtime, store: &store, info: &other };
+
+    let started = start_case_on(&ctx, "CommercialLoan", b"").expect("start");
+    assert_eq!(started.state, "Active");
+    assert_eq!(state_of(&started, "Intake"), "Enabled", "manual activation default");
+    let id = Uuid::parse_str(&started.id).unwrap();
+    assert_eq!(read_case_on(&ctx, "CommercialLoan", id).unwrap().id, started.id);
+
+    let activated = item_action_on(&ctx, "CommercialLoan", id, "Intake", "activate").unwrap();
+    assert_eq!(state_of(&activated, "Intake"), "Active");
+    assert_eq!(state_of(&activated, "VerifyBorrower"), "Enabled");
+
+    let work = worklist_on(&ctx).unwrap();
+    assert!(work.iter().any(|w| w.item == "VerifyBorrower" && w.case_id == started.id));
+
+    let claimed = item_action_on(&ctx, "CommercialLoan", id, "VerifyBorrower", "claim").unwrap();
+    let holder = claimed
+        .items
+        .iter()
+        .find(|i| i.item == "VerifyBorrower")
+        .and_then(|i| i.claimed_by.clone());
+    assert_eq!(holder, Some(ctx.actor()));
+    let held = item_action_on(&theirs, "CommercialLoan", id, "VerifyBorrower", "claim").unwrap_err();
+    assert_eq!(held.status, StatusCode::CONFLICT, "another session holds the claim");
+    let held = item_action_on(&theirs, "CommercialLoan", id, "VerifyBorrower", "start").unwrap_err();
+    assert_eq!(held.status, StatusCode::CONFLICT);
+
+    let started_item = item_action_on(&ctx, "CommercialLoan", id, "VerifyBorrower", "start").unwrap();
+    assert_eq!(state_of(&started_item, "VerifyBorrower"), "Active");
+    let completed = item_action_on(&ctx, "CommercialLoan", id, "VerifyBorrower", "complete").unwrap();
+    assert_eq!(state_of(&completed, "VerifyBorrower"), "Completed");
+    assert!(completed.milestones.iter().any(|m| m.item == "ApplicationReady"));
+    let repeat = item_action_on(&ctx, "CommercialLoan", id, "VerifyBorrower", "complete").unwrap_err();
+    assert_eq!(repeat.status, StatusCode::CONFLICT, "illegal repeat: {}", repeat.message);
+
+    assert_eq!(read_case_on(&ctx, "CommercialLoan", Uuid::nil()).unwrap_err().status, StatusCode::NOT_FOUND);
+    assert_eq!(item_action_on(&ctx, "CommercialLoan", id, "Nope", "complete").unwrap_err().status, StatusCode::NOT_FOUND);
+    assert_eq!(item_action_on(&ctx, "CommercialLoan", id, "VerifyBorrower", "bogus").unwrap_err().status, StatusCode::NOT_FOUND);
+    assert_eq!(start_case_on(&ctx, "NoSuchCase", b"").unwrap_err().status, StatusCode::NOT_FOUND);
+
+    assert!(!case_history_on(&ctx, "CommercialLoan", id).unwrap().is_empty());
+    let actions: Vec<String> = store.stamps.lock().unwrap().iter().map(|s| s.action.clone()).collect();
+    for verb in ["start_case", "activate", "start", "complete"] {
+        assert!(actions.iter().any(|a| a == verb), "{verb} stamped: {actions:?}");
+    }
+}
+
+#[test]
+fn a_session_without_the_capability_is_forbidden() {
+    let runtime = CaseRuntime::new("postgres://unused").unwrap();
+    let store = Store::default();
+    // `employee` maps to no support actor: it holds no `RaiseRefund`.
+    let info = session("employee");
+    let ctx = CaseContext { runtime: &runtime, store: &store, info: &info };
+    assert_eq!(start_case_on(&ctx, "RefundDesk", b"").unwrap_err().status, StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn a_conditional_only_grant_is_denied_fail_closed() {
+    let runtime = CaseRuntime::new("postgres://unused").unwrap();
+    let store = Store::default();
+    // `manager` -> `Manager extends Agent`: it holds `RaiseRefund` only through
+    // Agent's `when`-guarded grant -- the gate cannot evaluate it (#877).
+    let info = session("manager");
+    let ctx = CaseContext { runtime: &runtime, store: &store, info: &info };
+    let denied = start_case_on(&ctx, "RefundDesk", b"").unwrap_err();
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert!(denied.message.contains("RaiseRefund"), "{}", denied.message);
+    assert!(
+        denied.message.contains("conditional grant (when) not evaluated by the case gate until #877"),
+        "{}",
+        denied.message
+    );
+}
+
+#[test]
+fn the_start_body_seeds_the_case_file_and_discretionary_items_plan() {
+    let runtime = CaseRuntime::new("postgres://unused").unwrap();
+    let store = Store::default();
+    let info = session("api_key");
+    let ctx = CaseContext { runtime: &runtime, store: &store, info: &info };
+    let unknown = start_case_on(&ctx, "RefundDesk", br#"{"case_file": {"nope": 1}}"#).unwrap_err();
+    assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let body = br#"{"case_file": {"ticket": {"ticketNo": "T-1", "title": "Broken", "internal": false, "refundCents": 100, "state": "open", "needsRefund": true}}}"#;
+    let started = start_case_on(&ctx, "RefundDesk", body).expect("start with a ticket");
+    assert!(started.case_file.contains_key("ticket"));
+    // ATOMIC start: the case and its seeded case file land in ONE save.
+    assert_eq!(*store.cases.saves.lock().unwrap(), 1, "one create-style save");
+    let id = Uuid::parse_str(&started.id).unwrap();
+    // Before the Assessment stage is active nothing can be planned (409).
+    let early = plan_discretionary_on(&ctx, "RefundDesk", id, "Escalate").unwrap_err();
+    assert_eq!(early.status, StatusCode::CONFLICT, "{}", early.message);
+    assert_eq!(state_of(&started, "Assessment"), "Enabled");
+    item_action_on(&ctx, "RefundDesk", id, "Assessment", "activate").unwrap();
+    let planned = plan_discretionary_on(&ctx, "RefundDesk", id, "Escalate").expect("plan");
+    assert!(planned.items.iter().any(|i| i.item == "Escalate"));
+    // A non-discretionary item is not planned.
+    assert_eq!(plan_discretionary_on(&ctx, "RefundDesk", id, "ReviewTicket").unwrap_err().status, StatusCode::NOT_FOUND);
+}
+"##;
