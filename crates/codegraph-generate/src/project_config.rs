@@ -256,6 +256,11 @@ pub struct CodegenConfig {
     /// shapes). Threaded from `BuildPlan.event_envelope`.
     #[serde(default)]
     pub event_envelope: String,
+    /// The DSL channel substrate (issue #543): `"pgmq"` (default,
+    /// byte-identical) or `"cloudflare_queues"` (workers topology only).
+    /// Threaded from `BuildPlan.events_transport`.
+    #[serde(default)]
+    pub events_transport: String,
     /// Generated consumer idempotency (issue #612): the drain's dispatch
     /// path keys deliveries on (pgmq msg_id, consumer) through
     /// `platform.event_consumption`. Default false = byte-identical.
@@ -311,6 +316,7 @@ impl Default for CodegenConfig {
             api_key_mode: ApiKeyMode::Bypass,
             unmodified_grants: codegraph_core::types::GrantSessionKind::Any,
             event_envelope: "native".into(),
+            events_transport: "pgmq".into(),
             event_idempotency: false,
             event_archive: false,
             events_producer: false,
@@ -600,6 +606,7 @@ mod tests {
             ("api_key_mode", serde_json::json!("bypass")),
             ("unmodified_grants", serde_json::json!("any")),
             ("event_envelope", serde_json::json!("native")),
+            ("events_transport", serde_json::json!("pgmq")),
             ("event_idempotency", serde_json::json!(false)),
             ("event_archive", serde_json::json!(false)),
             ("events_producer", serde_json::json!(false)),

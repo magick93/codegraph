@@ -2001,6 +2001,7 @@ fn worker_build_plan() -> BuildPlan {
         deployment_topology: codegraph::profile::DeploymentTopology::Workers,
         dependency_strategy: codegraph::profile::DependencyStrategy::Rev,
         event_envelope: codegraph::generate::events::EnvelopeVariant::Native,
+        events_transport: codegraph::generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: false,
         event_archive: false,
@@ -2630,4 +2631,135 @@ async fn generated_worker_in_api_key_agent_mode_checks() {
         "wasm32-unknown-unknown",
     ]);
     assert_check_green("wasm32 domain worker lib (agent mode)", &wasm_worker);
+}
+
+/// Issue #543 (the #551 pin for the Cloudflare Queues transport): the same
+/// worker fixture plus a `.evt` model whose channel binds Cloudflare Queues.
+/// The emitted events plane — the `EventSink` publish leg (wasm32:
+/// `env.queue(..).send` on the worker event loop; native: inline dispatch),
+/// the typed consumers, and the worker's `#[event(queue)]` envelope dispatch
+/// — must compile natively AND for `wasm32-unknown-unknown`.
+#[tokio::test]
+#[ignore = "compiles a generated workers workspace for native + wasm32: downloads crates.io deps, ~3-6 min cold (needs the wasm32-unknown-unknown target)"]
+async fn generated_worker_with_cloudflare_event_queues_checks() {
+    use codegraph_core::traits::GraphIngestor;
+    use codegraph_core::types::{
+        EvtChannelNode, EvtEventField, EvtEventNode, EvtModelGraph, EvtSubscriptionNode,
+    };
+
+    let _tree = TREE_LOCK.lock().await;
+    let mock = build_worker_fixture().await;
+    // The channel is named like the worker's domain, so the placement's
+    // tier 1 makes that worker the queue's one consumer.
+    mock.ingest_evt_model(&EvtModelGraph {
+        source_path: "compensation.evt".to_string(),
+        events: vec![EvtEventNode {
+            source_path: "compensation.evt".to_string(),
+            name: "CompensationReviewed".to_string(),
+            version: Some("1.0.0".to_string()),
+            fields: vec![EvtEventField {
+                name: "note".to_string(),
+                type_json: serde_json::json!({"type": "primitive", "value": "string"}),
+                resolved_title: None,
+                datatype: None,
+            }],
+            cloud_events: None,
+            ordinal: 0,
+        }],
+        channels: vec![EvtChannelNode {
+            source_path: "compensation.evt".to_string(),
+            name: DOMAIN.to_string(),
+            publishes: vec!["CompensationReviewed".to_string()],
+            scope: None,
+            ordinal: 0,
+        }],
+        subscriptions: vec![EvtSubscriptionNode {
+            source_path: "compensation.evt".to_string(),
+            name: "reviews".to_string(),
+            events: vec!["CompensationReviewed".to_string()],
+            consumer: "review-auditor".to_string(),
+            when: None,
+            delivery: None,
+            ordinal: 0,
+        }],
+    })
+    .await
+    .unwrap();
+    let config = worker_domain_config();
+    let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let tera = template_engine::create_tera(&template_dir).unwrap();
+
+    let root = tree_root();
+    let _ = fs::remove_dir_all(&root);
+    let output_dir = root.join("app");
+    let domain_types_base = output_dir.join("domain-types");
+    let hooks_tmp = root.join("hooks");
+    fs::create_dir_all(&hooks_tmp).unwrap();
+
+    let ext = worker_extension_points();
+    let repo = repo_root();
+    let mut project = worker_project_config(&repo);
+    project.codegen.events_transport = "cloudflare_queues".to_string();
+    let mut plan = worker_build_plan();
+    plan.events_transport = codegraph::generate::events::EventsTransport::CloudflareQueues;
+
+    let report =
+        codegraph::generate::run_generators_with_opts(codegraph::generate::GeneratorOpts {
+            integration_manifests: None,
+            db: &mock,
+            config: &config,
+            output_dir: &output_dir,
+            tera: &tera,
+            ui_overrides: &Default::default(),
+            ui_domains: &Default::default(),
+            schema_base_dir: Path::new(""),
+            domain_types_base: Some(&domain_types_base),
+            hooks_base: Some(&hooks_tmp),
+            ext_points: Some(&ext),
+            seed_config: None,
+            build_plan: Some(&plan),
+            profile_name: "default",
+            ifml_frameworks: vec![],
+            ifml_components: None,
+            ux_rules: None,
+            project_config: Some(&project),
+            emdash_plugins: None,
+            domain_config_dir: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !report.has_errors(),
+        "generation should succeed: {}",
+        report.summary()
+    );
+
+    // The Cloudflare surface is on disk before the build spend.
+    let worker_src = output_dir.join("workers").join(DOMAIN).join("src");
+    let emit = fs::read_to_string(worker_src.join("events/emit.rs")).unwrap();
+    assert!(emit.contains("pub struct EventSink"), "{emit}");
+    assert!(!emit.contains("pgmq.send"), "{emit}");
+    let worker = fs::read_to_string(worker_src.join("worker.rs")).unwrap();
+    assert!(
+        worker.contains("MessageBatch<serde_json::Value>"),
+        "{worker}"
+    );
+
+    install_cornucopia_stub(&output_dir);
+    assert_stub_tripwire(&output_dir);
+
+    let native = cargo_check(&["check", "-p", WORKER_CRATE]);
+    assert_check_green("native whole-package worker (cloudflare queues)", &native);
+    let wasm_worker = cargo_check(&[
+        "check",
+        "--lib",
+        "-p",
+        WORKER_CRATE,
+        "--no-default-features",
+        "--features",
+        "cloudflare-worker",
+        "--target",
+        "wasm32-unknown-unknown",
+    ]);
+    assert_check_green("wasm32 domain worker lib (cloudflare queues)", &wasm_worker);
 }

@@ -103,6 +103,13 @@
 /// artifact the machine kernel emitter embeds and validates is exactly
 /// what it silently lacks. Cold re-ingest instead.
 ///
+/// Bumped to 20 for `.evt` payload datatype lowering (issue #898): each
+/// `EvtEventField` gains a serde-defaulted `datatype` (the `.mox` datatype
+/// the field is typed by, with the Rust type it lowers to). A cached graph
+/// persisted by a pre-#898 binary reads every datatype-typed payload field
+/// as untyped (`serde_json::Value`) — the declared-id payloads would keep
+/// refusing. Cold re-ingest instead.
+///
 /// Bumped to 18 for artifact-owned cases (pherolang CM1–CM8, epic #872
 /// batch B1): a `:CaseModel` is now keyed by the OWNING `.ddd` file and its
 /// `CaseModelGraph` mirror gains the owning module, the case version,
@@ -129,13 +136,13 @@
 /// pre-#635 binary reads every grant as `any` — a `permit human X` would
 /// admit agent sessions (fail-open). Cold re-ingest instead.
 ///
-/// Bumped to 20 for Cedar case authorization (issue #877, epic #872 C5):
+/// Bumped to 21 for Cedar case authorization (issue #877, epic #872 C5):
 /// the `:CaseModel` blob gains the upstream Cedar policy sets
 /// (`cedar_policies`) and the lowering's refusal (`cedar_refusal`). A cached
 /// graph persisted by a pre-#877 binary carries neither, so the generated
 /// case gate would evaluate an EMPTY actor policy (every capability denied)
 /// — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 20;
+pub const GRAPH_FORMAT_VERSION: u32 = 21;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

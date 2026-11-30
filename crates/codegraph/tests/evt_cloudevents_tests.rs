@@ -62,6 +62,7 @@ fn field(name: &str, type_json: serde_json::Value, resolved: Option<&str>) -> Ev
     EvtEventField {
         name: name.to_string(),
         type_json,
+        datatype: None,
         resolved_title: resolved.map(|t| t.to_string()),
     }
 }
@@ -157,6 +158,7 @@ fn monolith_plan() -> codegraph::profile::BuildPlan {
         deployment_topology: codegraph::profile::DeploymentTopology::Monolith,
         dependency_strategy: codegraph::profile::DependencyStrategy::Rev,
         event_envelope: codegraph::generate::events::EnvelopeVariant::Native,
+        events_transport: codegraph::generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: false,
         event_archive: false,

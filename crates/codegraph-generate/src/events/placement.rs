@@ -54,6 +54,11 @@ pub struct EventPlacement {
     /// Every consumer subscribed to an event reachable on one of the
     /// worker's queues appears here.
     pub worker_consumers: BTreeMap<String, Vec<String>>,
+    /// Per worker domain: the Cloudflare-Queues-bound channels whose queue
+    /// this worker consumes (issue #543), sorted by channel. The same
+    /// one-owner invariant as pgmq: each queue has exactly one consumer
+    /// worker hosting every consumer subscribed to its events.
+    pub worker_cf_queues: BTreeMap<String, Vec<String>>,
 }
 
 impl EventPlacement {
@@ -63,6 +68,23 @@ impl EventPlacement {
         self.worker_drains
             .get(domain)
             .is_some_and(|queues| !queues.is_empty())
+            || self.consumes_cf(domain)
+    }
+
+    /// Whether `domain`'s worker consumes at least one Cloudflare queue
+    /// (issue #543).
+    pub fn consumes_cf(&self, domain: &str) -> bool {
+        self.worker_cf_queues
+            .get(domain)
+            .is_some_and(|channels| !channels.is_empty())
+    }
+
+    /// The Cloudflare-bound channels `domain`'s worker consumes.
+    pub fn cf_queues_for(&self, domain: &str) -> Vec<String> {
+        self.worker_cf_queues
+            .get(domain)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The channel queues assigned to `domain` beyond its own trigger
@@ -108,10 +130,15 @@ pub fn compute_placement(
     // per-domain trigger queues are owned by their domain trivially).
     // The map is channel name -> queue name for owner resolution.
     let mut channel_queue: BTreeMap<&str, &str> = BTreeMap::new();
-    for channel in arch.bound_channels() {
+    for channel in arch.pgmq_channels() {
         if let Transport::Pgmq(pgmq) = &channel.transport {
             channel_queue.insert(channel.name.as_str(), pgmq.queue.as_str());
         }
+    }
+    // Cloudflare-bound channels (issue #543): channel → queue name.
+    let mut cf_queue: BTreeMap<&str, &str> = BTreeMap::new();
+    for (channel, cf) in arch.cf_channels() {
+        cf_queue.insert(channel.name.as_str(), cf.queue_name.as_str());
     }
 
     // Events → the bound channels publishing them (for consumer
@@ -156,6 +183,23 @@ pub fn compute_placement(
         queues.sort();
         queues.dedup();
     }
+    // Cloudflare queues ride the same owner tiers; a channel named like a
+    // domain does NOT collapse (its Cloudflare queue is distinct from the
+    // domain's pgmq trigger queue) but its domain still owns it (tier 1).
+    let mut cf_owner: BTreeMap<&str, String> = BTreeMap::new();
+    for (channel, queue) in &cf_queue {
+        let owner = resolve_channel_owner(arch, config, worker_domains, deploy, channel, queue)?;
+        placement
+            .worker_cf_queues
+            .entry(owner.clone())
+            .or_default()
+            .push((*channel).to_string());
+        cf_owner.insert(channel, owner);
+    }
+    for channels in placement.worker_cf_queues.values_mut() {
+        channels.sort();
+        channels.dedup();
+    }
 
     // ── consumer placement: consumers ride queue owners ─────────────
     for subscription in &arch.subscriptions {
@@ -172,7 +216,13 @@ pub fn compute_placement(
                 .flatten()
                 .copied()
             {
-                let queue = channel_queue[channel];
+                if let Some(owner) = cf_owner.get(channel) {
+                    owners.insert(owner.clone());
+                    continue;
+                }
+                let Some(queue) = channel_queue.get(channel) else {
+                    continue;
+                };
                 if let Some(owner) = owner_of_drain(&placement, queue) {
                     owners.insert(owner.to_string());
                 }
@@ -296,7 +346,7 @@ fn resolve_channel_owner(
         )
     };
     Err(Error::Config(format!(
-        "channel `{channel}' (pgmq queue `{queue}') has no drain under the workers topology: \
+        "channel `{channel}' (queue `{queue}') has no drain under the workers topology: \
          not a domain name, {candidate_note}, and no `.deploy` queue component owns it. \
          Add a queue component and a connects edge to the owning worker's application, e.g. \
          `component \"{channel}\" {{ kind = \"queue\" }}` + `connects <worker-component> -> \"{channel}\"` \

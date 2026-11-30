@@ -65,6 +65,19 @@ event JobMislabelled version "1.0.0" {
     attempts: String;
 }
 
+// Issue #844 — a statement body with ONE save publishes inside that save's
+// transaction.
+event JobRelabelled version "1.0.0" {
+    label: String;
+}
+
+// Issue #844 — a statement body with TWO saves is two transactions: R4
+// `statement-body` (no publish could be placed without contradicting the
+// later write).
+event JobRelabelledTwice version "1.0.0" {
+    label: String;
+}
+
 channel shipments {
     publishes ShipmentBooked;
     publishes ShipmentStatusRecorded;
@@ -85,4 +98,6 @@ channel jobs {
     publishes JobStarted;
     publishes JobTouched;
     publishes JobMislabelled;
+    publishes JobRelabelled;
+    publishes JobRelabelledTwice;
 }

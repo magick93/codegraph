@@ -48,6 +48,10 @@ pub struct ProducerInputs {
     /// Bound DSL channels per event (declaration order) — an event with no
     /// entry is R12 (no persisted publishing channel).
     pub publish_targets: BTreeMap<String, Vec<ProducerChannel>>,
+    /// Events published on Cloudflare-Queues channels only (issue #543):
+    /// the R12 refusal names the transport (the transactional producer
+    /// cannot join a Cloudflare Queue to the command's transaction).
+    pub cf_only_events: std::collections::BTreeSet<String>,
     /// The configured class-name suffix (`Type`) — used for the `{Entity}Id`
     /// arm's entity-base spelling.
     pub type_suffix: String,
@@ -441,9 +445,12 @@ pub fn plan(inputs: &ProducerInputs) -> ProducerReport {
                     .filter(|channels| !channels.is_empty())
                     .cloned()
                 else {
-                    report
-                        .refusals
-                        .push(diag(site, event_name, messages::r12(event_name)));
+                    let body = if inputs.cf_only_events.contains(event_name.as_str()) {
+                        messages::r12_cloudflare(event_name)
+                    } else {
+                        messages::r12(event_name)
+                    };
+                    report.refusals.push(diag(site, event_name, body));
                     continue;
                 };
 

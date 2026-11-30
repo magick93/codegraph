@@ -90,11 +90,22 @@ events producer: event `{Event}` is bound to operation `{Service}.{op}` which ha
 `child-bound` is a non-root child op; `abstract` is the 501 seam;
 `create-shaped` is the collection-level create op; `delete` is the delete arm;
 `read-only` is a read/projection arm; `statement-body` is an executable
-`ExecutionKind::Body` op. Slice (a) publishes on **transition and plain patch**
-arms only — every other executable arm is refused by name rather than silently
-skipping the emission. A statement body's saves are multiple
-`commands.update` calls, so threading one publish through them is a recorded
-follow-up; v1 refuses it instead of publishing per save.
+`ExecutionKind::Body` op with **two or more write sites**. Slice (a) publishes
+on **transition and plain patch** arms only — every other executable arm is
+refused by name rather than silently skipping the emission.
+
+A statement body (issue #844) publishes when it has **exactly one write site**
+— one flushing `self.save(..)`, or the end-of-body flush of an inferred
+transition the body never saves. Each write site is its own
+`commands.update` transaction, so that single site IS the body's only
+transaction: the publish rides it through the same `update_with_events` seam
+(a plain patch, or the transition arm when the body keeps the inferred machine
+edge; a body that assigns the state field owns the machine and publishes as a
+patch, so `previousState`/`nextState` answer R9). A body with two or more
+write sites is two transactions — a publish per save would emit facts a later
+write contradicts — so it stays the named `statement-body` refusal. A raise
+after the save leaves the write AND its event committed, exactly as it leaves
+the write committed without an emission.
 
 ### R5 — duplicate emission, both conditions can hold
 
@@ -150,6 +161,19 @@ field. A field that *does* have a surface but matches nothing stays R1 (with
 the `nearest: (none within edit distance 2)` clause).
 
 ## Warnings (never fail; each distinct line printed once per run)
+
+### Declared identities (issue #898)
+
+A payload field spelled after the record's own declared id binds that
+column. The sole `id` feature of a class (`id readonly Identifier
+leaveRequestId`) keeps its own column, forced to `UUID` (issues #522/#821),
+and the `.evt` field typed by the same datatype lowers to the SAME Rust type
+(`uuid::Uuid`): one datatype, one Rust type. Every other `.mox` datatype
+lowers to the type the mox bridge gives a feature of it (its `format`, else
+`String`). The spelling decides nothing beyond the record match: `agreementId`
+on `EmploymentAgreement` binds `agreement_id` exactly like `leaveRequestId`
+binds `leave_request_id`. W1 below applies only when no record field carries
+the `{Entity}Id` spelling.
 
 ### W1 — surrogate identity binding
 
@@ -230,6 +254,13 @@ and whose transport binds to pgmq. No such channel (no channel at all, an
 unbound/sqlite target, or trigger-only publications) means there is no publish
 function to call — v1 refuses rather than silently dropping the emission.
 
+When the event's only channels bind Cloudflare Queues (`events_transport =
+"cloudflare_queues"`, issue #543) the refusal names the transport:
+
+```
+events producer: event `{Event}` is published only on Cloudflare Queues channels — the transactional producer publishes inside the command's database transaction, which a Cloudflare Queue cannot join; publish it on a pgmq channel, or from application code
+```
+
 R11 and R12 are checked AFTER the payload bindings (R1–R10): a payload
 name/shape error is the more actionable first blocker, so the channel/read
 wiring is fixed once the payload binds.
@@ -257,8 +288,9 @@ from inside the command's transaction:
   UTC at construction; the envelope `occurred_at` is UTC at publish.
 - **Arm rules.** A transition publishes after its edge (never on the
   409/403 paths); a plain patch publishes only when a write happened (never
-  on the idempotent-read arm). Create/delete/read/statement-body arms do not
-  publish in v1 (R4).
+  on the idempotent-read arm). A single-write statement body publishes from its
+  one write site when that write runs (issue #844). Create/delete/read arms and
+  multi-write statement bodies do not publish in v1 (R4).
 
 ## Documented decisions (no message)
 

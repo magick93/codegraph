@@ -82,8 +82,16 @@ impl GlobalGenerator for PgmqSetupGenerator {
         // models the architecture is empty (short-circuiting before its
         // trigger enumeration), so `channels` is empty and the rendering
         // stays byte-identical.
-        let architecture =
-            crate::events::EventArchitecture::from_graph(db, &*self.dialect, config).await?;
+        // Cloudflare-bound channels (issue #543) carry no pgmq queue — the
+        // selection keeps them out of `channel_queues`.
+        let selection = crate::events::TransportSelection::from_project(project);
+        let architecture = crate::events::EventArchitecture::from_graph_with(
+            db,
+            &*self.dialect,
+            config,
+            &selection,
+        )
+        .await?;
         let channels = architecture.channel_queues();
 
         let ctx = PgmqSetupContext { domains, channels };

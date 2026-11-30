@@ -60,6 +60,7 @@ pub async fn generate(
         false,
         codegraph_generate::db::dialect::DatabaseTarget::default(),
         codegraph_generate::profile::ApiKeyAuthz::default(),
+        codegraph_generate::events::EventsTransport::default(),
     )
     .await?;
     let ifml_component_mappings =

@@ -76,8 +76,8 @@ pub use deploy::{
 pub use discovery::{DetectionSource, Extension, ParentCandidate};
 pub use edge::{EdgeProperties, EdgeType};
 pub use events::{
-    EvtChannelNode, EvtCloudEventsNode, EvtDeliveryModeNode, EvtDeliveryPolicyNode, EvtEventField,
-    EvtEventNode, EvtModelGraph, EvtSubscriptionNode,
+    EvtChannelNode, EvtCloudEventsNode, EvtDatatypeNode, EvtDeliveryModeNode,
+    EvtDeliveryPolicyNode, EvtEventField, EvtEventNode, EvtModelGraph, EvtSubscriptionNode,
 };
 pub use field_def::{
     FieldDefinition, codelist_enum_name_from_ref, ensure_id_suffix, resolve_field,

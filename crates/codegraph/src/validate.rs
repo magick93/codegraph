@@ -30,6 +30,9 @@ pub struct ValidationOptions {
     /// API-key authorization modes (issue #635) — the `api_key_authz`
     /// Warning check reads them.
     pub api_key_authz: codegraph_generate::profile::ApiKeyAuthz,
+    /// The DSL channel substrate (issue #543) — the producer's R12 resolves
+    /// channels through the same binding the events generator uses.
+    pub events_transport: codegraph_generate::events::EventsTransport,
 }
 
 pub struct ValidationPass;
@@ -131,6 +134,7 @@ impl ValidationPass {
                 options.events_producer,
                 workers_topology,
                 options.database_target,
+                options.events_transport,
             ),
             Self::check_sole_identity_fk_collisions(db),
             Self::check_api_key_authz(db, config, options.api_key_authz),
@@ -329,15 +333,20 @@ impl ValidationPass {
         events_producer: bool,
         workers_topology: bool,
         database_target: codegraph_generate::db::dialect::DatabaseTarget,
+        events_transport: codegraph_generate::events::EventsTransport,
     ) -> Vec<ValidationIssue> {
         if !events_producer {
             return Vec::new();
         }
-        let Ok(report) = codegraph_generate::events::producer::plan_for_graph(
+        let Ok(report) = codegraph_generate::events::producer::plan_for_graph_with(
             db,
             config,
             workers_topology,
             database_target,
+            codegraph_generate::events::TransportSelection {
+                transport: events_transport,
+                app_name: String::new(),
+            },
         )
         .await
         else {

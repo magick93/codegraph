@@ -96,10 +96,11 @@ pub async fn report_for_run(
     config: &DomainConfig,
     workers_topology: bool,
     database_target: crate::db::dialect::DatabaseTarget,
+    transport: crate::events::TransportSelection,
 ) -> Option<Arc<ProducerReport>> {
-    let report = plan_for_graph(db, config, workers_topology, database_target)
-        .await
-        .ok()?;
+    let source = GraphProducerSource::new(db, config, workers_topology, database_target)
+        .with_transport(transport);
+    let report = plan_with(&source).await.ok()?;
     Some(Arc::new(report))
 }
 
@@ -118,5 +119,18 @@ pub async fn plan_for_graph(
     database_target: crate::db::dialect::DatabaseTarget,
 ) -> Result<ProducerReport, String> {
     let source = GraphProducerSource::new(db, config, workers_topology, database_target);
+    plan_with(&source).await
+}
+
+/// [`plan_for_graph`] with the channels bound under `transport` (issue #543).
+pub async fn plan_for_graph_with(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    workers_topology: bool,
+    database_target: crate::db::dialect::DatabaseTarget,
+    transport: crate::events::TransportSelection,
+) -> Result<ProducerReport, String> {
+    let source = GraphProducerSource::new(db, config, workers_topology, database_target)
+        .with_transport(transport);
     plan_with(&source).await
 }

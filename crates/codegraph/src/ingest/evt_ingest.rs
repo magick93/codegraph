@@ -15,8 +15,8 @@ use crate::ingest::compiler_stack::compile_evt_str;
 use codegraph_config::config::DomainConfig;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{
-    EvtChannelNode, EvtCloudEventsNode, EvtDeliveryModeNode, EvtDeliveryPolicyNode, EvtEventField,
-    EvtEventNode, EvtModelGraph, EvtSubscriptionNode,
+    EvtChannelNode, EvtCloudEventsNode, EvtDatatypeNode, EvtDeliveryModeNode,
+    EvtDeliveryPolicyNode, EvtEventField, EvtEventNode, EvtModelGraph, EvtSubscriptionNode,
 };
 use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports};
 
@@ -109,10 +109,15 @@ pub async fn ingest_evt_files(
         // warning, no count).
         let file_path = compiled.path.clone();
         let unresolved = std::cell::Cell::new(0usize);
-        let graph = evt_model_graph_from_phero(model, &file_path, &|ty: &phero_ir::TypeRef| {
+        let datatypes = DatatypeLowering::from_domains(compiled.compilation.domains_model.as_ref());
+        let datatype_resolver = |ty: &phero_ir::TypeRef| datatypes.resolve(ty);
+        let title_resolver = |ty: &phero_ir::TypeRef| {
             match resolve_type_title(ty, type_suffix, &titles) {
                 Some(title) => Some(title),
                 None if matches!(ty, phero_ir::TypeRef::Primitive(_)) => None,
+                // A `.mox` datatype is no schema: the datatype lowering
+                // types the field (issue #898), so the miss is expected.
+                None if datatypes.knows(ty) => None,
                 None => {
                     let name = ty.qualified_name().unwrap_or_else(|| "?".to_string());
                     let short = short_name(&name);
@@ -126,7 +131,9 @@ pub async fn ingest_evt_files(
                     None
                 }
             }
-        });
+        };
+        let graph =
+            evt_model_graph_from_phero_with(model, &file_path, &title_resolver, &datatype_resolver);
         stats.unresolved_types += unresolved.get();
         stats.events += graph.events.len();
         stats.channels += graph.channels.len();
@@ -362,6 +369,18 @@ pub fn evt_model_graph_from_phero(
     source_path: &str,
     title_resolver: &dyn Fn(&phero_ir::TypeRef) -> Option<String>,
 ) -> EvtModelGraph {
+    evt_model_graph_from_phero_with(model, source_path, title_resolver, &|_| None)
+}
+
+/// [`evt_model_graph_from_phero`] plus the `.mox` datatype lowering of each
+/// payload field (issue #898): `datatype_resolver` returns the
+/// [`EvtDatatypeNode`] for a field typed by a datatype, `None` otherwise.
+pub fn evt_model_graph_from_phero_with(
+    model: &phero_ir::events::EventModel,
+    source_path: &str,
+    title_resolver: &dyn Fn(&phero_ir::TypeRef) -> Option<String>,
+    datatype_resolver: &dyn Fn(&phero_ir::TypeRef) -> Option<EvtDatatypeNode>,
+) -> EvtModelGraph {
     let events = model
         .events
         .iter()
@@ -377,6 +396,7 @@ pub fn evt_model_graph_from_phero(
                     name: field.name.clone(),
                     type_json: to_json(&field.ty),
                     resolved_title: title_resolver(&field.ty),
+                    datatype: datatype_resolver(&field.ty),
                 })
                 .collect(),
             cloud_events: event.cloud_events.as_ref().map(|ce| EvtCloudEventsNode {
@@ -507,5 +527,108 @@ mod tests {
             ),
             None
         );
+    }
+}
+
+/// The `.mox` datatype lowering of `.evt` payload fields (issue #898), built
+/// from the imported domains' compiled union (the model the event compile
+/// already lowered its field types against).
+///
+/// ONE datatype lowers to ONE Rust type: the one the mox class bridge gives a
+/// feature of that datatype ([`crate::ingest::mox_ingest::datatype_pg_type`]),
+/// except that a datatype typing some class's SOLE `id` feature lowers to
+/// `uuid::Uuid` — the identity rule (issues #522/#821) forces that feature's
+/// column to `UUID`, and a payload field naming the declared id must agree
+/// with it.
+#[derive(Debug, Default)]
+pub struct DatatypeLowering {
+    /// `(package, name)` → the declared format.
+    formats: std::collections::HashMap<(String, String), Option<String>>,
+    /// `(package, name)` of datatypes typing a sole `id` feature.
+    sole_identity: HashSet<(String, String)>,
+}
+
+impl DatatypeLowering {
+    /// Index the union's datatypes and its sole-identity datatypes. A missing
+    /// union (a domain failed to lower — the compile reports it) indexes
+    /// nothing, so every datatype field keeps the pre-#898 behavior.
+    pub fn from_domains(model: Option<&phero_ir::Model>) -> Self {
+        let mut lowering = Self::default();
+        let Some(model) = model else {
+            return lowering;
+        };
+        for package in &model.packages {
+            for datatype in &package.datatypes {
+                lowering.formats.insert(
+                    (package.name.clone(), datatype.name.clone()),
+                    datatype.format.clone(),
+                );
+            }
+        }
+        let class_map: std::collections::HashMap<&str, &phero_ir::ClassDef> = model
+            .packages
+            .iter()
+            .flat_map(|package| package.classes.iter())
+            .map(|class| (class.name.as_str(), class))
+            .collect();
+        let every_class: HashSet<String> = class_map.keys().map(|name| name.to_string()).collect();
+        for package in &model.packages {
+            for class in &package.classes {
+                // The bridge's own counting rule: exactly one stored `id`
+                // feature over the class's bridged feature set.
+                let features = crate::ingest::mox_ingest::ordered_bridge_features(
+                    class,
+                    &class_map,
+                    &every_class,
+                );
+                let ids: Vec<&phero_ir::Feature> = features
+                    .into_iter()
+                    .filter(|f| {
+                        f.is_id && !f.is_derived && f.kind != phero_ir::FeatureKind::Container
+                    })
+                    .collect();
+                if let [sole] = ids.as_slice()
+                    && let phero_ir::TypeRef::Datatype { package, name } = &sole.type_
+                {
+                    lowering
+                        .sole_identity
+                        .insert((package.clone(), name.clone()));
+                }
+            }
+        }
+        lowering
+    }
+
+    /// `true` when `ty` names a datatype of the union.
+    pub fn knows(&self, ty: &phero_ir::TypeRef) -> bool {
+        match ty {
+            phero_ir::TypeRef::Datatype { package, name } => {
+                self.formats.contains_key(&(package.clone(), name.clone()))
+            }
+            _ => false,
+        }
+    }
+
+    /// The lowering of a datatype-typed field; `None` for any other type.
+    pub fn resolve(&self, ty: &phero_ir::TypeRef) -> Option<EvtDatatypeNode> {
+        let phero_ir::TypeRef::Datatype { package, name } = ty else {
+            return None;
+        };
+        let key = (package.clone(), name.clone());
+        let format = self.formats.get(&key)?.clone();
+        let sole_identity = self.sole_identity.contains(&key);
+        let rust_type = if sole_identity {
+            "uuid::Uuid".to_string()
+        } else {
+            let (pg, _) =
+                crate::ingest::mox_ingest::datatype_pg_type(name, format.as_deref(), false);
+            pg.canonical_rust_type().as_rust_str()
+        };
+        Some(EvtDatatypeNode {
+            name: format!("{package}::{name}"),
+            format,
+            sole_identity,
+            rust_type,
+        })
     }
 }
