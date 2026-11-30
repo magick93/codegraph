@@ -43,7 +43,7 @@ The only remaining route to R9 for a bound entity was a failed
   sides read ONE function).
 - **`map_field`** uses it after the phero primitive family (so
   `Uuid`/`Instant`-style stdlib names are unchanged) and before schemas.
-- **`GRAPH_FORMAT_VERSION` 18 → 19**: a warm cache would read every field as
+- **`GRAPH_FORMAT_VERSION` 19 → 20** (master took 18 → 19 for #875 first): a warm cache would read every field as
   `datatype: None` and keep refusing.
 - **Silent R9 cause surfaced**: a failed surface build warns naming the
   entity and the error.

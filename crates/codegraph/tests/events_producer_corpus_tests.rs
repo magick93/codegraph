@@ -499,8 +499,10 @@ async fn clean_subset_publishes_and_the_catalogue_carries_the_exact_marks() {
         })
         .map(|(_, content)| content.as_str())
         .unwrap_or_else(|| panic!("missing the relabel handler; files: {:?}", on_files.keys()));
+    // The route is a thin wrapper around `service_op_relabel_exec` (#875):
+    // the lowered body, and with it the publish, lives in the exec fn.
     let relabel = handler
-        .split("fn service_op_relabel")
+        .split("fn service_op_relabel_exec(")
         .nth(1)
         .and_then(|tail| tail.split("\npub async fn ").next())
         .expect("the relabel handler body");

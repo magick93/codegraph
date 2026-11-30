@@ -458,6 +458,11 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(async move {
         webhook_dispatcher.run(wd_token).await;
     });
+{% endif %}{% if has_cases %}
+    // Case task dispatcher (issue #875): drains `platform.case_task_dispatch`
+    // — runs each launched service/decision task in-process, then settles
+    // it in its own transaction (a task completes after its op commits).
+    let _case_dispatcher = crate::cases::dispatch::spawn(state.clone());
 {% endif %}
 
 {% if has_atproto %}

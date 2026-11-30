@@ -103,7 +103,7 @@
 /// artifact the machine kernel emitter embeds and validates is exactly
 /// what it silently lacks. Cold re-ingest instead.
 ///
-/// Bumped to 19 for `.evt` payload datatype lowering (issue #898): each
+/// Bumped to 20 for `.evt` payload datatype lowering (issue #898): each
 /// `EvtEventField` gains a serde-defaulted `datatype` (the `.mox` datatype
 /// the field is typed by, with the Rust type it lowers to). A cached graph
 /// persisted by a pre-#898 binary reads every datatype-typed payload field
@@ -118,6 +118,12 @@
 /// `requiresRef`/`emits`, and the entry/exit criteria (on-parts). A warm
 /// pre-B1 cache would serve the standalone-`.cmmn` shape — cold re-ingest.
 ///
+/// Bumped to 19 for case executor wiring (issue #875, epic #872 C3): the
+/// `CaseModelGraph` mirror gains the embedded `.dmn` decision models (+
+/// their tables) and the decision task's `inputs`/`outputs`/model key. A
+/// warm pre-#875 cache deserializes them EMPTY, so every decision task
+/// would refuse as "model not gathered" — cold re-ingest instead.
+///
 /// Bumped to 17 for the case plane (pherolang#436, issue #873): a
 /// `:CaseModel` node per compiled `.cmmn` model, carrying the whole
 /// `CaseModelGraph` (the engine-ready `CaseDefinition` JSON included). A
@@ -129,7 +135,7 @@
 /// gains a nullable `session_kind` prop. A cached graph persisted by a
 /// pre-#635 binary reads every grant as `any` — a `permit human X` would
 /// admit agent sessions (fail-open). Cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 19;
+pub const GRAPH_FORMAT_VERSION: u32 = 20;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

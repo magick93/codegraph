@@ -748,6 +748,7 @@ fn api_endpoints_template_flag_off_is_byte_identical_to_pre_evt() {
 fn scaffold_ctx(has_events: bool) -> ScaffoldContext {
     ScaffoldContext {
         has_cases: false,
+        has_case_decisions: false,
         app_name: "sales-app".to_string(),
         grant_schemas: vec!["common".to_string(), "sales".to_string()],
         domains: vec![],

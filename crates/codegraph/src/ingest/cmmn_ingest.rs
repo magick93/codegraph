@@ -24,10 +24,10 @@ use std::path::{Path, PathBuf};
 use codegraph_core::traits::GraphIngestor;
 use codegraph_core::types::{
     CASE_PLAN_ITEM_MILESTONE, CASE_PLAN_ITEM_SERVICE, CASE_PLAN_ITEM_STAGE, CASE_PLAN_ITEM_TASK,
-    CaseActorRefNode, CaseCapabilityRefNode, CaseCriterionNode, CaseDecisionRefNode,
-    CaseDesignImportNode, CaseEventRefNode, CaseFileDesignNode, CaseFileItemNode, CaseModelGraph,
-    CaseNode, CaseOnPartNode, CaseOperationRefNode, CasePlanItemNode, CaseRoleNode,
-    CaseSubscriptionNode, fnv1a64_hex,
+    CaseActorRefNode, CaseCapabilityRefNode, CaseCriterionNode, CaseDecisionModelNode,
+    CaseDecisionRefNode, CaseDecisionTableNode, CaseDesignImportNode, CaseEventRefNode,
+    CaseFileDesignNode, CaseFileItemNode, CaseModelGraph, CaseNode, CaseOnPartNode,
+    CaseOperationRefNode, CasePlanItemNode, CaseRoleNode, CaseSubscriptionNode, fnv1a64_hex,
 };
 use phero_ir::cmmn::{CaseDef, Criterion, OnPart, PlanItemKind};
 use phero_ir::ddd::DddModel;
@@ -254,23 +254,98 @@ pub fn case_model_to_graph(
                         .collect()
                 })
                 .unwrap_or_default();
-            cases.push(
-                case_node(
-                    case,
-                    &module.name,
-                    &owned.source,
-                    design_imports,
-                    definition_json,
-                    cases.len(),
-                )
-                .map_err(|error| in_file(error, &compiled.path))?,
-            );
+            let mut node = case_node(
+                case,
+                &module.name,
+                &owned.source,
+                design_imports,
+                definition_json,
+                cases.len(),
+            )
+            .map_err(|error| in_file(error, &compiled.path))?;
+            link_decision_models(&mut node, parent_dir(&resolved), &compiled.case_decisions);
+            cases.push(node);
         }
     }
+    let decision_models = decision_model_nodes(&compiled.path, &compiled.case_decisions)?;
     Ok(CaseModelGraph {
         source_path: compiled.path.clone(),
         cases,
+        decision_models,
     })
+}
+
+/// Point every decision task at the gathered `.dmn` model its
+/// `invokesRef.contract` names (issue #875): the contract is the case
+/// file's import AS WRITTEN, so it resolves against the case file's own
+/// directory and matches the gather's resolved key by location.
+fn link_decision_models(
+    case: &mut CaseNode,
+    case_dir: &Path,
+    decisions: &[(String, phero_ir::dmn::DmnModel)],
+) {
+    for item in &mut case.plan_items {
+        let Some(contract) = item
+            .invokes_ref
+            .as_ref()
+            .and_then(|decision| decision.contract.as_deref())
+        else {
+            continue;
+        };
+        let resolved = case_dir.join(contract);
+        item.decision_model = decisions
+            .iter()
+            .find(|(key, _)| {
+                crate::ingest::ddd_ingest::same_file(Path::new(key), resolved.as_path())
+            })
+            .map(|(key, _)| key.clone());
+    }
+}
+
+/// The gathered decision models as graph nodes (issue #875): the compiled
+/// `DmnModel` JSON plus every `logic table "<path>"` markdown, read
+/// relative to the `.dmn` file and keyed by the path AS WRITTEN (the key
+/// `DecisionEngine::new` resolves tables by). An unreadable model or table
+/// is a hard error naming the file — an embedded decision model missing its table
+/// would only fail at the generated app's boot.
+fn decision_model_nodes(
+    design: &str,
+    decisions: &[(String, phero_ir::dmn::DmnModel)],
+) -> Result<Vec<CaseDecisionModelNode>> {
+    let mut nodes = Vec::new();
+    for (key, model) in decisions {
+        let model_json = model.to_json().map_err(|error| Error::CmmnModel {
+            file: design.to_string(),
+            reason: format!("decision model '{key}' cannot be serialized: {error}"),
+        })?;
+        let source = std::fs::read_to_string(key).map_err(|error| Error::CmmnModel {
+            file: design.to_string(),
+            reason: format!("decision model '{key}' cannot be re-read for its tables: {error}"),
+        })?;
+        let dmn_dir = parent_dir(Path::new(key)).to_path_buf();
+        let mut tables = Vec::new();
+        for path in scan_dmn_tables(&source) {
+            let content =
+                std::fs::read_to_string(dmn_dir.join(&path)).map_err(|error| Error::CmmnModel {
+                    file: design.to_string(),
+                    reason: format!(
+                        "decision model '{key}' table '{path}' cannot be read: {error}"
+                    ),
+                })?;
+            if !tables
+                .iter()
+                .any(|table: &CaseDecisionTableNode| table.path == path)
+            {
+                tables.push(CaseDecisionTableNode { path, content });
+            }
+        }
+        nodes.push(CaseDecisionModelNode {
+            key: key.clone(),
+            model_json,
+            tables,
+        });
+    }
+    Ok(nodes)
 }
 
 fn case_node(
@@ -375,6 +450,19 @@ fn case_node(
                         contract: decision.contract.clone(),
                         version: decision.version.clone(),
                     }),
+                decision_inputs: item
+                    .decision_task
+                    .as_ref()
+                    .map(|binding| binding.inputs.clone())
+                    .unwrap_or_default(),
+                decision_outputs: item
+                    .decision_task
+                    .as_ref()
+                    .map(|binding| binding.outputs.clone())
+                    .unwrap_or_default(),
+                // Linked against the gathered models by the caller, which
+                // knows the case file's directory.
+                decision_model: None,
                 requires: item.requires.clone(),
                 requires_ref: item.requires_ref.as_ref().map(capability_ref),
                 emits: event_refs(&item.emits)?,

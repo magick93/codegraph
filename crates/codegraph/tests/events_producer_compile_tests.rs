@@ -202,7 +202,7 @@ async fn generated_app_with_events_producer_compiles() {
     // Issue #844: the single-save statement body publishes through its one
     // write site.
     let adjust = handler
-        .split("fn service_op_adjust")
+        .split("fn service_op_adjust_exec(")
         .nth(1)
         .expect("the adjust body handler");
     assert!(

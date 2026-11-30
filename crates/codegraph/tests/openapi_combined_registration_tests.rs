@@ -240,7 +240,9 @@ async fn combined_openapi_tracks_the_emitted_function_and_service_op_modules() {
             .to_string_lossy()
             .into_owned();
         for fn_name in emitted_async_fns(&content) {
-            if fn_name.starts_with("service_op_") {
+            // `{op}_exec` is the extracted callable the handler wraps (issue
+            // #875) — not an HTTP route, never registered.
+            if fn_name.starts_with("service_op_") && !fn_name.ends_with("_exec") {
                 expected_op_paths.push(format!("crate::api::payroll::{stem}::{fn_name}"));
             }
         }

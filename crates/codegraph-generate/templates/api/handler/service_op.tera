@@ -130,6 +130,23 @@ pub async fn {{ op.fn_name }}(
     body: Option<Json<serde_json::Value>>,
 {% endif %}
 ) -> Result<axum::response::Response, AppError> {
+    {{ op.fn_name }}_exec(state, api_key_info, headers{% if op.execution.kind == "child_op" and op.execution.action == "add" %}{{ exec_add_args }}{% elif op.execution.kind == "create" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}{% else %}{{ exec_item_args }}{% endif %}, body).await
+}
+
+/// The callable body of service operation `{{ op.op_name }}` (issue #875):
+/// the axum handler above is a thin wrapper around it, and the embedded
+/// case runtime's task dispatcher calls it IN-PROCESS for a case service
+/// task bound to this operation (`execute …{{ op.service }}.{{ op.op_name }}`),
+/// so a case task runs exactly the route's policy gates and lowering.
+pub async fn {{ op.fn_name }}_exec(
+    state: AppState,
+    api_key_info: ApiKeyInfo,
+    headers: HeaderMap,
+{% if op.execution.kind == "child_op" and op.execution.action == "add" %}{{ exec_add_params }}{% if op.execution.payload %}    body: Option<Json<serde_json::Value>>,
+{% else %}    body: Create{{ entity_name }}Body,
+{% endif %}{% elif op.execution.kind == "create" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}    body: Option<Json<serde_json::Value>>,
+{% else %}{{ exec_item_params }}    body: Option<Json<serde_json::Value>>,
+{% endif %}) -> Result<axum::response::Response, AppError> {
     use axum::response::IntoResponse;
     let correlation_id = extract_correlation_id(&headers);
     let _ = &body;

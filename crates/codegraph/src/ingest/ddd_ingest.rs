@@ -197,6 +197,11 @@ pub struct DddCompiled {
     /// `case "<path>";` member of the design root. A member that could not
     /// be read is absent here and the driver's E0417 names it.
     pub case_sources: Vec<(String, String)>,
+    /// The `.dmn` decision models the owned cases import, compiled by the
+    /// upstream gather (`CmmnBuckets::decisions`), as `(resolved key,
+    /// model)` — the artifacts a generated decision-task executor embeds
+    /// (issue #875).
+    pub case_decisions: Vec<(String, phero_ir::dmn::DmnModel)>,
     /// The compile result.
     pub compilation: phero_driver::DddCompilation,
 }
@@ -391,6 +396,7 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
         source,
         mox_sources: domain_pairs,
         sigil_sources,
+        case_decisions: gathered.case_buckets.decisions.clone(),
         case_sources: gathered.cases,
         compilation,
     })

@@ -1,0 +1,107 @@
+/// Whether the task instance is still `Active` (the dispatcher checks it
+/// before running a task: a stale reclaim, another replica's settle, or a
+/// task the case terminated while pending must not re-run a committed op).
+pub fn is_active(case: &CaseInstance, instance: &PlanItemInstanceId) -> bool {
+    case.plan_item(instance)
+        .is_some_and(|item| item.state() == PlanItemState::Active)
+}
+
+/// The result of [`settle`].
+#[derive(Debug, Clone)]
+pub enum Settlement {
+    /// The outcome was applied and saved.
+    Settled {
+        /// The saved case.
+        case: CaseInstance,
+        /// The history sequence of the fault, when the task faulted (the
+        /// event the recorded error name belongs to).
+        fault_sequence: Option<u64>,
+    },
+    /// The task is no longer `Active` (already settled, or terminated by
+    /// the case) — nothing to do (idempotent re-dispatch).
+    AlreadySettled,
+}
+
+/// Settle a launched task: load the case, compute the outcome against it,
+/// apply the output writes and `Complete` (or `Fault`) through the engine,
+/// and save ONCE (compare-and-swap on the loaded sequence). `engine` must
+/// carry the case's task executors and `repository` the same dispatch
+/// buffer, so tasks the completion activates are enqueued in this save.
+pub fn settle(
+    engine: &CaseEngine,
+    repository: &dyn CaseRepository,
+    case_id: &CaseId,
+    instance: &PlanItemInstanceId,
+    outcome: impl FnOnce(&CaseInstance) -> TaskOutcome,
+    at: DateTime<Utc>,
+) -> Result<Settlement, ServiceError> {
+    let Some(mut case) = repository.load(case_id)? else {
+        return Err(ServiceError::CaseNotFound {
+            case_id: case_id.to_string(),
+        });
+    };
+    if !is_active(&case, instance) {
+        return Ok(Settlement::AlreadySettled);
+    }
+    let expected = case.history().len() as u64;
+    let mut fault_sequence = None;
+    match outcome(&case) {
+        TaskOutcome::Completed { outputs } => {
+            for (item, value) in outputs {
+                let id = CaseFileItemId::new(item);
+                let exists = case
+                    .case_file
+                    .item(&id)
+                    .is_some_and(|instance| instance.state().is_some());
+                let action = if exists {
+                    CaseAction::CaseFileUpdate(id, Some(value))
+                } else {
+                    CaseAction::CaseFileCreate(id, Some(value))
+                };
+                engine.apply(&mut case, action, at)?;
+            }
+            engine.apply(&mut case, CaseAction::Complete(instance.clone()), at)?;
+        }
+        TaskOutcome::Faulted { .. } => {
+            fault_sequence = Some(case.history().len() as u64);
+            engine.apply(&mut case, CaseAction::Fault(instance.clone()), at)?;
+        }
+    }
+    repository.save(&case, Some(expected))?;
+    Ok(Settlement::Settled {
+        case,
+        fault_sequence,
+    })
+}
+
+/// Compare-and-swap conflicts [`settle_retrying`] absorbs before giving up.
+pub const SETTLE_CONFLICT_RETRIES: usize = 3;
+
+/// [`settle`], re-applied on a compare-and-swap conflict (another writer
+/// moved the case between the load and the save): the launches the failed
+/// apply recorded are DISCARDED from `buffer` (that save never happened),
+/// then the case is RELOADED and the SAME outcome applied again — bounded
+/// by [`SETTLE_CONFLICT_RETRIES`]. The operation is never re-invoked here;
+/// the outcome is a value the caller already holds.
+pub fn settle_retrying(
+    engine: &CaseEngine,
+    repository: &dyn CaseRepository,
+    buffer: &DispatchBuffer,
+    case_id: &CaseId,
+    instance: &PlanItemInstanceId,
+    outcome: impl Fn(&CaseInstance) -> TaskOutcome,
+    at: DateTime<Utc>,
+) -> Result<Settlement, ServiceError> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match settle(engine, repository, case_id, instance, &outcome, at) {
+            Err(ServiceError::Repository(RepoError::Conflict { .. }))
+                if attempt < SETTLE_CONFLICT_RETRIES =>
+            {
+                buffer.drain_for(case_id);
+            }
+            other => return other,
+        }
+    }
+}

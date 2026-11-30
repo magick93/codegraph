@@ -40,6 +40,7 @@
 //! the deployment projection (epic #872 C6) routes the engine per target.
 
 pub mod authz;
+pub mod executor;
 pub mod hosts;
 pub mod hurl;
 pub mod migration;
@@ -58,6 +59,9 @@ use crate::error::Error;
 use crate::project_config::ProjectConfig;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 
+pub use executor::{
+    CaseExecutorPlan, case_executor_refusals, plan_case_executors, render_executor_plane,
+};
 pub use hosts::{CaseHost, resolve_case_hosts};
 pub use migration::{
     CASE_RUNTIME_MIGRATION_BAND, CASE_RUNTIME_MIGRATION_FILE, case_runtime_migration,
@@ -69,6 +73,17 @@ pub use spec::{CaseItemSpec, CaseRoleSpec, CaseSpec, case_spec};
 /// Whether the graph carries any owned case.
 pub async fn graph_has_cases(db: &dyn GraphQuerier) -> Result<bool, GraphError> {
     Ok(!db.get_case_models().await?.is_empty())
+}
+
+/// Whether any owned case carries a decision task (issue #875) — gates the
+/// generated app's `.dmn` evaluation dependencies.
+pub async fn graph_has_case_decisions(db: &dyn GraphQuerier) -> Result<bool, GraphError> {
+    Ok(db.get_case_models().await?.iter().any(|model| {
+        model
+            .cases
+            .iter()
+            .any(|case| case.plan_items.iter().any(|item| item.invokes.is_some()))
+    }))
 }
 
 /// One embedded case: the hosting domain (component), the case name, its
@@ -159,7 +174,7 @@ impl GlobalGenerator for CaseRuntimeGenerator {
     async fn generate(
         &self,
         db: &dyn GraphQuerier,
-        _config: &codegraph_config::DomainConfig,
+        config: &codegraph_config::DomainConfig,
         _generation_order: &[crate::GenerationEntry],
         tera: &tera::Tera,
         project: &ProjectConfig,
@@ -177,7 +192,26 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             );
             return Ok(Vec::new());
         }
+        // Executor wiring (issue #875): every service/decision task bound to
+        // generated code. A refusal is surfaced pre-generation by
+        // `ValidationPass::check_case_executors`; reaching it here means a
+        // plan-less caller skipped validation, so it is a hard error.
+        let plan = plan_case_executors(
+            db,
+            config,
+            &crate::ddd::service_ops::BodyRenderContext::from_project(project),
+        )
+        .await?;
+        if let Some(refusal) = plan.refusals.first() {
+            return Err(Error::Config(format!("case executor: {refusal}")));
+        }
         let mut files = Vec::new();
+        for file in render_executor_plane(tera, &plan)? {
+            files.push(GeneratedFile {
+                path: self.src_dir.join("cases").join(file.relative),
+                content: file.content,
+            });
+        }
         for entry in &entries {
             files.push(GeneratedFile {
                 path: self
@@ -189,7 +223,7 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         }
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/mod.rs"),
-            content: case_runtime_module(tera, &entries)?,
+            content: case_runtime_module(tera, &entries, plan.has_decisions())?,
         });
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/repository.rs"),
@@ -264,6 +298,7 @@ mod tests {
                 entry("support", "RefundDesk"),
                 entry("lending", "CommercialLoan"),
             ],
+            false,
         )
         .unwrap();
         assert!(module.contains("name: \"RefundDesk\""));
@@ -306,6 +341,42 @@ mod tests {
     /// the pooled store (`pub mod pool;`, the `CasePool` field) and the
     /// repository onto `CasePool::with_client` + the in-transaction claim
     /// guard.
+    ///
+    /// Then re-pinned by issue #875 (merged over B2) (epic #872 C3, the executor wiring), each a
+    /// pure addition: `mod.rs` gains the `executor`/`dispatch`/
+    /// `operations`/`outbox` (+ gated `decisions`) modules, the `Decision`
+    /// error variant, the executor-registering `executing_engine`,
+    /// `service_with_dispatch`, `settle_with`, `settle_task`,
+    /// `claim_dispatches`/`finish_dispatch`, and the outbox buffer on the
+    /// Postgres `service` (the private `engine` lookup it replaces is gone);
+    /// `repository.rs` gains the optional dispatch buffer, its builder, and
+    /// the outbox insert inside the save transaction; the migration gains
+    /// the appended `platform.case_task_dispatch` block (its B3-review
+    /// revision adds the `outcome`/`next_attempt_at` columns and the due
+    /// index; `mod.rs` adds `record_outcome` and the conflict-retrying,
+    /// claim-fenced settle/finish signatures).
+    ///
+    /// Re-pinned for the B3 × B2 merge: both features' additions together —
+    /// `mod.tera` carries B2's `authz`/`pool`/`routes`/`store` modules beside
+    /// the executor plane, whose outbox calls now run on B2's `CasePool`;
+    /// `repository.tera` keeps B2's stamp + claim guard + pooled UPSERT save
+    /// and adds the dispatch buffer, its builder and the outbox insert
+    /// (recording the stamp's launcher) inside the SAME pooled save
+    /// transaction; the migration appends B2's claim/actor block, then the
+    /// outbox block (now with the `launcher_*` columns).
+    ///
+    /// Re-pinned by the second B3 review: `mod.tera` adds `settle_on_store`
+    /// (the launcher-stamped settle), `touch_dispatch` and `verify_launcher`,
+    /// and threads the buffer into `settle_retrying`; `repository.tera`
+    /// passes the save's history length as the activation sequence; the
+    /// migration's outbox block gains `activation_sequence` (in the key),
+    /// `op_started_at`, tenant RLS, the `SECURITY DEFINER` claim function and
+    /// the launcher key check.
+    ///
+    /// Re-pinned (migration only) by the live outbox gate: both `SECURITY
+    /// DEFINER` functions now revoke `EXECUTE` from `PUBLIC` (and from
+    /// `anon`/`authenticated`/`api_key` where those roles exist) — the
+    /// default grant would have exposed them to every role.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -313,7 +384,7 @@ mod tests {
             entry("support", "RefundDesk"),
             entry("lending", "CommercialLoan"),
         ];
-        let module = case_runtime_module(&tera, &entries).unwrap();
+        let module = case_runtime_module(&tera, &entries, false).unwrap();
         let repository = case_repository_module(&tera).unwrap();
         let migration = case_runtime_migration(&tera).unwrap();
         let hash = |text: &str| codegraph_core::types::fnv1a64_hex(text.as_bytes());
@@ -327,7 +398,7 @@ mod tests {
         );
     }
 
-    const PRE_SPLIT_MODULE_HASH: &str = "1c0b62667d2baa75";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "7e54638657fd4354";
-    const PRE_SPLIT_MIGRATION_HASH: &str = "92e87adbb85d1afc";
+    const PRE_SPLIT_MODULE_HASH: &str = "bcefecf2e9064768";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "ea4d55fd5d379e76";
+    const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

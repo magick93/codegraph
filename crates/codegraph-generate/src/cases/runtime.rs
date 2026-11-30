@@ -23,10 +23,16 @@ struct RuntimeContext<'a> {
     /// literal (`\"A\", \"B\"`).
     known: String,
     entries: Vec<RuntimeEntry<'a>>,
+    /// Whether an embedded `.dmn` decision model exists (issue #875).
+    has_decisions: bool,
 }
 
 /// Render the generated `src/cases/mod.rs` for the embedded definitions.
-pub fn case_runtime_module(tera: &tera::Tera, entries: &[CaseEntry]) -> Result<String, Error> {
+pub fn case_runtime_module(
+    tera: &tera::Tera,
+    entries: &[CaseEntry],
+    has_decisions: bool,
+) -> Result<String, Error> {
     let known = entries
         .iter()
         .map(|entry| format!("\\\"{}\\\"", entry.name))
@@ -42,6 +48,7 @@ pub fn case_runtime_module(tera: &tera::Tera, entries: &[CaseEntry]) -> Result<S
                 stem: case_file_stem(&entry.name),
             })
             .collect(),
+        has_decisions,
     };
     crate::output::render_template(tera, RUNTIME_TEMPLATE, &context)
 }

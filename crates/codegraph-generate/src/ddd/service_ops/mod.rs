@@ -96,8 +96,8 @@ mod tests;
 
 pub use execution::RouteShape;
 pub use projection::projection_shape_candidate_public;
-pub(crate) use routes::bind_entity;
 pub use routes::{BodyRenderContext, routes_for_entity};
+pub(crate) use routes::{bind_entity, schema_title_for_class};
 pub use types::{
     ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, ExecutionKind,
     ExecutionRenderFacts, FreshFixtureGuard, InjectedGuard, ServiceOpRoute, ServiceOpState,

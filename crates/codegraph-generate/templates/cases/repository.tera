@@ -23,6 +23,9 @@ pub struct PgCaseRepository {
     /// The acting session + verb stamped on the history rows a save
     /// appends (issue #874); `None` for unstamped engine writes.
     stamp: Option<super::store::CaseStamp>,
+    /// The launches the engine call recorded (issue #875): drained into
+    /// the `case_task_dispatch` outbox inside the save transaction.
+    dispatch: Option<std::sync::Arc<super::executor::DispatchBuffer>>,
 }
 
 fn backend(what: &str, error: impl std::fmt::Display) -> RepoError {
@@ -44,6 +47,7 @@ impl PgCaseRepository {
             pool,
             organization_id,
             stamp: None,
+            dispatch: None,
         }
     }
 
@@ -51,6 +55,17 @@ impl PgCaseRepository {
     /// acting session and the case verb (issue #874).
     pub fn with_stamp(mut self, stamp: super::store::CaseStamp) -> Self {
         self.stamp = Some(stamp);
+        self
+    }
+
+    /// Writes the buffer's launches as outbox rows in every save (issue
+    /// #875: the launch and the case state commit together, in the same
+    /// pooled transaction).
+    pub fn with_dispatch_buffer(
+        mut self,
+        buffer: std::sync::Arc<super::executor::DispatchBuffer>,
+    ) -> Self {
+        self.dispatch = Some(buffer);
         self
     }
 
@@ -246,6 +261,16 @@ impl CaseRepository for PgCaseRepository {
                 }
             }
             refresh_projections(&mut tx, id, case, self.stamp.as_ref())?;
+            if let Some(buffer) = &self.dispatch {
+                super::outbox::insert_dispatches(
+                    &mut tx,
+                    self.organization_id,
+                    sequence,
+                    self.stamp.as_ref().and_then(|stamp| stamp.launcher.as_ref()),
+                    &buffer.drain_for(&case.id),
+                )
+                .map_err(|error| backend("dispatch outbox", error))?;
+            }
             tx.commit().map_err(|error| backend("commit", error))?;
             Ok(())
         })

@@ -398,7 +398,8 @@ mod integration_catalog;
 mod integration_router;
 mod integration_config;
 {% endif %}{% if has_media %}
-mod media;{% endif %}mod metrics_middleware;
+mod media;{% endif %}{% if has_cases %}
+mod cases;{% endif %}mod metrics_middleware;
 mod middleware;
 {% if project.persistence_provider == "cornucopia" %}mod db_client;
 {% endif %}mod qs_query;
