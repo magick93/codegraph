@@ -208,3 +208,40 @@ async fn a_case_free_app_emits_no_scenario_tests() {
         "a case-free app carries no scenario tests"
     );
 }
+
+/// Issue #880 review: a `tests/case_scenarios.rs` from a run that carried
+/// cases is swept when the next run into the SAME tree carries none — it
+/// would otherwise keep compiling against a case plane that is gone.
+#[tokio::test]
+async fn regenerating_without_cases_sweeps_the_stale_scenarios() {
+    let root = write_fixture();
+    case_runtime_support::patch_support_for_generation(root.path());
+    let output = root.path().join("out");
+    run(
+        root.path(),
+        &output,
+        &[
+            root.path().join("lending.mox"),
+            root.path().join("support.mox"),
+        ],
+        &[
+            root.path().join("lending.ddd"),
+            root.path().join("support.ddd"),
+        ],
+    )
+    .await;
+    let emitted = find(&output, "tests/case_scenarios.rs");
+    assert_eq!(emitted.len(), 1, "the first run emits the scenarios");
+    run(
+        root.path(),
+        &output,
+        &[root.path().join("lending.mox")],
+        &[],
+    )
+    .await;
+    assert!(
+        !emitted[0].exists(),
+        "the case-free regeneration sweeps {}",
+        emitted[0].display()
+    );
+}

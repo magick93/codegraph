@@ -91,6 +91,18 @@ pub enum ScenarioStep {
         /// The case-file item.
         item: String,
     },
+    /// The case-file item holds exactly this JSON value.
+    AssertValue {
+        /// The case-file item.
+        item: String,
+        /// The expected JSON payload.
+        value: String,
+    },
+    /// The case-file item has not been created.
+    AssertUncreated {
+        /// The case-file item.
+        item: String,
+    },
     /// `CompleteCase` does (`blocks = true`) or does not name the item.
     AssertBlocks {
         /// The plan item.
@@ -132,6 +144,8 @@ pub struct CaseScenarios {
     pub case: String,
     /// The case's stage plan items (the drive never completes a stage).
     pub stages: Vec<String>,
+    /// The emitted `&[&str]` constant naming them (unique per file).
+    pub stages_const: String,
     /// The derived tests.
     pub tests: Vec<ScenarioTest>,
     /// Scenarios the derivation could not build, with the reason.
@@ -152,6 +166,7 @@ pub fn case_scenarios(case: &str, definition_json: &str) -> Result<CaseScenarios
     let mut scenarios = CaseScenarios {
         case: case.to_string(),
         stages: definition.stages(),
+        stages_const: format!("{}_STAGES", snake(case).to_uppercase()),
         tests: Vec::new(),
         skipped: Vec::new(),
     };
@@ -181,7 +196,7 @@ pub fn case_scenarios(case: &str, definition_json: &str) -> Result<CaseScenarios
         if_part_tests(&definition, &prefix, &item, &mut scenarios);
     }
     for discretionary in &definition.discretionary {
-        match discretionary_test(&definition, &prefix, discretionary) {
+        match discretionary_test(&definition, &prefix, discretionary, &mut scenarios.skipped) {
             Ok(test) => scenarios.tests.push(test),
             Err(reason) => scenarios.skipped.push(format!(
                 "discretionary `{}`: {reason}",
@@ -189,6 +204,20 @@ pub fn case_scenarios(case: &str, definition_json: &str) -> Result<CaseScenarios
             )),
         }
     }
+    // Every drive made evaluable (see `with_collateral`); a drive that cannot
+    // be omits its whole scenario, by name.
+    let mut tests = Vec::new();
+    for mut test in std::mem::take(&mut scenarios.tests) {
+        let refused = test
+            .steps
+            .iter_mut()
+            .find_map(|step| with_collateral(&definition, step).err());
+        match refused {
+            Some(reason) => scenarios.skipped.push(format!("`{}`: {reason}", test.name)),
+            None => tests.push(test),
+        }
+    }
+    scenarios.tests = tests;
     Ok(scenarios)
 }
 
@@ -208,19 +237,205 @@ fn drive(witness: &Witness, exclude: Option<&str>) -> ScenarioStep {
     }
 }
 
-/// The required-item scenario: the item blocks case completion while
-/// unsettled, and its witness drive completes it.
+/// Whether `item` is still `Available` once `drive` has run — or why that
+/// cannot be shown from the criteria graph alone.
+///
+/// The engine instantiates the whole containment tree at case start, so an
+/// item waits while one of its containing stages has not been entered, or —
+/// with every stage entered — while none of its entry criteria has fired.
+/// An item with no entry criterion enters with its stage. Exit criteria are
+/// conservative: one with any on-part fired by the drive refuses.
+fn stays_available(definition: &Definition, item: &str, drive: &Witness) -> Result<(), String> {
+    if !matches!(definition.kind(item), ItemKind::Task | ItemKind::Milestone) {
+        return Err(format!("`{item}` is not a task or milestone"));
+    }
+    if drive.only.iter().any(|driven| driven == item) {
+        return Err(format!("the drive itself acts on `{item}`"));
+    }
+    if let Some(fired) = definition
+        .exit_criteria(item)
+        .iter()
+        .find_map(|sentry| already_fired(drive, sentry))
+    {
+        return Err(format!("the drive fires `{item}`'s exit on-part `{fired}`"));
+    }
+    let stage_entered = |stage: &String| drive.only.contains(stage);
+    if !definition.ancestors(item).iter().all(stage_entered) {
+        return Ok(());
+    }
+    let criteria = definition.entry_criteria(item);
+    if criteria.is_empty() {
+        return Err(format!(
+            "`{item}` has no entry criterion and enters with its stage"
+        ));
+    }
+    if criteria.iter().any(|sentry| criterion_fires(drive, sentry)) {
+        return Err(format!(
+            "an entry criterion of `{item}` fires under the drive"
+        ));
+    }
+    Ok(())
+}
+
+/// Every on-part of `sentry` fires under `drive` (its if-part aside).
+fn criterion_fires(drive: &Witness, sentry: &definition::Sentry) -> bool {
+    sentry.on_parts.iter().all(|on_part| match on_part {
+        OnPart::PlanItem { source, .. } => drive.only.contains(source),
+        OnPart::CaseFile { item, transition } => drive
+            .seeds
+            .iter()
+            .any(|seed| seed.item == *item && seed.transition == *transition),
+        OnPart::Other(_) => false,
+    })
+}
+
+/// Whether `sentry` may fire outside any drive's control: a criterion with
+/// no on-part (an if-part alone). Every other on-part needs a write or an
+/// action, the whole containment tree is instantiated at case start, and a
+/// drive applies its armed writes BEFORE any action — so a write watched by
+/// the target always precedes the on-parts it guards. The witness refuses an
+/// on-part-less criterion outright; this predicate keeps the discretionary
+/// not-yet-offered leg honest for a context carrying one.
+fn fires_outside_drive(sentry: &definition::Sentry) -> bool {
+    sentry.on_parts.is_empty()
+}
+
+/// The JSON value that makes a recognised if-part evaluable and FALSE.
+fn falsifying_value(condition: &Condition) -> Option<String> {
+    match condition {
+        Condition::Absent(_) => None,
+        Condition::NonEmpty(_) => Some("[]".to_string()),
+        Condition::FieldEquals { field, literal, .. } => {
+            let mut object = serde_json::Map::new();
+            object.insert(
+                field.clone(),
+                serde_json::Value::String(format!("{literal}-violated")),
+            );
+            Some(serde_json::Value::Object(object).to_string())
+        }
+    }
+}
+
+/// Make every sentry a drive fires evaluable. The engine evaluates an
+/// if-part the moment its on-parts fire and an evaluation ERROR (a path into
+/// an uncreated case-file item: `flags.mode` with no `flags`) fails the whole
+/// apply — so a drive firing ANOTHER item's sentry whose if-part reads an
+/// item the drive never writes seeds that item first (watched by the
+/// sentry's owner) with a value making the condition evaluable and false,
+/// leaving the other item waiting. An unrecognised if-part a drive fires is
+/// a named omission (its evaluability cannot be shown).
+fn with_collateral(definition: &Definition, step: &mut ScenarioStep) -> Result<(), String> {
+    let ScenarioStep::Drive { only, seeds } = step else {
+        return Ok(());
+    };
+    loop {
+        let drive = Witness {
+            only: only.clone(),
+            seeds: seeds.clone(),
+        };
+        let mut added = false;
+        for (owner, node) in &definition.items {
+            if definition.is_discretionary(owner) {
+                continue;
+            }
+            for sentry_id in node.entry.iter().chain(&node.exit) {
+                let Some(sentry) = definition.sentries.get(sentry_id) else {
+                    continue;
+                };
+                let Some(source) = &sentry.if_part else {
+                    continue;
+                };
+                if !criterion_fires(&drive, sentry) {
+                    continue;
+                }
+                let Some(condition) = Condition::parse(source, &definition.case_file) else {
+                    return Err(format!(
+                        "the drive fires `{owner}`'s if-part `{source}`, whose evaluability \
+                         cannot be shown"
+                    ));
+                };
+                let item = condition.item();
+                if seeds.iter().any(|seed| seed.item == item) {
+                    continue;
+                }
+                let Some(value) = falsifying_value(&condition) else {
+                    continue;
+                };
+                seeds.insert(
+                    0,
+                    ScenarioSeed {
+                        watchers: vec![owner.clone()],
+                        item: item.to_string(),
+                        transition: "Create".to_string(),
+                        value,
+                    },
+                );
+                added = true;
+            }
+        }
+        if !added {
+            return Ok(());
+        }
+    }
+}
+
+/// The required-item scenario (tasks and milestones alike): while the item
+/// is `Available` it blocks `CompleteCase` and a non-required item in the
+/// SAME state does not — required-ness, not the open-item rule, is what is
+/// observed; its witness drive then settles it and it no longer blocks.
 fn required_test(
     definition: &Definition,
     prefix: &str,
     item: &str,
 ) -> Result<ScenarioTest, String> {
-    let kind = definition.kind(item);
-    if kind == ItemKind::Stage {
+    if definition.kind(item) == ItemKind::Stage {
         return Err("a required stage completes through its children (not derived)".to_string());
     }
+    // The drive keeping the item waiting: its stages entered (criterion not
+    // yet fired), else nothing driven at all (a stage not yet entered).
+    let candidates = [reach_ancestors(definition, item)?, Witness::default()];
+    let mut reasons = Vec::new();
+    let mut waiting = None;
+    for candidate in candidates {
+        match stays_available(definition, item, &candidate) {
+            Ok(()) => {
+                waiting = Some(candidate);
+                break;
+            }
+            Err(reason) => reasons.push(reason),
+        }
+    }
+    reasons.dedup();
+    let Some(waiting) = waiting else {
+        return Err(format!(
+            "`{item}` cannot be observed waiting ({})",
+            reasons.join("; ")
+        ));
+    };
+    let parent = definition.parent.get(item);
+    let mut contrasts: Vec<String> = definition
+        .order()
+        .into_iter()
+        .filter(|other| {
+            other != item
+                && !definition.is_discretionary(other)
+                && definition
+                    .items
+                    .get(other)
+                    .is_some_and(|node| node.required == Required::No)
+                && stays_available(definition, other, &waiting).is_ok()
+        })
+        .collect();
+    // Prefer a sibling in the same stage (a stable sort keeps declaration
+    // order within each group).
+    contrasts.sort_by_key(|other| definition.parent.get(other) != parent);
+    let Some(contrast) = contrasts.into_iter().next() else {
+        return Err(format!(
+            "no non-required item waits beside `{item}` under the same drive to contrast"
+        ));
+    };
     let witness = witness_for(definition, item, None, None)?;
-    let reached = if kind == ItemKind::Milestone {
+    let settled = if definition.kind(item) == ItemKind::Milestone {
         format!("its witness drive makes `{item}` occur")
     } else {
         format!("its witness drive completes `{item}`")
@@ -228,14 +443,27 @@ fn required_test(
     Ok(ScenarioTest {
         name: format!("{prefix}_required_{}", snake(item)),
         doc: vec![
-            format!("Required item `{item}`: while it is unsettled `CompleteCase` refuses naming"),
-            format!("it; {reached}, after which it no longer blocks."),
+            format!(
+                "Required item `{item}`: while it waits (`Available`) `CompleteCase` names it,"
+            ),
+            format!("and not the waiting non-required `{contrast}`; {settled},"),
+            "after which it no longer blocks.".to_string(),
         ],
         steps: vec![
-            drive(&witness, Some(item)),
+            drive(&waiting, None),
+            ScenarioStep::AssertWaiting {
+                item: item.to_string(),
+            },
+            ScenarioStep::AssertWaiting {
+                item: contrast.clone(),
+            },
             ScenarioStep::AssertBlocks {
                 item: item.to_string(),
                 blocks: true,
+            },
+            ScenarioStep::AssertBlocks {
+                item: contrast,
+                blocks: false,
             },
             drive(&witness, None),
             ScenarioStep::AssertCompleted {
@@ -283,8 +511,8 @@ fn milestone_tests(
                 None => "no entry criterion".to_string(),
             }
         )];
-        if let Some(index) = index {
-            match waiting_prefix(definition, item, index) {
+        if index.is_some() {
+            match waiting_prefix(definition, item) {
                 Ok(ancestors) => {
                     doc.push(
                         "it waits while the criterion's on-parts have not fired, and".to_string(),
@@ -313,18 +541,20 @@ fn milestone_tests(
     }
 }
 
-/// The drive that instantiates `item` (its ancestor stages active) without
-/// firing criterion `index` — or why that is not provable.
-fn waiting_prefix(definition: &Definition, item: &str, index: usize) -> Result<Witness, String> {
+/// The drive entering `item`'s containing stages while it still waits on
+/// its entry criteria — or why that is not provable.
+fn waiting_prefix(definition: &Definition, item: &str) -> Result<Witness, String> {
     let ancestors = reach_ancestors(definition, item)?;
-    let Some(sentry) = definition.criterion(item, index) else {
-        return Err("the criterion's sentry is missing".to_string());
-    };
-    if let Some(fired) = already_fired(&ancestors, sentry) {
+    if let Some(fired) = definition
+        .entry_criteria(item)
+        .iter()
+        .find_map(|sentry| already_fired(&ancestors, sentry))
+    {
         return Err(format!(
-            "instantiating `{item}` already fires its on-part `{fired}`"
+            "entering `{item}`'s stages already fires its on-part `{fired}`"
         ));
     }
+    stays_available(definition, item, &ancestors)?;
     Ok(ancestors)
 }
 
@@ -349,10 +579,13 @@ fn already_fired(prior: &Witness, sentry: &definition::Sentry) -> Option<String>
 }
 
 /// One pair per entry criterion carrying an if-part: entered while the
-/// condition holds, waiting when the same on-parts fire with it false.
+/// condition holds, waiting when the same on-parts fire with it false. Both
+/// legs prove the value the condition read; the failing leg proves the
+/// PRESENT, violating value (or, for `x = {}`, a written `x`).
 fn if_part_tests(definition: &Definition, prefix: &str, item: &str, scenarios: &mut CaseScenarios) {
     let kind = definition.kind(item);
-    for (index, sentry) in definition.entry_criteria(item).iter().enumerate() {
+    let criteria = definition.entry_criteria(item);
+    for (index, sentry) in criteria.iter().enumerate() {
         let Some(source) = &sentry.if_part else {
             continue;
         };
@@ -370,6 +603,19 @@ fn if_part_tests(definition: &Definition, prefix: &str, item: &str, scenarios: &
                 continue;
             }
         };
+        // Another criterion of the item firing under the drive would enter
+        // it regardless of this if-part (criteria are OR-ed).
+        if let Some(other) = criteria
+            .iter()
+            .enumerate()
+            .find(|(other, sentry)| *other != index && criterion_fires(&holds, sentry))
+            .map(|(other, _)| other)
+        {
+            scenarios.skipped.push(format!(
+                "{label}: entry criterion {other} of `{item}` also fires under the drive"
+            ));
+            continue;
+        }
         let fired = fired_assertions(definition, sentry);
         let entered = if kind == ItemKind::Milestone {
             ScenarioStep::AssertCompleted {
@@ -387,6 +633,7 @@ fn if_part_tests(definition: &Definition, prefix: &str, item: &str, scenarios: &
         );
         let mut steps = vec![drive(&holds, Some(item))];
         steps.extend(fired.clone());
+        steps.push(read_value(&holds, &condition));
         steps.push(entered);
         scenarios.tests.push(ScenarioTest {
             name: format!("{base}_when_holds"),
@@ -397,8 +644,21 @@ fn if_part_tests(definition: &Definition, prefix: &str, item: &str, scenarios: &
         });
         match witness_for(definition, item, Some(index), Some(&condition)) {
             Ok(violated) => {
+                if let Some(other) = criteria
+                    .iter()
+                    .enumerate()
+                    .find(|(other, sentry)| *other != index && criterion_fires(&violated, sentry))
+                    .map(|(other, _)| other)
+                {
+                    scenarios.skipped.push(format!(
+                        "{label} (the failing leg): entry criterion {other} of `{item}` fires \
+                         under the falsifying drive"
+                    ));
+                    continue;
+                }
                 let mut steps = vec![drive(&violated, Some(item))];
                 steps.extend(fired);
+                steps.push(read_value(&violated, &condition));
                 steps.push(ScenarioStep::AssertWaiting {
                     item: item.to_string(),
                 });
@@ -414,6 +674,19 @@ fn if_part_tests(definition: &Definition, prefix: &str, item: &str, scenarios: &
                 .skipped
                 .push(format!("{label} (the failing leg): {reason}")),
         }
+    }
+}
+
+/// The case-file value the condition reads under `drive`: the written
+/// payload, or — for `x = {}` with nothing written — an uncreated `x`.
+fn read_value(drive: &Witness, condition: &Condition) -> ScenarioStep {
+    let item = condition.item().to_string();
+    match drive.seeds.iter().find(|seed| seed.item == item) {
+        Some(seed) => ScenarioStep::AssertValue {
+            item,
+            value: seed.value.clone(),
+        },
+        None => ScenarioStep::AssertUncreated { item },
     }
 }
 
@@ -451,6 +724,7 @@ fn discretionary_test(
     definition: &Definition,
     prefix: &str,
     discretionary: &definition::Discretionary,
+    notes: &mut Vec<String>,
 ) -> Result<ScenarioTest, String> {
     let item = &discretionary.definition;
     if !discretionary.applicable {
@@ -461,11 +735,30 @@ fn discretionary_test(
         return Err(format!("the planning context `{context}` is not a stage"));
     }
     let mut steps = Vec::new();
-    if *context != definition.root {
+    // The not-yet-offered leg holds only while the context waits on an entry
+    // criterion that has not fired; a criterion-less context may activate
+    // on its own (a manual-activation rule evaluating false starts it).
+    let context_criteria = definition.entry_criteria(context);
+    if *context == definition.root || context_criteria.is_empty() {
+        notes.push(format!(
+            "discretionary `{item}` (the not-yet-offered leg): the planning context `{context}` \
+             has no entry criterion and may be active from the start"
+        ));
+    } else if context_criteria
+        .iter()
+        .any(|sentry| fires_outside_drive(sentry))
+    {
+        notes.push(format!(
+            "discretionary `{item}` (the not-yet-offered leg): an entry criterion of `{context}` \
+             may fire outside the drive"
+        ));
+    } else {
         steps.push(ScenarioStep::AssertOffered {
             discretionary: discretionary.id.clone(),
             offered: false,
         });
+    }
+    if *context != definition.root {
         let context_witness = witness_for(definition, context, None, None)?;
         steps.push(drive(&context_witness, None));
     }
@@ -509,18 +802,88 @@ struct ScenariosContext<'a> {
     cases: &'a [CaseScenarios],
 }
 
+/// Fold any line break into a space: skip reasons and doc lines render
+/// into `//!` / `///` comments, where a newline would end the comment.
+fn one_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
+/// The first of `name`, `name_2`, `name_3`, … not yet in `taken`.
+fn unique(name: &str, taken: &mut std::collections::BTreeSet<String>) -> String {
+    let mut candidate = name.to_string();
+    let mut suffix = 2;
+    while taken.contains(&candidate) {
+        candidate = format!("{name}_{suffix}");
+        suffix += 1;
+    }
+    taken.insert(candidate.clone());
+    candidate
+}
+
+/// Make every emitted Rust identifier unique across the file (two cases
+/// snaking to one prefix, a criterion suffix meeting an item name) with a
+/// deterministic `_N` suffix in emission order, and keep every comment line
+/// one line.
+fn finalize(cases: &[CaseScenarios]) -> Vec<CaseScenarios> {
+    let mut tests = std::collections::BTreeSet::new();
+    let mut consts = std::collections::BTreeSet::new();
+    cases
+        .iter()
+        .map(|case| {
+            let mut case = case.clone();
+            case.stages_const = unique(&case.stages_const, &mut consts);
+            case.skipped = case.skipped.iter().map(|reason| one_line(reason)).collect();
+            for test in &mut case.tests {
+                test.name = unique(&test.name, &mut tests);
+                test.doc = test.doc.iter().map(|line| one_line(line)).collect();
+            }
+            case
+        })
+        .collect()
+}
+
 /// Render the generated `tests/case_scenarios.rs`.
 pub fn case_scenarios_module(
     tera: &tera::Tera,
     lib_name: &str,
     cases: &[CaseScenarios],
 ) -> Result<String, Error> {
+    let cases = finalize(cases);
     crate::output::render_template(
         tera,
         SCENARIOS_TEMPLATE,
-        &ScenariosContext { lib_name, cases },
+        &ScenariosContext {
+            lib_name,
+            cases: &cases,
+        },
     )
 }
+
+/// Remove a `tests/case_scenarios.rs` a previous run emitted when this run
+/// did not (a now case-free model, the workers topology). The case runtime
+/// generator runs on EVERY plan (it is presence-gated inside), so the sweep
+/// is unconditional — the StaleSurfaceGates contract: gated exactly as the
+/// emitting generator. Only a file carrying the generated header is
+/// removed; a consumer file of the same name is left alone.
+pub fn sweep_unemitted_case_scenarios(
+    output_dir: &std::path::Path,
+    emitted: &std::collections::HashSet<std::path::PathBuf>,
+) {
+    let path = output_dir.join(SCENARIOS_FILE);
+    if emitted.contains(&path) {
+        return;
+    }
+    let generated =
+        std::fs::read_to_string(&path).is_ok_and(|content| content.starts_with(SCENARIOS_HEADER));
+    if generated {
+        tracing::debug!(path = %path.display(), "removing case scenarios this run did not emit (issue #880)");
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// The first line every emitted scenario file starts with (the sweep's
+/// ownership check).
+pub const SCENARIOS_HEADER: &str = "//! Case scenario tests (issue #880, epic #872 C8).";
 
 #[cfg(test)]
 mod tests;

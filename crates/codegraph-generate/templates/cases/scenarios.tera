@@ -253,6 +253,32 @@ impl Scenario {
         assert!(created, "case-file item `{item}` must have been written");
     }
 
+    fn stored(&self, item: &str) -> Option<serde_json::Value> {
+        self.case()
+            .case_file
+            .item(&CaseFileItemId::new(item))
+            .filter(|instance| instance.is_created())
+            .and_then(|instance| instance.value.clone())
+    }
+
+    fn assert_value(&self, item: &str, value: &str) {
+        let expected: serde_json::Value = serde_json::from_str(value).expect("expected payload");
+        assert_eq!(
+            self.stored(item),
+            Some(expected),
+            "case-file item `{item}` must hold the value the condition reads"
+        );
+    }
+
+    fn assert_uncreated(&self, item: &str) {
+        let created = self
+            .case()
+            .case_file
+            .item(&CaseFileItemId::new(item))
+            .is_some_and(|instance| instance.is_created());
+        assert!(!created, "case-file item `{item}` must not have been written");
+    }
+
     /// Whether `CompleteCase` names `item` among its blockers (evaluated on
     /// a copy — the stored case is never completed by the probe).
     fn assert_blocks(&self, item: &str, blocks: bool) {
@@ -311,12 +337,12 @@ impl Scenario {
     }
 }
 {% for case in cases %}
-const {{ case.case | snake_case | upper }}_STAGES: &[&str] = &[{% for stage in case.stages %}"{{ stage }}"{% if not loop.last %}, {% endif %}{% endfor %}];
+const {{ case.stages_const }}: &[&str] = &[{% for stage in case.stages %}"{{ stage }}"{% if not loop.last %}, {% endif %}{% endfor %}];
 {% for test in case.tests %}
 {% for line in test.doc %}/// {{ line }}
 {% endfor %}#[test]
 fn {{ test.name }}() {
-    let mut scenario = Scenario::start("{{ case.case }}", {{ case.case | snake_case | upper }}_STAGES);
+    let mut scenario = Scenario::start("{{ case.case }}", {{ case.stages_const }});
 {% for step in test.steps %}{% if step.op == "drive" %}    scenario.drive(
         &[{% for item in step.only %}"{{ item }}"{% if not loop.last %}, {% endif %}{% endfor %}],
         &[{% for seed in step.seeds %}
@@ -331,6 +357,8 @@ fn {{ test.name }}() {
 {% elif step.op == "assert_waiting" %}    scenario.assert_waiting("{{ step.item }}");
 {% elif step.op == "assert_entered" %}    scenario.assert_entered("{{ step.item }}");
 {% elif step.op == "assert_completed" %}    scenario.assert_completed("{{ step.item }}");
+{% elif step.op == "assert_value" %}    scenario.assert_value("{{ step.item }}", r#"{{ step.value }}"#);
+{% elif step.op == "assert_uncreated" %}    scenario.assert_uncreated("{{ step.item }}");
 {% elif step.op == "assert_created" %}    scenario.assert_created("{{ step.item }}");
 {% elif step.op == "assert_blocks" %}    scenario.assert_blocks("{{ step.item }}", {{ step.blocks }});
 {% elif step.op == "assert_offered" %}    scenario.assert_offered("{{ step.discretionary }}", {{ step.offered }});

@@ -1,10 +1,13 @@
 use super::definition::{Condition, Definition};
 use super::*;
+use super::{SCENARIOS_HEADER, finalize};
 
 const LENDING: &str =
     include_str!("../../../../codegraph/tests/fixtures/case_runtime/lending.case.json");
 const SUPPORT: &str =
     include_str!("../../../../codegraph/tests/fixtures/case_runtime/support.case.json");
+const SYNTHETIC: &str =
+    include_str!("../../../../codegraph/tests/fixtures/case_scenarios/synthetic.case.json");
 
 fn names(scenarios: &CaseScenarios) -> Vec<&str> {
     scenarios
@@ -72,6 +75,7 @@ fn support_derives_every_scenario_kind() {
         ]
     );
     assert_eq!(scenarios.stages, ["Assessment", "RefundDesk_plan"]);
+    assert_eq!(scenarios.stages_const, "REFUND_DESK_STAGES");
     // AssessRefund and AssessAuthority both require `decision == null`:
     // falsifying it for one would also block the other's witness.
     assert_eq!(
@@ -85,7 +89,7 @@ fn support_derives_every_scenario_kind() {
 
 /// The issue's example: completing `ReviewTicket` enables `AssessRefund`
 /// only while `decision == null` — the failing leg writes `decision` once
-/// `AssessRefund` is armed, before the review completes.
+/// `AssessRefund` is armed and proves the PRESENT value the if-part read.
 #[test]
 fn the_if_part_pair_falsifies_only_the_condition() {
     let scenarios = case_scenarios("RefundDesk", SUPPORT).unwrap();
@@ -95,6 +99,9 @@ fn the_if_part_pair_falsifies_only_the_condition() {
         [
             drive_step(&["Assessment", "ReviewTicket"], vec![ticket.clone()]),
             assertion("completed", "ReviewTicket"),
+            ScenarioStep::AssertUncreated {
+                item: "decision".into()
+            },
             assertion("entered", "AssessRefund"),
         ]
     );
@@ -114,59 +121,61 @@ fn the_if_part_pair_falsifies_only_the_condition() {
                 ]
             ),
             assertion("completed", "ReviewTicket"),
+            value("decision", r#"{"scenario":true}"#),
             assertion("waiting", "AssessRefund"),
         ]
     );
     // A field-equality if-part: the same update, with the field changed.
     let fails = test(&scenarios, "refund_desk_entry_ticket_settled_when_fails");
     assert_eq!(
-        fails.steps[0],
-        drive_step(
-            &[],
-            vec![seed(
-                &["TicketSettled"],
-                "ticket",
-                "Update",
-                r#"{"state":"Resolved-violated"}"#
-            )]
-        )
+        fails.steps,
+        [
+            drive_step(
+                &[],
+                vec![seed(
+                    &["TicketSettled"],
+                    "ticket",
+                    "Update",
+                    r#"{"state":"Resolved-violated"}"#
+                )]
+            ),
+            assertion("created", "ticket"),
+            value("ticket", r#"{"state":"Resolved-violated"}"#),
+            assertion("waiting", "TicketSettled"),
+        ]
     );
-    let holds = test(&scenarios, "refund_desk_entry_ticket_settled_when_holds");
-    assert_eq!(
-        holds.steps[0],
-        drive_step(
-            &[],
-            vec![seed(
-                &["TicketSettled"],
-                "ticket",
-                "Update",
-                r#"{"state":"Resolved"}"#
-            )]
-        )
-    );
-    assert_eq!(holds.steps[2], assertion("completed", "TicketSettled"));
 }
 
-/// A required item blocks completion before its witness drive completes it
-/// (the item itself withheld from the first drive), and not after.
+fn value(item: &str, value: &str) -> ScenarioStep {
+    ScenarioStep::AssertValue {
+        item: item.into(),
+        value: value.into(),
+    }
+}
+
+fn blocks(item: &str, blocks: bool) -> ScenarioStep {
+    ScenarioStep::AssertBlocks {
+        item: item.into(),
+        blocks,
+    }
+}
+
+/// A required item is observed WAITING (`Available`, never an open
+/// Enabled/Active item) beside a non-required item in the same state: the
+/// required one blocks `CompleteCase`, the other does not — required-ness,
+/// not the open-item rule, is what the test sees.
 #[test]
-fn a_required_item_blocks_then_settles() {
+fn a_required_item_is_contrasted_with_a_waiting_non_required_sibling() {
     let scenarios = case_scenarios("RefundDesk", SUPPORT).unwrap();
     let ticket = seed(&["Assessment"], "ticket", "Create", r#"{"scenario":true}"#);
-    let witness = [
-        "Assessment",
-        "ReviewTicket",
-        "AssessRefund",
-        "RefundSettled",
-    ];
     assert_eq!(
         test(&scenarios, "refund_desk_required_close_ticket").steps,
         [
-            drive_step(&witness, vec![ticket.clone()]),
-            ScenarioStep::AssertBlocks {
-                item: "CloseTicket".into(),
-                blocks: true
-            },
+            drive_step(&["Assessment"], vec![ticket.clone()]),
+            assertion("waiting", "CloseTicket"),
+            assertion("waiting", "RefundSettled"),
+            blocks("CloseTicket", true),
+            blocks("RefundSettled", false),
             drive_step(
                 &[
                     "Assessment",
@@ -178,10 +187,7 @@ fn a_required_item_blocks_then_settles() {
                 vec![ticket]
             ),
             assertion("completed", "CloseTicket"),
-            ScenarioStep::AssertBlocks {
-                item: "CloseTicket".into(),
-                blocks: false
-            },
+            blocks("CloseTicket", false),
         ]
     );
 }
@@ -241,10 +247,10 @@ fn milestones_wait_and_discretionary_items_plan() {
 }
 
 /// The lending case: a list if-part (`count(financials) > 0`) is satisfied
-/// by a one-element list and falsified by an empty one; a two-on-part
-/// milestone needs both sources (`CreditAssessment`'s own on-part fired
-/// before it existed — the engine replays history into sentries, so it is
-/// still witnessed).
+/// by a one-element list and falsified by an EMPTY list (present, not
+/// absent); a two-on-part milestone needs both sources (`CreditAssessment`'s
+/// own on-part fired before it was entered — the engine replays history into
+/// sentries, so it is still witnessed).
 #[test]
 fn lending_derives_list_conditions_and_multi_source_milestones() {
     let scenarios = case_scenarios("CommercialLoan", LENDING).unwrap();
@@ -258,14 +264,7 @@ fn lending_derives_list_conditions_and_multi_source_milestones() {
             "commercial_loan_milestone_assessment_complete_entry_0",
         ]
     );
-    let holds = test(
-        &scenarios,
-        "commercial_loan_entry_score_application_when_holds",
-    );
-    let fails = test(
-        &scenarios,
-        "commercial_loan_entry_score_application_when_fails",
-    );
+    assert!(scenarios.skipped.is_empty(), "{:?}", scenarios.skipped);
     let witness = ["Intake", "VerifyBorrower", "ApplicationReady", "Assessment"];
     let financials = |value: &str| {
         vec![
@@ -273,48 +272,173 @@ fn lending_derives_list_conditions_and_multi_source_milestones() {
             seed(&["ScoreApplication"], "financials", "Update", value),
         ]
     };
+    let fails = test(
+        &scenarios,
+        "commercial_loan_entry_score_application_when_fails",
+    );
+    assert_eq!(
+        fails.steps,
+        [
+            drive_step(&witness, financials("[]")),
+            assertion("created", "financials"),
+            value("financials", "[]"),
+            assertion("waiting", "ScoreApplication"),
+        ]
+    );
+    let holds = test(
+        &scenarios,
+        "commercial_loan_entry_score_application_when_holds",
+    );
     assert_eq!(
         holds.steps[0],
         drive_step(&witness, financials(r#"[{"scenario":true}]"#))
     );
-    assert_eq!(fails.steps[0], drive_step(&witness, financials("[]")));
+    // The required ScoreApplication is contrasted with the waiting,
+    // non-required AssessmentComplete in the same stage.
+    let required = test(&scenarios, "commercial_loan_required_score_application");
     assert_eq!(
-        fails.steps[1..],
+        required.steps[..5],
         [
-            assertion("created", "financials"),
-            assertion("waiting", "ScoreApplication")
+            drive_step(&witness, Vec::new()),
+            assertion("waiting", "ScoreApplication"),
+            assertion("waiting", "AssessmentComplete"),
+            blocks("ScoreApplication", true),
+            blocks("AssessmentComplete", false),
         ]
     );
-    assert!(scenarios.skipped.is_empty(), "{:?}", scenarios.skipped);
-    let milestone = test(
-        &scenarios,
-        "commercial_loan_milestone_assessment_complete_entry_0",
+}
+
+/// The synthetic fixture carries each review shape (issue #880 review):
+/// required tasks and milestones observed waiting (in an entered stage, or
+/// in a stage not yet entered) beside a waiting non-required sibling;
+/// required items that can never be observed waiting and a criterion-less
+/// milestone (never occurs in the engine) as named omissions; if-parts over
+/// items no on-part writes (seeded: a satisfying vs a present-but-violating
+/// value); an if-part-only criterion (no on-part: its firing point is
+/// engine-internal, so no write can be shown to precede it); an
+/// OR criterion that would enter the item regardless; a planning context
+/// that may self-activate; and collateral if-parts (another item's sentry
+/// the drive fires, made evaluable).
+#[test]
+fn the_synthetic_fixture_derives_every_review_shape() {
+    let scenarios = case_scenarios("Synthetic", SYNTHETIC).unwrap();
+    assert_eq!(
+        names(&scenarios),
+        [
+            "synthetic_required_req_task",
+            "synthetic_required_req_ms",
+            "synthetic_milestone_req_ms_entry_0",
+            "synthetic_required_in_stage_req_task",
+            "synthetic_entry_gate_when_holds",
+            "synthetic_entry_gate_when_fails",
+            "synthetic_entry_lister_when_holds",
+            "synthetic_entry_lister_when_fails",
+            "synthetic_discretionary_planned",
+        ]
     );
     assert_eq!(
-        milestone.steps[0],
+        scenarios.skipped,
+        [
+            "if-part `marker = {}` of `Early` (entry criterion 0): entry criterion 0 of \
+             `Early` has no on-part; when the engine evaluates it is not derived",
+            "if-part `blocker = {}` of `Either` (entry criterion 0): entry criterion 1 of \
+             `Either` also fires under the drive",
+            "required `RootReq`: `RootReq` cannot be observed waiting (`RootReq` has no entry \
+             criterion and enters with its stage)",
+            "required `RootReqMs`: `RootReqMs` cannot be observed waiting (`RootReqMs` has no \
+             entry criterion and enters with its stage)",
+            "milestone `RootReqMs` (no entry criterion): milestone `RootReqMs` has no entry \
+             criterion and never occurs in the engine",
+            "discretionary `Planned` (the not-yet-offered leg): the planning context `StageB` \
+             has no entry criterion and may be active from the start",
+        ]
+    );
+    let trigger = seed(&["StageA"], "trigger", "Create", r#"{"scenario":true}"#);
+    // Collateral: completing `Prep` fires `Gate`'s and `Lister`'s sentries,
+    // whose if-parts read `flags.mode` / `count(bag)` — seeded evaluable and
+    // false (the engine fails the apply on an unevaluable if-part).
+    let flags = |mode: &str| {
+        seed(
+            &["Gate"],
+            "flags",
+            "Create",
+            &format!(r#"{{"mode":"{mode}"}}"#),
+        )
+    };
+    let bag = |value: &str| seed(&["Lister"], "bag", "Create", value);
+    // A required milestone: blocks while its criterion has not fired, not
+    // after it occurs.
+    assert_eq!(
+        test(&scenarios, "synthetic_required_req_ms").steps,
+        [
+            drive_step(&["StageA"], vec![trigger.clone()]),
+            assertion("waiting", "ReqMs"),
+            assertion("waiting", "Sibling"),
+            blocks("ReqMs", true),
+            blocks("Sibling", false),
+            drive_step(
+                &["StageA", "Prep", "ReqTask", "ReqMs"],
+                vec![bag("[]"), flags("go-violated"), trigger.clone()]
+            ),
+            assertion("completed", "ReqMs"),
+            blocks("ReqMs", false),
+        ]
+    );
+    // A criterion-less required task waits while its stage is not yet
+    // entered (nothing driven at all).
+    assert_eq!(
+        test(&scenarios, "synthetic_required_in_stage_req_task").steps[..5],
+        [
+            drive_step(&[], Vec::new()),
+            assertion("waiting", "InStageReqTask"),
+            assertion("waiting", "Sibling"),
+            blocks("InStageReqTask", true),
+            blocks("Sibling", false),
+        ]
+    );
+    // An if-part over an item no on-part writes: seeded, satisfying vs
+    // present-but-violating, and the value proven.
+    assert_eq!(
+        test(&scenarios, "synthetic_entry_gate_when_holds").steps,
+        [
+            drive_step(
+                &["StageA", "Prep"],
+                vec![bag("[]"), flags("go"), trigger.clone()]
+            ),
+            assertion("completed", "Prep"),
+            value("flags", r#"{"mode":"go"}"#),
+            assertion("entered", "Gate"),
+        ]
+    );
+    assert_eq!(
+        test(&scenarios, "synthetic_entry_gate_when_fails").steps,
+        [
+            drive_step(
+                &["StageA", "Prep"],
+                vec![bag("[]"), flags("go-violated"), trigger.clone()]
+            ),
+            assertion("completed", "Prep"),
+            value("flags", r#"{"mode":"go-violated"}"#),
+            assertion("waiting", "Gate"),
+        ]
+    );
+    assert_eq!(
+        test(&scenarios, "synthetic_entry_lister_when_fails").steps[0],
         drive_step(
-            &["Intake", "VerifyBorrower", "ApplicationReady", "Assessment"],
-            Vec::new()
+            &["StageA", "Prep"],
+            vec![flags("go-violated"), bag("[]"), trigger]
         )
     );
+    // The self-activating context: no not-yet-offered leg.
     assert_eq!(
-        milestone.steps[1],
-        assertion("waiting", "AssessmentComplete")
-    );
-    assert_eq!(
-        milestone.steps[2],
-        drive_step(
-            &[
-                "Intake",
-                "VerifyBorrower",
-                "ApplicationReady",
-                "Assessment",
-                "CreditAssessment",
-                "ScoreApplication",
-                "AssessmentComplete"
-            ],
-            financials(r#"[{"scenario":true}]"#)
-        )
+        test(&scenarios, "synthetic_discretionary_planned").steps[..2],
+        [
+            drive_step(&["StageB"], Vec::new()),
+            ScenarioStep::AssertOffered {
+                discretionary: "disc_Planned".into(),
+                offered: true
+            },
+        ]
     );
 }
 
@@ -472,10 +596,102 @@ fn the_template_renders_every_scenario() {
     );
     assert!(source.contains("value: r#\"{\"state\":\"Resolved\"}\"#,"));
     assert!(source.contains("scenario.assert_blocks(\"CloseTicket\", true);"));
+    assert!(source.contains("scenario.assert_value(\"decision\", r#\"{\"scenario\":true}\"#);"));
+    assert!(source.contains("scenario.assert_uncreated(\"decision\");"));
     assert!(source.contains("scenario.plan(\"disc_Escalate\", \"Assessment\");"));
     assert!(!source.contains("//! Not derived for `CommercialLoan`:"));
     assert!(source.contains(
         "//! Not derived for `RefundDesk`:\n//! - if-part `decision = {}` of `AssessAuthority`"
     ));
     assert!(source.contains("\n#![allow(clippy::all)]\n"));
+}
+
+/// Two cases snaking to one prefix, and a criterion suffix meeting an item
+/// name (`Foo` criterion 1 vs item `Foo_1`), get deterministic `_N`
+/// suffixes; the stage constants likewise.
+#[test]
+fn colliding_identifiers_are_disambiguated() {
+    let json = definition(
+        serde_json::json!({
+            "C_plan": root(&["A", "Foo", "Foo_1"]),
+            "A": { "kind": { "Task": {} } },
+            "Foo": {
+                "kind": { "Task": {} },
+                "entry_criteria": [{ "sentry_ref": "s_foo_0" }, { "sentry_ref": "s_foo_1" }]
+            },
+            "Foo_1": { "kind": { "Task": {} }, "entry_criteria": [{ "sentry_ref": "s_foo1" }] }
+        }),
+        serde_json::json!({
+            "s_foo_0": { "on_parts": [{ "PlanItem": { "source": "A", "event": "Complete" } }] },
+            "s_foo_1": {
+                "on_parts": [{ "CaseFileItem": { "source": "data", "transition": "Create" } }],
+                "if_part": { "language": "Feel", "source": "count(data) > 0" }
+            },
+            "s_foo1": {
+                "on_parts": [{ "PlanItem": { "source": "A", "event": "Complete" } }],
+                "if_part": { "language": "Feel", "source": "count(other) > 0" }
+            }
+        }),
+    );
+    let one = case_scenarios("FooBar", &json).unwrap();
+    let two = case_scenarios("Foo_Bar", &json).unwrap();
+    assert!(names(&one).contains(&"foo_bar_entry_foo_1_when_holds"));
+    let finalized = finalize(&[one, two]);
+    let mut all: Vec<&str> = finalized
+        .iter()
+        .flat_map(|case| case.tests.iter().map(|test| test.name.as_str()))
+        .collect();
+    assert_eq!(
+        all.iter()
+            .filter(|name| name.starts_with("foo_bar_entry_foo_1_when_holds"))
+            .count(),
+        4,
+        "{all:?}"
+    );
+    let total = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), total, "every emitted test name is unique");
+    assert_eq!(finalized[0].stages_const, "FOO_BAR_STAGES");
+    assert_eq!(finalized[1].stages_const, "FOO_BAR_STAGES_2");
+    let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
+    let source = case_scenarios_module(&tera, "app", &finalized).unwrap();
+    assert!(source.contains("fn foo_bar_entry_foo_1_when_holds_2()"));
+    assert!(source.contains("const FOO_BAR_STAGES_2: &[&str]"));
+}
+
+/// A line break in a skip reason (an if-part source, an item name) can
+/// never end the `//!` header or a `///` doc comment.
+#[test]
+fn comment_lines_are_folded_to_one_line() {
+    let mut scenarios = case_scenarios("RefundDesk", SUPPORT).unwrap();
+    scenarios
+        .skipped
+        .push("an injected\nfn evil() {}\r\nreason".to_string());
+    scenarios.tests[0]
+        .doc
+        .push("doc\nfn evil2() {}".to_string());
+    let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
+    let source = case_scenarios_module(&tera, "app", &[scenarios]).unwrap();
+    assert!(source.contains("//! - an injected fn evil() {}  reason\n"));
+    assert!(source.contains("/// doc fn evil2() {}\n"));
+    assert!(!source.contains("\nfn evil"));
+}
+
+/// The sweep removes a scenario file the run did not emit, keeps one it
+/// did, and never touches a consumer file of the same name.
+#[test]
+fn the_sweep_removes_only_an_unemitted_generated_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(SCENARIOS_FILE);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, format!("{SCENARIOS_HEADER}\n")).unwrap();
+    let emitted = std::collections::HashSet::from([path.clone()]);
+    sweep_unemitted_case_scenarios(root.path(), &emitted);
+    assert!(path.exists(), "an emitted file stays");
+    sweep_unemitted_case_scenarios(root.path(), &std::collections::HashSet::new());
+    assert!(!path.exists(), "an unemitted generated file is swept");
+    std::fs::write(&path, "// consumer-owned\n").unwrap();
+    sweep_unemitted_case_scenarios(root.path(), &std::collections::HashSet::new());
+    assert!(path.exists(), "a consumer file is never removed");
 }

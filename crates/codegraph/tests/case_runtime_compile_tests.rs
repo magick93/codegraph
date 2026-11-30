@@ -253,7 +253,7 @@ pub struct ApiKeyInfo {
     std::fs::write(
         src.join("lib.rs"),
         "pub mod app_state;\npub mod cases;\npub mod error;\npub mod middleware;\n\
-         pub mod openapi_probe;\n",
+         pub mod openapi_probe;\npub mod synthetic;\n",
     )
     .unwrap();
 
@@ -305,6 +305,29 @@ pub struct ApiKeyInfo {
     std::fs::write(
         root.path().join("tests/case_scenarios.rs"),
         scenario_tests_for_scratch(&cases_dir),
+    )
+    .unwrap();
+    // The synthetic definition (issue #880 review): every derivation shape
+    // the fixture cases do not carry, rendered by the SAME generator and run
+    // by the SAME emitted driver over the real engine (a shim stands in for
+    // the generated `CaseRuntime`, which embeds only the generated cases).
+    let synthetic = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/case_scenarios/synthetic.case.json"),
+    )
+    .unwrap();
+    std::fs::write(src.join("synthetic.case.json"), &synthetic).unwrap();
+    std::fs::write(src.join("synthetic.rs"), SYNTHETIC_SHIM).unwrap();
+    let derived = codegraph_generate::cases::case_scenarios("Synthetic", &synthetic)
+        .expect("the synthetic scenarios derive");
+    std::fs::write(
+        root.path().join("tests/synthetic_scenarios.rs"),
+        codegraph_generate::cases::case_scenarios_module(
+            &tera,
+            "case_runtime_plane::synthetic",
+            &[derived],
+        )
+        .expect("the synthetic scenarios render"),
     )
     .unwrap();
     // The Cedar case gate over the real engine (issue #877): every denied
@@ -422,7 +445,15 @@ fn lending_and_support_cases_load_and_start() {
 async fn emitted_case_plane_compiles_and_the_cases_start() {
     let (root, _cases_dir) = scratch_crate().await;
     let scenarios = std::fs::read_to_string(root.path().join("tests/case_scenarios.rs")).unwrap();
-    let scenario_names = scenario_test_names(&scenarios);
+    let mut scenario_names = scenario_test_names(&scenarios);
+    let synthetic =
+        std::fs::read_to_string(root.path().join("tests/synthetic_scenarios.rs")).unwrap();
+    let synthetic_names = scenario_test_names(&synthetic);
+    assert!(
+        synthetic_names.len() == 9,
+        "every synthetic shape derives a scenario: {synthetic_names:?}"
+    );
+    scenario_names.extend(synthetic_names);
     let target = std::env::temp_dir().join("case-runtime-compile-target");
     let mut cmd = Command::new("cargo");
     cmd.arg("test")
@@ -482,6 +513,43 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         );
     }
 }
+
+/// The synthetic scenario shim (issue #880 review): the `cases::CaseRuntime`
+/// surface the emitted scenario driver calls, building the real engine from
+/// the synthetic definition.
+const SYNTHETIC_SHIM: &str = r#"//! Scratch shim: the generated `CaseRuntime` surface over the synthetic
+//! definition (`tests/fixtures/case_scenarios/synthetic.case.json`).
+
+pub mod cases {
+    use std::sync::Arc;
+
+    use cmmn_engine::{CaseEngine, CaseRepository, CaseService};
+
+    const DEFINITION: &str = include_str!("synthetic.case.json");
+
+    pub struct CaseRuntime;
+
+    impl CaseRuntime {
+        pub fn new(_database_url: &str) -> Result<Self, String> {
+            Ok(Self)
+        }
+
+        pub fn service_with(
+            &self,
+            case: &str,
+            repository: Arc<dyn CaseRepository>,
+        ) -> Result<CaseService, String> {
+            if case != "Synthetic" {
+                return Err(format!("unknown case `{case}`"));
+            }
+            let model = cmmn_json::deserialize_case_definition(DEFINITION)
+                .map_err(|error| error.to_string())?;
+            let engine = CaseEngine::new(model).map_err(|error| error.to_string())?;
+            Ok(CaseService::new(engine, repository))
+        }
+    }
+}
+"#;
 
 /// The emitted `tests/case_scenarios.rs` (issue #880) with its one
 /// `use <lib_name> as app;` line pointed at the scratch crate.

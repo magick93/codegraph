@@ -93,6 +93,14 @@ impl Builder {
             .clone();
         self.reach(definition, &parent, None)?;
         let criteria = definition.entry_criteria(item);
+        if criteria.is_empty() && definition.kind(item) == ItemKind::Milestone {
+            // Observed on the engine (the synthetic scenario run): a
+            // milestone with no entry criterion stays `Available` — neither
+            // the case start nor its stage's activation makes it occur.
+            return Err(format!(
+                "milestone `{item}` has no entry criterion and never occurs in the engine"
+            ));
+        }
         if !criteria.is_empty() {
             let index = criterion.unwrap_or(0);
             let sentry = criteria
@@ -100,6 +108,15 @@ impl Builder {
                 .copied()
                 .ok_or_else(|| format!("`{item}` has no entry criterion {index}"))?
                 .clone();
+            if sentry.on_parts.is_empty() {
+                // Observed on the engine (the synthetic scenario run): an
+                // if-part-only criterion fires neither at case start nor on
+                // a later drive — its firing point is engine-internal.
+                return Err(format!(
+                    "entry criterion {index} of `{item}` has no on-part; when the engine \
+                     evaluates it is not derived"
+                ));
+            }
             for on_part in &sentry.on_parts {
                 match on_part {
                     OnPart::PlanItem { source, event } => {
@@ -177,6 +194,28 @@ impl Builder {
                     (target.to_string(), item.to_string(), "Create".to_string()),
                 );
             }
+        }
+        // An if-part over an item no on-part writes: the drive seeds it (its
+        // owner watches the write, so it lands before the on-parts fire —
+        // and the engine re-evaluates a false if-part on later passes).
+        let mut unwritten: Vec<(String, String)> = Vec::new();
+        let constrained = self
+            .constraints
+            .iter()
+            .map(|(condition, owner)| (condition, owner.as_str()))
+            .chain(violate.map(|condition| (condition, target)));
+        for (condition, owner) in constrained {
+            let item = condition.item();
+            if matches!(condition, Condition::Absent(_))
+                || self.seeds.iter().any(|(_, written, _)| written == item)
+                || unwritten.iter().any(|(_, written)| written == item)
+            {
+                continue;
+            }
+            unwritten.push((owner.to_string(), item.to_string()));
+        }
+        for (watcher, item) in unwritten.into_iter().rev() {
+            self.seeds.insert(0, (watcher, item, "Create".to_string()));
         }
         let mut seeds: Vec<ScenarioSeed> = Vec::new();
         for (watcher, item, transition) in &self.seeds {

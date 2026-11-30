@@ -38,6 +38,8 @@ pub(super) struct Item {
     pub kind: ItemKind,
     /// Entry criteria sentry ids, in order (several criteria = OR).
     pub entry: Vec<String>,
+    /// Exit criteria sentry ids.
+    pub exit: Vec<String>,
     pub required: Required,
     /// Stage children, in declaration order.
     pub children: Vec<String>,
@@ -139,6 +141,7 @@ fn parse_item(value: &Value) -> Item {
     Item {
         kind,
         entry: criteria(value, "entry_criteria"),
+        exit: criteria(value, "exit_criteria"),
         required,
         children,
     }
@@ -289,6 +292,33 @@ impl Definition {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The item's exit criteria sentries, in order.
+    pub fn exit_criteria(&self, item: &str) -> Vec<&Sentry> {
+        self.items
+            .get(item)
+            .map(|item| {
+                item.exit
+                    .iter()
+                    .filter_map(|id| self.sentries.get(id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The item's containing stages, nearest first, the root excluded.
+    pub fn ancestors(&self, item: &str) -> Vec<String> {
+        let mut chain = Vec::new();
+        let mut current = item;
+        while let Some(parent) = self.parent.get(current) {
+            if *parent == self.root || chain.contains(parent) {
+                break;
+            }
+            chain.push(parent.clone());
+            current = parent;
+        }
+        chain
     }
 
     /// Entry criterion `index` of the item.
