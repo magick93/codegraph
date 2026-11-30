@@ -139,6 +139,19 @@ pub trait CaseStore: Send + Sync {
     /// One instance's sentry history, in sequence order.
     fn history(&self, organization_id: Uuid, instance_id: Uuid)
     -> Result<Vec<HistoryRow>, RepoError>;
+
+    /// The creating user of each of `keys` (issue #877): per-instance
+    /// separation of duties treats a user and the keys they created as one
+    /// principal. The default knows no owners (each key is its own
+    /// principal — stores without an API-key registry).
+    fn key_owners(
+        &self,
+        organization_id: Uuid,
+        keys: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, Uuid>, RepoError> {
+        let _ = (organization_id, keys);
+        Ok(BTreeMap::new())
+    }
 }
 
 impl CaseStore for super::CaseRuntime {
@@ -210,5 +223,13 @@ impl CaseStore for super::CaseRuntime {
         instance_id: Uuid,
     ) -> Result<Vec<HistoryRow>, RepoError> {
         super::CaseRuntime::repository(self, organization_id).history(instance_id)
+    }
+
+    fn key_owners(
+        &self,
+        organization_id: Uuid,
+        keys: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, Uuid>, RepoError> {
+        super::CaseRuntime::repository(self, organization_id).key_owners(keys)
     }
 }

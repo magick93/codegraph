@@ -138,4 +138,32 @@ impl PgCaseRepository {
                 .collect())
         })
     }
+
+    /// The creators of `keys` (issue #877): a key's owning user, for
+    /// per-instance separation of duties (a user and the keys they created
+    /// are one principal). Keys with no recorded creator are absent.
+    pub fn key_owners(
+        &self,
+        keys: &[Uuid],
+    ) -> Result<std::collections::BTreeMap<Uuid, Uuid>, RepoError> {
+        let mut owners = std::collections::BTreeMap::new();
+        if keys.is_empty() {
+            return Ok(owners);
+        }
+        self.scoped(|tx| {
+            for key in keys {
+                let row = tx
+                    .query_one(
+                        "SELECT platform.case_api_key_owner($1, $2)",
+                        &[key, &self.organization_id],
+                    )
+                    .map_err(|error| backend("key owner", error))?;
+                let owner: Option<Uuid> = row.get(0);
+                if let Some(owner) = owner {
+                    owners.insert(*key, owner);
+                }
+            }
+            Ok(owners)
+        })
+    }
 }

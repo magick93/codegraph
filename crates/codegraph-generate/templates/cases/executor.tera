@@ -160,9 +160,9 @@ pub struct InvocationPrincipal {
     pub role: String,
     /// `true` = no launcher was recorded: the case plane's SYSTEM session
     /// (an API-key-shaped principal with no key id — tenancy-only scope
-    /// policies, the actor-policy gates' API-key arm). Known gap #877: an
-    /// engine-activated task with no acting session runs with the case
-    /// plane's own authority.
+    /// policies). Its authority is the Cedar `Cases::System` principal's
+    /// enumerated permits (issue #877): it invokes only capability-free
+    /// bound operations.
     pub system: bool,
 }
 

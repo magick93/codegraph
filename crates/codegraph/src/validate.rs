@@ -166,7 +166,34 @@ impl ValidationPass {
         issues.extend(r24);
         issues.extend(r25);
         issues.extend(Self::check_case_executors(db, config, &options).await);
+        issues.extend(Self::check_case_authorization(db, &options).await);
         issues
+    }
+
+    /// Case authorization (issue #877, epic #872 C5): the cases' actor
+    /// policy must lower to Cedar through the ONE upstream lowering
+    /// (`phero_backend_cedar`). Its refusal (a session-kind grant, a `when`
+    /// outside Cedar's decidable subset) is a HARD error naming why —
+    /// before any tree is written, never a policy-less case gate.
+    async fn check_case_authorization(
+        db: &dyn GraphQuerier,
+        options: &ValidationOptions,
+    ) -> Vec<ValidationIssue> {
+        if options.workers_topology {
+            return Vec::new();
+        }
+        let Ok(refusal) = codegraph_generate::cases::case_cedar_refusal(db).await else {
+            return Vec::new();
+        };
+        refusal
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(case authorization)".to_string(),
+                check: "case_authorization",
+                message,
+            })
+            .collect()
     }
 
     /// Case task executors (issue #875, epic #872 C3): every case `service`

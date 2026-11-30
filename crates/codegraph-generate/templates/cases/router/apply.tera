@@ -1,0 +1,59 @@
+/// The Cedar facts of a stored instance for the acting session (issue
+/// #877): its case file, and — for item actions — the capabilities the
+/// session exercised completing earlier items, read from the sentry history
+/// (per-instance separation of duties).
+fn instance_facts(
+    ctx: &CaseContext<'_>,
+    case: &str,
+    id: Uuid,
+    instance: &CaseInstance,
+    with_history: bool,
+) -> Result<CaseFacts, AppError> {
+    let actor = ctx.actor();
+    let (history, owners) = if with_history {
+        let history = ctx
+            .store
+            .history(ctx.info.organization_id, id)
+            .map_err(repo_error)?;
+        // A user and the API keys they created are ONE principal for
+        // separation of duties: resolve every stamped key to its creator.
+        let owners = ctx
+            .store
+            .key_owners(
+                ctx.info.organization_id,
+                &authz::stamped_keys(&history, &actor),
+            )
+            .map_err(repo_error)?;
+        (history, owners)
+    } else {
+        (Vec::new(), BTreeMap::new())
+    };
+    Ok(CaseFacts::of_instance(case, instance, &history, &actor, &owners))
+}
+
+/// Apply one action under the acting session's stamp to the instance the
+/// gate AUTHORIZED (issue #877): the save compare-and-swaps against that
+/// snapshot's history length, so a history that moved between the decision
+/// and the write — a concurrent completion of a `never_both` partner, a
+/// case-file change a grant `when` read — answers 409 instead of acting on
+/// a stale authorization.
+fn apply(
+    ctx: &CaseContext<'_>,
+    case: &str,
+    authorized: CaseInstance,
+    stamp: CaseStamp,
+    action: CaseAction,
+) -> Result<CaseInstance, AppError> {
+    let (service, repository) = ctx.executing_service(case, Some(stamp))?;
+    let expected = authorized.history().len() as u64;
+    let mut instance = authorized;
+    service
+        .engine()
+        .apply(&mut instance, action, Utc::now())
+        .map_err(engine_error)?;
+    repository
+        .save(&instance, Some(expected))
+        .map_err(repo_error)?;
+    Ok(instance)
+}
+

@@ -10,12 +10,13 @@
 //! the launcher; a launcher lacking the op's capability gets the route's
 //! 403, which faults the task (`FORBIDDEN`).
 //!
-//! **Known gap (issue #877):** a task no acting session launched runs as
-//! the case plane's SYSTEM session for the case's tenant: an API-key-shaped
-//! principal with no key id (the #169 bundle installs the tenant; the scope
-//! policies treat a key-less session as tenancy-only, and the actor-policy
-//! gates evaluate the API-key arm — bypassed under `api_key_mode =
-//! "bypass"`, agent-admitting grants under `"agent"`).
+//! A task no acting session launched runs as the case plane's SYSTEM
+//! principal for the case's tenant: an API-key-shaped principal with no key
+//! id (the #169 bundle installs the tenant; the scope policies treat a
+//! key-less session as tenancy-only). The dispatcher calls here only after
+//! the Cedar gate admitted `Cases::System` to `invoke` the task (issue
+//! #877) — granted only for operations that declare no capability, so the
+//! actor-policy gates have nothing for the system session to bypass.
 {% if operations | length == 0 %}#![allow(dead_code, unused_imports)]
 {% endif %}
 use axum::http::HeaderMap;

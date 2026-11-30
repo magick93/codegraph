@@ -1,0 +1,80 @@
+fn not_implemented(message: String) -> AppError {
+    AppError {
+        status: StatusCode::NOT_IMPLEMENTED,
+        code: "NOT_IMPLEMENTED",
+        message,
+        details: None,
+        correlation_id: None,
+    }
+}
+
+fn repo_error(error: RepoError) -> AppError {
+    if let RepoError::Backend { message } = &error {
+        // The in-transaction claim guard (the store refused a save over
+        // another session's claim).
+        if let Some(detail) = message.strip_prefix(CLAIM_HELD) {
+            return AppError::conflict(detail.trim().to_string());
+        }
+    }
+    match error {
+        RepoError::NotFound { .. } => AppError::not_found(error.to_string()),
+        RepoError::AlreadyExists { .. } | RepoError::Conflict { .. } => {
+            AppError::conflict(error.to_string())
+        }
+        other => AppError::internal(other.to_string()),
+    }
+}
+
+/// Engine and store errors onto the shared error vocabulary: unknown →
+/// 404, an illegal lifecycle transition → 409, an unexecutable task → 501.
+#[allow(dead_code)] // the routes apply to the authorized snapshot (#877); kept for service calls
+fn service_error(error: ServiceError) -> AppError {
+    match error {
+        ServiceError::CaseNotFound { .. } => AppError::not_found(error.to_string()),
+        ServiceError::CaseExists { .. } => AppError::conflict(error.to_string()),
+        ServiceError::Repository(repo) => repo_error(repo),
+        ServiceError::Engine(engine) => engine_error(engine),
+    }
+}
+
+/// Exhaustive (no wildcard): a new engine error is a compile error here,
+/// never a silent 500.
+fn engine_error(error: EngineError) -> AppError {
+    match &error {
+        EngineError::Transition(TransitionError::UnknownInstance { .. }) => {
+            AppError::not_found(error.to_string())
+        }
+        // The action is illegal from the current state of the case or item
+        // (a missing task-input mapping included): the caller may retry
+        // once the case moves.
+        EngineError::Transition(_)
+        | EngineError::CaseNotActive(_)
+        | EngineError::Planning(_)
+        | EngineError::Timer(_)
+        | EngineError::UserEventOnNonUserListener { .. }
+        | EngineError::TaskMapping(_) => AppError::conflict(error.to_string()),
+        // A sentry/rule expression cannot evaluate over the case file the
+        // request supplied (e.g. a seeded value of the wrong type).
+        EngineError::Expression(_) => AppError::validation(error.to_string(), Vec::new()),
+        EngineError::UnsupportedTask { .. } => not_implemented(format!(
+            "{error} — the case's automated tasks have no executor yet (epic #872 C3)"
+        )),
+        // A definition defect, not a request conflict: the sentries cycle
+        // past the engine's quiescence cap (a retry cannot succeed), or the
+        // embedded definition/instance pair is inconsistent.
+        EngineError::DidNotQuiesce(_)
+        | EngineError::Definition(_)
+        | EngineError::DefinitionMismatch { .. }
+        | EngineError::TimerDuration { .. } => AppError::internal(error.to_string()),
+    }
+}
+
+/// `service_with` failures: an unknown case name is a 404, anything else a
+/// 500.
+fn runtime_error(error: CaseRuntimeError) -> AppError {
+    match error {
+        CaseRuntimeError::UnknownCase { .. } => AppError::not_found(error.to_string()),
+        other => AppError::internal(other.to_string()),
+    }
+}
+
