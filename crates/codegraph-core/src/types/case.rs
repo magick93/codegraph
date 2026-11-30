@@ -32,6 +32,38 @@ pub struct CaseModelGraph {
     /// Owned cases, in module then declaration order.
     #[serde(default)]
     pub cases: Vec<CaseNode>,
+    /// The compiled `.dmn` decision models the owned cases import (issue
+    /// #875, epic #872 C3), with their `logic table` markdown: the artifacts
+    /// a generated decision-task executor embeds and evaluates through
+    /// `phero_backend_dmn::DecisionEngine`. Keyed by the gather's resolved
+    /// path; a decision plan item names its model through
+    /// [`CasePlanItemNode::decision_model`]. Empty when no case decides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decision_models: Vec<CaseDecisionModelNode>,
+}
+
+/// One compiled `.dmn` decision model a case's decision task invokes
+/// (issue #875): the verbatim phero-ir `DmnModel` JSON plus every
+/// `logic table "<path>"` the model reads, keyed by the path AS WRITTEN in
+/// the model (the key `DecisionEngine::new` looks tables up by).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseDecisionModelNode {
+    /// The gather's resolved key of the `.dmn` file.
+    pub key: String,
+    /// The compiled `phero_ir::dmn::DmnModel`, serialized by phero-ir.
+    pub model_json: String,
+    /// The model's decision tables as `(path as written, markdown)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<CaseDecisionTableNode>,
+}
+
+/// One decision table the model reads (`logic table "<path>"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseDecisionTableNode {
+    /// The table path exactly as the `.dmn` model writes it.
+    pub path: String,
+    /// The table's markdown source.
+    pub content: String,
 }
 
 /// One `import "<path>" as <alias>` line binding a compiled `.ddd` design.
@@ -320,6 +352,19 @@ pub struct CasePlanItemNode {
     /// The resolved companion of [`Self::invokes`] (CM1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invokes_ref: Option<CaseDecisionRefNode>,
+    /// The case-file items feeding a decision task's service, in
+    /// declaration order (`DecisionTaskBinding.inputs`, issue #875).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decision_inputs: Vec<String>,
+    /// The case-file items receiving a decision task's outputs, in
+    /// declaration order (`DecisionTaskBinding.outputs`, issue #875).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decision_outputs: Vec<String>,
+    /// The [`CaseDecisionModelNode::key`] of the `.dmn` model a decision
+    /// task's `invokesRef.contract` resolves to (issue #875), when the
+    /// model was gathered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_model: Option<String>,
     /// The capability completing the item requires (CM3), as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires: Option<String>,

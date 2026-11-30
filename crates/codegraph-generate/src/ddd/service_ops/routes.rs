@@ -220,7 +220,7 @@ pub(super) fn throws_responses(
 /// Resolve a class name (possibly `pkg::Name` or `pkg.Name`) to a schema
 /// title: exact first, then the configured type suffix (the
 /// `schema_for_class` convention).
-pub(super) async fn schema_title_for_class(
+pub(crate) async fn schema_title_for_class(
     db: &dyn GraphQuerier,
     class: &str,
     type_suffix: &str,

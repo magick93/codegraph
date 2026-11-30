@@ -39,6 +39,9 @@
 #[path = "service_ops_fixture.rs"]
 mod fixture;
 
+#[path = "case_runtime_support/mod.rs"]
+mod case_runtime_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -912,4 +915,127 @@ async fn generated_app_compiles_in_every_api_key_mode() {
         codegraph::driver::check_generated_output(&output)
             .unwrap_or_else(|e| panic!("{}: the generated app must compile: {e}", row.label));
     }
+}
+
+/// Issue #875 (epic #872 C3): the WHOLE app over the case-runtime fixture
+/// compiles with the case executor plane — `src/cases/operations.rs` calls
+/// the extracted `service_op_{snake}_exec` callables of the real handlers
+/// (`support` + `lending`), the dispatcher reaches `AppState`, the decision
+/// model embeds against the real `phero-backend-dmn`, and the server spawns
+/// the dispatcher. The scratch-crate pin (`case_runtime_compile_tests`)
+/// stubs the operation seam; this leg is the only place it compiles against
+/// the generated handlers.
+#[tokio::test]
+#[ignore = "slow: cargo check over the generated app; needs the full dep stack"]
+async fn generated_app_with_case_executors_compiles() {
+    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime");
+    let root = gate_tempdir();
+    let root = root.path();
+    for file in [
+        "lending.mox",
+        "lending.ddd",
+        "lending.evt",
+        "lending.actor",
+        "lending.cmmn",
+        "support.mox",
+        "support.ddd",
+        "support.evt",
+        "support.actor",
+        "support.dmn",
+        "support.cmmn",
+        "support.deploy",
+        "domains.toml",
+    ] {
+        fs::copy(fixture_dir.join(file), root.join(file)).unwrap();
+    }
+    fs::create_dir_all(root.join("tables")).unwrap();
+    fs::copy(
+        fixture_dir.join("tables/refund-authority.md"),
+        root.join("tables/refund-authority.md"),
+    )
+    .unwrap();
+    case_runtime_support::patch_support_for_generation(root);
+    // The verbatim `support.mox` ops read their parameter (`cents`) in an
+    // `expr` body, outside the #517 mox-op subset — the domain-types crate
+    // would declare a `mox_types` module the generator refused to write
+    // (a pre-existing gap unrelated to the case plane). This leg drops the
+    // two ops from its copy.
+    let mox = root.join("support.mox");
+    let source = fs::read_to_string(&mox).unwrap();
+    let start = source
+        .find("    op boolean raiseRefund(")
+        .expect("support.mox declares raiseRefund");
+    let end = source[start..]
+        .find("\n}\n")
+        .map(|offset| start + offset + 1)
+        .expect("the Ticket class closes");
+    fs::write(&mox, format!("{}{}", &source[..start], &source[end..])).unwrap();
+    // The gate's path-dep workspace profile (the other legs' shape: the
+    // app root at the output, domain-types under `crates/`), over the case
+    // fixture's own domains.
+    let profiles_path = write_profiles(root);
+    let output = root.join("app");
+    let mox_files = vec![root.join("lending.mox"), root.join("support.mox")];
+    let ddd_files = vec![root.join("lending.ddd"), root.join("support.ddd")];
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        schemas: None,
+        classifier: None,
+        config_path: &root.join("domains.toml"),
+        output: &output,
+        extension_points_path: None,
+        integration_manifests: &[],
+        profile_name: "default",
+        variant: None,
+        profiles_config_path: Some(profiles_path),
+        no_post_gen: true,
+        template_dir: &[],
+        ifml_files: &[],
+        openapi_files: &[],
+        mox_files: &mox_files,
+        rosetta_files: &[],
+        ddd_files: &ddd_files,
+        evt_files: &[],
+        deploy_files: &[],
+        ifml_framework: &[],
+        ifml_components: None,
+        ifml_design_system: None,
+        codegraph_rev: None,
+        check: false,
+        ux_rules: None,
+    })
+    .await
+    .expect("generation over the case-runtime fixture must succeed");
+
+    let mut stack = vec![output.clone()];
+    let mut app = None;
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.ends_with("src/cases/operations.rs") {
+                app = path
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf);
+            }
+        }
+    }
+    let app = app.expect("the case executor plane is emitted");
+    let operations = fs::read_to_string(app.join("src/cases/operations.rs")).unwrap();
+    assert!(
+        operations.contains("service_op_raise_refund_exec("),
+        "the operation seam calls the extracted handler body before the build spend"
+    );
+    // The fixture profile emits a standalone app manifest; the gate's scratch
+    // tree sits under this repo's `target/`, so the app declares its own
+    // workspace root (else cargo walks up into the repo's workspace).
+    let manifest = app.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    if !text.contains("[workspace]") {
+        fs::write(&manifest, format!("{text}\n[workspace]\n")).unwrap();
+    }
+    codegraph::driver::check_generated_output(&app)
+        .expect("the generated app with the case executor plane must compile");
 }

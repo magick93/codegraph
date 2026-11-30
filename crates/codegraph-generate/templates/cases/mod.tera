@@ -7,6 +7,11 @@
 //! executed in-process against the Postgres case store
 //! (`platform.case_*`, migration `024000_case_runtime.sql`).
 
+{% if has_decisions %}pub mod decisions;
+{% endif %}pub mod dispatch;
+pub mod executor;
+mod operations;
+mod outbox;
 mod repository;
 
 pub use repository::PgCaseRepository;
@@ -74,6 +79,9 @@ pub enum CaseRuntimeError {
         /// The embedded names.
         known: &'static str,
     },
+    /// An embedded `.dmn` decision model failed to build (issue #875).
+    #[error("case decision model: {0}")]
+    Decision(String),
     /// The case service failed (engine, store, or concurrency).
     #[error(transparent)]
     Service(#[from] cmmn_engine::ServiceError),
@@ -96,7 +104,8 @@ impl CaseRuntime {
     /// error or an engine rejection names the case, never a silently
     /// disabled case plane.
     pub fn new(database_url: impl Into<String>) -> Result<Self, CaseRuntimeError> {
-        let mut engines = BTreeMap::new();
+{% if has_decisions %}        decisions::validate().map_err(CaseRuntimeError::Decision)?;
+{% endif %}        let mut engines = BTreeMap::new();
         for definition in DEFINITIONS {
             let model = cmmn_json::deserialize_case_definition(definition.definition_json)
                 .map_err(|source| CaseRuntimeError::Definition {
@@ -128,11 +137,22 @@ impl CaseRuntime {
             .map(|definition| definition.version)
     }
 
-    fn engine(&self, case: &str) -> Result<&CaseEngine, CaseRuntimeError> {
-        self.engines.get(case).ok_or_else(|| CaseRuntimeError::UnknownCase {
-            case: case.to_string(),
-            known: KNOWN_CASES,
-        })
+    /// The case's engine with its task executors registered over `buffer`
+    /// (issue #875): service/decision tasks launch into the buffer, which
+    /// the store's save writes as outbox rows.
+    fn executing_engine(
+        &self,
+        case: &str,
+        buffer: Arc<executor::DispatchBuffer>,
+    ) -> Result<CaseEngine, CaseRuntimeError> {
+        let (name, engine) =
+            self.engines
+                .get_key_value(case)
+                .ok_or_else(|| CaseRuntimeError::UnknownCase {
+                    case: case.to_string(),
+                    known: KNOWN_CASES,
+                })?;
+        Ok(executor::with_task_executors(engine.clone(), name, buffer))
     }
 
     /// A store scoped to `organization_id` (the tenancy column plus the
@@ -151,19 +171,107 @@ impl CaseRuntime {
         case: &str,
         repository: Arc<dyn CaseRepository>,
     ) -> Result<CaseService, CaseRuntimeError> {
-        let engine = self.engine(case)?.clone();
+        self.service_with_dispatch(case, repository, Arc::default())
+    }
+
+    /// [`Self::service_with`] whose task executors launch into `buffer`
+    /// (issue #875) — the caller drains it (the Postgres store writes it as
+    /// outbox rows; an in-memory test reads it directly).
+    pub fn service_with_dispatch(
+        &self,
+        case: &str,
+        repository: Arc<dyn CaseRepository>,
+        buffer: Arc<executor::DispatchBuffer>,
+    ) -> Result<CaseService, CaseRuntimeError> {
+        let engine = self.executing_engine(case, buffer)?;
         Ok(CaseService::new(engine, repository))
     }
 
-    /// The service for `case`, driving the engine over an org-scoped store.
+    /// Settle a launched task over ANY repository (issue #875, see
+    /// [`executor::settle`]): tasks the completion launches go to `buffer`.
+    pub fn settle_with(
+        &self,
+        case: &str,
+        repository: &dyn CaseRepository,
+        buffer: Arc<executor::DispatchBuffer>,
+        case_id: &CaseId,
+        instance: &cmmn_core::ids::PlanItemInstanceId,
+        outcome: impl FnOnce(&CaseInstance) -> executor::TaskOutcome,
+    ) -> Result<executor::Settlement, CaseRuntimeError> {
+        let engine = self.executing_engine(case, buffer)?;
+        executor::settle(&engine, repository, case_id, instance, outcome, Utc::now())
+            .map_err(CaseRuntimeError::Service)
+    }
+
+    /// Settle a launched task against the org-scoped Postgres store, in its
+    /// own transaction (the dispatcher's settle step).
+    pub async fn settle_task(
+        &self,
+        organization_id: uuid::Uuid,
+        case: &str,
+        case_id: CaseId,
+        instance: cmmn_core::ids::PlanItemInstanceId,
+        outcome: impl FnOnce(&CaseInstance) -> executor::TaskOutcome + Send + 'static,
+    ) -> Result<executor::Settlement, CaseRuntimeError> {
+        let buffer: Arc<executor::DispatchBuffer> = Arc::default();
+        let engine = self.executing_engine(case, Arc::clone(&buffer))?;
+        let repository = self
+            .repository(organization_id)
+            .with_dispatch_buffer(buffer);
+        tokio::task::spawn_blocking(move || {
+            executor::settle(&engine, &repository, &case_id, &instance, outcome, Utc::now())
+        })
+        .await
+        .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+        .map_err(|error| match error {
+            cmmn_engine::ServiceError::Repository(repo) => {
+                CaseRuntimeError::Store(repo.to_string())
+            }
+            other => CaseRuntimeError::Service(other),
+        })
+    }
+
+    /// Claim pending task dispatches (the dispatcher's outbox read).
+    pub async fn claim_dispatches(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<dispatch::DispatchRow>, CaseRuntimeError> {
+        let database_url = self.database_url.clone();
+        tokio::task::spawn_blocking(move || outbox::claim(&database_url, limit))
+            .await
+            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| CaseRuntimeError::Store(format!("claim dispatches: {error}")))
+    }
+
+    /// Record how a claimed dispatch ended.
+    pub async fn finish_dispatch(
+        &self,
+        row: &dispatch::DispatchRow,
+        status: &dispatch::DispatchStatus,
+    ) -> Result<(), CaseRuntimeError> {
+        let database_url = self.database_url.clone();
+        let row = row.clone();
+        let status = status.clone();
+        tokio::task::spawn_blocking(move || outbox::finish(&database_url, &row, &status))
+            .await
+            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| CaseRuntimeError::Store(format!("finish dispatch: {error}")))
+    }
+
+    /// The service for `case`, driving the engine over an org-scoped store
+    /// whose saves write the launched tasks to the dispatch outbox.
     fn service(
         &self,
         case: &str,
         organization_id: uuid::Uuid,
     ) -> Result<(CaseService, &'static str), CaseRuntimeError> {
-        let engine = self.engine(case)?.clone();
+        let buffer: Arc<executor::DispatchBuffer> = Arc::default();
+        let engine = self.executing_engine(case, Arc::clone(&buffer))?;
         let version = self.definition_version(case).unwrap_or("");
-        let repository: Arc<dyn CaseRepository> = Arc::new(self.repository(organization_id));
+        let repository: Arc<dyn CaseRepository> = Arc::new(
+            self.repository(organization_id)
+                .with_dispatch_buffer(buffer),
+        );
         Ok((CaseService::new(engine, repository), version))
     }
 

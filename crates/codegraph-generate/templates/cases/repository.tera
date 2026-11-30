@@ -19,6 +19,9 @@ use uuid::Uuid;
 pub struct PgCaseRepository {
     database_url: String,
     organization_id: Uuid,
+    /// The launches the engine call recorded (issue #875): drained into
+    /// the `case_task_dispatch` outbox inside the save transaction.
+    dispatch: Option<std::sync::Arc<super::executor::DispatchBuffer>>,
 }
 
 fn backend(what: &str, error: impl std::fmt::Display) -> RepoError {
@@ -39,7 +42,18 @@ impl PgCaseRepository {
         Self {
             database_url: database_url.into(),
             organization_id,
+            dispatch: None,
         }
+    }
+
+    /// Writes the buffer's launches as outbox rows in every save (issue
+    /// #875: the launch and the case state commit together).
+    pub fn with_dispatch_buffer(
+        mut self,
+        buffer: std::sync::Arc<super::executor::DispatchBuffer>,
+    ) -> Self {
+        self.dispatch = Some(buffer);
+        self
     }
 
     /// Opens a connection (one per operation; the engine port is
@@ -216,6 +230,10 @@ impl CaseRepository for PgCaseRepository {
             }
         }
         refresh_projections(&mut tx, id, case)?;
+        if let Some(buffer) = &self.dispatch {
+            super::outbox::insert_dispatches(&mut tx, self.organization_id, &buffer.drain_for(&case.id))
+                .map_err(|error| backend("dispatch outbox", error))?;
+        }
         tx.commit().map_err(|error| backend("commit", error))?;
         Ok(())
     }

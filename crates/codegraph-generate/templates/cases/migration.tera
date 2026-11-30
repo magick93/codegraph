@@ -111,3 +111,39 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_sentry_history TO app_user;
     END IF;
 END $$;
+
+-- ── Case task dispatch outbox (issue #875, epic #872 C3) ────────────────
+-- A launched service/decision task's outbox row, written by the case store
+-- in the SAME compare-and-swap save that activated the task; the app's
+-- dispatcher claims it, runs the bound operation (its own transaction) and
+-- settles the task in a separate one — a task completes only after its
+-- operation committed. Unique on (instance_id, plan_item_instance):
+-- re-dispatch is idempotent. A system surface (no tenant RLS — the
+-- dispatcher drains every tenant); `tenant_id` scopes the run. A fault
+-- records the error name (the declared `throws` name, else the code) with
+-- the history `fault_sequence` it belongs to.
+CREATE TABLE IF NOT EXISTS platform.case_task_dispatch (
+    instance_id UUID NOT NULL REFERENCES platform.case_instance(id) ON DELETE CASCADE,
+    plan_item_instance TEXT NOT NULL,
+    tenant_id UUID NOT NULL,
+    case_name TEXT NOT NULL,
+    reference TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error_name TEXT,
+    error_message TEXT,
+    fault_sequence BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    claimed_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    PRIMARY KEY (instance_id, plan_item_instance)
+);
+CREATE INDEX IF NOT EXISTS ix_case_task_dispatch_pending
+    ON platform.case_task_dispatch (status, created_at);
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_task_dispatch TO app_user;
+    END IF;
+END $$;

@@ -27,6 +27,10 @@ mod case_runtime_support;
 /// `templates/scaffold/cargo_toml.tera` — a drift is a compile failure here).
 const CMMN_REV: &str = "4482fed2d14cb6db31822abe911d9fbbbebbfb80";
 
+/// The pherolang rev the emitted `Cargo.toml` pins for the decision-task
+/// dependencies (issue #875; lockstep with `cargo_toml.tera`).
+const PHERO_REV: &str = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27";
+
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")
 }
@@ -130,26 +134,51 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let src = root.path().join("src");
     std::fs::create_dir_all(src.join("cases/definitions")).unwrap();
-    std::fs::copy(cases_dir.join("mod.rs"), src.join("cases/mod.rs")).unwrap();
-    std::fs::copy(
-        cases_dir.join("repository.rs"),
-        src.join("cases/repository.rs"),
-    )
-    .unwrap();
-    for entry in std::fs::read_dir(cases_dir.join("definitions"))
-        .unwrap()
-        .flatten()
-    {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "json") {
+    std::fs::create_dir_all(src.join("cases/decisions")).unwrap();
+    // The emitted plane verbatim (issue #875 added the executor, the
+    // dispatcher, the outbox store and the embedded decision models) —
+    // except `operations.rs`, the one app-side seam (it calls the generated
+    // `{op}_exec` handlers of the whole app), which the scratch crate stubs.
+    for file in [
+        "mod.rs",
+        "repository.rs",
+        "executor.rs",
+        "dispatch.rs",
+        "outbox.rs",
+        "decisions.rs",
+    ] {
+        std::fs::copy(cases_dir.join(file), src.join("cases").join(file))
+            .unwrap_or_else(|e| panic!("copy emitted cases/{file}: {e}"));
+    }
+    for dir in ["definitions", "decisions"] {
+        for entry in std::fs::read_dir(cases_dir.join(dir)).unwrap().flatten() {
+            let path = entry.path();
             std::fs::copy(
                 &path,
-                src.join("cases/definitions")
-                    .join(path.file_name().unwrap()),
+                src.join("cases").join(dir).join(path.file_name().unwrap()),
             )
             .unwrap();
         }
     }
+    std::fs::write(
+        src.join("cases/operations.rs"),
+        r#"//! Scratch stub of the app-side operation seam (the emitted module calls
+//! the whole app's `{op}_exec` handlers): every call succeeds.
+
+use super::executor::{OperationCall, OperationFailure, OperationTarget};
+use crate::app_state::AppState;
+
+pub async fn invoke(
+    _state: &AppState,
+    _organization_id: uuid::Uuid,
+    _target: &OperationTarget,
+    _call: OperationCall,
+) -> Result<(), OperationFailure> {
+    Ok(())
+}
+"#,
+    )
+    .unwrap();
 
     // The emitted module's only app-side import: the AppState slot.
     std::fs::write(
@@ -178,12 +207,24 @@ pub struct AppState {
              chrono = {{ version = \"0.4\", features = [\"serde\"] }}\n\
              serde_json = \"1\"\n\
              thiserror = \"2\"\n\
-             tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\"] }}\n"
+             tracing = \"0.1\"\n\
+             tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"time\"] }}\n\
+             phero-ir = {{ git = \"https://github.com/yestechgroup/pherolang.git\", rev = \"{PHERO_REV}\" }}\n\
+             phero-backend-dmn = {{ git = \"https://github.com/yestechgroup/pherolang.git\", rev = \"{PHERO_REV}\" }}\n"
         ),
     )
     .unwrap();
 
     std::fs::create_dir_all(root.path().join("tests")).unwrap();
+    // The executor plane's behaviour (issue #875): a service task launches
+    // and completes only when settled with its op's success, a declared
+    // `throws` code faults it with the declared name, and a decision task
+    // writes its evaluated outcome to the case file.
+    std::fs::copy(
+        fixture_dir().join("execute_tasks.rs"),
+        root.path().join("tests/execute_tasks.rs"),
+    )
+    .unwrap();
     std::fs::write(
         root.path().join("tests/start_cases.rs"),
         r#"//! The generated-project contract (issue #873): the embedded `lending`

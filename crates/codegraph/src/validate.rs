@@ -161,7 +161,38 @@ impl ValidationPass {
         issues.extend(r23);
         issues.extend(r24);
         issues.extend(r25);
+        issues.extend(Self::check_case_executors(db, config, workers_topology).await);
         issues
+    }
+
+    /// Case task executors (issue #875, epic #872 C3): every case `service`
+    /// task's `executeRef` must resolve to a generated, callable action route
+    /// (through `routes_for_entity`, the handler plane's own resolver), and
+    /// every `decision` task to an embedded `.dmn` decision service. An
+    /// unbindable task is a HARD error naming the case, the task and the
+    /// reason — before any tree is written. Under the workers topology the
+    /// case plane is not emitted (epic #872 C6), so nothing is checked.
+    async fn check_case_executors(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+        workers_topology: bool,
+    ) -> Vec<ValidationIssue> {
+        if workers_topology {
+            return Vec::new();
+        }
+        let Ok(refusals) = codegraph_generate::cases::case_executor_refusals(db, config).await
+        else {
+            return Vec::new();
+        };
+        refusals
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(case executor)".to_string(),
+                check: "case_executor",
+                message,
+            })
+            .collect()
     }
 
     /// `api_key_authz` (Warning, issue #635): under `api_key_mode =
