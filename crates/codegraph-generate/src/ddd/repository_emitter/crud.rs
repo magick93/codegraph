@@ -7,7 +7,13 @@ use super::helpers::{
     vec_array_type_and_ctor,
 };
 use super::junction::{emit_junction_inserts, emit_junction_replace};
-use super::{EntityTree, RepositoryImplEmitter, TreeColumn};
+use super::{ChildTableInfo, EntityTree, RepositoryImplEmitter, TreeColumn};
+
+/// The generated request parameter's name once the body reads it.
+const CMD: &str = "cmd";
+/// …and when nothing in the body does (a flat entity): an unused parameter
+/// would warn, so it is bound under an underscore-prefixed name.
+const CMD_UNUSED: &str = "_cmd";
 
 /// Which CRUD operation is being emitted.
 /// Centralises column filtering and DTO field name resolution
@@ -72,6 +78,48 @@ pub(super) fn range_update_columns(tree: &EntityTree) -> Vec<&TreeColumn> {
         .collect()
 }
 
+/// The generated method's request parameter: `cmd` when `reads_cmd`, `_cmd`
+/// otherwise.
+pub(super) fn request_ident(reads_cmd: bool) -> &'static str {
+    if reads_cmd { CMD } else { CMD_UNUSED }
+}
+
+/// Whether the create body reads the request: an insert column, a written
+/// child, or a junction. This mirrors what the create emitters write; the
+/// `debug_assert!` at the call site keeps the two honest.
+pub(super) fn create_reads_cmd(op: CrudOp, tree: &EntityTree) -> bool {
+    !op.columns(tree).is_empty()
+        || tree.child_tables.iter().any(ChildTableInfo::is_written)
+        || !tree.junction_tables.is_empty()
+}
+
+/// Whether the update body reads the request: a column assignment, a
+/// junction replace, a range column, or a written child (the #852 lock and
+/// the replace loop both read it).
+pub(super) fn update_reads_cmd(tree: &EntityTree) -> bool {
+    !CrudOp::Update.columns(tree).is_empty()
+        || !tree.junction_tables.is_empty()
+        || !range_update_columns(tree).is_empty()
+        || tree.child_tables.iter().any(ChildTableInfo::is_written)
+}
+
+/// The pre-#763 emitter decided the request parameter's name by scanning
+/// the rendered body for `cmd.`. The predicates above replace that; this
+/// keeps the scan as a tripwire. A block that starts reading the request
+/// without being reflected in the predicate would name the parameter
+/// `_cmd` over a body that uses `cmd` — E0425 in the generated app. (A
+/// schema literally named `cmd` also trips it, through a comment or an SQL
+/// string: extend the predicate's callers, not the scan.)
+fn assert_reads_cmd_agrees(method: &str, tree: &EntityTree, reads_cmd: bool, body: &str) {
+    debug_assert_eq!(
+        reads_cmd,
+        body.contains("cmd."),
+        "the `{method}` body's use of the request disagrees with the predicate for {}.{}",
+        tree.schema_name,
+        tree.table_name,
+    );
+}
+
 /// The CRUD methods a repository impl can carry — the vocabulary
 /// [`RepositoryImplEmitter::emit_crud_operations`] dispatches on. The
 /// method list a tree implies is [`EntityTree::crud_actions`]; naming the
@@ -131,13 +179,19 @@ impl RepositoryImplEmitter {
     }
 
     fn emit_create_like_fn(&self, tree: &EntityTree, successor: bool, code: &mut CodeWriter) {
-        // Build the body first so we can detect whether the request parameter
-        // is actually referenced (flat entities emit an insert that ignores it).
+        // Build the body first: the request parameter's name depends on
+        // whether anything in it reads the request (flat entities emit an
+        // insert that ignores it).
+        let raw_sql = tree.has_range_columns();
+        let op = if raw_sql {
+            CrudOp::CreateRawSql
+        } else {
+            CrudOp::CreateActiveModel
+        };
         let mut body = CodeWriter::new();
 
-        // Dispatch to CrudOp::CreateActiveModel or CrudOp::CreateRawSql
-        // Use raw SQL INSERT so range parameters get explicit casts
-        if tree.has_range_columns() {
+        if raw_sql {
+            // Use raw SQL INSERT so range parameters get explicit casts
             self.emit_create_raw_sql(tree, successor, &mut body);
         } else {
             // Use SeaORM ActiveModel insert (no range columns)
@@ -145,16 +199,19 @@ impl RepositoryImplEmitter {
         }
 
         // Insert child table rows (recursively handles nested children).
-        emit_child_inserts(&mut body, &tree.child_tables, "id", "cmd", 2);
+        emit_child_inserts(&mut body, &tree.child_tables, "id", CMD, 2);
 
         // Insert junction rows (many-to-many array-of-entity-ref fields).
-        emit_junction_inserts(&mut body, &tree.junction_tables, "id", "cmd", 2);
+        emit_junction_inserts(&mut body, &tree.junction_tables, "id", CMD, 2);
 
-        let cmd_ident = if body.as_str().contains("cmd.") {
-            "cmd"
+        let method = if successor {
+            "create_successor"
         } else {
-            "_cmd"
+            "create"
         };
+        let reads_cmd = create_reads_cmd(op, tree);
+        assert_reads_cmd_agrees(method, tree, reads_cmd, body.as_str());
+        let cmd_ident = request_ident(reads_cmd);
 
         wln!(
             code,
@@ -162,15 +219,7 @@ impl RepositoryImplEmitter {
             tree.schema_name,
             tree.table_name
         );
-        wln!(
-            code,
-            "    async fn {}(",
-            if successor {
-                "create_successor"
-            } else {
-                "create"
-            }
-        );
+        wln!(code, "    async fn {method}(");
         wln!(code, "        &self,");
         wln!(code, "        tx: &DatabaseTransaction,");
         if successor {
@@ -547,15 +596,13 @@ impl RepositoryImplEmitter {
     }
 
     pub(crate) fn emit_update_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
-        // Build the body first so we can detect whether the request parameter
-        // is actually referenced (flat entities emit an update that ignores it).
+        // Build the body first: the request parameter's name depends on
+        // whether anything in it reads the request.
         let mut body = CodeWriter::new();
         self.emit_update_body(tree, &mut body);
-        let cmd_ident = if body.as_str().contains("cmd.") {
-            "cmd"
-        } else {
-            "_cmd"
-        };
+        let reads_cmd = update_reads_cmd(tree);
+        assert_reads_cmd_agrees("update", tree, reads_cmd, body.as_str());
+        let cmd_ident = request_ident(reads_cmd);
 
         wln!(code);
         wln!(

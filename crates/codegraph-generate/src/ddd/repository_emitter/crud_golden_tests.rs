@@ -208,6 +208,29 @@ fn the_matrix_reaches_the_branches_it_exists_for() {
     }
 }
 
+/// The parameter is named `cmd` exactly when the body reads it, over the
+/// whole matrix. The pre-#763 emitter decided this by scanning the text;
+/// the rule is now derived from the emitters' own filters, and this is the
+/// observable contract either implementation has to meet.
+#[test]
+fn the_request_parameter_is_underscored_exactly_when_nothing_reads_it() {
+    for (name, tree) in cases() {
+        let create = render_one(&tree, |e, t, c| e.emit_create_fn(t, c));
+        let update = render_one(&tree, |e, t, c| e.emit_update_fn(t, c));
+        for (method, out) in [("create", &create), ("update", &update)] {
+            let underscored = out.contains("_cmd: ");
+            let reads = out.contains("cmd.");
+            assert_ne!(
+                underscored,
+                reads,
+                "case `{name}`, `{method}`: the parameter is {} but the body {} the request:\n{out}",
+                if underscored { "`_cmd`" } else { "`cmd`" },
+                if reads { "reads" } else { "does not read" },
+            );
+        }
+    }
+}
+
 // === Harness ===
 
 /// Runs the battery over every case. Returns, per emitter function, the

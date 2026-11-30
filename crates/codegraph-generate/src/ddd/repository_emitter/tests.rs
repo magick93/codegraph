@@ -1,7 +1,9 @@
 use crate::api::include_path::{IncludeSegment, ResolvedIncludePath};
 use crate::code_writer::CodeWriter;
 
-use super::crud::{CrudAction, CrudOp, range_update_columns};
+use super::crud::{
+    CrudAction, CrudOp, create_reads_cmd, range_update_columns, request_ident, update_reads_cmd,
+};
 use super::query_search::emit_sort_ordering;
 use super::*;
 
@@ -1036,4 +1038,60 @@ fn crud_operations_emit_exactly_the_requested_methods_in_order() {
     assert!(position("async fn create_successor(") < position("async fn find_by_id("));
     assert!(!out.contains("find_by_id_scoped"));
     assert!(!out.contains("async fn update("));
+}
+
+// --- the request parameter's identifier (issue #763) ---
+
+/// `cmd` exactly when something in the body reads the request — derived
+/// from the emitters' own filters, not from scanning the rendered text.
+#[test]
+fn the_request_identifier_follows_what_the_emitters_write() {
+    assert_eq!(request_ident(true), "cmd");
+    assert_eq!(request_ident(false), "_cmd");
+
+    let mut tree = sort_test_tree(false);
+    assert!(!create_reads_cmd(CrudOp::CreateActiveModel, &tree));
+    assert!(!update_reads_cmd(&tree));
+
+    // An insert column is read by both paths.
+    tree.direct_columns = vec![make_column("name", "String", false, None, false, false)];
+    assert!(create_reads_cmd(CrudOp::CreateActiveModel, &tree));
+    assert!(update_reads_cmd(&tree));
+
+    // Only a media child: neither path reads the request.
+    tree.direct_columns = vec![];
+    tree.child_tables = vec![replace_child("photo", false, true)];
+    assert!(!create_reads_cmd(CrudOp::CreateActiveModel, &tree));
+    assert!(!update_reads_cmd(&tree));
+
+    // Only skipped columns, one of them a cast: the create predicate is
+    // false although the tree takes the raw-SQL path for that cast.
+    let mut status_range = make_column("status_range", "String", false, None, false, false);
+    status_range.is_workflow_managed = true;
+    status_range.pg_cast = Some("tstzrange".to_string());
+    tree.child_tables = vec![];
+    tree.direct_columns = vec![status_range];
+    assert!(!create_reads_cmd(CrudOp::CreateRawSql, &tree));
+    assert!(!update_reads_cmd(&tree));
+
+    // A cast column the request carries: read by the raw-SQL insert and by
+    // the update's range block — not by a column assignment.
+    let mut validity = make_column("validity", "String", false, None, false, false);
+    validity.pg_cast = Some("tstzrange".to_string());
+    tree.direct_columns = vec![validity];
+    assert!(create_reads_cmd(CrudOp::CreateRawSql, &tree));
+    assert!(update_reads_cmd(&tree));
+
+    // A junction alone is enough for both.
+    tree.direct_columns = vec![];
+    tree.junction_tables = vec![JunctionTableInfo {
+        field_name: "party_ids".to_string(),
+        sql_table_name: "doc_party_ids".to_string(),
+        sql_schema_name: "common".to_string(),
+        parent_fk_column: "doc_id".to_string(),
+        child_fk_column: "party_id".to_string(),
+        is_required: false,
+    }];
+    assert!(create_reads_cmd(CrudOp::CreateActiveModel, &tree));
+    assert!(update_reads_cmd(&tree));
 }
