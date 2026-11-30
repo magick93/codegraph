@@ -14,6 +14,8 @@ const CMD: &str = "cmd";
 /// …and when nothing in the body does (a flat entity): an unused parameter
 /// would warn, so it is bound under an underscore-prefixed name.
 const CMD_UNUSED: &str = "_cmd";
+/// The per-row binding inside a generated child-table loop.
+const ITEM: &str = "item";
 
 /// Which CRUD operation is being emitted.
 /// Centralises column filtering and DTO field name resolution
@@ -630,6 +632,10 @@ impl RepositoryImplEmitter {
         wln!(code, "    }}");
     }
 
+    /// The update body, in its four stages: the `ActiveModel` with its
+    /// column assignments, the junction replaces, the range `UPDATE`, and
+    /// the child replaces (each stage emits nothing when it has nothing to
+    /// write). The order here is the emitted order.
     fn emit_update_body(&self, tree: &EntityTree, code: &mut CodeWriter) {
         wln!(
             code,
@@ -637,6 +643,19 @@ impl RepositoryImplEmitter {
             tree.schema_name,
             tree.table_name
         );
+        self.emit_update_columns(tree, code);
+
+        // Replace junction rows when the update request carries the field.
+        emit_junction_replace(code, &tree.junction_tables, 2);
+
+        Self::emit_range_column_updates(tree, code);
+        Self::emit_single_child_lock(tree, code);
+        Self::emit_child_table_replacements(tree, code);
+    }
+
+    /// Stage 1: the `ActiveModel` with one conditional assignment per
+    /// request column, then the update itself.
+    fn emit_update_columns(&self, tree: &EntityTree, code: &mut CodeWriter) {
         // The same filter the assignments below run through: `mut` only
         // when at least one column is assigned.
         let update_columns = CrudOp::Update.columns(tree);
@@ -705,109 +724,114 @@ impl RepositoryImplEmitter {
         );
         wln!(code, "            Err(e) => return Err(e.into()),");
         wln!(code, "        }}");
+    }
 
-        // Replace junction rows when the update request carries the field.
-        emit_junction_replace(code, &tree.junction_tables, 2);
-
-        // Update range columns via a single raw SQL UPDATE with explicit casts.
-        // All range columns are collected into one statement to avoid per-column round-trips.
+    /// Stage 3: the range columns, as ONE raw-SQL `UPDATE` with explicit
+    /// casts (one round trip instead of one per column). All update DTO
+    /// fields are `Option<T>`, so a column joins the statement only when the
+    /// request carries it, and the statement runs only when at least one did.
+    fn emit_range_column_updates(tree: &EntityTree, code: &mut CodeWriter) {
         let range_cols = range_update_columns(tree);
-        if !range_cols.is_empty() {
-            // All update DTO fields are Option<T>, so we only emit the UPDATE when at
-            // least one range field is present. Build the SET clause and values dynamically.
-            wln!(code);
-            wln!(
-                code,
-                "        // Range columns need explicit casts — build a single UPDATE"
-            );
-            wln!(code, "        {{");
-            wln!(
-                code,
-                "            let mut set_clauses: Vec<String> = Vec::new();"
-            );
-            wln!(
-                code,
-                "            let mut values: Vec<sea_orm::Value> = Vec::new();"
-            );
-            for col in &range_cols {
-                let cast = col.pg_cast.as_deref().unwrap();
-                let dto_field = col.dto_name();
-                let pg_col = q(&col.pg_column_name);
-                let typed_value = typed_value_expr(&col.rust_type, "v");
-                wln!(code, "            if let Some(v) = cmd.{dto_field} {{");
-                let set_expr = if crate::is_geometry_cast(cast) {
-                    format!(
-                        "                set_clauses.push(format!(\"{pg_col} = ST_GeomFromGeoJSON(${{}})\", values.len() + 1));"
-                    )
-                } else {
-                    format!(
-                        "                set_clauses.push(format!(\"{pg_col} = ${{}}::{cast}\", values.len() + 1));"
-                    )
-                };
-                wln!(code, "{set_expr}");
-                wln!(code, "                values.push({typed_value});");
-                wln!(code, "            }}");
-            }
-            wln!(code, "            if !set_clauses.is_empty() {{");
-            wln!(
-                code,
-                "                let id_placeholder = format!(\"${{}}\", values.len() + 1);"
-            );
-            wln!(
-                code,
-                "                let sql = format!(\"UPDATE {schema}.{table} SET {{}} WHERE id = {{}}\", set_clauses.join(\", \"), id_placeholder);",
-                schema = tree.schema_name,
-                table = q(&tree.table_name),
-            );
-            wln!(
-                code,
-                "                values.push(sea_orm::Value::Uuid(Some(id)));"
-            );
-            wln!(
-                code,
-                "                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, &sql, values);"
-            );
-            wln!(code, "                tx.execute_raw(stmt).await?;");
+        if range_cols.is_empty() {
+            return;
+        }
+        wln!(code);
+        wln!(
+            code,
+            "        // Range columns need explicit casts — build a single UPDATE"
+        );
+        wln!(code, "        {{");
+        wln!(
+            code,
+            "            let mut set_clauses: Vec<String> = Vec::new();"
+        );
+        wln!(
+            code,
+            "            let mut values: Vec<sea_orm::Value> = Vec::new();"
+        );
+        for col in &range_cols {
+            let cast = col.pg_cast.as_deref().unwrap();
+            let dto_field = col.dto_name();
+            let pg_col = q(&col.pg_column_name);
+            let typed_value = typed_value_expr(&col.rust_type, "v");
+            wln!(code, "            if let Some(v) = cmd.{dto_field} {{");
+            let set_expr = if crate::is_geometry_cast(cast) {
+                format!(
+                    "                set_clauses.push(format!(\"{pg_col} = ST_GeomFromGeoJSON(${{}})\", values.len() + 1));"
+                )
+            } else {
+                format!(
+                    "                set_clauses.push(format!(\"{pg_col} = ${{}}::{cast}\", values.len() + 1));"
+                )
+            };
+            wln!(code, "{set_expr}");
+            wln!(code, "                values.push({typed_value});");
             wln!(code, "            }}");
-            wln!(code, "        }}");
         }
+        wln!(code, "            if !set_clauses.is_empty() {{");
+        wln!(
+            code,
+            "                let id_placeholder = format!(\"${{}}\", values.len() + 1);"
+        );
+        wln!(
+            code,
+            "                let sql = format!(\"UPDATE {schema}.{table} SET {{}} WHERE id = {{}}\", set_clauses.join(\", \"), id_placeholder);",
+            schema = tree.schema_name,
+            table = q(&tree.table_name),
+        );
+        wln!(
+            code,
+            "                values.push(sea_orm::Value::Uuid(Some(id)));"
+        );
+        wln!(
+            code,
+            "                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, &sql, values);"
+        );
+        wln!(code, "                tx.execute_raw(stmt).await?;");
+        wln!(code, "            }}");
+        wln!(code, "        }}");
+    }
 
-        // Issue #852: a single-valued child is replaced with DELETE + INSERT.
-        // Lock the parent row first so concurrent updates of the same parent
-        // serialize — the ActiveModel update above may issue no SQL (and so
-        // take no row lock) when the request carries no scalar field.
+    /// A single-valued child is replaced with DELETE + INSERT, so the parent
+    /// row is locked first (issue #852): two interleaved replaces would
+    /// otherwise both delete nothing and both insert, and the child's UNIQUE
+    /// parent-FK index would refuse the second as a 23505. The `ActiveModel`
+    /// update above may issue no SQL — and so take no row lock — when the
+    /// request carries no scalar field.
+    fn emit_single_child_lock(tree: &EntityTree, code: &mut CodeWriter) {
         let single_children = super::child::single_row_replaced_children(&tree.child_tables);
-        if !single_children.is_empty() {
-            let present: Vec<String> = single_children
-                .iter()
-                .map(|c| format!("cmd.{}.is_some()", c.field_name))
-                .collect();
-            wln!(code);
-            wln!(
-                code,
-                "        // Serialize single-valued child replaces on the parent row (issue #852)."
-            );
-            wln!(code, "        if {} {{", present.join(" || "));
-            wln!(
-                code,
-                "            let lock = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"SELECT id FROM {}.{} WHERE id = $1 FOR UPDATE\", vec![id.into()]);",
-                tree.schema_name,
-                q(&tree.table_name),
-            );
-            wln!(code, "            tx.query_one_raw(lock).await?;");
-            wln!(code, "        }}");
+        if single_children.is_empty() {
+            return;
         }
+        let present: Vec<String> = single_children
+            .iter()
+            .map(|c| format!("cmd.{}.is_some()", c.field_name))
+            .collect();
+        wln!(code);
+        wln!(
+            code,
+            "        // Serialize single-valued child replaces on the parent row (issue #852)."
+        );
+        wln!(code, "        if {} {{", present.join(" || "));
+        wln!(
+            code,
+            "            let lock = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"SELECT id FROM {}.{} WHERE id = $1 FOR UPDATE\", vec![id.into()]);",
+            tree.schema_name,
+            q(&tree.table_name),
+        );
+        wln!(code, "            tx.query_one_raw(lock).await?;");
+        wln!(code, "        }}");
+    }
 
-        // Update child tables: delete existing + re-insert when field is present
-        for child in &tree.child_tables {
+    /// Stage 4: replace each written child's rows — DELETE, then INSERT per
+    /// supplied item — when the request carries the field.
+    fn emit_child_table_replacements(tree: &EntityTree, code: &mut CodeWriter) {
+        for child in tree.child_tables.iter().filter(|c| c.is_written()) {
             // Issue #707 — THE TRAP: this loop DELETEs every child row and
             // re-inserts it from the DTO. A media reference is written only by
             // the upload handler and is absent from the request DTO, so
             // skipping it on INSERT alone would make an ordinary `PUT` DELETE
-            // the uploaded row. Skip the whole replace (delete AND insert).
-            if !child.is_written() {
-                continue;
-            }
+            // the uploaded row. `is_written` skips the whole replace.
             let col_names: Vec<String> =
                 child.columns.iter().map(|c| q(&c.pg_column_name)).collect();
             let placeholders: Vec<String> = child
@@ -833,6 +857,9 @@ impl RepositoryImplEmitter {
             );
 
             wln!(code);
+            // The array form iterates one level deeper than the optional
+            // form; everything inside a row is shared.
+            let level = if child.is_array { 3 } else { 2 };
             if child.is_array {
                 wln!(
                     code,
@@ -845,30 +872,6 @@ impl RepositoryImplEmitter {
                     "        if let Some(ref items) = cmd.{} {{",
                     child.field_name
                 );
-                wln!(
-                    code,
-                    "            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"{}\", vec![id.into()]);",
-                    delete_sql
-                );
-                wln!(code, "            tx.execute_raw(del).await?;");
-                wln!(code, "            for item in items {{");
-                wln!(code, "                let child_id = Uuid::new_v4();");
-                wln!(
-                    code,
-                    "                let stmt = Statement::from_sql_and_values("
-                );
-                wln!(code, "                    DatabaseBackend::Postgres,");
-                wln!(code, "                    \"{}\",", insert_sql);
-                w!(code, "                    vec![child_id.into(), id.into()");
-                for col in &child.columns {
-                    emit_child_col_write_value(code, col);
-                }
-                wln!(code, "],");
-                wln!(code, "                );");
-                wln!(code, "                tx.execute_raw(stmt).await?;");
-                emit_child_inserts(code, &child.child_tables, "child_id", "item", 4);
-                wln!(code, "            }}");
-                wln!(code, "        }}");
             } else {
                 wln!(
                     code,
@@ -881,30 +884,46 @@ impl RepositoryImplEmitter {
                     "        if let Some(ref item) = cmd.{} {{",
                     child.field_name
                 );
-                wln!(
-                    code,
-                    "            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"{}\", vec![id.into()]);",
-                    delete_sql
-                );
-                wln!(code, "            tx.execute_raw(del).await?;");
-                wln!(code, "            let child_id = Uuid::new_v4();");
-                wln!(
-                    code,
-                    "            let stmt = Statement::from_sql_and_values("
-                );
-                wln!(code, "                DatabaseBackend::Postgres,");
-                wln!(code, "                \"{}\",", insert_sql);
-                w!(code, "                vec![child_id.into(), id.into()");
-                for col in &child.columns {
-                    emit_child_col_write_value(code, col);
-                }
-                wln!(code, "],");
-                wln!(code, "            );");
-                wln!(code, "            tx.execute_raw(stmt).await?;");
-                emit_child_inserts(code, &child.child_tables, "child_id", "item", 3);
-                wln!(code, "        }}");
             }
+            wln!(
+                code,
+                "            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"{}\", vec![id.into()]);",
+                delete_sql
+            );
+            wln!(code, "            tx.execute_raw(del).await?;");
+            if child.is_array {
+                wln!(code, "            for item in items {{");
+            }
+            Self::emit_child_replace_row(code, child, &insert_sql, level);
+            if child.is_array {
+                wln!(code, "            }}");
+            }
+            wln!(code, "        }}");
         }
+    }
+
+    /// One child row's INSERT inside a replace, with its nested children.
+    /// `level` is the indentation the statement sits at: 3 inside the array
+    /// form's loop, 2 directly inside the optional form.
+    fn emit_child_replace_row(
+        code: &mut CodeWriter,
+        child: &ChildTableInfo,
+        insert_sql: &str,
+        level: usize,
+    ) {
+        let pad = "    ".repeat(level);
+        wln!(code, "{pad}    let child_id = Uuid::new_v4();");
+        wln!(code, "{pad}    let stmt = Statement::from_sql_and_values(");
+        wln!(code, "{pad}        DatabaseBackend::Postgres,");
+        wln!(code, "{pad}        \"{insert_sql}\",");
+        w!(code, "{pad}        vec![child_id.into(), id.into()");
+        for col in &child.columns {
+            emit_child_col_write_value(code, col);
+        }
+        wln!(code, "],");
+        wln!(code, "{pad}    );");
+        wln!(code, "{pad}    tx.execute_raw(stmt).await?;");
+        emit_child_inserts(code, &child.child_tables, "child_id", ITEM, level + 1);
     }
 
     pub(crate) fn emit_delete_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
