@@ -72,7 +72,47 @@ pub(super) fn range_update_columns(tree: &EntityTree) -> Vec<&TreeColumn> {
         .collect()
 }
 
+/// The CRUD methods a repository impl can carry — the vocabulary
+/// [`RepositoryImplEmitter::emit_crud_operations`] dispatches on. The
+/// method list a tree implies is [`EntityTree::crud_actions`]; naming the
+/// actions in one place makes the emitted order readable at the call site,
+/// and the dispatcher's exhaustive match makes the compiler demand an arm
+/// for any action added later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CrudAction {
+    /// `create` — the plain insert.
+    Create,
+    /// `create_successor` — the insert with the lineage pointer (issue #284).
+    CreateSuccessor,
+    /// `find_by_id`, or `find_by_id_scoped` for a child entity.
+    Read {
+        scoped: bool,
+    },
+    Update,
+    Delete,
+}
+
 impl RepositoryImplEmitter {
+    /// Emit the given CRUD methods, in the given order. Each method owns
+    /// its own leading blank line and doc comment, so the spacing between
+    /// methods is the emitter's decision, never the caller's.
+    pub(super) fn emit_crud_operations(
+        &self,
+        tree: &EntityTree,
+        code: &mut CodeWriter,
+        actions: &[CrudAction],
+    ) {
+        for action in actions {
+            match *action {
+                CrudAction::Create => self.emit_create_fn(tree, code),
+                CrudAction::CreateSuccessor => self.emit_create_successor_fn(tree, code),
+                CrudAction::Read { scoped } => self.emit_find_by_id_fn(tree, scoped, code),
+                CrudAction::Update => self.emit_update_fn(tree, code),
+                CrudAction::Delete => self.emit_delete_fn(tree, code),
+            }
+        }
+    }
+
     pub(crate) fn emit_create_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
         self.emit_create_like_fn(tree, false, code);
     }
@@ -398,18 +438,40 @@ impl RepositoryImplEmitter {
         wln!(code, "        tx.execute_raw(stmt).await?;");
     }
 
-    pub(crate) fn emit_find_by_id_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
+    /// `find_by_id` (`scoped == false`) and `find_by_id_scoped`: one load,
+    /// the scoped form adding the parent-FK filter that is the child
+    /// plane's ownership check. Everything else — the soft-delete switch,
+    /// the row unwrap, the response construction — is shared.
+    pub(crate) fn emit_find_by_id_fn(
+        &self,
+        tree: &EntityTree,
+        scoped: bool,
+        code: &mut CodeWriter,
+    ) {
+        let (operation, fn_name) = if scoped {
+            ("select_scoped", "find_by_id_scoped")
+        } else {
+            ("select", "find_by_id")
+        };
+        // The scoped form exists only for a child entity (the caller's gate
+        // is the trait's own `loaders.find_by_id_scoped`).
+        let parent_col =
+            scoped.then(|| codegraph_naming::to_pascal_case(tree.parent_ref.as_deref().unwrap()));
+
         wln!(code);
         wln!(
             code,
-            "    #[tracing::instrument(skip(self, db), fields(db.operation = \"select\", db.table = \"{}.{}\"))]",
+            "    #[tracing::instrument(skip(self, db), fields(db.operation = \"{operation}\", db.table = \"{}.{}\"))]",
             tree.schema_name,
             tree.table_name
         );
-        wln!(code, "    async fn find_by_id(");
+        wln!(code, "    async fn {fn_name}(");
         wln!(code, "        &self,");
         wln!(code, "        db: &DatabaseTransaction,");
         wln!(code, "        id: Uuid,");
+        if scoped {
+            wln!(code, "        parent_id: Uuid,");
+        }
         if tree.is_auditable {
             wln!(code, "        include_deleted: bool,");
         }
@@ -424,11 +486,21 @@ impl RepositoryImplEmitter {
                 "        let mut query = crate::entity::{}::Entity::find()",
                 tree.entity_module
             );
+            // The unscoped filter chain ends on the id filter; the scoped
+            // one continues with the parent filter.
+            let chain_end = if scoped { "" } else { ";" };
             wln!(
                 code,
-                "            .filter(crate::entity::{}::Column::Id.eq(id));",
+                "            .filter(crate::entity::{}::Column::Id.eq(id)){chain_end}",
                 tree.entity_module
             );
+            if let Some(parent_col) = parent_col {
+                wln!(
+                    code,
+                    "            .filter(crate::entity::{}::Column::{parent_col}.eq(parent_id));",
+                    tree.entity_module
+                );
+            }
             wln!(code);
             if !tree.append_only {
                 wln!(code, "        if !include_deleted {{");
@@ -456,88 +528,13 @@ impl RepositoryImplEmitter {
                 "            .filter(crate::entity::{}::Column::Id.eq(id))",
                 tree.entity_module
             );
-            wln!(code, "            .one(db)");
-            wln!(code, "            .await?;");
-        }
-        wln!(code);
-        wln!(code, "        let row = match row {{");
-        wln!(code, "            Some(r) => r,");
-        wln!(code, "            None => return Ok(None),");
-        wln!(code, "        }};");
-        emit_response_construction(code, tree);
-    }
-
-    /// Emit `find_by_id_scoped` — same as `find_by_id` but adds a parent FK filter.
-    pub(crate) fn emit_find_by_id_scoped_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
-        let parent_ref = tree.parent_ref.as_deref().unwrap();
-        let pascal_col = codegraph_naming::to_pascal_case(parent_ref);
-        wln!(code);
-        wln!(
-            code,
-            "    #[tracing::instrument(skip(self, db), fields(db.operation = \"select_scoped\", db.table = \"{}.{}\"))]",
-            tree.schema_name,
-            tree.table_name
-        );
-        wln!(code, "    async fn find_by_id_scoped(");
-        wln!(code, "        &self,");
-        wln!(code, "        db: &DatabaseTransaction,");
-        wln!(code, "        id: Uuid,");
-        wln!(code, "        parent_id: Uuid,");
-        if tree.is_auditable {
-            wln!(code, "        include_deleted: bool,");
-        }
-        wln!(
-            code,
-            "    ) -> Result<Option<{}Response>, Box<dyn std::error::Error + Send + Sync>> {{",
-            tree.entity_name
-        );
-        if tree.is_auditable {
-            wln!(
-                code,
-                "        let mut query = crate::entity::{}::Entity::find()",
-                tree.entity_module
-            );
-            wln!(
-                code,
-                "            .filter(crate::entity::{}::Column::Id.eq(id))",
-                tree.entity_module
-            );
-            wln!(
-                code,
-                "            .filter(crate::entity::{}::Column::{}.eq(parent_id));",
-                tree.entity_module,
-                pascal_col
-            );
-            wln!(code);
-            if !tree.append_only {
-                wln!(code, "        if !include_deleted {{");
+            if let Some(parent_col) = parent_col {
                 wln!(
                     code,
-                    "            query = query.filter(crate::entity::{}::Column::DeletedAt.is_null());",
+                    "            .filter(crate::entity::{}::Column::{parent_col}.eq(parent_id))",
                     tree.entity_module
                 );
-                wln!(code, "        }}");
             }
-            wln!(code);
-            wln!(code, "        let row = query.one(db)");
-            wln!(code, "            .await?;");
-        } else {
-            wln!(
-                code,
-                "        let row = crate::entity::{}::Entity::find()",
-                tree.entity_module
-            );
-            wln!(
-                code,
-                "            .filter(crate::entity::{}::Column::Id.eq(id))",
-                tree.entity_module
-            );
-            wln!(
-                code,
-                "            .filter(crate::entity::{}::Column::{}.eq(parent_id))",
-                tree.entity_module,
-                pascal_col
-            );
             wln!(code, "            .one(db)");
             wln!(code, "            .await?;");
         }
@@ -546,7 +543,6 @@ impl RepositoryImplEmitter {
         wln!(code, "            Some(r) => r,");
         wln!(code, "            None => return Ok(None),");
         wln!(code, "        }};");
-
         emit_response_construction(code, tree);
     }
 

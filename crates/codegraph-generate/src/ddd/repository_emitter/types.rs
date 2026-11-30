@@ -1,6 +1,8 @@
 use crate::ddd::design::DesignFinder;
 use crate::filter_fields::{FilterFieldInfo, NestedFilterFieldInfo};
 
+use super::crud::CrudAction;
+
 /// One validated `?sort=` key mapped to its ORDER BY column (issue #306).
 ///
 /// The `key` is the response-field name the API allow-list accepts (the
@@ -162,6 +164,35 @@ impl EntityTree {
             self.has_delete,
             self.parent_ref.is_some(),
         )
+    }
+
+    /// The CRUD methods this entity's repository impl carries, in the order
+    /// the impl declares them — the ONE list the SeaORM emitter dispatches
+    /// on (`RepositoryImplEmitter::emit_crud_operations`).
+    ///
+    /// The reads follow the query handler's loaders (issue #869): the
+    /// repository keeps a `find_by_id` the handler never calls only while
+    /// FTS or embedding search hydrates results through it.
+    #[must_use]
+    pub(super) fn crud_actions(&self) -> Vec<CrudAction> {
+        let loaders = self.query_loaders();
+        let mut actions = Vec::new();
+        if self.has_create {
+            actions.push(CrudAction::Create);
+        }
+        if loaders.repository_find_by_id(self.has_fts, self.has_embeddings) {
+            actions.push(CrudAction::Read { scoped: false });
+        }
+        if loaders.find_by_id_scoped {
+            actions.push(CrudAction::Read { scoped: true });
+        }
+        if self.has_update {
+            actions.push(CrudAction::Update);
+        }
+        if self.has_delete {
+            actions.push(CrudAction::Delete);
+        }
+        actions
     }
 
     /// Whether any direct column needs an explicit PostgreSQL cast in the

@@ -232,12 +232,12 @@ fn render() -> BTreeMap<&'static str, String> {
         );
         section(
             "find_by_id",
-            render_one(&tree, |e, t, c| e.emit_find_by_id_fn(t, c)),
+            render_one(&tree, |e, t, c| e.emit_find_by_id_fn(t, false, c)),
         );
         if tree.parent_ref.is_some() {
             section(
                 "find_by_id_scoped",
-                render_one(&tree, |e, t, c| e.emit_find_by_id_scoped_fn(t, c)),
+                render_one(&tree, |e, t, c| e.emit_find_by_id_fn(t, true, c)),
             );
         }
         section(

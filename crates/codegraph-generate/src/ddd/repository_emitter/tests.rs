@@ -1,7 +1,7 @@
 use crate::api::include_path::{IncludeSegment, ResolvedIncludePath};
 use crate::code_writer::CodeWriter;
 
-use super::crud::{CrudOp, range_update_columns};
+use super::crud::{CrudAction, CrudOp, range_update_columns};
 use super::query_search::emit_sort_ordering;
 use super::*;
 
@@ -950,4 +950,90 @@ fn is_written_skips_media_and_content_free_children() {
         .map(|c| c.field_name.as_str())
         .collect();
     assert_eq!(locked, vec!["profile", "shell"]);
+}
+
+// --- enum-driven CRUD dispatch (issue #763) ---
+
+/// The method list follows the ops and the loaders: the reads are the
+/// trait's own gate (issue #869), in the order the impl declares them.
+#[test]
+fn crud_actions_follow_the_ops_and_the_loaders() {
+    let mut tree = sort_test_tree(false);
+    tree.has_read = false;
+    assert!(tree.crud_actions().is_empty(), "no ops, no methods");
+
+    tree.has_read = true;
+    assert_eq!(
+        tree.crud_actions(),
+        vec![CrudAction::Read { scoped: false }]
+    );
+
+    tree.has_update = true;
+    tree.has_delete = true;
+    assert_eq!(
+        tree.crud_actions(),
+        vec![
+            CrudAction::Read { scoped: false },
+            CrudAction::Update,
+            CrudAction::Delete,
+        ]
+    );
+
+    // A child entity adds the scoped load beside the unscoped one.
+    tree.parent_ref = Some("Worker".to_string());
+    assert_eq!(
+        tree.crud_actions(),
+        vec![
+            CrudAction::Read { scoped: false },
+            CrudAction::Read { scoped: true },
+            CrudAction::Update,
+            CrudAction::Delete,
+        ]
+    );
+}
+
+/// The dispatcher emits exactly the requested methods, in the requested
+/// order, and adds no spacing of its own — each method owns its leading
+/// blank line.
+#[test]
+fn crud_operations_emit_exactly_the_requested_methods_in_order() {
+    let mut tree = sort_test_tree(false);
+    tree.has_update = true;
+    tree.parent_ref = Some("Worker".to_string());
+
+    let mut code = CodeWriter::new();
+    RepositoryImplEmitter.emit_crud_operations(&tree, &mut code, &tree.crud_actions());
+    let out = code.as_str();
+    let position = |needle: &str| {
+        out.find(needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in:\n{out}"))
+    };
+    assert!(position("async fn find_by_id(") < position("async fn find_by_id_scoped("));
+    assert!(position("async fn find_by_id_scoped(") < position("async fn update("));
+    assert!(!out.contains("async fn create("));
+    assert!(!out.contains("async fn delete("));
+
+    let mut code = CodeWriter::new();
+    RepositoryImplEmitter.emit_crud_operations(
+        &tree,
+        &mut code,
+        &[
+            CrudAction::Delete,
+            CrudAction::CreateSuccessor,
+            CrudAction::Read { scoped: false },
+        ],
+    );
+    let out = code.as_str();
+    let position = |needle: &str| {
+        out.find(needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in:\n{out}"))
+    };
+    assert!(
+        out.starts_with('\n'),
+        "delete owns its leading blank line:\n{out}"
+    );
+    assert!(position("async fn delete(") < position("async fn create_successor("));
+    assert!(position("async fn create_successor(") < position("async fn find_by_id("));
+    assert!(!out.contains("find_by_id_scoped"));
+    assert!(!out.contains("async fn update("));
 }
