@@ -110,6 +110,24 @@ jobs:
       CODEGRAPH_REQUIRE_SUPABASE: "1"
     steps:
       - uses: actions/checkout@v7
+      # The gates in this job each build a generated app. The two
+      # events-producer legs (#820b + #842, ~3 GB of build output) landed
+      # on a job already running at the runner's ceiling, and the
+      # design-invariant gate behind them died with `No space left on
+      # device` on the runner's own diag log. Reclaim the preinstalled
+      # tooling the way the `test` job does — but keep the docker images:
+      # this job's Supabase service container is already running, and the
+      # media gate pulls RustFS mid-job.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v2.0.0
+        with:
+          preinstalled-runtimes: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: false
+          swap-storage: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           # The worker wasm gate (issue #550) cargo-checks the generated
@@ -129,6 +147,13 @@ jobs:
         run: cargo test -p codegraph --test service_ops_compile_gate -- --ignored --nocapture
       - name: Run cornucopia hooks runtime pins (issue #518)
         run: cargo test -p codegraph --test hooks_cornucopia_runtime_tests -- --ignored --nocapture
+      # The events-producer publishing plane's workers/cornucopia leg
+      # (issue #842): drives the worker crate's own command path through a
+      # scratch workspace over real Postgres. Needs the Supabase image this
+      # job's service already is (#708 — real pgmq). The monolith (SeaORM)
+      # leg runs after the hurl install below — it skips without hurl.
+      - name: Events-producer live gate, workers/cornucopia leg (issue #842)
+        run: cargo test -p codegraph --test events_producer_workers_runtime_tests -- --ignored --nocapture
       # Issue #795 (carried from #695's landing comment): the media plane's
       # behavioural gate. It boots RustFS (a real S3-compatible server) in
       # docker, generates + builds + boots the app for BOTH S3-backed provider
@@ -159,6 +184,12 @@ jobs:
             "https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}/hurl_${HURL_VERSION}_amd64.deb"
           scripts/ci/apt-install.sh "./hurl_${HURL_VERSION}_amd64.deb"
           hurl --version
+      # The events-producer monolith (SeaORM) leg (issue #820 slice b): the
+      # action over real HTTP against the booted app. It landed with slice
+      # (b) but was never wired into this job; it runs AFTER the hurl
+      # install because it skips — vacuously green — without hurl.
+      - name: Events-producer live gate, monolith leg (issue #820 slice b)
+        run: cargo test -p codegraph --test events_producer_live_gate -- --ignored --nocapture
       - name: Service-ops hurl gate (lifecycle hardening WS1)
         run: cargo test -p codegraph --test service_ops_hurl_gate -- --ignored --nocapture
       - name: Design-invariant live gate (issue #666 slices 4d+4e)

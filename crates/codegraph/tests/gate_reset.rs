@@ -48,6 +48,33 @@ pub fn reset_generated_source(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)
 }
 
+/// Remove a gate's cargo build cache once the gate has run, on CI only.
+///
+/// The rule above keeps a cache alive ACROSS local runs. On a CI runner the
+/// same cache is dead weight the moment the gate finishes: the runner is
+/// ephemeral, `rust-cache` would only ship the gigabytes, and the job's
+/// LATER gates need the disk — the ops lane's design-invariant gate died of
+/// `No space left on device` once two more app-building gates (the #820b
+/// and #842 producer legs, ~3 GB) landed ahead of it. Locally nothing is
+/// removed, so a warm re-run stays warm. An absent dir is not an error
+/// (first run, pruned cache). Call it once the gate's result is determined;
+/// the logs live elsewhere and survive.
+///
+/// The removal is [`remove_build_cache`]; the `CI` predicate is the one
+/// GitHub Actions sets (`CI=true`). Included by path into gate binaries
+/// that do not all call it yet.
+#[allow(dead_code)]
+pub fn reclaim_build_cache_on_ci(dir: &Path) {
+    if std::env::var_os("CI").is_some() {
+        remove_build_cache(dir);
+    }
+}
+
+/// The unconditional removal [`reclaim_build_cache_on_ci`] performs on CI.
+fn remove_build_cache(dir: &Path) {
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +185,43 @@ mod tests {
 
         assert!(app.is_dir());
         assert_eq!(fs::read_dir(&app).unwrap().count(), 0);
+    }
+
+    /// The CI half of the cache rule: once a gate has run, its build cache
+    /// is removed WHOLE — the app build and the scratch build alike — while
+    /// the source tree beside it is not this helper's business (the reset
+    /// above owns that).
+    ///
+    /// TEETH: making [`remove_build_cache`] a no-op fails the first assert.
+    #[test]
+    fn a_build_cache_is_reclaimed_whole() {
+        let (tmp, app) = gate_layout();
+        let cache = tmp.path().join("target");
+        plant(&cache, "debug/deps/app_marker", "compiled");
+        plant(&cache, "scratch-target/debug/deps/pin_marker", "compiled");
+        plant(&app, "src/current.rs", "// the current generation\n");
+
+        remove_build_cache(&cache);
+
+        assert!(
+            !cache.exists(),
+            "the build cache must be removed whole, app build and scratch build alike"
+        );
+        assert!(
+            app.join("src/current.rs").is_file(),
+            "only the cache goes — the source tree is the reset's business"
+        );
+    }
+
+    /// First run (or a cache a previous CI step already reclaimed): an
+    /// absent cache is not an error.
+    #[test]
+    fn an_absent_build_cache_is_not_an_error() {
+        let (tmp, _app) = gate_layout();
+
+        remove_build_cache(&tmp.path().join("never-built"));
+
+        assert!(!tmp.path().join("never-built").exists());
     }
 
     /// The #688 shape, end to end at the discovery seam: the gates find a

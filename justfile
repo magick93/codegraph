@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-error-mapping ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-invariants-live ops-boot-migration ops-webhook-pgmq
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-error-mapping ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-boot-migration ops-webhook-pgmq
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -94,6 +94,23 @@ ops-hooks-runtime:
         exit 0
     fi
     cargo test -p codegraph --test hooks_cornucopia_runtime_tests -- --ignored --nocapture
+
+ops-producer-workers:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The events-producer publishing plane's workers/cornucopia leg (issue
+    # #842): the worker crate's own command path (`update_with_events` +
+    # the cornucopia `publish_*_in_tx`), assembled verbatim into a scratch
+    # workspace and driven over real Postgres — typed envelope + identity +
+    # traceparent, rollback on a failing second publish, one row per event
+    # on replay. No hurl needed (the workers plane has no HTTP action
+    # surface — the gate invokes the command path directly).
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+        echo "WARN ops — Postgres unreachable ($DB_URL); skipping events_producer_workers_runtime_tests"
+        exit 0
+    fi
+    cargo test -p codegraph --test events_producer_workers_runtime_tests -- --ignored --nocapture
 
 ops-error-mapping:
     #!/usr/bin/env bash
@@ -144,6 +161,24 @@ ops-service-ops-hurl:
         exit 0
     fi
     cargo test -p codegraph --test service_ops_hurl_gate -- --ignored --nocapture
+
+ops-producer-monolith:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The events-producer publishing plane's monolith (SeaORM) leg (issue
+    # #820 slice b): the approve action over real HTTP against the booted
+    # app — the same three proofs as the workers leg, driven through hurl.
+    # Same prerequisites as ops-service-ops-hurl (it skips without hurl).
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+        echo "WARN ops — Postgres unreachable ($DB_URL); skipping events_producer_live_gate"
+        exit 0
+    fi
+    if ! command -v hurl >/dev/null 2>&1; then
+        echo "WARN ops — hurl not installed; skipping events_producer_live_gate (CI installs the 8.1.0 .deb)"
+        exit 0
+    fi
+    cargo test -p codegraph --test events_producer_live_gate -- --ignored --nocapture
 
 ops-invariants-live:
     #!/usr/bin/env bash

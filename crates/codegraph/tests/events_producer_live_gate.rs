@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use test_framework::axum_server;
-use test_framework::pgmq::PGMQ_FUNCTIONAL_SHIM;
+use test_framework::pgmq::{apply_pgmq_band, scalar};
 use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
 use test_framework::process::have_tool;
 
@@ -200,88 +200,6 @@ fn run_hurl(port: u16, api_key: &str, files: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-/// Install pgmq the way a project's own `0003_pgmq_setup.sql` does.
-///
-/// The Supabase image pre-creates the `pgmq` schema as its superuser (the
-/// #727 M6 prelude constraint), and `CREATE EXTENSION` requires ownership of
-/// the schema its control file declares — so the migration role (plain
-/// `postgres`, NOSUPERUSER) cannot install the extension there. The generated
-/// `0003_pgmq_setup.sql` and its late-binding grants then fail as tolerated
-/// phase-1 warnings, leaving `app_user` with no `USAGE` on `pgmq`: every
-/// producer publish answers `permission denied for schema pgmq` (42501) and
-/// rolls the action back. Drop the placeholder as the admin role and let the
-/// migration role create the extension itself — the ownership a real project
-/// ends up with when its own migration band runs first.
-///
-/// Plain Postgres has no pgmq at all; there the shared functional stand-in
-/// supplies the functions and this is a no-op.
-async fn prepare_pgmq(db: &GateDb, target: &codegraph_ops::pg::PgTarget) -> Result<(), String> {
-    let installed = scalar(
-        target,
-        "SELECT count(*) FROM pg_extension WHERE extname = 'pgmq';",
-    )
-    .await?;
-    if installed == "1" {
-        return Ok(());
-    }
-    let available = scalar(
-        target,
-        "SELECT count(*) FROM pg_available_extensions WHERE name = 'pgmq';",
-    )
-    .await?;
-    if available != "1" {
-        return Ok(());
-    }
-    db.exec_as_admin("DROP SCHEMA IF EXISTS pgmq CASCADE;")
-        .await?;
-    codegraph_ops::db::psql_exec(target, "CREATE EXTENSION IF NOT EXISTS pgmq;")
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// Stage the migration set the scratch database can apply.
-///
-/// With the real extension installed the generated migrations run unchanged.
-/// Without it (plain Postgres) the shared functional stand-in supplies the
-/// pgmq functions — applied before the band — and the generated
-/// `0003_pgmq_setup.sql` loses only its `CREATE EXTENSION` line: the queue
-/// creation, the grants and the trigger function still run for real.
-async fn stage_migrations(
-    target: &codegraph_ops::pg::PgTarget,
-    app_dir: &Path,
-) -> Result<(PathBuf, Option<tempfile::TempDir>, bool), String> {
-    let migrations = app_dir.join("migrations");
-    let installed = codegraph_ops::db::psql_query(
-        target,
-        "SELECT count(*) FROM pg_extension WHERE extname = 'pgmq';",
-    )
-    .await
-    .map_err(|e| e.to_string())?
-        == "1";
-    if installed {
-        return Ok((migrations, None, false));
-    }
-    let staged = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let dst = staged.path().join("migrations");
-    fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(&migrations).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name();
-        let dst_path = dst.join(&name);
-        if name.to_string_lossy().contains("pgmq_setup") {
-            let generated = fs::read_to_string(entry.path()).map_err(|e| e.to_string())?;
-            let shimmed = generated.replace(
-                "CREATE EXTENSION IF NOT EXISTS pgmq;",
-                "-- pgmq is supplied by the functional stand-in",
-            );
-            fs::write(&dst_path, shimmed).map_err(|e| e.to_string())?;
-        } else {
-            fs::copy(entry.path(), &dst_path).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok((dst, Some(staged), true))
-}
-
 const PROBE_PUBLISH: &str = r#"# Events-producer probe: create a Draft row and approve it.
 POST {{base_url}}/api/v1/payroll/pay-run
 Authorization: Bearer {{api_key}}
@@ -327,13 +245,6 @@ Authorization: Bearer {{api_key}}
 
 HTTP 200
 "#;
-
-async fn scalar(target: &codegraph_ops::pg::PgTarget, sql: &str) -> Result<String, String> {
-    codegraph_ops::db::psql_query(target, sql)
-        .await
-        .map(|value| value.trim().to_string())
-        .map_err(|e| e.to_string())
-}
 
 #[tokio::test]
 #[ignore = "live gate: needs Postgres, hurl, and a cargo build of the generated app"]
@@ -415,20 +326,9 @@ async fn producer_events_publish_in_the_command_transaction() {
     db.apply_prelude().await.expect("prelude");
     let db_url = db.url();
     let scratch = codegraph_ops::pg::PgTarget::from_url(&db_url).expect("scratch target");
-    prepare_pgmq(&db, &scratch)
+    apply_pgmq_band(&db, &scratch, &output)
         .await
-        .expect("prepare pgmq for the migration role");
-    let (migrations_dir, _staged, needs_shim) = stage_migrations(&scratch, &output)
-        .await
-        .expect("stage migrations");
-    if needs_shim {
-        codegraph_ops::db::psql_exec(&scratch, PGMQ_FUNCTIONAL_SHIM)
-            .await
-            .expect("apply the functional pgmq stand-in");
-    }
-    db.apply_migrations(&migrations_dir)
-        .await
-        .expect("migrations");
+        .expect("pgmq + the generated migration band");
     let api_key = db.provision_api_key().await.expect("api key");
     assert_eq!(
         scalar(
@@ -669,6 +569,10 @@ async fn producer_events_publish_in_the_command_transaction() {
     }
     .await;
 
+    // The app build is dead weight once the gate has run; on CI it is
+    // reclaimed so the job's later gates keep their disk (#842). The logs
+    // live in their own directory and survive.
+    gate_reset::reclaim_build_cache_on_ci(&gate_target_dir());
     db.cleanup().await;
     if let Err(error) = result {
         panic!("events-producer live gate failed: {error}");
