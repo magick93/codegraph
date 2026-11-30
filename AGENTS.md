@@ -2877,7 +2877,23 @@ its owning design.
     DEFINER` claim function `platform.claim_case_task_dispatches(limit,
     stale_secs)` (owner rights, touches only this table, `search_path`
     pinned) — the least invasive choice: no owner connection is assumed
-    (the serving pool may be `APP_DATABASE_URL`).
+    (the serving pool may be `APP_DATABASE_URL`). Execute privilege: both
+    definer functions REVOKE `EXECUTE` from `PUBLIC` (a function's default
+    grant) and from `anon`/`authenticated`/`api_key` where they exist (the
+    PostgREST roles on Supabase); only `app_user` — the app's own dispatcher
+    connection, never a tenant's SQL — may call them. **Live gate**: `cargo
+    test -p codegraph --test case_outbox_runtime_tests -- --ignored
+    --nocapture` (CI `test-ops-integration`, `just ops-case-outbox`)
+    generates the fixture with the current generators, applies the set,
+    re-applies the case band twice (idempotent), and asserts — as `app_user`
+    — tenant-B rows invisible / not updatable / not insertable for org A,
+    the claim crossing tenants while honouring `next_attempt_at`, a fresh
+    claim not reclaimed and a stale one reclaimed (attempts counted), two
+    concurrent claims disjoint (SKIP LOCKED), the key check (active true;
+    revoked / expired / foreign-org false), and the execute privileges.
+    Mutation-checked: a permissive policy and a dropped `REVOKE … FROM
+    PUBLIC` each fail it. Runs on plain `postgres:16` too (the GateDb
+    prelude supplies the Supabase roles).
   - **The op callable**: every service-op handler's body is extracted into
     `pub async fn service_op_{snake}_exec(state, api_key_info, headers,
     <path ids>, body)` and the axum handler is a thin wrapper

@@ -372,6 +372,11 @@ mod tests {
     /// migration's outbox block gains `activation_sequence` (in the key),
     /// `op_started_at`, tenant RLS, the `SECURITY DEFINER` claim function and
     /// the launcher key check.
+    ///
+    /// Re-pinned (migration only) by the live outbox gate: both `SECURITY
+    /// DEFINER` functions now revoke `EXECUTE` from `PUBLIC` (and from
+    /// `anon`/`authenticated`/`api_key` where those roles exist) — the
+    /// default grant would have exposed them to every role.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -395,5 +400,5 @@ mod tests {
 
     const PRE_SPLIT_MODULE_HASH: &str = "bcefecf2e9064768";
     const PRE_SPLIT_REPOSITORY_HASH: &str = "ea4d55fd5d379e76";
-    const PRE_SPLIT_MIGRATION_HASH: &str = "812b926be322b3a0";
+    const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

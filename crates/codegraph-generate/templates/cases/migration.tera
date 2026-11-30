@@ -215,8 +215,23 @@ BEGIN
 END;
 $$;
 
+-- Execute privilege: a function is executable by PUBLIC by default, which
+-- would expose both SECURITY DEFINER functions to every role (Supabase's
+-- `anon`/`authenticated` reach SQL through PostgREST). Only the serving role
+-- — the app's own dispatcher connection — may call them.
+REVOKE ALL ON FUNCTION platform.claim_case_task_dispatches(BIGINT, DOUBLE PRECISION) FROM PUBLIC;
+REVOKE ALL ON FUNCTION platform.case_launcher_key_active(UUID, UUID) FROM PUBLIC;
+
 DO $$
+DECLARE
+    role_name TEXT;
 BEGIN
+    FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated', 'api_key'] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+            EXECUTE format('REVOKE ALL ON FUNCTION platform.claim_case_task_dispatches(BIGINT, DOUBLE PRECISION) FROM %I', role_name);
+            EXECUTE format('REVOKE ALL ON FUNCTION platform.case_launcher_key_active(UUID, UUID) FROM %I', role_name);
+        END IF;
+    END LOOP;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
         GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_task_dispatch TO app_user;
         GRANT EXECUTE ON FUNCTION platform.claim_case_task_dispatches(BIGINT, DOUBLE PRECISION) TO app_user;
