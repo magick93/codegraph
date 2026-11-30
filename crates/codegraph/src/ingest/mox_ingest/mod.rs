@@ -1674,9 +1674,18 @@ domain = "nowhere"
     #[test]
     fn platform_spellings_parse_into_primitives() {
         assert_eq!(parse_platform_primitive("int"), Some(PrimitiveType::Int));
-        assert_eq!(parse_platform_primitive("String"), Some(PrimitiveType::String));
-        assert_eq!(parse_platform_primitive("string"), Some(PrimitiveType::String));
-        assert_eq!(parse_platform_primitive("double"), Some(PrimitiveType::Double));
+        assert_eq!(
+            parse_platform_primitive("String"),
+            Some(PrimitiveType::String)
+        );
+        assert_eq!(
+            parse_platform_primitive("string"),
+            Some(PrimitiveType::String)
+        );
+        assert_eq!(
+            parse_platform_primitive("double"),
+            Some(PrimitiveType::Double)
+        );
         assert_eq!(parse_platform_primitive("date"), Some(PrimitiveType::Date));
         assert_eq!(parse_platform_primitive("java.math.BigDecimal"), None);
         let no_format = |base| DatatypeFacts { format: None, base };
@@ -1684,7 +1693,10 @@ domain = "nowhere"
             datatype_pg_type("X", &no_format(Some(PrimitiveType::Int)), false).0,
             PgType::Integer
         );
-        assert_eq!(datatype_pg_type("X", &no_format(None), false).0, PgType::Text);
+        assert_eq!(
+            datatype_pg_type("X", &no_format(None), false).0,
+            PgType::Text
+        );
         let formatted = DatatypeFacts {
             format: Some("uuid".to_string()),
             base: Some(PrimitiveType::Int),

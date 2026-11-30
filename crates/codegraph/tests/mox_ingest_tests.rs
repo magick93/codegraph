@@ -1234,7 +1234,11 @@ async fn datatype_without_format_maps_by_its_wrapped_base() {
 
     assert_eq!(
         shape("amount"),
-        ("INTEGER".to_string(), "i32".to_string(), "integer".to_string())
+        (
+            "INTEGER".to_string(),
+            "i32".to_string(),
+            "integer".to_string()
+        )
     );
     assert_eq!(
         (shape("amount").0, shape("amount").1),
@@ -1254,6 +1258,10 @@ async fn datatype_without_format_maps_by_its_wrapped_base() {
     assert_eq!(shape("effective").0, "DATE");
     assert_eq!(shape("note").0, "TEXT", "`wraps String` stays TEXT");
     assert_eq!(shape("note").1, "String");
-    assert_eq!(shape("createdOn").0, "TIMESTAMPTZ", "a format overrides the base");
+    assert_eq!(
+        shape("createdOn").0,
+        "TIMESTAMPTZ",
+        "a format overrides the base"
+    );
     dir.close().unwrap();
 }

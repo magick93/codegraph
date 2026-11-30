@@ -81,8 +81,7 @@ const TSCONFIG: &str = r##"{
 "##;
 
 fn gate_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/ui-typecheck-gate")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-typecheck-gate")
 }
 
 fn run(cmd: &mut Command, what: &str) -> String {

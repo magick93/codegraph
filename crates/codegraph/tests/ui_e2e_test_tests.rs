@@ -1824,9 +1824,7 @@ fn testid_module_pom_resolves_locators_through_the_module() {
     // Issue #900: the POM takes `name: string`, so it must narrow into the
     // helper's literal union — a bare `field(name)` fails svelte-check.
     assert!(
-        page.contains(
-            "testids.person.field(name as Parameters<typeof testids.person.field>[0])"
-        ),
+        page.contains("testids.person.field(name as Parameters<typeof testids.person.field>[0])"),
         "{page}"
     );
     assert!(!page.contains("testids.person.field(name)"), "{page}");

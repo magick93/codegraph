@@ -483,10 +483,19 @@ mod hurl_skip_tests {
 
     #[test]
     fn skip_key_strips_the_ordering_prefix_and_extension() {
-        assert_eq!(hurl_skip_key("28_leave_leave_request_actions.hurl"), "leave_leave_request_actions");
+        assert_eq!(
+            hurl_skip_key("28_leave_leave_request_actions.hurl"),
+            "leave_leave_request_actions"
+        );
         assert_eq!(hurl_skip_key("12b_ird_sync_review.hurl"), "ird_sync_review");
-        assert_eq!(hurl_skip_key("leave_leave_request_actions.hurl"), "leave_leave_request_actions");
-        assert_eq!(hurl_skip_key("leave_leave_request_actions"), "leave_leave_request_actions");
+        assert_eq!(
+            hurl_skip_key("leave_leave_request_actions.hurl"),
+            "leave_leave_request_actions"
+        );
+        assert_eq!(
+            hurl_skip_key("leave_leave_request_actions"),
+            "leave_leave_request_actions"
+        );
         assert_eq!(hurl_skip_key("08_rls_isolation.hurl"), "rls_isolation");
         // A bare number is its own key (nothing to strip into).
         assert_eq!(hurl_skip_key("42.hurl"), "42");
@@ -499,13 +508,19 @@ mod hurl_skip_tests {
             "14_time_leave_request_actions.hurl",
             "20_time_leave_request_actions.hurl"
         ));
-        assert!(hurl_skip_matches("time_timecard_actions", "20_time_timecard_actions.hurl"));
+        assert!(hurl_skip_matches(
+            "time_timecard_actions",
+            "20_time_timecard_actions.hurl"
+        ));
         // A different contract never matches, whatever its number.
         assert!(!hurl_skip_matches(
             "14_time_leave_request_actions.hurl",
             "14_time_timecard_actions.hurl"
         ));
-        assert!(!hurl_skip_matches("time_timecard", "20_time_timecard_actions.hurl"));
+        assert!(!hurl_skip_matches(
+            "time_timecard",
+            "20_time_timecard_actions.hurl"
+        ));
     }
 
     #[test]

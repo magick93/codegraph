@@ -646,7 +646,11 @@ async fn adding_an_entity_never_renames_an_existing_contract() {
     )
     .unwrap();
     let alpha = fixture.root.path().join("model/alpha.mox");
-    fs::write(&alpha, "package alpha\n\nclass GadgetType {\n    String name\n}\n").unwrap();
+    fs::write(
+        &alpha,
+        "package alpha\n\nclass GadgetType {\n    String name\n}\n",
+    )
+    .unwrap();
     let mox_files = vec![fixture.mox.clone(), alpha];
     let output = fixture.root.path().join("generated");
     let mut args = run_args(&fixture, &output);
@@ -662,6 +666,12 @@ async fn adding_an_entity_never_renames_an_existing_contract() {
             "existing contract {name} was renamed after adding entities: {after:?}"
         );
     }
-    assert!(after.iter().any(|n| n.contains("alpha_gadget")), "{after:?}");
-    assert!(after.iter().any(|n| n.contains("inventory_aardvark")), "{after:?}");
+    assert!(
+        after.iter().any(|n| n.contains("alpha_gadget")),
+        "{after:?}"
+    );
+    assert!(
+        after.iter().any(|n| n.contains("inventory_aardvark")),
+        "{after:?}"
+    );
 }

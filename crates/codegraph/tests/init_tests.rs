@@ -226,7 +226,10 @@ fn assert_graph_invocations_are_release(text: &str, graph_binary: &str, what: &s
         .lines()
         .filter(|l| l.contains("cargo run") && l.contains(&needle))
         .collect();
-    assert!(!lines.is_empty(), "{what} must invoke {graph_binary}:\n{text}");
+    assert!(
+        !lines.is_empty(),
+        "{what} must invoke {graph_binary}:\n{text}"
+    );
     for line in lines {
         assert!(
             line.contains("cargo run --release -p"),
@@ -732,12 +735,9 @@ generators = [{ui_generators}]
     // The init scaffold and the repo's shipped profiles list none.
     let dir = TempDir::new().unwrap();
     cmd_init(&init_args(dir.path(), "demo-app", Some(repo_root()), false)).unwrap();
-    let scaffolded = load_and_resolve_profile(
-        &dir.path().join("demo-app/profiles.toml"),
-        "default",
-        None,
-    )
-    .unwrap();
+    let scaffolded =
+        load_and_resolve_profile(&dir.path().join("demo-app/profiles.toml"), "default", None)
+            .unwrap();
     assert!(codegraph::init::retired_generators::retired_generators(&scaffolded).is_empty());
     let shipped = repo_root().join("profiles.toml");
     let raw = fs::read_to_string(&shipped).unwrap();
@@ -1401,7 +1401,10 @@ fn init_rosetta_scaffolds_expected_tree() {
     assert!(!justfile.contains("--mox-files"), "{justfile}");
     let graph_binary = format!(
         "{}-graph",
-        project.file_name().and_then(|n| n.to_str()).unwrap_or_default()
+        project
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
     );
     assert_graph_invocations_are_release(&justfile, &graph_binary, "rosetta justfile");
 

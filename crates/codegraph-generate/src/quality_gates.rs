@@ -24,8 +24,11 @@ use crate::project_config::ProjectConfig;
 pub fn check_route_uniqueness<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<()> {
     use std::collections::BTreeMap;
 
-    // (routes root, normalized route) → every emitted page file for it.
-    let mut routes: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    // (routes root, normalized route) → the DISTINCT page files emitted for
+    // it (one file written twice — e.g. two titles sharing a module — is
+    // the same page, not a conflict).
+    let mut routes: BTreeMap<(String, String), std::collections::BTreeSet<String>> =
+        BTreeMap::new();
     for path in paths {
         if path.file_name().and_then(|n| n.to_str()) != Some("+page.svelte") {
             continue;
@@ -50,12 +53,15 @@ pub fn check_route_uniqueness<'a>(paths: impl IntoIterator<Item = &'a Path>) -> 
         routes
             .entry((root, format!("/{}", normalized.join("/"))))
             .or_default()
-            .push(path.to_string_lossy().into_owned());
+            .insert(path.to_string_lossy().into_owned());
     }
     let conflicts: Vec<String> = routes
         .into_iter()
         .filter(|(_, files)| files.len() > 1)
-        .map(|((_, route), files)| format!("  {route}: {}", files.join(" vs ")))
+        .map(|((_, route), files)| {
+            let files: Vec<String> = files.into_iter().collect();
+            format!("  {route}: {}", files.join(" vs "))
+        })
         .collect();
     if conflicts.is_empty() {
         return Ok(());
@@ -235,6 +241,9 @@ mod tests {
             // A standalone IFML app is its own SvelteKit project.
             Path::new("out/svelte/src/routes/hr/worker/+page.svelte"),
             Path::new("out/ui/src/routes/hr/worker/+page.server.ts"),
+            // The same file emitted twice is one page, not a conflict.
+            Path::new("out/ui/src/routes/(app)/hr/position/+page.svelte"),
+            Path::new("out/ui/src/routes/(app)/hr/position/+page.svelte"),
         ];
         assert!(check_route_uniqueness(paths).is_ok());
     }
