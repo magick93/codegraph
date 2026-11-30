@@ -3291,8 +3291,9 @@ check stays (a session holding both sides is denied, now as a Cedar forbid).
 The worklist evaluates each row with its instance's facts (loaded once per
 instance). **Identity**: separation of duties is per PRINCIPAL — an API key
 resolves to the user who created it (`api_keys.created_by`, through the
-SECURITY DEFINER `platform.case_api_key_owner`, PUBLIC/anon/authenticated/
-api_key revoked, app_user granted; `CaseStore::key_owners`), so a user and
+SECURITY DEFINER `platform.case_api_key_owner` in its own migration
+`024200_case_authz.sql`, PUBLIC/anon/authenticated/api_key revoked,
+app_user granted; `CaseStore::key_owners`), so a user and
 their own keys are one principal; a key with no recorded creator is its own.
 **No stale decisions**: the routes apply the action to the AUTHORIZED
 snapshot and the save compare-and-swaps on its history length, so a history
@@ -3350,9 +3351,13 @@ roles / agent keys get actor types at all.
   moved between the decision and the write answering 409, red against the
   pre-fix reload-and-apply path) + `case_outbox_runtime_tests -- --ignored`
   (the B3 live gate, re-run green over a throwaway PG16 cluster).
-- **Re-pin**: `cases::tests::templates_render_the_pre_split_bytes` — all
-  three: module (`Policies` variant + the boot validation), repository
-  (`key_owners`), migration (the appended `case_api_key_owner` block).
+- **Re-pin**: `cases::tests::templates_render_the_pre_split_bytes` — module
+  (`Policies` variant + the boot validation) and repository (`key_owners`);
+  the `024000_case_runtime.sql` hash stays MASTER's — an applied migration
+  never changes (the boot runner hard-errors on a changed checksum), so the
+  key-owner lookup ships as its OWN file, `024200_case_authz.sql`
+  (`cases/authz_migration.tera`, after B4's `024100_case_events.sql`),
+  pinned by `the_case_authz_migration_is_its_own_pinned_file`.
 - **Upstream gaps (named, not guessed)**: `phero_backend_cedar` has no
   case-level Cedar (case verbs, role performance, `never_both` — which it
   degrades to a comment — or a system principal); codegraph emits those

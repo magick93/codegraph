@@ -204,20 +204,47 @@ async fn the_outbox_boundary_holds_against_real_postgres() {
     // (1) The case band applies cleanly — asserted as a STRICT re-apply
     // (`run_api_migrations` only warns per file) — and idempotently, twice.
     let sql = std::fs::read_to_string(&case_migration).expect("read the case migration");
+    // The case-authorization file (issue #877) is its own migration after
+    // the runtime band: it applies and re-applies strictly too.
+    let authz_sql = std::fs::read_to_string(migrations.join("024200_case_authz.sql"))
+        .expect("the case-authorization migration `024200_case_authz.sql` is emitted");
     for pass in 1..=2 {
         psql_exec(&target, &sql)
             .await
             .unwrap_or_else(|error| panic!("re-apply #{pass} of the case migration: {error}"));
+        psql_exec(&target, &authz_sql)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("re-apply #{pass} of the case-authorization migration: {error}")
+            });
     }
     let present = psql_query(
         &target,
         "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
           WHERE n.nspname = 'platform' AND p.proname IN \
-            ('claim_case_task_dispatches', 'case_launcher_key_active') AND p.prosecdef;",
+            ('claim_case_task_dispatches', 'case_launcher_key_active', \
+             'case_api_key_owner') AND p.prosecdef;",
     )
     .await
     .expect("read pg_proc");
-    assert_eq!(present.trim(), "2", "both SECURITY DEFINER functions exist");
+    assert_eq!(
+        present.trim(),
+        "3",
+        "the three SECURITY DEFINER functions exist"
+    );
+    // The key-owner lookup is closed to PUBLIC (issue #877).
+    let public = psql_query(
+        &target,
+        "SELECT has_function_privilege('public', \
+           'platform.case_api_key_owner(uuid, uuid)', 'EXECUTE');",
+    )
+    .await
+    .expect("read the function privilege");
+    assert_eq!(
+        public.trim(),
+        "f",
+        "PUBLIC may not execute case_api_key_owner"
+    );
 
     // Seed (as the owner): one case per tenant, due dispatch rows for both,
     // and a tenant-B row whose backoff has not elapsed.

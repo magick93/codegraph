@@ -301,14 +301,17 @@ async fn the_store_keeps_claims_and_stamps_history_with_the_actor() {
     let generated = generate().await;
     let migration = generated.read("migrations/024000_case_runtime.sql");
     // Issue #877: the key-owner lookup per-instance SoD resolves a key to
-    // its creator through, closed to every role but the serving one.
+    // its creator through, closed to every role but the serving one — in
+    // its OWN migration (024000 stays byte-stable once applied).
+    let authz_migration = generated.read("migrations/024200_case_authz.sql");
+    assert!(!migration.contains("case_api_key_owner"));
     for needle in [
         "CREATE OR REPLACE FUNCTION platform.case_api_key_owner(p_key UUID, p_org UUID)",
         "SECURITY DEFINER",
         "REVOKE ALL ON FUNCTION platform.case_api_key_owner(UUID, UUID) FROM PUBLIC;",
         "GRANT EXECUTE ON FUNCTION platform.case_api_key_owner(UUID, UUID) TO app_user;",
     ] {
-        assert!(migration.contains(needle), "migration misses `{needle}`");
+        assert!(authz_migration.contains(needle), "024200 misses `{needle}`");
     }
     let routes = generated.read("src/cases/routes.rs");
     // Issue #877: the write compare-and-swaps on the authorized snapshot.

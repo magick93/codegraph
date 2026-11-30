@@ -65,7 +65,8 @@ pub use executor::{
 };
 pub use hosts::{CaseHost, resolve_case_hosts};
 pub use migration::{
-    CASE_RUNTIME_MIGRATION_BAND, CASE_RUNTIME_MIGRATION_FILE, case_runtime_migration,
+    CASE_AUTHZ_MIGRATION_FILE, CASE_RUNTIME_MIGRATION_BAND, CASE_RUNTIME_MIGRATION_FILE,
+    case_authz_migration, case_runtime_migration,
 };
 pub use repository::case_repository_module;
 pub use runtime::case_runtime_module;
@@ -297,6 +298,10 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             // pre-numbered files, so a static band is safe.
             content: case_runtime_migration(tera)?,
         });
+        files.push(GeneratedFile {
+            path: self.migrations_dir.join(CASE_AUTHZ_MIGRATION_FILE),
+            content: case_authz_migration(tera)?,
+        });
         Ok(files)
     }
 }
@@ -410,10 +415,10 @@ mod tests {
     /// `mod.rs` gains the `CaseRuntimeError::Policies` variant and
     /// `CaseRuntime::new` validates the embedded `policies.cedar` first
     /// (`authz::validate_policies`, fail fast). Its review round then adds
-    /// `repository_reads.tera`'s `key_owners` read and the migration's
-    /// appended `platform.case_api_key_owner` SECURITY DEFINER block (+ its
-    /// PUBLIC/anon/authenticated/api_key revokes and the app_user grant) —
-    /// both pure additions.
+    /// `repository_reads.tera`'s `key_owners` read (a pure addition). The
+    /// 024000 migration stays at master's bytes: the key-owner lookup ships
+    /// as its OWN file, `024200_case_authz.sql`, pinned separately
+    /// (`AUTHZ_MIGRATION_HASH`) — an applied migration may never change.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -435,7 +440,26 @@ mod tests {
         );
     }
 
+    /// The `024200_case_authz.sql` bytes (issue #877) — a new file, its own
+    /// pin; a change after release must ship as a NEW numbered migration.
+    #[test]
+    fn the_case_authz_migration_is_its_own_pinned_file() {
+        let sql = case_authz_migration(&tera()).unwrap();
+        assert!(sql.contains("CREATE OR REPLACE FUNCTION platform.case_api_key_owner"));
+        assert!(
+            !case_runtime_migration(&tera())
+                .unwrap()
+                .contains("case_api_key_owner")
+        );
+        assert_eq!(CASE_AUTHZ_MIGRATION_FILE, "024200_case_authz.sql");
+        assert_eq!(
+            codegraph_core::types::fnv1a64_hex(sql.as_bytes()),
+            AUTHZ_MIGRATION_HASH
+        );
+    }
+
+    const AUTHZ_MIGRATION_HASH: &str = "841949266ab3bd19";
     const PRE_SPLIT_MODULE_HASH: &str = "d5088508b2126a7f";
     const PRE_SPLIT_REPOSITORY_HASH: &str = "cc8497f710b40992";
-    const PRE_SPLIT_MIGRATION_HASH: &str = "1d40e7d6dde4cb19";
+    const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }
