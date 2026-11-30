@@ -2811,7 +2811,7 @@ its owning design.
   is owned; every owning design lowers) + the Grafeo
   `querier::case::round_trip_tests` (every B1 field) + the in-crate
   `cases::tests` + the standing canaries.
-- **Deferred (recorded)**: C2–C9 (case API/worklist, executor wiring,
+- **Deferred (recorded)**: C3–C9 (C2, the case API, landed — below; executor wiring,
   lifecycle events, enforced authorization, deployment projection, audit,
   scenario tests, instance versioning); `.dmn` graph ingest (#671); `.ddd`
   fragments' owned cases (the design front door compiles the root only, as
@@ -2819,6 +2819,124 @@ its owning design.
   proves the repository compiles and the engine starts; the SQL is pinned
   by emission and `public.get_current_org_id()` is the platform helper's
   own contract).
+
+### The case API: routes, worklist, history, the gate seam (issue #874, epic #872 C2)
+
+The embedded runtime becomes an HTTP surface people act on, following the
+#590 service-op lowering contract (capability-gated routes, the shared error
+vocabulary, OpenAPI + hurl pinned). Presence-gated with the rest of the case
+plane: no owned case ⇒ none of it is emitted (pinned by
+`a_run_without_cases_emits_no_case_api`).
+
+- **Routes** (`src/cases/routes.rs` ← `templates/cases/router.tera` +
+  the `router/{core,handlers}.tera` fragments (the 500-line template budget), nested
+  by `server.tera` at `/api/{v}/cases` beside `/reports`, behind the auth
+  middleware): `POST /{case}` (201; an optional `{"case_file": {…}}` body is
+  applied as `CaseFileCreate` actions right after the start — an unknown
+  item is a 422), `GET /{case}/{id}` (state, plan items with kind/state/
+  performer/claim, milestones, case file), `GET /{case}/{id}/history`,
+  `GET /worklist`, `POST /{case}/{id}/items/{item}/{claim|start|complete|
+  terminate|activate}`, `POST /{case}/{id}/discretionary/{item}/plan`.
+  `{item}` is the plan-item NAME (its engine definition id), resolved to the
+  live (first non-terminal) instance. `start`/`activate` both apply
+  `CaseAction::Start` (CMMN `manualStart` from `Enabled`); an `auto;` item
+  never waits `Enabled`, so activating it is the engine's 409. `plan`
+  resolves the engine's own `planning_options` (the active context the
+  discretionary item can be planned into) — none ⇒ 409.
+- **The core is synchronous and test-drivable**: every handler is a thin
+  `spawn_blocking` wrapper over a `*_on(&CaseContext, …)` function
+  (`CaseContext { runtime, store, info }`) — the engine port is synchronous.
+  `src/cases/store.rs` (`templates/cases/store.tera`) is the store seam
+  (`CaseStore`: the stamped engine repository, `upsert_definition`, `claim`,
+  `claims`, `worklist`, `history`); `CaseRuntime` implements it over
+  `PgCaseRepository`, tests inject an in-memory store.
+- **The gate seam** (`src/cases/authz.rs` ← `templates/cases/authz.tera`,
+  planned by `codegraph_generate::cases::authz::case_authz_plan`): ONE
+  function, `cases::authz::authorize(verb, case, item, &ApiKeyInfo) ->
+  Result<(), AppError>` — unknown case/item 404, denial 403 naming the
+  capability or role. v1 is **capability membership**, resolved at
+  generation time from the SAME policy plane the service-op gates read
+  (`PolicySurface::from_graph` + `resolve_effective_permits`, forbid wins,
+  the BaseJump role → actor mapping `basejump_role_actors`): start needs the
+  case's `requires`; item verbs need the item's `requires` AND that the
+  session PERFORMS the item's performer role — its mapped actor is the role's
+  `actorRef` or extends it transitively (`Manager extends Agent` performs a
+  `triage as Agent` role); read/history need participation (holds the case
+  capability or performs a case role). `api_key_mode = "bypass"` (default):
+  keys pass every gate (RLS still scopes); `"agent"`: keys hold the
+  agent-admitted permits and perform every case role. **Recorded v1
+  deviation**: per-grant `when` conditions are NOT evaluated (a case gate has
+  no record in scope) and `never_both` is not applied — the Cedar plane
+  (epic #872 C5/B5) replaces the body; the signature is the seam.
+- **The cases' `.actor` imports reach the graph**: `ingest_owned_cases`
+  merges each owned case's `.actor` imports (`ifml_actor_import::
+  resolve_actor_models` + the new `merge_actor_models`) and ingests them via
+  `ingest_actor_policy`, each file once per run (`OwnedCaseNames.
+  actor_files`). Before #874 a case-only policy never reached the graph
+  (only `.ifml` imports ingested policies), so every case gate would have
+  denied every human session.
+- **Store**: the migration's appended block adds `case_plan_item.claimed_by`/
+  `claimed_at` and `case_sentry_history.actor`/`action` (idempotent `ADD
+  COLUMN IF NOT EXISTS`) + a worklist index. The projection refresh now
+  UPSERTS plan items (claims survive every save; rows for vanished instances
+  are deleted) and the history is append-only (`ON CONFLICT (instance_id,
+  sequence) DO NOTHING`), each appended row stamped with the acting session
+  (`user:<id>` / `api_key:<id>`) and the case verb (`PgCaseRepository::
+  with_stamp`). Claims: only an `Enabled`/`Active` human task, unclaimed or
+  already the actor's (idempotent); another session's claim answers 409 on
+  claim/start/complete/terminate. The worklist is every `Enabled`/`Active`
+  human (`User`) task the caller may complete (the same `authorize`
+  predicate), across the organization's instances.
+- **Errors**: `ServiceError::CaseNotFound`/`RepoError::NotFound`/
+  `TransitionError::UnknownInstance` → 404; `CaseExists`/`RepoError::
+  Conflict`/`AlreadyExists`, `EngineError::{Transition, CaseNotActive,
+  Planning, Timer, UserEventOnNonUserListener}` → 409;
+  `EngineError::UnsupportedTask` → 501 (an automated task with no executor —
+  epic #872 C3 wires them); everything else → 500.
+- **OpenAPI**: `OpenApiContext.cases` / `PerDomainOpenApiContext.cases`
+  (`OpenApiCase { name, module }`; the domain document registers the cases
+  its module owns; empty under the workers topology) register the six paths,
+  the nine schemas and a `cases` tag in `openapi_all.tera` /
+  `openapi_domain.tera` (whitespace-neutral `{% if %}` blocks — no case ⇒
+  byte-identical documents).
+- **hurl** (`hurl/{70+i}_cases_{case_snake}.hurl` ← `templates/hurl/
+  cases.tera`, `cases::hurl`): start 201 (capture) → read → (activate every
+  manual stage on the way) → worklist → claim → start (if the task waits
+  `Enabled`) → complete 200 → the illegal repeat 409 → unknown id 404 →
+  history. Never a guessed status: `first_human_task` walks the LOWERED
+  definition from the root stage through children with no entry criterion
+  and a decidable manual-activation rule (`spec::entry_activation`: absent or
+  `true` ⇒ `Enabled`, `auto;` = `false` ⇒ `Active`, any condition ⇒
+  undecidable); a case with no reachable human task (support: `Assessment`
+  enters on `ticket.create`) keeps start/read/worklist/404/history and names
+  why the task legs are omitted. Under `api_key_mode = "agent"` a key not
+  holding the case capability pins only the start 403.
+- **Gates**: `cargo test -p codegraph --test case_api_tests` (7, node-free:
+  routes + server nest + error mapping, the gate's capability/performer
+  resolution through `actorRef` + `extends`, the case policy reaching the
+  graph, the claim/history store shape, OpenAPI registration, the hurl
+  contract's leg order for both fixtures, and the no-case run carrying no
+  case API) + `--test case_runtime_compile_tests` (the #551 pin, extended:
+  the emitted `authz`/`store`/`routes` modules compile against the REAL
+  `scaffold/error.tera` envelope with an OpenAPI probe over the real
+  handlers, and a scratch test drives start → activate → worklist → claim →
+  start → complete → illegal repeat 409, another session's claim 409,
+  unknown instance/item/action 404, a capability 403, the start body's case
+  file and discretionary planning over an in-memory store) + the in-crate
+  `cases::spec`/`cases::hurl` KATs + `cases::tests` (the B1 byte-identity
+  pins, re-pinned for the store/migration/module changes — see below).
+- **Re-pin (B1 `templates_render_the_pre_split_bytes`)**: the three FNV pins
+  moved deliberately — `mod.tera` gains the three `pub mod` declarations,
+  `repository.tera` the stamp field/`with_stamp`, the UPSERT/append-only
+  refresh and the claim/claims/worklist/history reads (the `repository_reads.tera`
+  fragment), `migration.tera` the
+  appended claim/actor block. No other generated output moves for a
+  case-less model.
+- **Deferred**: a live Postgres/HTTP gate for the case routes (the compile
+  pin drives the core over an in-memory store; the SQL is emission-pinned);
+  per-grant `when`/`never_both` in the case gate (Cedar, C5); the
+  discretionary item's `authorized_roles` (the lowering emits none today);
+  claim release/reassignment; paging the worklist.
 
 ## Namespaces as first-class citizens (issue #267)
 

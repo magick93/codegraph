@@ -574,7 +574,47 @@ pub async fn ingest_owned_cases(
         .ingest_case_model(&graph)
         .await
         .map_err(Error::Graph)?;
+    // The cases' `.actor` imports become the graph's actor policy (issue
+    // #874, epic #872 C2): the case API gates resolve `requires` and the
+    // performer roles through the SAME policy plane the service-op gates
+    // read (`PolicySurface::from_graph`). Each actor file lands once per run.
+    if let Some(policy) = owned_case_actor_policy(compiled, names) {
+        ingestor
+            .ingest_actor_policy(&policy)
+            .await
+            .map_err(Error::Graph)?;
+    }
     Ok(count)
+}
+
+/// The merged actor policy of every `.actor` file the design's owned cases
+/// import that this run has not ingested yet. `None` when there is none.
+/// An unreadable or uncompilable `.actor` warns and is skipped (the policy
+/// import contract, `ifml_actor_import`) — the case compile itself already
+/// hard-failed on a broken import.
+fn owned_case_actor_policy(
+    compiled: &DddCompiled,
+    names: &mut OwnedCaseNames,
+) -> Option<codegraph_core::types::ActorPolicyModel> {
+    let mut models = Vec::new();
+    for (case_path, case_source) in &compiled.case_sources {
+        let case_dir = parent_dir(Path::new(case_path)).to_path_buf();
+        let fresh: Vec<String> = scan_case_imports(case_source)
+            .into_iter()
+            .filter(|import| import.path.ends_with(".actor"))
+            .filter_map(|import| {
+                let resolved = case_dir.join(&import.path);
+                let key = resolved.canonicalize().unwrap_or(resolved);
+                names.actor_files.insert(key).then_some(import.path)
+            })
+            .collect();
+        if !fresh.is_empty() {
+            models.extend(crate::ifml_actor_import::resolve_actor_models(
+                &fresh, &case_dir,
+            ));
+        }
+    }
+    (!models.is_empty()).then(|| crate::ifml_actor_import::merge_actor_models(&models))
 }
 
 /// The case names one run has ingested, across every owning design. The
@@ -587,6 +627,9 @@ pub async fn ingest_owned_cases(
 pub struct OwnedCaseNames {
     /// `(snake stem, case name, owning design path)` in claim order.
     seen: Vec<(String, String, String)>,
+    /// The canonical `.actor` files whose policy this run already ingested
+    /// through an owned case (issue #874) — each lands once.
+    actor_files: std::collections::HashSet<PathBuf>,
 }
 
 impl OwnedCaseNames {

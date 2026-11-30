@@ -19,6 +19,9 @@ use uuid::Uuid;
 pub struct PgCaseRepository {
     database_url: String,
     organization_id: Uuid,
+    /// The acting session + verb stamped on the history rows a save
+    /// appends (issue #874); `None` for unstamped engine writes.
+    stamp: Option<super::store::CaseStamp>,
 }
 
 fn backend(what: &str, error: impl std::fmt::Display) -> RepoError {
@@ -39,7 +42,15 @@ impl PgCaseRepository {
         Self {
             database_url: database_url.into(),
             organization_id,
+            stamp: None,
         }
+    }
+
+    /// The same store, stamping the history rows its saves append with the
+    /// acting session and the case verb (issue #874).
+    pub fn with_stamp(mut self, stamp: super::store::CaseStamp) -> Self {
+        self.stamp = Some(stamp);
+        self
     }
 
     /// Opens a connection (one per operation; the engine port is
@@ -215,7 +226,7 @@ impl CaseRepository for PgCaseRepository {
                 }
             }
         }
-        refresh_projections(&mut tx, id, case)?;
+        refresh_projections(&mut tx, id, case, self.stamp.as_ref())?;
         tx.commit().map_err(|error| backend("commit", error))?;
         Ok(())
     }
@@ -262,14 +273,21 @@ fn case_state_name(case: &CaseInstance) -> String {
 }
 
 /// Replaces the instance's projections from the persisted snapshot.
+///
+/// Plan items UPSERT (issue #874): the worklist claim columns
+/// (`claimed_by`/`claimed_at`) survive every refresh. Sentry history is
+/// append-only: rows already projected keep their actor/action stamp, and
+/// the rows this save appends carry `stamp`.
 fn refresh_projections(
     tx: &mut Transaction<'_>,
     instance_id: Uuid,
     case: &CaseInstance,
+    stamp: Option<&super::store::CaseStamp>,
 ) -> Result<(), RepoError> {
+    let live: Vec<String> = case.plan_items.keys().map(|id| id.0.clone()).collect();
     tx.execute(
-        "DELETE FROM platform.case_plan_item WHERE instance_id = $1",
-        &[&instance_id],
+        "DELETE FROM platform.case_plan_item WHERE instance_id = $1 AND NOT (item_id = ANY($2))",
+        &[&instance_id, &live],
     )
     .map_err(|error| backend("clear plan items", error))?;
     for item in case.plan_items.values() {
@@ -277,7 +295,10 @@ fn refresh_projections(
         tx.execute(
             "INSERT INTO platform.case_plan_item \
                (instance_id, item_id, definition_id, parent_id, kind, state, performer) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             ON CONFLICT (instance_id, item_id) DO UPDATE SET \
+               definition_id = EXCLUDED.definition_id, parent_id = EXCLUDED.parent_id, \
+               kind = EXCLUDED.kind, state = EXCLUDED.state, performer = EXCLUDED.performer",
             &[
                 &instance_id,
                 &item.id.0,
@@ -311,16 +332,14 @@ fn refresh_projections(
         )
         .map_err(|error| backend("case file projection", error))?;
     }
-    tx.execute(
-        "DELETE FROM platform.case_sentry_history WHERE instance_id = $1",
-        &[&instance_id],
-    )
-    .map_err(|error| backend("clear sentry history", error))?;
+    let actor = stamp.map(|stamp| stamp.actor.clone());
+    let action = stamp.map(|stamp| stamp.action.clone());
     for record in case.history() {
         tx.execute(
             "INSERT INTO platform.case_sentry_history \
-               (instance_id, sequence, event_type, occurred_at, detail) \
-             VALUES ($1, $2, $3, $4, $5::jsonb)",
+               (instance_id, sequence, event_type, occurred_at, detail, actor, action) \
+             VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7) \
+             ON CONFLICT (instance_id, sequence) DO NOTHING",
             &[
                 &instance_id,
                 &(record.sequence as i64),
@@ -330,6 +349,8 @@ fn refresh_projections(
                     case_id: case.id.to_string(),
                     message: error.to_string(),
                 })?,
+                &actor,
+                &action,
             ],
         )
         .map_err(|error| backend("sentry projection", error))?;
@@ -349,3 +370,5 @@ fn event_type(event: &cmmn_core::event::CaseEvent) -> String {
         })
         .unwrap_or_else(|| "unknown".to_string())
 }
+
+{% include "cases/repository_reads.tera" %}

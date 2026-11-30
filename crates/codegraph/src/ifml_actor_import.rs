@@ -63,6 +63,13 @@ pub async fn ingest_actor_imports(
     Ok(imported)
 }
 
+/// Merge compiled actor models into ONE graph policy (the import merge:
+/// deduped actors/capabilities/grants, every `never_both` group kept) —
+/// shared with the owned-case actor ingest (issue #874).
+pub fn merge_actor_models(models: &[ActorModel]) -> ActorPolicyModel {
+    merge_policies(models.iter().map(actor_policy_from_model).collect())
+}
+
 /// Resolve raw `import` paths against `base_dir` to a merged actor policy
 /// without ingesting anything — the read-only path used by the LSP for
 /// capability/role diagnostics. Deduplicates like `ingest_actor_imports`;

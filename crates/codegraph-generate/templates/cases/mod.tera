@@ -8,6 +8,11 @@
 //! (`platform.case_*`, migration `024000_case_runtime.sql`).
 
 mod repository;
+// The case API (issue #874, epic #872 C2): the authorization seam, the
+// store seam, and the routes mounted at `/api/{v}/cases`.
+pub mod authz;
+pub mod routes;
+pub mod store;
 
 pub use repository::PgCaseRepository;
 

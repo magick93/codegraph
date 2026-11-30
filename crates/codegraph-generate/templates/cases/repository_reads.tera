@@ -1,0 +1,140 @@
+// ── The case API's reads and claims (issue #874) ────────────────────────────
+
+impl PgCaseRepository {
+    /// Opens a transaction with the #169 session bundle installed and runs
+    /// `body` in it.
+    fn scoped<T>(
+        &self,
+        body: impl FnOnce(&mut Transaction<'_>) -> Result<T, RepoError>,
+    ) -> Result<T, RepoError> {
+        let mut client = self.connect()?;
+        let mut tx = client
+            .transaction()
+            .map_err(|error| backend("transaction", error))?;
+        self.scoped_session(&mut tx)?;
+        let value = body(&mut tx)?;
+        tx.commit().map_err(|error| backend("commit", error))?;
+        Ok(value)
+    }
+
+    /// Claims a plan item for `actor`: only an `Enabled`/`Active` item that
+    /// is unclaimed (or already the actor's) is claimed; re-claiming one's
+    /// own item is idempotent.
+    pub fn claim(
+        &self,
+        instance_id: Uuid,
+        item_instance: &str,
+        actor: &str,
+    ) -> Result<super::store::ClaimOutcome, RepoError> {
+        use super::store::ClaimOutcome;
+        self.scoped(|tx| {
+            let claimed = tx
+                .execute(
+                    "UPDATE platform.case_plan_item p \
+                        SET claimed_by = $3, claimed_at = now() \
+                      WHERE p.instance_id = $1 AND p.item_id = $2 \
+                        AND (p.claimed_by IS NULL OR p.claimed_by = $3) \
+                        AND p.state IN ('Enabled', 'Active') \
+                        AND EXISTS (SELECT 1 FROM platform.case_instance i \
+                                    WHERE i.id = p.instance_id AND i.tenant_id = $4)",
+                    &[&instance_id, &item_instance, &actor, &self.organization_id],
+                )
+                .map_err(|error| backend("claim", error))?;
+            if claimed > 0 {
+                return Ok(ClaimOutcome::Claimed);
+            }
+            let row = tx
+                .query_opt(
+                    "SELECT p.claimed_by, p.state FROM platform.case_plan_item p \
+                       JOIN platform.case_instance i ON i.id = p.instance_id \
+                      WHERE p.instance_id = $1 AND p.item_id = $2 AND i.tenant_id = $3",
+                    &[&instance_id, &item_instance, &self.organization_id],
+                )
+                .map_err(|error| backend("claim probe", error))?;
+            Ok(match row {
+                None => ClaimOutcome::Missing,
+                Some(row) => match row.get::<_, Option<String>>(0) {
+                    Some(holder) if holder != actor => ClaimOutcome::HeldBy(holder),
+                    _ => ClaimOutcome::NotClaimable(row.get::<_, String>(1)),
+                },
+            })
+        })
+    }
+
+    /// The claims on one instance, keyed by plan item instance id.
+    pub fn claims(
+        &self,
+        instance_id: Uuid,
+    ) -> Result<std::collections::BTreeMap<String, String>, RepoError> {
+        self.scoped(|tx| {
+            let rows = tx
+                .query(
+                    "SELECT p.item_id, p.claimed_by FROM platform.case_plan_item p \
+                       JOIN platform.case_instance i ON i.id = p.instance_id \
+                      WHERE p.instance_id = $1 AND i.tenant_id = $2 \
+                        AND p.claimed_by IS NOT NULL",
+                    &[&instance_id, &self.organization_id],
+                )
+                .map_err(|error| backend("claims", error))?;
+            Ok(rows
+                .iter()
+                .map(|row| (row.get::<_, String>(0), row.get::<_, String>(1)))
+                .collect())
+        })
+    }
+
+    /// Every `Enabled`/`Active` plan item across the organization's cases.
+    pub fn worklist(&self) -> Result<Vec<super::store::WorkRow>, RepoError> {
+        self.scoped(|tx| {
+            let rows = tx
+                .query(
+                    "SELECT p.instance_id, i.case_name, p.item_id, p.definition_id, p.state, \
+                            p.claimed_by \
+                       FROM platform.case_plan_item p \
+                       JOIN platform.case_instance i ON i.id = p.instance_id \
+                      WHERE i.tenant_id = $1 AND p.state IN ('Enabled', 'Active') \
+                      ORDER BY i.created_at, p.instance_id, p.item_id",
+                    &[&self.organization_id],
+                )
+                .map_err(|error| backend("worklist", error))?;
+            Ok(rows
+                .iter()
+                .map(|row| super::store::WorkRow {
+                    instance_id: row.get(0),
+                    case_name: row.get(1),
+                    item_instance: row.get(2),
+                    item: row.get(3),
+                    state: row.get(4),
+                    claimed_by: row.get(5),
+                })
+                .collect())
+        })
+    }
+
+    /// One instance's sentry history, in sequence order.
+    pub fn history(&self, instance_id: Uuid) -> Result<Vec<super::store::HistoryRow>, RepoError> {
+        self.scoped(|tx| {
+            let rows = tx
+                .query(
+                    "SELECT h.sequence, h.event_type, h.occurred_at, h.actor, h.action, h.detail \
+                       FROM platform.case_sentry_history h \
+                       JOIN platform.case_instance i ON i.id = h.instance_id \
+                      WHERE h.instance_id = $1 AND i.tenant_id = $2 \
+                      ORDER BY h.sequence",
+                    &[&instance_id, &self.organization_id],
+                )
+                .map_err(|error| backend("history", error))?;
+            Ok(rows
+                .iter()
+                .map(|row| super::store::HistoryRow {
+                    sequence: row.get(0),
+                    event_type: row.get(1),
+                    occurred_at: row.get(2),
+                    actor: row.get(3),
+                    action: row.get(4),
+                    detail: row.get(5),
+                })
+                .collect())
+        })
+    }
+}
