@@ -1,0 +1,13 @@
+package nz.example.ev
+
+type Identifier wraps String
+
+class LeaveRequest {
+    id readonly Identifier leaveRequestId
+    date periodStart
+}
+
+class EmploymentAgreement {
+    id readonly Identifier agreementId
+    date signedOn
+}

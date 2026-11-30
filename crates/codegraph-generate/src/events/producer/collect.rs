@@ -46,6 +46,9 @@ pub struct GraphProducerSource<'a> {
     /// The generation target — decides whether a channel is queue-bound
     /// (slice b's R12) through the same dialect the events generator uses.
     pub database_target: DatabaseTarget,
+    /// The DSL channel substrate (issue #543) — the same selection the
+    /// events generator binds with.
+    pub transport: crate::events::TransportSelection,
 }
 
 impl<'a> GraphProducerSource<'a> {
@@ -61,7 +64,15 @@ impl<'a> GraphProducerSource<'a> {
             config,
             workers_topology,
             database_target,
+            transport: crate::events::TransportSelection::default(),
         }
+    }
+
+    /// Bind channels under `transport` (issue #543).
+    #[must_use]
+    pub fn with_transport(mut self, transport: crate::events::TransportSelection) -> Self {
+        self.transport = transport;
+        self
     }
 }
 
@@ -117,13 +128,24 @@ impl ProducerSource for GraphProducerSource<'_> {
             .await
             .map_err(|e| e.to_string())?;
         let dialect = dialect_for_target(self.database_target);
-        let channels = crate::events::model::declared_channels(db, dialect.as_ref())
-            .await
-            .map_err(|e| e.to_string())?;
+        let channels =
+            crate::events::model::declared_channels_with(db, dialect.as_ref(), &self.transport)
+                .await
+                .map_err(|e| e.to_string())?;
         // Event → bound DSL channels (fanout targets). Trigger-only and
         // unbound channels never publish.
         let mut publish_targets: BTreeMap<String, Vec<ProducerChannel>> = BTreeMap::new();
+        let mut cf_events: BTreeSet<String> = BTreeSet::new();
         for channel in &channels {
+            if matches!(channel.transport, Transport::CloudflareQueues(_)) {
+                cf_events.extend(
+                    channel
+                        .publications
+                        .iter()
+                        .filter(|p| matches!(p.source, PublicationSource::Application))
+                        .map(|p| p.event.clone()),
+                );
+            }
             let Transport::Pgmq(pgmq) = &channel.transport else {
                 continue;
             };
@@ -267,9 +289,21 @@ impl ProducerSource for GraphProducerSource<'_> {
             if entities.contains_key(&key) {
                 continue;
             }
-            let Ok(context) = build_dto_context(db, title, &site.module_domain, config).await
-            else {
-                continue;
+            let context = match build_dto_context(db, title, &site.module_domain, config).await {
+                Ok(context) => context,
+                Err(error) => {
+                    // The planner reports R9 for a missing surface; the cause
+                    // must not vanish with it (issue #898).
+                    crate::events::model::warn_once(
+                        &format!("producer-surface:{}:{title}", site.module_domain),
+                        &format!(
+                            "events producer: `{title}` (domain `{}`) has no `{{Entity}}Response` \
+                             surface — building its DTO context failed: {error}",
+                            site.module_domain
+                        ),
+                    );
+                    continue;
+                }
             };
             let mut surface = surface_from_context(&context, title, &site.module_domain);
             // The natural-key / surrogate-identity alternatives (#821): the
@@ -346,11 +380,14 @@ impl ProducerSource for GraphProducerSource<'_> {
             });
         }
 
+        // An event is Cloudflare-only when no pgmq channel publishes it.
+        cf_events.retain(|event| !publish_targets.contains_key(event));
         Ok(ProducerInputs {
             events,
             sites,
             entities,
             publish_targets,
+            cf_only_events: cf_events,
             type_suffix,
         })
     }
@@ -380,9 +417,15 @@ fn classify_arm(execution: &ExecutionKind) -> EmissionArm {
     match execution {
         ExecutionKind::Update { state: Some(state) } => EmissionArm::Transition(state.clone()),
         ExecutionKind::Update { state: None } => EmissionArm::Patch,
-        // Slice (b) refuses statement bodies: their saves are multiple
-        // `commands.update` calls, so one publish cannot be placed reliably
-        // (the body seam is a recorded follow-up).
+        // A statement body publishes only when it has EXACTLY one write
+        // site (issue #844): that site's transaction is the body's only one,
+        // so the publish rides it. With 2+ sites each save is its own
+        // transaction — one publish cannot be placed without contradicting a
+        // later write, so the body stays refused by name.
+        ExecutionKind::Body { plan } if plan.publishing_block.is_some() => match &plan.state {
+            Some(state) => EmissionArm::Transition(state.clone()),
+            None => EmissionArm::Patch,
+        },
         ExecutionKind::Body { .. } => EmissionArm::NonPublishing("statement-body"),
         ExecutionKind::Create { .. } => EmissionArm::NonPublishing("create-shaped"),
         ExecutionKind::Delete => EmissionArm::NonPublishing("delete"),
@@ -510,24 +553,58 @@ mod tests {
     use super::*;
     use crate::ddd::body_lower::BodyPlan;
 
-    #[test]
-    fn statement_bodies_are_not_publishing_arms() {
-        let plan = BodyPlan {
+    fn body_plan(write_sites: usize) -> BodyPlan {
+        BodyPlan {
             block: String::new(),
             params: Vec::new(),
             raises: Vec::new(),
             state: None,
             body_manages_state: None,
             saves: true,
+            write_sites,
+            publishing_block: (write_sites == 1).then(String::new),
             assigned_fields: Vec::new(),
             may_refuse: false,
             responses: Vec::new(),
-        };
+        }
+    }
+
+    /// Issue #844: a body with two or more write sites (each its own
+    /// transaction) stays the named R4 refusal.
+    #[test]
+    fn multi_write_statement_bodies_are_not_publishing_arms() {
+        assert!(matches!(
+            classify_arm(&ExecutionKind::Body {
+                plan: Box::new(body_plan(2))
+            }),
+            EmissionArm::NonPublishing("statement-body")
+        ));
+    }
+
+    /// Issue #844: a single-write body publishes as a plain patch, or as the
+    /// transition its inferred machine edge applies.
+    #[test]
+    fn single_write_statement_bodies_publish() {
+        assert!(matches!(
+            classify_arm(&ExecutionKind::Body {
+                plan: Box::new(body_plan(1))
+            }),
+            EmissionArm::Patch
+        ));
+        let mut plan = body_plan(1);
+        plan.state = Some(crate::ddd::service_ops::ServiceOpState {
+            current_expr: "response.status".to_string(),
+            wire_key: crate::ddd::service_ops::WireKey::new("status"),
+            initial: crate::ddd::service_ops::StateName::new("Draft"),
+            machine_id: "m".to_string(),
+            all: Vec::new(),
+            op: Vec::new(),
+        });
         assert!(matches!(
             classify_arm(&ExecutionKind::Body {
                 plan: Box::new(plan)
             }),
-            EmissionArm::NonPublishing("statement-body")
+            EmissionArm::Transition(_)
         ));
     }
 }

@@ -2114,6 +2114,7 @@ fn evt_fixtures() -> Vec<EvtModelGraph> {
                             "type": "primitive",
                             "value": "Uuid"
                         }),
+                        datatype: None,
                         resolved_title: None,
                     },
                     EvtEventField {
@@ -2122,6 +2123,7 @@ fn evt_fixtures() -> Vec<EvtModelGraph> {
                             "type": "class",
                             "value": { "name": "Order" }
                         }),
+                        datatype: None,
                         resolved_title: Some("OrderType".to_string()),
                     },
                 ],
@@ -2138,6 +2140,7 @@ fn evt_fixtures() -> Vec<EvtModelGraph> {
                         "type": "class",
                         "value": { "name": "Receipt" }
                     }),
+                    datatype: None,
                     resolved_title: None,
                 }],
                 cloud_events: None,

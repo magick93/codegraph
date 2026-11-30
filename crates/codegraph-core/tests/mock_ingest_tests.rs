@@ -438,6 +438,7 @@ async fn ingest_evt_model_round_trips_through_the_mock() {
                         "type": "primitive",
                         "value": "Uuid"
                     }),
+                    datatype: None,
                     resolved_title: None,
                 },
                 EvtEventField {
@@ -446,6 +447,7 @@ async fn ingest_evt_model_round_trips_through_the_mock() {
                         "type": "class",
                         "value": { "name": "Order" }
                     }),
+                    datatype: None,
                     resolved_title: Some("OrderType".to_string()),
                 },
             ],

@@ -77,7 +77,14 @@ pub(super) fn seam_block(record_load: bool, reason: &str) -> String {
 /// tag's. Adding another (or trimming this one) would move the blank line
 /// the template leaves before the handler's closing brace, so neither
 /// happens.
-pub(super) fn body_block(plan: &crate::ddd::body_lower::BodyPlan) -> String {
+///
+/// A publishing op (issue #844) splices the plan's single-write publishing
+/// variant with the outgoing events filled in; every other op the plain
+/// block, byte-identical.
+pub(super) fn body_block(
+    plan: &crate::ddd::body_lower::BodyPlan,
+    publish_arg: Option<&str>,
+) -> String {
     format!(
         concat!(
             "    // Checked `.ddd` statement body (issue #662): the statements below were\n",
@@ -85,7 +92,7 @@ pub(super) fn body_block(plan: &crate::ddd::body_lower::BodyPlan) -> String {
             "    // the documented subset is a generation error, never a silent seam.\n",
             "{}",
         ),
-        plan.block,
+        plan.block_for(publish_arg),
     )
 }
 
@@ -240,6 +247,8 @@ mod tests {
             state: None,
             body_manages_state: None,
             saves: true,
+            write_sites: 1,
+            publishing_block: None,
             assigned_fields: Vec::new(),
             may_refuse: true,
             responses: Vec::new(),

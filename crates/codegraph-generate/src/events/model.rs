@@ -138,8 +138,14 @@ pub struct ChildTrigger {
 /// transport.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum Transport {
-    /// A pgmq queue — the ONLY binding this phase.
+    /// A pgmq queue — the default binding.
     Pgmq(PgmqChannel),
+    /// A Cloudflare Queue (issue #543): opt-in via
+    /// `events_transport = "cloudflare_queues"` under the workers topology.
+    /// Only DSL channels (application publications) bind here; the
+    /// per-domain trigger channels stay on pgmq — their publication is a
+    /// `pgmq.send` inside Postgres, which cannot reach a Cloudflare Queue.
+    CloudflareQueues(CfChannel),
     /// No persisted transport on this database target (sqlite today;
     /// future bindings land as new variants).
     Unbound,
@@ -156,6 +162,16 @@ impl Transport {
                 push: false,
                 fanout: false,
             },
+            // A push transport: the platform invokes the consumer, no drain
+            // loop; delivery is at-least-once with queue-level retries, and
+            // nothing joins the database transaction.
+            Transport::CloudflareQueues(_) => TransportCapabilities {
+                ordering: false,
+                transactional: false,
+                persisted: true,
+                push: true,
+                fanout: false,
+            },
             Transport::Unbound => TransportCapabilities {
                 ordering: false,
                 transactional: false,
@@ -163,6 +179,84 @@ impl Transport {
                 push: false,
                 fanout: false,
             },
+        }
+    }
+
+    /// The pgmq queue, when the binding is pgmq.
+    pub fn pgmq_queue(&self) -> Option<&str> {
+        match self {
+            Transport::Pgmq(pgmq) => Some(pgmq.queue.as_str()),
+            Transport::CloudflareQueues(_) | Transport::Unbound => None,
+        }
+    }
+
+    /// The transport's wire label (docs, catalogue).
+    pub fn label(&self) -> &'static str {
+        match self {
+            Transport::Pgmq(_) => "pgmq",
+            Transport::CloudflareQueues(_) => "cloudflare-queues",
+            Transport::Unbound => "unbound",
+        }
+    }
+}
+
+/// A Cloudflare-Queues-bound channel (issue #543): the wrangler binding the
+/// worker resolves through `env.queue(binding)` and the queue it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CfChannel {
+    /// The wrangler queue binding (`EVENTS_{CHANNEL}`).
+    pub binding: String,
+    /// The Cloudflare queue name (`{app}-events-{channel}`).
+    pub queue_name: String,
+}
+
+/// The selected substrate for DSL channels (profiles.toml
+/// `events_transport`, issue #543). Default pgmq = byte-identical.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub enum EventsTransport {
+    #[default]
+    Pgmq,
+    CloudflareQueues,
+}
+
+impl EventsTransport {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pgmq => "pgmq",
+            Self::CloudflareQueues => "cloudflare_queues",
+        }
+    }
+
+    /// Parse the profiles.toml `events_transport` feature value. Unknown
+    /// values are a configuration error (the `event_envelope` precedent).
+    pub fn from_config(s: &str) -> Result<Self> {
+        match s {
+            "" | "pgmq" => Ok(Self::Pgmq),
+            "cloudflare_queues" => Ok(Self::CloudflareQueues),
+            other => Err(crate::error::Error::Config(format!(
+                "unknown events_transport \"{other}\" in profile features; \
+                 expected \"pgmq\" (default) or \"cloudflare_queues\""
+            ))),
+        }
+    }
+}
+
+/// How DSL channels bind (issue #543): the selected substrate plus the app
+/// name Cloudflare queue names are prefixed with. The default binds every
+/// channel exactly as before (pgmq on a plpgsql target).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TransportSelection {
+    pub transport: EventsTransport,
+    pub app_name: String,
+}
+
+impl TransportSelection {
+    /// The selection a project's codegen config carries.
+    pub fn from_project(project: &crate::ProjectConfig) -> Self {
+        Self {
+            transport: EventsTransport::from_config(&project.codegen.events_transport)
+                .unwrap_or_default(),
+            app_name: project.identity.app_name.clone(),
         }
     }
 }
@@ -407,8 +501,19 @@ pub async fn declared_channels(
     db: &dyn GraphQuerier,
     dialect: &dyn SqlDialect,
 ) -> Result<Vec<EventChannel>> {
+    declared_channels_with(db, dialect, &TransportSelection::default()).await
+}
+
+/// [`declared_channels`] under an explicit [`TransportSelection`].
+pub async fn declared_channels_with(
+    db: &dyn GraphQuerier,
+    dialect: &dyn SqlDialect,
+    selection: &TransportSelection,
+) -> Result<Vec<EventChannel>> {
     let models = db.get_evt_models().await?;
-    Ok(EventArchitecture::collect_channels(&models, dialect))
+    Ok(EventArchitecture::collect_channels(
+        &models, dialect, selection,
+    ))
 }
 
 impl EventArchitecture {
@@ -423,6 +528,18 @@ impl EventArchitecture {
         db: &dyn GraphQuerier,
         dialect: &dyn SqlDialect,
         config: &DomainConfig,
+    ) -> Result<Self> {
+        Self::from_graph_with(db, dialect, config, &TransportSelection::default()).await
+    }
+
+    /// [`Self::from_graph`] under an explicit [`TransportSelection`] (issue
+    /// #543): DSL channels bind the selected substrate; the per-domain
+    /// trigger channels always bind pgmq.
+    pub async fn from_graph_with(
+        db: &dyn GraphQuerier,
+        dialect: &dyn SqlDialect,
+        config: &DomainConfig,
+        selection: &TransportSelection,
     ) -> Result<Self> {
         let models = db.get_evt_models().await?;
         // Issue #450 slice D: event-exposed functions fold in BEFORE the
@@ -449,7 +566,7 @@ impl EventArchitecture {
         }
 
         let events = Self::collect_events(db, &models).await?;
-        let channels = Self::collect_channels(&models, dialect);
+        let channels = Self::collect_channels(&models, dialect, selection);
         let domain_channels = Self::collect_domain_channels(db, config, dialect).await?;
         let subscriptions = models
             .iter()
@@ -645,12 +762,28 @@ impl EventArchitecture {
         names
     }
 
-    /// The DSL channels with a persisted transport binding (unbound
-    /// channels were warned once at construction — "channel skipped").
+    /// The DSL channels with a persisted transport binding — pgmq or
+    /// Cloudflare Queues (unbound channels were warned once at construction
+    /// — "channel skipped").
     pub fn bound_channels(&self) -> impl Iterator<Item = &EventChannel> {
         self.channels
             .iter()
+            .filter(|c| c.transport.capabilities().persisted)
+    }
+
+    /// The DSL channels bound to pgmq (the drained queues).
+    pub fn pgmq_channels(&self) -> impl Iterator<Item = &EventChannel> {
+        self.channels
+            .iter()
             .filter(|c| matches!(c.transport, Transport::Pgmq(_)))
+    }
+
+    /// The DSL channels bound to Cloudflare Queues (issue #543).
+    pub fn cf_channels(&self) -> impl Iterator<Item = (&EventChannel, &CfChannel)> {
+        self.channels.iter().filter_map(|c| match &c.transport {
+            Transport::CloudflareQueues(cf) => Some((c, cf)),
+            _ => None,
+        })
     }
 
     /// EVERY pgmq queue in the architecture: the per-domain trigger
@@ -716,17 +849,11 @@ impl EventArchitecture {
         let domain_queues: HashSet<&str> = self
             .domain_channels
             .iter()
-            .filter_map(|dc| match &dc.transport {
-                Transport::Pgmq(pgmq) => Some(pgmq.queue.as_str()),
-                Transport::Unbound => None,
-            })
+            .filter_map(|dc| dc.transport.pgmq_queue())
             .collect();
         let mut queues: Vec<String> = self
-            .bound_channels()
-            .filter_map(|c| match &c.transport {
-                Transport::Pgmq(pgmq) => Some(pgmq.queue.clone()),
-                Transport::Unbound => None,
-            })
+            .pgmq_channels()
+            .filter_map(|c| c.transport.pgmq_queue().map(str::to_string))
             .collect();
         queues.sort();
         queues.dedup();
@@ -805,8 +932,21 @@ impl EventArchitecture {
                 is_primitive: true,
             };
         }
-        // Named type (class/enum/datatype beyond the scalar family):
-        // resolve against the graph's schemas.
+        // A `.mox` datatype (issue #898): datatypes are not graph schemas, so
+        // the ingest records the lowering the mox bridge gives a feature of
+        // that datatype — ONE datatype, ONE Rust type (a datatype typing a
+        // sole `id` feature is `uuid::Uuid`, the column the identity rule
+        // forces).
+        if let Some(datatype) = &field.datatype {
+            return EventFieldDef {
+                name: field.name.clone(),
+                rust_type: datatype.rust_type.clone(),
+                resolved_title,
+                is_primitive: true,
+            };
+        }
+        // Named type (class/enum beyond the scalar family): resolve against
+        // the graph's schemas.
         if let Some(title) = &field.resolved_title
             && let Ok(Some(schema)) = db.get_schema(title).await
         {
@@ -839,6 +979,7 @@ impl EventArchitecture {
     fn collect_channels(
         models: &[codegraph_core::types::EvtModelGraph],
         dialect: &dyn SqlDialect,
+        selection: &TransportSelection,
     ) -> Vec<EventChannel> {
         let mut channel_nodes: Vec<&codegraph_core::types::EvtChannelNode> =
             models.iter().flat_map(|m| m.channels.iter()).collect();
@@ -847,7 +988,7 @@ impl EventArchitecture {
             .into_iter()
             .map(|ch| EventChannel {
                 name: ch.name.clone(),
-                transport: bind_transport(dialect, &ch.name),
+                transport: bind_channel_transport(dialect, selection, &ch.name),
                 publications: ch
                     .publishes
                     .iter()
@@ -891,6 +1032,27 @@ impl EventArchitecture {
                     .collect(),
             })
             .collect())
+    }
+}
+
+/// The DSL channel binding rule: Cloudflare Queues when selected (issue
+/// #543 — no database substrate needed, so it binds on every target),
+/// otherwise [`bind_transport`].
+fn bind_channel_transport(
+    dialect: &dyn SqlDialect,
+    selection: &TransportSelection,
+    name: &str,
+) -> Transport {
+    match selection.transport {
+        EventsTransport::CloudflareQueues => Transport::CloudflareQueues(CfChannel {
+            binding: format!("EVENTS_{}", to_snake_case(name).to_uppercase()),
+            queue_name: format!(
+                "{}-events-{}",
+                codegraph_naming::to_kebab_case(&selection.app_name),
+                codegraph_naming::to_kebab_case(name)
+            ),
+        }),
+        EventsTransport::Pgmq => bind_transport(dialect, name),
     }
 }
 
@@ -1116,6 +1278,7 @@ mod tests {
         EvtEventField {
             name: name.to_string(),
             type_json,
+            datatype: None,
             resolved_title: resolved.map(|t| t.to_string()),
         }
     }
@@ -1404,6 +1567,65 @@ postgres_schema = "trading"
         assert_eq!(arch.bound_channels().count(), 0);
         assert!(arch.channel_queues().is_empty());
         assert!(arch.queue_inventory().is_empty());
+    }
+
+    /// Issue #543: the Cloudflare selection binds every DSL channel to a
+    /// Cloudflare queue (push, not transactional), keeps the per-domain
+    /// trigger channels on pgmq, and keeps CF queues out of the pgmq setup.
+    #[tokio::test]
+    async fn cloudflare_selection_binds_dsl_channels_only() {
+        let db = db_with_channels().await;
+        let selection = TransportSelection {
+            transport: EventsTransport::CloudflareQueues,
+            app_name: "Acme Hr".to_string(),
+        };
+        let arch = EventArchitecture::from_graph_with(
+            &db,
+            &*dialect_for_target(DatabaseTarget::Postgres),
+            &config(),
+            &selection,
+        )
+        .await
+        .expect("architecture builds");
+        assert_eq!(
+            arch.channels[0].transport,
+            Transport::CloudflareQueues(CfChannel {
+                binding: "EVENTS_ORDERS".to_string(),
+                queue_name: "acme-hr-events-orders".to_string(),
+            })
+        );
+        let caps = arch.channels[0].transport.capabilities();
+        assert!(caps.persisted && caps.push && !caps.transactional);
+        assert_eq!(arch.bound_channels().count(), 1, "persisted ⇒ bound");
+        assert_eq!(arch.pgmq_channels().count(), 0);
+        assert_eq!(arch.cf_channels().count(), 1);
+        assert!(
+            arch.domain_channels
+                .iter()
+                .all(|dc| matches!(dc.transport, Transport::Pgmq(_))),
+            "trigger publications stay on pgmq"
+        );
+        assert!(
+            arch.channel_queues().is_empty(),
+            "no pgmq queue for a CF channel"
+        );
+    }
+
+    #[test]
+    fn events_transport_parses_strictly() {
+        assert_eq!(
+            EventsTransport::from_config("pgmq").unwrap(),
+            EventsTransport::Pgmq
+        );
+        assert_eq!(
+            EventsTransport::from_config("cloudflare_queues").unwrap(),
+            EventsTransport::CloudflareQueues
+        );
+        let error = EventsTransport::from_config("sqs").unwrap_err().to_string();
+        assert!(
+            error.contains("unknown events_transport \"sqs\""),
+            "{error}"
+        );
     }
 
     // ── domain channels: trigger-publication parity with the DDL ─────

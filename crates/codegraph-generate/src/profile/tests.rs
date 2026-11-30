@@ -1054,4 +1054,71 @@ generators = ["ddl"]
             "expected events_producer type error, got: {msg}"
         );
     }
+
+    fn events_transport_plan(features: &str) -> crate::error::Result<BuildPlan> {
+        let registry = CapabilityRegistry::new();
+        let toml = format!(
+            r#"
+[profiles.p.meta]
+name = "p"
+version = "1.0.0"
+description = ""
+
+[profiles.p.features]
+{features}
+
+[profiles.p.api]
+generators = ["ddl"]
+"#
+        );
+        let config: ProfilesConfig = toml::from_str(&toml).unwrap();
+        let resolved = resolve_profile(&config.profiles["p"], None).unwrap();
+        BuildPlan::from_profile(&resolved, &registry)
+    }
+
+    /// Issue #543: `events_transport` is strict (unknown = config error),
+    /// Cloudflare Queues need the workers topology, and the two pgmq-keyed
+    /// features refuse the combination by name.
+    #[test]
+    fn events_transport_feature_is_strict_and_workers_only() {
+        let workers = "deployment_topology = \"workers\"\npersistence_provider = \"cornucopia\"";
+        let plan = events_transport_plan(&format!(
+            "{workers}\nevents_transport = \"cloudflare_queues\""
+        ))
+        .expect("CF under workers parses");
+        assert_eq!(
+            plan.events_transport,
+            crate::events::EventsTransport::CloudflareQueues
+        );
+        assert_eq!(
+            events_transport_plan("").unwrap().events_transport,
+            crate::events::EventsTransport::Pgmq,
+            "default is pgmq (byte-identical)"
+        );
+
+        let unknown = events_transport_plan("events_transport = \"sqs\"")
+            .unwrap_err()
+            .to_string();
+        assert!(unknown.contains("unknown events_transport"), "{unknown}");
+
+        let monolith = events_transport_plan("events_transport = \"cloudflare_queues\"")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            monolith.contains("requires deployment_topology = \"workers\""),
+            "{monolith}"
+        );
+
+        for flag in ["event_idempotency", "event_archive"] {
+            let error = events_transport_plan(&format!(
+                "{workers}\nevents_transport = \"cloudflare_queues\"\n{flag} = true"
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains(&format!("does not support {flag} = true")),
+                "{error}"
+            );
+        }
+    }
 }

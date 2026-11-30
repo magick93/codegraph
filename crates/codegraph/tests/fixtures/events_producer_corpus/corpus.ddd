@@ -51,6 +51,18 @@ application Corpus {
 
             start => JobRepository.save emits JobStarted transition Start;
             mislabel => JobRepository.save emits JobMislabelled;
+            relabel(String label) emits JobRelabelled throws NotFound => JobRepository {
+                let job = self.findById("current") else error NotFound("Job", "current");
+                job.label = label;
+                let saved = self.save(job);
+            }
+            relabelTwice(String label) emits JobRelabelledTwice throws NotFound => JobRepository {
+                let job = self.findById("current") else error NotFound("Job", "current");
+                job.label = label;
+                let first = self.save(job);
+                job.attempts = 2;
+                let second = self.save(job);
+            }
         }
     }
 }

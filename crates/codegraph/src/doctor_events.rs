@@ -31,6 +31,7 @@ pub(crate) fn producer_lines(
     config: Option<&DomainConfig>,
     cross: &UnionGather,
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
+    events_transport: codegraph_generate::events::EventsTransport,
 ) -> Vec<String> {
     if !has_bound_emits(cross) {
         return Vec::new();
@@ -59,7 +60,15 @@ pub(crate) fn producer_lines(
     let config = config.clone();
 
     std::thread::spawn(move || {
-        match analyze(mox_paths, ddd, evt, config, classifier, database_target) {
+        match analyze(
+            mox_paths,
+            ddd,
+            evt,
+            config,
+            classifier,
+            database_target,
+            events_transport,
+        ) {
             Ok(lines) => lines,
             Err(reason) => vec![format!(
                 "INFO events producer — analysis skipped ({reason})"
@@ -107,6 +116,7 @@ fn analyze(
     config: DomainConfig,
     classifier: Option<PathBuf>,
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
+    events_transport: codegraph_generate::events::EventsTransport,
 ) -> Result<Vec<String>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -178,11 +188,15 @@ fn analyze(
             .map_err(|e| e.to_string())?;
         }
 
-        let report = codegraph_generate::events::producer::plan_for_graph(
+        let report = codegraph_generate::events::producer::plan_for_graph_with(
             backend.querier(),
             &config,
             false,
             database_target,
+            codegraph_generate::events::TransportSelection {
+                transport: events_transport,
+                app_name: String::new(),
+            },
         )
         .await?;
         let mut lines = Vec::with_capacity(report.refusals.len() + report.warnings.len());
@@ -206,9 +220,31 @@ pub fn producer_diagnostics(
     config: &DomainConfig,
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
 ) -> Vec<String> {
+    producer_diagnostics_with(
+        args,
+        config,
+        database_target,
+        codegraph_generate::events::EventsTransport::default(),
+    )
+}
+
+/// [`producer_diagnostics`] with the DSL channel substrate (issue #543).
+#[must_use]
+pub fn producer_diagnostics_with(
+    args: &crate::init::commands::DoctorArgs,
+    config: &DomainConfig,
+    database_target: codegraph_generate::db::dialect::DatabaseTarget,
+    events_transport: codegraph_generate::events::EventsTransport,
+) -> Vec<String> {
     let (cross, _) =
         crate::doctor_graph::gather_cross_surface(&args.ddd_files, &args.evt_files, &[], &[]);
-    producer_lines(args, Some(config), &cross, database_target)
+    producer_lines(
+        args,
+        Some(config),
+        &cross,
+        database_target,
+        events_transport,
+    )
 }
 
 /// Print the producer lines and return how many are WARNs (the doctor
@@ -219,8 +255,9 @@ pub(crate) fn report(
     config: Option<&DomainConfig>,
     cross: &UnionGather,
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
+    events_transport: codegraph_generate::events::EventsTransport,
 ) -> usize {
-    let lines = producer_lines(args, config, cross, database_target);
+    let lines = producer_lines(args, config, cross, database_target, events_transport);
     for line in &lines {
         println!("{line}");
     }
@@ -244,6 +281,9 @@ pub(crate) fn report_for_run(
         cross,
         build_plan
             .map(|plan| plan.database_target())
+            .unwrap_or_default(),
+        build_plan
+            .map(|plan| plan.events_transport)
             .unwrap_or_default(),
     )
 }

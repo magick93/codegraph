@@ -260,6 +260,7 @@ pub(crate) async fn build_generator_context<'a>(
             config,
             workers_topology,
             project.database.database_target,
+            crate::events::TransportSelection::from_project(project),
         )
         .await
     } else {

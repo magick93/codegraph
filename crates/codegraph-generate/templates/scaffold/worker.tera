@@ -349,7 +349,66 @@ mod worker_impl {
         Ok(())
     }
 {% endif %}
-{% if has_webhooks %}
+{% if cf_event_consumers %}
+
+    /// Cloudflare Queues consumer (issue #543). worker-rs gives a worker ONE
+    /// queue entry point, so the batch's queue name decides the message
+    /// shape: an event queue carries event envelopes, dispatched to the
+    /// registered consumers (ack when every consumer succeeds, retry
+    /// otherwise — the queue's `max_retries` + dead-letter queue replace the
+    /// pgmq visibility timeout){% if has_webhooks %}; the webhook queue carries
+    /// delivery jobs{% endif %}.
+    #[event(queue)]
+    async fn queue(
+        message_batch: MessageBatch<serde_json::Value>,
+        env: Env,
+        _ctx: Context,
+    ) -> Result<()> {
+{% if observability %}
+        observability::init();
+{% endif %}
+        let state = app_state_from_env(&env).await?;
+        let queue_name = message_batch.queue();
+        let is_event_queue = [{% for queue in cf_event_consumers %}"{{ queue.queue_name }}", {% endfor %}]
+            .contains(&queue_name.as_str());
+        for message in message_batch.iter() {
+            let Ok(msg) = message else {
+                continue;
+            };
+            let body = msg.body().clone();
+            if is_event_queue {
+                let outcomes =
+                    crate::events::consumers::dispatch_registered(&*state.client_source, body)
+                        .await;
+                if outcomes.iter().all(|outcome| outcome.ok) {
+                    msg.ack();
+                } else {
+                    tracing::warn!(queue = %queue_name, "event dispatch failed; queued for retry");
+                    msg.retry();
+                }
+                continue;
+            }
+{% if has_webhooks %}            let job: crate::webhook_dispatch::DeliveryJob = match serde_json::from_value(body) {
+                Ok(job) => job,
+                Err(e) => {
+                    tracing::warn!(error = %e, "undecodable webhook delivery job; dropped");
+                    msg.ack();
+                    continue;
+                }
+            };
+            match crate::webhook_dispatch::deliver_job(&state, &job).await {
+                Ok(()) => msg.ack(),
+                Err(e) => {
+                    tracing::warn!(error = %e, delivery_id = %job.delivery_id, "webhook delivery failed; queued for retry");
+                    msg.retry();
+                }
+            }
+{% else %}            tracing::warn!(queue = %queue_name, "message from an unknown queue; dropped");
+            msg.ack();
+{% endif %}        }
+        Ok(())
+    }
+{% elif has_webhooks %}
 
     /// Cloudflare Queues consumer for webhook delivery jobs.
     ///

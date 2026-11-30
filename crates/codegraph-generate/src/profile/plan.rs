@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::db::dialect::DatabaseTarget;
 use crate::error::{Error, Result};
-use crate::events::EnvelopeVariant;
+use crate::events::{EnvelopeVariant, EventsTransport};
 
 use super::api_key_authz::ApiKeyAuthz;
 use super::capabilities::{CapabilityRegistry, GeneratorKind};
@@ -67,6 +67,9 @@ pub struct BuildPlan {
     /// domain-event triggers, with the drains + webhook POST speaking both
     /// shapes. Unknown values are a hard configuration error.
     pub event_envelope: EnvelopeVariant,
+    /// The DSL channel substrate (issue #543): pgmq (default) or Cloudflare
+    /// Queues (workers topology only).
+    pub events_transport: EventsTransport,
     /// API-key authorization modes (issue #635): `api_key_mode`,
     /// `unmodified_grants`, `session_kind_planes`. Default = today's
     /// bypass semantics, byte-identical. Unknown / reserved values are
@@ -295,6 +298,18 @@ impl BuildPlan {
             None => EnvelopeVariant::default(),
         };
 
+        // The DSL channel substrate (issue #543; default pgmq =
+        // byte-identical). Strict like event_envelope.
+        let events_transport = match profile.features.get("events_transport") {
+            Some(v) => {
+                let s = v.as_str().ok_or_else(|| {
+                    Error::Config("feature \"events_transport\" must be a string".to_string())
+                })?;
+                EventsTransport::from_config(s)?
+            }
+            None => EventsTransport::default(),
+        };
+
         // API-key authorization modes (issue #635).
         let api_key_authz = ApiKeyAuthz::from_features(&profile.features)?;
 
@@ -323,6 +338,35 @@ impl BuildPlan {
             })?,
             None => false,
         };
+
+        // Cloudflare Queues are a Workers binding (issue #543): there is no
+        // Cloudflare Queue outside a Worker, and the consumption shape is the
+        // worker's `#[event(queue)]` entry point.
+        if events_transport == EventsTransport::CloudflareQueues {
+            if deployment_topology != DeploymentTopology::Workers {
+                return Err(Error::Config(
+                    "events_transport = \"cloudflare_queues\" requires \
+                     deployment_topology = \"workers\" (a Cloudflare Queue is a Worker \
+                     binding)"
+                        .to_string(),
+                ));
+            }
+            // Both key on the pgmq `msg_id` the drain reads — a Cloudflare
+            // Queue message has none. A recorded v1 deferral, never a silent
+            // no-op.
+            for (flag, on) in [
+                ("event_idempotency", event_idempotency),
+                ("event_archive", event_archive),
+            ] {
+                if on {
+                    return Err(Error::Config(format!(
+                        "events_transport = \"cloudflare_queues\" does not support \
+                         {flag} = true yet: the ledger keys on the pgmq message id, which a \
+                         Cloudflare Queue message does not carry"
+                    )));
+                }
+            }
+        }
 
         // Topology × provider rule: the workers scaffold emits per-domain
         // Cloudflare Worker crates whose wasm32 slice cannot link SeaORM
@@ -479,6 +523,7 @@ impl BuildPlan {
             deployment_topology,
             dependency_strategy,
             event_envelope,
+            events_transport,
             api_key_authz,
             event_idempotency,
             event_archive,
@@ -551,6 +596,7 @@ impl BuildPlan {
             deployment_topology: DeploymentTopology::default(),
             dependency_strategy: DependencyStrategy::default(),
             event_envelope: EnvelopeVariant::default(),
+            events_transport: EventsTransport::default(),
             api_key_authz: ApiKeyAuthz::default(),
             event_idempotency: false,
             event_archive: false,
