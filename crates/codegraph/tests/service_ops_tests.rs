@@ -3226,6 +3226,24 @@ async fn api_key_mode_matrix() {
             owner_holds_unmodified: false,
             unreachable: &["ApprovePayRun"],
         },
+        // Issue #857 slice 2: `delegated` keys carry their creator's role —
+        // no agent arm, no bypass, nothing key-specific pinned.
+        Case {
+            mode: ApiKeyMode::Delegated,
+            unmodified: Any,
+            key_denied: &[],
+            owner_holds_unmodified: true,
+            unreachable: &[],
+        },
+        // `per_key`: agent-stamped keys are agent principals (the agent arm),
+        // human-stamped keys are delegated.
+        Case {
+            mode: ApiKeyMode::PerKey,
+            unmodified: Any,
+            key_denied: &["approve", "reverse", "purge"],
+            owner_holds_unmodified: true,
+            unreachable: &["ApprovePayRun"],
+        },
     ];
 
     for case in &cases {
@@ -3233,6 +3251,7 @@ async fn api_key_mode_matrix() {
         let authz = ApiKeyAuthz {
             mode: case.mode,
             unmodified_grants: case.unmodified,
+            rls_plane: false,
         };
         let fixture = write_fixture_in("service_ops_mode_matrix", PAYROLL_DDD);
         fs::write(&fixture.actor, fixture::KIND_POLICY_ACTOR).unwrap();
@@ -3265,13 +3284,14 @@ async fn api_key_mode_matrix() {
         .await
         .unwrap();
         assert!(!report.has_errors(), "{label}: {report:?}");
-        let agent = case.mode == ApiKeyMode::Agent;
+        let agent = case.mode.has_agent_keys();
+        let bypass = case.mode.keys_bypass();
 
         // ── handler ──
         let handler = read(&out.path().join("src/api/payroll/pay_run_handler.rs"));
         assert_eq!(
             handler.contains(r#"if role == "api_key""#),
-            !agent,
+            bypass,
             "{label}: the bypass exists exactly in bypass mode"
         );
         let approve = authorize_fn(&handler, "approve");
@@ -3315,11 +3335,20 @@ async fn api_key_mode_matrix() {
         // ── session bundle + DB role gate ──
         assert_eq!(
             !files_containing(out.path(), "app.session_kind").is_empty(),
-            agent,
-            "{label}: app.session_kind exists exactly in agent mode"
+            !bypass,
+            "{label}: app.session_kind exists exactly outside bypass mode"
         );
         let rbac = files_containing(out.path(), "FUNCTION public.role_at_least");
-        assert_eq!(rbac[0].1.contains("v_role = 'api_key'"), !agent, "{label}");
+        assert_eq!(rbac[0].1.contains("v_role = 'api_key'"), bypass, "{label}");
+        // Issue #857: the key-kind migration exists exactly for the modes
+        // with delegated keys.
+        assert_eq!(
+            out.path()
+                .join("migrations/0004_api_key_kinds.sql")
+                .exists(),
+            case.mode.has_delegated_keys(),
+            "{label}: 0004_api_key_kinds.sql"
+        );
 
         // ── run-path warning ──
         let config = codegraph_config::config::parse_domain_config(&fixture.config).unwrap();
@@ -3342,6 +3371,11 @@ async fn api_key_mode_matrix() {
                 .filter(|cap| warnings.iter().any(|w| w.contains(&format!("`{cap}`"))))
                 .collect();
             assert_eq!(named, case.unreachable, "{label}: {warnings:?}");
+        } else if case.mode == ApiKeyMode::Delegated {
+            assert!(
+                warnings.iter().any(|w| w.contains("a delegated API key")),
+                "{label}: {warnings:?}"
+            );
         } else {
             // Bypass warns exactly when some human arm carries a gate keys
             // skip — here the owner's never_both conflict on approve.

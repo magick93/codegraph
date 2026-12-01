@@ -189,6 +189,7 @@ fn policy_fixture() -> PolicySurface {
             "ApprovePayRun".to_string(),
         ]],
         agent_mode: false,
+        key_bypass: true,
     }
 }
 
@@ -1693,6 +1694,7 @@ fn authz(mode: crate::profile::ApiKeyMode, unmodified: &str) -> crate::profile::
             "agent" => GrantSessionKind::Agent,
             _ => GrantSessionKind::Any,
         },
+        rls_plane: false,
     }
 }
 

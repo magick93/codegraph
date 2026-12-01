@@ -87,7 +87,15 @@ struct VerifyResult {
     #[serde(default)]
     scopes: Option<serde_json::Value>,
     error: Option<String>,
-}
+{% if project.api_key_mode == "delegated" or project.api_key_mode == "per_key" %}    /// Issue #857: the key's kind (`agent` | `human`), its creator, and the
+    /// creator's CURRENT org role (`verify_api_key_context`).
+    #[serde(default)]
+    session_kind: Option<String>,
+    #[serde(default)]
+    created_by: Option<Uuid>,
+    #[serde(default)]
+    creator_role: Option<String>,
+{% endif %}}
 
 // Fields exist for serde deserialization; expiry/audience are validated by
 // jsonwebtoken via Validation config, not by reading these fields.
@@ -169,7 +177,7 @@ async fn verify_api_key(db: &sea_orm::DatabaseConnection, token: &str) -> Result
     let result = db
         .query_one_raw(Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
-            "SELECT public.verify_api_key($1) as result",
+            "SELECT public.{% if project.api_key_mode == "delegated" or project.api_key_mode == "per_key" %}verify_api_key_context{% else %}verify_api_key{% endif %}($1) as result",
             [token.to_string().into()],
         ))
         .await
@@ -192,16 +200,39 @@ async fn verify_api_key(db: &sea_orm::DatabaseConnection, token: &str) -> Result
     let api_key_id = verify.api_key_id.ok_or_else(|| reject_unauthorized("Missing api_key_id"))?;
     let organization_id = verify.organization_id.ok_or_else(|| reject_unauthorized("Missing organization_id"))?;
 
+{% if project.api_key_mode == "delegated" or project.api_key_mode == "per_key" %}    // Issue #857: a delegated key acts as the user who minted it — the
+    // creator's CURRENT org role, a human session. A key with no creator (or
+    // a creator who left the organization) is refused, never downgraded.
+    let delegated = {% if project.api_key_mode == "delegated" %}true{% else %}verify.session_kind.as_deref() == Some("human"){% endif %};
+    let (user_id, role) = if delegated {
+        let creator = verify.created_by.ok_or_else(|| {
+            reject_unauthorized(
+                "API key has no delegating user: mint it as a signed-in user (api_key_mode = \"{{ project.api_key_mode }}\")",
+            )
+        })?;
+        let role = verify.creator_role.clone().ok_or_else(|| {
+            reject_unauthorized("API key's creator is no longer a member of the organization")
+        })?;
+        (creator, role)
+    } else {
+        (Uuid::nil(), "api_key".to_string())
+    };
+
     Ok(AuthInfo {
         organization_id,
         api_key_id,
+        user_id,
+{% else %}    Ok(AuthInfo {
+        organization_id,
+        api_key_id,
         user_id: Uuid::nil(),
-        auth_mode: AuthMode::ApiKey {
+{% endif %}        auth_mode: AuthMode::ApiKey {
             api_key_id,
             raw_key: token.to_string(),
         },
-        role: "api_key".to_string(),
-        // Scopes arrive as raw JSONB (string model or legacy wildcard
+{% if project.api_key_mode == "delegated" or project.api_key_mode == "per_key" %}        role,
+{% else %}        role: "api_key".to_string(),
+{% endif %}        // Scopes arrive as raw JSONB (string model or legacy wildcard
         // objects) — parsed by the scope module's shared helper.
         scopes: parse_scopes(
             verify.scopes.unwrap_or(serde_json::Value::Array(vec![])),

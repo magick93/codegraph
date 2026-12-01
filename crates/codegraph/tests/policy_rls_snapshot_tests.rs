@@ -464,3 +464,85 @@ async fn postgres_schema_divergence_still_qualifies_with_the_domain_key() {
         content
     );
 }
+
+/// Issue #857 slice 3: with `session_kind_planes = ["handler", "rls"]` a
+/// kind-scoped permit gets its OWN policy carrying the session-kind
+/// predicate, so a capability split across kinds never widens to the other
+/// kind. Kind-less grants render exactly as before.
+#[tokio::test]
+async fn rls_plane_emits_one_policy_per_capability_and_kind() {
+    use codegraph_core::types::GrantSessionKind;
+    let kinded = |actor: &str, cap: &str, kind: GrantSessionKind| GrantEdge {
+        session_kind: kind,
+        ..grant(actor, cap, "permit", None)
+    };
+    let model = policy(
+        vec![
+            actor("Recruiter", Some("human"), None),
+            actor("Screener", Some("agent"), None),
+        ],
+        vec![
+            capability("ReviewCandidate", "CandidateType"),
+            capability("ArchiveCandidate", "CandidateType"),
+        ],
+        vec![
+            kinded("Recruiter", "ReviewCandidate", GrantSessionKind::Human),
+            kinded("Screener", "ReviewCandidate", GrantSessionKind::Agent),
+            grant("Recruiter", "ArchiveCandidate", "permit", None),
+        ],
+    );
+    let tera = codegraph::generate::template_engine::create_tera(Path::new("")).unwrap();
+    let generator = PolicyRlsGenerator::new(Path::new("/tmp/policy-rls-test"))
+        .with_dialect(dialect_for_target(DatabaseTarget::Postgres));
+    let empty: Vec<codegraph::generate::GenerationEntry> = vec![];
+
+    let render = |rls: bool| {
+        let engine = engine_with_candidate();
+        let model = model.clone();
+        let tera = &tera;
+        let generator = &generator;
+        let empty = &empty;
+        async move {
+            engine.ingest_actor_policy(&model).await.unwrap();
+            let mut project = ProjectConfig::default();
+            project.codegen.session_kind_rls = rls;
+            let files = generator
+                .generate(&engine, &domain_config(), empty, tera, &project)
+                .await
+                .unwrap();
+            files[0].content.clone()
+        }
+    };
+
+    let on = render(true).await;
+    assert!(
+        on.contains(r#"CREATE POLICY "policy_review_candidate_human""#),
+        "{on}"
+    );
+    assert!(
+        on.contains(r#"CREATE POLICY "policy_review_candidate_agent""#),
+        "{on}"
+    );
+    assert!(
+        on.contains("(true AND current_setting('app.session_kind', true) = 'human')"),
+        "human-only predicate: {on}"
+    );
+    assert!(
+        on.contains("(true AND current_setting('app.session_kind', true) = 'agent')"),
+        "agent-only predicate: {on}"
+    );
+    // A kind-less grant keeps its pre-#857 policy, unpredicated.
+    assert!(
+        on.contains(r#"CREATE POLICY "policy_archive_candidate""#),
+        "{on}"
+    );
+    assert!(!on.contains(r#""policy_review_candidate" ON"#), "{on}");
+
+    // Without the plane the modifiers are ignored: the pre-#857 output.
+    let off = render(false).await;
+    assert!(
+        off.contains(r#"CREATE POLICY "policy_review_candidate" ON"#),
+        "{off}"
+    );
+    assert!(!off.contains("app.session_kind"), "{off}");
+}
