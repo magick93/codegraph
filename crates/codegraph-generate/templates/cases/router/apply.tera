@@ -44,7 +44,9 @@ fn apply(
     stamp: CaseStamp,
     action: CaseAction,
 ) -> Result<CaseInstance, AppError> {
-    let (service, repository) = ctx.executing_service(case, Some(stamp))?;
+    // The instance acts on the definition it is pinned to (issue #881).
+    let pinned = ctx.pinned(&authorized)?;
+    let (service, repository) = ctx.executing_service(case, pinned.as_deref(), Some(stamp))?;
     let expected = authorized.history().len() as u64;
     let mut instance = authorized;
     service

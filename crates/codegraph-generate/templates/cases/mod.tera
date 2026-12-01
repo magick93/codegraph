@@ -13,7 +13,10 @@
 // case/milestone emissions.
 pub mod events;
 pub mod executor;
-mod operations;
+{% if has_migrations %}// Declared case migrations (issue #881): the write-once hooks mapping a
+// pinned instance's plan items onto a newer definition.
+pub mod migrations;
+{% endif %}mod operations;
 mod outbox;
 mod repository;
 // The case API (issue #874, epic #872 C2): the authorization seam, the
@@ -47,20 +50,87 @@ pub struct EmbeddedDefinition {
     /// Case name, as declared in the `.cmmn` artifact.
     pub name: &'static str,
     /// FNV-1a 64-bit content hash of `definition_json` — the definition
-    /// version every stored instance records.
+    /// version every stored instance records (and stays pinned to).
     pub version: &'static str,
+    /// The `version "X.Y.Z"` the case declared, as written (issue #881).
+    pub release: Option<&'static str>,
+    /// The case's LATEST deployed definition: new instances start on it.
+    /// Every other version stays embedded for the instances pinned to it.
+    pub latest: bool,
+    /// The static-surface key the version's authz specs, Cedar resources
+    /// and task bindings are generated under: the case name for the latest,
+    /// `{case}:{hash}` for an older version (issue #881 review H2).
+    pub surface: &'static str,
     /// The engine-ready `CaseDefinition` JSON.
     pub definition_json: &'static str,
 }
 
-/// Every embedded definition, in declaration order.
+/// Every embedded definition: per case (declaration order), every deployed
+/// version oldest first — the committed `cases.lock.json` records them.
 pub const DEFINITIONS: &[EmbeddedDefinition] = &[
 {% for entry in entries %}    EmbeddedDefinition {
         name: "{{ entry.name }}",
         version: "{{ entry.version }}",
-        definition_json: include_str!("definitions/{{ entry.stem }}.json"),
+        release: {% if entry.release %}Some("{{ entry.release }}"){% else %}None{% endif %},
+        latest: {{ entry.latest }},
+        surface: "{{ entry.surface }}",
+        definition_json: include_str!("definitions/{{ entry.file }}.json"),
     },
 {% endfor %}];
+
+/// The latest deployed definition of `case`.
+pub fn latest_definition(case: &str) -> Option<&'static EmbeddedDefinition> {
+    DEFINITIONS
+        .iter()
+        .find(|definition| definition.name == case && definition.latest)
+}
+
+/// The definition an INSTANCE of `case` is served by, from its stored pin
+/// (issue #881): the pinned version, or — for a store recording no pin —
+/// the case's only deployed version. A missing pin for a case with several
+/// deployed versions is [`CaseRuntimeError::Unpinned`], never a silent
+/// fallback to the latest; a pin no embedded version carries is
+/// [`CaseRuntimeError::UnknownVersion`].
+pub fn pinned_definition(
+    case: &str,
+    pinned: Option<&str>,
+) -> Result<&'static EmbeddedDefinition, CaseRuntimeError> {
+    match pinned {
+        Some(version) => definition_at(case, version).ok_or_else(|| {
+            if latest_definition(case).is_some() {
+                CaseRuntimeError::UnknownVersion {
+                    case: case.to_string(),
+                    version: version.to_string(),
+                }
+            } else {
+                CaseRuntimeError::UnknownCase {
+                    case: case.to_string(),
+                    known: KNOWN_CASES,
+                }
+            }
+        }),
+        None => {
+            let deployed = DEFINITIONS.iter().filter(|d| d.name == case).count();
+            if deployed > 1 {
+                return Err(CaseRuntimeError::Unpinned {
+                    case: case.to_string(),
+                    deployed,
+                });
+            }
+            latest_definition(case).ok_or_else(|| CaseRuntimeError::UnknownCase {
+                case: case.to_string(),
+                known: KNOWN_CASES,
+            })
+        }
+    }
+}
+
+/// The deployed definition of `case` at `version` (its content hash).
+pub fn definition_at(case: &str, version: &str) -> Option<&'static EmbeddedDefinition> {
+    DEFINITIONS
+        .iter()
+        .find(|definition| definition.name == case && definition.version == version)
+}
 
 /// A failure raised by the case runtime.
 #[derive(Debug, thiserror::Error)]
@@ -82,6 +152,27 @@ pub enum CaseRuntimeError {
         /// The engine's refusal.
         #[source]
         source: cmmn_engine::EngineError,
+    },
+    /// An instance is pinned to a definition version no longer embedded
+    /// (issue #881: every deployed version stays in `cases.lock.json`).
+    #[error("case '{case}' has no embedded definition version '{version}'")]
+    UnknownVersion {
+        /// The case name.
+        case: String,
+        /// The pinned version.
+        version: String,
+    },
+    /// The store records no definition pin for an instance of a case with
+    /// several deployed versions (issue #881) — which engine and surface
+    /// serve it is unknowable.
+    #[error(
+        "case '{case}' has {deployed} deployed definition versions but the store records no pin for this instance"
+    )]
+    Unpinned {
+        /// The case name.
+        case: String,
+        /// How many versions are embedded.
+        deployed: usize,
     },
     /// The case is not embedded.
     #[error("case '{case}' is not embedded — one of: {known}")]
@@ -105,10 +196,12 @@ pub enum CaseRuntimeError {
     Store(String),
 }
 
-/// The embedded case runtime: one validated engine per case plus the
-/// Postgres store every operation persists through.
+/// The embedded case runtime: one validated engine per deployed case
+/// definition VERSION (issue #881 — a running instance stays on the
+/// definition it started on) plus the Postgres store every operation
+/// persists through.
 pub struct CaseRuntime {
-    engines: BTreeMap<&'static str, CaseEngine>,
+    engines: BTreeMap<(&'static str, &'static str), CaseEngine>,
     /// The store's connection pool, shared by every org-scoped repository
     /// (sized by `CASE_DB_POOL_SIZE`, filled lazily).
     pool: Arc<pool::CasePool>,
@@ -136,7 +229,7 @@ impl CaseRuntime {
                 case: definition.name,
                 source,
             })?;
-            engines.insert(definition.name, engine);
+            engines.insert((definition.name, definition.version), engine);
         }
         let timer_index = Arc::new(timers::TimerIndex::new(&engines));
         Ok(Self {
@@ -151,30 +244,78 @@ impl CaseRuntime {
         DEFINITIONS
     }
 
-    /// The content-hash version of an embedded case.
+    /// The content-hash version NEW instances of an embedded case start on
+    /// (its latest deployed definition).
     pub fn definition_version(&self, case: &str) -> Option<&'static str> {
-        DEFINITIONS
-            .iter()
-            .find(|definition| definition.name == case)
-            .map(|definition| definition.version)
+        latest_definition(case).map(|definition| definition.version)
     }
 
-    /// The case's engine with its task executors registered over `buffer`
-    /// (issue #875): service/decision tasks launch into the buffer, which
-    /// the store's save writes as outbox rows.
+    /// The latest deployed definition of `case`.
+    pub fn latest_definition(&self, case: &str) -> Option<&'static EmbeddedDefinition> {
+        latest_definition(case)
+    }
+
+    /// The case's LATEST engine with its task executors registered over
+    /// `buffer` (issue #875): service/decision tasks launch into the
+    /// buffer, which the store's save writes as outbox rows.
     fn executing_engine(
         &self,
         case: &str,
         buffer: Arc<executor::DispatchBuffer>,
     ) -> Result<CaseEngine, CaseRuntimeError> {
-        let (name, engine) =
-            self.engines
-                .get_key_value(case)
-                .ok_or_else(|| CaseRuntimeError::UnknownCase {
-                    case: case.to_string(),
-                    known: KNOWN_CASES,
-                })?;
-        Ok(executor::with_task_executors(engine.clone(), name, buffer))
+        self.executing_engine_at(case, None, buffer)
+    }
+
+    /// [`Self::executing_engine`] at an instance's pinned definition
+    /// `version` (issue #881); `None` = the latest.
+    pub(crate) fn executing_engine_at(
+        &self,
+        case: &str,
+        version: Option<&str>,
+        buffer: Arc<executor::DispatchBuffer>,
+    ) -> Result<CaseEngine, CaseRuntimeError> {
+        let definition = match version {
+            None => latest_definition(case),
+            Some(version) => definition_at(case, version),
+        };
+        let definition = definition.ok_or_else(|| match version {
+            Some(version) if latest_definition(case).is_some() => CaseRuntimeError::UnknownVersion {
+                case: case.to_string(),
+                version: version.to_string(),
+            },
+            _ => CaseRuntimeError::UnknownCase {
+                case: case.to_string(),
+                known: KNOWN_CASES,
+            },
+        })?;
+        let engine = self
+            .engines
+            .get(&(definition.name, definition.version))
+            .ok_or_else(|| CaseRuntimeError::UnknownCase {
+                case: case.to_string(),
+                known: KNOWN_CASES,
+            })?;
+        Ok(executor::with_task_executors(
+            engine.clone(),
+            definition.name,
+            definition.surface,
+            buffer,
+        ))
+    }
+
+    /// The definition version a stored instance is pinned to (`None` = no
+    /// such instance).
+    pub async fn pinned_version(
+        &self,
+        organization_id: uuid::Uuid,
+        case_id: &CaseId,
+    ) -> Result<Option<String>, CaseRuntimeError> {
+        let repository = self.repository(organization_id);
+        let case_id = case_id.clone();
+        tokio::task::spawn_blocking(move || repository.pinned_version(&case_id))
+            .await
+            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| CaseRuntimeError::Store(error.to_string()))
     }
 
     /// A store scoped to `organization_id` (the tenancy column plus the
@@ -197,6 +338,17 @@ impl CaseRuntime {
         self.service_with_dispatch(case, repository, Arc::default())
     }
 
+    /// [`Self::service_with`] at a deployed definition `version` (issue
+    /// #881): the engine an instance pinned to that version runs on.
+    pub fn service_at(
+        &self,
+        case: &str,
+        version: &str,
+        repository: Arc<dyn CaseRepository>,
+    ) -> Result<CaseService, CaseRuntimeError> {
+        self.service_with_dispatch_at(case, Some(version), repository, Arc::default())
+    }
+
     /// [`Self::service_with`] whose task executors launch into `buffer`
     /// (issue #875) — the caller drains it (the Postgres store writes it as
     /// outbox rows; an in-memory test reads it directly).
@@ -206,200 +358,46 @@ impl CaseRuntime {
         repository: Arc<dyn CaseRepository>,
         buffer: Arc<executor::DispatchBuffer>,
     ) -> Result<CaseService, CaseRuntimeError> {
-        let engine = self.executing_engine(case, buffer)?;
+        self.service_with_dispatch_at(case, None, repository, buffer)
+    }
+
+    /// [`Self::service_with_dispatch`] at a pinned definition `version`
+    /// (`None` = the latest).
+    pub fn service_with_dispatch_at(
+        &self,
+        case: &str,
+        version: Option<&str>,
+        repository: Arc<dyn CaseRepository>,
+        buffer: Arc<executor::DispatchBuffer>,
+    ) -> Result<CaseService, CaseRuntimeError> {
+        let engine = self.executing_engine_at(case, version, buffer)?;
         Ok(CaseService::new(engine, repository))
     }
 
-    /// Settle a launched task over ANY repository (issue #875, see
-    /// [`executor::settle_retrying`]): tasks the completion launches go to
-    /// `buffer`; a compare-and-swap conflict reloads and re-applies `outcome`.
-    pub fn settle_with(
-        &self,
-        case: &str,
-        repository: &dyn CaseRepository,
-        buffer: Arc<executor::DispatchBuffer>,
-        case_id: &CaseId,
-        instance: &cmmn_core::ids::PlanItemInstanceId,
-        outcome: impl Fn(&CaseInstance) -> executor::TaskOutcome,
-    ) -> Result<executor::Settlement, CaseRuntimeError> {
-        let engine = self.executing_engine(case, Arc::clone(&buffer))?;
-        executor::settle_retrying(
-            &engine,
-            repository,
-            &buffer,
-            case_id,
-            instance,
-            outcome,
-            Utc::now(),
-        )
-        .map_err(CaseRuntimeError::Service)
-    }
-
-    /// Settle a launched task over ANY [`store::CaseStore`], stamping the
-    /// save with the task's LAUNCHER ([`dispatch::settle_stamp`]): a task the
-    /// completion activates records the same launcher, so a chained task runs
-    /// as the principal of the chain (the system session only when no
-    /// launcher exists anywhere in it, #877). The dispatcher's
-    /// [`Self::settle_task`] is this over the Postgres store.
-    pub fn settle_on_store(
-        &self,
-        store: &dyn store::CaseStore,
-        organization_id: uuid::Uuid,
-        case: &str,
-        case_id: &CaseId,
-        instance: &cmmn_core::ids::PlanItemInstanceId,
-        launcher: Option<&executor::TaskLauncher>,
-        outcome: impl Fn(&CaseInstance) -> executor::TaskOutcome,
-    ) -> Result<executor::Settlement, CaseRuntimeError> {
-        let buffer: Arc<executor::DispatchBuffer> = Arc::default();
-        let engine = self.executing_engine(case, Arc::clone(&buffer))?;
-        let repository = store.executing_repository(
-            organization_id,
-            Some(dispatch::settle_stamp(launcher)),
-            Arc::clone(&buffer),
-        );
-        executor::settle_retrying(
-            &engine,
-            repository.as_ref(),
-            &buffer,
-            case_id,
-            instance,
-            outcome,
-            Utc::now(),
-        )
-        .map_err(CaseRuntimeError::Service)
-    }
-
-    /// Settle a launched task against the org-scoped Postgres store, in its
-    /// own transaction (the dispatcher's settle step).
-    pub async fn settle_task(
-        &self,
-        organization_id: uuid::Uuid,
-        case: &str,
-        case_id: CaseId,
-        instance: cmmn_core::ids::PlanItemInstanceId,
-        launcher: Option<executor::TaskLauncher>,
-        outcome: impl Fn(&CaseInstance) -> executor::TaskOutcome + Send + 'static,
-    ) -> Result<executor::Settlement, CaseRuntimeError> {
-        let buffer: Arc<executor::DispatchBuffer> = Arc::default();
-        let engine = self.executing_engine(case, Arc::clone(&buffer))?;
-        // Stamped with the task's launcher (#875 review H2): tasks this
-        // settle activates inherit it.
-        let repository = store::CaseStore::executing_repository(
-            self,
-            organization_id,
-            Some(dispatch::settle_stamp(launcher.as_ref())),
-            Arc::clone(&buffer),
-        );
-        tokio::task::spawn_blocking(move || {
-            executor::settle_retrying(
-                &engine,
-                repository.as_ref(),
-                &buffer,
-                &case_id,
-                &instance,
-                outcome,
-                Utc::now(),
-            )
-        })
-        .await
-        .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
-        .map_err(|error| match error {
-            cmmn_engine::ServiceError::Repository(repo) => {
-                CaseRuntimeError::Store(repo.to_string())
-            }
-            other => CaseRuntimeError::Service(other),
-        })
-    }
-
-    /// Claim pending task dispatches (the dispatcher's outbox read).
-    pub async fn claim_dispatches(
-        &self,
-        limit: i64,
-    ) -> Result<Vec<dispatch::DispatchRow>, CaseRuntimeError> {
-        let pool = Arc::clone(&self.pool);
-        tokio::task::spawn_blocking(move || outbox::claim(&pool, limit))
-            .await
-            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
-            .map_err(|error| CaseRuntimeError::Store(format!("claim dispatches: {error}")))
-    }
-
-    /// Refresh the claim fence and mark the operation invoked, right before
-    /// invoking it (`None` = the claim was lost: never invoke).
-    pub async fn touch_dispatch(
-        &self,
-        row: &dispatch::DispatchRow,
-    ) -> Result<Option<chrono::DateTime<Utc>>, CaseRuntimeError> {
-        let pool = Arc::clone(&self.pool);
-        let row = row.clone();
-        tokio::task::spawn_blocking(move || outbox::touch(&pool, &row))
-            .await
-            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
-            .map_err(|error| CaseRuntimeError::Store(format!("touch dispatch: {error}")))
-    }
-
-    /// Re-verify a task's launcher at dispatch time ([`outbox::verify_launcher`]).
-    pub async fn verify_launcher(
-        &self,
-        tenant_id: uuid::Uuid,
-        launcher: &executor::TaskLauncher,
-    ) -> Result<Option<executor::TaskLauncher>, CaseRuntimeError> {
-        let pool = Arc::clone(&self.pool);
-        let launcher = launcher.clone();
-        tokio::task::spawn_blocking(move || outbox::verify_launcher(&pool, tenant_id, &launcher))
-            .await
-            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
-            .map_err(|error| CaseRuntimeError::Store(format!("verify launcher: {error}")))
-    }
-
-    /// Store a committed operation's outcome on its (still claimed) outbox
-    /// row, BEFORE the settle: a failed settle or a crash then settles from
-    /// it instead of re-running the operation. `false` = the claim was lost.
-    pub async fn record_outcome(
-        &self,
-        row: &dispatch::DispatchRow,
-        outcome: &executor::TaskOutcome,
-    ) -> Result<bool, CaseRuntimeError> {
-        let pool = Arc::clone(&self.pool);
-        let row = row.clone();
-        let outcome = outcome.clone();
-        tokio::task::spawn_blocking(move || outbox::record_outcome(&pool, &row, &outcome))
-            .await
-            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
-            .map_err(|error| CaseRuntimeError::Store(format!("record outcome: {error}")))
-    }
-
-    /// Record how a claimed dispatch ended, fenced on the claim
-    /// (`claimed_at` + `attempts`); `false` = another claim owns the row.
-    pub async fn finish_dispatch(
-        &self,
-        row: &dispatch::DispatchRow,
-        status: &dispatch::DispatchStatus,
-    ) -> Result<bool, CaseRuntimeError> {
-        let pool = Arc::clone(&self.pool);
-        let row = row.clone();
-        let status = status.clone();
-        tokio::task::spawn_blocking(move || outbox::finish(&pool, &row, &status))
-            .await
-            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
-            .map_err(|error| CaseRuntimeError::Store(format!("finish dispatch: {error}")))
-    }
-
-    /// The service for `case`, driving the engine over an org-scoped store
+{% include "cases/runtime/settle_dispatch.tera" %}    /// The service for `case`, driving the engine over an org-scoped store
     /// whose saves write the launched tasks to the dispatch outbox.
     fn service(
         &self,
         case: &str,
+        version: Option<&str>,
         organization_id: uuid::Uuid,
-    ) -> Result<(CaseService, &'static str), CaseRuntimeError> {
+    ) -> Result<(CaseService, &'static EmbeddedDefinition), CaseRuntimeError> {
         let buffer: Arc<executor::DispatchBuffer> = Arc::default();
-        let engine = self.executing_engine(case, Arc::clone(&buffer))?;
-        let version = self.definition_version(case).unwrap_or("");
+        let engine = self.executing_engine_at(case, version, Arc::clone(&buffer))?;
+        let definition = match version {
+            None => latest_definition(case),
+            Some(version) => definition_at(case, version),
+        }
+        .ok_or_else(|| CaseRuntimeError::UnknownCase {
+            case: case.to_string(),
+            known: KNOWN_CASES,
+        })?;
         let repository: Arc<dyn CaseRepository> = Arc::new(
             self.repository(organization_id)
-                .with_dispatch_buffer(buffer),
+                .with_dispatch_buffer(buffer)
+                .with_definition_version(definition.version),
         );
-        Ok((CaseService::new(engine, repository), version))
+        Ok((CaseService::new(engine, repository), definition))
     }
 
     /// Start `case` as `case_id` for the organization, persisting the
@@ -411,17 +409,15 @@ impl CaseRuntime {
         case: &str,
         case_id: CaseId,
     ) -> Result<CaseUpdate, CaseRuntimeError> {
-        let (service, version) = self.service(case, organization_id)?;
+        // A NEW instance starts on the latest definition (issue #881).
+        let (service, definition) = self.service(case, None, organization_id)?;
         let repository = self.repository(organization_id);
-        let definition_json = DEFINITIONS
-            .iter()
-            .find(|definition| definition.name == case)
-            .map(|definition| definition.definition_json)
-            .unwrap_or("{}");
         // The blocking closure must own the case name ('static).
         let case = case.to_string();
+        let span = tracing::Span::current();
         let outcome = tokio::task::spawn_blocking(move || {
-            repository.upsert_definition(&case, version, definition_json)?;
+            let _entered = span.enter();
+            repository.upsert_definition(&case, definition.version, definition.definition_json)?;
             service.start_case(case_id, Utc::now())
         })
         .await
@@ -444,8 +440,13 @@ impl CaseRuntime {
         case_id: CaseId,
         action: CaseAction,
     ) -> Result<CaseUpdate, CaseRuntimeError> {
-        let (service, _version) = self.service(case, organization_id)?;
+        // The instance runs on the definition it is pinned to (issue #881).
+        let pinned = self.pinned_version(organization_id, &case_id).await?;
+        let definition = pinned_definition(case, pinned.as_deref())?;
+        let (service, _definition) = self.service(case, Some(definition.version), organization_id)?;
+        let span = tracing::Span::current();
         let outcome = tokio::task::spawn_blocking(move || {
+            let _entered = span.enter();
             service.apply_case(&case_id, action, Utc::now())
         })
         .await

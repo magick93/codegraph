@@ -233,6 +233,11 @@ async fn regenerating_without_cases_sweeps_the_stale_scenarios() {
     .await;
     let emitted = find(&output, "tests/case_scenarios.rs");
     assert_eq!(emitted.len(), 1, "the first run emits the scenarios");
+    // Removing every case while the committed cases.lock.json still pins
+    // deployed versions is refused (CV1, issue #881); no instance runs in
+    // this test, so the lock entries are pruned — the documented manual step.
+    std::fs::remove_file(root.path().join("cases.lock.json"))
+        .expect("the first run wrote the lock");
     run(
         root.path(),
         &output,

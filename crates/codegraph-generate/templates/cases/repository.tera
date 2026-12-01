@@ -29,6 +29,9 @@ pub struct PgCaseRepository {
     /// The event delivery a save applies (issue #876): its ledger row and
     /// version marker are written inside the save transaction.
     consumption: Option<super::events::CaseConsumption>,
+    /// The definition version (content hash) a NEW instance this store
+    /// inserts pins (issue #881); `None` = the case's latest.
+    definition_version: Option<String>,
     /// The timer-due index the save refreshes (issue #878).
     timer_index: Option<std::sync::Arc<super::timers::TimerIndex>>,
 }
@@ -54,8 +57,15 @@ impl PgCaseRepository {
             stamp: None,
             dispatch: None,
             consumption: None,
+            definition_version: None,
             timer_index: None,
         }
+    }
+
+    /// Pins the instances this store inserts to `version` (issue #881).
+    pub fn with_definition_version(mut self, version: &str) -> Self {
+        self.definition_version = Some(version.to_string());
+        self
     }
 
     /// The same store, refreshing the instance's timer-due row inside every
@@ -109,8 +119,11 @@ impl PgCaseRepository {
             .map_err(|error| backend("session bundle", error))
     }
 
-    /// Upserts the embedded definition row (idempotent, version = content
-    /// hash) — the row an instance's `definition_version` references.
+    /// Records the embedded definition row (idempotent): `case_definition`
+    /// keeps EVERY deployed version, keyed by (name, version, hash) (issue
+    /// #881) — `version` is the case's declared `version "X.Y.Z"` (empty
+    /// when it declares none), `hash` the content hash an instance's
+    /// `definition_version` pins.
     pub fn upsert_definition(
         &self,
         case: &str,
@@ -122,12 +135,14 @@ impl PgCaseRepository {
                 .transaction()
                 .map_err(|error| backend("transaction", error))?;
             self.scoped_session(&mut tx)?;
+            let release = super::definition_at(case, version)
+                .and_then(|definition| definition.release)
+                .unwrap_or("");
             tx.execute(
-                "INSERT INTO platform.case_definition (name, version, definition) \
-                 VALUES ($1, $2, $3::text::jsonb) \
-                 ON CONFLICT (name) DO UPDATE SET version = EXCLUDED.version, \
-                   definition = EXCLUDED.definition, updated_at = now()",
-                &[&case, &version, &definition_json],
+                "INSERT INTO platform.case_definition (name, version, hash, definition) \
+                 VALUES ($1, $2, $3, $4::text::jsonb) \
+                 ON CONFLICT (name, version, hash) DO NOTHING",
+                &[&case, &release, &version, &definition_json],
             )
             .map_err(|error| backend("upsert definition", error))?;
             tx.commit().map_err(|error| backend("commit", error))?;
@@ -210,13 +225,16 @@ impl CaseRepository for PgCaseRepository {
                     }
                 }
             }
-            let definition_version = tx
-                .query_opt(
-                    "SELECT version FROM platform.case_definition WHERE name = $1",
-                    &[&case.definition_id.0],
-                )
-                .map_err(|error| backend("definition version", error))?
-                .map(|row| row.get::<_, String>(0))
+            // A NEW instance pins the version its store was built for — the
+            // case's latest definition unless stated (issue #881); an update
+            // never moves the pin.
+            let definition_version = self
+                .definition_version
+                .clone()
+                .or_else(|| {
+                    super::latest_definition(&case.definition_id.0)
+                        .map(|definition| definition.version.to_string())
+                })
                 .unwrap_or_default();
             match expected_sequence {
                 None => {
@@ -313,7 +331,9 @@ impl CaseRepository for PgCaseRepository {
             }
             tx.commit().map_err(|error| backend("commit", error))?;
             Ok(())
-        })
+        })?;
+        trace_transitions(case, expected_sequence.unwrap_or(0) as usize, self.stamp.as_ref());
+        Ok(())
     }
 
     fn delete(&self, case_id: &CaseId) -> Result<bool, RepoError> {
@@ -445,7 +465,7 @@ fn refresh_projections(
     Ok(())
 }
 
-/// The event's wire tag (`caseStarted`, `sentrySatisfied`, ...): the
+{% include "cases/repository_trace.tera" %}/// The event's wire tag (`caseStarted`, `sentrySatisfied`, ...): the
 /// single top-level key of the externally-tagged serde enum.
 fn event_type(event: &cmmn_core::event::CaseEvent) -> String {
     serde_json::to_value(event)

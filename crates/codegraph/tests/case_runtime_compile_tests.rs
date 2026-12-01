@@ -101,10 +101,146 @@ fn emitted(output: &Path, suffix: &str) -> PathBuf {
     );
 }
 
-/// Generate the fixture app and return the emitted `cases/` directory.
+/// Generate the fixture app TWICE (issue #881): first with `CommercialLoan`
+/// at `version "1.0.0"`, then at `version "2.0.0"` — a BREAKING change:
+/// the human task `CreditAssessment` is renamed `CreditReview`, the service
+/// task `ScoreApplication` is renamed `ScoreLoan`, and an optional milestone
+/// `Funded` is added — with a declared 1.0.0 -> 2.0.0 migration, over the
+/// SAME output. The committed `cases.lock.json` the first run writes (beside
+/// `domains.toml`) keeps v1 embedded beside v2, with v1's own items,
+/// performers, task bindings and Cedar resources. Returns the emitted
+/// `cases/` directory.
 async fn emit_cases(root: &Path) -> PathBuf {
     case_runtime_support::patch_support_for_generation(root);
     let output = root.join("out");
+    let lending = root.join("lending.cmmn");
+    let source = std::fs::read_to_string(&lending).unwrap();
+    let v1 = source.replace(
+        "case CommercialLoan {\n",
+        "case CommercialLoan {\n    version \"1.0.0\";\n",
+    );
+    assert_ne!(v1, source, "the v1 version patch applies");
+    std::fs::write(&lending, &v1).unwrap();
+    run_driver(root, &output).await;
+    assert!(
+        root.join("cases.lock.json").is_file(),
+        "the first generation writes the lock"
+    );
+    add_v1_timer(root);
+    let v2 = v1
+        .replace("version \"1.0.0\";", "version \"2.0.0\";")
+        .replace("task CreditAssessment ", "task CreditReview ")
+        .replace("CreditAssessment.complete", "CreditReview.complete")
+        .replace("service ScoreApplication ", "service ScoreLoan ")
+        .replace("ScoreApplication.complete", "ScoreLoan.complete")
+        .replace(
+            "        milestone AssessmentComplete {\n            entry on CreditReview.complete, ScoreLoan.complete;\n        }\n",
+            "        milestone AssessmentComplete {\n            entry on CreditReview.complete, ScoreLoan.complete;\n        }\n        milestone Funded {\n            entry on AssessmentComplete.occur;\n        }\n",
+        );
+    assert!(v2.contains("milestone Funded"), "the v2 patch applies");
+    assert!(
+        v2.contains("task CreditReview "),
+        "v2 renames the human task"
+    );
+    assert!(
+        v2.contains("service ScoreLoan "),
+        "v2 renames the service task"
+    );
+    assert!(
+        v2.contains("CreditAssessmentService"),
+        "the execute binding is untouched"
+    );
+    std::fs::write(&lending, v2).unwrap();
+    let config = root.join("domains.toml");
+    let mut domains = std::fs::read_to_string(&config).unwrap();
+    domains.push_str(
+        "\n[[cases.migrations]]\ncase = \"CommercialLoan\"\nfrom = \"1.0.0\"\nto = \"2.0.0\"\n",
+    );
+    std::fs::write(&config, domains).unwrap();
+    run_driver(root, &output).await;
+    emitted(&output, "cases/mod.rs")
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+/// Give the LOCKED v1 `CommercialLoan` definition a timer (issue #881 ×
+/// #878): `.cmmn` has no timer syntax upstream, so the lock's v1 entry gains
+/// a `Reminder` timer event listener (PT1H) and a `Reminded` milestone on
+/// `Reminder.occur`, its hash and checksum recomputed the way the generator
+/// writes them. The SECOND generation then embeds v1-with-timer through the
+/// real path — its `TIMERS` entry and `timer_fired` permit under v1's
+/// surface key — while v2 (the latest) carries no timer.
+fn add_v1_timer(root: &Path) {
+    let path = root.join("cases.lock.json");
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let entry = lock["cases"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|case| case["name"] == "CommercialLoan")
+        .expect("the lock carries CommercialLoan")["versions"][0]
+        .as_object_mut()
+        .unwrap();
+    let mut definition: serde_json::Value =
+        serde_json::from_str(entry["definition"].as_str().unwrap()).unwrap();
+    let plan = &mut definition["plan_model"];
+    plan["plan_items"]["Reminder"] = serde_json::json!({
+        "id": "Reminder", "name": "Reminder",
+        "kind": {"EventListener": {"Timer": {"duration_iso": "PT1H"}}},
+        "entry_criteria": [], "exit_criteria": [], "control": null
+    });
+    plan["plan_items"]["Reminded"] = serde_json::json!({
+        "id": "Reminded", "name": "Reminded", "kind": {"Milestone": {}},
+        "entry_criteria": [{"id": "crit_Reminded_entry_0", "sentry_ref": "sentry_Reminded_entry_0"}],
+        "exit_criteria": [], "control": null
+    });
+    plan["sentries"]["sentry_Reminded_entry_0"] = serde_json::json!({
+        "id": "sentry_Reminded_entry_0",
+        "on_parts": [{"PlanItem": {"source": "Reminder", "event": "Occur"}}],
+        "if_part": null
+    });
+    let root_stage = plan["id"].as_str().unwrap().to_string();
+    let children = plan["plan_items"][root_stage.as_str()]["kind"]["Stage"]["children"]
+        .as_array_mut()
+        .expect("the case plan stage lists its children");
+    children.push(serde_json::json!("Reminder"));
+    children.push(serde_json::json!("Reminded"));
+    let text = serde_json::to_string_pretty(&definition).unwrap();
+    entry.insert(
+        "hash".to_string(),
+        serde_json::json!(codegraph_core::types::fnv1a64_hex(text.as_bytes())),
+    );
+    let checksum = codegraph_generate::cases::versions::entry_checksum(
+        &text,
+        &entry["case_def"],
+        &entry["node"],
+    );
+    entry.insert("checksum".to_string(), serde_json::json!(checksum));
+    entry.insert("definition".to_string(), serde_json::json!(text));
+    std::fs::write(&path, serde_json::to_string_pretty(&lock).unwrap() + "\n").unwrap();
+}
+
+/// One driver run on a 64 MiB-stack thread with its own runtime: two
+/// `driver::run` futures in one test future exceed the default stack.
+async fn run_driver(root: &Path, output: &Path) {
+    let (root, output) = (root.to_path_buf(), output.to_path_buf());
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(drive(&root, &output))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn drive(root: &Path, output: &Path) {
     let mox_files = vec![root.join("lending.mox"), root.join("support.mox")];
     // Cases arrive only inside their owning design (pherolang CM1, issue
     // #872 B1): the `.ddd` files carry `case "…";` members.
@@ -114,7 +250,7 @@ async fn emit_cases(root: &Path) -> PathBuf {
         schemas: None,
         classifier: None,
         config_path: &root.join("domains.toml"),
-        output: &output,
+        output,
         extension_points_path: None,
         profile_name: "default",
         variant: None,
@@ -138,10 +274,6 @@ async fn emit_cases(root: &Path) -> PathBuf {
     })
     .await
     .expect("the case fixture generates");
-    emitted(&output, "cases/mod.rs")
-        .parent()
-        .unwrap()
-        .to_path_buf()
 }
 
 /// Assemble the scratch crate and return its root.
@@ -181,7 +313,8 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
     }
-    for dir in ["definitions", "decisions"] {
+    for dir in ["definitions", "decisions", "migrations"] {
+        std::fs::create_dir_all(src.join("cases").join(dir)).unwrap();
         for entry in std::fs::read_dir(cases_dir.join(dir)).unwrap().flatten() {
             let path = entry.path();
             std::fs::copy(
@@ -343,6 +476,13 @@ pub struct ApiKeyInfo {
     )
     .unwrap();
     std::fs::write(root.path().join("tests/case_events.rs"), CASE_EVENTS_TEST).unwrap();
+    // Versioning + audit (issues #881, #879): two definition versions side
+    // by side, the declared migration hook, and the admin endpoints.
+    std::fs::copy(
+        fixture_dir().join("case_versions.rs"),
+        root.path().join("tests/case_versions.rs"),
+    )
+    .unwrap();
     // The Cedar case gate over the real engine (issue #877): every denied
     // path and its admitted twin.
     std::fs::copy(
@@ -422,7 +562,10 @@ impl CaseRepository for InMemory {
 #[test]
 fn lending_and_support_cases_load_and_start() {
     let runtime = CaseRuntime::new("postgres://unused").expect("definitions load and validate");
-    assert_eq!(runtime.definitions().len(), 2, "both cases embedded");
+    // Both cases embedded; CommercialLoan carries its v1 AND v2 definitions
+    // (the scratch generation ran twice, issue #881) — one latest per case.
+    assert_eq!(runtime.definitions().len(), 3, "every deployed version embedded");
+    assert_eq!(runtime.definitions().iter().filter(|d| d.latest).count(), 2);
 
     for (case_name, expected_items) in [("CommercialLoan", 4usize), ("RefundDesk", 6usize)] {
         assert!(
@@ -502,6 +645,12 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "a_users_own_api_key_is_the_same_principal ... ok",
         "a_launcher_exercise_is_checked_against_the_history ... ok",
         "a_history_that_moved_after_the_decision_answers_409 ... ok",
+        // Versioning + audit (issues #881, #879).
+        "two_definition_versions_run_side_by_side ... ok",
+        "the_declared_migration_maps_a_pinned_instance_onto_the_latest ... ok",
+        "the_admin_endpoints_need_the_case_admin_capability ... ok",
+        "a_pinned_v1_instance_keeps_its_removed_items ... ok",
+        "a_pinned_v1_instance_fires_its_timer_on_v1 ... ok",
         // The timer worker (issue #878).
         "the_synthesized_timers_are_the_embedded_timer_table ... ok",
         "a_timer_is_not_fired_before_its_deadline ... ok",
@@ -627,6 +776,8 @@ const OPENAPI_PROBE: &str = r#"//! Issue #874 pin: the case API's OpenAPI regist
         crate::cases::routes::worklist,
         crate::cases::routes::item_action,
         crate::cases::routes::plan_discretionary,
+        crate::cases::routes::stuck_cases,
+        crate::cases::routes::inspect_sentry,
     ),
     components(schemas(
         crate::cases::routes::StartCaseRequest,
@@ -638,6 +789,13 @@ const OPENAPI_PROBE: &str = r#"//! Issue #874 pin: the case API's OpenAPI regist
         crate::cases::routes::CaseResponse,
         crate::cases::routes::WorklistResponse,
         crate::cases::routes::CaseHistoryResponse,
+        crate::cases::routes::CaseAuditEntry,
+        crate::cases::routes::StuckCaseView,
+        crate::cases::routes::StuckCasesResponse,
+        crate::cases::routes::SentryGuardView,
+        crate::cases::routes::SentryWatchView,
+        crate::cases::routes::SentryInspection,
+        crate::cases::routes::SentryResponse,
         crate::error::ErrorResponse,
         crate::error::ErrorBody,
         crate::error::FieldError,
@@ -722,9 +880,21 @@ struct Store {
     /// Runs once on the next history read — a concurrent save landing
     /// between the gate's decision and the write (issue #877).
     interfere: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The definition pins the start route records (issue #881: a case
+    /// with several deployed versions needs every instance pinned).
+    pins: Mutex<BTreeMap<Uuid, String>>,
 }
 
 impl CaseStore for Store {
+    fn record_pin(&self, _: Uuid, instance: Uuid, version: &str) -> Result<(), RepoError> {
+        self.pins.lock().unwrap().insert(instance, version.to_string());
+        Ok(())
+    }
+
+    fn pinned_version(&self, _: Uuid, instance: Uuid) -> Result<Option<String>, RepoError> {
+        Ok(self.pins.lock().unwrap().get(&instance).cloned())
+    }
+
     fn repository(&self, _org: Uuid, stamp: Option<CaseStamp>) -> Arc<dyn CaseRepository> {
         if let Some(stamp) = stamp {
             self.stamps.lock().unwrap().push(stamp);

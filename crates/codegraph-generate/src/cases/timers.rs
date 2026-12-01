@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 
+#[cfg(test)]
 use super::CaseEntry;
 use crate::error::Error;
 
@@ -50,14 +51,57 @@ pub fn timer_listeners(definition_json: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Every embedded timer, case declaration order. A listener id outside the
+/// Every embedded timer of the LATEST definitions, case declaration order
+/// (test-only: generation collects every deployed version through
+/// [`collect_versioned_timers`]). A listener id outside the
 /// identifier alphabet (it is rendered into a Rust string literal and a
 /// Cedar entity id) is a named error.
+#[cfg(test)]
 pub fn collect_timers(entries: &[CaseEntry]) -> Result<Vec<CaseTimer>, Error> {
     let mut timers = Vec::new();
     for entry in entries {
-        let items = timer_listeners(&entry.definition_json)
-            .map_err(|reason| Error::Config(format!("case `{}`: {reason}", entry.name)))?;
+        push_timers(
+            &entry.name,
+            &entry.name,
+            &entry.definition_json,
+            &mut timers,
+        )?;
+    }
+    Ok(timers)
+}
+
+/// Every timer of EVERY deployed definition version (issue #881): the
+/// latest version's under the case name, an older version's under its
+/// static-surface key (`{case}:{hash}`) — so an instance pinned to an older
+/// definition keeps its timers indexed, its `timer_fired` permits and its
+/// engine. `CaseTimer.case` is that surface key.
+pub fn collect_versioned_timers(
+    versions: &super::versions::VersionPlan,
+) -> Result<Vec<CaseTimer>, Error> {
+    let mut timers = Vec::new();
+    for case in &versions.cases {
+        let last = case.versions.len().saturating_sub(1);
+        for (index, version) in case.versions.iter().enumerate() {
+            let surface = if index == last {
+                case.name.clone()
+            } else {
+                super::versions::surface_key(&case.name, &version.hash)
+            };
+            push_timers(&case.name, &surface, &version.definition_json, &mut timers)?;
+        }
+    }
+    Ok(timers)
+}
+
+fn push_timers(
+    name: &str,
+    surface: &str,
+    definition_json: &str,
+    timers: &mut Vec<CaseTimer>,
+) -> Result<(), Error> {
+    {
+        let items = timer_listeners(definition_json)
+            .map_err(|reason| Error::Config(format!("case `{name}`: {reason}")))?;
         for item in items {
             if item.is_empty()
                 || !item
@@ -65,18 +109,17 @@ pub fn collect_timers(entries: &[CaseEntry]) -> Result<Vec<CaseTimer>, Error> {
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
             {
                 return Err(Error::Config(format!(
-                    "case `{}`: the timer event listener id `{item}` is outside the \
-                     identifier alphabet the timer worker renders",
-                    entry.name
+                    "case `{name}`: the timer event listener id `{item}` is outside the \
+                     identifier alphabet the timer worker renders"
                 )));
             }
             timers.push(CaseTimer {
-                case: entry.name.clone(),
+                case: surface.to_string(),
                 item,
             });
         }
     }
-    Ok(timers)
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -111,6 +154,9 @@ mod tests {
             name: "Desk".into(),
             definition_json: json.into(),
             version: "0".into(),
+            release: None,
+            case_def_json: String::new(),
+            node_json: String::new(),
         }
     }
 
@@ -140,6 +186,38 @@ mod tests {
         assert!(migration.contains("SECURITY DEFINER"));
         assert!(migration.contains("FROM PUBLIC"));
         assert!(case_timers_migration(&tera, &[]).unwrap().is_none());
+    }
+
+    /// Issue #881: an OLDER deployed version's timer is collected under its
+    /// surface key, so its `timer_fired` permit and its index entry follow
+    /// the instances pinned to it; the latest keeps the case name.
+    #[test]
+    fn an_older_versions_timer_is_keyed_by_its_surface() {
+        use crate::cases::versions::{DeployedVersion, VersionPlan, VersionedCase};
+        let timed = r#"{"plan_model":{"plan_items":{
+            "Reminder":{"kind":{"EventListener":{"Timer":{"duration_iso":"PT1H"}}}}
+        }}}"#;
+        let version = |hash: &str, json: &str| DeployedVersion {
+            release: None,
+            hash: hash.into(),
+            definition_json: json.into(),
+            node: serde_json::Value::Null,
+        };
+        let plan = VersionPlan {
+            cases: vec![VersionedCase {
+                name: "Desk".into(),
+                versions: vec![version("aaaa", timed), version("bbbb", "{}")],
+            }],
+            ..VersionPlan::default()
+        };
+        assert_eq!(
+            collect_versioned_timers(&plan).unwrap(),
+            vec![CaseTimer {
+                case: "Desk:aaaa".into(),
+                item: "Reminder".into()
+            }],
+            "only v1 carries the timer, under its surface key"
+        );
     }
 
     #[test]

@@ -164,7 +164,8 @@ async fn routes_are_nested_under_cases_and_call_the_engine() {
         ".route(\"/{case}/{id}/history\", get(case_history))",
         ".route(\"/{case}/{id}/items/{item}/{action}\", post(item_action))",
         ".route(\"/{case}/{id}/discretionary/{item}/plan\", post(plan_discretionary))",
-        "authz::authorize(verb, case, Some(item), ctx.info, &facts)?",
+        // The gate decides on the instance's PINNED surface (issue #881).
+        "authz::authorize(verb, key, Some(item), ctx.info, &facts)?",
         "CaseAction::Complete(target)",
         "CaseAction::Terminate(target)",
         "CaseAction::Start(target)",

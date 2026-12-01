@@ -59,6 +59,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use cmmn_core::ids::{CaseId, PlanItemInstanceId};
+use tracing::Instrument;
 use uuid::Uuid;
 
 use super::executor::{self, OperationVerdict, Settlement, TaskLauncher, TaskOutcome, TaskTarget};
@@ -152,6 +153,10 @@ pub struct DispatchRow {
     /// The session that launched the task (`None` = no acting session in
     /// its chain — the system session runs it, #877).
     pub launcher: Option<TaskLauncher>,
+    /// The static-surface key of the instance's PINNED definition (issue
+    /// #881): the case name for the latest, `{case}:{hash}` for an older
+    /// version — the key its task binding and Cedar permits are under.
+    pub surface: String,
 }
 
 /// How a dispatch ended.
@@ -208,18 +213,44 @@ pub async fn dispatch_once(state: &AppState) -> Result<usize, super::CaseRuntime
     let rows = runtime.claim_dispatches(BATCH).await?;
     let count = rows.len();
     for mut row in rows {
-        let status = run_dispatch(state, runtime, &mut row).await;
+        // One OTel span per run: `case.operation` or `case.decision` (issue
+        // #879). The settle's plan-item transition spans are its children.
+        // The task is served by its instance's PINNED definition (issue
+        // #881): its binding, its System permits, its launcher's exercise.
+        let resolved = resolve_surface(runtime, &mut row).await;
+        let span = task_span(&row);
+        let status = match resolved {
+            Some(status) => status,
+            None => {
+                run_dispatch(state, runtime, &mut row)
+                    .instrument(span.clone())
+                    .await
+            }
+        };
         match &status {
             DispatchStatus::Retry(reason)
             | DispatchStatus::RetryUnknown(reason)
             | DispatchStatus::SettleRetry(reason)
-            | DispatchStatus::Abandoned(reason) => tracing::warn!(
-                case = %row.case_name,
-                instance = %row.instance_id,
-                task = %row.plan_item_instance,
-                attempt = row.attempts,
-                "case task dispatch not finished: {reason}"
-            ),
+            | DispatchStatus::Abandoned(reason) => {
+                tracing::warn!(
+                    case = %row.case_name,
+                    instance = %row.instance_id,
+                    task = %row.plan_item_instance,
+                    attempt = row.attempts,
+                    "case task dispatch not finished: {reason}"
+                );
+                // The dispatcher's errors are history (issue #879) — as a
+                // CLASSIFIED code and a fixed message: the raw reason (a
+                // store error can carry SQL detail) only reaches the logs,
+                // never a ReadHistory reader.
+                let detail = serde_json::json!({
+                    "code": dispatch_status_name(&status),
+                    "message": dispatch_status_message(&status),
+                    "attempt": row.attempts,
+                    "reference": row.reference,
+                });
+                audit(runtime, &row, "error", detail).instrument(span).await;
+            }
             _ => {}
         }
         if matches!(status, DispatchStatus::Abandoned(_)) {
@@ -242,7 +273,7 @@ pub async fn dispatch_once(state: &AppState) -> Result<usize, super::CaseRuntime
     Ok(count)
 }
 
-fn faulted(error: &str, message: String) -> TaskOutcome {
+{% include "cases/dispatch_audit.tera" %}fn faulted(error: &str, message: String) -> TaskOutcome {
     TaskOutcome::Faulted {
         error: error.to_string(),
         message,
@@ -250,72 +281,7 @@ fn faulted(error: &str, message: String) -> TaskOutcome {
     }
 }
 
-/// Settle the task with `outcome` (the save stamped with the launcher);
-/// `committed` says the outcome is stored on the row.
-async fn settle(
-    runtime: &CaseRuntime,
-    row: &DispatchRow,
-    committed: bool,
-    outcome: impl Fn(&cmmn_core::runtime::CaseInstance) -> TaskOutcome + Send + Sync + 'static,
-) -> DispatchStatus {
-    // A launcher-less COMPLETION is the System principal's: it must be
-    // admitted to `settle` the task (issue #877), else it faults, named.
-    let system_denial: Option<String> = if row.launcher.is_none() {
-        match executor::binding(&row.case_name, &row.reference) {
-            Some(binding) => super::authz::authorize_system(
-                super::authz::SystemAction::Settle,
-                &row.case_name,
-                binding.item,
-            )
-            .err(),
-            None => Some(format!(
-                "task reference `{}` is bound to no generated executor",
-                row.reference
-            )),
-        }
-    } else {
-        None
-    };
-    let outcome = move |case: &cmmn_core::runtime::CaseInstance| match (outcome(case), &system_denial) {
-        (TaskOutcome::Completed { .. }, Some(reason)) => faulted("SYSTEM_FORBIDDEN", reason.clone()),
-        (other, _) => other,
-    };
-    let recorded = std::sync::Arc::new(std::sync::Mutex::new(None::<TaskOutcome>));
-    let sink = std::sync::Arc::clone(&recorded);
-    let settlement = runtime
-        .settle_task(
-            row.tenant_id,
-            &row.case_name,
-            CaseId::new(row.instance_id.to_string()),
-            PlanItemInstanceId::new(row.plan_item_instance.clone()),
-            row.launcher.clone(),
-            move |case| {
-                let outcome = outcome(case);
-                if let Ok(mut slot) = sink.lock() {
-                    *slot = Some(outcome.clone());
-                }
-                outcome
-            },
-        )
-        .await;
-    let outcome = recorded.lock().ok().and_then(|mut slot| slot.take());
-    match (settlement, outcome) {
-        (Err(error), _) if committed => DispatchStatus::SettleRetry(error.to_string()),
-        (Err(error), _) => DispatchStatus::Retry(error.to_string()),
-        (Ok(Settlement::AlreadySettled), _) => DispatchStatus::AlreadySettled,
-        (
-            Ok(Settlement::Settled { fault_sequence, .. }),
-            Some(TaskOutcome::Faulted { error, message, .. }),
-        ) => DispatchStatus::Faulted {
-            error,
-            message,
-            sequence: fault_sequence,
-        },
-        (Ok(Settlement::Settled { .. }), _) => DispatchStatus::Completed,
-    }
-}
-
-/// Store the outcome on the row (bounded retries), then — only once the
+{% include "cases/dispatch_settle.tera" %}/// Store the outcome on the row (bounded retries), then — only once the
 /// store is CONFIRMED — settle from it. A lost claim or an outcome that
 /// cannot be stored abandons the row; for an operation that RAN, its
 /// invoked marker then resolves the row as `OutcomeLost` on the stale
@@ -365,7 +331,7 @@ async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &mut Dispatc
         );
         return commit_and_settle(runtime, row, outcome).await;
     }
-    let Some(binding) = executor::binding(&row.case_name, &row.reference) else {
+    let Some(binding) = executor::binding(&row.surface, &row.reference) else {
         let outcome = faulted(
             "UnboundTask",
             format!(
@@ -395,7 +361,7 @@ async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &mut Dispatc
     if row.launcher.is_none() {
         if let Err(reason) = super::authz::authorize_system(
             super::authz::SystemAction::Invoke,
-            &row.case_name,
+            &row.surface,
             binding.item,
         ) {
             return commit_and_settle(runtime, row, faulted("SYSTEM_FORBIDDEN", reason)).await;

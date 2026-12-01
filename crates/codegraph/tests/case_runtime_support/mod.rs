@@ -184,17 +184,21 @@ pub fn synthesize_timers(cases: &Path, duration: &str) {
 
     let timers = cases.join("timers.rs");
     let text = std::fs::read_to_string(&timers).unwrap();
-    let empty = "pub const TIMERS: &[(&str, &str)] = &[\n];";
+    // The table may already list generated timers (the compile pin's v1
+    // `CommercialLoan` carries one, issue #881); RefundDesk carries none.
+    let header = "pub const TIMERS: &[(&str, &str)] = &[\n";
+    assert!(text.contains(header), "the fixture emits the timer table");
     assert!(
-        text.contains(empty),
-        "the fixture emits the inert timer table"
+        !text.contains("(\"RefundDesk\","),
+        "the fixture's RefundDesk carries no generated timer"
     );
     std::fs::write(
         &timers,
-        text.replace(
-            empty,
+        text.replacen(
+            header,
             "pub const TIMERS: &[(&str, &str)] = &[\n    (\"RefundDesk\", \"FollowUpTimer\"),\n    \
-             (\"RefundDesk\", \"UnpermittedTimer\"),\n    (\"RefundDesk\", \"SecondTimer\"),\n];",
+             (\"RefundDesk\", \"UnpermittedTimer\"),\n    (\"RefundDesk\", \"SecondTimer\"),\n",
+            1,
         ),
     )
     .unwrap();

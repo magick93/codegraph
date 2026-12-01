@@ -336,6 +336,7 @@ mod tests {
             functions: Default::default(),
             charts: Default::default(),
             events: Default::default(),
+            cases: Default::default(),
             rbac: None,
             domains,
         }

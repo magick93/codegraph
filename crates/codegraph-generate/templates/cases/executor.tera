@@ -243,6 +243,8 @@ impl DispatchBuffer {
 #[derive(Debug)]
 pub struct CaseTaskExecutor {
     case: &'static str,
+    /// The engine's definition surface key (issue #881): its task bindings.
+    surface: &'static str,
     buffer: Arc<DispatchBuffer>,
 }
 
@@ -254,7 +256,7 @@ impl TaskExecutor for CaseTaskExecutor {
                 self.case, request.definition_id
             ))
         })?;
-        if binding(self.case, reference).is_none() {
+        if binding(self.surface, reference).is_none() {
             return Err(TaskExecutionError::Failed(format!(
                 "case `{}`: task reference `{reference}` is bound to no generated executor",
                 self.case
@@ -279,9 +281,14 @@ impl TaskExecutor for CaseTaskExecutor {
 pub fn with_task_executors(
     engine: CaseEngine,
     case: &'static str,
+    surface: &'static str,
     buffer: Arc<DispatchBuffer>,
 ) -> CaseEngine {
-    let executor: Arc<dyn TaskExecutor> = Arc::new(CaseTaskExecutor { case, buffer });
+    let executor: Arc<dyn TaskExecutor> = Arc::new(CaseTaskExecutor {
+        case,
+        surface,
+        buffer,
+    });
     engine
         .with_task_executor(TaskCompositionKind::Process, Arc::clone(&executor))
         .with_task_executor(TaskCompositionKind::Decision, executor)

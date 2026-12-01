@@ -84,6 +84,34 @@ pub struct DomainConfig {
     /// consumer-handler source copied into the generated tree.
     #[serde(default)]
     pub events: EventsConfig,
+    /// Case-plane configuration (issue #881, epic #872 C9): the declared
+    /// migrations a breaking case-definition change requires.
+    #[serde(default)]
+    pub cases: CasesConfig,
+}
+
+/// `[cases]` — the embedded case runtime's versioning declarations.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CasesConfig {
+    /// `[[cases.migrations]]`: one declared migration per breaking
+    /// definition change. A breaking change (by the upstream CM7
+    /// classification) the committed `cases.lock.json` sees with no
+    /// matching declaration is refused before any tree is written.
+    pub migrations: Vec<CaseMigrationDecl>,
+}
+
+/// One declared case migration: `case` moving from version `from` to `to`
+/// (the `version "X.Y.Z"` each definition declares).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaseMigrationDecl {
+    /// The case name.
+    pub case: String,
+    /// The version running instances are pinned to.
+    pub from: String,
+    /// The version the migration maps them onto.
+    pub to: String,
 }
 
 /// `[events]` — consumer-owned extension points for the events plane.

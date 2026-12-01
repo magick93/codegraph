@@ -136,13 +136,15 @@ jobs:
               cargo test -p codegraph --test cornucopia_include_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test error_mapping_runtime_tests -- --ignored --nocapture
           # The case plane: outbox RLS + SECURITY DEFINER (#875), lifecycle
-          # + events (#876), the timer worker (#878), and the epic #872 MVP
+          # + events (#876), the timer worker (#878), case versioning + audit
+          # (#881/#879 — generation + psql only), and the epic #872 MVP
           # docker-compose gate (needs the runner's Docker daemon).
           - shard: cases
             gates: |
               cargo test -p codegraph --test case_outbox_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test case_events_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test case_versioning_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test case_mvp_compose_gate -- --ignored --nocapture
           # The worker wasm gate (#550), the events-producer monolith leg
           # (#820b — skips vacuously without hurl, hence `hurl: true`), and

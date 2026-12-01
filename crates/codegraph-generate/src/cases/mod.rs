@@ -54,6 +54,7 @@ pub mod runtime;
 pub mod scenarios;
 pub mod spec;
 pub mod timers;
+pub mod versions;
 
 use std::path::PathBuf;
 
@@ -76,7 +77,8 @@ pub use executor::{
 pub use hosts::{CaseHost, resolve_case_hosts};
 pub use migration::{
     CASE_AUTHZ_MIGRATION_FILE, CASE_RUNTIME_MIGRATION_BAND, CASE_RUNTIME_MIGRATION_FILE,
-    case_authz_migration, case_runtime_migration,
+    CASE_VERSIONING_MIGRATION_FILE, case_authz_migration, case_runtime_migration,
+    case_versioning_migration,
 };
 pub use repository::case_repository_module;
 pub use runtime::case_runtime_module;
@@ -91,6 +93,28 @@ pub async fn case_cedar_refusal(db: &dyn GraphQuerier) -> Result<Option<String>,
         .await?
         .iter()
         .find_map(|model| model.cedar_refusal.clone()))
+}
+
+/// The case versioning plane's pre-generation refusals (issue #881): the
+/// lock classification, then the task bindings of every OLDER deployed
+/// definition (an instance pinned to one must keep its executors — a
+/// version whose operation or decision no longer binds is named). The
+/// driver runs this before any tree is written.
+pub async fn versioned_refusals(
+    db: &dyn GraphQuerier,
+    config: &codegraph_config::DomainConfig,
+    lock_dir: &std::path::Path,
+    body: &crate::ddd::service_ops::BodyRenderContext,
+) -> Result<Vec<String>, GraphError> {
+    let versions = versions::plan_case_versions(db, config, lock_dir).await?;
+    if !versions.refusals.is_empty() {
+        return Ok(versions.refusals);
+    }
+    let models = db.get_case_models().await?;
+    let keyed = versions::versioned_models(&models, &versions, true);
+    Ok(executor::plan_case_executors_for(db, config, body, &keyed)
+        .await?
+        .refusals)
 }
 
 /// The case plane's deployment refusals (issue #878, epic #872 C6) — the
@@ -136,6 +160,14 @@ pub struct CaseEntry {
     pub definition_json: String,
     /// FNV-1a 64-bit hex over `definition_json`.
     pub version: String,
+    /// The `version "X.Y.Z"` the case declares (CM7), as written.
+    pub release: Option<String>,
+    /// The compiled phero-ir `CaseDef` JSON (the versioning classification
+    /// input, issue #881).
+    pub case_def_json: String,
+    /// The case's graph mirror (`CaseNode`) as JSON — locked per version so
+    /// the static surfaces of an older definition can be re-planned.
+    pub node_json: String,
 }
 
 /// Collect every embedded case, design-source then module/declaration
@@ -155,6 +187,9 @@ pub async fn collect_case_entries(db: &dyn GraphQuerier) -> Result<Vec<CaseEntry
                 name: case.name.clone(),
                 definition_json: case.definition_json.clone(),
                 version: case.definition_hash.clone(),
+                release: case.version.clone(),
+                case_def_json: case.case_def_json.clone(),
+                node_json: serde_json::to_string(case).unwrap_or_default(),
             });
         }
     }
@@ -179,16 +214,21 @@ pub fn case_file_stem(name: &str) -> String {
 
 /// The embedded case runtime generator.
 pub struct CaseRuntimeGenerator {
+    /// The generated app root (the scenario tests land under `tests/`; the
+    /// lock falls back here for a plan-less caller, issue #881).
+    app_dir: PathBuf,
     /// The monolith app crate root (`docker-compose.yml` lands here).
     root_dir: PathBuf,
     /// The app's `src/` directory.
     src_dir: PathBuf,
+    /// Where the committed `cases.lock.json` (and the migration hooks'
+    /// source) live: the `domains.toml` directory (issue #881 review H1);
+    /// `None` (a plan-less caller) falls back to the app root.
+    lock_dir: Option<PathBuf>,
     /// The generated `migrations/` directory.
     migrations_dir: PathBuf,
     /// The generated `hurl/` contract directory.
     hurl_dir: PathBuf,
-    /// The generated app root (the scenario tests land under `tests/`).
-    app_dir: PathBuf,
     /// Whether the run targets the workers topology — the edge, a named
     /// rejection of the case plane (issue #878: the Durable Objects backend
     /// is deferred).
@@ -204,8 +244,16 @@ impl CaseRuntimeGenerator {
             src_dir: app_dir.join("src"),
             root_dir: app_dir.clone(),
             app_dir,
+            lock_dir: None,
             workers_topology,
         }
+    }
+
+    /// Keeps the lock (and the migration hooks' source) in `dir` — the
+    /// `domains.toml` directory.
+    pub fn with_lock_dir(mut self, dir: Option<&std::path::Path>) -> Self {
+        self.lock_dir = dir.map(std::path::Path::to_path_buf);
+        self
     }
 }
 
@@ -224,6 +272,16 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>, Error> {
         let entries = collect_case_entries(db).await?;
+        // Case versioning (issue #881) FIRST: every deployed definition stays
+        // embedded, and every per-version static surface below is planned
+        // from the lock. Refusals surface pre-generation (the driver); a
+        // lock that still pins a removed case refuses even with no cases
+        // left (CV1).
+        let lock_dir = self.lock_dir.as_deref().unwrap_or(&self.app_dir);
+        let versions = versions::plan_case_versions(db, config, lock_dir).await?;
+        if let Some(refusal) = versions.refusals.first() {
+            return Err(Error::Config(format!("case versioning: {refusal}")));
+        }
         if entries.is_empty() {
             return Ok(Vec::new());
         }
@@ -237,23 +295,42 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         if let Some(refusal) = projection.refusals.first() {
             return Err(Error::Config(format!("case deployment: {refusal}")));
         }
+        for warning in &versions.warnings {
+            eprintln!("warning: case versioning: {warning}");
+        }
+        if versions::read_lock(lock_dir).ok().flatten().is_none()
+            && self.src_dir.join("cases/mod.rs").exists()
+        {
+            eprintln!(
+                "warning: case versioning: no {} in {} but the output already carries a case \
+                 plane — the definitions earlier generations deployed are unknown, so instances \
+                 pinned to them will not find their engine. Restore the committed lock (it \
+                 belongs beside domains.toml, under version control) before deploying.",
+                versions::CASES_LOCK_FILE,
+                lock_dir.display()
+            );
+        }
+        let models = db.get_case_models().await?;
+        let keyed = versions::versioned_models(&models, &versions, true);
+        let union = versions::versioned_models(&models, &versions, false);
         // Executor wiring (issue #875): every service/decision task bound to
-        // generated code. A refusal is surfaced pre-generation by
-        // `ValidationPass::check_case_executors`; reaching it here means a
-        // plan-less caller skipped validation, so it is a hard error.
-        let plan = plan_case_executors(
+        // generated code — per deployed version (`{case}:{hash}` keys). A
+        // refusal is surfaced pre-generation by
+        // `ValidationPass::check_case_executors` / the driver's versioned
+        // check; reaching it here means a plan-less caller skipped them.
+        let plan = executor::plan_case_executors_for(
             db,
             config,
             &crate::ddd::service_ops::BodyRenderContext::from_project(project),
+            &keyed,
         )
         .await?;
         if let Some(refusal) = plan.refusals.first() {
             return Err(Error::Config(format!("case executor: {refusal}")));
         }
         // Lifecycle + events (issue #876): aggregate triggers and the
-        // case/milestone emissions. Refusals surface pre-generation through
-        // `ValidationPass::check_case_events`.
-        let events = plan_case_events(db, config).await?;
+        // case/milestone emissions — the union over the deployed versions.
+        let events = events::plan_case_events_for(db, config, &union).await?;
         if let Some(refusal) = events.refusals.first() {
             return Err(Error::Config(format!("case events: {refusal}")));
         }
@@ -283,42 +360,36 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 content: file.content,
             });
         }
-        for entry in &entries {
-            files.push(GeneratedFile {
-                path: self
-                    .src_dir
-                    .join("cases/definitions")
-                    .join(format!("{}.json", case_file_stem(&entry.name))),
-                content: format!("{}\n", entry.definition_json),
-            });
-        }
-        files.push(GeneratedFile {
-            path: self.src_dir.join("cases/mod.rs"),
-            content: case_runtime_module(tera, &entries, plan.has_decisions())?,
-        });
+        self.versioned_files(tera, lock_dir, &versions, plan.has_decisions(), &mut files)?;
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/repository.rs"),
             content: case_repository_module(tera)?,
         });
         // The case API (issue #874): the authorization seam, the store
-        // seam, the routes, and one hurl contract per case.
-        let specs = collect_case_specs(db).await?;
+        // seam, the routes, and one hurl contract per case. The gate's specs
+        // cover every deployed version (the pin selects them at runtime).
+        let specs: Vec<CaseSpec> = keyed
+            .iter()
+            .flat_map(|model| model.cases.iter().map(case_spec))
+            .collect();
         let authz_plan =
             authz::case_authz_plan(db, project.api_key_authz(), config.rbac.as_ref(), &specs)
                 .await?;
         // Cedar case authorization (issue #877): the upstream actor-policy
         // sets + the case-action policies, evaluated by the generated gate.
-        let mut cedar_plan = cedar::case_cedar_plan(
+        let mut cedar_plan = cedar::case_cedar_plan_for(
             db,
             project.api_key_authz(),
             config.rbac.as_ref(),
             &specs,
             &plan,
+            &keyed,
         )
         .await?;
         // The timer worker (issue #878): the System principal fires exactly
-        // the embedded timer listeners.
-        let case_timers = timers::collect_timers(&entries)?;
+        // the embedded timer listeners — of EVERY deployed version, under its
+        // surface key (issue #881: a pinned instance's timers stay firable).
+        let case_timers = timers::collect_versioned_timers(&versions)?;
         cedar_plan.system_timers = case_timers
             .iter()
             .map(|timer| (timer.case.clone(), timer.item.clone()))
@@ -353,7 +424,16 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             path: self.src_dir.join("cases/routes.rs"),
             content: routes::case_routes_module(tera, &project.identity.api_version)?,
         });
-        for (index, (spec, entry)) in specs.iter().zip(&entries).enumerate() {
+        // The hurl contracts drive fresh instances: ONE per case, its latest
+        // definition, paired by NAME — `specs` also carries every older
+        // version under `{case}:{hash}` (PR #927 review), which gets none.
+        let latest_specs = entries.iter().filter_map(|entry| {
+            specs
+                .iter()
+                .find(|spec| spec.name == entry.name)
+                .map(|spec| (spec, entry))
+        });
+        for (index, (spec, entry)) in latest_specs.enumerate() {
             files.push(GeneratedFile {
                 path: self
                     .hurl_dir
@@ -385,24 +465,6 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             content: case_scenarios_module(tera, &project.identity.lib_name, &scenarios)?,
         });
         files.push(GeneratedFile {
-            path: self.migrations_dir.join(CASE_RUNTIME_MIGRATION_FILE),
-            // The band number rides the file name; the allocator skips
-            // pre-numbered files, so a static band is safe.
-            content: case_runtime_migration(tera)?,
-        });
-        // The events band (issue #876): its own file, so the case runtime
-        // band stays byte-stable for apps that already applied it.
-        if let Some(sql) = events::case_events_migration(tera, &events)? {
-            files.push(GeneratedFile {
-                path: self.migrations_dir.join(events::CASE_EVENTS_MIGRATION_FILE),
-                content: sql,
-            });
-        }
-        files.push(GeneratedFile {
-            path: self.migrations_dir.join(CASE_AUTHZ_MIGRATION_FILE),
-            content: case_authz_migration(tera)?,
-        });
-        files.push(GeneratedFile {
             path: self.src_dir.join("cases/timers.rs"),
             content: timers::case_timers_module(tera, &case_timers)?,
         });
@@ -428,7 +490,114 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 content: compose::dockerignore(),
             });
         }
+        self.migration_files(tera, &events, &mut files)?;
         Ok(files)
+    }
+}
+
+impl CaseRuntimeGenerator {
+    /// The versioned outputs (issue #881): one embedded definition per
+    /// deployed version, the runtime registry, the lock beside the config,
+    /// and the declared migration hooks.
+    fn versioned_files(
+        &self,
+        tera: &tera::Tera,
+        lock_dir: &std::path::Path,
+        versions: &versions::VersionPlan,
+        has_decisions: bool,
+        files: &mut Vec<GeneratedFile>,
+    ) -> Result<(), Error> {
+        for case in &versions.cases {
+            let last = case.versions.len().saturating_sub(1);
+            for (index, version) in case.versions.iter().enumerate() {
+                files.push(GeneratedFile {
+                    path: self.src_dir.join("cases/definitions").join(format!(
+                        "{}.json",
+                        runtime::definition_file(&case.name, &version.hash, index == last)
+                    )),
+                    content: format!("{}\n", version.definition_json),
+                });
+            }
+        }
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/mod.rs"),
+            content: runtime::case_runtime_module_versioned(tera, versions, has_decisions)?,
+        });
+        if let Some(lock) = &versions.lock {
+            files.push(GeneratedFile {
+                path: lock_dir.join(versions::CASES_LOCK_FILE),
+                content: versions::render_lock(lock).map_err(Error::Config)?,
+            });
+        }
+        if versions.migrations.is_empty() {
+            return Ok(());
+        }
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/migrations/mod.rs"),
+            content: runtime::case_migrations_module(tera, versions)?,
+        });
+        for migration in &versions.migrations {
+            // The hook's SOURCE OF TRUTH lives beside the lock (the `[events]
+            // handlers` precedent): scaffolded there ONCE, then copied
+            // verbatim into the tree on every run — a fresh clone or a tree
+            // wipe never loses a hand edit.
+            let source = lock_dir
+                .join(versions::CASE_MIGRATIONS_DIR)
+                .join(format!("{}.rs", migration.module));
+            let content = match std::fs::read_to_string(&source) {
+                Ok(content) => content,
+                Err(_) => {
+                    let scaffold = runtime::case_migration_hook(tera, migration)?;
+                    files.push(GeneratedFile {
+                        path: source,
+                        content: scaffold.clone(),
+                    });
+                    scaffold
+                }
+            };
+            files.push(GeneratedFile {
+                path: self
+                    .src_dir
+                    .join("cases/migrations")
+                    .join(format!("{}.rs", migration.module)),
+                content,
+            });
+        }
+        Ok(())
+    }
+
+    /// The case plane's migration bands.
+    fn migration_files(
+        &self,
+        tera: &tera::Tera,
+        events: &CaseEventPlan,
+        files: &mut Vec<GeneratedFile>,
+    ) -> Result<(), Error> {
+        files.push(GeneratedFile {
+            path: self.migrations_dir.join(CASE_RUNTIME_MIGRATION_FILE),
+            // The band number rides the file name; the allocator skips
+            // pre-numbered files, so a static band is safe.
+            content: case_runtime_migration(tera)?,
+        });
+        // The events band (issue #876): its own file, so the case runtime
+        // band stays byte-stable for apps that already applied it.
+        if let Some(sql) = events::case_events_migration(tera, events)? {
+            files.push(GeneratedFile {
+                path: self.migrations_dir.join(events::CASE_EVENTS_MIGRATION_FILE),
+                content: sql,
+            });
+        }
+        files.push(GeneratedFile {
+            path: self.migrations_dir.join(CASE_AUTHZ_MIGRATION_FILE),
+            content: case_authz_migration(tera)?,
+        });
+        // Versioned definitions + the audit table (issues #881, #879): its
+        // own band, so every earlier case band stays byte-stable.
+        files.push(GeneratedFile {
+            path: self.migrations_dir.join(CASE_VERSIONING_MIGRATION_FILE),
+            content: case_versioning_migration(tera)?,
+        });
+        Ok(())
     }
 }
 
@@ -446,6 +615,9 @@ mod tests {
             name: name.to_string(),
             definition_json: "{\"id\":\"x\"}".to_string(),
             version: "0123456789abcdef".to_string(),
+            release: None,
+            case_def_json: String::new(),
+            node_json: String::new(),
         }
     }
 
@@ -573,6 +745,39 @@ mod tests {
     /// call after `record_consumption`. The 024000 migration pin is
     /// untouched; the due index and the worker's cross-tenant lease ship as
     /// their own `024300_case_timers.sql`.
+    ///
+    /// Re-pinned (module + repository) by issues #881/#879 (epic #872
+    /// C9/C7). `mod.tera`: `EmbeddedDefinition` gains `release`/`latest`,
+    /// the registry embeds every deployed version (oldest first) with the
+    /// `latest_definition`/`definition_at` lookups, the gated `pub mod
+    /// migrations;`, the `UnknownVersion` error, engines keyed by (case,
+    /// version), `executing_engine_at`/`pinned_version`/`service_at`/
+    /// `service_with_dispatch_at`/`record_audit`, the pinned engine on
+    /// apply and settle, and the span entered across the blocking calls.
+    /// `repository.tera`: the `definition_version` pin + builder, the
+    /// `(name, version, hash)` definition insert (`ON CONFLICT DO NOTHING`
+    /// — every deployed version keeps its row), the insert's pinned version
+    /// from the runtime registry (no `case_definition` lookup), the
+    /// post-commit `trace_transitions` spans, and the reads' `pinned_version`
+    /// / `audit` / `stuck_cases`. The 024000 migration pin is untouched —
+    /// both schema changes ship as `024400_case_versioning_audit.sql`.
+    ///
+    /// Re-pinned (module only) by the #881 review (H2 + LOW1): each
+    /// `EmbeddedDefinition` carries its static-surface key (`surface`),
+    /// `pinned_definition` resolves an instance's pin STRICTLY (the
+    /// `Unpinned` error replaces the silent latest fallback), the instance
+    /// paths (`apply_case`, the settles) run on the pinned definition, and the
+    /// task executors register the version's own bindings
+    /// (`with_task_executors(engine, name, surface, buffer)`).
+    ///
+    /// Re-pinned for the #878 × #881 merge (module + repository): both
+    /// features' additions together, no line of either changed — `mod.tera`
+    /// carries B6's `pub mod timers;`, `timer_index` field, construction and
+    /// `.with_timer_index` beside B7's versioned registry (the TimerIndex is
+    /// now built over the (case, version) engine map — the call is the same
+    /// line); `repository.tera` carries both the `definition_version` and
+    /// `timer_index` fields, defaults and builders. The 024000 pin is
+    /// untouched (024300 timers and 024400 versioning are their own files).
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -613,7 +818,25 @@ mod tests {
     }
 
     const AUTHZ_MIGRATION_HASH: &str = "841949266ab3bd19";
-    const PRE_SPLIT_MODULE_HASH: &str = "4b54d41ceef89635";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "3e919640b4a1df45";
+    /// The `024400_case_versioning_audit.sql` bytes (issues #881, #879) — a
+    /// new file, its own pin; 024000 stays frozen.
+    #[test]
+    fn the_case_versioning_migration_is_its_own_pinned_file() {
+        let sql = case_versioning_migration(&tera()).unwrap();
+        assert!(sql.contains("PRIMARY KEY (name, version, hash)"));
+        assert!(sql.contains("CREATE TABLE IF NOT EXISTS platform.case_audit"));
+        assert_eq!(
+            CASE_VERSIONING_MIGRATION_FILE,
+            "024400_case_versioning_audit.sql"
+        );
+        assert_eq!(
+            codegraph_core::types::fnv1a64_hex(sql.as_bytes()),
+            VERSIONING_MIGRATION_HASH
+        );
+    }
+
+    const VERSIONING_MIGRATION_HASH: &str = "82bdd261572ad3b3";
+    const PRE_SPLIT_MODULE_HASH: &str = "706d7d56b9b65f88";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "edd63f41ead1b52e";
     const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }
