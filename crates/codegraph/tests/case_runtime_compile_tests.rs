@@ -156,7 +156,8 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
     // Every emitted module of the case plane, verbatim: the runtime, the
     // Postgres store, the API (issue #874 — authz, store seam, routes) and
     // the executor plane (issue #875 — executor, dispatcher, outbox,
-    // decisions), except `operations.rs`, the one app-side seam (it calls
+    // decisions) and the events plane (issue #876 — triggers consumer,
+    // emissions), except `operations.rs`, the one app-side seam (it calls
     // the whole app's `{op}_exec` handlers), which the scratch crate stubs.
     for module in [
         "mod.rs",
@@ -172,6 +173,7 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         "dispatch.rs",
         "outbox.rs",
         "decisions.rs",
+        "events.rs",
     ] {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
@@ -253,7 +255,7 @@ pub struct ApiKeyInfo {
     std::fs::write(
         src.join("lib.rs"),
         "pub mod app_state;\npub mod cases;\npub mod error;\npub mod middleware;\n\
-         pub mod openapi_probe;\n",
+         pub mod openapi_probe;\npub mod synthetic;\n",
     )
     .unwrap();
 
@@ -299,6 +301,38 @@ pub struct ApiKeyInfo {
     )
     .unwrap();
     std::fs::write(root.path().join("tests/case_api.rs"), CASE_API_TEST).unwrap();
+    // The derived scenario tests (issue #880), emitted at the app root's
+    // `tests/case_scenarios.rs` and run here verbatim but for the one line
+    // naming the app's library crate.
+    std::fs::write(
+        root.path().join("tests/case_scenarios.rs"),
+        scenario_tests_for_scratch(&cases_dir),
+    )
+    .unwrap();
+    // The synthetic definition (issue #880 review): every derivation shape
+    // the fixture cases do not carry, rendered by the SAME generator and run
+    // by the SAME emitted driver over the real engine (a shim stands in for
+    // the generated `CaseRuntime`, which embeds only the generated cases).
+    let synthetic = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/case_scenarios/synthetic.case.json"),
+    )
+    .unwrap();
+    std::fs::write(src.join("synthetic.case.json"), &synthetic).unwrap();
+    std::fs::write(src.join("synthetic.rs"), SYNTHETIC_SHIM).unwrap();
+    let derived = codegraph_generate::cases::case_scenarios("Synthetic", &synthetic)
+        .expect("the synthetic scenarios derive");
+    std::fs::write(
+        root.path().join("tests/synthetic_scenarios.rs"),
+        codegraph_generate::cases::case_scenarios_module(
+            &tera,
+            "case_runtime_plane::synthetic",
+            &[derived],
+        )
+        .expect("the synthetic scenarios render"),
+    )
+    .unwrap();
+    std::fs::write(root.path().join("tests/case_events.rs"), CASE_EVENTS_TEST).unwrap();
     // The Cedar case gate over the real engine (issue #877): every denied
     // path and its admitted twin.
     std::fs::copy(
@@ -413,6 +447,16 @@ fn lending_and_support_cases_load_and_start() {
 #[tokio::test]
 async fn emitted_case_plane_compiles_and_the_cases_start() {
     let (root, _cases_dir) = scratch_crate().await;
+    let scenarios = std::fs::read_to_string(root.path().join("tests/case_scenarios.rs")).unwrap();
+    let mut scenario_names = scenario_test_names(&scenarios);
+    let synthetic =
+        std::fs::read_to_string(root.path().join("tests/synthetic_scenarios.rs")).unwrap();
+    let synthetic_names = scenario_test_names(&synthetic);
+    assert!(
+        synthetic_names.len() == 9,
+        "every synthetic shape derives a scenario: {synthetic_names:?}"
+    );
+    scenario_names.extend(synthetic_names);
     let target = std::env::temp_dir().join("case-runtime-compile-target");
     let mut cmd = Command::new("cargo");
     cmd.arg("test")
@@ -435,6 +479,7 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "a_session_without_the_capability_is_forbidden ... ok",
         "a_conditional_grant_is_evaluated_over_the_start_case_file ... ok",
         "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
+        "the_trigger_message_and_the_case_file_value ... ok",
         // The Cedar plane (issue #877), evaluated by the real engine.
         "the_embedded_policy_set_parses_and_carries_both_layers ... ok",
         "an_unheld_capability_is_denied ... ok",
@@ -450,6 +495,106 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }
+    // The derived scenarios (issue #880) RAN and passed — every one the
+    // emitted file declares, and there are scenarios of every kind.
+    for kind in [
+        "_required_",
+        "_milestone_",
+        "_when_holds",
+        "_when_fails",
+        "_discretionary_",
+    ] {
+        assert!(
+            scenario_names.iter().any(|name| name.contains(kind)),
+            "a `{kind}` scenario must be derived: {scenario_names:?}"
+        );
+    }
+    for name in &scenario_names {
+        let ran = format!("{name} ... ok");
+        assert!(
+            stdout.contains(&ran),
+            "scenario `{name}` must run and pass:\n{stdout}"
+        );
+    }
+}
+
+/// The synthetic scenario shim (issue #880 review): the `cases::CaseRuntime`
+/// surface the emitted scenario driver calls, building the real engine from
+/// the synthetic definition.
+const SYNTHETIC_SHIM: &str = r#"//! Scratch shim: the generated `CaseRuntime` surface over the synthetic
+//! definition (`tests/fixtures/case_scenarios/synthetic.case.json`).
+
+pub mod cases {
+    use std::sync::Arc;
+
+    use cmmn_engine::{CaseEngine, CaseRepository, CaseService};
+
+    const DEFINITION: &str = include_str!("synthetic.case.json");
+
+    pub struct CaseRuntime;
+
+    impl CaseRuntime {
+        pub fn new(_database_url: &str) -> Result<Self, String> {
+            Ok(Self)
+        }
+
+        pub fn service_with(
+            &self,
+            case: &str,
+            repository: Arc<dyn CaseRepository>,
+        ) -> Result<CaseService, String> {
+            if case != "Synthetic" {
+                return Err(format!("unknown case `{case}`"));
+            }
+            let model = cmmn_json::deserialize_case_definition(DEFINITION)
+                .map_err(|error| error.to_string())?;
+            let engine = CaseEngine::new(model).map_err(|error| error.to_string())?;
+            Ok(CaseService::new(engine, repository))
+        }
+    }
+}
+"#;
+
+/// The emitted `tests/case_scenarios.rs` (issue #880) with its one
+/// `use <lib_name> as app;` line pointed at the scratch crate.
+fn scenario_tests_for_scratch(cases_dir: &Path) -> String {
+    let app_root = cases_dir
+        .parent()
+        .and_then(Path::parent)
+        .expect("cases/ sits under the app's src/");
+    let emitted = std::fs::read_to_string(app_root.join("tests/case_scenarios.rs"))
+        .expect("tests/case_scenarios.rs must be emitted at the app root");
+    let mut rewritten = 0;
+    let lines: Vec<String> = emitted
+        .lines()
+        .map(|line| {
+            if line.starts_with("use ") && line.ends_with(" as app;") {
+                rewritten += 1;
+                "use case_runtime_plane as app;".to_string()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    assert_eq!(rewritten, 1, "exactly one crate-naming line");
+    lines.join("\n") + "\n"
+}
+
+/// The scenario test names the emitted file declares.
+fn scenario_test_names(source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut test_attr = false;
+    for line in source.lines() {
+        if line.trim() == "#[test]" {
+            test_attr = true;
+        } else if test_attr {
+            if let Some(rest) = line.strip_prefix("fn ") {
+                names.push(rest.split('(').next().unwrap_or_default().to_string());
+            }
+            test_attr = false;
+        }
+    }
+    names
 }
 
 /// The case API's OpenAPI registration (issue #874) — the paths and schemas
@@ -815,5 +960,63 @@ fn a_history_that_moved_after_the_decision_answers_409() {
     }));
     let raced = item_action_on(&ctx, "CommercialLoan", id, "VerifyBorrower", "start").unwrap_err();
     assert_eq!(raced.status, StatusCode::CONFLICT, "{}", raced.message);
+}
+"##;
+
+/// The case events plane (issue #876): the trigger statement the command
+/// plane runs, the case-file value the consumer applies, and the emitted
+/// trigger/emission tables.
+const CASE_EVENTS_TEST: &str = r##"//! Issue #876: the emitted events plane's pure surface.
+
+use case_runtime_plane::cases::events::{
+    aggregate_change_sql, case_file_value, AggregateChange, EMISSIONS, EVENTS_QUEUE, TRIGGERS,
+};
+use uuid::Uuid;
+
+#[test]
+fn the_trigger_message_and_the_case_file_value() {
+    let id = Uuid::new_v4();
+    let org = Uuid::new_v4();
+    let sql = aggregate_change_sql("Ticket", id, org);
+    assert!(sql.starts_with(&format!("SELECT pgmq.send('{EVENTS_QUEUE}', jsonb_build_object(")), "{sql}");
+    assert!(sql.contains(&format!("'id', '{id}', 'tenant_id', '{org}'")), "{sql}");
+    assert!(sql.contains("to_jsonb(t) -> 'updated_at' FROM \"support\".\"ticket\" t"), "{sql}");
+    assert!(!sql.contains("'value'"), "identity + version only: {sql}");
+    let change: AggregateChange = serde_json::from_value(serde_json::json!({
+        "aggregate": "Ticket", "id": id, "tenant_id": org,
+        "version": "2026-11-30T20:24:42.765123+00:00"
+    }))
+    .expect("the message parses");
+    assert!(change.version.is_some());
+    let ticket = TRIGGERS.iter().find(|t| t.aggregate == "Ticket").expect("Ticket observed");
+    assert!(ticket.items.iter().any(|i| i.case == "RefundDesk" && i.item == "ticket"));
+    let row = serde_json::json!({
+        "id": id, "ticket_no": "T-1", "refund_cents": 5, "state": "Resolved",
+        "assignee_id": "u-1", "platform_organization_id": org, "deleted_at": null
+    });
+    let file = case_file_value(ticket, &row, id);
+    assert_eq!(file["ticketNo"], "T-1");
+    assert_eq!(file["refundCents"], 5);
+    assert_eq!(file["state"], "Resolved");
+    assert_eq!(file["assignee"], "u-1");
+    assert_eq!(file["id"], id.to_string());
+    assert!(file.get("platform_organization_id").is_none(), "only stored features");
+    // The Cedar case gate (#877) admits the System principal's
+    // case-file update on EVERY item the consumer observes (otherwise its
+    // deliveries would dead-letter), and denies an item no design holds by
+    // identity — the denial `apply_as_system` dead-letters.
+    use case_runtime_plane::cases::authz::{authorize_system, SystemAction};
+    for trigger in TRIGGERS {
+        for item in trigger.items {
+            authorize_system(SystemAction::CaseFileUpdate, item.case, item.item)
+                .unwrap_or_else(|e| panic!("{}.{} must be admitted: {e}", item.case, item.item));
+        }
+    }
+    let denied = authorize_system(SystemAction::CaseFileUpdate, "RefundDesk", "requested_cents")
+        .expect_err("a by-value item is not the System principal's to update");
+    assert!(denied.contains("case_file_update"), "{denied}");
+    assert!(EMISSIONS.iter().any(|e| e.case == "RefundDesk"
+        && e.milestone == Some("RefundSettled")
+        && e.event == "RefundApproved"));
 }
 "##;

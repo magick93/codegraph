@@ -1,6 +1,8 @@
 use crate::ddd::design::DesignFinder;
 use crate::filter_fields::{FilterFieldInfo, NestedFilterFieldInfo};
 
+use super::crud::CrudAction;
+
 /// One validated `?sort=` key mapped to its ORDER BY column (issue #306).
 ///
 /// The `key` is the response-field name the API allow-list accepts (the
@@ -163,6 +165,53 @@ impl EntityTree {
             self.parent_ref.is_some(),
         )
     }
+
+    /// The CRUD methods this entity's repository impl carries, in the order
+    /// the impl declares them — the ONE list the SeaORM emitter dispatches
+    /// on (`RepositoryImplEmitter::emit_crud_operations`).
+    ///
+    /// The reads follow the query handler's loaders (issue #869): the
+    /// repository keeps a `find_by_id` the handler never calls only while
+    /// FTS or embedding search hydrates results through it.
+    #[must_use]
+    pub(super) fn crud_actions(&self) -> Vec<CrudAction> {
+        let loaders = self.query_loaders();
+        let mut actions = Vec::new();
+        if self.has_create {
+            actions.push(CrudAction::Create);
+        }
+        if loaders.repository_find_by_id(self.has_fts, self.has_embeddings) {
+            actions.push(CrudAction::Read { scoped: false });
+        }
+        if loaders.find_by_id_scoped {
+            actions.push(CrudAction::Read { scoped: true });
+        }
+        if self.has_update {
+            actions.push(CrudAction::Update);
+        }
+        if self.has_delete {
+            actions.push(CrudAction::Delete);
+        }
+        actions
+    }
+
+    /// Whether any direct column needs an explicit PostgreSQL cast in the
+    /// INSERT — a range or geometry column that is not a composite-range
+    /// collapse. The ONE predicate behind the create dispatch and the
+    /// header's raw-SQL import decision.
+    ///
+    /// Deliberately NOT the update's range filter
+    /// (`crud::range_update_columns`): that one also skips workflow-managed
+    /// and media columns, and the create path must keep choosing the raw-SQL
+    /// INSERT on the strength of a cast column even when the INSERT then
+    /// drops that column (issue #763 — the two predicates look alike and
+    /// are not).
+    #[must_use]
+    pub fn has_range_columns(&self) -> bool {
+        self.direct_columns
+            .iter()
+            .any(|c| c.pg_cast.is_some() && !c.is_composite_range)
+    }
 }
 
 #[allow(dead_code)]
@@ -213,6 +262,42 @@ impl TreeColumn {
     pub fn dto_name(&self) -> &str {
         self.dto_field_name.as_deref().unwrap_or(&self.field_name)
     }
+
+    /// How this column's DTO value becomes the value a write path stores.
+    /// Every write path reads this one classification, so "which branch
+    /// wins" is decided in one place: a structured wrapper first (it
+    /// serializes to JSONB), then a differing DTO type (a codelist or other
+    /// custom type, stored as its `Display` text), then a plain copy.
+    #[must_use]
+    pub fn dto_value_kind(&self) -> DtoValueKind {
+        if self.is_structured_wrapper {
+            DtoValueKind::StructuredWrapper {
+                nullable: self.is_nullable,
+                array: self.is_array,
+            }
+        } else if self.dto_rust_type.is_some() {
+            DtoValueKind::Display {
+                nullable: self.is_nullable,
+                array: self.is_array,
+            }
+        } else {
+            DtoValueKind::Plain
+        }
+    }
+}
+
+/// How a column's DTO value becomes the value a write path stores — the
+/// ONE classification behind the create's `ActiveModel` assignments, the
+/// update's assignments, and the head of a raw-SQL bind (issue #763).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtoValueKind {
+    /// A structured wrapper: the DTO carries a typed struct or vector, the
+    /// column stores JSONB.
+    StructuredWrapper { nullable: bool, array: bool },
+    /// A codelist or other custom DTO type: stored as its `Display` text.
+    Display { nullable: bool, array: bool },
+    /// The same type on both sides.
+    Plain,
 }
 
 /// Tracks a child (value object) table that the repository must persist and read.
@@ -250,6 +335,19 @@ pub struct ChildTableInfo {
     /// without `[media]`, and for `presigned` / client-direct (the client IS
     /// the writer there) — byte-identical.
     pub is_media: bool,
+}
+
+impl ChildTableInfo {
+    /// Whether the write paths emit SQL for this child — the ONE skip rule
+    /// behind create's child inserts, update's delete-and-reinsert loop and
+    /// the #852 lock selection. A media reference is written only by the
+    /// upload handler (issue #707 — the request DTOs omit it, so an ordinary
+    /// `PUT` must not delete it), and a child with neither data columns nor
+    /// nested children has nothing to write.
+    #[must_use]
+    pub fn is_written(&self) -> bool {
+        !self.is_media && !(self.columns.is_empty() && self.child_tables.is_empty())
+    }
 }
 
 /// Tracks a junction (many-to-many) table persisted and read via raw SQL.

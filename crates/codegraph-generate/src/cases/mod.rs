@@ -41,6 +41,7 @@
 
 pub mod authz;
 pub mod cedar;
+pub mod events;
 pub mod executor;
 pub mod hosts;
 pub mod hurl;
@@ -48,6 +49,7 @@ pub mod migration;
 pub mod repository;
 pub mod routes;
 pub mod runtime;
+pub mod scenarios;
 pub mod spec;
 
 use std::path::PathBuf;
@@ -60,6 +62,10 @@ use crate::error::Error;
 use crate::project_config::ProjectConfig;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 
+pub use events::{
+    AggregateTrigger, CASE_EMISSIONS_QUEUE, CASE_EVENTS_QUEUE, CaseEmission, CaseEventPlan,
+    case_event_refusals, case_events_module, plan_case_events, trigger_for_entity,
+};
 pub use executor::{
     CaseExecutorPlan, case_executor_refusals, plan_case_executors, render_executor_plane,
 };
@@ -70,6 +76,7 @@ pub use migration::{
 };
 pub use repository::case_repository_module;
 pub use runtime::case_runtime_module;
+pub use scenarios::{CaseScenarios, SCENARIOS_FILE, case_scenarios, case_scenarios_module};
 pub use spec::{CaseItemSpec, CaseRoleSpec, CaseSpec, case_spec};
 
 /// The Cedar lowering's refusal of the cases' actor policy (issue #877) —
@@ -160,6 +167,8 @@ pub struct CaseRuntimeGenerator {
     migrations_dir: PathBuf,
     /// The generated `hurl/` contract directory.
     hurl_dir: PathBuf,
+    /// The generated app root (the scenario tests land under `tests/`).
+    app_dir: PathBuf,
     /// Whether the run targets the workers topology (the case plane is
     /// monolith-only until epic #872 C6 routes the engine per target).
     workers_topology: bool,
@@ -172,6 +181,7 @@ impl CaseRuntimeGenerator {
             migrations_dir: app_dir.join("migrations"),
             hurl_dir: app_dir.join("hurl"),
             src_dir: app_dir.join("src"),
+            app_dir,
             workers_topology,
         }
     }
@@ -217,7 +227,33 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         if let Some(refusal) = plan.refusals.first() {
             return Err(Error::Config(format!("case executor: {refusal}")));
         }
-        let mut files = Vec::new();
+        // Lifecycle + events (issue #876): aggregate triggers and the
+        // case/milestone emissions. Refusals surface pre-generation through
+        // `ValidationPass::check_case_events`.
+        let events = plan_case_events(db, config).await?;
+        if let Some(refusal) = events.refusals.first() {
+            return Err(Error::Config(format!("case events: {refusal}")));
+        }
+        for warning in &events.warnings {
+            eprintln!("warning: case events: {warning}");
+        }
+        if (!events.triggers.is_empty() || !events.emissions.is_empty())
+            && project.database.database_target == crate::db::dialect::DatabaseTarget::Sqlite
+        {
+            return Err(Error::Config(
+                "case events: the case plane observes aggregates or publishes emissions, \
+                 which ride pgmq queues — a sqlite target has no pgmq; target postgres"
+                    .to_string(),
+            ));
+        }
+        let mut files = vec![GeneratedFile {
+            path: self.src_dir.join("cases/events.rs"),
+            content: case_events_module(
+                tera,
+                &events,
+                project.codegen.event_envelope == "cloudevents",
+            )?,
+        }];
         for file in render_executor_plane(tera, &plan)? {
             files.push(GeneratedFile {
                 path: self.src_dir.join("cases").join(file.relative),
@@ -292,12 +328,37 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 )?,
             });
         }
+        // The derived scenario tests (issue #880): one integration test file
+        // the app's own `cargo test` runs over an in-memory repository.
+        let mut scenarios = Vec::new();
+        for entry in &entries {
+            let derived = case_scenarios(&entry.name, &entry.definition_json)?;
+            for reason in &derived.skipped {
+                eprintln!(
+                    "Warning: case scenarios — `{}`: {reason}; the scenario is not emitted",
+                    entry.name
+                );
+            }
+            scenarios.push(derived);
+        }
+        files.push(GeneratedFile {
+            path: self.app_dir.join(SCENARIOS_FILE),
+            content: case_scenarios_module(tera, &project.identity.lib_name, &scenarios)?,
+        });
         files.push(GeneratedFile {
             path: self.migrations_dir.join(CASE_RUNTIME_MIGRATION_FILE),
             // The band number rides the file name; the allocator skips
             // pre-numbered files, so a static band is safe.
             content: case_runtime_migration(tera)?,
         });
+        // The events band (issue #876): its own file, so the case runtime
+        // band stays byte-stable for apps that already applied it.
+        if let Some(sql) = events::case_events_migration(tera, &events)? {
+            files.push(GeneratedFile {
+                path: self.migrations_dir.join(events::CASE_EVENTS_MIGRATION_FILE),
+                content: sql,
+            });
+        }
         files.push(GeneratedFile {
             path: self.migrations_dir.join(CASE_AUTHZ_MIGRATION_FILE),
             content: case_authz_migration(tera)?,
@@ -411,6 +472,19 @@ mod tests {
     /// `anon`/`authenticated`/`api_key` where those roles exist) — the
     /// default grant would have exposed them to every role.
     ///
+    /// Re-pinned by issue #876 (lifecycle + events): `mod.tera` declares
+    /// `pub mod events;`; `repository.tera` adds the in-save
+    /// `events::publish_emissions` call after the projection refresh, widens
+    /// the reads' `scoped` helper to `pub(super)` (the consumer's projection
+    /// reads), and binds the definition upsert as `$3::text::jsonb` (the
+    /// sync `postgres` client refuses a `&str` for a `jsonb` parameter — the
+    /// live gate's first run caught `start_case` failing against real
+    /// Postgres), and gains the `consumption` builder + the in-save
+    /// `events::record_consumption` call (the ledger row and version marker
+    /// commit with the update). The migration is UNCHANGED — the events
+    /// schema is its own band (`024100_case_events.sql`), so the
+    /// `024000_case_runtime.sql` an app already applied stays byte-stable.
+    ///
     /// Re-pinned (module only) by issue #877 (Cedar case authorization):
     /// `mod.rs` gains the `CaseRuntimeError::Policies` variant and
     /// `CaseRuntime::new` validates the embedded `policies.cedar` first
@@ -419,6 +493,11 @@ mod tests {
     /// 024000 migration stays at master's bytes: the key-owner lookup ships
     /// as its OWN file, `024200_case_authz.sql`, pinned separately
     /// (`AUTHZ_MIGRATION_HASH`) — an applied migration may never change.
+    ///
+    /// Re-pinned for the #876 × #877 merge: the module and repository pins
+    /// are both features' additions together (no line changed on either
+    /// side); the 024000 migration pin is untouched — 024100 (events) and
+    /// 024200 (authz) are each their own file.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -459,7 +538,7 @@ mod tests {
     }
 
     const AUTHZ_MIGRATION_HASH: &str = "841949266ab3bd19";
-    const PRE_SPLIT_MODULE_HASH: &str = "d5088508b2126a7f";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "cc8497f710b40992";
+    const PRE_SPLIT_MODULE_HASH: &str = "422d7412fe283c3f";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "e33cc8b62893fa67";
     const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

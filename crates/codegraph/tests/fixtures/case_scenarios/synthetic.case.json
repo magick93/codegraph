@@ -1,0 +1,521 @@
+{
+  "case_file_model": {
+    "children": [
+      "trigger",
+      "flags",
+      "bag",
+      "marker",
+      "blocker"
+    ],
+    "items": {
+      "bag": {
+        "children": [],
+        "id": "bag",
+        "multiplicity": "ZeroOrMore",
+        "name": "bag",
+        "properties": []
+      },
+      "blocker": {
+        "children": [],
+        "id": "blocker",
+        "multiplicity": "ZeroOrOne",
+        "name": "blocker",
+        "properties": []
+      },
+      "flags": {
+        "children": [],
+        "id": "flags",
+        "multiplicity": "ZeroOrOne",
+        "name": "flags",
+        "properties": []
+      },
+      "marker": {
+        "children": [],
+        "id": "marker",
+        "multiplicity": "ZeroOrOne",
+        "name": "marker",
+        "properties": []
+      },
+      "trigger": {
+        "children": [],
+        "id": "trigger",
+        "multiplicity": "ZeroOrOne",
+        "name": "trigger",
+        "properties": []
+      }
+    }
+  },
+  "id": "Synthetic",
+  "name": "Synthetic",
+  "plan_model": {
+    "applicability_rules": {},
+    "auto_complete": true,
+    "discretionary_items": {
+      "disc_Planned": {
+        "applicability_rules": [],
+        "authorized_roles": [],
+        "definition_ref": "Planned",
+        "id": "disc_Planned",
+        "name": "Planned"
+      }
+    },
+    "id": "Synthetic_plan",
+    "name": "Synthetic",
+    "plan_items": {
+      "Early": {
+        "control": null,
+        "entry_criteria": [
+          {
+            "id": "crit_Early_entry_0",
+            "sentry_ref": "sentry_Early_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "id": "Early",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "Early"
+      },
+      "Either": {
+        "control": null,
+        "entry_criteria": [
+          {
+            "id": "crit_Either_entry_0",
+            "sentry_ref": "sentry_Either_entry_0"
+          },
+          {
+            "id": "crit_Either_entry_1",
+            "sentry_ref": "sentry_Either_entry_1"
+          }
+        ],
+        "exit_criteria": [],
+        "id": "Either",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "Either"
+      },
+      "Filler": {
+        "control": null,
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "id": "Filler",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "Filler"
+      },
+      "Gate": {
+        "control": null,
+        "entry_criteria": [
+          {
+            "id": "crit_Gate_entry_0",
+            "sentry_ref": "sentry_Gate_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "id": "Gate",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "Gate"
+      },
+      "InStageReqTask": {
+        "control": {
+          "manual_activation_rule": null,
+          "repetition_rule": null,
+          "required_rule": {
+            "condition": null
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "id": "InStageReqTask",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "InStageReqTask"
+      },
+      "Lister": {
+        "control": null,
+        "entry_criteria": [
+          {
+            "id": "crit_Lister_entry_0",
+            "sentry_ref": "sentry_Lister_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "id": "Lister",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "Lister"
+      },
+      "Planned": {
+        "control": null,
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "id": "Planned",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "Planned"
+      },
+      "Prep": {
+        "control": null,
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "id": "Prep",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "Prep"
+      },
+      "ReqMs": {
+        "control": {
+          "manual_activation_rule": null,
+          "repetition_rule": null,
+          "required_rule": {
+            "condition": null
+          }
+        },
+        "entry_criteria": [
+          {
+            "id": "crit_ReqMs_entry_0",
+            "sentry_ref": "sentry_ReqMs_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "id": "ReqMs",
+        "kind": {
+          "Milestone": {}
+        },
+        "name": "ReqMs"
+      },
+      "ReqTask": {
+        "control": {
+          "manual_activation_rule": null,
+          "repetition_rule": null,
+          "required_rule": {
+            "condition": null
+          }
+        },
+        "entry_criteria": [
+          {
+            "id": "crit_ReqTask_entry_0",
+            "sentry_ref": "sentry_ReqTask_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "id": "ReqTask",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "ReqTask"
+      },
+      "RootReq": {
+        "control": {
+          "manual_activation_rule": null,
+          "repetition_rule": null,
+          "required_rule": {
+            "condition": null
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "id": "RootReq",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "RootReq"
+      },
+      "RootReqMs": {
+        "control": {
+          "manual_activation_rule": null,
+          "repetition_rule": null,
+          "required_rule": {
+            "condition": null
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "id": "RootReqMs",
+        "kind": {
+          "Milestone": {}
+        },
+        "name": "RootReqMs"
+      },
+      "Sibling": {
+        "control": null,
+        "entry_criteria": [
+          {
+            "id": "crit_Sibling_entry_0",
+            "sentry_ref": "sentry_Sibling_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "id": "Sibling",
+        "kind": {
+          "Task": {
+            "composition": null,
+            "planning_mode": "None",
+            "required_role": null,
+            "task_type": "User"
+          }
+        },
+        "name": "Sibling"
+      },
+      "StageA": {
+        "control": null,
+        "entry_criteria": [
+          {
+            "id": "crit_StageA_entry_0",
+            "sentry_ref": "sentry_StageA_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "id": "StageA",
+        "kind": {
+          "Stage": {
+            "auto_complete": false,
+            "children": [
+              "ReqTask",
+              "Sibling",
+              "ReqMs",
+              "InStageReqTask",
+              "Gate",
+              "Lister"
+            ]
+          }
+        },
+        "name": "StageA"
+      },
+      "StageB": {
+        "control": {
+          "manual_activation_rule": {
+            "condition": {
+              "language": "Feel",
+              "source": "false"
+            }
+          },
+          "repetition_rule": null,
+          "required_rule": null
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "id": "StageB",
+        "kind": {
+          "Stage": {
+            "auto_complete": false,
+            "children": [
+              "Filler"
+            ]
+          }
+        },
+        "name": "StageB"
+      },
+      "Synthetic_plan": {
+        "control": null,
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "id": "Synthetic_plan",
+        "kind": {
+          "Stage": {
+            "auto_complete": true,
+            "children": [
+              "StageA",
+              "Early",
+              "Either",
+              "Prep",
+              "RootReq",
+              "RootReqMs",
+              "StageB"
+            ]
+          }
+        },
+        "name": "Synthetic_plan"
+      }
+    },
+    "planning_tables": {
+      "planning_StageB": {
+        "applicability_rules": [],
+        "authorized_roles": [],
+        "context": {
+          "Stage": "StageB"
+        },
+        "id": "planning_StageB",
+        "items": [
+          "disc_Planned"
+        ],
+        "name": "StageB planning"
+      }
+    },
+    "sentries": {
+      "sentry_Early_entry_0": {
+        "id": "sentry_Early_entry_0",
+        "if_part": {
+          "language": "Feel",
+          "source": "marker = {}"
+        },
+        "on_parts": []
+      },
+      "sentry_Either_entry_0": {
+        "id": "sentry_Either_entry_0",
+        "if_part": {
+          "language": "Feel",
+          "source": "blocker = {}"
+        },
+        "on_parts": [
+          {
+            "PlanItem": {
+              "event": "Complete",
+              "source": "Prep"
+            }
+          }
+        ]
+      },
+      "sentry_Either_entry_1": {
+        "id": "sentry_Either_entry_1",
+        "if_part": null,
+        "on_parts": [
+          {
+            "PlanItem": {
+              "event": "Complete",
+              "source": "Prep"
+            }
+          }
+        ]
+      },
+      "sentry_Gate_entry_0": {
+        "id": "sentry_Gate_entry_0",
+        "if_part": {
+          "language": "Feel",
+          "source": "flags.mode = \"go\""
+        },
+        "on_parts": [
+          {
+            "PlanItem": {
+              "event": "Complete",
+              "source": "Prep"
+            }
+          }
+        ]
+      },
+      "sentry_Lister_entry_0": {
+        "id": "sentry_Lister_entry_0",
+        "if_part": {
+          "language": "Feel",
+          "source": "count(bag) > 0"
+        },
+        "on_parts": [
+          {
+            "PlanItem": {
+              "event": "Complete",
+              "source": "Prep"
+            }
+          }
+        ]
+      },
+      "sentry_ReqMs_entry_0": {
+        "id": "sentry_ReqMs_entry_0",
+        "if_part": null,
+        "on_parts": [
+          {
+            "PlanItem": {
+              "event": "Complete",
+              "source": "ReqTask"
+            }
+          }
+        ]
+      },
+      "sentry_ReqTask_entry_0": {
+        "id": "sentry_ReqTask_entry_0",
+        "if_part": null,
+        "on_parts": [
+          {
+            "PlanItem": {
+              "event": "Complete",
+              "source": "Prep"
+            }
+          }
+        ]
+      },
+      "sentry_Sibling_entry_0": {
+        "id": "sentry_Sibling_entry_0",
+        "if_part": null,
+        "on_parts": [
+          {
+            "PlanItem": {
+              "event": "Complete",
+              "source": "Prep"
+            }
+          }
+        ]
+      },
+      "sentry_StageA_entry_0": {
+        "id": "sentry_StageA_entry_0",
+        "if_part": null,
+        "on_parts": [
+          {
+            "CaseFileItem": {
+              "source": "trigger",
+              "transition": "Create"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "roles": {}
+}

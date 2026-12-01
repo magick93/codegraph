@@ -2,94 +2,8 @@ use crate::api::include_path::ResolvedIncludePath;
 use crate::code_writer::{CodeWriter, w, wln};
 
 use super::dto::emit_child_field_population;
-use super::helpers::{
-    is_copy_type, is_vec_string, is_vec_type, null_value_for_type, q, turbofish, typed_value_expr,
-    vec_array_type_and_ctor,
-};
+use super::helpers::{RawBind, emit_raw_bind, q, turbofish};
 use super::{ChildColumn, ChildTableInfo, EntityTree};
-
-/// Emit a single child column value expression for an INSERT statement.
-///
-/// When `dto_rust_type` is set, the DTO field is a codelist enum that needs
-/// `.to_string()` before being stored as a String column.
-pub(crate) fn emit_child_col_write_value(code: &mut CodeWriter, col: &ChildColumn) {
-    let clone_suffix = if is_copy_type(&col.rust_type) {
-        ""
-    } else {
-        ".clone()"
-    };
-    let has_enum = col.dto_rust_type.is_some();
-
-    if col.is_nullable {
-        if is_vec_string(&col.rust_type) || (is_vec_type(&col.rust_type) && has_enum) {
-            // Vec<String> or Vec<CodelistType> — store as TEXT[] with element-level conversion
-            let map_fn = if is_vec_string(&col.rust_type) {
-                "s"
-            } else {
-                "s.to_string()"
-            };
-            w!(
-                code,
-                ", item.{field}.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some({map_fn}))).collect())))).unwrap_or({null})",
-                field = col.field_name,
-                null = null_value_for_type("Vec<String>"),
-            );
-        } else if is_vec_type(&col.rust_type) {
-            // Vec<NaiveDate> or other non-string Vec — use typed array
-            let (array_type, value_ctor) = vec_array_type_and_ctor(&col.rust_type);
-            w!(
-                code,
-                ", item.{field}.clone().map(|v| sea_orm::Value::Array({array_type}, Some(Box::new(v.into_iter().map(|s| {value_ctor}).collect())))).unwrap_or(sea_orm::Value::Array({array_type}, None))",
-                field = col.field_name,
-            );
-        } else if has_enum {
-            w!(
-                code,
-                ", item.{field}.as_ref().map(|v| sea_orm::Value::String(Some(v.to_string()))).unwrap_or({null})",
-                field = col.field_name,
-                null = null_value_for_type(&col.rust_type),
-            );
-        } else {
-            let typed_value = typed_value_expr(&col.rust_type, "v");
-            w!(
-                code,
-                ", item.{field}{clone}.map(|v| {typed_value}).unwrap_or({null})",
-                field = col.field_name,
-                clone = clone_suffix,
-                typed_value = typed_value,
-                null = null_value_for_type(&col.rust_type),
-            );
-        }
-    } else if is_vec_string(&col.rust_type) || (is_vec_type(&col.rust_type) && has_enum) {
-        let map_fn = if is_vec_string(&col.rust_type) {
-            "s"
-        } else {
-            "s.to_string()"
-        };
-        w!(
-            code,
-            ", sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(item.{field}.clone().into_iter().map(|s| sea_orm::Value::String(Some({map_fn}))).collect())))",
-            field = col.field_name,
-        );
-    } else if is_vec_type(&col.rust_type) {
-        let (array_type, value_ctor) = vec_array_type_and_ctor(&col.rust_type);
-        w!(
-            code,
-            ", sea_orm::Value::Array({array_type}, Some(Box::new(item.{field}.clone().into_iter().map(|s| {value_ctor}).collect())))",
-            field = col.field_name,
-        );
-    } else if has_enum {
-        w!(
-            code,
-            ", sea_orm::Value::String(Some(item.{field}.to_string()))",
-            field = col.field_name,
-        );
-    } else {
-        let item_expr = format!("item.{}{}", col.field_name, clone_suffix);
-        let typed_value = typed_value_expr(&col.rust_type, &item_expr);
-        w!(code, ", {}", typed_value);
-    }
-}
 
 /// Flatten a nested child table tree into a depth-first ordered list.
 /// Each entry retains its correct `parent_fk_column` and `sql_table_name`.
@@ -103,18 +17,15 @@ pub(crate) fn flatten_child_tables(children: &[ChildTableInfo]) -> Vec<&ChildTab
 }
 
 /// The single-valued child tables an update replaces with DELETE + INSERT
-/// (issue #852): the same skip rules as the replace loop (media references
-/// are upload-handler-owned, content-free children are never written), minus
-/// collections. A non-empty result means the update must serialize on the
-/// parent row before it deletes — two interleaved replaces would otherwise
-/// both delete nothing and both insert, which the child's UNIQUE parent-FK
-/// index then refuses as a 23505 instead of serializing.
+/// (issue #852): the written children (see [`ChildTableInfo::is_written`])
+/// minus the collections. A non-empty result means the update must serialize
+/// on the parent row before it deletes — two interleaved replaces would
+/// otherwise both delete nothing and both insert, which the child's UNIQUE
+/// parent-FK index then refuses as a 23505 instead of serializing.
 pub(crate) fn single_row_replaced_children(children: &[ChildTableInfo]) -> Vec<&ChildTableInfo> {
     children
         .iter()
-        .filter(|c| {
-            !c.is_media && !c.is_array && !(c.columns.is_empty() && c.child_tables.is_empty())
-        })
+        .filter(|c| c.is_written() && !c.is_array)
         .collect()
 }
 
@@ -168,7 +79,7 @@ fn emit_child_insert_body(
         "{pad}        vec![{row_id_var}.into(), {parent_id_var}.into()"
     );
     for col in &child.columns {
-        emit_child_col_write_value(code, col);
+        emit_raw_bind(code, &RawBind::child(col));
     }
     wln!(code, "],");
     wln!(code, "{pad}    );");
@@ -191,14 +102,10 @@ pub(crate) fn emit_child_inserts(
 ) {
     let pad = "    ".repeat(indent);
     for child in children {
-        // Issue #707: a media reference is owned by the dedicated upload
-        // handler — the repository must never write it (the request DTOs omit
-        // it, so there is nothing to bind).
-        if child.is_media {
-            continue;
-        }
-        // Skip child tables with no data columns — nothing meaningful to insert
-        if child.columns.is_empty() && child.child_tables.is_empty() {
+        // Media references are upload-handler-owned (issue #707) and
+        // content-free children have nothing to insert — `is_written` is
+        // the one rule, shared with update's replace loop.
+        if !child.is_written() {
             continue;
         }
 
@@ -233,14 +140,9 @@ pub(crate) fn emit_child_inserts(
                 child.sql_schema_name,
                 child.sql_table_name
             );
-            let item_var = if child.columns.is_empty() && child.child_tables.is_empty() {
-                "_item"
-            } else {
-                "item"
-            };
             wln!(
                 code,
-                "{pad}for {item_var} in &{item_accessor}.{field} {{",
+                "{pad}for item in &{item_accessor}.{field} {{",
                 field = child.field_name
             );
             emit_child_insert_body(code, child, &sql, &row_id_var, parent_id_var, indent, &pad);
@@ -251,14 +153,9 @@ pub(crate) fn emit_child_inserts(
                 child.sql_schema_name,
                 child.sql_table_name
             );
-            let item_var = if child.columns.is_empty() && child.child_tables.is_empty() {
-                "_item"
-            } else {
-                "item"
-            };
             wln!(
                 code,
-                "{pad}if let Some(ref {item_var}) = {item_accessor}.{field} {{",
+                "{pad}if let Some(ref item) = {item_accessor}.{field} {{",
                 field = child.field_name
             );
             emit_child_insert_body(code, child, &sql, &row_id_var, parent_id_var, indent, &pad);

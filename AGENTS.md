@@ -3370,6 +3370,135 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   `70 + index` with no collision check against hand-authored contracts or a
   case count past 19 (the `80_`/`90_` hand-authored precedent).
 
+### Case lifecycle + events (issue #876, epic #872 C4)
+
+A case reacts to the domain instead of polling it, and publishes what it
+achieves. Planned by `codegraph-generate/src/cases/events.rs`
+(`plan_case_events`), rendered into `src/cases/events.rs`
+(`templates/cases/events.tera` + `events/consumer.tera`) — always emitted
+with the case plane, its tables empty when nothing applies.
+
+- **Aggregate triggers.** Every aggregate a case-file item holds BY
+  IDENTITY (`CaseFileDesignNode::by_identity`, CM2; class → schema through
+  `schema_title_for_class`) gets ONE pre-rendered block in its command
+  plane's shared update body (`CommandContext.case_trigger`,
+  `render_trigger_block`, slotted before the producer publish block and the
+  commit in `templates/ddd/command_update.tera`). The CRUD `PUT` and every
+  machine-transition service op route through that body, so both fire.
+  **Only `update` triggers**: create, delete and the domains.toml
+  `workflow_action` transitions (`workflow_service.transition`) do not. The
+  block runs the emitted `cases::events::aggregate_change_sql` — a
+  `pgmq.send('case_runtime_events', jsonb_build_object(…))` carrying the
+  aggregate type, id, tenant and version (the row's `updated_at`, read in
+  the same transaction) and NO payload — so the message commits with the
+  write (the outbox, at-least-once). A state-observed machine transition is
+  lowered UPSTREAM to a case-file `update` on-part plus the FEEL state test
+  (pherolang#452), so the update IS the transition. Gating: monolith only
+  (the case plane); SeaORM only — a cornucopia monolith prints a named
+  WARN instead; an entity no case holds renders byte-identical.
+- **The consumer** (`CaseRuntime::drain_case_events`, spawned by
+  `cases::events::spawn` from `server.rs`): `pgmq.read` (with `read_ct`),
+  then per message: RE-READ the aggregate row under the message tenant's
+  #169 scoped session (`to_jsonb` of the row; soft-deleted or invisible =
+  nothing to apply — the payload is never trusted), find the ACTIVE
+  instances whose case-file item holds the id (`case_file_item.value` = the
+  id or `value->>'id'`; suspended/completed/terminated/closed cases are not
+  updated), and apply `CaseFileUpdate` with the row's STORED features under
+  their model names — the column through the DTO plane's `resolve_field`
+  (`stored_feature_columns`: a scalar `refers vendor` reads `vendor_id`
+  back as `vendor`, a `…Code` codelist its `status_code` column back as
+  `statusCode`; collections, contained VOs, composite/media wrappers are
+  not copied) — plus `id`. Applied as the SYSTEM session: history rows
+  carry the actor `system:event:<Aggregate>`; the ONE system-session call
+  site is `cases::events::apply_as_system`, which asks the Cedar case gate
+  FIRST (`authz::authorize_system(SystemAction::CaseFileUpdate, case,
+  item)`, #877 — the System principal's enumerated permit covers exactly
+  the by-identity items the consumer observes). A denial applies nothing
+  and dead-letters the message with the reason (a denial beside a
+  transient failure rides the attempt budget instead).
+- **Exactly-once effect.** The delivery's ledger row `(msg_id,
+  case_runtime_events:<instance>)` (`platform.event_consumption`) and the
+  item's version marker (`platform.case_file_version`, a guarded
+  `ON CONFLICT … WHERE version < EXCLUDED.version`) are written by
+  `record_consumption` INSIDE the case save (`PgCaseRepository::
+  with_consumption`), so a delivery is consumed exactly when its update
+  commits; a duplicate or an older version refuses the save
+  (`ALREADY_CONSUMED` / `STALE_VERSION`) and counts as unchanged. A
+  pre-check skips consumed deliveries and messages/rows not newer than the
+  marker; an unchanged value is skipped — a replay or out-of-order
+  delivery changes nothing. A message is deleted (`pgmq.delete($1::text,
+  $2::bigint)`, #825) only once every target is handled. **Dead letters**
+  (`case_runtime_events_dlq`, the #611 `_dlq` metadata shape, send + delete
+  in ONE transaction): at once for a message that can never succeed
+  (unreadable, a nil organization, an unobserved aggregate), and once
+  `read_ct` reaches `CASE_EVENTS_MAX_ATTEMPTS` (default 5) for a transient
+  failure. The ledger's own rows are swept past
+  `CASE_EVENTS_LEDGER_RETENTION_DAYS` (default 30) every poll.
+- **Emissions.** `PgCaseRepository::save` calls
+  `events::publish_emissions` inside its transaction after the projection
+  refresh: the history the save appends (from `expected_sequence`) is
+  scanned for `PlanItemOccurred` (a milestone `emits`) and `CaseCompleted`
+  (the case `emits`), and each event is `pgmq.send`-ed to every queue of the
+  ingested `.evt` channels publishing it (`events_{channel}`), else to the
+  case plane's own `case_emissions` queue (a generation WARN names it). The
+  envelope is the native events-plane shape (or CloudEvents 1.0 under
+  `event_envelope = "cloudevents"`, with a deterministic
+  `<instance>:<sequence>:<event>` id) plus `emission: "outbox"` (the EV3
+  contract) and the case identity; the payload is the case-file snapshot.
+- **Migration** `024100_case_events.sql` (`case_events_migration`, emitted
+  only when a case observes an aggregate or emits; `024000_case_runtime.sql`
+  stays byte-stable so an applied app never hits checksum drift). It
+  RAISEs, by name, when pgmq is missing; creates the trigger queue, its
+  DLQ and every emission queue (the `.evt` channel queues too, so an
+  emission never targets a missing queue); the ledger + version-marker
+  tables (marker under tenant RLS); the two `case_file_item` lookup
+  expression indexes; and `app_user` grants of SELECT/INSERT/UPDATE/DELETE
+  on those queues only (the serving role is producer AND consumer — the
+  drain runs on the app's connection — so it needs send, read and delete,
+  but never TRUNCATE/REFERENCES/TRIGGER). A **sqlite** target with case
+  events is a named run-path refusal (no pgmq). The internal queue names
+  cannot collide with a domain or channel: the events plane only creates
+  `events_*` queues.
+- **Upstream gaps, named, never lowered here**: a bare `.evt` event
+  on-part (a `CaseDef.subscriptions` entry — phero-backend-cmmn
+  `GenerateError::EventOnPart`; the engine has no event on-part) and a
+  machine-transition / domain-event on-part that is not state-observed
+  (`GenerateError::LifecycleOnPart`). Both already fail the ingest's
+  lowering (hard `Error::DddModel`); `ValidationPass::check_case_events`
+  (check `case_events`, Error) refuses them again for a stale or hand-built
+  graph. NOT expressible upstream at all (no IR on-part, so nothing to
+  refuse): a repository-SAVE on-part distinct from a case-file update, and
+  an entity-create → case-start trigger ("raising a ticket starts the
+  case").
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::events`
+  (planner KATs: both refusals, the fallback queue, the `resolve_field`
+  projection incl. `statusCode`/`vendor`) · `cargo test -p codegraph
+  --test case_events_tests` (node-free: the trigger inside the update
+  transaction with no payload, only held aggregates carry it, the tables,
+  channel resolution + queue creation with `.evt` ingested, the new band
+  vs the byte-stable runtime band, the sqlite refusal, both upstream gaps
+  as named run errors) · `--test case_runtime_compile_tests` (the #551 pin:
+  `events.rs` compiles and its pure surface runs) · `--test
+  case_events_runtime_tests -- --ignored` (live, CI `test-ops-integration`
+  + `just ops-case-events`; the drive is
+  `fixtures/case_runtime/events_drain.rs`: a real ticket row updated in one
+  app_user transaction with the emitted trigger statement → re-read →
+  `TicketSettled` occurs → `TicketResolved` in the outbox; a terminated
+  case untouched; replay, out-of-order and ledger redelivery change
+  nothing; poison and the attempt budget dead-letter) · the command-plane
+  block compiles in the whole app through
+  `service_ops_compile_gate::generated_app_with_case_executors_compiles`.
+- **Deferred**: event payload bindings for case emissions (the snapshot is
+  v1); `.evt` subscriptions → consumers (upstream EventOnPart); triggers on
+  create/delete/`workflow_action` and in the cornucopia command plane;
+  updates to a suspended case (skipped, not queued for resume); an
+  entity-declared `version` column as the guard (codegraph emits none —
+  `updated_at` is the version; a table without it has no guard and relies
+  on the ledger + equal-value skip); multi-valued by-identity items (the
+  lookup matches single values); doctor parity for the pgmq requirement
+  (doctor holds no graph — the migration RAISE and the run-path sqlite
+  refusal are the checks).
+
 ### Cedar case authorization (issue #877, epic #872 C5)
 
 The case gate (`cases::authz::authorize`, the B2 seam) is now evaluated by
@@ -3537,6 +3666,105 @@ roles / agent keys get actor types at all.
   HTTP); a live Postgres/HTTP gate for the Cedar plane; Cedar schema
   validation of the policy set (upstream emits `<Block>.cedarschema.json`;
   the gate evaluates schema-less).
+
+### Generated case scenario tests (issue #880, epic #872 C8)
+
+Every app that carries cases also ships `tests/case_scenarios.rs` at the app
+root, so the app's own `cargo test` runs it (auto-discovered; it names the
+library crate once, `use {lib_name} as app;`). The scenarios are DERIVED from
+each case's definition graph (the embedded engine `CaseDefinition` JSON, the
+ONE reference lowering) by `codegraph_generate::cases::scenarios`
+(`definition.rs` reads the plan items/sentries/planning tables,
+`witness.rs` computes drives, `templates/cases/scenarios.tera` renders) and
+run over an in-memory `CaseRepository` through the generated
+`CaseRuntime::service_with` (the validated engines with their task
+executors).
+
+- **Kinds**: one test per `required` task or milestone, observed WAITING
+  (`Available` — never an open Enabled/Active item, which blocks whatever
+  its required-ness): `CompleteCase` names it AND does not name a
+  non-required item waiting beside it under the same drive (a sibling in
+  the same stage preferred), so the test sees required-ness, not the
+  open-item rule; its witness drive then settles it (a milestone occurs) and
+  it no longer blocks. It waits either in its entered stage with no entry
+  criterion fired, or — criterion-less — in a stage not yet entered (the
+  engine instantiates the whole containment tree at case start). Then one
+  test per milestone entry criterion (waits while only its stages are
+  entered, occurs once the criterion's witness fires), one pair per entry
+  criterion carrying a recognised if-part (`_when_holds` / `_when_fails` —
+  the issue's "completing `ReviewTicket` enables `AssessRefund` only while
+  `decision == null`"; both legs assert the case-file VALUE the condition
+  read, the failing leg a PRESENT violating value: a written `decision`, an
+  empty list, a changed field), and one per discretionary item (offered
+  only once its context is active, planned, then entered/completed; the
+  not-yet-offered leg only when the context waits on an entry criterion
+  that does not fire at start).
+- **Witness drives** (`witness.rs`): backwards over the criteria graph — the
+  target's containing stages, ONE entry criterion (the first unless named),
+  a task's `complete` / a milestone's `occur` on-part reached recursively, a
+  case-file `create`/`update` on-part seeded with watchers (the seed lands
+  once its watchers are `Available`, before any action). Payloads satisfy
+  every recognised if-part: `x = {}` (uncreated — the lowering of
+  `x == null`), `count(x) > 0` (one-element list), `x.f = "lit"`; an
+  if-part over an item NO on-part writes is seeded too (watched by the
+  criterion's owner — the engine re-evaluates a false if-part on later
+  passes). A drive that fires ANOTHER item's sentry whose recognised
+  if-part reads an item the drive never writes seeds that item too (an
+  evaluable, false value) — the engine fails the whole apply on an
+  unevaluable if-part such as `flags.mode` over an uncreated `flags`; an
+  unrecognised if-part a drive fires omits the scenario. Because the whole
+  tree exists at case start and a drive applies armed writes before any
+  action, a falsifying write always precedes the on-parts it guards. The
+  emitted driver activates/completes ONLY the witness items (the target is
+  withheld from the blocking leg), never completes a stage, and drives each
+  definition at most once. The engine replays the whole history into its
+  sentries on every apply, so an on-part that fired before its owner existed
+  still counts (lending's `CreditAssessment` watches `ApplicationReady`,
+  which occurs while its stage is being entered — `AssessmentComplete` is
+  witnessed); a waiting leg is omitted only when the drive that
+  instantiates the item already fires one of its on-parts.
+- **Named omissions, never guesses**: an on-part other than task `complete` /
+  milestone `occur` / case-file `create`/`update`, an if-part outside the
+  three forms, a conditional required rule, a required stage, a required
+  item that can never be observed waiting (a criterion-less item at the
+  root) or with no waiting non-required item to contrast, contradictory
+  writes, a falsified if-part item another criterion of the drive also
+  constrains, a criterion with no on-part (an if-part alone — the engine
+  fires it neither at start nor on a later drive, so no write can be shown
+  to precede it), a milestone with no entry criterion (it never occurs in
+  the engine), an if-part pair whose item another (OR-ed) entry
+  criterion would enter anyway, a planning table with applicability rules
+  or a task context. Each omission is listed (one line — line breaks are
+  folded) in the emitted file's header and printed as
+  `Warning: case scenarios — …`; generation never fails on one. Emitted
+  identifiers (test fns, stage consts) are made unique across the file with
+  a deterministic `_N` suffix.
+- **Presence-gated**: emitted only beside the case plane (no cases or the
+  workers topology ⇒ no file — the canaries hold); no migration, no shared
+  template moved (the `templates_render_the_pre_split_bytes` pins hold). A
+  later run that does NOT emit it removes a stale generated copy
+  (`sweep_unemitted_case_scenarios`, post-generation in `pipeline.rs`;
+  unconditional because the case runtime generator runs on every plan; a
+  file without the generated header is never touched).
+- **`.intent` traceability (deferred)**: upstream `verifiedBy` links name
+  only CHECK kinds (`invariant`, `decision` — `IntentLinkKind::CHECK_KINDS`);
+  a case or plan item is an ELEMENT kind (`expresses`), so no `verifiedBy`
+  link can name one (E0453 upstream), and codegraph ingests no `.intent`
+  artifact yet. Tagging the tests waits on both.
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::scenarios`
+  (derivation KATs over both upstream goldens AND the hand-built
+  `tests/fixtures/case_scenarios/synthetic.case.json`, which carries every
+  review shape; the omission classes, the condition parser, identifier
+  disambiguation, comment folding, the sweep) + `cargo test -p codegraph --test
+  case_scenario_tests` (node-free emission pins over the real driver: the
+  file at the app root naming the `[lib]` crate, the issue's example, the
+  listed omission; a case-free app emits none; a case-free regeneration
+  into the same tree sweeps it) + `--test case_runtime_compile_tests` (the
+  #551 pin: the emitted file AND the synthetic definition's rendered
+  scenarios — run through a `CaseRuntime` shim over the real engine — are
+  compiled into the scratch crate and EVERY declared scenario must run and
+  pass, with every scenario kind present). Mutation-checked: an engine whose
+  `is_required` always answers false fails every required scenario.
 
 ## Namespaces as first-class citizens (issue #267)
 
@@ -6041,6 +6269,7 @@ cargo test -p codegraph --test pherolang_fixture_sweep
 # Compile-pin policy (#551) — node-free PR-CI pins (scratch-crate cargo check)
 cargo test -p codegraph --test mox_plane_compile_tests   # 3, mox plane native + wasm32 (#517)
 cargo test -p codegraph --test repository_compile_tests  # 5, SeaORM repository impl + design finders + media DTO/repository (#719)
+cargo test -p codegraph-generate --lib -- ddd::repository_emitter  # crud emitter goldens (22 trees, exact bytes) + KATs (#763)
 cargo test -p codegraph --test cornucopia_include_compile_tests  # #781 P1 cornucopia include plane (#551 pin, stubbed cornucopia-queries)
 cargo test -p codegraph --test command_compile_tests     # 1, command/query + dispatcher + hooks types
 cargo test -p codegraph --test case_runtime_compile_tests  # 1, the emitted case plane compiles against cmmn-rs and STARTS both owned cases (#873, #872 B1)
@@ -7352,6 +7581,63 @@ column, `crate::lineage::PREDECESSOR_COLUMN` (`predecessor_id`):
   the cornucopia lineage adapter is not yet COMPILED (the cornucopia CRUD
   plane's compile coverage is `worker_wasm_compile_tests`, whose hand-stubbed
   fixture carries no append-only entity) — recorded follow-up.
+
+### CRUD emitter structure (issue #763)
+
+`ddd/repository_emitter/crud.rs` — the SeaORM impl's create / read /
+update / delete — is a thin module over a few one-home predicates, and its
+output is byte-frozen (a structure refactor, never an output change):
+
+- **Dispatch**: `EntityTree::crud_actions` is the ONE list of methods a
+  tree implies (the reads are the trait's own loader gate, #869). The
+  emitter and the lineage plane both call `emit_crud_operations(tree,
+  code, &actions)`, whose exhaustive match over `CrudAction { Create,
+  CreateSuccessor, Read { scoped }, Update, Delete }` makes an action
+  added later impossible to drop silently. Each method owns its leading
+  blank line and doc comment — the dispatcher adds no spacing.
+- **Predicates**: `ChildTableInfo::is_written` (the one child skip rule:
+  media references and content-free children; create's inserts, update's
+  replace loop and the #852 lock selection all read it),
+  `EntityTree::has_range_columns` (the create dispatch AND the header's
+  raw-SQL import decision), `CrudOp::columns` (one `writes` predicate per
+  operation — `has_updatable_cols` derives from it, no hand copy). The
+  update's `range_update_columns` is DELIBERATELY a separate, stricter
+  predicate (it also skips workflow-managed and media cast columns):
+  unifying the two changes which create path an entity takes, and a KAT
+  pins the difference.
+- **Values**: `TreeColumn::dto_value_kind` is the ONE classification
+  (structured wrapper → differing DTO type → plain) behind both the
+  create's and the update's assignments; `helpers::emit_raw_bind` is the
+  ONE raw-SQL bind (the entity INSERT and every child-row INSERT, on
+  create and on update — `child.rs`'s copy was a line-for-line duplicate).
+- **Request parameter**: `cmd` vs `_cmd` is derived from the emitters' own
+  filters (`create_reads_cmd` / `update_reads_cmd`). The pre-#763 text
+  scan (`contains("cmd.")`) survives as a `debug_assert!` tripwire: a
+  block that starts reading the request without being reflected in the
+  predicate fails in tests (E0425 in the generated app otherwise).
+- **Safety net — the goldens are this file's byte oracle**:
+  `crud_golden_tests` runs 22 synthetic trees through the whole battery
+  and pins the EXACT bytes per emitter function in
+  `repository_emitter/goldens/*.txt`. They were blessed from the
+  PRE-refactor emitter (the first commit of #763 touches no emitter) and
+  reach 636/638 lines of the original file (the two misses were the
+  unreachable `_item` arms). The committed review fixture reaches NONE of
+  the raw-SQL insert, `find_by_id_scoped`, `create_successor`, junction
+  replace, range `UPDATE`, array structured wrapper, enum array or
+  geometry cast branches — a change to those is invisible to the fixture
+  canaries and fatal to a consumer. Re-bless ONLY for a deliberate output
+  change, with an enumerated diff: `CRUD_GOLDEN_BLESS=1 cargo test -p
+  codegraph-generate --lib -- crud_golden`.
+- **Shape rules**: helper functions, not macros — every input is a runtime
+  string (a function name chosen by a flag), so a macro would only wrap a
+  function and step worse in a debugger. `CrudAction` and the dispatcher
+  methods are `pub(super)`: `EntityTree` is public, so nothing may widen
+  them. `crud.rs` stays ONE file — `ddd::repository_error_type_tests`
+  (#813) lists it by `include_str!` path.
+- **Gates**: `cargo test -p codegraph-generate --lib --
+  ddd::repository_emitter` (goldens + KATs). Research record (the
+  `prettyplease` + ast-grep question, measured):
+  `docs/tdd/763-crud-emitter-refactor.tdd.md`.
 
 ### Adding a new persistence provider
 

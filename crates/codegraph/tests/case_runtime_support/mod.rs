@@ -80,3 +80,25 @@ pub fn patch_support_for_generation(root: &Path) {
     assert_ne!(patched, source, "the support.ddd generation patch applies");
     std::fs::write(&path, patched).unwrap();
 }
+
+/// The verbatim `TicketSettled` milestone (support.cmmn): reached through
+/// the ticket's `resolve` machine transition (state-observed, pherolang#452).
+#[allow(dead_code)]
+pub const TICKET_SETTLED_VERBATIM: &str =
+    "    milestone TicketSettled {\n        entry on ticket.resolve;\n    }\n";
+
+/// The events copy (issue #876): the milestone also PUBLISHES, so a
+/// transition of the aggregate drives the whole chain — aggregate save →
+/// case-file update → milestone → outbox message.
+#[allow(dead_code)]
+pub const TICKET_SETTLED_EMITTING: &str = "    milestone TicketSettled {\n        entry on ticket.resolve;\n        emits TicketResolved;\n    }\n";
+
+/// Make `TicketSettled` emit `TicketResolved` (the events gates' copy).
+#[allow(dead_code)]
+pub fn patch_support_for_events(root: &Path) {
+    let path = root.join("support.cmmn");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let patched = source.replace(TICKET_SETTLED_VERBATIM, TICKET_SETTLED_EMITTING);
+    assert_ne!(patched, source, "the support.cmmn events patch applies");
+    std::fs::write(&path, patched).unwrap();
+}

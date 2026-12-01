@@ -1,0 +1,353 @@
+// ===== case: flat =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.flat"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.flat
+        crate::entity::common_flat::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: flat_audit =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.flat_audit"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let model = crate::entity::common_flat_audit::Entity::find()
+            .filter(crate::entity::common_flat_audit::Column::Id.eq(id))
+            .filter(crate::entity::common_flat_audit::Column::DeletedAt.is_null())
+            .one(tx)
+            .await?
+            .ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from("Entity not found or already deleted"))?;
+        let mut active: crate::entity::common_flat_audit::ActiveModel = model.into();
+        active.deleted_at = sea_orm::ActiveValue::Set(Some(chrono::Utc::now().into()));
+        match active.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+// ===== case: flat_snapshot =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.flat_snapshot"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let model = crate::entity::common_flat_snapshot::Entity::find()
+            .filter(crate::entity::common_flat_snapshot::Column::Id.eq(id))
+            .filter(crate::entity::common_flat_snapshot::Column::DeletedAt.is_null())
+            .one(tx)
+            .await?
+            .ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from("Entity not found or already deleted"))?;
+        let mut active: crate::entity::common_flat_snapshot::ActiveModel = model.into();
+        active.deleted_at = sea_orm::ActiveValue::Set(Some(chrono::Utc::now().into()));
+        match active.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+// ===== case: scalar_types =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.scalar_types"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.scalar_types
+        crate::entity::common_scalar_types::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: vec_types =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.vec_types"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.vec_types
+        crate::entity::common_vec_types::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: codelist =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.codelist"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.codelist
+        crate::entity::common_codelist::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: structured =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.structured"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.structured
+        crate::entity::common_structured::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: skipped =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.skipped"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.skipped
+        crate::entity::common_skipped::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: parent_ref =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.parent_ref"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let model = crate::entity::common_parent_ref::Entity::find()
+            .filter(crate::entity::common_parent_ref::Column::Id.eq(id))
+            .filter(crate::entity::common_parent_ref::Column::DeletedAt.is_null())
+            .one(tx)
+            .await?
+            .ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from("Entity not found or already deleted"))?;
+        let mut active: crate::entity::common_parent_ref::ActiveModel = model.into();
+        active.deleted_at = sea_orm::ActiveValue::Set(Some(chrono::Utc::now().into()));
+        match active.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+// ===== case: parent_ref_flat =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.parent_ref_flat"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.parent_ref_flat
+        crate::entity::common_parent_ref_flat::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: parent_ref_names =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.parent_ref_names"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.parent_ref_names
+        crate::entity::common_parent_ref_names::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: parent_ref_snapshot =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.parent_ref_snapshot"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let model = crate::entity::common_parent_ref_snapshot::Entity::find()
+            .filter(crate::entity::common_parent_ref_snapshot::Column::Id.eq(id))
+            .filter(crate::entity::common_parent_ref_snapshot::Column::DeletedAt.is_null())
+            .one(tx)
+            .await?
+            .ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from("Entity not found or already deleted"))?;
+        let mut active: crate::entity::common_parent_ref_snapshot::ActiveModel = model.into();
+        active.deleted_at = sea_orm::ActiveValue::Set(Some(chrono::Utc::now().into()));
+        match active.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+// ===== case: codelist_vec_typed =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.codelist_vec_typed"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.codelist_vec_typed
+        crate::entity::common_codelist_vec_typed::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: raw_sql =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.raw_sql"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.raw_sql
+        crate::entity::common_raw_sql::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: child_array =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.child_array"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.child_array
+        crate::entity::common_child_array::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: child_optional =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.child_optional"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.child_optional
+        crate::entity::common_child_optional::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: child_nested =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.child_nested"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.child_nested
+        crate::entity::common_child_nested::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: child_skipped =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.child_skipped"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.child_skipped
+        crate::entity::common_child_skipped::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: child_back_ref =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.child_back_ref"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.child_back_ref
+        crate::entity::common_child_back_ref::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: junctions =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.junctions"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.junctions
+        crate::entity::common_junctions::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }
+// ===== case: everything =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.everything"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let model = crate::entity::common_everything::Entity::find()
+            .filter(crate::entity::common_everything::Column::Id.eq(id))
+            .filter(crate::entity::common_everything::Column::DeletedAt.is_null())
+            .one(tx)
+            .await?
+            .ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from("Entity not found or already deleted"))?;
+        let mut active: crate::entity::common_everything::ActiveModel = model.into();
+        active.deleted_at = sea_orm::ActiveValue::Set(Some(chrono::Utc::now().into()));
+        match active.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+// ===== case: keyword_field =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "delete", db.table = "common.keyword_field"))]
+    async fn delete(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // CASCADE handles child cleanup for common.keyword_field
+        crate::entity::common_keyword_field::Entity::delete_by_id(id)
+            .exec(tx)
+            .await?;
+        Ok(())
+    }

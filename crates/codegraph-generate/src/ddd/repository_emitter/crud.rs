@@ -1,59 +1,178 @@
 use crate::code_writer::{CodeWriter, w, wln};
 
-use super::child::{child_insert_sql, emit_child_col_write_value, emit_child_inserts};
+use super::child::{child_insert_sql, emit_child_inserts};
 use super::dto::emit_response_construction;
 use super::helpers::{
-    is_copy_type, is_vec_string, is_vec_type, null_value_for_type, q, typed_value_expr,
-    vec_array_type_and_ctor,
+    DISPLAY_ARRAY, DISPLAY_SCALAR, RawBind, emit_instrument, emit_raw_bind, q, typed_value_expr,
 };
 use super::junction::{emit_junction_inserts, emit_junction_replace};
-use super::{EntityTree, RepositoryImplEmitter, TreeColumn};
+use super::{ChildTableInfo, DtoValueKind, EntityTree, RepositoryImplEmitter, TreeColumn};
+
+/// The generated request parameter's name once the body reads it.
+const CMD: &str = "cmd";
+/// …and when nothing in the body does (a flat entity): an unused parameter
+/// would warn, so it is bound under an underscore-prefixed name.
+const CMD_UNUSED: &str = "_cmd";
+/// The per-row binding inside a generated child-table loop.
+const ITEM: &str = "item";
 
 /// Which CRUD operation is being emitted.
 /// Centralises column filtering and DTO field name resolution
 /// so all paths stay consistent — adding a new variant forces
 /// defining its filter and field name at compile time.
 #[derive(Clone, Copy)]
-enum CrudOp {
+pub(super) enum CrudOp {
     CreateActiveModel,
     CreateRawSql,
     Update,
 }
 
 impl CrudOp {
-    fn columns<'a>(&self, tree: &'a EntityTree) -> Vec<&'a TreeColumn> {
+    /// The direct columns this operation writes from the request.
+    pub(super) fn columns<'a>(&self, tree: &'a EntityTree) -> Vec<&'a TreeColumn> {
+        tree.direct_columns
+            .iter()
+            .filter(|c| self.writes(c, tree))
+            .collect()
+    }
+
+    /// Whether this operation writes `c`. No operation writes a
+    /// workflow-managed, composite-range or media column. A create also
+    /// leaves the parent FK alone — it arrives as `parent_id`, not in the
+    /// request — while the update instead leaves cast columns to its range
+    /// block.
+    fn writes(&self, c: &TreeColumn, tree: &EntityTree) -> bool {
+        if c.is_workflow_managed || c.is_composite_range || c.is_media {
+            return false;
+        }
         match self {
-            CrudOp::CreateActiveModel => tree
-                .direct_columns
-                .iter()
-                .filter(|c| !c.is_workflow_managed && !c.is_composite_range && !c.is_media)
-                .filter(|c| !Self::is_parent_fk(c, tree))
-                .collect(),
-            CrudOp::CreateRawSql => tree
-                .direct_columns
-                .iter()
-                .filter(|c| !c.is_workflow_managed && !c.is_composite_range && !c.is_media)
-                .filter(|c| !Self::is_parent_fk(c, tree))
-                .collect(),
-            CrudOp::Update => tree
-                .direct_columns
-                .iter()
-                .filter(|c| !c.is_workflow_managed && !c.is_media && !c.is_composite_range)
-                .filter(|c| c.pg_cast.is_none())
-                .collect(),
+            CrudOp::CreateActiveModel | CrudOp::CreateRawSql => !Self::is_parent_fk(c, tree),
+            CrudOp::Update => c.pg_cast.is_none(),
         }
     }
 
+    /// The column carrying a child entity's parent FK, matched by field
+    /// name, by PostgreSQL name, and by the `{parent}_id` convention.
     fn is_parent_fk(c: &TreeColumn, tree: &EntityTree) -> bool {
-        tree.parent_ref.as_ref().is_some_and(|pr| {
-            c.field_name.eq_ignore_ascii_case(pr)
-                || c.pg_column_name.eq_ignore_ascii_case(pr)
-                || c.pg_column_name == format!("{}_id", codegraph_naming::to_snake_case(pr))
-        })
+        let Some(parent_ref) = tree.parent_ref.as_deref() else {
+            return false;
+        };
+        if c.field_name.eq_ignore_ascii_case(parent_ref)
+            || c.pg_column_name.eq_ignore_ascii_case(parent_ref)
+        {
+            return true;
+        }
+        c.pg_column_name == format!("{}_id", codegraph_naming::to_snake_case(parent_ref))
     }
 }
 
+/// The columns the update's range block writes: the cast columns the
+/// request carries. NOT [`EntityTree::has_range_columns`] — that one decides
+/// which create path runs, and it does not exclude workflow-managed or media
+/// columns.
+pub(super) fn range_update_columns(tree: &EntityTree) -> Vec<&TreeColumn> {
+    tree.direct_columns
+        .iter()
+        .filter(|c| {
+            !c.is_workflow_managed && !c.is_composite_range && !c.is_media && c.pg_cast.is_some()
+        })
+        .collect()
+}
+
+/// The generated method's request parameter: `cmd` when `reads_cmd`, `_cmd`
+/// otherwise.
+pub(super) fn request_ident(reads_cmd: bool) -> &'static str {
+    if reads_cmd { CMD } else { CMD_UNUSED }
+}
+
+/// Whether the create body reads the request: an insert column, a written
+/// child, or a junction. This mirrors what the create emitters write; the
+/// `debug_assert!` at the call site keeps the two honest.
+pub(super) fn create_reads_cmd(op: CrudOp, tree: &EntityTree) -> bool {
+    !op.columns(tree).is_empty()
+        || tree.child_tables.iter().any(ChildTableInfo::is_written)
+        || !tree.junction_tables.is_empty()
+}
+
+/// Whether the update body reads the request: a column assignment, a
+/// junction replace, a range column, or a written child (the #852 lock and
+/// the replace loop both read it).
+pub(super) fn update_reads_cmd(tree: &EntityTree) -> bool {
+    !CrudOp::Update.columns(tree).is_empty()
+        || !tree.junction_tables.is_empty()
+        || !range_update_columns(tree).is_empty()
+        || tree.child_tables.iter().any(ChildTableInfo::is_written)
+}
+
+/// `Some(expr)` for a nullable column's non-structured value, `expr`
+/// otherwise. The update DTO always hands over an `Option<T>`, so it is the
+/// entity column's own nullability that decides the `Set(..)` payload.
+fn wrap_nullable(nullable: bool, value_expr: &str) -> String {
+    if nullable {
+        format!("Some({value_expr})")
+    } else {
+        value_expr.to_string()
+    }
+}
+
+/// The pre-#763 emitter decided the request parameter's name by scanning
+/// the rendered body for `cmd.`. The predicates above replace that; this
+/// keeps the scan as a tripwire. A block that starts reading the request
+/// without being reflected in the predicate would name the parameter
+/// `_cmd` over a body that uses `cmd` — E0425 in the generated app. (A
+/// schema literally named `cmd` also trips it, through a comment or an SQL
+/// string: extend the predicate's callers, not the scan.)
+fn assert_reads_cmd_agrees(method: &str, tree: &EntityTree, reads_cmd: bool, body: &str) {
+    debug_assert_eq!(
+        reads_cmd,
+        body.contains("cmd."),
+        "the `{method}` body's use of the request disagrees with the predicate for {}.{}",
+        tree.schema_name,
+        tree.table_name,
+    );
+}
+
+/// The CRUD methods a repository impl can carry — the vocabulary
+/// [`RepositoryImplEmitter::emit_crud_operations`] dispatches on. The
+/// method list a tree implies is [`EntityTree::crud_actions`]; naming the
+/// actions in one place makes the emitted order readable at the call site,
+/// and the dispatcher's exhaustive match makes the compiler demand an arm
+/// for any action added later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CrudAction {
+    /// `create` — the plain insert.
+    Create,
+    /// `create_successor` — the insert with the lineage pointer (issue #284).
+    CreateSuccessor,
+    /// `find_by_id`, or `find_by_id_scoped` for a child entity.
+    Read {
+        scoped: bool,
+    },
+    Update,
+    Delete,
+}
+
 impl RepositoryImplEmitter {
+    /// Emit the given CRUD methods, in the given order. Each method owns
+    /// its own leading blank line and doc comment, so the spacing between
+    /// methods is the emitter's decision, never the caller's.
+    pub(super) fn emit_crud_operations(
+        &self,
+        tree: &EntityTree,
+        code: &mut CodeWriter,
+        actions: &[CrudAction],
+    ) {
+        for action in actions {
+            match *action {
+                CrudAction::Create => self.emit_create_fn(tree, code),
+                CrudAction::CreateSuccessor => self.emit_create_successor_fn(tree, code),
+                CrudAction::Read { scoped } => self.emit_find_by_id_fn(tree, scoped, code),
+                CrudAction::Update => self.emit_update_fn(tree, code),
+                CrudAction::Delete => self.emit_delete_fn(tree, code),
+            }
+        }
+    }
+
     pub(crate) fn emit_create_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
         self.emit_create_like_fn(tree, false, code);
     }
@@ -72,16 +191,18 @@ impl RepositoryImplEmitter {
     }
 
     fn emit_create_like_fn(&self, tree: &EntityTree, successor: bool, code: &mut CodeWriter) {
-        // Build the body first so we can detect whether the request parameter
-        // is actually referenced (flat entities emit an insert that ignores it).
+        // Build the body first: the request parameter's name depends on
+        // whether anything in it reads the request (flat entities emit an
+        // insert that ignores it).
+        let raw_sql = tree.has_range_columns();
+        let op = if raw_sql {
+            CrudOp::CreateRawSql
+        } else {
+            CrudOp::CreateActiveModel
+        };
         let mut body = CodeWriter::new();
-        let has_range_cols = tree
-            .direct_columns
-            .iter()
-            .any(|c| c.pg_cast.is_some() && !c.is_composite_range);
 
-        // Dispatch to CrudOp::CreateActiveModel or CrudOp::CreateRawSql
-        if has_range_cols {
+        if raw_sql {
             // Use raw SQL INSERT so range parameters get explicit casts
             self.emit_create_raw_sql(tree, successor, &mut body);
         } else {
@@ -90,32 +211,22 @@ impl RepositoryImplEmitter {
         }
 
         // Insert child table rows (recursively handles nested children).
-        emit_child_inserts(&mut body, &tree.child_tables, "id", "cmd", 2);
+        emit_child_inserts(&mut body, &tree.child_tables, "id", CMD, 2);
 
         // Insert junction rows (many-to-many array-of-entity-ref fields).
-        emit_junction_inserts(&mut body, &tree.junction_tables, "id", "cmd", 2);
+        emit_junction_inserts(&mut body, &tree.junction_tables, "id", CMD, 2);
 
-        let cmd_ident = if body.as_str().contains("cmd.") {
-            "cmd"
+        let method = if successor {
+            "create_successor"
         } else {
-            "_cmd"
+            "create"
         };
+        let reads_cmd = create_reads_cmd(op, tree);
+        assert_reads_cmd_agrees(method, tree, reads_cmd, body.as_str());
+        let cmd_ident = request_ident(reads_cmd);
 
-        wln!(
-            code,
-            "    #[tracing::instrument(skip(self, tx), fields(db.operation = \"insert\", db.table = \"{}.{}\"))]",
-            tree.schema_name,
-            tree.table_name
-        );
-        wln!(
-            code,
-            "    async fn {}(",
-            if successor {
-                "create_successor"
-            } else {
-                "create"
-            }
-        );
+        emit_instrument(code, tree, "insert", "tx");
+        wln!(code, "    async fn {method}(");
         wln!(code, "        &self,");
         wln!(code, "        tx: &DatabaseTransaction,");
         if successor {
@@ -166,64 +277,45 @@ impl RepositoryImplEmitter {
                 crate::lineage::PREDECESSOR_COLUMN
             );
         }
-        let op = CrudOp::CreateActiveModel;
-        for col in op.columns(tree) {
+        for col in CrudOp::CreateActiveModel.columns(tree) {
             let entity_field = &col.field_name;
             let dto_field = col.dto_name();
             // StructuredWrapper must take priority — serde_json::to_value(), not .to_string().
-            if col.is_structured_wrapper {
-                // StructuredWrapper (scalar or array): DTO has typed struct/Vec, entity needs JSONB.
-                if col.is_nullable {
-                    if col.is_array {
-                        wln!(
-                            code,
-                            "            {entity_field}: Set(cmd.{dto_field}.map(|v| serde_json::to_value(v).unwrap_or(serde_json::Value::Null))),",
-                        );
-                    } else {
-                        wln!(
-                            code,
-                            "            {entity_field}: Set(cmd.{dto_field}.as_ref().and_then(|v| serde_json::to_value(v).ok())),",
-                        );
-                    }
-                } else {
-                    wln!(
-                        code,
-                        "            {entity_field}: Set(serde_json::to_value(cmd.{dto_field}).unwrap_or(serde_json::Value::Null)),",
-                    );
-                }
-            } else if col.dto_rust_type.is_some() {
-                if col.is_array {
-                    // Vec<CodelistEnum> → Vec<String>
-                    if col.is_nullable {
-                        wln!(
-                            code,
-                            "            {entity_field}: Set(cmd.{dto_field}.map(|v| v.into_iter().map(|x| x.to_string()).collect())),",
-                        );
-                    } else {
-                        wln!(
-                            code,
-                            "            {entity_field}: Set(cmd.{dto_field}.into_iter().map(|v| v.to_string()).collect()),",
-                        );
-                    }
-                } else if col.is_nullable {
-                    wln!(
-                        code,
-                        "            {entity_field}: Set(cmd.{dto_field}.map(|v| v.to_string())),",
-                    );
-                } else {
-                    wln!(
-                        code,
-                        "            {entity_field}: Set(cmd.{dto_field}.to_string()),",
-                    );
-                }
-            } else {
-                wln!(
-                    code,
-                    "            {}: Set(cmd.{}),",
-                    entity_field,
-                    dto_field
-                );
-            }
+            let expr = match col.dto_value_kind() {
+                DtoValueKind::StructuredWrapper {
+                    nullable: true,
+                    array: true,
+                } => format!(
+                    "cmd.{dto_field}.map(|v| serde_json::to_value(v).unwrap_or(serde_json::Value::Null))"
+                ),
+                DtoValueKind::StructuredWrapper {
+                    nullable: true,
+                    array: false,
+                } => format!("cmd.{dto_field}.as_ref().and_then(|v| serde_json::to_value(v).ok())"),
+                DtoValueKind::StructuredWrapper {
+                    nullable: false, ..
+                } => format!(
+                    "serde_json::to_value(cmd.{dto_field}).unwrap_or(serde_json::Value::Null)"
+                ),
+                DtoValueKind::Display {
+                    nullable: true,
+                    array: true,
+                } => format!("cmd.{dto_field}.map(|v| {DISPLAY_ARRAY})"),
+                DtoValueKind::Display {
+                    nullable: false,
+                    array: true,
+                } => format!("cmd.{dto_field}.into_iter().map(|v| v.to_string()).collect()"),
+                DtoValueKind::Display {
+                    nullable: true,
+                    array: false,
+                } => format!("cmd.{dto_field}.map(|v| {DISPLAY_SCALAR})"),
+                DtoValueKind::Display {
+                    nullable: false,
+                    array: false,
+                } => format!("cmd.{dto_field}.to_string()"),
+                DtoValueKind::Plain => format!("cmd.{dto_field}"),
+            };
+            wln!(code, "            {entity_field}: Set({expr}),");
         }
         wln!(code, "            ..Default::default()");
         wln!(code, "        }};");
@@ -297,85 +389,7 @@ impl RepositoryImplEmitter {
         }
 
         for col in &insert_cols {
-            let dto_field = col.dto_name();
-            let has_enum = col.dto_rust_type.is_some();
-            let clone_suffix = if is_copy_type(&col.rust_type) {
-                ""
-            } else {
-                ".clone()"
-            };
-
-            if col.is_structured_wrapper {
-                // StructuredWrapper (scalar or array): serialize to JSONB Value.
-                if col.is_nullable {
-                    w!(
-                        code,
-                        ", cmd.{dto_field}.as_ref().and_then(|v| serde_json::to_value(v).ok().map(|j| sea_orm::Value::Json(Some(Box::new(j))))).unwrap_or(sea_orm::Value::Json(None))",
-                    );
-                } else {
-                    w!(
-                        code,
-                        ", sea_orm::Value::Json(Some(Box::new(serde_json::to_value(&cmd.{dto_field}).unwrap_or_default())))",
-                    );
-                }
-            } else if col.is_nullable {
-                if is_vec_string(&col.rust_type) || (is_vec_type(&col.rust_type) && has_enum) {
-                    let map_fn = if is_vec_string(&col.rust_type) {
-                        "s"
-                    } else {
-                        "s.to_string()"
-                    };
-                    w!(
-                        code,
-                        ", cmd.{dto_field}.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some({map_fn}))).collect())))).unwrap_or({null})",
-                        null = null_value_for_type("Vec<String>"),
-                    );
-                } else if is_vec_type(&col.rust_type) {
-                    let (array_type, value_ctor) = vec_array_type_and_ctor(&col.rust_type);
-                    w!(
-                        code,
-                        ", cmd.{dto_field}.clone().map(|v| sea_orm::Value::Array({array_type}, Some(Box::new(v.into_iter().map(|s| {value_ctor}).collect())))).unwrap_or(sea_orm::Value::Array({array_type}, None))",
-                    );
-                } else if has_enum {
-                    w!(
-                        code,
-                        ", cmd.{dto_field}.as_ref().map(|v| sea_orm::Value::String(Some(v.to_string()))).unwrap_or({null})",
-                        null = null_value_for_type(&col.rust_type),
-                    );
-                } else {
-                    let typed_value = typed_value_expr(&col.rust_type, "v");
-                    w!(
-                        code,
-                        ", cmd.{dto_field}{clone_suffix}.map(|v| {typed_value}).unwrap_or({null})",
-                        null = null_value_for_type(&col.rust_type),
-                    );
-                }
-            } else if is_vec_string(&col.rust_type) || (is_vec_type(&col.rust_type) && has_enum) {
-                let map_fn = if is_vec_string(&col.rust_type) {
-                    "s"
-                } else {
-                    "s.to_string()"
-                };
-                w!(
-                    code,
-                    ", sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(cmd.{dto_field}.clone().into_iter().map(|s| sea_orm::Value::String(Some({map_fn}))).collect())))",
-                );
-            } else if is_vec_type(&col.rust_type) {
-                let (array_type, value_ctor) = vec_array_type_and_ctor(&col.rust_type);
-                w!(
-                    code,
-                    ", sea_orm::Value::Array({array_type}, Some(Box::new(cmd.{dto_field}.clone().into_iter().map(|s| {value_ctor}).collect())))",
-                );
-            } else if has_enum {
-                w!(
-                    code,
-                    ", sea_orm::Value::String(Some(cmd.{dto_field}.to_string()))",
-                );
-            } else {
-                let item_expr = format!("cmd.{dto_field}{clone_suffix}");
-                let typed_value = typed_value_expr(&col.rust_type, &item_expr);
-                w!(code, ", {typed_value}");
-            }
+            emit_raw_bind(code, &RawBind::request(col));
         }
 
         wln!(code, "],");
@@ -383,18 +397,35 @@ impl RepositoryImplEmitter {
         wln!(code, "        tx.execute_raw(stmt).await?;");
     }
 
-    pub(crate) fn emit_find_by_id_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
+    /// `find_by_id` (`scoped == false`) and `find_by_id_scoped`: one load,
+    /// the scoped form adding the parent-FK filter that is the child
+    /// plane's ownership check. Everything else — the soft-delete switch,
+    /// the row unwrap, the response construction — is shared.
+    pub(crate) fn emit_find_by_id_fn(
+        &self,
+        tree: &EntityTree,
+        scoped: bool,
+        code: &mut CodeWriter,
+    ) {
+        let (operation, fn_name) = if scoped {
+            ("select_scoped", "find_by_id_scoped")
+        } else {
+            ("select", "find_by_id")
+        };
+        // The scoped form exists only for a child entity (the caller's gate
+        // is the trait's own `loaders.find_by_id_scoped`).
+        let parent_col =
+            scoped.then(|| codegraph_naming::to_pascal_case(tree.parent_ref.as_deref().unwrap()));
+
         wln!(code);
-        wln!(
-            code,
-            "    #[tracing::instrument(skip(self, db), fields(db.operation = \"select\", db.table = \"{}.{}\"))]",
-            tree.schema_name,
-            tree.table_name
-        );
-        wln!(code, "    async fn find_by_id(");
+        emit_instrument(code, tree, operation, "db");
+        wln!(code, "    async fn {fn_name}(");
         wln!(code, "        &self,");
         wln!(code, "        db: &DatabaseTransaction,");
         wln!(code, "        id: Uuid,");
+        if scoped {
+            wln!(code, "        parent_id: Uuid,");
+        }
         if tree.is_auditable {
             wln!(code, "        include_deleted: bool,");
         }
@@ -409,11 +440,21 @@ impl RepositoryImplEmitter {
                 "        let mut query = crate::entity::{}::Entity::find()",
                 tree.entity_module
             );
+            // The unscoped filter chain ends on the id filter; the scoped
+            // one continues with the parent filter.
+            let chain_end = if scoped { "" } else { ";" };
             wln!(
                 code,
-                "            .filter(crate::entity::{}::Column::Id.eq(id));",
+                "            .filter(crate::entity::{}::Column::Id.eq(id)){chain_end}",
                 tree.entity_module
             );
+            if let Some(parent_col) = parent_col {
+                wln!(
+                    code,
+                    "            .filter(crate::entity::{}::Column::{parent_col}.eq(parent_id));",
+                    tree.entity_module
+                );
+            }
             wln!(code);
             if !tree.append_only {
                 wln!(code, "        if !include_deleted {{");
@@ -441,88 +482,13 @@ impl RepositoryImplEmitter {
                 "            .filter(crate::entity::{}::Column::Id.eq(id))",
                 tree.entity_module
             );
-            wln!(code, "            .one(db)");
-            wln!(code, "            .await?;");
-        }
-        wln!(code);
-        wln!(code, "        let row = match row {{");
-        wln!(code, "            Some(r) => r,");
-        wln!(code, "            None => return Ok(None),");
-        wln!(code, "        }};");
-        emit_response_construction(code, tree);
-    }
-
-    /// Emit `find_by_id_scoped` — same as `find_by_id` but adds a parent FK filter.
-    pub(crate) fn emit_find_by_id_scoped_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
-        let parent_ref = tree.parent_ref.as_deref().unwrap();
-        let pascal_col = codegraph_naming::to_pascal_case(parent_ref);
-        wln!(code);
-        wln!(
-            code,
-            "    #[tracing::instrument(skip(self, db), fields(db.operation = \"select_scoped\", db.table = \"{}.{}\"))]",
-            tree.schema_name,
-            tree.table_name
-        );
-        wln!(code, "    async fn find_by_id_scoped(");
-        wln!(code, "        &self,");
-        wln!(code, "        db: &DatabaseTransaction,");
-        wln!(code, "        id: Uuid,");
-        wln!(code, "        parent_id: Uuid,");
-        if tree.is_auditable {
-            wln!(code, "        include_deleted: bool,");
-        }
-        wln!(
-            code,
-            "    ) -> Result<Option<{}Response>, Box<dyn std::error::Error + Send + Sync>> {{",
-            tree.entity_name
-        );
-        if tree.is_auditable {
-            wln!(
-                code,
-                "        let mut query = crate::entity::{}::Entity::find()",
-                tree.entity_module
-            );
-            wln!(
-                code,
-                "            .filter(crate::entity::{}::Column::Id.eq(id))",
-                tree.entity_module
-            );
-            wln!(
-                code,
-                "            .filter(crate::entity::{}::Column::{}.eq(parent_id));",
-                tree.entity_module,
-                pascal_col
-            );
-            wln!(code);
-            if !tree.append_only {
-                wln!(code, "        if !include_deleted {{");
+            if let Some(parent_col) = parent_col {
                 wln!(
                     code,
-                    "            query = query.filter(crate::entity::{}::Column::DeletedAt.is_null());",
+                    "            .filter(crate::entity::{}::Column::{parent_col}.eq(parent_id))",
                     tree.entity_module
                 );
-                wln!(code, "        }}");
             }
-            wln!(code);
-            wln!(code, "        let row = query.one(db)");
-            wln!(code, "            .await?;");
-        } else {
-            wln!(
-                code,
-                "        let row = crate::entity::{}::Entity::find()",
-                tree.entity_module
-            );
-            wln!(
-                code,
-                "            .filter(crate::entity::{}::Column::Id.eq(id))",
-                tree.entity_module
-            );
-            wln!(
-                code,
-                "            .filter(crate::entity::{}::Column::{}.eq(parent_id))",
-                tree.entity_module,
-                pascal_col
-            );
             wln!(code, "            .one(db)");
             wln!(code, "            .await?;");
         }
@@ -531,28 +497,20 @@ impl RepositoryImplEmitter {
         wln!(code, "            Some(r) => r,");
         wln!(code, "            None => return Ok(None),");
         wln!(code, "        }};");
-
         emit_response_construction(code, tree);
     }
 
     pub(crate) fn emit_update_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
-        // Build the body first so we can detect whether the request parameter
-        // is actually referenced (flat entities emit an update that ignores it).
+        // Build the body first: the request parameter's name depends on
+        // whether anything in it reads the request.
         let mut body = CodeWriter::new();
         self.emit_update_body(tree, &mut body);
-        let cmd_ident = if body.as_str().contains("cmd.") {
-            "cmd"
-        } else {
-            "_cmd"
-        };
+        let reads_cmd = update_reads_cmd(tree);
+        assert_reads_cmd_agrees("update", tree, reads_cmd, body.as_str());
+        let cmd_ident = request_ident(reads_cmd);
 
         wln!(code);
-        wln!(
-            code,
-            "    #[tracing::instrument(skip(self, tx), fields(db.operation = \"update\", db.table = \"{}.{}\"))]",
-            tree.schema_name,
-            tree.table_name
-        );
+        emit_instrument(code, tree, "update", "tx");
         wln!(code, "    async fn update(");
         wln!(code, "        &self,");
         wln!(code, "        tx: &DatabaseTransaction,");
@@ -572,6 +530,10 @@ impl RepositoryImplEmitter {
         wln!(code, "    }}");
     }
 
+    /// The update body, in its four stages: the `ActiveModel` with its
+    /// column assignments, the junction replaces, the range `UPDATE`, and
+    /// the child replaces (each stage emits nothing when it has nothing to
+    /// write). The order here is the emitted order.
     fn emit_update_body(&self, tree: &EntityTree, code: &mut CodeWriter) {
         wln!(
             code,
@@ -579,10 +541,27 @@ impl RepositoryImplEmitter {
             tree.schema_name,
             tree.table_name
         );
-        let has_updatable_cols = tree.direct_columns.iter().any(|c| {
-            !c.is_workflow_managed && !c.is_composite_range && !c.is_media && c.pg_cast.is_none()
-        });
-        let mut_kw = if has_updatable_cols { "mut " } else { "" };
+        self.emit_update_columns(tree, code);
+
+        // Replace junction rows when the update request carries the field.
+        emit_junction_replace(code, &tree.junction_tables, 2);
+
+        Self::emit_range_column_updates(tree, code);
+        Self::emit_single_child_lock(tree, code);
+        Self::emit_child_table_replacements(tree, code);
+    }
+
+    /// Stage 1: the `ActiveModel` with one conditional assignment per
+    /// request column, then the update itself.
+    fn emit_update_columns(&self, tree: &EntityTree, code: &mut CodeWriter) {
+        // The same filter the assignments below run through: `mut` only
+        // when at least one column is assigned.
+        let update_columns = CrudOp::Update.columns(tree);
+        let mut_kw = if update_columns.is_empty() {
+            ""
+        } else {
+            "mut "
+        };
         wln!(
             code,
             "        let {}model = crate::entity::{}::ActiveModel {{",
@@ -592,49 +571,32 @@ impl RepositoryImplEmitter {
         wln!(code, "            id: Set(id),");
         wln!(code, "            ..Default::default()");
         wln!(code, "        }};");
-        let op = CrudOp::Update;
-        for col in op.columns(tree) {
+        for col in update_columns {
             let entity_field = &col.field_name;
-            if col.is_structured_wrapper {
+            // The expression inside `Set(..)` for a bound value `v`.
+            let expr = match col.dto_value_kind() {
                 // StructuredWrapper (scalar or array): serialize to JSONB.
-                if col.is_nullable {
-                    if col.is_array {
-                        wln!(
-                            code,
-                            "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set(Some(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))); }}",
-                        );
-                    } else {
-                        wln!(
-                            code,
-                            "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set(serde_json::to_value(v).ok()); }}",
-                        );
-                    }
-                } else {
-                    wln!(
-                        code,
-                        "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set(serde_json::to_value(v).unwrap_or(serde_json::Value::Null)); }}",
-                    );
+                DtoValueKind::StructuredWrapper {
+                    nullable: true,
+                    array: true,
+                } => "Some(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))".to_string(),
+                DtoValueKind::StructuredWrapper {
+                    nullable: true,
+                    array: false,
+                } => "serde_json::to_value(v).ok()".to_string(),
+                DtoValueKind::StructuredWrapper {
+                    nullable: false, ..
+                } => "serde_json::to_value(v).unwrap_or(serde_json::Value::Null)".to_string(),
+                DtoValueKind::Display { array: true, .. } => {
+                    wrap_nullable(col.is_nullable, DISPLAY_ARRAY)
                 }
-            } else {
-                let value_expr = if col.dto_rust_type.is_some() && col.is_array {
-                    "v.into_iter().map(|x| x.to_string()).collect()"
-                } else if col.dto_rust_type.is_some() {
-                    "v.to_string()"
-                } else {
-                    "v"
-                };
-                if col.is_nullable {
-                    wln!(
-                        code,
-                        "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set(Some({value_expr})); }}",
-                    );
-                } else {
-                    wln!(
-                        code,
-                        "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set({value_expr}); }}",
-                    );
-                }
-            }
+                DtoValueKind::Display { .. } => wrap_nullable(col.is_nullable, DISPLAY_SCALAR),
+                DtoValueKind::Plain => wrap_nullable(col.is_nullable, "v"),
+            };
+            wln!(
+                code,
+                "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set({expr}); }}"
+            );
         }
         wln!(code, "        match model.update(tx).await {{");
         wln!(code, "            Ok(_) => {{}}");
@@ -644,122 +606,114 @@ impl RepositoryImplEmitter {
         );
         wln!(code, "            Err(e) => return Err(e.into()),");
         wln!(code, "        }}");
+    }
 
-        // Replace junction rows when the update request carries the field.
-        emit_junction_replace(code, &tree.junction_tables, 2);
-
-        // Update range columns via a single raw SQL UPDATE with explicit casts.
-        // All range columns are collected into one statement to avoid per-column round-trips.
-        let range_cols: Vec<&TreeColumn> = tree
-            .direct_columns
-            .iter()
-            .filter(|c| {
-                !c.is_workflow_managed
-                    && !c.is_composite_range
-                    && !c.is_media
-                    && c.pg_cast.is_some()
-            })
-            .collect();
-        if !range_cols.is_empty() {
-            // All update DTO fields are Option<T>, so we only emit the UPDATE when at
-            // least one range field is present. Build the SET clause and values dynamically.
-            wln!(code);
-            wln!(
-                code,
-                "        // Range columns need explicit casts — build a single UPDATE"
-            );
-            wln!(code, "        {{");
-            wln!(
-                code,
-                "            let mut set_clauses: Vec<String> = Vec::new();"
-            );
-            wln!(
-                code,
-                "            let mut values: Vec<sea_orm::Value> = Vec::new();"
-            );
-            for col in &range_cols {
-                let cast = col.pg_cast.as_deref().unwrap();
-                let dto_field = col.dto_name();
-                let pg_col = q(&col.pg_column_name);
-                let typed_value = typed_value_expr(&col.rust_type, "v");
-                wln!(code, "            if let Some(v) = cmd.{dto_field} {{");
-                let set_expr = if crate::is_geometry_cast(cast) {
-                    format!(
-                        "                set_clauses.push(format!(\"{pg_col} = ST_GeomFromGeoJSON(${{}})\", values.len() + 1));"
-                    )
-                } else {
-                    format!(
-                        "                set_clauses.push(format!(\"{pg_col} = ${{}}::{cast}\", values.len() + 1));"
-                    )
-                };
-                wln!(code, "{set_expr}");
-                wln!(code, "                values.push({typed_value});");
-                wln!(code, "            }}");
-            }
-            wln!(code, "            if !set_clauses.is_empty() {{");
-            wln!(
-                code,
-                "                let id_placeholder = format!(\"${{}}\", values.len() + 1);"
-            );
-            wln!(
-                code,
-                "                let sql = format!(\"UPDATE {schema}.{table} SET {{}} WHERE id = {{}}\", set_clauses.join(\", \"), id_placeholder);",
-                schema = tree.schema_name,
-                table = q(&tree.table_name),
-            );
-            wln!(
-                code,
-                "                values.push(sea_orm::Value::Uuid(Some(id)));"
-            );
-            wln!(
-                code,
-                "                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, &sql, values);"
-            );
-            wln!(code, "                tx.execute_raw(stmt).await?;");
+    /// Stage 3: the range columns, as ONE raw-SQL `UPDATE` with explicit
+    /// casts (one round trip instead of one per column). All update DTO
+    /// fields are `Option<T>`, so a column joins the statement only when the
+    /// request carries it, and the statement runs only when at least one did.
+    fn emit_range_column_updates(tree: &EntityTree, code: &mut CodeWriter) {
+        let range_cols = range_update_columns(tree);
+        if range_cols.is_empty() {
+            return;
+        }
+        wln!(code);
+        wln!(
+            code,
+            "        // Range columns need explicit casts — build a single UPDATE"
+        );
+        wln!(code, "        {{");
+        wln!(
+            code,
+            "            let mut set_clauses: Vec<String> = Vec::new();"
+        );
+        wln!(
+            code,
+            "            let mut values: Vec<sea_orm::Value> = Vec::new();"
+        );
+        for col in &range_cols {
+            let cast = col.pg_cast.as_deref().unwrap();
+            let dto_field = col.dto_name();
+            let pg_col = q(&col.pg_column_name);
+            let typed_value = typed_value_expr(&col.rust_type, "v");
+            wln!(code, "            if let Some(v) = cmd.{dto_field} {{");
+            let set_expr = if crate::is_geometry_cast(cast) {
+                format!(
+                    "                set_clauses.push(format!(\"{pg_col} = ST_GeomFromGeoJSON(${{}})\", values.len() + 1));"
+                )
+            } else {
+                format!(
+                    "                set_clauses.push(format!(\"{pg_col} = ${{}}::{cast}\", values.len() + 1));"
+                )
+            };
+            wln!(code, "{set_expr}");
+            wln!(code, "                values.push({typed_value});");
             wln!(code, "            }}");
-            wln!(code, "        }}");
         }
+        wln!(code, "            if !set_clauses.is_empty() {{");
+        wln!(
+            code,
+            "                let id_placeholder = format!(\"${{}}\", values.len() + 1);"
+        );
+        wln!(
+            code,
+            "                let sql = format!(\"UPDATE {schema}.{table} SET {{}} WHERE id = {{}}\", set_clauses.join(\", \"), id_placeholder);",
+            schema = tree.schema_name,
+            table = q(&tree.table_name),
+        );
+        wln!(
+            code,
+            "                values.push(sea_orm::Value::Uuid(Some(id)));"
+        );
+        wln!(
+            code,
+            "                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, &sql, values);"
+        );
+        wln!(code, "                tx.execute_raw(stmt).await?;");
+        wln!(code, "            }}");
+        wln!(code, "        }}");
+    }
 
-        // Issue #852: a single-valued child is replaced with DELETE + INSERT.
-        // Lock the parent row first so concurrent updates of the same parent
-        // serialize — the ActiveModel update above may issue no SQL (and so
-        // take no row lock) when the request carries no scalar field.
+    /// A single-valued child is replaced with DELETE + INSERT, so the parent
+    /// row is locked first (issue #852): two interleaved replaces would
+    /// otherwise both delete nothing and both insert, and the child's UNIQUE
+    /// parent-FK index would refuse the second as a 23505. The `ActiveModel`
+    /// update above may issue no SQL — and so take no row lock — when the
+    /// request carries no scalar field.
+    fn emit_single_child_lock(tree: &EntityTree, code: &mut CodeWriter) {
         let single_children = super::child::single_row_replaced_children(&tree.child_tables);
-        if !single_children.is_empty() {
-            let present: Vec<String> = single_children
-                .iter()
-                .map(|c| format!("cmd.{}.is_some()", c.field_name))
-                .collect();
-            wln!(code);
-            wln!(
-                code,
-                "        // Serialize single-valued child replaces on the parent row (issue #852)."
-            );
-            wln!(code, "        if {} {{", present.join(" || "));
-            wln!(
-                code,
-                "            let lock = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"SELECT id FROM {}.{} WHERE id = $1 FOR UPDATE\", vec![id.into()]);",
-                tree.schema_name,
-                q(&tree.table_name),
-            );
-            wln!(code, "            tx.query_one_raw(lock).await?;");
-            wln!(code, "        }}");
+        if single_children.is_empty() {
+            return;
         }
+        let present: Vec<String> = single_children
+            .iter()
+            .map(|c| format!("cmd.{}.is_some()", c.field_name))
+            .collect();
+        wln!(code);
+        wln!(
+            code,
+            "        // Serialize single-valued child replaces on the parent row (issue #852)."
+        );
+        wln!(code, "        if {} {{", present.join(" || "));
+        wln!(
+            code,
+            "            let lock = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"SELECT id FROM {}.{} WHERE id = $1 FOR UPDATE\", vec![id.into()]);",
+            tree.schema_name,
+            q(&tree.table_name),
+        );
+        wln!(code, "            tx.query_one_raw(lock).await?;");
+        wln!(code, "        }}");
+    }
 
-        // Update child tables: delete existing + re-insert when field is present
-        for child in &tree.child_tables {
+    /// Stage 4: replace each written child's rows — DELETE, then INSERT per
+    /// supplied item — when the request carries the field.
+    fn emit_child_table_replacements(tree: &EntityTree, code: &mut CodeWriter) {
+        for child in tree.child_tables.iter().filter(|c| c.is_written()) {
             // Issue #707 — THE TRAP: this loop DELETEs every child row and
             // re-inserts it from the DTO. A media reference is written only by
             // the upload handler and is absent from the request DTO, so
             // skipping it on INSERT alone would make an ordinary `PUT` DELETE
-            // the uploaded row. Skip the whole replace (delete AND insert).
-            if child.is_media {
-                continue;
-            }
-            // Skip child tables with no data columns and no nested children.
-            if child.columns.is_empty() && child.child_tables.is_empty() {
-                continue;
-            }
+            // the uploaded row. `is_written` skips the whole replace.
             let col_names: Vec<String> =
                 child.columns.iter().map(|c| q(&c.pg_column_name)).collect();
             let placeholders: Vec<String> = child
@@ -785,6 +739,9 @@ impl RepositoryImplEmitter {
             );
 
             wln!(code);
+            // The array form iterates one level deeper than the optional
+            // form; everything inside a row is shared.
+            let level = if child.is_array { 3 } else { 2 };
             if child.is_array {
                 wln!(
                     code,
@@ -797,35 +754,6 @@ impl RepositoryImplEmitter {
                     "        if let Some(ref items) = cmd.{} {{",
                     child.field_name
                 );
-                wln!(
-                    code,
-                    "            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"{}\", vec![id.into()]);",
-                    delete_sql
-                );
-                wln!(code, "            tx.execute_raw(del).await?;");
-                let item_var = if child.columns.is_empty() && child.child_tables.is_empty() {
-                    "_item"
-                } else {
-                    "item"
-                };
-                wln!(code, "            for {} in items {{", item_var);
-                wln!(code, "                let child_id = Uuid::new_v4();");
-                wln!(
-                    code,
-                    "                let stmt = Statement::from_sql_and_values("
-                );
-                wln!(code, "                    DatabaseBackend::Postgres,");
-                wln!(code, "                    \"{}\",", insert_sql);
-                w!(code, "                    vec![child_id.into(), id.into()");
-                for col in &child.columns {
-                    emit_child_col_write_value(code, col);
-                }
-                wln!(code, "],");
-                wln!(code, "                );");
-                wln!(code, "                tx.execute_raw(stmt).await?;");
-                emit_child_inserts(code, &child.child_tables, "child_id", "item", 4);
-                wln!(code, "            }}");
-                wln!(code, "        }}");
             } else {
                 wln!(
                     code,
@@ -833,51 +761,56 @@ impl RepositoryImplEmitter {
                     child.sql_schema_name,
                     child.sql_table_name
                 );
-                let item_var = if child.columns.is_empty() && child.child_tables.is_empty() {
-                    "_item"
-                } else {
-                    "item"
-                };
                 wln!(
                     code,
-                    "        if let Some(ref {}) = cmd.{} {{",
-                    item_var,
+                    "        if let Some(ref item) = cmd.{} {{",
                     child.field_name
                 );
-                wln!(
-                    code,
-                    "            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"{}\", vec![id.into()]);",
-                    delete_sql
-                );
-                wln!(code, "            tx.execute_raw(del).await?;");
-                wln!(code, "            let child_id = Uuid::new_v4();");
-                wln!(
-                    code,
-                    "            let stmt = Statement::from_sql_and_values("
-                );
-                wln!(code, "                DatabaseBackend::Postgres,");
-                wln!(code, "                \"{}\",", insert_sql);
-                w!(code, "                vec![child_id.into(), id.into()");
-                for col in &child.columns {
-                    emit_child_col_write_value(code, col);
-                }
-                wln!(code, "],");
-                wln!(code, "            );");
-                wln!(code, "            tx.execute_raw(stmt).await?;");
-                emit_child_inserts(code, &child.child_tables, "child_id", "item", 3);
-                wln!(code, "        }}");
             }
+            wln!(
+                code,
+                "            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, \"{}\", vec![id.into()]);",
+                delete_sql
+            );
+            wln!(code, "            tx.execute_raw(del).await?;");
+            if child.is_array {
+                wln!(code, "            for item in items {{");
+            }
+            Self::emit_child_replace_row(code, child, &insert_sql, level);
+            if child.is_array {
+                wln!(code, "            }}");
+            }
+            wln!(code, "        }}");
         }
+    }
+
+    /// One child row's INSERT inside a replace, with its nested children.
+    /// `level` is the indentation the statement sits at: 3 inside the array
+    /// form's loop, 2 directly inside the optional form.
+    fn emit_child_replace_row(
+        code: &mut CodeWriter,
+        child: &ChildTableInfo,
+        insert_sql: &str,
+        level: usize,
+    ) {
+        let pad = "    ".repeat(level);
+        wln!(code, "{pad}    let child_id = Uuid::new_v4();");
+        wln!(code, "{pad}    let stmt = Statement::from_sql_and_values(");
+        wln!(code, "{pad}        DatabaseBackend::Postgres,");
+        wln!(code, "{pad}        \"{insert_sql}\",");
+        w!(code, "{pad}        vec![child_id.into(), id.into()");
+        for col in &child.columns {
+            emit_raw_bind(code, &RawBind::child(col));
+        }
+        wln!(code, "],");
+        wln!(code, "{pad}    );");
+        wln!(code, "{pad}    tx.execute_raw(stmt).await?;");
+        emit_child_inserts(code, &child.child_tables, "child_id", ITEM, level + 1);
     }
 
     pub(crate) fn emit_delete_fn(&self, tree: &EntityTree, code: &mut CodeWriter) {
         wln!(code);
-        wln!(
-            code,
-            "    #[tracing::instrument(skip(self, tx), fields(db.operation = \"delete\", db.table = \"{}.{}\"))]",
-            tree.schema_name,
-            tree.table_name
-        );
+        emit_instrument(code, tree, "delete", "tx");
         wln!(code, "    async fn delete(");
         wln!(code, "        &self,");
         wln!(code, "        tx: &DatabaseTransaction,");

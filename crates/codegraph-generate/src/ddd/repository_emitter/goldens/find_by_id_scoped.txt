@@ -1,0 +1,337 @@
+// ===== case: parent_ref =====
+
+    #[tracing::instrument(skip(self, db), fields(db.operation = "select_scoped", db.table = "common.parent_ref"))]
+    async fn find_by_id_scoped(
+        &self,
+        db: &DatabaseTransaction,
+        id: Uuid,
+        parent_id: Uuid,
+        include_deleted: bool,
+    ) -> Result<Option<ParentRefResponse>, Box<dyn std::error::Error + Send + Sync>> {
+        let mut query = crate::entity::common_parent_ref::Entity::find()
+            .filter(crate::entity::common_parent_ref::Column::Id.eq(id))
+            .filter(crate::entity::common_parent_ref::Column::WorkerType.eq(parent_id));
+
+        if !include_deleted {
+            query = query.filter(crate::entity::common_parent_ref::Column::DeletedAt.is_null());
+        }
+
+        let row = query.one(db)
+            .await?;
+
+        let row = match row {
+            Some(r) => r,
+            None => return Ok(None),
+        };
+
+        Ok(Some(ParentRefResponse {
+            id: row.id,
+            worker_type_id: row.worker_type_id,
+            name: row.name,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            ..Default::default()
+        }))
+    }
+// ===== case: parent_ref_flat =====
+
+    #[tracing::instrument(skip(self, db), fields(db.operation = "select_scoped", db.table = "common.parent_ref_flat"))]
+    async fn find_by_id_scoped(
+        &self,
+        db: &DatabaseTransaction,
+        id: Uuid,
+        parent_id: Uuid,
+    ) -> Result<Option<ParentRefFlatResponse>, Box<dyn std::error::Error + Send + Sync>> {
+        let row = crate::entity::common_parent_ref_flat::Entity::find()
+            .filter(crate::entity::common_parent_ref_flat::Column::Id.eq(id))
+            .filter(crate::entity::common_parent_ref_flat::Column::JobPostingType.eq(parent_id))
+            .one(db)
+            .await?;
+
+        let row = match row {
+            Some(r) => r,
+            None => return Ok(None),
+        };
+
+        Ok(Some(ParentRefFlatResponse {
+            id: row.id,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            ..Default::default()
+        }))
+    }
+// ===== case: parent_ref_names =====
+
+    #[tracing::instrument(skip(self, db), fields(db.operation = "select_scoped", db.table = "common.parent_ref_names"))]
+    async fn find_by_id_scoped(
+        &self,
+        db: &DatabaseTransaction,
+        id: Uuid,
+        parent_id: Uuid,
+    ) -> Result<Option<ParentRefNamesResponse>, Box<dyn std::error::Error + Send + Sync>> {
+        let row = crate::entity::common_parent_ref_names::Entity::find()
+            .filter(crate::entity::common_parent_ref_names::Column::Id.eq(id))
+            .filter(crate::entity::common_parent_ref_names::Column::Worker.eq(parent_id))
+            .one(db)
+            .await?;
+
+        let row = match row {
+            Some(r) => r,
+            None => return Ok(None),
+        };
+
+        Ok(Some(ParentRefNamesResponse {
+            id: row.id,
+            Worker: row.Worker,
+            parent: row.parent,
+            title: row.title,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            ..Default::default()
+        }))
+    }
+// ===== case: parent_ref_snapshot =====
+
+    #[tracing::instrument(skip(self, db), fields(db.operation = "select_scoped", db.table = "common.parent_ref_snapshot"))]
+    async fn find_by_id_scoped(
+        &self,
+        db: &DatabaseTransaction,
+        id: Uuid,
+        parent_id: Uuid,
+        include_deleted: bool,
+    ) -> Result<Option<ParentRefSnapshotResponse>, Box<dyn std::error::Error + Send + Sync>> {
+        let mut query = crate::entity::common_parent_ref_snapshot::Entity::find()
+            .filter(crate::entity::common_parent_ref_snapshot::Column::Id.eq(id))
+            .filter(crate::entity::common_parent_ref_snapshot::Column::PayRunType.eq(parent_id));
+
+
+        let row = query.one(db)
+            .await?;
+
+        let row = match row {
+            Some(r) => r,
+            None => return Ok(None),
+        };
+
+        Ok(Some(ParentRefSnapshotResponse {
+            id: row.id,
+            pay_run_type_id: row.pay_run_type_id,
+            label: row.label,
+            created_at: row.created_at,
+            ..Default::default()
+        }))
+    }
+// ===== case: everything =====
+
+    #[tracing::instrument(skip(self, db), fields(db.operation = "select_scoped", db.table = "common.everything"))]
+    async fn find_by_id_scoped(
+        &self,
+        db: &DatabaseTransaction,
+        id: Uuid,
+        parent_id: Uuid,
+        include_deleted: bool,
+    ) -> Result<Option<EverythingResponse>, Box<dyn std::error::Error + Send + Sync>> {
+        let mut query = crate::entity::common_everything::Entity::find()
+            .filter(crate::entity::common_everything::Column::Id.eq(id))
+            .filter(crate::entity::common_everything::Column::Owner.eq(parent_id));
+
+        if !include_deleted {
+            query = query.filter(crate::entity::common_everything::Column::DeletedAt.is_null());
+        }
+
+        let row = query.one(db)
+            .await?;
+
+        let row = match row {
+            Some(r) => r,
+            None => return Ok(None),
+        };
+
+        let lines_rows = {
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT id, note, maybe_note, flag, small, big, ratio, amount, day, at, money, uid, json, code, maybe_code, span::tstzrange AS span, ST_AsGeoJSON(zone)::text AS zone, tags, maybe_tags, days, big_list, jsons, codes, maybe_codes FROM common.doc_lines WHERE doc_id = $1 ORDER BY created_at",
+                vec![id.into()],
+            );
+            let rows = db.query_all_raw(stmt).await?;
+            let mut items = Vec::with_capacity(rows.len());
+            for child_row in &rows {
+                use sea_orm::TryGetable;
+                let child_row_id: Uuid = Uuid::try_get_by(child_row, "id").map_err(|e| format!("{e:?}"))?;
+
+                let stamps_rows = {
+                    let stmt = Statement::from_sql_and_values(
+                        DatabaseBackend::Postgres,
+                        "SELECT id, stamp FROM common.doc_stamps WHERE doc_id = $1 ORDER BY created_at",
+                        vec![child_row_id.into()],
+                    );
+                    let rows = db.query_all_raw(stmt).await?;
+                    let mut items = Vec::with_capacity(rows.len());
+                    for child_row in &rows {
+                        use sea_orm::TryGetable;
+                        items.push(Doc_stampsResponse {
+                            stamp: String::try_get_by(child_row, "stamp").map_err(|e| format!("{e:?}"))?,
+                        ..Default::default()
+                        });
+                    }
+                    items
+                };
+                items.push(Doc_linesResponse {
+                    note: String::try_get_by(child_row, "note").map_err(|e| format!("{e:?}"))?,
+                    maybe_note: Option::<String>::try_get_by(child_row, "maybe_note").ok().flatten(),
+                    flag: bool::try_get_by(child_row, "flag").map_err(|e| format!("{e:?}"))?,
+                    small: i32::try_get_by(child_row, "small").map_err(|e| format!("{e:?}"))?,
+                    big: i64::try_get_by(child_row, "big").map_err(|e| format!("{e:?}"))?,
+                    ratio: f32::try_get_by(child_row, "ratio").map_err(|e| format!("{e:?}"))?,
+                    amount: f64::try_get_by(child_row, "amount").map_err(|e| format!("{e:?}"))?,
+                    day: NaiveDate::try_get_by(child_row, "day").map_err(|e| format!("{e:?}"))?,
+                    at: DateTime::<Utc>::try_get_by(child_row, "at").map_err(|e| format!("{e:?}"))?,
+                    money: Decimal::try_get_by(child_row, "money").map_err(|e| format!("{e:?}"))?,
+                    uid: Uuid::try_get_by(child_row, "uid").map_err(|e| format!("{e:?}"))?,
+                    json: serde_json::Value::try_get_by(child_row, "json").map_err(|e| format!("{e:?}"))?,
+                    code: String::try_get_by(child_row, "code").map_err(|e| format!("{e:?}"))?.parse().unwrap_or_default(),
+                    maybe_code: Option::<String>::try_get_by(child_row, "maybe_code").ok().flatten().and_then(|v| v.parse().ok()),
+                    span: String::try_get_by(child_row, "span").map_err(|e| format!("{e:?}"))?,
+                    zone: String::try_get_by(child_row, "zone").map_err(|e| format!("{e:?}"))?,
+                    tags: Vec::<String>::try_get_by(child_row, "tags").map_err(|e| format!("{e:?}"))?,
+                    maybe_tags: Option::<Vec<String>>::try_get_by(child_row, "maybe_tags").ok().flatten(),
+                    days: Vec::<NaiveDate>::try_get_by(child_row, "days").map_err(|e| format!("{e:?}"))?,
+                    big_list: Vec::<i64>::try_get_by(child_row, "big_list").map_err(|e| format!("{e:?}"))?,
+                    jsons: Vec::<serde_json::Value>::try_get_by(child_row, "jsons").map_err(|e| format!("{e:?}"))?,
+                    codes: String::try_get_by(child_row, "codes").map_err(|e| format!("{e:?}"))?.parse().unwrap_or_default(),
+                    maybe_codes: Option::<String>::try_get_by(child_row, "maybe_codes").ok().flatten().and_then(|v| v.parse().ok()),
+                    stamps: stamps_rows,
+                ..Default::default()
+                });
+            }
+            items
+        };
+
+        let profile_rows = {
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT id, bio FROM common.doc_profile WHERE doc_id = $1 ORDER BY created_at",
+                vec![id.into()],
+            );
+            let rows = db.query_all_raw(stmt).await?;
+            let mut items = Vec::with_capacity(rows.len());
+            for child_row in &rows {
+                use sea_orm::TryGetable;
+                items.push(Doc_profileResponse {
+                    bio: String::try_get_by(child_row, "bio").map_err(|e| format!("{e:?}"))?,
+                ..Default::default()
+                });
+            }
+            items
+        };
+
+        let photo_rows = {
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT id, url FROM common.doc_photo WHERE doc_id = $1 ORDER BY created_at",
+                vec![id.into()],
+            );
+            let rows = db.query_all_raw(stmt).await?;
+            let mut items = Vec::with_capacity(rows.len());
+            for child_row in &rows {
+                use sea_orm::TryGetable;
+                items.push(Doc_photoResponse {
+                    url: String::try_get_by(child_row, "url").map_err(|e| format!("{e:?}"))?,
+                ..Default::default()
+                });
+            }
+            items
+        };
+
+        let party_ids_rows = {
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT party_id FROM common.doc_party_ids WHERE doc_id = $1 ORDER BY created_at",
+                vec![id.into()],
+            );
+            let rows = db.query_all_raw(stmt).await?;
+            let mut items = Vec::with_capacity(rows.len());
+            for row in &rows {
+                use sea_orm::TryGetable;
+                let v: Uuid = Uuid::try_get_by(row, "party_id").map_err(|e| format!("{e:?}"))?;
+                items.push(v);
+            }
+            items
+        };
+
+        Ok(Some(EverythingResponse {
+            id: row.id,
+            owner_id: row.owner_id,
+            name: row.name,
+            status: row.status,
+            photo_url: row.photo_url,
+            status_range: row.status_range,
+            photo_range: row.photo_range,
+            validity: row.validity,
+            maybe_validity: row.maybe_validity,
+            zone: row.zone,
+            span_json: row.span_json,
+            count_range: row.count_range,
+            big_range: row.big_range,
+            ratio_range: row.ratio_range,
+            day_range: row.day_range,
+            at_range: row.at_range,
+            flag_range: row.flag_range,
+            uid_range: row.uid_range,
+            money_range: row.money_range,
+            money_range_b: row.money_range_b,
+            day_range_b: row.day_range_b,
+            at_range_b: row.at_range_b,
+            small_range: row.small_range,
+            flag: row.flag,
+            maybe_flag: row.maybe_flag,
+            small: row.small,
+            big: row.big,
+            ratio: row.ratio,
+            maybe_ratio: row.maybe_ratio,
+            amount: row.amount,
+            name: row.name,
+            maybe_name: row.maybe_name,
+            day_a: row.day_a,
+            day_b: row.day_b,
+            at_a: row.at_a,
+            at_b: row.at_b,
+            money_a: row.money_a,
+            money_b: row.money_b,
+            uid_a: row.uid_a,
+            uid_b: row.uid_b,
+            json: row.json,
+            maybe_json: row.maybe_json,
+            json_list: row.json_list,
+            tags: row.tags,
+            maybe_tags: row.maybe_tags,
+            days: row.days,
+            maybe_days: row.maybe_days,
+            ats: row.ats,
+            maybe_ats: row.maybe_ats,
+            smalls: row.smalls,
+            bigs: row.bigs,
+            ratios: row.ratios,
+            flags: row.flags,
+            maybe_flags: row.maybe_flags,
+            jsons: row.jsons,
+            uids: row.uids,
+            ratios32: row.ratios32,
+            gender: row.gender_code.parse().unwrap_or_default(),
+            currency: row.currency_code.and_then(|v| v.parse().ok()),
+            tag_codes: row.tag_codes.into_iter().filter_map(|v| v.parse().ok()).collect(),
+            maybe_tag_codes: row.maybe_tag_codes.map(|v| v.into_iter().filter_map(|x| x.parse().ok()).collect()),
+            address: serde_json::from_value(row.address).unwrap_or_default(),
+            maybe_address: row.maybe_address.and_then(|v| serde_json::from_value(v).ok()),
+            contacts: serde_json::from_value(row.contacts).unwrap_or_default(),
+            maybe_contacts: row.maybe_contacts.and_then(|v| serde_json::from_value(v).ok()),
+            lines: lines_rows,
+            profile: profile_rows.into_iter().next(),
+            photo: photo_rows.into_iter().next(),
+            party_ids: party_ids_rows,
+            workflow_state: None,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            ..Default::default()
+        }))
+    }
