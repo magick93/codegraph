@@ -17,6 +17,11 @@ pub(in crate::driver) async fn run_design_ingest_passes(
     domain_config: &codegraph_config::config::DomainConfig,
     sources: &ModelSources<'_>,
 ) -> Result<()> {
+    // Pass 1a′: standalone actor policies (issue #236). Runs before the
+    // IFML pass so the flows' own policy imports meet the standalone
+    // declarations through the divergence check (issue #238).
+    ingest_actor_files(be, sources.actor_files).await?;
+
     // Pass 1b: Ingest IFML DSL files (if provided) through the shared
     // front door (issue #591, see `ingestion::ifml`).
     if !sources.ifml_files.is_empty() {
@@ -104,6 +109,33 @@ pub(in crate::driver) async fn run_design_ingest_passes(
             println!("  ingested {}: {stats}", openapi_path.display());
         }
     }
+    Ok(())
+}
+
+/// Pass 1a′: ingest the `--actor-files` policies (issue #236) — shared by
+/// the full pipeline and the IFML-only path. A no-op without files.
+pub(in crate::driver) async fn ingest_actor_files(
+    be: &Backend,
+    actor_files: &[std::path::PathBuf],
+) -> Result<()> {
+    if actor_files.is_empty() {
+        return Ok(());
+    }
+    println!(
+        "Pass 1a′: {} actor policy files to ingest",
+        actor_files.len()
+    );
+    let ingested =
+        crate::policy_sources::ingest_actor_files(be.ingestor(), be.querier(), actor_files).await?;
+    let actors = be
+        .querier()
+        .get_actors()
+        .await
+        .map_err(crate::error::Error::Graph)?;
+    println!(
+        "Pass 1a′ complete: {ingested} policy files, {} actors in the authorization plane",
+        actors.len()
+    );
     Ok(())
 }
 

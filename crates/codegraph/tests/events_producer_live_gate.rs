@@ -292,6 +292,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         ddd_files: &[root.join("payroll.ddd")],
         evt_files: &[root.join("payroll.evt")],
         deploy_files: &[],
+        actor_files: &[],
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,

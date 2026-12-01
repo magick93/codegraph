@@ -479,15 +479,8 @@ const API_NODE_DDL: &[&str] = &[
         )",
 ];
 
-/// Node-type DDL — persistence metamodel (policies, relationships, identities, memberships, tenants).
+/// Node-type DDL — persistence metamodel (relationships, identities, memberships, tenants).
 const PERSISTENCE_NODE_DDL: &[&str] = &[
-    // Policy — persistence metamodel
-    "CREATE NODE TYPE IF NOT EXISTS Policy (
-            name STRING NOT NULL,
-            kind_json STRING NOT NULL,
-            target_schema STRING NOT NULL,
-            domain STRING
-        )",
     // Relationship — persistence metamodel
     "CREATE NODE TYPE IF NOT EXISTS Relationship (
             name STRING NOT NULL,
@@ -530,13 +523,15 @@ const AUTHZ_NODE_DDL: &[&str] = &[
             name STRING NOT NULL,
             kind STRING,
             extends STRING,
-            block STRING
+            block STRING,
+            source STRING
         )",
     // Capability — authorization metamodel
     "CREATE NODE TYPE IF NOT EXISTS Capability (
             name STRING NOT NULL,
             class STRING NOT NULL,
-            block STRING
+            block STRING,
+            source STRING
         )",
     // ActorPolicy — authorization metamodel model-level carrier
     "CREATE NODE TYPE IF NOT EXISTS ActorPolicy (

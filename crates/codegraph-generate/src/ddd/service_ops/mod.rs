@@ -106,8 +106,8 @@ pub use types::{
 pub use validation::{
     OpRef, PROTECTED_CHILD_OP_REASON, PROTECTED_OP_REASON, api_key_authz_warnings, body_refusals,
     child_parent_load_refusals, dead_surface_warnings, dead_trigger_message, guard_refusals,
-    ifml_dead_triggers, op_binds_action, protected_binding, throws_refusals,
-    transition_binding_errors, transition_binding_warnings,
+    ifml_dead_triggers, op_binds_action, protected_binding, session_kind_never_both_warnings,
+    throws_refusals, transition_binding_errors, transition_binding_warnings,
 };
 pub use when_lower::InjectedMachine;
 
@@ -117,9 +117,9 @@ pub(crate) use when_lower::{lower_invariant, rust_string_literal};
 
 // The case API gates (issue #874) read the same policy surface and the
 // same BaseJump role → actor mapping the service-op gates render from.
+pub(crate) use policy::PolicySurface;
 #[cfg(test)]
 pub(crate) use policy::{API_KEY_ROLE, render_authorize_fn};
-pub(crate) use policy::{PolicySurface, basejump_role_actors};
 #[cfg(test)]
 pub(crate) use when_lower::{
     InjectedScope, lower_when_scoped, lower_when_to_rust, lower_when_to_rust_with_states,

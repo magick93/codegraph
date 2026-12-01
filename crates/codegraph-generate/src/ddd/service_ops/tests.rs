@@ -189,6 +189,7 @@ fn policy_fixture() -> PolicySurface {
             "ApprovePayRun".to_string(),
         ]],
         agent_mode: false,
+        key_bypass: true,
     }
 }
 
@@ -377,26 +378,26 @@ fn basejump_role_mapping_mirrors_the_hydration_convention() {
         "Member".to_string(),
     ];
     assert_eq!(
-        basejump_role_actors("owner", &actors),
+        crate::authz::convention_role_actors("owner", &actors),
         vec!["Owner".to_string()]
     );
     assert_eq!(
-        basejump_role_actors("member", &actors),
+        crate::authz::convention_role_actors("member", &actors),
         vec!["Member".to_string()]
     );
     // No actor named Manager: the role maps to nobody.
     assert_eq!(
-        basejump_role_actors("manager", &actors),
+        crate::authz::convention_role_actors("manager", &actors),
         Vec::<String>::new()
     );
     // Unnamed actors: owner falls to first, member to last.
     let anon = vec!["Auditor".to_string(), "Clerk".to_string()];
     assert_eq!(
-        basejump_role_actors("owner", &anon),
+        crate::authz::convention_role_actors("owner", &anon),
         vec!["Auditor".to_string()]
     );
     assert_eq!(
-        basejump_role_actors("member", &anon),
+        crate::authz::convention_role_actors("member", &anon),
         vec!["Clerk".to_string()]
     );
 }
@@ -1693,6 +1694,7 @@ fn authz(mode: crate::profile::ApiKeyMode, unmodified: &str) -> crate::profile::
             "agent" => GrantSessionKind::Agent,
             _ => GrantSessionKind::Any,
         },
+        rls_plane: false,
     }
 }
 
@@ -1710,11 +1712,13 @@ async fn kind_policy_engine() -> codegraph_core::mock::MockEngine {
         kind: Some(kind.into()),
         extends: None,
         block: None,
+        source: None,
     };
     let cap = |name: &str| CapabilityNode {
         name: name.into(),
         class: "PayRunType".into(),
         block: None,
+        source: None,
     };
     let grant = |actor: &str, cap: &str, effect: &str, kind, when: Option<&str>| GrantEdge {
         actor: actor.into(),
@@ -1783,7 +1787,7 @@ fn render_for(surface: &PolicySurface, capability: &str) -> String {
 async fn bypass_mode_keeps_the_api_key_early_return_and_filters_human_arms() {
     use crate::profile::ApiKeyMode;
     let engine = kind_policy_engine().await;
-    let surface = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Bypass, "any"))
+    let surface = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Bypass, "any"), None)
         .await
         .unwrap()
         .unwrap();
@@ -1805,7 +1809,7 @@ async fn bypass_mode_keeps_the_api_key_early_return_and_filters_human_arms() {
 async fn agent_mode_gates_key_sessions_like_a_role() {
     use crate::profile::ApiKeyMode;
     let engine = kind_policy_engine().await;
-    let surface = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Agent, "any"))
+    let surface = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Agent, "any"), None)
         .await
         .unwrap()
         .unwrap();
@@ -1851,7 +1855,7 @@ async fn agent_mode_separation_of_duty_binds_the_key_arm() {
     let engine = kind_policy_engine().await;
     // Hand the key arm BOTH sides of the never_both pair (Approve is
     // human-authored in the fixture, so it is added directly).
-    let mut surface = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Agent, "any"))
+    let mut surface = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Agent, "any"), None)
         .await
         .unwrap()
         .unwrap();
@@ -1873,7 +1877,7 @@ async fn unmodified_grants_default_narrows_only_unmodified_grants() {
     let engine = kind_policy_engine().await;
     // unmodified = human: Prepare (unmodified) leaves the key arm; the
     // agent-authored Ingest stays.
-    let human = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Agent, "human"))
+    let human = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Agent, "human"), None)
         .await
         .unwrap()
         .unwrap();
@@ -1881,7 +1885,7 @@ async fn unmodified_grants_default_narrows_only_unmodified_grants() {
     assert!(!key.contains_key("Prepare") && key.contains_key("Ingest"));
     assert!(human.roles["owner"].contains_key("Prepare"));
     // unmodified = agent: Prepare leaves the human arms.
-    let agent = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Agent, "agent"))
+    let agent = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Agent, "agent"), None)
         .await
         .unwrap()
         .unwrap();
@@ -1895,12 +1899,12 @@ async fn agent_mode_without_a_policy_never_reopens_the_bypass() {
     use crate::profile::ApiKeyMode;
     let engine = codegraph_core::mock::MockEngine::builder().build();
     assert!(
-        PolicySurface::from_graph(&engine, authz(ApiKeyMode::Bypass, "any"))
+        PolicySurface::from_graph(&engine, authz(ApiKeyMode::Bypass, "any"), None)
             .await
             .unwrap()
             .is_none()
     );
-    let surface = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Agent, "any"))
+    let surface = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Agent, "any"), None)
         .await
         .unwrap()
         .expect("agent mode always yields a surface");
@@ -1910,4 +1914,44 @@ async fn agent_mode_without_a_policy_never_reopens_the_bypass() {
         rendered.contains("not granted to agent sessions"),
         "{rendered}"
     );
+}
+
+/// Issue #239: a `[rbac.role_actors]` mapping gives a CUSTOM hierarchy role
+/// an arm holding its mapped actor's permits (it was denied everything
+/// before), and overrides the convention for a mapped BaseJump role.
+#[tokio::test]
+async fn role_actors_map_custom_roles_onto_policy_actors() {
+    use crate::profile::ApiKeyMode;
+    let engine = kind_policy_engine().await;
+    let rbac: codegraph_config::config::RbacConfig = toml::from_str(
+        r#"
+roles_hierarchy = ["owner", "manager", "payroll_admin", "member", "employee"]
+
+[role_actors]
+payroll_admin = ["Owner"]
+owner = ["Bot"]
+"#,
+    )
+    .unwrap();
+    let surface = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Bypass, "any"), Some(&rbac))
+        .await
+        .unwrap()
+        .unwrap();
+    let custom = &surface.roles["payroll_admin"];
+    assert!(custom.contains_key("Approve"), "{custom:?}");
+    // `owner` now resolves to the mapped Bot, not the first actor.
+    let owner = &surface.roles["owner"];
+    assert!(
+        owner.contains_key("Prepare") && !owner.contains_key("Approve"),
+        "{owner:?}"
+    );
+    let rendered = render_for(&surface, "Approve");
+    assert!(rendered.contains(r#""payroll_admin" =>"#), "{rendered}");
+
+    // Without a mapping the custom role has no arm (the pre-#239 surface).
+    let plain = PolicySurface::from_graph(&engine, authz(ApiKeyMode::Bypass, "any"), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!plain.roles.contains_key("payroll_admin"));
 }

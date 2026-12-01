@@ -51,6 +51,7 @@ pub async fn classify(
         ddd_files: &[],
         evt_files: &[],
         deploy_files: &[],
+        actor_files: &[],
         ifml_files: &[],
         openapi_files: &[],
     };

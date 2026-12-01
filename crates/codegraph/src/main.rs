@@ -105,6 +105,7 @@ async fn main() -> codegraph::error::Result<()> {
             ddd_files,
             evt_files,
             deploy_files,
+            actor_files,
             ifml_framework,
             ifml_components,
             ifml_design_system,
@@ -131,6 +132,7 @@ async fn main() -> codegraph::error::Result<()> {
                 ddd_files: &ddd_files,
                 evt_files: &evt_files,
                 deploy_files: &deploy_files,
+                actor_files: &actor_files,
                 ifml_framework: &ifml_framework,
                 ifml_components: ifml_components.as_deref(),
                 ifml_design_system: ifml_design_system.as_deref(),
@@ -146,6 +148,7 @@ async fn main() -> codegraph::error::Result<()> {
             config,
             output,
             ifml_files,
+            actor_files,
             schemas,
             classifier,
             framework,
@@ -159,6 +162,7 @@ async fn main() -> codegraph::error::Result<()> {
                 config_path: &config,
                 output: &output,
                 ifml_files: &ifml_files,
+                actor_files: &actor_files,
                 schemas: schemas.as_deref(),
                 classifier: classifier.as_deref(),
                 frameworks: &framework,
@@ -208,12 +212,14 @@ async fn main() -> codegraph::error::Result<()> {
             classifier,
             config,
             mox_files,
+            actor_files,
         } => {
             cmd_lsp(
                 &schemas,
                 classifier.as_deref(),
                 config.as_deref(),
                 &mox_files,
+                &actor_files,
             )
             .await
         }
@@ -261,6 +267,7 @@ async fn main() -> codegraph::error::Result<()> {
             ddd_files,
             evt_files,
             deploy_files,
+            actor_files,
             ifml_files,
             extension_points,
             fail_on_findings,
@@ -278,6 +285,7 @@ async fn main() -> codegraph::error::Result<()> {
                 ddd_files,
                 evt_files,
                 deploy_files,
+                actor_files,
                 ifml_files,
                 extension_points,
                 fail_on_findings,
@@ -307,8 +315,21 @@ async fn cmd_lsp(
     classifier: Option<&Path>,
     config: Option<&Path>,
     mox_files: &[PathBuf],
+    actor_files: &[PathBuf],
 ) -> codegraph::error::Result<()> {
     use codegraph::lsp::{GrafeoState, SchemaInfo, init_mox, run_lsp_server};
+
+    // `--actor-files` (issue #236): the fallback policy for `.ifml`
+    // documents without policy imports. The LSP never fails to start, so a
+    // broken file warns instead of aborting.
+    if !actor_files.is_empty() {
+        match codegraph::policy_sources::compile_actor_files(actor_files)
+            .and_then(|sources| codegraph::policy_sources::merge_policy_sources(&sources))
+        {
+            Ok(policy) => codegraph::lsp::set_fallback_actor_policy(policy),
+            Err(e) => eprintln!("Warning: lsp --actor-files ignored: {e}"),
+        }
+    }
 
     let backend_config = BackendConfig::default();
     let be = create_backend(&backend_config)

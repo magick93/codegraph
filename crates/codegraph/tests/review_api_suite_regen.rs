@@ -285,6 +285,7 @@ async fn regenerate_fixture() -> Result<Vec<PathBuf>, String> {
             structural_gates: plan.structural_gates,
             api_key_mode: plan.api_key_authz.mode,
             unmodified_grants: plan.api_key_authz.unmodified_grants,
+            session_kind_rls: plan.api_key_authz.rls_plane,
             event_envelope: plan.event_envelope.as_str().to_string(),
             events_transport: plan.events_transport.as_str().to_string(),
             event_idempotency: plan.event_idempotency,

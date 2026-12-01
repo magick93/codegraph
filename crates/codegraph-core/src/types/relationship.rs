@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-use super::policy::DeletionPropagation;
+/// How a deletion propagates along a relationship.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeletionPropagation {
+    Restrict,
+    Cascade,
+    SoftCascade,
+    Ignore,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelationshipNode {

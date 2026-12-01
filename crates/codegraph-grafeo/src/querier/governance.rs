@@ -5,7 +5,7 @@ use codegraph_core::types::{
     ActorNode, ActorPolicyNode, CapabilityNode, ConditionNode, DelegationRecord,
     ErrorDefinitionNode, FunctionNode, GrantEdge, GrantSessionKind, MembershipNode,
     MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode, NeverBothGroup, PermissionNode,
-    Permit, PipelineNode, PolicyNode, RegulatoryEdgeKind, RegulatoryNode, RegulatoryRefRecord,
+    Permit, PipelineNode, RegulatoryEdgeKind, RegulatoryNode, RegulatoryRefRecord,
     RelationshipNode, RuleNode, RuleRefRecord, SecurityIdentityNode, TenantNode,
     resolve_effective_permits,
 };
@@ -13,8 +13,8 @@ use codegraph_core::types::{
 use super::query::{query_gql, query_many, query_many_params, query_one, query_one_params};
 use crate::conversions::{
     RowReader, row_to_condition_node, row_to_function_node, row_to_membership_node,
-    row_to_policy_node, row_to_regulatory_node, row_to_regulatory_ref_record,
-    row_to_relationship_node, row_to_rule_node, row_to_security_identity_node, row_to_tenant_node,
+    row_to_regulatory_node, row_to_regulatory_ref_record, row_to_relationship_node,
+    row_to_rule_node, row_to_security_identity_node, row_to_tenant_node,
 };
 use crate::engine::GrafeoEngine;
 
@@ -97,24 +97,6 @@ impl GrafeoEngine {
 
     // ── Persistence Metamodel queries ─────────────────────────────────
 
-    pub(super) async fn query_policies_for_schema(
-        &self,
-        schema_title: &str,
-    ) -> Result<Vec<PolicyNode>, GraphError> {
-        let params = HashMap::from([(
-            "title".to_string(),
-            grafeo::Value::String(schema_title.into()),
-        )]);
-        query_many_params(
-            self,
-            "MATCH (p:Policy {target_schema: $title}) RETURN p.name AS name, \
-             p.kind_json AS kind_json, p.target_schema AS target_schema, p.domain AS domain",
-            params,
-            row_to_policy_node,
-        )
-        .await
-    }
-
     pub(super) async fn query_relationships_for_schema(
         &self,
         schema_title: &str,
@@ -151,16 +133,6 @@ impl GrafeoEngine {
              r.propagation_json AS propagation_json, r.domain AS domain",
             params,
             row_to_relationship_node,
-        )
-        .await
-    }
-
-    pub(super) async fn query_all_policies(&self) -> Result<Vec<PolicyNode>, GraphError> {
-        query_many(
-            self,
-            "MATCH (p:Policy) RETURN p.name AS name, p.kind_json AS kind_json, \
-               p.target_schema AS target_schema, p.domain AS domain",
-            row_to_policy_node,
         )
         .await
     }
@@ -244,13 +216,14 @@ impl GrafeoEngine {
     pub(super) async fn query_actors(&self) -> Result<Vec<ActorNode>, GraphError> {
         query_many(
             self,
-            "MATCH (a:Actor) RETURN a.name, a.kind, a.extends, a.block ORDER BY a.name",
+            "MATCH (a:Actor) RETURN a.name, a.kind, a.extends, a.block, a.source ORDER BY a.name",
             |reader, row| {
                 Ok(ActorNode {
                     name: reader.get_string(row, "a.name")?,
                     kind: reader.get_opt_string(row, "a.kind")?,
                     extends: reader.get_opt_string(row, "a.extends")?,
                     block: reader.get_opt_string(row, "a.block")?,
+                    source: reader.get_opt_string(row, "a.source")?,
                 })
             },
         )
@@ -260,12 +233,13 @@ impl GrafeoEngine {
     pub(super) async fn query_capabilities(&self) -> Result<Vec<CapabilityNode>, GraphError> {
         query_many(
             self,
-            "MATCH (c:Capability) RETURN c.name, c.class, c.block ORDER BY c.name",
+            "MATCH (c:Capability) RETURN c.name, c.class, c.block, c.source ORDER BY c.name",
             |reader, row| {
                 Ok(CapabilityNode {
                     name: reader.get_string(row, "c.name")?,
                     class: reader.get_string(row, "c.class")?,
                     block: reader.get_opt_string(row, "c.block")?,
+                    source: reader.get_opt_string(row, "c.source")?,
                 })
             },
         )

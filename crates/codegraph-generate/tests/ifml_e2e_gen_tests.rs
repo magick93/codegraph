@@ -189,6 +189,7 @@ async fn ingest_policy(db: &MockEngine) {
         kind: Some(kind.to_string()),
         extends: extends.map(str::to_string),
         block: Some("core".to_string()),
+        source: None,
     };
     db.ingest_actor_policy(&ActorPolicyModel {
         actors: vec![
@@ -200,6 +201,7 @@ async fn ingest_policy(db: &MockEngine) {
             name: "manage_refunds".to_string(),
             class: "Refund".to_string(),
             block: None,
+            source: None,
         }],
         grants: vec![GrantEdge {
             actor: "Admin".to_string(),

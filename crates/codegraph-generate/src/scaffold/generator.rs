@@ -656,10 +656,26 @@ impl GlobalGenerator for ScaffoldGenerator {
             content: middleware_rs,
         });
 
+        // Issue #239: the HTTP permission guard reads the SAME hierarchy and
+        // per-operation minima as the DB `role_enforced_*` RLS policies.
+        let permission_ctx = PermissionContext {
+            base: &ctx,
+            roles_hierarchy: crate::authz::hierarchy(config.rbac.as_ref()),
+            default_hierarchy: config
+                .rbac
+                .as_ref()
+                .and_then(|r| r.roles_hierarchy.as_ref())
+                .is_none_or(|h| *h == codegraph_config::config::default_roles_hierarchy()),
+            default_minima: codegraph_config::config::default_min_roles()
+                .into_iter()
+                .map(|(op, role)| (op.to_string(), role.to_string()))
+                .collect(),
+            resource_minima: configured_resource_minima(db, config, generation_order).await?,
+        };
         let permission_rs = render_template_with_project(
             tera,
             "scaffold/permission_middleware.tera",
-            &ctx,
+            &permission_ctx,
             project,
         )?;
         files.push(GeneratedFile {
@@ -718,6 +734,21 @@ impl GlobalGenerator for ScaffoldGenerator {
             path: crate::db::migrations_root(&self.output_dir).join("0002_api_key_management.sql"),
             content: api_key_migration,
         });
+        // Issue #857: the key-kind stamp + delegated-principal resolution
+        // ships as its OWN migration (0002 is an applied file), only for the
+        // modes that need it — every other mode is byte-identical.
+        if project.api_key_authz().mode.has_delegated_keys() {
+            let kinds = render_template_with_project(
+                tera,
+                "db/api_key_kinds_migration.tera",
+                &ctx,
+                project,
+            )?;
+            files.push(GeneratedFile {
+                path: crate::db::migrations_root(&self.output_dir).join("0004_api_key_kinds.sql"),
+                content: kinds,
+            });
+        }
 
         // SeaORM migration crate: applies the raw SQL files in migrations/ via
         // the Migrator (run with `sea-orm-cli migrate up` or `cargo run
@@ -805,6 +836,64 @@ impl GlobalGenerator for ScaffoldGenerator {
 
         Ok(files)
     }
+}
+
+/// The permission middleware's render context (issue #239): the scaffold
+/// context plus the RBAC tables the generated `role_allows` ranks with.
+#[derive(serde::Serialize)]
+struct PermissionContext<'a> {
+    #[serde(flatten)]
+    base: &'a ScaffoldContext,
+    roles_hierarchy: Vec<String>,
+    default_hierarchy: bool,
+    default_minima: Vec<(String, String)>,
+    resource_minima: Vec<ResourceMinimum>,
+}
+
+/// One configured `permissions.min_roles` entry, keyed by the guard's
+/// resource string (`{domain}:{path_segment}`, the router's own segment).
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResourceMinimum {
+    pub resource: String,
+    pub action: String,
+    pub min_role: String,
+}
+
+/// Every entity that configures `permissions.min_roles`, projected onto the
+/// guard's resource strings (sorted, deterministic). Entities without the
+/// table use the defaults and need no entry.
+pub(crate) async fn configured_resource_minima(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    generation_order: &[GenerationEntry],
+) -> Result<Vec<ResourceMinimum>> {
+    let mut minima = Vec::new();
+    for entry in generation_order {
+        let Some(ec) = config
+            .domains
+            .get(&entry.domain)
+            .and_then(|d| d.get_entity_config(&entry.schema_title))
+        else {
+            continue;
+        };
+        if ec.permissions.min_roles.is_none() {
+            continue;
+        }
+        let Some(schema) = db.get_schema(&entry.schema_title).await? else {
+            continue;
+        };
+        let segment = crate::api::api_model::resolve_path_segment(Some(ec), &schema);
+        for (action, min_role) in ec.permissions.role_minima() {
+            minima.push(ResourceMinimum {
+                resource: format!("{}:{segment}", entry.domain),
+                action,
+                min_role,
+            });
+        }
+    }
+    minima.sort_by(|a, b| (&a.resource, &a.action).cmp(&(&b.resource, &b.action)));
+    minima.dedup();
+    Ok(minima)
 }
 
 #[cfg(test)]
@@ -965,6 +1054,49 @@ mod tests {
         .unwrap();
         assert!(!off.contains("well_known_types_include"));
         assert!(!off.contains("tonic_build"));
+    }
+
+    /// Issue #857: the key-kind migration renders per mode, and the live DB
+    /// leg (`codegraph-ops` `authz_contract`) applies exactly the delegated
+    /// render from a committed fixture, held byte-equal here. Re-bless with
+    /// `API_KEY_KINDS_BLESS=1`.
+    #[test]
+    fn api_key_kinds_migration_mints_per_mode_and_matches_the_live_fixture() {
+        let render = |mode: crate::profile::ApiKeyMode| {
+            let mut project = crate::ProjectConfig::default();
+            project.codegen.api_key_mode = mode;
+            render_template_with_project(
+                &tera(),
+                "db/api_key_kinds_migration.tera",
+                &test_ctx(),
+                &project,
+            )
+            .unwrap()
+        };
+        let delegated = render(crate::profile::ApiKeyMode::Delegated);
+        let per_key = render(crate::profile::ApiKeyMode::PerKey);
+        assert!(
+            delegated
+                .contains("p_organization_id, p_name, p_scopes, p_expires_at,\n        'human'")
+        );
+        assert!(
+            per_key.contains("p_organization_id, p_name, p_scopes, p_expires_at,\n        'agent'")
+        );
+        for sql in [&delegated, &per_key] {
+            assert!(sql.contains("ADD COLUMN IF NOT EXISTS session_kind"));
+            assert!(sql.contains("FUNCTION public.verify_api_key_context(p_key TEXT)"));
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../codegraph-ops/tests/fixtures/api_key_kinds_delegated.sql");
+        if std::env::var_os("API_KEY_KINDS_BLESS").is_some() {
+            std::fs::write(&fixture, &delegated).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&fixture).unwrap_or_default(),
+            delegated,
+            "the authz_contract key-kind fixture drifted from \
+             db/api_key_kinds_migration.tera (re-bless with API_KEY_KINDS_BLESS=1)"
+        );
     }
 }
 

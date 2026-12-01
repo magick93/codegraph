@@ -726,7 +726,9 @@ pub async fn api_key_authz_warnings(
     config: &DomainConfig,
     authz: crate::profile::ApiKeyAuthz,
 ) -> Result<Vec<String>, GraphError> {
-    let Some(surface) = super::policy::PolicySurface::from_graph(db, authz).await? else {
+    let Some(surface) =
+        super::policy::PolicySurface::from_graph(db, authz, config.rbac.as_ref()).await?
+    else {
         return Ok(Vec::new());
     };
     let models = db.get_ddd_models().await?;
@@ -785,7 +787,10 @@ pub async fn api_key_authz_warnings(
                         skipped.push(format!("{}::{}", route.service, route.op_name));
                     }
                 }
-                crate::profile::ApiKeyMode::Agent => {
+                // Delegated keys carry their creator's role: the human arms
+                // gate them, nothing key-specific to report per op.
+                crate::profile::ApiKeyMode::Delegated => {}
+                crate::profile::ApiKeyMode::Agent | crate::profile::ApiKeyMode::PerKey => {
                     if let super::ApiKeyGate::Denied { reason } = &route.api_key
                         && !reason.starts_with("separation of duties")
                     {
@@ -820,6 +825,57 @@ pub async fn api_key_authz_warnings(
                 .join(", "),
             if unreachable.len() == 1 { "it" } else { "them" }
         ));
+    }
+    if authz.mode.has_delegated_keys() {
+        warnings.push(format!(
+            "api_key_mode = \"{}\": a delegated API key acts as the signed-in user \
+             who minted it, so keys minted with no user (the generated hurl \
+             contracts' and IFML persona specs' test keys, seed scripts) answer 401 \
+             until they are provisioned through a signed-in user (issue #857)",
+            authz.mode.as_str()
+        ));
+    }
+    Ok(warnings)
+}
+
+/// `session_kind_planes = ["handler", "rls"]` (issue #857 slice 3): a
+/// `never_both` pair whose capabilities are both granted to the SAME session
+/// kind. The RLS plane scopes policies by kind, not by principal, so it cannot
+/// enforce separation of duties between them — the handler plane does.
+pub async fn session_kind_never_both_warnings(
+    db: &dyn GraphQuerier,
+    authz: crate::profile::ApiKeyAuthz,
+) -> Result<Vec<String>, GraphError> {
+    if !authz.rls_plane {
+        return Ok(Vec::new());
+    }
+    let Some(policy) = db.get_actor_policy().await? else {
+        return Ok(Vec::new());
+    };
+    let grants = db.get_grants().await?;
+    let kinds_of = |capability: &str| -> std::collections::BTreeSet<&'static str> {
+        grants
+            .iter()
+            .filter(|g| g.capability == capability && g.effect == "permit")
+            .map(|g| authz.effective_kind(g.session_kind).as_str())
+            .collect()
+    };
+    let mut warnings = Vec::new();
+    for group in &policy.never_both {
+        for (i, a) in group.capabilities.iter().enumerate() {
+            for b in group.capabilities.iter().skip(i + 1) {
+                let shared: Vec<&str> = kinds_of(a).intersection(&kinds_of(b)).copied().collect();
+                if !shared.is_empty() {
+                    warnings.push(format!(
+                        "never_both {{ {a}, {b} }}: both capabilities are granted to {} \
+                         sessions, so the RLS session-kind plane admits both to one \
+                         session; separation of duties is enforced by the handler plane \
+                         only (issue #857)",
+                        shared.join(" / ")
+                    ));
+                }
+            }
+        }
     }
     Ok(warnings)
 }

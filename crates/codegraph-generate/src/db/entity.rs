@@ -4,11 +4,8 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::FieldDefinition;
+use codegraph_core::types::PropertyNode;
 use codegraph_core::types::resolve_field;
-use codegraph_core::types::{
-    AuditPolicy, PolicyKind, PropertyNode, SoftDeleteMarker, SoftDeletePolicy,
-    SoftDeleteVisibility, TenantIsolationPolicy, TenantStrategy,
-};
 use codegraph_type_contracts::RefClassificationKind;
 use serde::Serialize;
 
@@ -30,8 +27,13 @@ pub struct EntityContext {
     pub relations: Vec<EntityRelation>,
     /// Import paths for structured JSONB wrapper types used by columns.
     pub structured_imports: Vec<String>,
+    /// Emit the `active()` / `including_deleted()` scopes. True only for
+    /// composition child tables, which always carry `deleted_at`
+    /// (`child_timestamp_columns`); entity tables keep none (issue #786).
     pub has_soft_delete: bool,
+    /// The scope filter column (`deleted_at` when scoped).
     pub soft_delete_column: Option<String>,
+    /// The template's scope set; always `exclude_by_default` today.
     pub soft_delete_visibility: String,
 }
 
@@ -133,11 +135,10 @@ impl EntityGenerator for SeaOrmEntityGenerator {
         // inject the three columns created by the codelist DDL template.
         codegraph_core::types::inject_codelist_properties(&mut props, schema.is_codelist, domain);
 
-        // Query policies from the persistence metamodel.
-        // When policies are present, they drive audit/tenant/soft-delete column decisions.
-        // When empty, fall back to existing domains.toml-based behavior for backward compat.
-        let policies = db.get_policies_for_schema(schema_title).await?;
-        let (audit_policy, soft_delete_policy, tenant_policy) = split_policy_kinds(&policies);
+        // Issue #786: the ONE lifecycle decision (append-only, auditable) —
+        // the same one the DDL, repository, query and handler planes read.
+        let lifecycle =
+            crate::lifecycle::EntityLifecycle::resolve(db, config, domain, schema_title).await?;
 
         // Composite range: collapse start/end fields into a single range column
         let (composite_range, consumed_fields) = query_range_inputs(db, schema_title).await;
@@ -187,32 +188,17 @@ impl EntityGenerator for SeaOrmEntityGenerator {
         // EntityReference _id suffixes can produce duplicate column names. Keep the first.
         dedup_columns_by_field_name(&mut columns);
 
-        // Add tenant column — policy-driven when TenantIsolationPolicy exists,
-        // otherwise fall back to legacy config-based behavior.
-        add_tenant_column(
-            &*self.dialect,
-            &mut columns,
-            tenant_policy,
-            table_name,
-            config,
-        );
+        // Tenant column (every table is tenant-scoped today).
+        add_tenant_column(&*self.dialect, &mut columns, table_name, config);
 
-        // Add timestamp columns — policy-driven when AuditPolicy exists,
-        // otherwise unconditional (backward compat: all entities get timestamps).
-        // Append-only snapshot entities (issue #284) never gain an updated_at
-        // column — mirror the DDL inference in db/ddl.rs so the entity model
-        // matches the emitted table exactly.
+        // Timestamp columns — append-only snapshot entities (issue #284)
+        // never gain an updated_at column, exactly like the emitted table.
         let entity_cfg = config
             .domains
             .get(domain)
             .and_then(|d| d.get_entity_config(schema_title));
-        let append_only = entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only()) || {
-            let ops =
-                crate::api::api_model::resolve_entity_operations(db, config, domain, schema_title)
-                    .await;
-            !ops.iter().any(|op| op == "update" || op == "delete")
-        };
-        add_timestamp_columns(&mut columns, audit_policy, append_only);
+        let append_only = lifecycle.append_only;
+        add_timestamp_columns(&mut columns, append_only);
         if append_only {
             // Issue #284: the synthetic lineage pointer the DDL emits on
             // every append-only table (see `crate::lineage`).
@@ -228,22 +214,10 @@ impl EntityGenerator for SeaOrmEntityGenerator {
             });
         }
 
-        // Add soft-delete marker column from policy (before audit block).
-        // The soft-delete policy takes precedence for the marker column name/type.
-        // Track which field names are consumed by the soft-delete marker to avoid
-        // adding them again in the audit block below.
-        let soft_delete_marker_field = add_soft_delete_marker(&mut columns, soft_delete_policy);
-
-        // Add soft-delete / audit columns for auditable root entities.
-        // Append-only entities match the DDL gate (ddl.rs: auditable &&
-        // !append_only) — no audit columns on insert-only tables (#284).
-        let is_auditable = !append_only
-            && audit_tracking_enabled(
-                audit_policy,
-                config.domains.get(domain).and_then(|d| d.auditable),
-            );
-        if is_auditable {
-            push_audit_columns(&mut columns, soft_delete_marker_field.as_deref());
+        // The soft-delete / audit band of auditable tables (issue #786: the
+        // same decision the DDL emits the columns by).
+        if lifecycle.auditable {
+            push_audit_columns(&mut columns);
         }
 
         // Deduplicate columns by field_name — CompositeWrapper expansion from
@@ -281,21 +255,9 @@ impl EntityGenerator for SeaOrmEntityGenerator {
             columns,
             relations,
             structured_imports,
-            has_soft_delete: soft_delete_policy.is_some(),
-            soft_delete_column: soft_delete_policy.as_ref().map(|sd| match &sd.marker {
-                SoftDeleteMarker::Timestamp(name) => name.clone(),
-                SoftDeleteMarker::Boolean(name) => name.clone(),
-                SoftDeleteMarker::Status(name) => name.clone(),
-            }),
-            soft_delete_visibility: soft_delete_policy
-                .as_ref()
-                .map(|sd| match sd.visibility {
-                    SoftDeleteVisibility::ExcludeByDefault => "exclude_by_default",
-                    SoftDeleteVisibility::IncludeByDefault => "include_by_default",
-                    SoftDeleteVisibility::ExplicitOnly => "explicit_only",
-                })
-                .unwrap_or("exclude_by_default")
-                .to_string(),
+            has_soft_delete: false,
+            soft_delete_column: None,
+            soft_delete_visibility: "exclude_by_default".to_string(),
         };
 
         let content = render_template_with_project(
@@ -381,30 +343,6 @@ fn dedup_properties(all_props: Vec<PropertyNode>) -> Vec<PropertyNode> {
         .into_iter()
         .filter(|p| seen.insert(p.rust_field_name.clone()))
         .collect::<Vec<_>>()
-}
-
-fn split_policy_kinds(
-    policies: &[codegraph_core::types::PolicyNode],
-) -> (
-    Option<&AuditPolicy>,
-    Option<&SoftDeletePolicy>,
-    Option<&TenantIsolationPolicy>,
-) {
-    let audit_policy: Option<&AuditPolicy> = policies.iter().find_map(|p| match &p.kind {
-        PolicyKind::Audit(a) => Some(a),
-        _ => None,
-    });
-    let soft_delete_policy: Option<&SoftDeletePolicy> =
-        policies.iter().find_map(|p| match &p.kind {
-            PolicyKind::SoftDelete(sd) => Some(sd),
-            _ => None,
-        });
-    let tenant_policy: Option<&TenantIsolationPolicy> =
-        policies.iter().find_map(|p| match &p.kind {
-            PolicyKind::TenantIsolation(ti) => Some(ti),
-            _ => None,
-        });
-    (audit_policy, soft_delete_policy, tenant_policy)
 }
 
 async fn query_range_inputs(
@@ -760,153 +698,67 @@ fn dedup_columns_by_field_name(columns: &mut Vec<EntityColumn>) {
 fn add_tenant_column(
     dialect: &dyn SqlDialect,
     columns: &mut Vec<EntityColumn>,
-    tenant_policy: Option<&TenantIsolationPolicy>,
     table_name: &str,
     config: &DomainConfig,
 ) {
-    let (is_tenant_scoped, tenant_column_name): (bool, String) = if let Some(ti) = tenant_policy {
-        match &ti.strategy {
-            TenantStrategy::Column { property } => (true, property.clone()),
-            _ => (true, String::new()),
-        }
-    } else {
-        (
-            !is_global_entity(table_name, config),
-            "platform_organization_id".to_string(),
-        )
-    };
-    if is_tenant_scoped && !tenant_column_name.is_empty() {
-        columns.insert(
-            1, // After id, before other columns
-            EntityColumn {
-                field_name: tenant_column_name.clone(),
-                rust_type: "Uuid".to_string(),
-                sea_orm_type: dialect
-                    .map_sea_orm_type("Uuid")
-                    .unwrap_or("Uuid".to_string()),
-                column_name: tenant_column_name,
-                is_primary_key: false,
-                is_nullable: false,
-                pg_cast: None,
-                sea_orm_attr: None,
-            },
-        );
+    if crate::lifecycle::is_global_entity(table_name, config) {
+        return;
     }
+    let tenant_column_name = "platform_organization_id".to_string();
+    columns.insert(
+        1, // After id, before other columns
+        EntityColumn {
+            field_name: tenant_column_name.clone(),
+            rust_type: "Uuid".to_string(),
+            sea_orm_type: dialect
+                .map_sea_orm_type("Uuid")
+                .unwrap_or("Uuid".to_string()),
+            column_name: tenant_column_name,
+            is_primary_key: false,
+            is_nullable: false,
+            pg_cast: None,
+            sea_orm_attr: None,
+        },
+    );
 }
 
-fn add_timestamp_columns(
-    columns: &mut Vec<EntityColumn>,
-    audit_policy: Option<&AuditPolicy>,
-    append_only: bool,
-) {
-    if let Some(audit) = audit_policy {
-        if audit.track_created {
-            columns.push(EntityColumn {
-                field_name: "created_at".to_string(),
-                rust_type: "chrono::DateTime<chrono::Utc>".to_string(),
-                sea_orm_type: "TimestampWithTimeZone".to_string(),
-                column_name: "created_at".to_string(),
-                is_primary_key: false,
-                is_nullable: false,
-                pg_cast: None,
-                sea_orm_attr: None,
-            });
-        }
-        // Append-only tables keep created_at but never gain updated_at (#284).
-        if audit.track_updated && !append_only {
-            columns.push(EntityColumn {
-                field_name: "updated_at".to_string(),
-                rust_type: "chrono::DateTime<chrono::Utc>".to_string(),
-                sea_orm_type: "TimestampWithTimeZone".to_string(),
-                column_name: "updated_at".to_string(),
-                is_primary_key: false,
-                is_nullable: false,
-                pg_cast: None,
-                sea_orm_attr: None,
-            });
-        }
-    } else {
-        // Backward compat: always add timestamps when no AuditPolicy present
+fn add_timestamp_columns(columns: &mut Vec<EntityColumn>, append_only: bool) {
+    columns.push(EntityColumn {
+        field_name: "created_at".to_string(),
+        rust_type: "chrono::DateTime<chrono::Utc>".to_string(),
+        sea_orm_type: "TimestampWithTimeZone".to_string(),
+        column_name: "created_at".to_string(),
+        is_primary_key: false,
+        is_nullable: false,
+        pg_cast: None,
+        sea_orm_attr: None,
+    });
+    // Append-only tables never gain an updated_at column (#284).
+    if !append_only {
         columns.push(EntityColumn {
-            field_name: "created_at".to_string(),
+            field_name: "updated_at".to_string(),
             rust_type: "chrono::DateTime<chrono::Utc>".to_string(),
             sea_orm_type: "TimestampWithTimeZone".to_string(),
-            column_name: "created_at".to_string(),
+            column_name: "updated_at".to_string(),
             is_primary_key: false,
             is_nullable: false,
             pg_cast: None,
             sea_orm_attr: None,
         });
-        // Append-only tables never gain an updated_at column (#284).
-        if !append_only {
-            columns.push(EntityColumn {
-                field_name: "updated_at".to_string(),
-                rust_type: "chrono::DateTime<chrono::Utc>".to_string(),
-                sea_orm_type: "TimestampWithTimeZone".to_string(),
-                column_name: "updated_at".to_string(),
-                is_primary_key: false,
-                is_nullable: false,
-                pg_cast: None,
-                sea_orm_attr: None,
-            });
-        }
     }
 }
 
-fn add_soft_delete_marker(
-    columns: &mut Vec<EntityColumn>,
-    soft_delete_policy: Option<&SoftDeletePolicy>,
-) -> Option<String> {
-    let mut soft_delete_marker_field: Option<String> = None;
-    if let Some(sd) = soft_delete_policy {
-        let (marker_name, marker_type) = match &sd.marker {
-            SoftDeleteMarker::Timestamp(name) => (name.clone(), "chrono::DateTime<chrono::Utc>"),
-            SoftDeleteMarker::Boolean(name) => (name.clone(), "bool"),
-            SoftDeleteMarker::Status(name) => (name.clone(), "String"),
-        };
-        soft_delete_marker_field = Some(marker_name.clone());
-        columns.push(EntityColumn {
-            field_name: marker_name.clone(),
-            rust_type: format!("Option<{}>", marker_type),
-            sea_orm_type: "TimestampWithTimeZone".to_string(),
-            column_name: marker_name,
-            is_primary_key: false,
-            is_nullable: true,
-            pg_cast: None,
-            sea_orm_attr: None,
-        });
-    }
-    soft_delete_marker_field
-}
-
-fn audit_tracking_enabled(
-    audit_policy: Option<&AuditPolicy>,
-    config_auditable: Option<bool>,
-) -> bool {
-    if let Some(audit) = audit_policy {
-        // Policy-driven: auditable only if the policy requests delete tracking
-        audit.track_deleted
-    } else {
-        // Backward compat: use domain-level auditable flag
-        config_auditable.unwrap_or(true)
-    }
-}
-
-fn push_audit_columns(columns: &mut Vec<EntityColumn>, soft_delete_marker_field: Option<&str>) {
-    // Only add deleted_at column if soft-delete marker is not already providing
-    // a timestamp-based marker (avoid duplicate column).
-    if soft_delete_marker_field != Some("deleted_at") {
-        columns.push(EntityColumn {
-            field_name: "deleted_at".to_string(),
-            rust_type: "Option<chrono::DateTime<chrono::Utc>>".to_string(),
-            sea_orm_type: "TimestampWithTimeZone".to_string(),
-            column_name: "deleted_at".to_string(),
-            is_primary_key: false,
-            is_nullable: true,
-            pg_cast: None,
-            sea_orm_attr: None,
-        });
-    }
+fn push_audit_columns(columns: &mut Vec<EntityColumn>) {
+    columns.push(EntityColumn {
+        field_name: crate::lifecycle::SOFT_DELETE_COLUMN.to_string(),
+        rust_type: "Option<chrono::DateTime<chrono::Utc>>".to_string(),
+        sea_orm_type: "TimestampWithTimeZone".to_string(),
+        column_name: crate::lifecycle::SOFT_DELETE_COLUMN.to_string(),
+        is_primary_key: false,
+        is_nullable: true,
+        pg_cast: None,
+        sea_orm_attr: None,
+    });
     columns.push(EntityColumn {
         field_name: "deleted_by".to_string(),
         rust_type: "Option<Uuid>".to_string(),
@@ -1261,7 +1113,7 @@ async fn build_child_entity(
         // child_timestamp_columns); the repository emitter's auditable
         // soft-delete filter relies on it.
         has_soft_delete: true,
-        soft_delete_column: Some("deleted_at".to_string()),
+        soft_delete_column: Some(crate::lifecycle::SOFT_DELETE_COLUMN.to_string()),
         soft_delete_visibility: "exclude_by_default".to_string(),
     };
 
@@ -1479,7 +1331,7 @@ fn build_codelist_child_entity(
     ];
 
     // Add platform_organization_id for tenant-scoped entities
-    let is_tenant_scoped = !is_global_entity(&child_table_name, config);
+    let is_tenant_scoped = !crate::lifecycle::is_global_entity(&child_table_name, config);
     if is_tenant_scoped {
         columns.insert(
             1,
@@ -1548,14 +1400,4 @@ fn build_codelist_child_entity(
             .join(format!("{}.rs", entity_module_name)),
         content,
     }])
-}
-
-/// Whether a table is GLOBAL (visible to every organization, so it carries
-/// no tenant column). The single tenancy rule the entity/child-table
-/// emission consults (the DDL copy lives in `db/ddl/query.rs`; the media
-/// plan calls THIS one — issue #690 — so a media field can never emit an
-/// unscoped statement for a tenant-scoped parent).
-pub(crate) fn is_global_entity(_table_name: &str, _config: &DomainConfig) -> bool {
-    // TODO: check tenancy config for global tables
-    false
 }

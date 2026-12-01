@@ -16,6 +16,7 @@ pub mod ingest;
 pub mod init;
 pub mod lsp;
 pub mod migrate;
+pub mod policy_sources;
 pub mod rev;
 pub mod validate;
 

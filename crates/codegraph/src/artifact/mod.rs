@@ -115,8 +115,10 @@ fn collect_schema_dir_into(
 /// Every model/config input that shapes the graph: domain config,
 /// classifier config, `ui-overrides.toml` (ingested onto property nodes),
 /// JSON schemas, mox/rosetta/ddd/evt/deploy/IFML/OpenAPI sources.
-/// Transitive files pulled in by model sources (mox `import schema`
-/// targets, IFML `.actor` imports, `.ddd`/`.evt` imported `.mox` domains,
+/// Actor policies (the `--actor-files` and the `.ifml` `.actor` imports) join
+/// through [`collect_policy_inputs`].
+/// Other transitive files pulled in by model sources (mox `import schema`
+/// targets, `.ddd`/`.evt` imported `.mox` domains,
 /// `.deploy` imported designs/flows) are NOT tracked yet — editing one of
 /// those invalidates the cache only when its importing file changes too.
 /// The one exception is a `.ddd` file's OWNED cases (CM1): every
@@ -170,6 +172,39 @@ pub fn collect_run_inputs(
         let source = std::fs::read_to_string(ddd)?;
         for owned in crate::ingest::cmmn_ingest::owned_case_input_files(ddd, &source) {
             files.push(read_input_file(&owned)?);
+        }
+    }
+    Ok(files)
+}
+
+/// The actor-policy inputs of a run (issues #236/#238): every
+/// `--actor-files` input plus every `.actor`/`.json` policy an `.ifml` file
+/// imports (resolved against the `.ifml` file's directory). Editing a policy
+/// must invalidate the persisted graph cache — before this, an `.ifml`
+/// policy import was not hashed and a warm cache served the stale policy.
+/// A policy import that does not exist is skipped (the ingest warns on it);
+/// an explicit `--actor-files` input that does not exist is an error.
+pub fn collect_policy_inputs(
+    actor_files: &[std::path::PathBuf],
+    ifml_files: &[std::path::PathBuf],
+) -> Result<Vec<InputFile>, ArtifactError> {
+    let mut files = Vec::new();
+    for path in actor_files {
+        files.push(read_input_file(path)?);
+    }
+    for ifml in ifml_files {
+        let Ok(source) = std::fs::read_to_string(ifml) else {
+            continue;
+        };
+        let dir = ifml.parent().unwrap_or_else(|| Path::new("."));
+        for raw in crate::ingest::phero_imports::scan_imports(&source) {
+            if !(raw.ends_with(".actor") || raw.ends_with(".json")) {
+                continue;
+            }
+            let path = dir.join(&raw);
+            if path.is_file() {
+                files.push(read_input_file(&path)?);
+            }
         }
     }
     Ok(files)

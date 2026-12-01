@@ -14,6 +14,11 @@ pub struct PolicyContext {
     pub actors: Vec<(String, Vec<String>)>,
     /// All capability names in the policy, sorted.
     pub capabilities: Vec<String>,
+    /// The domains.toml `[rbac.role_actors]` mapping (issue #239): org role
+    /// → the actors a session holding it acts as. Empty = the BaseJump
+    /// naming convention for every role (`crate::authz::role_actors`).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub role_actors: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// Complete IFML model resolved from the graph, with dependencies

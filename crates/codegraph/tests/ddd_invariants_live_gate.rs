@@ -375,6 +375,7 @@ async fn design_invariants_enforce_over_http() {
         ddd_files: std::slice::from_ref(&fixture.ddd),
         evt_files: &[],
         deploy_files: &[],
+        actor_files: &[],
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,

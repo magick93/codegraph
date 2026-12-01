@@ -67,16 +67,6 @@ pub struct EntityTree {
     pub has_embeddings: bool,
     pub fts_language: String,
     pub is_auditable: bool,
-    /// Soft-delete visibility mode: "exclude_by_default", "include_by_default", or "explicit_only".
-    pub soft_delete_visibility: String,
-    /// Soft-delete marker column name (e.g. "deleted_at").
-    pub soft_delete_column: Option<String>,
-    /// How deletions propagate to children: "restrict", "cascade", "soft_cascade", or "ignore".
-    pub soft_delete_cascade: String,
-    /// Whether the audit policy tracks the updating user (for `updated_by` column).
-    pub track_updated_user: bool,
-    /// Whether the audit policy tracks the deleting user (for `deleted_by` column).
-    pub track_deleted_user: bool,
     /// Append-only snapshot semantics (issue #284): explicit entity-config
     /// flag or inferred from effective operations excluding update AND
     /// delete. Mirrors the DDL inference (ddl.rs) — when true the table has

@@ -325,11 +325,19 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         // The case API (issue #874): the authorization seam, the store
         // seam, the routes, and one hurl contract per case.
         let specs = collect_case_specs(db).await?;
-        let authz_plan = authz::case_authz_plan(db, project.api_key_authz(), &specs).await?;
+        let authz_plan =
+            authz::case_authz_plan(db, project.api_key_authz(), config.rbac.as_ref(), &specs)
+                .await?;
         // Cedar case authorization (issue #877): the upstream actor-policy
         // sets + the case-action policies, evaluated by the generated gate.
-        let mut cedar_plan =
-            cedar::case_cedar_plan(db, project.api_key_authz(), &specs, &plan).await?;
+        let mut cedar_plan = cedar::case_cedar_plan(
+            db,
+            project.api_key_authz(),
+            config.rbac.as_ref(),
+            &specs,
+            &plan,
+        )
+        .await?;
         // The timer worker (issue #878): the System principal fires exactly
         // the embedded timer listeners.
         let case_timers = timers::collect_timers(&entries)?;

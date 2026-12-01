@@ -218,6 +218,11 @@ impl<'a> IfmlGraphQuerier<'a> {
         Ok(Some(PolicyContext {
             actors: actor_caps,
             capabilities: capability_names,
+            role_actors: self
+                .rbac
+                .as_ref()
+                .and_then(|rbac| rbac.role_actors.clone())
+                .unwrap_or_default(),
         }))
     }
 
@@ -326,6 +331,9 @@ pub struct IfmlGraphQuerier<'a> {
     /// carries only permits admitting human sessions — matching the
     /// handler's human role arms.
     unmodified_grants: codegraph_core::types::GrantSessionKind,
+    /// The `[rbac]` config (issue #239): the role→actor mapping the
+    /// hydration layouts resolve session roles through.
+    rbac: Option<codegraph_config::config::RbacConfig>,
 }
 
 impl<'a> IfmlGraphQuerier<'a> {
@@ -333,7 +341,15 @@ impl<'a> IfmlGraphQuerier<'a> {
         Self {
             db,
             unmodified_grants: codegraph_core::types::GrantSessionKind::Any,
+            rbac: None,
         }
+    }
+
+    /// Thread the domains.toml `[rbac]` config (issue #239).
+    #[must_use]
+    pub fn with_rbac(mut self, rbac: Option<&codegraph_config::config::RbacConfig>) -> Self {
+        self.rbac = rbac.cloned();
+        self
     }
 
     /// Thread the build's `unmodified_grants` (issue #635).
@@ -843,12 +859,14 @@ mod tests {
                         kind: Some("human".to_string()),
                         extends: None,
                         block: Some("core".to_string()),
+                        source: None,
                     },
                     ActorNode {
                         name: "Manager".to_string(),
                         kind: Some("human".to_string()),
                         extends: Some("Admin".to_string()),
                         block: Some("core".to_string()),
+                        source: None,
                     },
                 ],
                 capabilities: vec![
@@ -856,11 +874,13 @@ mod tests {
                         name: "manage_refunds".to_string(),
                         class: "Refund".to_string(),
                         block: None,
+                        source: None,
                     },
                     CapabilityNode {
                         name: "approve_expense".to_string(),
                         class: "Expense".to_string(),
                         block: None,
+                        source: None,
                     },
                 ],
                 grants: vec![
