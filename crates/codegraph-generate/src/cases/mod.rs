@@ -548,7 +548,7 @@ mod tests {
     /// from the runtime registry (no `case_definition` lookup), the
     /// post-commit `trace_transitions` spans, and the reads' `pinned_version`
     /// / `audit` / `stuck_cases`. The 024000 migration pin is untouched —
-    /// both schema changes ship as `024300_case_versioning_audit.sql`.
+    /// both schema changes ship as `024400_case_versioning_audit.sql`.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -589,7 +589,7 @@ mod tests {
     }
 
     const AUTHZ_MIGRATION_HASH: &str = "841949266ab3bd19";
-    /// The `024300_case_versioning_audit.sql` bytes (issues #881, #879) — a
+    /// The `024400_case_versioning_audit.sql` bytes (issues #881, #879) — a
     /// new file, its own pin; 024000 stays frozen.
     #[test]
     fn the_case_versioning_migration_is_its_own_pinned_file() {
@@ -598,7 +598,7 @@ mod tests {
         assert!(sql.contains("CREATE TABLE IF NOT EXISTS platform.case_audit"));
         assert_eq!(
             CASE_VERSIONING_MIGRATION_FILE,
-            "024300_case_versioning_audit.sql"
+            "024400_case_versioning_audit.sql"
         );
         assert_eq!(
             codegraph_core::types::fnv1a64_hex(sql.as_bytes()),

@@ -3660,7 +3660,7 @@ roles / agent keys get actor types at all.
   the caller's span, so a transition is the CHILD of the op/decision span
   (or the request span) that caused it. Linking is parent/child; a cross-run
   OTel span link (the launching request → the later dispatch) is deferred.
-- **History rows**: `platform.case_audit` (024300) records what the engine
+- **History rows**: `platform.case_audit` (024400) records what the engine
   history does not carry — `decision_outcome` (the evaluated outputs or the
   failure), `task_outcome` (an operation task's settled completion/fault)
   and `error` (retry / unknown outcome / settle retry / abandoned), each
@@ -3697,7 +3697,7 @@ roles / agent keys get actor types at all.
   `None` = latest for in-memory stores), the settle paths and the events
   consumer all act through the PINNED version's engine — an unknown pin is
   a named `UnknownVersion` error, never a silent fallback.
-- **Schema**: `024300_case_versioning_audit.sql` (024000 frozen) re-keys
+- **Schema**: `024400_case_versioning_audit.sql` (024000 frozen) re-keys
   `platform.case_definition` by `(name, version, hash)` (a pre-#881 row is
   backfilled `hash = version`), so every deployed version keeps its row
   (`ON CONFLICT DO NOTHING`).
@@ -3720,7 +3720,7 @@ roles / agent keys get actor types at all.
   migration exists. `GRAPH_FORMAT_VERSION` 21 → 22 (`CaseNode.case_def_json`).
 - **Gates**: `cargo test -p codegraph-generate --lib -- cases::` (versions
   KATs, the admin Cedar policy, hurl admin legs, the re-pinned B1 hashes +
-  the 024300 pin) · `--test case_versioning_tests` (driver: CV6 refusal
+  the 024400 pin) · `--test case_versioning_tests` (driver: CV6 refusal
   writes nothing, undeclared major refused naming the declaration, declared
   → both versions + lock + hook, hand edit survives) ·
   `--test case_runtime_compile_tests` (scratch crate: TWO generations over

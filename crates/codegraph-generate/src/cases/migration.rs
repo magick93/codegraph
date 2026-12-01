@@ -35,9 +35,10 @@ pub fn case_runtime_migration(tera: &tera::Tera) -> Result<String, Error> {
 
 /// The case versioning + audit migration (issues #881 and #879): the
 /// `(name, version, hash)` definition key and `platform.case_audit`. Its own
-/// numbered file after the authz band (`024200`), so every earlier case
+/// numbered file after the authz band (`024200`) and the B6 timers band
+/// (`024300_case_timers.sql`), so every earlier case
 /// band stays byte-stable.
-pub const CASE_VERSIONING_MIGRATION_FILE: &str = "024300_case_versioning_audit.sql";
+pub const CASE_VERSIONING_MIGRATION_FILE: &str = "024400_case_versioning_audit.sql";
 
 /// The versioning + audit migration's template.
 pub const VERSIONING_MIGRATION_TEMPLATE: &str = "cases/versioning_migration.tera";

@@ -236,7 +236,7 @@ async fn breaking_change_flow() {
     );
     assert!(
         output
-            .join("migrations/024300_case_versioning_audit.sql")
+            .join("migrations/024400_case_versioning_audit.sql")
             .is_file()
     );
 
