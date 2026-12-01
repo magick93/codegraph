@@ -179,6 +179,8 @@ jobs:
         run: cargo test -p codegraph --test case_outbox_runtime_tests -- --ignored --nocapture
       - name: Case lifecycle + events runtime gate (issue #876 — trigger → milestone → outbox, replay)
         run: cargo test -p codegraph --test case_events_runtime_tests -- --ignored --nocapture
+      - name: Case timer worker runtime gate (issue #878 — due index, leased claim, fire once)
+        run: cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
       # The epic #872 MVP (issue #878): the generated support app's
       # docker-compose.yml (Supabase postgres + pgmq) runs the refund-desk
       # case end to end over HTTP — ticket → start → worklist → review →

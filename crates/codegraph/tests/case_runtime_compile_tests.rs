@@ -143,80 +143,6 @@ async fn emit_cases(root: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-/// Synthesize a timer-bearing `RefundDesk` in the scratch copy (issue
-/// #878): `.cmmn` has no timer syntax upstream, so the fixture carries no
-/// timer listener. Adds `FollowUpTimer` + `UnpermittedTimer` (PT1H, children
-/// of the case plan, plus a permitted `SecondTimer`) and the `FollowedUp` milestone on
-/// `FollowUpTimer.occur` to the lowered definition, the two listeners to the
-/// emitted `TIMERS` table, and — exactly as the generator emits it for a
-/// collected timer (`cases::cedar`, pinned in-crate) — the System
-/// principal's `timer_fired` permit for `FollowUpTimer` ONLY.
-fn synthesize_timers(cases: &Path) {
-    let path = cases.join("definitions/refund_desk.json");
-    let mut definition: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let plan = &mut definition["plan_model"];
-    let timer = |id: &str| {
-        serde_json::json!({
-            "id": id, "name": id,
-            "kind": {"EventListener": {"Timer": {"duration_iso": "PT1H"}}},
-            "entry_criteria": [], "exit_criteria": [], "control": null
-        })
-    };
-    plan["plan_items"]["FollowUpTimer"] = timer("FollowUpTimer");
-    plan["plan_items"]["UnpermittedTimer"] = timer("UnpermittedTimer");
-    plan["plan_items"]["SecondTimer"] = timer("SecondTimer");
-    plan["plan_items"]["FollowedUp"] = serde_json::json!({
-        "id": "FollowedUp", "name": "FollowedUp", "kind": {"Milestone": {}},
-        "entry_criteria": [{"id": "crit_FollowedUp_entry_0", "sentry_ref": "sentry_FollowedUp_entry_0"}],
-        "exit_criteria": [], "control": null
-    });
-    plan["sentries"]["sentry_FollowedUp_entry_0"] = serde_json::json!({
-        "id": "sentry_FollowedUp_entry_0",
-        "on_parts": [{"PlanItem": {"source": "FollowUpTimer", "event": "Occur"}}],
-        "if_part": null
-    });
-    let children = plan["plan_items"]["RefundDesk_plan"]["kind"]["Stage"]["children"]
-        .as_array_mut()
-        .expect("the case plan stage lists its children");
-    for child in [
-        "FollowUpTimer",
-        "UnpermittedTimer",
-        "SecondTimer",
-        "FollowedUp",
-    ] {
-        children.push(serde_json::Value::String(child.to_string()));
-    }
-    std::fs::write(&path, serde_json::to_string(&definition).unwrap()).unwrap();
-
-    let timers = cases.join("timers.rs");
-    let text = std::fs::read_to_string(&timers).unwrap();
-    let empty = "pub const TIMERS: &[(&str, &str)] = &[\n];";
-    assert!(
-        text.contains(empty),
-        "the fixture emits the inert timer table"
-    );
-    std::fs::write(
-        &timers,
-        text.replace(
-            empty,
-            "pub const TIMERS: &[(&str, &str)] = &[\n    (\"RefundDesk\", \"FollowUpTimer\"),\n    \
-             (\"RefundDesk\", \"UnpermittedTimer\"),\n    (\"RefundDesk\", \"SecondTimer\"),\n];",
-        ),
-    )
-    .unwrap();
-
-    let policies = cases.join("case_policies.cedar");
-    let mut text = std::fs::read_to_string(&policies).unwrap();
-    text.push_str(
-        "\npermit(principal == Cases::System::\"case-runtime\", action == \
-         Cases::Action::\"timer_fired\", resource == Cases::Task::\"RefundDesk/FollowUpTimer\");\n\
-         permit(principal == Cases::System::\"case-runtime\", action == \
-         Cases::Action::\"timer_fired\", resource == Cases::Task::\"RefundDesk/SecondTimer\");\n",
-    );
-    std::fs::write(&policies, text).unwrap();
-}
-
 /// Assemble the scratch crate and return its root.
 async fn scratch_crate() -> (TempDir, PathBuf) {
     let fixture_root = tempfile::tempdir().unwrap();
@@ -264,7 +190,7 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
             .unwrap();
         }
     }
-    synthesize_timers(&src.join("cases"));
+    case_runtime_support::synthesize_timers(&src.join("cases"), "PT1H");
     std::fs::write(
         src.join("cases/operations.rs"),
         r#"//! Scratch stub of the app-side operation seam (the emitted module calls

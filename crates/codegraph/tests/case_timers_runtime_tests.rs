@@ -1,0 +1,406 @@
+//! Issue #878 — the live gate for the case timer worker over real Postgres
+//! (PG16 or the Supabase image).
+//!
+//! The support fixture generates with the CURRENT generators; `.cmmn` has
+//! no timer syntax, so the timer migration is rendered by the generator's
+//! own `case_timers_migration` (exactly what a timer-bearing run emits) and
+//! staged beside the band; the case plane is assembled verbatim into a
+//! scratch crate with a SYNTHESIZED timer-bearing `RefundDesk`
+//! (`case_runtime_support::synthesize_timers`).
+//!
+//! 1. `024300_case_timers.sql` applies with the band and RE-applies twice
+//!    (idempotent);
+//! 2. `claim_case_timers` is cross-tenant yet returns ONLY due, unleased
+//!    rows — earliest first — and leases them (a second call returns none);
+//! 3. `EXECUTE` is revoked from PUBLIC, `anon`, `authenticated`, `api_key`
+//!    and granted to `app_user`;
+//! 4. the drive (`fixtures/case_runtime/timers_drive.rs`): `fire_once`
+//!    fires the due timers of two tenants exactly once and leaves the denied
+//!    listener armed.
+//!
+//! ```text
+//! cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
+//! ```
+
+#[path = "test_framework/mod.rs"]
+mod test_framework;
+
+mod case_runtime_support;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use codegraph_ops::pg::PgTarget;
+use test_framework::pgmq::scalar;
+use test_framework::postgres::{GateDb, resolve_base_target};
+
+/// Lockstep with `templates/scaffold/cargo_toml.tera` (and the compile pin).
+const CMMN_REV: &str = "4482fed2d14cb6db31822abe911d9fbbbebbfb80";
+const CEDAR_REQ: &str = "~4.15";
+const PHERO_REV: &str = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27";
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")
+}
+
+fn find(output: &Path, suffix: &str) -> PathBuf {
+    let mut stack = vec![output.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.to_string_lossy().ends_with(suffix) {
+                return path;
+            }
+        }
+    }
+    panic!("no emitted `{suffix}` under {}", output.display());
+}
+
+/// Generate the support fixture; returns the app dir and the `cases/` dir.
+async fn generate(root: &Path) -> (PathBuf, PathBuf) {
+    for file in [
+        "support.mox",
+        "support.ddd",
+        "support.evt",
+        "support.actor",
+        "support.dmn",
+        "support.cmmn",
+        "domains.toml",
+        "profiles.toml",
+    ] {
+        std::fs::copy(fixture_dir().join(file), root.join(file)).unwrap();
+    }
+    std::fs::create_dir_all(root.join("tables")).unwrap();
+    std::fs::copy(
+        fixture_dir().join("tables/refund-authority.md"),
+        root.join("tables/refund-authority.md"),
+    )
+    .unwrap();
+    case_runtime_support::patch_support_only_for_generation(root);
+    let output = root.join("out");
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        integration_manifests: &[],
+        schemas: None,
+        classifier: None,
+        config_path: &root.join("domains.toml"),
+        output: &output,
+        extension_points_path: None,
+        profile_name: "default",
+        variant: None,
+        profiles_config_path: Some(root.join("profiles.toml")),
+        no_post_gen: true,
+        template_dir: &[],
+        ifml_files: &[],
+        openapi_files: &[],
+        mox_files: &[root.join("support.mox")],
+        rosetta_files: &[],
+        ddd_files: &[root.join("support.ddd")],
+        evt_files: &[],
+        deploy_files: &[],
+        ifml_framework: &[],
+        ifml_components: None,
+        ifml_design_system: None,
+        ux_rules: None,
+        codegraph_rev: None,
+        check: false,
+    })
+    .await
+    .expect("the support fixture generates");
+    let migrations = find(&output, "migrations/024000_case_runtime.sql");
+    let app_dir = migrations.parent().unwrap().parent().unwrap().to_path_buf();
+    let cases = find(&output, "cases/mod.rs")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    (app_dir, cases)
+}
+
+/// The timer migration exactly as a timer-bearing run emits it.
+fn timers_migration() -> String {
+    let tera = codegraph_generate::template_engine::create_tera_with_overrides(&[]).unwrap();
+    codegraph_generate::cases::timers::case_timers_migration(
+        &tera,
+        &[codegraph_generate::cases::timers::CaseTimer {
+            case: "RefundDesk".into(),
+            item: "FollowUpTimer".into(),
+        }],
+    )
+    .unwrap()
+    .expect("a timer-bearing run emits the migration")
+}
+
+fn scratch_crate(cases_dir: &Path) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("src");
+    std::fs::create_dir_all(src.join("cases/definitions")).unwrap();
+    std::fs::create_dir_all(src.join("cases/decisions")).unwrap();
+    for module in [
+        "mod.rs",
+        "repository.rs",
+        "pool.rs",
+        "authz.rs",
+        "actor_policies.cedar",
+        "case_policies.cedar",
+        "store.rs",
+        "routes.rs",
+        "executor.rs",
+        "dispatch.rs",
+        "outbox.rs",
+        "decisions.rs",
+        "events.rs",
+        "timers.rs",
+    ] {
+        std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
+            .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
+    }
+    for dir in ["definitions", "decisions"] {
+        for entry in std::fs::read_dir(cases_dir.join(dir)).unwrap().flatten() {
+            let path = entry.path();
+            std::fs::copy(
+                &path,
+                src.join("cases").join(dir).join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+    }
+    case_runtime_support::synthesize_timers(&src.join("cases"), "PT1S");
+    std::fs::write(
+        src.join("cases/operations.rs"),
+        "use super::executor::{InvocationPrincipal, OperationCall, OperationFailure, OperationTarget};\n\
+         use crate::app_state::AppState;\n\n\
+         pub async fn invoke(\n    _state: &AppState,\n    _principal: &InvocationPrincipal,\n    \
+         _target: &OperationTarget,\n    _call: OperationCall,\n) -> Result<(), OperationFailure> {\n    Ok(())\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("app_state.rs"),
+        "#[derive(Clone)]\npub struct AppState {\n    pub case_runtime: Option<std::sync::Arc<crate::cases::CaseRuntime>>,\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("middleware.rs"),
+        "#[derive(Clone, Debug)]\npub struct ApiKeyInfo {\n    pub organization_id: uuid::Uuid,\n    \
+         pub api_key_id: uuid::Uuid,\n    pub user_id: uuid::Uuid,\n    pub role: String,\n}\n",
+    )
+    .unwrap();
+    let tera = codegraph_generate::template_engine::create_tera_with_overrides(&[]).unwrap();
+    let error_rs = codegraph_generate::render_template_with_project(
+        &tera,
+        "scaffold/error.tera",
+        &serde_json::json!({ "is_gateway": true }),
+        &codegraph_generate::ProjectConfig::default(),
+    )
+    .unwrap();
+    std::fs::write(src.join("error.rs"), error_rs).unwrap();
+    std::fs::write(
+        src.join("lib.rs"),
+        "pub mod app_state;\npub mod cases;\npub mod error;\npub mod middleware;\n",
+    )
+    .unwrap();
+    // The crate name matches the events gate's, so both share one warm
+    // `case-runtime-compile-target`.
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"case_events_plane\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\n\
+             cmmn-core = {{ git = \"https://github.com/yestechgroup/cmmn-rs\", rev = \"{CMMN_REV}\" }}\n\
+             cmmn-json = {{ git = \"https://github.com/yestechgroup/cmmn-rs\", rev = \"{CMMN_REV}\" }}\n\
+             cmmn-engine = {{ git = \"https://github.com/yestechgroup/cmmn-rs\", rev = \"{CMMN_REV}\" }}\n\
+             postgres = {{ version = \"0.19\", features = [\"with-chrono-0_4\", \"with-uuid-1\", \"with-serde_json-1\"] }}\n\
+             uuid = {{ version = \"1\", features = [\"v4\", \"serde\"] }}\n\
+             chrono = {{ version = \"0.4\", features = [\"serde\"] }}\n\
+             serde = {{ version = \"1\", features = [\"derive\"] }}\n\
+             serde_json = \"1\"\n\
+             thiserror = \"2\"\n\
+             tracing = \"0.1\"\n\
+             tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"time\"] }}\n\
+             axum = \"0.8\"\n\
+             utoipa = {{ version = \"6\", features = [\"axum_extras\", \"chrono\", \"uuid\"] }}\n\
+             cedar-policy = \"{CEDAR_REQ}\"\n\
+             phero-ir = {{ git = \"https://github.com/yestechgroup/pherolang.git\", rev = \"{PHERO_REV}\" }}\n\
+             phero-backend-dmn = {{ git = \"https://github.com/yestechgroup/pherolang.git\", rev = \"{PHERO_REV}\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.path().join("tests")).unwrap();
+    std::fs::write(root.path().join("tests/timers_drive.rs"), DRIVE_TEST).unwrap();
+    root
+}
+
+/// The claim function's SQL contract over synthetic rows, as the serving
+/// role: cross-tenant, due-only, earliest first, leased.
+async fn claim_contract(target: &PgTarget) {
+    let org_a = "00000000-0000-0000-0000-00000000000a";
+    let org_b = "00000000-0000-0000-0000-00000000000b";
+    let rows = [
+        (
+            "11111111-1111-1111-1111-111111111111",
+            org_a,
+            "now() - interval '2 minutes'",
+            "NULL",
+        ),
+        (
+            "22222222-2222-2222-2222-222222222222",
+            org_b,
+            "now() - interval '1 minute'",
+            "NULL",
+        ),
+        (
+            "33333333-3333-3333-3333-333333333333",
+            org_a,
+            "now() + interval '1 hour'",
+            "NULL",
+        ),
+        (
+            "44444444-4444-4444-4444-444444444444",
+            org_b,
+            "now() - interval '1 minute'",
+            "now() + interval '1 hour'",
+        ),
+    ];
+    let mut sql = String::new();
+    for (id, org, due, lease) in rows {
+        sql.push_str(&format!(
+            "INSERT INTO platform.case_instance \
+               (id, case_name, definition_version, tenant_id, case_state, sequence, body, created_at) \
+             VALUES ('{id}', 'Synthetic', 'v', '{org}', 'Active', 1, '{{}}'::jsonb, now()); \
+             INSERT INTO platform.case_timer_due (instance_id, tenant_id, case_name, next_due, leased_until) \
+             VALUES ('{id}', '{org}', 'Synthetic', {due}, {lease});\n"
+        ));
+    }
+    codegraph_ops::db::psql_exec(target, &sql)
+        .await
+        .expect("seed the due index");
+    let claim = "SET ROLE app_user; \
+        SELECT coalesce(string_agg(instance_id::text, ',' ORDER BY instance_id), '') \
+          FROM platform.claim_case_timers(10, 60);";
+    let first = scalar(target, claim).await.expect("claim as app_user");
+    assert!(
+        first.contains("11111111-1111-1111-1111-111111111111")
+            && first.contains("22222222-2222-2222-2222-222222222222"),
+        "both tenants' due rows are claimed: {first}"
+    );
+    assert!(
+        !first.contains("33333333") && !first.contains("44444444"),
+        "a future or leased row is never returned: {first}"
+    );
+    let second = scalar(target, claim).await.expect("claim again");
+    assert!(
+        !second.contains("1111") && !second.contains("2222"),
+        "a leased row is hidden from the next claim: {second}"
+    );
+    codegraph_ops::db::psql_exec(
+        target,
+        "DELETE FROM platform.case_instance WHERE case_name = 'Synthetic';",
+    )
+    .await
+    .expect("clean the synthetic rows");
+}
+
+async fn privilege_contract(target: &PgTarget) {
+    let function = "'platform.claim_case_timers(bigint, double precision)'";
+    let public = scalar(
+        target,
+        "SELECT coalesce(bool_or(a.grantee = 0), false)::text FROM pg_proc p, \
+         aclexplode(p.proacl) a WHERE p.proname = 'claim_case_timers';",
+    )
+    .await
+    .expect("PUBLIC acl");
+    assert_eq!(public, "false", "EXECUTE is revoked from PUBLIC");
+    for role in ["anon", "authenticated", "api_key"] {
+        let exists = scalar(
+            target,
+            &format!("SELECT count(*) FROM pg_roles WHERE rolname = '{role}';"),
+        )
+        .await
+        .expect("role probe");
+        if exists == "0" {
+            continue;
+        }
+        let can = scalar(
+            target,
+            &format!("SELECT has_function_privilege('{role}', {function}, 'EXECUTE')::text;"),
+        )
+        .await
+        .expect("privilege probe");
+        assert_eq!(can, "false", "EXECUTE is revoked from {role}");
+    }
+    let app = scalar(
+        target,
+        &format!("SELECT has_function_privilege('app_user', {function}, 'EXECUTE')::text;"),
+    )
+    .await
+    .expect("app_user probe");
+    assert_eq!(app, "true", "app_user may lease timers");
+}
+
+#[tokio::test]
+#[ignore = "generates the case fixture, builds the case plane, needs Postgres (set DATABASE_URL)"]
+async fn the_timer_worker_fires_due_timers_exactly_once_over_postgres() {
+    let fixture = tempfile::tempdir().unwrap();
+    let (app_dir, cases_dir) = generate(fixture.path()).await;
+    let migration = timers_migration();
+    std::fs::write(
+        app_dir.join("migrations/024300_case_timers.sql"),
+        &migration,
+    )
+    .unwrap();
+
+    let base = resolve_base_target().await.expect("a Postgres base target");
+    let db = GateDb::create(base)
+        .await
+        .expect("create the per-run database");
+    db.apply_prelude()
+        .await
+        .expect("the platform prelude applies");
+    let target = PgTarget::from_url(&db.url()).expect("parse the gate url");
+    test_framework::pgmq::apply_pgmq_band(&db, &target, &app_dir)
+        .await
+        .expect("pgmq + the band (with 024300) apply");
+    for _ in 0..2 {
+        codegraph_ops::db::psql_exec(&target, &migration)
+            .await
+            .expect("024300 re-applies idempotently");
+    }
+    println!("gate: 024300 applied and re-applied twice");
+    claim_contract(&target).await;
+    println!("gate: claim_case_timers is cross-tenant, due-only, leased");
+    privilege_contract(&target).await;
+    println!("gate: EXECUTE revoked from PUBLIC/anon/authenticated/api_key, granted to app_user");
+
+    let crate_root = scratch_crate(&cases_dir);
+    let out = Command::new("cargo")
+        .arg("test")
+        .arg("--manifest-path")
+        .arg(crate_root.path().join("Cargo.toml"))
+        .arg("--test")
+        .arg("timers_drive")
+        .arg("--")
+        .arg("--nocapture")
+        .env(
+            "CARGO_TARGET_DIR",
+            std::env::temp_dir().join("case-runtime-compile-target"),
+        )
+        .env("CARGO_TERM_COLOR", "never")
+        .env("CASE_TIMERS_DB_URL", db.url())
+        .output()
+        .expect("cargo test must run");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let ok = out.status.success();
+    db.cleanup().await;
+    assert!(
+        ok,
+        "the timer drive must pass:\n{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("fire_once_fires_due_timers_exactly_once_across_tenants ... ok"),
+        "the drive ran, not just compiled:\n{stdout}"
+    );
+}
+
+/// The drive, compiled into the scratch crate.
+const DRIVE_TEST: &str = include_str!("fixtures/case_runtime/timers_drive.rs");
