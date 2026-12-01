@@ -1821,7 +1821,13 @@ fn testid_module_pom_resolves_locators_through_the_module() {
     assert!(page.contains("testids.person.table}"), "{page}");
     assert!(page.contains("testids.person.deleteBtn}"), "{page}");
     // The field locator goes through the typed union.
-    assert!(page.contains("testids.person.field(name)"), "{page}");
+    // Issue #900: the POM takes `name: string`, so it must narrow into the
+    // helper's literal union — a bare `field(name)` fails svelte-check.
+    assert!(
+        page.contains("testids.person.field(name as Parameters<typeof testids.person.field>[0])"),
+        "{page}"
+    );
+    assert!(!page.contains("testids.person.field(name)"), "{page}");
     // Shared dialogs resolve through the shared table — and the old
     // unprefixed literals are gone from the delete flow.
     assert!(page.contains("shared.confirmDialog}"), "{page}");

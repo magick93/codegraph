@@ -293,7 +293,7 @@ fn ux_spec_renders_chip_tone_and_intl_assertions() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("const UX_MONEY_OPTS = { style: 'currency', currency: 'NZD' };"),
+        rendered.contains("const UX_MONEY_OPTS: Intl.NumberFormatOptions = { style: 'currency', currency: 'NZD' };"),
         "{rendered}"
     );
     assert!(

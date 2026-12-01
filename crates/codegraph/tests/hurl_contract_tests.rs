@@ -4,8 +4,8 @@
 //! ship so the ops api suite (`testkit api`) exercises real HTTP contracts
 //! with zero hand-written test files:
 //!
-//! - one per-entity contract file per entity, `{nn}_{domain}_{entity}.hurl`,
-//!   numbered deterministically from 10 in (domain rank, title) order —
+//! - one per-entity contract file per entity, `20_{domain}_{entity}.hurl`
+//!   (a constant prefix — issue #899: never positional) —
 //!   LIST envelope, CREATE 201 + id capture, required-FK parents created
 //!   first via preceding POSTs with their own captures, GET-by-id field
 //!   echo, zero-uuid 404, PUT roundtrip + GET verify, DELETE 204 + GET 404,
@@ -172,7 +172,7 @@ async fn generate_fixture() -> (Fixture, PathBuf) {
 ///
 /// Titles sort `WidgetPartType` < `WidgetType`, so the first entity — and
 /// therefore the authn/authz suite's routes — is `widget_part`. Entity
-/// contract files number from 10; slots 01/03/04/08 are the fixed
+/// contract files carry the constant `20_` prefix; slots 01/03/04/08 are the fixed
 /// authn/authz convention (08 = the ops api-suite stage-8 file, named in
 /// `[hurl].skip` so the main loop never runs it).
 fn expected_hurl_files() -> Vec<(&'static str, String)> {
@@ -500,8 +500,8 @@ HTTP 200
         ("03_scope_denial_403.hurl", scope_denial),
         ("04_cross_tenant_404.hurl", cross_tenant),
         ("08_rls_isolation.hurl", rls_isolation),
-        ("10_inventory_widget_part.hurl", widget_part),
-        ("11_inventory_widget.hurl", widget),
+        ("20_inventory_widget.hurl", widget),
+        ("20_inventory_widget_part.hurl", widget_part),
     ]
 }
 
@@ -609,5 +609,70 @@ async fn machine_initial_seeds_the_create_body_not_the_first_enum_value() {
     assert!(
         !body.contains(r#""status": "Active""#),
         "the codelist's first value must not be seeded:\n{body}"
+    );
+}
+
+/// Issue #899: adding an entity — in a domain that sorts FIRST, and in the
+/// same domain ahead of the existing titles — must not rename any existing
+/// contract. Positional numbering shifted every later file and silently
+/// re-targeted `[hurl].skip` entries.
+#[tokio::test]
+async fn adding_an_entity_never_renames_an_existing_contract() {
+    let names = |dir: &Path| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".hurl"))
+            .collect();
+        names.sort();
+        names
+    };
+    let (_before_fixture, before_dir) = generate_fixture().await;
+    let before = names(&before_dir);
+
+    let fixture = write_fixture();
+    // A new domain whose name sorts before `inventory`, and a new
+    // inventory entity whose title sorts before both existing ones.
+    fs::write(
+        &fixture.config,
+        format!(
+            "{DOMAINS_TOML}\n[domains.alpha]\nlabel = \"Alpha\"\nschema_dir = \"alpha\"\npostgres_schema = \"alpha\"\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &fixture.mox,
+        format!("{INVENTORY_MOX}\n/// Added later.\nclass AardvarkType {{\n    String tag\n}}\n"),
+    )
+    .unwrap();
+    let alpha = fixture.root.path().join("model/alpha.mox");
+    fs::write(
+        &alpha,
+        "package alpha\n\nclass GadgetType {\n    String name\n}\n",
+    )
+    .unwrap();
+    let mox_files = vec![fixture.mox.clone(), alpha];
+    let output = fixture.root.path().join("generated");
+    let mut args = run_args(&fixture, &output);
+    args.mox_files = &mox_files;
+    codegraph::driver::run(args)
+        .await
+        .expect("pipeline run must succeed");
+    let after = names(&output.join("hurl"));
+
+    for name in &before {
+        assert!(
+            after.contains(name),
+            "existing contract {name} was renamed after adding entities: {after:?}"
+        );
+    }
+    assert!(
+        after.iter().any(|n| n.contains("alpha_gadget")),
+        "{after:?}"
+    );
+    assert!(
+        after.iter().any(|n| n.contains("inventory_aardvark")),
+        "{after:?}"
     );
 }

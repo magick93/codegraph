@@ -5,7 +5,10 @@ mod resolve;
 mod types;
 
 pub use api_key_authz::{ApiKeyAuthz, ApiKeyMode};
-pub use capabilities::{CapabilityRegistry, GeneratorCapability, GeneratorKind, GeneratorTarget};
+pub use capabilities::{
+    CapabilityRegistry, GeneratorCapability, GeneratorKind, GeneratorTarget, RETIRED_GENERATORS,
+    retired_generator_reason,
+};
 pub use plan::BuildPlan;
 pub use resolve::{
     IfmlFrameworkTarget, ProfileDef, ProfileIfmlConfig, ProfileMeta, ProfileScripts,

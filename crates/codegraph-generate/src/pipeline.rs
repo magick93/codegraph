@@ -421,11 +421,28 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
         );
     }
 
+    // Issue #880: a `tests/case_scenarios.rs` a previous run emitted for a
+    // model that no longer carries cases (or now targets workers) would keep
+    // compiling against a case plane that is gone. The case runtime
+    // generator runs on every plan, so the sweep is unconditional.
+    {
+        let emitted: std::collections::HashSet<std::path::PathBuf> =
+            report.files.iter().map(|file| file.path.clone()).collect();
+        crate::cases::scenarios::sweep_unemitted_case_scenarios(ctx.output_dir, &emitted);
+    }
+
     // Generate mod.rs files for all directories under src/.
     write_mod_files(&ctx, &domains_with_entities, &mut report)?;
 
     // Emit integration-test glue + `.codegraph-manifest.json` at each output root.
     emit_run_manifests(&ctx, &manifest_roots, &mut report)?;
+
+    // Issue #897: two generators emitting one SvelteKit route (a route
+    // group never reaches the URL) is a project SvelteKit refuses — fail
+    // the run instead of reporting "0 errors".
+    crate::quality_gates::check_route_uniqueness(
+        report.files.iter().map(|file| file.path.as_path()),
+    )?;
 
     // Post-generation structural gates (issue #468): the emitted tree must
     // not carry the vocabulary the pipeline retired. Hard error, file:line.

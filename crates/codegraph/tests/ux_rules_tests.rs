@@ -1556,7 +1556,7 @@ entities = ["CustomerType"]
     );
     assert!(spec.contains("const UX_LOCALE = 'en-NZ';"), "{spec}");
     assert!(
-        spec.contains("const UX_MONEY_OPTS = { style: 'currency', currency: 'NZD' };"),
+        spec.contains("const UX_MONEY_OPTS: Intl.NumberFormatOptions = { style: 'currency', currency: 'NZD' };"),
         "{spec}"
     );
 

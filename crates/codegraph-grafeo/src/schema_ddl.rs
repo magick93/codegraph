@@ -142,7 +142,13 @@
 /// graph persisted by a pre-#877 binary carries neither, so the generated
 /// case gate would evaluate an EMPTY actor policy (every capability denied)
 /// — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 21;
+///
+/// Bumped to 22 for datatype base mapping (issue #896): a `.mox` datatype
+/// with no `format` now maps by the primitive it `wraps` (`wraps int` is an
+/// INTEGER/`i32` property, not TEXT/`String`). The cache inputs hash covers
+/// the model files, not the codegraph rev, so a warm pre-#896 cache would
+/// keep serving the TEXT properties — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 22;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

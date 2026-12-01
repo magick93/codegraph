@@ -1844,10 +1844,12 @@ fn check_profiles(args: &DoctorArgs) -> ProfilesCheck {
         |resolved| {
             let registry = crate::profile::CapabilityRegistry::new();
             let plan = crate::profile::BuildPlan::from_profile(&resolved, &registry)?;
-            Ok((plan, resolved.meta))
+            let retired = crate::init::retired_generators::report_retired_generators(&resolved);
+            Ok((plan, resolved.meta, retired))
         },
     ) {
-        Ok((plan, meta)) => {
+        Ok((plan, meta, retired)) => {
+            out.soft_warnings += retired;
             report_profiles_pass(&plan);
             match crate::init::ui_packages::resolve_doctor_scope(&plan, &meta) {
                 Ok(scope) => out.ui_package_scope = scope,

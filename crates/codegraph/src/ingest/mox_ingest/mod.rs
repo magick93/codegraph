@@ -949,18 +949,66 @@ pub(super) fn enum_schema_node(entry: &EnumEntry<'_>, type_suffix: &str) -> Sche
 /// name-sorted map order. `list_all_properties` (the CachingQuerier warm
 /// path) has no `ORDER BY`, so insertion order is output field order and
 /// must match the JSON path byte-for-byte (issue #233).
-/// The column type a `.mox` datatype projects to, from its declared
-/// `format` (no format, or an unknown one, is TEXT). The ONE mapping both the
-/// class bridge and the `.evt` payload lowering read (issue #898), so a
-/// datatype cannot type a column one way and an event field another. `warn`
-/// prints the no-format / unknown-format notes (the bridge's; the event
-/// lowering stays quiet so a model warns once).
+/// What the bridge knows about a `.mox` datatype: its declared `format` and
+/// the primitive it `wraps` (issue #896). Built from the IR once per model
+/// and read by BOTH the class bridge and the `.evt` payload lowering (issue
+/// #898), so a datatype cannot type a column one way and an event field
+/// another.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DatatypeFacts {
+    /// The declared `format` hint (`format "uuid"`), if any.
+    pub format: Option<String>,
+    /// The wrapped platform type when it is a pherolang primitive; `None`
+    /// for an opaque datatype or a platform type we do not recognize.
+    pub base: Option<PrimitiveType>,
+}
+
+impl DatatypeFacts {
+    pub(crate) fn of(datatype: &phero_ir::DatatypeDef) -> Self {
+        Self {
+            format: datatype.format.clone(),
+            base: datatype
+                .platform
+                .as_deref()
+                .and_then(parse_platform_primitive),
+        }
+    }
+}
+
+/// Parse a datatype's `wraps` platform spelling into a pherolang primitive.
+/// `.mox` keeps the source spelling (`int`, `String`); the Rune lowering
+/// writes the primitive's lowercase display form (`string`, `double`) — both
+/// are accepted, case-insensitively.
+pub(crate) fn parse_platform_primitive(platform: &str) -> Option<PrimitiveType> {
+    Some(match platform.trim().to_ascii_lowercase().as_str() {
+        "string" => PrimitiveType::String,
+        "char" => PrimitiveType::Char,
+        "int" => PrimitiveType::Int,
+        "long" => PrimitiveType::Long,
+        "short" => PrimitiveType::Short,
+        "byte" => PrimitiveType::Byte,
+        "float" => PrimitiveType::Float,
+        "double" => PrimitiveType::Double,
+        "boolean" => PrimitiveType::Boolean,
+        "date" => PrimitiveType::Date,
+        _ => return None,
+    })
+}
+
+/// The column type a `.mox` datatype projects to. A declared `format` wins;
+/// with no format the datatype maps by the primitive it wraps — exactly as a
+/// feature typed with that primitive directly would (issue #896: `type
+/// AmountCents wraps int` is an INTEGER column and an `i32` field, not
+/// TEXT); an opaque or unrecognized base, or an unknown format, is TEXT.
+/// The ONE mapping both the class bridge and the `.evt` payload lowering read
+/// (issue #898). `warn` prints the no-base / unknown-format notes (the
+/// bridge's; the event lowering stays quiet so a model warns once).
 pub(crate) fn datatype_pg_type(
     name: &str,
-    format: Option<&str>,
+    facts: &DatatypeFacts,
     warn: bool,
 ) -> (PgType, Option<String>) {
-    match format {
+    match facts.format.as_deref() {
         Some("uuid") => (PgType::Uuid, Some("uuid".to_string())),
         Some("date") => (PgType::Date, Some("date".to_string())),
         Some("date-time") => (PgType::Timestamptz, Some("date-time".to_string())),
@@ -981,12 +1029,28 @@ pub(crate) fn datatype_pg_type(
             }
             (PgType::Text, Some(other.to_string()))
         }
-        None => {
-            if warn {
-                eprintln!("Warning: mox datatype '{name}' declares no format — mapping to TEXT");
+        None => match facts.base {
+            Some(base) => (primitive_pg_type(base), None),
+            None => {
+                if warn {
+                    eprintln!(
+                        "Warning: mox datatype '{name}' declares no format and wraps no known primitive — mapping to TEXT"
+                    );
+                }
+                (PgType::Text, None)
             }
-            (PgType::Text, None)
-        }
+        },
+    }
+}
+
+/// The JSON-schema type string a column type reports (the `prop_type` the
+/// JSON path would have produced for the equivalent primitive).
+fn json_type_for_pg(pg: &PgType) -> &'static str {
+    match pg {
+        PgType::Integer | PgType::BigInt | PgType::SmallInt => "integer",
+        PgType::Real | PgType::DoublePrecision => "number",
+        PgType::Boolean => "boolean",
+        _ => "string",
     }
 }
 
@@ -1044,7 +1108,7 @@ fn collect_ancestor_features<'a>(
 pub(super) fn feature_property(
     feature: &phero_ir::Feature,
     schema_title: &str,
-    datatype_formats: &HashMap<(String, String), String>,
+    datatype_facts: &HashMap<(String, String), DatatypeFacts>,
     sole_identity: bool,
     stats: &mut MoxIngestStats,
 ) -> Option<PropertyNode> {
@@ -1101,8 +1165,11 @@ pub(super) fn feature_property(
             return None;
         }
         (_, TypeRef::Datatype { package, name }) => {
-            let format = datatype_formats.get(&(package.clone(), name.clone()));
-            let (pg, format) = datatype_pg_type(name, format.map(String::as_str), true);
+            let facts = datatype_facts
+                .get(&(package.clone(), name.clone()))
+                .cloned()
+                .unwrap_or_default();
+            let (pg, format) = datatype_pg_type(name, &facts, true);
             Mapped::Primitive { pg, format }
         }
         (_, TypeRef::Primitive(p)) => Mapped::Primitive {
@@ -1134,6 +1201,13 @@ pub(super) fn feature_property(
         }
     } else {
         mapped
+    };
+
+    // A datatype reports the JSON type of the column it maps to (issue #896:
+    // `wraps int` is an `integer`, not a `string`).
+    let datatype_json_type = match (&feature.type_, &mapped) {
+        (TypeRef::Datatype { .. }, Mapped::Primitive { pg, .. }) => Some(json_type_for_pg(pg)),
+        _ => None,
     };
 
     let (kind, pg_base, rust_base, sea_base, ref_target, format_hint) = match mapped {
@@ -1236,6 +1310,7 @@ pub(super) fn feature_property(
             "number".to_string()
         }
         TypeRef::Primitive(PrimitiveType::Boolean) => "boolean".to_string(),
+        TypeRef::Datatype { .. } => datatype_json_type.unwrap_or("string").to_string(),
         _ => "string".to_string(),
     };
 
@@ -1605,6 +1680,43 @@ domain = "nowhere"
             PgType::DoublePrecision
         );
         assert_eq!(primitive_pg_type(PrimitiveType::Boolean), PgType::Boolean);
+        assert_eq!(primitive_pg_type(PrimitiveType::Date), PgType::Date);
+    }
+
+    /// Issue #896: both the `.mox` source spelling (`int`, `String`) and the
+    /// Rune lowering's display form (`string`, `double`) parse; anything else
+    /// is unknown (TEXT, with the no-base warning).
+    #[test]
+    fn platform_spellings_parse_into_primitives() {
+        assert_eq!(parse_platform_primitive("int"), Some(PrimitiveType::Int));
+        assert_eq!(
+            parse_platform_primitive("String"),
+            Some(PrimitiveType::String)
+        );
+        assert_eq!(
+            parse_platform_primitive("string"),
+            Some(PrimitiveType::String)
+        );
+        assert_eq!(
+            parse_platform_primitive("double"),
+            Some(PrimitiveType::Double)
+        );
+        assert_eq!(parse_platform_primitive("date"), Some(PrimitiveType::Date));
+        assert_eq!(parse_platform_primitive("java.math.BigDecimal"), None);
+        let no_format = |base| DatatypeFacts { format: None, base };
+        assert_eq!(
+            datatype_pg_type("X", &no_format(Some(PrimitiveType::Int)), false).0,
+            PgType::Integer
+        );
+        assert_eq!(
+            datatype_pg_type("X", &no_format(None), false).0,
+            PgType::Text
+        );
+        let formatted = DatatypeFacts {
+            format: Some("uuid".to_string()),
+            base: Some(PrimitiveType::Int),
+        };
+        assert_eq!(datatype_pg_type("X", &formatted, false).0, PgType::Uuid);
     }
 
     #[test]

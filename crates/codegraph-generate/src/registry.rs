@@ -132,7 +132,9 @@ pub(crate) fn build_entity_generators(
             ctx.ui_overrides.clone(),
             ctx.ui_domains.clone(),
         )) as Box<dyn EntityGenerator>,
-        Box::new(ui::shell::UiShellGenerator::new(base("ui-shell"))) as Box<dyn EntityGenerator>,
+        // `ui-shell` is retired (issue #897): its top-level route tree
+        // collides with the `(app)` group. No run — profiled or plan-less —
+        // constructs it (`profile::RETIRED_GENERATORS`).
         Box::new(
             hooks::lifecycle_trait::LifecycleTraitGenerator::new_with_base(
                 ctx.hooks_base
@@ -905,10 +907,13 @@ mod charts_capability_audit {
             // generator unconditionally (codelists are not entities).
             "codelist",
         ];
+        // Retired capabilities (issue #897) are deliberately never built.
+        let retired = |name: &str| crate::profile::retired_generator_reason(name).is_some();
         let missing_of = |kind: GeneratorKind, built: &std::collections::HashSet<String>| {
             caps.values()
                 .filter(|c| c.kind == kind && !built.contains(&c.name.replace('-', "_")))
                 .filter(|c| !BUILT_ELSEWHERE.contains(&c.name.as_str()))
+                .filter(|c| !retired(&c.name))
                 .map(|c| c.name.clone())
                 .collect::<std::collections::BTreeSet<_>>()
         };

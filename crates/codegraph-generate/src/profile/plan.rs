@@ -180,6 +180,15 @@ impl BuildPlan {
                 continue;
             }
             for gen_name in &section.generators {
+                // Issue #897: a retired generator still parses (old profiles
+                // keep loading) but never joins the plan.
+                if let Some(reason) = super::capabilities::retired_generator_reason(gen_name) {
+                    eprintln!(
+                        "warning: profile: generator \"{gen_name}\" in [{section_name}] is retired \
+                         and will not run — {reason}. Remove it from the profile."
+                    );
+                    continue;
+                }
                 let cap = registry.get(gen_name).expect("already validated");
                 match cap.kind {
                     GeneratorKind::Entity => {
