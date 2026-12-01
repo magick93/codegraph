@@ -233,10 +233,9 @@ async fn service_ops_render_routes_handlers_and_policy_gates() {
     );
 
     // ── hurl: per-entity actions contract ──
-    // Numbering mirrors the entity contract's global order; the fixture's
-    // title-sort puts PayRunLineType first, so pay_run's actions file is
-    // 11_payroll_pay_run_actions.hurl.
-    let actions = read(&out.path().join("hurl/12_payroll_pay_run_actions.hurl"));
+    // Every entity contract carries the constant `20_` prefix (issue #899),
+    // so the actions file name never depends on sibling entities.
+    let actions = read(&out.path().join("hurl/20_payroll_pay_run_actions.hurl"));
     // A fresh fixture is created and captured before the action legs.
     assert!(actions.contains("HTTP 201"), "{actions}");
     assert!(actions.contains("/actions/approve"), "{actions}");
@@ -396,7 +395,7 @@ async fn statement_bodies_lower_into_the_action_handler() {
     // hurl: the action leg carries the declared parameters as its body and
     // pins 200 (the body has no 4xx-raising path... its guard DOES raise, so
     // the deterministic leg is omitted — the live gate drives it).
-    let actions = read(&out.path().join("hurl/12_payroll_pay_run_actions.hurl"));
+    let actions = read(&out.path().join("hurl/20_payroll_pay_run_actions.hurl"));
     assert!(
         actions.contains("A lowered `.ddd` statement body (issue #662)"),
         "a body-carrying entity documents the body plane in its contract:\n{actions}"
@@ -520,7 +519,7 @@ async fn child_service_ops_emit_nested_routes_and_scoped_loads() {
     );
 
     // ── hurl: the child's actions contract is nested ──
-    let child_actions = read(&out.path().join("hurl/11_payroll_pay_run_line_actions.hurl"));
+    let child_actions = read(&out.path().join("hurl/20_payroll_pay_run_line_actions.hurl"));
     // The parent preamble captures the parent id first.
     assert!(
         child_actions.contains("POST {{base_url}}/api/v1/payroll/pay-run"),
@@ -570,7 +569,7 @@ async fn child_service_ops_emit_nested_routes_and_scoped_loads() {
     );
 
     // ── hurl: the child's ENTITY contract is nested too ──
-    let child_entity = read(&out.path().join("hurl/11_payroll_pay_run_line.hurl"));
+    let child_entity = read(&out.path().join("hurl/20_payroll_pay_run_line.hurl"));
     assert!(
         child_entity.contains(
             "GET {{base_url}}/api/v1/payroll/pay-run/{{pay_run_id}}/pay-run-line?page=0&page_size=10"
@@ -592,7 +591,7 @@ async fn child_service_ops_emit_nested_routes_and_scoped_loads() {
     );
 
     // The parent's own entity contract stays top-level.
-    let parent_entity = read(&out.path().join("hurl/12_payroll_pay_run.hurl"));
+    let parent_entity = read(&out.path().join("hurl/20_payroll_pay_run.hurl"));
     assert!(
         parent_entity.contains("GET {{base_url}}/api/v1/payroll/pay-run?page=0&page_size=10"),
         "the parent entity contract must stay top-level:\n{parent_entity}"
@@ -699,7 +698,7 @@ async fn grandchild_service_ops_emit_depth2_routes_and_scoped_loads() {
     // ── hurl: the grandchild's contracts capture the FULL nesting chain ──
     let grandchild_actions = read(
         &out.path()
-            .join("hurl/10_payroll_pay_run_line_adjustment_actions.hurl"),
+            .join("hurl/20_payroll_pay_run_line_adjustment_actions.hurl"),
     );
     // Grandparent + child preambles: two captures before the action legs.
     assert!(
@@ -2591,7 +2590,7 @@ async fn declared_error_vocabulary_generates_and_documents_on_delegations() {
     );
 
     // ── hurl: the deterministic declared-error leg ──
-    let actions = read(&out.path().join("hurl/12_payroll_pay_run_actions.hurl"));
+    let actions = read(&out.path().join("hurl/20_payroll_pay_run_actions.hurl"));
     assert!(
         actions.contains("declared `throws NotFound`"),
         "the DD7 note must label the leg:\n{actions}"

@@ -61,7 +61,7 @@ fn actions_path(output: &Path) -> PathBuf {
                         .is_some_and(|n| n.to_string_lossy().ends_with("_pay_run_actions.hurl"))
             })
         })
-        .unwrap_or_else(|| hurl_dir.join("10_payroll_pay_run_actions.hurl"))
+        .unwrap_or_else(|| hurl_dir.join("20_payroll_pay_run_actions.hurl"))
 }
 
 fn gate_root() -> PathBuf {
@@ -942,7 +942,7 @@ fn child_actions_path(output: &Path) -> PathBuf {
                     })
             })
         })
-        .unwrap_or_else(|| hurl_dir.join("11_payroll_pay_run_line_actions.hurl"))
+        .unwrap_or_else(|| hurl_dir.join("20_payroll_pay_run_line_actions.hurl"))
 }
 
 /// The hand-authored parent-ownership probe (issue #661): a child element

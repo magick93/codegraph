@@ -884,18 +884,10 @@ async fn entity_app_builds_and_typechecks() {
     install_vendored_ui_packages().unwrap();
     stub_api_types().unwrap();
 
-    // The ui-shell plane (descriptor-driven pages) emits a TOP-LEVEL route
-    // tree that conflicts with the (app)-grouped entity routes under kit
-    // 3's conflict detection — a PRE-EXISTING shell-plane incompatibility
-    // (issue #577 ledger), not the entity plane's. The gate builds the
-    // entity plane; the shell tree is removed before sync.
-    let routes = ui_dir().join("src/routes");
-    for shell_dir in ["common", "compensation", "events", "recruiting", "rsvp"] {
-        let dir = routes.join(shell_dir);
-        if dir.is_dir() {
-            fs::remove_dir_all(&dir).map_err(|e| e.to_string()).unwrap();
-        }
-    }
+    // The retired ui-shell plane once emitted a TOP-LEVEL route tree that
+    // conflicted with the (app)-grouped entity routes; the gate deleted it
+    // here. Since issue #897 no run constructs it and the pipeline refuses
+    // any route emitted twice, so the regenerated tree needs no surgery.
 
     let project = svelte_project();
     project.ensure_install().unwrap();

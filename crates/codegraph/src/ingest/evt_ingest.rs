@@ -475,6 +475,41 @@ fn to_json<T: serde::Serialize>(value: &T) -> serde_json::Value {
 mod tests {
     use super::*;
 
+    /// Issue #896 × #898: an event field typed with a datatype that wraps a
+    /// primitive (no `format`) lowers to the SAME Rust type the class column
+    /// gets — `wraps int` is `i32`, `wraps double` is `f64` — and `wraps
+    /// String` stays `String`.
+    #[test]
+    fn payload_datatypes_lower_by_their_wrapped_base() {
+        let mut package = phero_ir::Package::new("nz.example.money");
+        for (name, platform) in [
+            ("AmountCents", Some("int")),
+            ("Hours", Some("double")),
+            ("Label", Some("String")),
+            ("Opaque", None),
+        ] {
+            package.datatypes.push(phero_ir::DatatypeDef::new(
+                name,
+                platform.map(str::to_string),
+            ));
+        }
+        let mut model = phero_ir::Model::new();
+        model.packages.push(package);
+        let lowering = DatatypeLowering::from_domains(Some(&model));
+        let rust_type = |name: &str| {
+            lowering
+                .resolve(&phero_ir::TypeRef::Datatype {
+                    package: "nz.example.money".to_string(),
+                    name: name.to_string(),
+                })
+                .map(|d| d.rust_type)
+        };
+        assert_eq!(rust_type("AmountCents").as_deref(), Some("i32"));
+        assert_eq!(rust_type("Hours").as_deref(), Some("f64"));
+        assert_eq!(rust_type("Label").as_deref(), Some("String"));
+        assert_eq!(rust_type("Opaque").as_deref(), Some("String"));
+    }
+
     #[test]
     fn resolve_type_title_is_silent_on_primitives_and_hits_exact_then_suffixed() {
         let titles: HashSet<String> = ["OrderStatus", "WidgetType"]
@@ -542,8 +577,9 @@ mod tests {
 /// with it.
 #[derive(Debug, Default)]
 pub struct DatatypeLowering {
-    /// `(package, name)` → the declared format.
-    formats: std::collections::HashMap<(String, String), Option<String>>,
+    /// `(package, name)` → the declared format + wrapped base (the bridge's
+    /// own facts, so the column and the payload field agree — #896/#898).
+    facts: std::collections::HashMap<(String, String), crate::ingest::mox_ingest::DatatypeFacts>,
     /// `(package, name)` of datatypes typing a sole `id` feature.
     sole_identity: HashSet<(String, String)>,
 }
@@ -559,9 +595,9 @@ impl DatatypeLowering {
         };
         for package in &model.packages {
             for datatype in &package.datatypes {
-                lowering.formats.insert(
+                lowering.facts.insert(
                     (package.name.clone(), datatype.name.clone()),
-                    datatype.format.clone(),
+                    crate::ingest::mox_ingest::DatatypeFacts::of(datatype),
                 );
             }
         }
@@ -603,7 +639,7 @@ impl DatatypeLowering {
     pub fn knows(&self, ty: &phero_ir::TypeRef) -> bool {
         match ty {
             phero_ir::TypeRef::Datatype { package, name } => {
-                self.formats.contains_key(&(package.clone(), name.clone()))
+                self.facts.contains_key(&(package.clone(), name.clone()))
             }
             _ => false,
         }
@@ -615,13 +651,13 @@ impl DatatypeLowering {
             return None;
         };
         let key = (package.clone(), name.clone());
-        let format = self.formats.get(&key)?.clone();
+        let facts = self.facts.get(&key)?;
+        let format = facts.format.clone();
         let sole_identity = self.sole_identity.contains(&key);
         let rust_type = if sole_identity {
             "uuid::Uuid".to_string()
         } else {
-            let (pg, _) =
-                crate::ingest::mox_ingest::datatype_pg_type(name, format.as_deref(), false);
+            let (pg, _) = crate::ingest::mox_ingest::datatype_pg_type(name, facts, false);
             pg.canonical_rust_type().as_rust_str()
         };
         Some(EvtDatatypeNode {

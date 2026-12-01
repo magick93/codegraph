@@ -437,6 +437,13 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
     // Emit integration-test glue + `.codegraph-manifest.json` at each output root.
     emit_run_manifests(&ctx, &manifest_roots, &mut report)?;
 
+    // Issue #897: two generators emitting one SvelteKit route (a route
+    // group never reaches the URL) is a project SvelteKit refuses — fail
+    // the run instead of reporting "0 errors".
+    crate::quality_gates::check_route_uniqueness(
+        report.files.iter().map(|file| file.path.as_path()),
+    )?;
+
     // Post-generation structural gates (issue #468): the emitted tree must
     // not carry the vocabulary the pipeline retired. Hard error, file:line.
     crate::quality_gates::run_structural_gates(ctx.output_dir, ctx.project)?;

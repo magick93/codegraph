@@ -742,7 +742,7 @@ pub(crate) fn render_ux_spec(view_name: &str, test: &UxViewTest) -> String {
         js_string(&test.locale)
     ));
     s.push_str(&format!(
-        "\tconst UX_MONEY_OPTS = {};\n\n",
+        "\tconst UX_MONEY_OPTS: Intl.NumberFormatOptions = {};\n\n",
         test.money_options
     ));
     s.push_str(

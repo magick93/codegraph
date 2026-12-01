@@ -37,7 +37,7 @@ pub(super) struct MoxBridge<'a> {
     class_index: Vec<ClassEntry<'a>>,
     enum_index: Vec<EnumEntry<'a>>,
     class_schema_ids: HashMap<String, String>,
-    datatype_formats: HashMap<(String, String), String>,
+    datatype_facts: HashMap<(String, String), super::DatatypeFacts>,
     contains_targets: HashSet<String>,
     refers_targets: HashSet<String>,
     // Mutable pass state.
@@ -74,7 +74,7 @@ impl<'a> MoxBridge<'a> {
             class_index: Vec::new(),
             enum_index: Vec::new(),
             class_schema_ids: HashMap::new(),
-            datatype_formats: HashMap::new(),
+            datatype_facts: HashMap::new(),
             contains_targets: HashSet::new(),
             refers_targets: HashSet::new(),
             stats,
@@ -122,15 +122,13 @@ impl<'a> MoxBridge<'a> {
     /// value-object is decided from the whole model, not per package.
     pub(super) fn scan_class_universe(&mut self) {
         let mut seen_classes: HashSet<String> = HashSet::new();
-        let mut datatype_formats: HashMap<(String, String), String> = HashMap::new();
+        let mut datatype_facts: HashMap<(String, String), super::DatatypeFacts> = HashMap::new();
         for package in &self.model.packages {
             for datatype in &package.datatypes {
-                if let Some(ref format) = datatype.format {
-                    datatype_formats.insert(
-                        (package.name.clone(), datatype.name.clone()),
-                        format.clone(),
-                    );
-                }
+                datatype_facts.insert(
+                    (package.name.clone(), datatype.name.clone()),
+                    super::DatatypeFacts::of(datatype),
+                );
             }
             for class in &package.classes {
                 // Imported schemas lower to nominal feature-less classes in
@@ -159,7 +157,7 @@ impl<'a> MoxBridge<'a> {
                 });
             }
         }
-        self.datatype_formats = datatype_formats;
+        self.datatype_facts = datatype_facts;
     }
 
     /// Enum universe: enums bridge to codelist Schema nodes (issue #233) so
@@ -502,7 +500,7 @@ impl<'a> MoxBridge<'a> {
                 let Some(prop) = feature_property(
                     feature,
                     &class.name,
-                    &self.datatype_formats,
+                    &self.datatype_facts,
                     sole_identity,
                     &mut self.stats,
                 ) else {

@@ -218,6 +218,26 @@ fn init_domains_toml_has_no_entities_key() {
     );
 }
 
+/// Issue #895: every graph-binary invocation in an init-rendered file runs a
+/// release build (debug cold ingest is ~40-50x slower).
+fn assert_graph_invocations_are_release(text: &str, graph_binary: &str, what: &str) {
+    let needle = format!("-p {graph_binary}");
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("cargo run") && l.contains(&needle))
+        .collect();
+    assert!(
+        !lines.is_empty(),
+        "{what} must invoke {graph_binary}:\n{text}"
+    );
+    for line in lines {
+        assert!(
+            line.contains("cargo run --release -p"),
+            "{what}: graph-binary invocation must build in release (#895): {line}"
+        );
+    }
+}
+
 /// The generated wrapper + justfile must be mox-first: Run/Classify/Doctor
 /// take --mox-files and no longer default --schemas/--classifier.
 #[test]
@@ -253,6 +273,7 @@ fn init_wrapper_and_justfile_are_mox_first() {
         justfile.contains("Regenerate code from your .mox model"),
         "justfile generate comment must reference the .mox model:\n{justfile}"
     );
+    assert_graph_invocations_are_release(&justfile, "demo-app-graph", "justfile");
 
     // CI workflow is mox-first too (issue #346): --mox-files per domain, no
     // rosetta flags, and the plain postgres service (byte-identical to the
@@ -270,6 +291,7 @@ fn init_wrapper_and_justfile_are_mox_first() {
         !ci.contains("APP_DATABASE_URL"),
         "mox-first ci.yml keeps its historical shape (no APP_DATABASE_URL):\n{ci}"
     );
+    assert_graph_invocations_are_release(&ci, "demo-app-graph", "ci.yml");
 
     let domains_toml = fs::read_to_string(project.join("domains.toml")).unwrap();
     assert!(
@@ -646,6 +668,87 @@ generators = ["ddl"]
     );
     let err = doctor("per_key").expect_err("per_key is reserved (issue #635 slice 2)");
     assert!(err.to_string().contains("1 hard check(s) failed"), "{err}");
+}
+
+/// Issue #897: a profile still listing the retired `ui-shell` gets exactly one
+/// doctor WARN naming it (the generator no longer runs), and neither the
+/// init-scaffolded nor the repo's shipped profiles list a retired generator.
+#[test]
+fn doctor_warns_on_retired_generators_and_shipped_profiles_list_none() {
+    let doctor = |ui_generators: &str| {
+        let dir = TempDir::new().unwrap();
+        cmd_init(&init_args(dir.path(), "demo-app", Some(repo_root()), false)).unwrap();
+        let project = dir.path().join("demo-app");
+        fs::write(
+            project.join("profiles.toml"),
+            format!(
+                r#"[profiles.default.meta]
+name = "demo-app"
+version = "0.1.0"
+description = ""
+
+[profiles.default.api]
+generators = ["ddl"]
+
+[profiles.default.ui]
+generators = [{ui_generators}]
+"#
+            ),
+        )
+        .unwrap();
+        let resolved =
+            load_and_resolve_profile(&project.join("profiles.toml"), "default", None).unwrap();
+        let retired = codegraph::init::retired_generators::retired_generators(&resolved);
+        let report = cmd_doctor(&DoctorArgs {
+            config: project.join("domains.toml"),
+            schemas: None,
+            classifier: None,
+            profiles_config: Some(project.join("profiles.toml")),
+            mox_files: vec![project.join("model/common.mox")],
+            rosetta_files: vec![],
+            ddd_files: vec![],
+            evt_files: vec![],
+            deploy_files: vec![],
+            ifml_files: vec![],
+            extension_points: None,
+            fail_on_findings: false,
+            graph_artifact: None,
+            emit_graph: None,
+            graph_reachability: vec![],
+        })
+        .unwrap();
+        (retired, report.soft_warnings)
+    };
+    let (retired, with_shell) = doctor(r#""ui_page", "ui-shell""#);
+    assert_eq!(retired.len(), 1, "{retired:?}");
+    assert_eq!(retired[0].generator, "ui-shell");
+    assert_eq!(retired[0].section, "ui");
+    assert!(retired[0].reason.contains("(app)"), "{:?}", retired[0]);
+    let (none, without_shell) = doctor(r#""ui_page""#);
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(
+        with_shell,
+        without_shell + 1,
+        "the retired generator adds exactly one soft warning"
+    );
+
+    // The init scaffold and the repo's shipped profiles list none.
+    let dir = TempDir::new().unwrap();
+    cmd_init(&init_args(dir.path(), "demo-app", Some(repo_root()), false)).unwrap();
+    let scaffolded =
+        load_and_resolve_profile(&dir.path().join("demo-app/profiles.toml"), "default", None)
+            .unwrap();
+    assert!(codegraph::init::retired_generators::retired_generators(&scaffolded).is_empty());
+    let shipped = repo_root().join("profiles.toml");
+    let raw = fs::read_to_string(&shipped).unwrap();
+    for (name, _) in codegraph::profile::RETIRED_GENERATORS {
+        let quoted = format!("\"{name}\"");
+        let quoted_snake = format!("\"{}\"", name.replace('-', "_"));
+        assert!(
+            !raw.contains(&quoted) && !raw.contains(&quoted_snake),
+            "shipped profiles.toml lists the retired generator {name}"
+        );
+    }
 }
 
 /// A schemas directory that exists but is empty is still a misconfiguration
@@ -1296,6 +1399,14 @@ fn init_rosetta_scaffolds_expected_tree() {
         "justfile recipes must pass --rosetta-files per domain:\n{justfile}"
     );
     assert!(!justfile.contains("--mox-files"), "{justfile}");
+    let graph_binary = format!(
+        "{}-graph",
+        project
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+    );
+    assert_graph_invocations_are_release(&justfile, &graph_binary, "rosetta justfile");
 
     // Ops manifest seeds rosetta_files and loads via OpsConfig::load.
     let manifest_raw = fs::read_to_string(project.join("codegraph-ops.toml")).unwrap();

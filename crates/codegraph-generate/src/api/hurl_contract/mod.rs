@@ -6,8 +6,10 @@
 //! Emission contract (pinned byte-for-byte by
 //! `crates/codegraph/tests/hurl_contract_tests.rs`):
 //!
-//! - one file per entity, `{nn:02}_{domain}_{module}.hurl`, numbered from 10
-//!   in generation order (domain rank, then dependency-aware title order) —
+//! - one file per entity, `20_{domain}_{module}.hurl` — a CONSTANT prefix
+//!   (issue #899: a positional number shifted every later file whenever an
+//!   entity was added, silently re-targeting `[hurl].skip` entries; each
+//!   contract is self-contained, so lexical order is cosmetic) —
 //!   LIST envelope asserts, CREATE 201 with a `data.id` capture, required FK
 //!   parents created first via preceding POSTs with their own captures,
 //!   GET-by-id field echo, zero-uuid 404, PUT roundtrip + GET verify,
@@ -62,9 +64,13 @@ pub const ISOLATION_FILE: &str = "08_rls_isolation.hurl";
 pub const ORG_ID_A: &str = "00000000-0000-0000-0000-000000000001";
 pub const ORG_ID_B: &str = "00000000-0000-0000-0000-000000000002";
 
-/// Per-entity contract files number from 10 (slots 01/03/04/08 are the
-/// fixed authn/authz convention).
-const ENTITY_NN_BASE: usize = 10;
+/// The prefix every per-entity contract file carries (slots 01/03/04/08 are
+/// the fixed authn/authz convention, 09 media, 10-17 the band consumers'
+/// hand-authored contracts use (the workers default skips name it), 70+
+/// cases, 90+ hand-authored gate probes). Constant, never positional (issue
+/// #899): a contract's file name must not change when a sibling entity is
+/// added anywhere in the model.
+const ENTITY_NN: &str = "20";
 
 pub struct HurlContractGenerator {
     output_dir: PathBuf,
@@ -299,10 +305,10 @@ impl DomainGenerator for HurlContractGenerator {
             return Ok(vec![]);
         }
 
-        // Global generation order drives the deterministic numbering and the
-        // auth-suite anchor (first entity of the first domain). Only
-        // entities number and anchor: codelists expose routes but are
-        // seed-data tables, not API contract surface.
+        // Global generation order drives the auth-suite anchor (first entity
+        // of the first domain). Only entities get contracts and anchor:
+        // codelists expose routes but are seed-data tables, not API contract
+        // surface.
         let order = compute_generation_order(db, config).await?;
         let mut entity_order: Vec<(String, String)> = Vec::with_capacity(order.len());
         for entry in &order {
@@ -314,11 +320,8 @@ impl DomainGenerator for HurlContractGenerator {
                 entity_order.push((entry.schema_title.clone(), entry.domain.clone()));
             }
         }
-        let number_of = |title: &str, dom: &str| -> Option<usize> {
-            entity_order
-                .iter()
-                .position(|(t, d)| t == title && d == dom)
-        };
+        let is_contract_entity =
+            |title: &str, dom: &str| entity_order.iter().any(|(t, d)| t == title && d == dom);
 
         // The auth-suite anchor: the first ROOT entity in generation order
         // (children's routes nest under a parent, so top-level auth-suite
@@ -349,10 +352,10 @@ impl DomainGenerator for HurlContractGenerator {
             if schema.pg_table_name.is_empty() {
                 continue;
             }
-            let Some(idx) = number_of(title, domain) else {
+            if !is_contract_entity(title, domain) {
                 continue;
-            };
-            let nn = format!("{:02}", ENTITY_NN_BASE + idx);
+            }
+            let nn = ENTITY_NN.to_string();
 
             let contract = build_entity_contract(
                 db,
