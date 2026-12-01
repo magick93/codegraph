@@ -20,7 +20,7 @@ rust_decimal = { version = "1", features = ["serde-with-str"] }
 uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11.3"
 
 [dev-dependencies]
 codegraph-core = { path = "../codegraph-core", features = ["test-fixtures"] }
