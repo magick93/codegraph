@@ -141,6 +141,7 @@ async fn run(root: &Path) -> Result<PathBuf, String> {
         rosetta_files: &[],
         ddd_files: &[root.join("support.ddd")],
         evt_files: &[],
+        actor_files: &[],
         deploy_files: &[root.join("support.deploy")],
         ifml_framework: &[],
         ifml_components: None,
