@@ -3652,87 +3652,144 @@ roles / agent keys get actor types at all.
 - **Spans**: one `case.plan_item.transition` span (fields: case, instance,
   item, transition, sequence, actor) per `PlanItem*` /
   `DiscretionaryItemPlanned` record a COMMITTED save appended
-  (`repository.tera::trace_transitions`, after the commit) — over the app's
-  existing `tracing` → `tracing-opentelemetry` layer. The dispatcher runs
-  each task under a `case.operation` or `case.decision` span
-  (`dispatch.tera::task_span`, `.instrument`), and every blocking engine call
-  (`settle_task`, `start_case`, `apply_case`, the routes' `blocking`) enters
-  the caller's span, so a transition is the CHILD of the op/decision span
-  (or the request span) that caused it. Linking is parent/child; a cross-run
-  OTel span link (the launching request → the later dispatch) is deferred.
+  (`repository_trace.tera::trace_transitions`) — over the app's existing
+  `tracing` → `tracing-opentelemetry` layer. The dispatcher runs each task
+  under a `case.operation` or `case.decision` span (`dispatch_audit.tera::
+  task_span`, `.instrument`), and every blocking engine call (`settle_task`,
+  `start_case`, `apply_case`, the routes' `blocking`) enters the caller's
+  span, so a transition is the CHILD of the op/decision span (or the request
+  span) that caused it. A cross-run OTel span LINK (the launching request →
+  the later dispatch) is deferred.
 - **History rows**: `platform.case_audit` (024400) records what the engine
   history does not carry — `decision_outcome` (the evaluated outputs or the
-  failure), `task_outcome` (an operation task's settled completion/fault)
-  and `error` (retry / unknown outcome / settle retry / abandoned), each
-  with its plan item and the attributed principal (launcher, else
-  `system`); written best-effort by the dispatcher (`outbox::record_audit`,
-  tenant-scoped, RLS). Sentry evaluations that FIRE are engine history
-  (`SentrySatisfied`). The C2 history route now answers
+  failure), `task_outcome` (an operation task's settled completion/fault;
+  a fault message is truncated to 200 chars and is the operation's own
+  envelope message) and `error` (retry / unknown outcome / settle retry /
+  abandoned) as a CLASSIFIED `code` plus a FIXED message — the raw reason (a
+  store error can carry SQL detail) goes to the logs only, never to a
+  ReadHistory reader. Each row carries its plan item and the attributed
+  principal (launcher, else `system`); written best-effort by the dispatcher
+  (`outbox::record_audit`, tenant-scoped, RLS). Sentry evaluations that FIRE
+  are engine history (`SentrySatisfied`). The C2 history route answers
   `{ data: [...], audit: [...] }` (`case_audit_on`, the same gate).
-- **Admin endpoints** (gated by the `CaseAdmin` capability through B5's
-  Cedar seam — `authz::authorize_admin`, a `Cases::Action::"admin"` permit on
-  `Cases::Admin::"case-runtime"` in `case_policies.cedar`: the org `owner`
-  role, or an actor-policy grant of `CaseAdmin`; bypass-mode API keys pass
-  like every gate): `GET /cases/admin/stuck?idle_secs=N` (Active instances
-  idle ≥ N s — default 3600 — or carrying a faulted dispatch, with their
-  pinned version and dispatch counts) and
+  **Retention is a recorded deferral** (the table grows with the
+  dispatcher's activity; no sweep yet).
+- **Admin endpoints**: `GET /cases/admin/stuck?idle_secs=N` (Active
+  instances idle ≥ N s — default 3600, `0..=31536000` else 400 — or carrying
+  a faulted dispatch, with their pinned version and dispatch counts) and
   `GET /cases/admin/{case}/{id}/sentries/{sentry}` (the sentry of the
-  instance's PINNED definition: on-parts, `if` part, guarded items + states,
-  watched items + states, every `SentrySatisfied` row; unknown sentry 404).
-  Registered in both OpenAPI documents; the hurl contract gains admin legs
-  (200 when API keys hold `CaseAdmin`, the deterministic 403 in agent mode
-  without a grant, omitted with a note for a conditional grant).
+  instance's PINNED definition — the id must be an identifier, it is a
+  JSON-pointer segment; on-parts, `if` part, guarded items + states, watched
+  items + states, every `SentrySatisfied` row; unknown sentry 404). Design
+  decisions, deliberate:
+  - **The gate** is the `CaseAdmin` capability through B5's Cedar seam
+    (`authz::authorize_admin`, a `Cases::Action::"admin"` permit on
+    `Cases::Admin::"case-runtime"` in `case_policies.cedar`): held through an
+    actor-policy grant of `CaseAdmin`, OR by the organization `owner` role —
+    the owner default is a HARDCODED `context.role == "owner"` condition in
+    the generated permit (not a generated actor grant; overriding it means a
+    template override of `cedar.rs::admin_policy`'s output). Recorded as a
+    follow-up: express the owner default as an overridable default grant.
+  - **Bypass-mode API keys pass** the admin gate, like every case gate
+    (`api_key_mode = "bypass"`; RLS still scopes the reads).
+  - **Sentry inspection overrides per-instance ReadHistory**: a `CaseAdmin`
+    holder inspects any instance of the organization, including its fired
+    sentry history, without taking part in the case. Intended.
+  - Registered in both OpenAPI documents; the hurl contract gains admin legs
+    (200 when API keys hold `CaseAdmin`, the deterministic 403 in agent mode
+    without a grant, omitted with a note for a conditional grant).
 
 ### Case versioning (issue #881, epic #872 C9)
 
-- **One engine per deployed version**: `cases.lock.json`, committed beside
-  the generated output root, records every deployed definition per case
-  (`version` as written, the FNV-1a `hash`, the phero-ir `case_def`, the
-  engine `definition`), oldest first. The generator embeds EVERY version
-  (`definitions/{case}.json` = latest, `{case}_{hash}.json` = older);
-  `EmbeddedDefinition` gains `release`/`latest`; `CaseRuntime` keys engines
-  by (case, hash). New instances start on the latest and the repository
-  pins `definition_version` at insert (from the runtime registry, no SQL
-  lookup); `apply_case`, the routes (`CaseStore::pinned_version`, default
-  `None` = latest for in-memory stores), the settle paths and the events
-  consumer all act through the PINNED version's engine — an unknown pin is
-  a named `UnknownVersion` error, never a silent fallback.
-- **Schema**: `024400_case_versioning_audit.sql` (024000 frozen) re-keys
-  `platform.case_definition` by `(name, version, hash)` (a pre-#881 row is
-  backfilled `hash = version`), so every deployed version keeps its row
-  (`ON CONFLICT DO NOTHING`).
+- **The lock lives beside `domains.toml`** (the init scaffold's project
+  root), NOT in the generated tree: `cases.lock.json` survives a fresh
+  clone, `testkit clean` and the gates' tree wipes, and must be COMMITTED.
+  Per case it records every deployed definition — `version` as written, the
+  definition `hash`, the phero-ir `case_def`, the engine `definition`, the
+  graph `node` mirror and a `checksum` over definition + case_def + node (a
+  hand edit of any of them is refused). **Lifecycle**: one entry is appended
+  per NEWLY deployed hash; a regeneration that lands on a hash the lock
+  already holds is a REVERT (no new entry — that entry becomes the latest
+  again); pruning an entry is a manual edit, safe ONLY once no instance pins
+  it (`SELECT DISTINCT definition_version FROM platform.case_instance`).
+  Removing a case (even every case) while the lock pins it is refused (CV1).
+  The run path WARNs when the output already carries a case plane but no
+  lock is found; `codegraph doctor --ddd-files` WARNs on owned cases with no
+  lock while `generated/` holds a case plane (INFO before the first
+  generation).
+- **Every surface is pinned, not only the engine** (review H2): each OLDER
+  deployed definition's static surfaces — authz specs, Cedar resources and
+  performer permits, executor `TASK_BINDINGS` — are planned by the SAME
+  planners from its locked `CaseNode`, under the surface key
+  `{case}:{hash}` (`versions::versioned_models`); aggregate `TRIGGERS` and
+  emissions are the UNION over the versions (real names, deduplicated).
+  `EmbeddedDefinition` carries `release`/`latest`/`surface`; engines are
+  keyed (case, hash) and each version's task executors register its own
+  bindings. Routes (read/history/item actions/discretionary/worklist/audit),
+  the dispatcher (`DispatchRow.surface` from the pin), the settles and the
+  events consumer all select by the instance's pin. Pins resolve STRICTLY
+  (`pinned_definition`): a store recording no pin for a case with several
+  deployed versions is `Unpinned`, a pin no embedded version carries is
+  `UnknownVersion` — both a named 409 at the routes, a permanent fault of the
+  dispatch row (never retried), a dead-letter in the events consumer. Stores
+  record pins at start (`CaseStore::record_pin`; Postgres pins at insert).
+  An older version whose operation or decision no longer binds is a named
+  pre-generation refusal (`cases::versioned_refusals`, run by the driver).
+  **For the B6 timer worker**: resolve an instance's definition with
+  `CaseRuntime::pinned_version` + `cases::pinned_definition` and drive its
+  engine with `executing_engine_at(case, Some(definition.version), …)`.
+- **Schema**: `024400_case_versioning_audit.sql` (024000 frozen; B6 owns
+  024300) re-keys `platform.case_definition` by `(name, version, hash)`
+  ONCE (a `pg_constraint` guard keeps a re-apply from dropping and re-adding
+  the key under ACCESS EXCLUSIVE); a pre-B7 row is backfilled `hash = <its
+  hash>, version = ''` — a new insert's shape for a definition with no known
+  release. **Rolling deploys**: a pre-B7 binary upserts `ON CONFLICT (name)`,
+  which matches no unique index any more, so its `start_case` fails until its
+  pods cycle (existing instances keep working) — cycle every pod before
+  starting cases.
 - **Classification** (`cases/versions.rs`): a changed case runs the
   upstream `phero_backend_cmmn::compat::{classify, check_versions}` against
   the lock's latest. CV6/CV7 version-rule violations, a BREAKING change with
   no `[[cases.migrations]] case/from/to` declaration in `domains.toml`
-  (`codegraph_config::CasesConfig`), a case removed while the lock pins it,
-  a declaration naming no deployed version, and a hand-edited lock (hash ≠
-  definition) are named refusals — run by the driver BEFORE any tree is
-  written (`case_version_refusals`, monolith only) and again by the
-  generator. The report glue is copied from the upstream CLI
+  (`codegraph_config::CasesConfig`), a declaration naming no deployed
+  version, and two DIFFERENT declarations colliding on one hook stem are
+  named refusals (identical declarations collapse); several deployed hashes
+  under one release label WARN (a migration from/to it binds the LATEST of
+  them). The report glue is copied from the upstream CLI
   (`phero-cli/src/commands/artifact.rs::report_compatibility` @ 4168a7a,
-  private there). An unchanged hash refreshes the latest entry's label only.
-- **Migration hooks**: each declared migration scaffolds a WRITE-ONCE
-  `src/cases/migrations/{case}_{from}_{to}.rs` (an `ITEM_MAP` of kept →
-  itself / removed → dropped, the classified changes in its doc, `migrate`
-  over `remap_plan_items`); the regenerated `migrations/mod.rs` registry
-  (`MIGRATIONS`, `hook(case, from_version)`) is declared only when a
-  migration exists. `GRAPH_FORMAT_VERSION` 21 → 22 (`CaseNode.case_def_json`).
+  private there).
+- **Migration hooks**: each declared migration's hook SOURCE lives beside
+  the lock (`case_migrations/{case}_{from}_{to}.rs`, scaffolded ONCE: an
+  `ITEM_MAP` of kept → itself / removed → dropped, the classified changes in
+  its doc, `migrate` over `remap_plan_items`) and is copied verbatim into
+  `src/cases/migrations/` on every run (the `[events] handlers` precedent);
+  the regenerated `migrations/mod.rs` registry (`MIGRATIONS`,
+  `hook(case, from_version)`) is declared only when a migration exists.
+  `GRAPH_FORMAT_VERSION` 21 → 22 (`CaseNode.case_def_json`).
 - **Gates**: `cargo test -p codegraph-generate --lib -- cases::` (versions
-  KATs, the admin Cedar policy, hurl admin legs, the re-pinned B1 hashes +
-  the 024400 pin) · `--test case_versioning_tests` (driver: CV6 refusal
-  writes nothing, undeclared major refused naming the declaration, declared
-  → both versions + lock + hook, hand edit survives) ·
-  `--test case_runtime_compile_tests` (scratch crate: TWO generations over
-  one output; `tests/case_versions.rs` runs v1 and v2 side by side, the
-  declared hook mapped onto v2, routes acting through the pin, the admin
-  endpoints' 200/403/404) · `--test artifact_kit_tests`.
+  KATs incl. revert, tamper over case_def, dedupe/collision, label warning;
+  the admin Cedar policy; hurl admin legs; the re-pinned B1 hashes + the
+  024400 pin) · `--test case_versioning_tests` (driver: CV6 refusal writes
+  nothing, undeclared major refused naming the declaration, declared → both
+  versions + lock beside domains.toml + hook source; a WIPED output tree
+  regenerates with the lock and the hand-edited hook intact; the doctor lock
+  check) · `--test case_runtime_compile_tests` (scratch crate: two
+  generations over one output, v2 a BREAKING rename; `tests/case_versions.rs`
+  — v1/v2 side by side, the declared hook, the admin endpoints, and a pinned
+  v1 instance completing its v2-removed human task through the route + the
+  worklist and its v2-renamed service task through the v1 binding + launch +
+  settle; an unpinned multi-version instance is a 409) · `--test
+  case_versioning_runtime_tests -- --ignored` (live Postgres: 024400 over the
+  pre-B7 band + re-apply, the key + backfill + run-once guard, two versions
+  coexisting, pins surviving the CAS update, `case_audit` tenant RLS, the
+  EMITTED stuck-cases read; CI `test-ops-integration` + `just
+  ops-case-versioning`) · `--test artifact_kit_tests`.
 - **Upstream gaps**: make the `artifact check --against` glue public in
   `phero_backend_cmmn::compat`; cmmn-rs exposes no trace of UNSATISFIED
   sentry evaluations (only `SentrySatisfied` history), so "every sentry
   evaluation" is the fired subset. **Deferred**: an admin route that applies
-  a migration hook and re-pins a stored instance; the live Postgres gate for
-  the audit/admin SQL (emission + compile pinned).
+  a migration hook and re-pins a stored instance; audit retention; an OTel
+  span link across the outbox hop.
 - **Template fragments** (the 500-line template budget): the grown case
   templates include `cases/runtime/settle_dispatch.tera` (mod.tera's settle
   + outbox methods), `cases/repository_trace.tera`, `cases/dispatch_audit.tera`
