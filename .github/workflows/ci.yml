@@ -182,7 +182,7 @@ jobs:
       - name: Install hurl (service-ops live gates)
         run: |
           HURL_VERSION=8.1.0
-          curl --silent --location --remote-name \
+          curl --silent --show-error --fail --location --retry 5 --retry-all-errors --remote-name \
             "https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}/hurl_${HURL_VERSION}_amd64.deb"
           scripts/ci/apt-install.sh "./hurl_${HURL_VERSION}_amd64.deb"
           hurl --version
