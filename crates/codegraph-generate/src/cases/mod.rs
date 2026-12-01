@@ -658,6 +658,14 @@ mod tests {
     /// post-commit `trace_transitions` spans, and the reads' `pinned_version`
     /// / `audit` / `stuck_cases`. The 024000 migration pin is untouched —
     /// both schema changes ship as `024400_case_versioning_audit.sql`.
+    ///
+    /// Re-pinned (module only) by the #881 review (H2 + LOW1): each
+    /// `EmbeddedDefinition` carries its static-surface key (`surface`),
+    /// `pinned_definition` resolves an instance's pin STRICTLY (the
+    /// `Unpinned` error replaces the silent latest fallback), the instance
+    /// paths (`apply_case`, the settles) run on the pinned definition, and the
+    /// task executors register the version's own bindings
+    /// (`with_task_executors(engine, name, surface, buffer)`).
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -715,8 +723,8 @@ mod tests {
         );
     }
 
-    const VERSIONING_MIGRATION_HASH: &str = "35105323d1d3e9ad";
-    const PRE_SPLIT_MODULE_HASH: &str = "3b182fb7dbfc58c0";
+    const VERSIONING_MIGRATION_HASH: &str = "82bdd261572ad3b3";
+    const PRE_SPLIT_MODULE_HASH: &str = "cf333b81ed1f6ebe";
     const PRE_SPLIT_REPOSITORY_HASH: &str = "40a7506bf4181b2e";
     const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

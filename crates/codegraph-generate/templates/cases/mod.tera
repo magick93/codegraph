@@ -54,6 +54,10 @@ pub struct EmbeddedDefinition {
     /// The case's LATEST deployed definition: new instances start on it.
     /// Every other version stays embedded for the instances pinned to it.
     pub latest: bool,
+    /// The static-surface key the version's authz specs, Cedar resources
+    /// and task bindings are generated under: the case name for the latest,
+    /// `{case}:{hash}` for an older version (issue #881 review H2).
+    pub surface: &'static str,
     /// The engine-ready `CaseDefinition` JSON.
     pub definition_json: &'static str,
 }
@@ -66,6 +70,7 @@ pub const DEFINITIONS: &[EmbeddedDefinition] = &[
         version: "{{ entry.version }}",
         release: {% if entry.release %}Some("{{ entry.release }}"){% else %}None{% endif %},
         latest: {{ entry.latest }},
+        surface: "{{ entry.surface }}",
         definition_json: include_str!("definitions/{{ entry.file }}.json"),
     },
 {% endfor %}];
@@ -75,6 +80,46 @@ pub fn latest_definition(case: &str) -> Option<&'static EmbeddedDefinition> {
     DEFINITIONS
         .iter()
         .find(|definition| definition.name == case && definition.latest)
+}
+
+/// The definition an INSTANCE of `case` is served by, from its stored pin
+/// (issue #881): the pinned version, or — for a store recording no pin —
+/// the case's only deployed version. A missing pin for a case with several
+/// deployed versions is [`CaseRuntimeError::Unpinned`], never a silent
+/// fallback to the latest; a pin no embedded version carries is
+/// [`CaseRuntimeError::UnknownVersion`].
+pub fn pinned_definition(
+    case: &str,
+    pinned: Option<&str>,
+) -> Result<&'static EmbeddedDefinition, CaseRuntimeError> {
+    match pinned {
+        Some(version) => definition_at(case, version).ok_or_else(|| {
+            if latest_definition(case).is_some() {
+                CaseRuntimeError::UnknownVersion {
+                    case: case.to_string(),
+                    version: version.to_string(),
+                }
+            } else {
+                CaseRuntimeError::UnknownCase {
+                    case: case.to_string(),
+                    known: KNOWN_CASES,
+                }
+            }
+        }),
+        None => {
+            let deployed = DEFINITIONS.iter().filter(|d| d.name == case).count();
+            if deployed > 1 {
+                return Err(CaseRuntimeError::Unpinned {
+                    case: case.to_string(),
+                    deployed,
+                });
+            }
+            latest_definition(case).ok_or_else(|| CaseRuntimeError::UnknownCase {
+                case: case.to_string(),
+                known: KNOWN_CASES,
+            })
+        }
+    }
 }
 
 /// The deployed definition of `case` at `version` (its content hash).
@@ -113,6 +158,18 @@ pub enum CaseRuntimeError {
         case: String,
         /// The pinned version.
         version: String,
+    },
+    /// The store records no definition pin for an instance of a case with
+    /// several deployed versions (issue #881) — which engine and surface
+    /// serve it is unknowable.
+    #[error(
+        "case '{case}' has {deployed} deployed definition versions but the store records no pin for this instance"
+    )]
+    Unpinned {
+        /// The case name.
+        case: String,
+        /// How many versions are embedded.
+        deployed: usize,
     },
     /// The case is not embedded.
     #[error("case '{case}' is not embedded — one of: {known}")]
@@ -231,7 +288,12 @@ impl CaseRuntime {
                 case: case.to_string(),
                 known: KNOWN_CASES,
             })?;
-        Ok(executor::with_task_executors(engine.clone(), definition.name, buffer))
+        Ok(executor::with_task_executors(
+            engine.clone(),
+            definition.name,
+            definition.surface,
+            buffer,
+        ))
     }
 
     /// The definition version a stored instance is pinned to (`None` = no
@@ -372,7 +434,8 @@ impl CaseRuntime {
     ) -> Result<CaseUpdate, CaseRuntimeError> {
         // The instance runs on the definition it is pinned to (issue #881).
         let pinned = self.pinned_version(organization_id, &case_id).await?;
-        let (service, _definition) = self.service(case, pinned.as_deref(), organization_id)?;
+        let definition = pinned_definition(case, pinned.as_deref())?;
+        let (service, _definition) = self.service(case, Some(definition.version), organization_id)?;
         let span = tracing::Span::current();
         let outcome = tokio::task::spawn_blocking(move || {
             let _entered = span.enter();

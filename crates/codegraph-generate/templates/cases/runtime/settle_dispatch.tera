@@ -10,7 +10,10 @@
         instance: &cmmn_core::ids::PlanItemInstanceId,
         outcome: impl Fn(&CaseInstance) -> executor::TaskOutcome,
     ) -> Result<executor::Settlement, CaseRuntimeError> {
-        let engine = self.executing_engine(case, Arc::clone(&buffer))?;
+        // An in-memory store records no pin: the case's only deployed
+        // version (several deployed versions = `Unpinned`, never the latest).
+        let definition = pinned_definition(case, None)?;
+        let engine = self.executing_engine_at(case, Some(definition.version), Arc::clone(&buffer))?;
         executor::settle_retrying(
             &engine,
             repository,
@@ -46,7 +49,8 @@
             .transpose()
             .map_err(|error| CaseRuntimeError::Store(error.to_string()))?
             .flatten();
-        let engine = self.executing_engine_at(case, pinned.as_deref(), Arc::clone(&buffer))?;
+        let definition = pinned_definition(case, pinned.as_deref())?;
+        let engine = self.executing_engine_at(case, Some(definition.version), Arc::clone(&buffer))?;
         let repository = store.executing_repository(
             organization_id,
             Some(dispatch::settle_stamp(launcher)),
@@ -78,7 +82,8 @@
         let buffer: Arc<executor::DispatchBuffer> = Arc::default();
         // The instance's pinned definition (issue #881).
         let pinned = self.pinned_version(organization_id, &case_id).await?;
-        let engine = self.executing_engine_at(case, pinned.as_deref(), Arc::clone(&buffer))?;
+        let definition = pinned_definition(case, pinned.as_deref())?;
+        let engine = self.executing_engine_at(case, Some(definition.version), Arc::clone(&buffer))?;
         // Stamped with the task's launcher (#875 review H2): tasks this
         // settle activates inherit it.
         let repository = store::CaseStore::executing_repository(

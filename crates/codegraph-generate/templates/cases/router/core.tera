@@ -66,6 +66,19 @@ impl CaseContext<'_> {
             Err(_) => Ok(None),
         }
     }
+
+    /// The static-surface key a stored instance is served under (issue #881
+    /// review H2): its PINNED definition's — the latest keeps the bare case
+    /// name, an older one `{case}:{hash}` — so a pinned instance keeps its
+    /// own items, performers, task bindings and Cedar resources. A store
+    /// that records no pin for a case with several deployed versions is a
+    /// named error, never a silent fallback to the latest.
+    fn surface(&self, case: &str, instance: &CaseInstance) -> Result<&'static str, AppError> {
+        let pinned = self.pinned(instance)?;
+        super::pinned_definition(case, pinned.as_deref())
+            .map(|definition| definition.surface)
+            .map_err(runtime_error)
+    }
 }
 
 {% include "cases/router/errors.tera" %}
@@ -108,6 +121,7 @@ fn item_instance(
 }
 
 fn view(ctx: &CaseContext<'_>, case: &str, instance: &CaseInstance) -> Result<CaseView, AppError> {
+    let key = ctx.surface(case, instance)?;
     let claims = match Uuid::parse_str(&instance.id.0) {
         Ok(id) => ctx
             .store
@@ -119,7 +133,7 @@ fn view(ctx: &CaseContext<'_>, case: &str, instance: &CaseInstance) -> Result<Ca
         .plan_items
         .values()
         .map(|plan_item| {
-            let spec = authz::item_spec(case, &plan_item.definition_id.0);
+            let spec = authz::item_spec(key, &plan_item.definition_id.0);
             CaseItemView {
                 item: plan_item.definition_id.0.clone(),
                 instance_id: plan_item.id.0.clone(),
@@ -221,6 +235,11 @@ pub fn start_case_on(ctx: &CaseContext<'_>, case: &str, body: &[u8]) -> Result<C
             .map_err(engine_error)?;
     }
     repository.save(&instance, None).map_err(repo_error)?;
+    let id = Uuid::parse_str(&instance.id.0)
+        .map_err(|error| AppError::internal(format!("case id: {error}")))?;
+    ctx.store
+        .record_pin(ctx.info.organization_id, id, definition.version)
+        .map_err(repo_error)?;
     view(ctx, case, &instance)
 }
 
@@ -228,8 +247,9 @@ pub fn start_case_on(ctx: &CaseContext<'_>, case: &str, body: &[u8]) -> Result<C
 pub fn read_case_on(ctx: &CaseContext<'_>, case: &str, id: Uuid) -> Result<CaseView, AppError> {
     authz::targets(CaseVerb::ReadCase, case, None)?;
     let instance = load(ctx, case, id)?;
-    let facts = instance_facts(ctx, case, id, &instance, false)?;
-    authz::authorize(CaseVerb::ReadCase, case, None, ctx.info, &facts)?;
+    let key = ctx.surface(case, &instance)?;
+    let facts = instance_facts(ctx, key, id, &instance, false)?;
+    authz::authorize(CaseVerb::ReadCase, key, None, ctx.info, &facts)?;
     view(ctx, case, &instance)
 }
 
@@ -241,8 +261,9 @@ pub fn case_history_on(
 ) -> Result<Vec<CaseHistoryEntry>, AppError> {
     authz::targets(CaseVerb::ReadHistory, case, None)?;
     let instance = load(ctx, case, id)?;
-    let facts = instance_facts(ctx, case, id, &instance, false)?;
-    authz::authorize(CaseVerb::ReadHistory, case, None, ctx.info, &facts)?;
+    let key = ctx.surface(case, &instance)?;
+    let facts = instance_facts(ctx, key, id, &instance, false)?;
+    authz::authorize(CaseVerb::ReadHistory, key, None, ctx.info, &facts)?;
     Ok(ctx
         .store
         .history(ctx.info.organization_id, id)
@@ -264,7 +285,7 @@ pub fn case_history_on(
 pub fn worklist_on(ctx: &CaseContext<'_>) -> Result<Vec<WorkItemView>, AppError> {
     // The Cedar facts per instance (case file + this session's completed
     // capabilities), read once per instance the worklist touches.
-    let mut facts: BTreeMap<Uuid, Option<CaseFacts>> = BTreeMap::new();
+    let mut facts: BTreeMap<Uuid, Option<(&'static str, CaseFacts)>> = BTreeMap::new();
     let rows = ctx
         .store
         .worklist(ctx.info.organization_id)
@@ -278,14 +299,12 @@ pub fn worklist_on(ctx: &CaseContext<'_>) -> Result<Vec<WorkItemView>, AppError>
             .repository(ctx.info.organization_id, None)
             .load(&CaseId::new(row.instance_id.to_string()))
             .map_err(repo_error)?;
+        // Each instance is served by its PINNED definition's surface.
         let entry = match loaded {
-            Some(instance) => Some(instance_facts(
-                ctx,
-                &row.case_name,
-                row.instance_id,
-                &instance,
-                true,
-            )?),
+            Some(instance) => {
+                let key = ctx.surface(&row.case_name, &instance)?;
+                Some((key, instance_facts(ctx, key, row.instance_id, &instance, true)?))
+            }
             None => None,
         };
         facts.insert(row.instance_id, entry);
@@ -293,12 +312,12 @@ pub fn worklist_on(ctx: &CaseContext<'_>) -> Result<Vec<WorkItemView>, AppError>
     Ok(rows
         .into_iter()
         .filter_map(|row| {
-            let spec = authz::item_spec(&row.case_name, &row.item)?;
-            let instance_facts = facts.get(&row.instance_id).cloned().flatten()?;
+            let (key, instance_facts) = facts.get(&row.instance_id).cloned().flatten()?;
+            let spec = authz::item_spec(key, &row.item)?;
             let admitted = spec.human
                 && authz::authorize(
                     CaseVerb::Complete,
-                    &row.case_name,
+                    key,
                     Some(&row.item),
                     ctx.info,
                     &instance_facts,
@@ -338,13 +357,19 @@ pub fn item_action_on(
             )));
         }
     };
-    authz::targets(verb, case, Some(item))?;
+    if authz::case_spec(case).is_none() {
+        return Err(AppError::not_found(format!("case `{case}` is not embedded")));
+    }
     let instance = load(ctx, case, id)?;
+    // The item and its gate come from the instance's PINNED definition
+    // (issue #881 review H2): an item a newer version removed still serves.
+    let key = ctx.surface(case, &instance)?;
+    authz::targets(verb, key, Some(item))?;
     // The gate reads the instance (the case file as the bound record) and
     // its history (per-instance separation of duties, issue #877).
-    let facts = instance_facts(ctx, case, id, &instance, true)?;
-    authz::authorize(verb, case, Some(item), ctx.info, &facts)?;
-    let spec = authz::item_spec(case, item)
+    let facts = instance_facts(ctx, key, id, &instance, true)?;
+    authz::authorize(verb, key, Some(item), ctx.info, &facts)?;
+    let spec = authz::item_spec(key, item)
         .ok_or_else(|| AppError::not_found(format!("case `{case}` declares no `{item}`")))?;
     // An automated (service/decision) task is completed or faulted by its
     // executor alone (issue #875): a manual complete would skip the bound
@@ -352,7 +377,7 @@ pub fn item_action_on(
     if matches!(verb, CaseVerb::Complete | CaseVerb::Terminate)
         && super::executor::TASK_BINDINGS
             .iter()
-            .any(|binding| binding.case == case && binding.item == item)
+            .any(|binding| binding.case == key && binding.item == item)
     {
         return Err(AppError::conflict(format!(
             "plan item `{item}` is an automated task — its executor completes or faults              it; `{action}` is refused through the case API"
@@ -422,11 +447,15 @@ pub fn plan_discretionary_on(
     id: Uuid,
     item: &str,
 ) -> Result<CaseView, AppError> {
-    authz::targets(CaseVerb::Plan, case, Some(item))?;
+    if authz::case_spec(case).is_none() {
+        return Err(AppError::not_found(format!("case `{case}` is not embedded")));
+    }
     let instance = load(ctx, case, id)?;
-    let facts = instance_facts(ctx, case, id, &instance, true)?;
-    authz::authorize(CaseVerb::Plan, case, Some(item), ctx.info, &facts)?;
-    let spec = authz::item_spec(case, item)
+    let key = ctx.surface(case, &instance)?;
+    authz::targets(CaseVerb::Plan, key, Some(item))?;
+    let facts = instance_facts(ctx, key, id, &instance, true)?;
+    authz::authorize(CaseVerb::Plan, key, Some(item), ctx.info, &facts)?;
+    let spec = authz::item_spec(key, item)
         .ok_or_else(|| AppError::not_found(format!("case `{case}` declares no `{item}`")))?;
     if !spec.discretionary {
         return Err(AppError::not_found(format!(

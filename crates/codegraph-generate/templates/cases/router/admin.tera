@@ -8,8 +8,9 @@ pub fn case_audit_on(
 ) -> Result<Vec<CaseAuditEntry>, AppError> {
     authz::targets(CaseVerb::ReadHistory, case, None)?;
     let instance = load(ctx, case, id)?;
-    let facts = instance_facts(ctx, case, id, &instance, false)?;
-    authz::authorize(CaseVerb::ReadHistory, case, None, ctx.info, &facts)?;
+    let key = ctx.surface(case, &instance)?;
+    let facts = instance_facts(ctx, key, id, &instance, false)?;
+    authz::authorize(CaseVerb::ReadHistory, key, None, ctx.info, &facts)?;
     Ok(ctx
         .store
         .audit(ctx.info.organization_id, id)
@@ -28,6 +29,9 @@ pub fn case_audit_on(
 /// The default idle threshold of `GET /cases/admin/stuck`.
 pub const DEFAULT_STUCK_IDLE_SECS: i64 = 3600;
 
+/// The largest idle threshold `GET /cases/admin/stuck` accepts (a year).
+pub const MAX_STUCK_IDLE_SECS: i64 = 31_536_000;
+
 /// `GET /cases/admin/stuck` (issue #879): the organization's `Active` cases
 /// idle past `idle_secs` or carrying a faulted task — gated by the
 /// `CaseAdmin` capability through the Cedar case gate.
@@ -37,8 +41,10 @@ pub fn stuck_cases_on(
 ) -> Result<Vec<StuckCaseView>, AppError> {
     authz::authorize_admin(ctx.info)?;
     let idle = idle_secs.unwrap_or(DEFAULT_STUCK_IDLE_SECS);
-    if idle < 0 {
-        return Err(AppError::bad_request("idle_secs must not be negative"));
+    if !(0..=MAX_STUCK_IDLE_SECS).contains(&idle) {
+        return Err(AppError::bad_request(format!(
+            "idle_secs must be between 0 and {MAX_STUCK_IDLE_SECS}"
+        )));
     }
     Ok(ctx
         .store
@@ -71,6 +77,17 @@ pub fn inspect_sentry_on(
 ) -> Result<SentryInspection, AppError> {
     authz::authorize_admin(ctx.info)?;
     authz::targets(CaseVerb::ReadHistory, case, None)?;
+    // A sentry id is a JSON-pointer SEGMENT below: only identifier
+    // characters are accepted (no `/` or `~` escapes to smuggle a path).
+    if sentry.is_empty()
+        || !sentry
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(AppError::bad_request(format!(
+            "sentry `{sentry}` is not a sentry identifier"
+        )));
+    }
     let instance = load(ctx, case, id)?;
     let pinned = ctx.pinned(&instance)?;
     let definition = match pinned.as_deref() {

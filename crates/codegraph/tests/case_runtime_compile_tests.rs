@@ -102,10 +102,14 @@ fn emitted(output: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Generate the fixture app TWICE (issue #881): first with `CommercialLoan`
-/// at `version "1.0.0"`, then at `version "1.1.0"` with an added optional
-/// milestone and a declared 1.0.0 -> 1.1.0 migration, over the SAME output —
-/// the committed `cases.lock.json` the first run writes keeps v1 embedded
-/// beside v2. Returns the emitted `cases/` directory.
+/// at `version "1.0.0"`, then at `version "2.0.0"` — a BREAKING change:
+/// the human task `CreditAssessment` is renamed `CreditReview`, the service
+/// task `ScoreApplication` is renamed `ScoreLoan`, and an optional milestone
+/// `Funded` is added — with a declared 1.0.0 -> 2.0.0 migration, over the
+/// SAME output. The committed `cases.lock.json` the first run writes (beside
+/// `domains.toml`) keeps v1 embedded beside v2, with v1's own items,
+/// performers, task bindings and Cedar resources. Returns the emitted
+/// `cases/` directory.
 async fn emit_cases(root: &Path) -> PathBuf {
     case_runtime_support::patch_support_for_generation(root);
     let output = root.join("out");
@@ -122,16 +126,34 @@ async fn emit_cases(root: &Path) -> PathBuf {
         root.join("cases.lock.json").is_file(),
         "the first generation writes the lock"
     );
-    let v2 = v1.replace("version \"1.0.0\";", "version \"1.1.0\";").replace(
-        "        milestone AssessmentComplete {\n            entry on CreditAssessment.complete, ScoreApplication.complete;\n        }\n",
-        "        milestone AssessmentComplete {\n            entry on CreditAssessment.complete, ScoreApplication.complete;\n        }\n        milestone Funded {\n            entry on AssessmentComplete.occur;\n        }\n",
-    );
+    let v2 = v1
+        .replace("version \"1.0.0\";", "version \"2.0.0\";")
+        .replace("task CreditAssessment ", "task CreditReview ")
+        .replace("CreditAssessment.complete", "CreditReview.complete")
+        .replace("service ScoreApplication ", "service ScoreLoan ")
+        .replace("ScoreApplication.complete", "ScoreLoan.complete")
+        .replace(
+            "        milestone AssessmentComplete {\n            entry on CreditReview.complete, ScoreLoan.complete;\n        }\n",
+            "        milestone AssessmentComplete {\n            entry on CreditReview.complete, ScoreLoan.complete;\n        }\n        milestone Funded {\n            entry on AssessmentComplete.occur;\n        }\n",
+        );
     assert!(v2.contains("milestone Funded"), "the v2 patch applies");
+    assert!(
+        v2.contains("task CreditReview "),
+        "v2 renames the human task"
+    );
+    assert!(
+        v2.contains("service ScoreLoan "),
+        "v2 renames the service task"
+    );
+    assert!(
+        v2.contains("CreditAssessmentService"),
+        "the execute binding is untouched"
+    );
     std::fs::write(&lending, v2).unwrap();
     let config = root.join("domains.toml");
     let mut domains = std::fs::read_to_string(&config).unwrap();
     domains.push_str(
-        "\n[[cases.migrations]]\ncase = \"CommercialLoan\"\nfrom = \"1.0.0\"\nto = \"1.1.0\"\n",
+        "\n[[cases.migrations]]\ncase = \"CommercialLoan\"\nfrom = \"1.0.0\"\nto = \"2.0.0\"\n",
     );
     std::fs::write(&config, domains).unwrap();
     run_driver(root, &output).await;
@@ -517,6 +539,7 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "two_definition_versions_run_side_by_side ... ok",
         "the_declared_migration_maps_a_pinned_instance_onto_the_latest ... ok",
         "the_admin_endpoints_need_the_case_admin_capability ... ok",
+        "a_pinned_v1_instance_keeps_its_removed_items ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }
@@ -640,9 +663,21 @@ struct Store {
     /// Runs once on the next history read — a concurrent save landing
     /// between the gate's decision and the write (issue #877).
     interfere: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The definition pins the start route records (issue #881: a case
+    /// with several deployed versions needs every instance pinned).
+    pins: Mutex<BTreeMap<Uuid, String>>,
 }
 
 impl CaseStore for Store {
+    fn record_pin(&self, _: Uuid, instance: Uuid, version: &str) -> Result<(), RepoError> {
+        self.pins.lock().unwrap().insert(instance, version.to_string());
+        Ok(())
+    }
+
+    fn pinned_version(&self, _: Uuid, instance: Uuid) -> Result<Option<String>, RepoError> {
+        Ok(self.pins.lock().unwrap().get(&instance).cloned())
+    }
+
     fn repository(&self, _org: Uuid, stamp: Option<CaseStamp>) -> Arc<dyn CaseRepository> {
         if let Some(stamp) = stamp {
             self.stamps.lock().unwrap().push(stamp);

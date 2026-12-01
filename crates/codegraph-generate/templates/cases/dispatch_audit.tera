@@ -1,7 +1,7 @@
 /// The run's span: `case.decision` for a decision task, `case.operation`
 /// otherwise (issue #879).
 fn task_span(row: &DispatchRow) -> tracing::Span {
-    match executor::binding(&row.case_name, &row.reference).map(|binding| &binding.target) {
+    match executor::binding(&row.surface, &row.reference).map(|binding| &binding.target) {
         Some(TaskTarget::Decision(_)) => tracing::info_span!(
             "case.decision",
             case = %row.case_name,
@@ -16,6 +16,62 @@ fn task_span(row: &DispatchRow) -> tracing::Span {
             task = %row.plan_item_instance,
             reference = %row.reference,
         ),
+    }
+}
+
+/// Select the row's surface from its instance's pin (issue #881). `None` =
+/// proceed (an instance that is gone settles as already settled); a pin no
+/// embedded version carries is PERMANENT — the row faults without a retry
+/// (its task cannot be served by any engine this binary embeds).
+async fn resolve_surface(runtime: &CaseRuntime, row: &mut DispatchRow) -> Option<DispatchStatus> {
+    match runtime
+        .pinned_version(row.tenant_id, &CaseId::new(row.instance_id.to_string()))
+        .await
+    {
+        Ok(None) => None,
+        Ok(Some(pin)) => match super::pinned_definition(&row.case_name, Some(&pin)) {
+            Ok(definition) => {
+                row.surface = definition.surface.to_string();
+                None
+            }
+            Err(error) => Some(DispatchStatus::Faulted {
+                error: "UNKNOWN_DEFINITION_VERSION".to_string(),
+                message: error.to_string(),
+                sequence: None,
+            }),
+        },
+        Err(error) => Some(DispatchStatus::Retry(error.to_string())),
+    }
+}
+
+/// The fixed, reader-safe description of a non-final dispatch status.
+fn dispatch_status_message(status: &DispatchStatus) -> &'static str {
+    match status {
+        DispatchStatus::Retry(_) => "the task failed transiently and will be retried",
+        DispatchStatus::RetryUnknown(_) => {
+            "the operation timed out; its outcome is unknown and it will not be re-run"
+        }
+        DispatchStatus::SettleRetry(_) => "the outcome is stored but the settle failed; it will be retried",
+        DispatchStatus::Abandoned(_) => "the dispatch claim was lost or its outcome could not be stored",
+        _ => "",
+    }
+}
+
+/// A settled outcome as audit detail: a fault's message is truncated (it is
+/// the operation's own envelope message, never a raw store error).
+fn outcome_detail(outcome: &TaskOutcome) -> serde_json::Value {
+    match outcome {
+        TaskOutcome::Faulted {
+            error,
+            message,
+            declared,
+        } => serde_json::json!({
+            "kind": "faulted",
+            "error": error,
+            "message": message.chars().take(200).collect::<String>(),
+            "declared": declared,
+        }),
+        completed => serde_json::to_value(completed).unwrap_or(serde_json::Value::Null),
     }
 }
 
@@ -38,7 +94,7 @@ async fn audit(runtime: &CaseRuntime, row: &DispatchRow, kind: &'static str, det
         tenant_id: row.tenant_id,
         instance_id: row.instance_id,
         kind,
-        plan_item: executor::binding(&row.case_name, &row.reference)
+        plan_item: executor::binding(&row.surface, &row.reference)
             .map(|binding| binding.item.to_string()),
         actor: Some(
             row.launcher

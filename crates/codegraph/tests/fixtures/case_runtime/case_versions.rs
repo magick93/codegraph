@@ -3,8 +3,10 @@
 //! scratch crate as `tests/case_versions.rs`.
 //!
 //! The scratch generation ran TWICE over one output: `CommercialLoan` at
-//! `version "1.0.0"`, then at `version "1.1.0"` with an added optional
-//! milestone (`Funded`) and a declared 1.0.0 -> 1.1.0 migration — so the
+//! `version "1.0.0"`, then at `version "2.0.0"` — a BREAKING change that
+//! renames the human task `CreditAssessment` (-> `CreditReview`) and the
+//! service task `ScoreApplication` (-> `ScoreLoan`) and adds an optional
+//! milestone (`Funded`) — with a declared 1.0.0 -> 2.0.0 migration — so the
 //! emitted runtime embeds BOTH definitions:
 //!
 //! - an instance started on v1 keeps running on the v1 engine while a new
@@ -20,7 +22,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
 use case_runtime_plane::cases::routes::{
-    case_audit_on, inspect_sentry_on, item_action_on, stuck_cases_on, CaseContext,
+    case_audit_on, inspect_sentry_on, item_action_on, stuck_cases_on, worklist_on, CaseContext,
 };
 use case_runtime_plane::cases::store::{CaseStamp, CaseStore, ClaimOutcome, HistoryRow, WorkRow};
 use case_runtime_plane::cases::{migrations, CaseRuntime, DEFINITIONS};
@@ -95,7 +97,32 @@ impl CaseStore for Store {
     }
 
     fn worklist(&self, _: Uuid) -> Result<Vec<WorkRow>, RepoError> {
-        Ok(Vec::new())
+        let cases = self.cases.cases.lock().unwrap();
+        let mut rows = Vec::new();
+        for case in cases.values() {
+            let Ok(instance_id) = Uuid::parse_str(&case.id.0) else {
+                continue;
+            };
+            for plan_item in case.plan_items.values() {
+                let state = format!("{:?}", plan_item.state());
+                if state == "Enabled" || state == "Active" {
+                    rows.push(WorkRow {
+                        instance_id,
+                        case_name: case.definition_id.0.clone(),
+                        item_instance: plan_item.id.0.clone(),
+                        item: plan_item.definition_id.0.clone(),
+                        state,
+                        claimed_by: None,
+                    });
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    fn record_pin(&self, _: Uuid, instance: Uuid, version: &str) -> Result<(), RepoError> {
+        self.pins.lock().unwrap().insert(instance, version.to_string());
+        Ok(())
     }
 
     fn history(&self, _: Uuid, instance: Uuid) -> Result<Vec<HistoryRow>, RepoError> {
@@ -164,7 +191,7 @@ fn two_definition_versions_run_side_by_side() {
     let runtime = CaseRuntime::new("postgres://unused").expect("every version validates");
     let (old, new) = loan_versions();
     assert_eq!((old.release, old.latest), (Some("1.0.0"), false));
-    assert_eq!((new.release, new.latest), (Some("1.1.0"), true));
+    assert_eq!((new.release, new.latest), (Some("2.0.0"), true));
     assert_ne!(old.version, new.version);
     assert_eq!(runtime.definition_version("CommercialLoan"), Some(new.version));
     assert_eq!(
@@ -219,7 +246,7 @@ fn the_declared_migration_maps_a_pinned_instance_onto_the_latest() {
     let runtime = CaseRuntime::new("postgres://unused").unwrap();
     let (old, new) = loan_versions();
     let hook = migrations::hook("CommercialLoan", old.version).expect("the declared hook");
-    assert_eq!((hook.from, hook.to), ("1.0.0", "1.1.0"));
+    assert_eq!((hook.from, hook.to), ("1.0.0", "2.0.0"));
     assert_eq!(hook.to_version, new.version);
     let repository = Arc::new(Cases::default());
     let v1 = runtime
@@ -230,7 +257,12 @@ fn the_declared_migration_maps_a_pinned_instance_onto_the_latest() {
         .unwrap()
         .case;
     let migrated = (hook.migrate)(pinned.clone()).expect("the scaffold maps the plan items");
-    assert_eq!(migrated.plan_items.len(), pinned.plan_items.len());
+    // The scaffold drops the items v2 renamed away (a reviewed hook maps
+    // them onto `CreditReview` / `ScoreLoan`).
+    assert!(has_item(&pinned, "CreditAssessment"));
+    assert!(!has_item(&migrated, "CreditAssessment"));
+    assert!(!has_item(&migrated, "ScoreApplication"));
+    assert!(has_item(&migrated, "VerifyBorrower"), "kept items map onto themselves");
     // The migrated instance acts on the TARGET engine.
     let v2 = runtime
         .service_at("CommercialLoan", hook.to_version, repository)
@@ -329,10 +361,151 @@ fn the_admin_endpoints_need_the_case_admin_capability() {
     let ctx = CaseContext { runtime: &runtime, store: &store, info: &key };
     store.pins.lock().unwrap().insert(id, "deadbeefdeadbeef".to_string());
     let unpinned = item_action_on(&ctx, "CommercialLoan", id, "VerifyBorrower", "start").unwrap_err();
-    assert_eq!(unpinned.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", unpinned.message);
+    assert_eq!(unpinned.status, StatusCode::CONFLICT, "{}", unpinned.message);
     assert!(unpinned.message.contains("deadbeefdeadbeef"), "{}", unpinned.message);
     store.pins.lock().unwrap().insert(id, old.version.to_string());
     let acted = item_action_on(&ctx, "CommercialLoan", id, "VerifyBorrower", "start")
         .expect("the pinned engine acts");
     assert!(acted.items.iter().all(|item| item.item != "Funded"));
+}
+
+/// Issue #881 review H2: the static surfaces are PINNED, not only the
+/// engine. v2 renamed `CreditAssessment` (human) and `ScoreApplication`
+/// (service) away; a v1 instance must still be served by v1's items,
+/// performers and bindings — through the route, the worklist and the
+/// dispatcher's binding + settle — while a v2 instance is not.
+#[test]
+fn a_pinned_v1_instance_keeps_its_removed_items() {
+    use case_runtime_plane::cases::executor::{self, DispatchBuffer, TaskOutcome};
+    let runtime = CaseRuntime::new("postgres://unused").unwrap();
+    let store = Store::default();
+    let (old, new) = loan_versions();
+    let key = ApiKeyInfo {
+        api_key_id: Uuid::new_v4(),
+        ..session("api_key")
+    };
+    let ctx = CaseContext { runtime: &runtime, store: &store, info: &key };
+
+    // A v1 instance, pinned in the store, driven to CreditAssessment.
+    let id = Uuid::new_v4();
+    let case_id = CaseId::new(id.to_string());
+    runtime
+        .service_at("CommercialLoan", old.version, store.cases.clone())
+        .unwrap()
+        .start_case(case_id.clone(), chrono::Utc::now())
+        .unwrap();
+    store.record_pin(Uuid::nil(), id, old.version).unwrap();
+    for (item, action) in [
+        ("Intake", "activate"),
+        ("VerifyBorrower", "start"),
+        ("VerifyBorrower", "complete"),
+        ("Assessment", "activate"),
+    ] {
+        item_action_on(&ctx, "CommercialLoan", id, item, action)
+            .unwrap_or_else(|e| panic!("{item} {action}: {}", e.message));
+    }
+    // The worklist serves the v1-only item from v1's surface.
+    let work = worklist_on(&ctx).unwrap();
+    assert!(
+        work.iter().any(|w| w.case_id == id.to_string() && w.item == "CreditAssessment"),
+        "the worklist offers v1's CreditAssessment: {work:?}"
+    );
+    // The route completes it (v2 no longer declares it).
+    item_action_on(&ctx, "CommercialLoan", id, "CreditAssessment", "start").unwrap();
+    let done = item_action_on(&ctx, "CommercialLoan", id, "CreditAssessment", "complete")
+        .expect("a pinned v1 instance completes its v1-only item");
+    assert!(done.items.iter().any(|i| i.item == "CreditAssessment" && i.state == "Completed"));
+
+    // The dispatcher's surface: v1's binding is under v1's surface key.
+    let (reference, item) = executor::TASK_BINDINGS
+        .iter()
+        .find(|binding| binding.case == old.surface)
+        .map(|binding| (binding.reference, binding.item))
+        .expect("v1's task binding is generated under its surface key");
+    assert_eq!(item, "ScoreApplication");
+    assert_eq!(executor::binding(new.surface, reference).map(|b| b.item), Some("ScoreLoan"));
+    // The v1 engine LAUNCHES ScoreApplication (its v1 binding) into the
+    // buffer, and the settle (store pin -> v1) completes it.
+    let buffer: Arc<DispatchBuffer> = Arc::default();
+    let v1 = runtime
+        .service_with_dispatch_at("CommercialLoan", Some(old.version), store.cases.clone(), Arc::clone(&buffer))
+        .unwrap();
+    // ScoreApplication's sentry: financials created AND updated, non-empty;
+    // it then waits Enabled (manual activation) until started.
+    for action in [
+        CaseAction::CaseFileCreate(
+            CaseFileItemId::new("financials"),
+            Some(serde_json::json!([{ "year": 2025 }])),
+        ),
+        CaseAction::CaseFileUpdate(
+            CaseFileItemId::new("financials"),
+            Some(serde_json::json!([{ "year": 2025 }, { "year": 2026 }])),
+        ),
+    ] {
+        v1.apply_case(&case_id, action, chrono::Utc::now())
+            .expect("the v1 engine applies the case-file change");
+    }
+    let enabled = store
+        .cases
+        .load(&case_id)
+        .unwrap()
+        .unwrap()
+        .plan_items
+        .values()
+        .find(|i| i.definition_id.0 == "ScoreApplication")
+        .map(|i| (i.id.clone(), format!("{:?}", i.state())))
+        .expect("v1 instantiates ScoreApplication");
+    if enabled.1 == "Enabled" {
+        v1.apply_case(&case_id, CaseAction::Start(enabled.0), chrono::Utc::now())
+            .expect("start the v1 service task");
+    }
+    let launched = buffer.drain();
+    let task = launched
+        .iter()
+        .find(|dispatch| dispatch.reference == reference)
+        .expect("the v1 service task launched");
+    assert_eq!(task.case, "CommercialLoan", "the outbox row names the real case");
+    runtime
+        .settle_on_store(
+            &store,
+            Uuid::nil(),
+            "CommercialLoan",
+            &case_id,
+            &task.plan_item_instance,
+            None,
+            |_| TaskOutcome::Completed { outputs: Vec::new() },
+        )
+        .expect("the settle runs on the pinned v1 engine");
+    let settled = store.cases.load(&case_id).unwrap().unwrap();
+    assert!(
+        settled.plan_items.values().any(|i| i.definition_id.0 == "ScoreApplication"
+            && format!("{:?}", i.state()) == "Completed"),
+        "ScoreApplication completed on v1"
+    );
+
+    // A v2 instance has no CreditAssessment: the route 404s it.
+    let fresh = Uuid::new_v4();
+    runtime
+        .service_with("CommercialLoan", store.cases.clone())
+        .unwrap()
+        .start_case(CaseId::new(fresh.to_string()), chrono::Utc::now())
+        .unwrap();
+    store.record_pin(Uuid::nil(), fresh, new.version).unwrap();
+    assert_eq!(
+        item_action_on(&ctx, "CommercialLoan", fresh, "CreditAssessment", "start")
+            .unwrap_err()
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    // An instance with NO pin, for a case with two deployed versions, is a
+    // named 409 — never a silent fallback to the latest.
+    let unpinned = Uuid::new_v4();
+    runtime
+        .service_with("CommercialLoan", store.cases.clone())
+        .unwrap()
+        .start_case(CaseId::new(unpinned.to_string()), chrono::Utc::now())
+        .unwrap();
+    let error = item_action_on(&ctx, "CommercialLoan", unpinned, "Intake", "activate").unwrap_err();
+    assert_eq!(error.status, StatusCode::CONFLICT, "{}", error.message);
+    assert!(error.message.contains("no pin"), "{}", error.message);
 }

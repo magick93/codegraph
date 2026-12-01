@@ -8,13 +8,32 @@
 -- keyed by (name, version, hash) — `version` is the case's declared
 -- `version "X.Y.Z"` (empty when it declares none), `hash` the content hash
 -- an instance pins as its `definition_version`. A row written before this
--- band stored the hash in `version`; it is backfilled as its own hash.
+-- band stored the hash in `version`: it is backfilled as `hash = <that
+-- hash>, version = ''` — the shape a new insert gives a definition whose
+-- release is not known.
+--
+-- Rolling deploys: a binary from BEFORE this band upserts with
+-- `ON CONFLICT (name)`, which no longer matches a unique index, so its
+-- `start_case` fails until its pods cycle onto the new binary (existing
+-- instances keep working). Cycle every pod before starting cases.
 ALTER TABLE platform.case_definition ADD COLUMN IF NOT EXISTS hash TEXT;
-UPDATE platform.case_definition SET hash = version WHERE hash IS NULL;
+UPDATE platform.case_definition SET hash = version, version = '' WHERE hash IS NULL;
 ALTER TABLE platform.case_definition ALTER COLUMN hash SET NOT NULL;
-ALTER TABLE platform.case_definition DROP CONSTRAINT IF EXISTS case_definition_pkey;
-ALTER TABLE platform.case_definition
-    ADD CONSTRAINT case_definition_pkey PRIMARY KEY (name, version, hash);
+-- The re-key runs ONCE: a re-apply finds the three-column key and never
+-- drops and re-adds it (ACCESS EXCLUSIVE) again.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'platform.case_definition'::regclass
+           AND conname = 'case_definition_pkey'
+           AND array_length(conkey, 1) = 3
+    ) THEN
+        ALTER TABLE platform.case_definition DROP CONSTRAINT IF EXISTS case_definition_pkey;
+        ALTER TABLE platform.case_definition
+            ADD CONSTRAINT case_definition_pkey PRIMARY KEY (name, version, hash);
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS ix_case_instance_definition_version
     ON platform.case_instance (case_name, definition_version);
 

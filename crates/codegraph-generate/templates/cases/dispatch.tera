@@ -153,6 +153,10 @@ pub struct DispatchRow {
     /// The session that launched the task (`None` = no acting session in
     /// its chain — the system session runs it, #877).
     pub launcher: Option<TaskLauncher>,
+    /// The static-surface key of the instance's PINNED definition (issue
+    /// #881): the case name for the latest, `{case}:{hash}` for an older
+    /// version — the key its task binding and Cedar permits are under.
+    pub surface: String,
 }
 
 /// How a dispatch ended.
@@ -211,10 +215,18 @@ pub async fn dispatch_once(state: &AppState) -> Result<usize, super::CaseRuntime
     for mut row in rows {
         // One OTel span per run: `case.operation` or `case.decision` (issue
         // #879). The settle's plan-item transition spans are its children.
+        // The task is served by its instance's PINNED definition (issue
+        // #881): its binding, its System permits, its launcher's exercise.
+        let resolved = resolve_surface(runtime, &mut row).await;
         let span = task_span(&row);
-        let status = run_dispatch(state, runtime, &mut row)
-            .instrument(span.clone())
-            .await;
+        let status = match resolved {
+            Some(status) => status,
+            None => {
+                run_dispatch(state, runtime, &mut row)
+                    .instrument(span.clone())
+                    .await
+            }
+        };
         match &status {
             DispatchStatus::Retry(reason)
             | DispatchStatus::RetryUnknown(reason)
@@ -227,10 +239,13 @@ pub async fn dispatch_once(state: &AppState) -> Result<usize, super::CaseRuntime
                     attempt = row.attempts,
                     "case task dispatch not finished: {reason}"
                 );
-                // The dispatcher's errors are history (issue #879).
+                // The dispatcher's errors are history (issue #879) — as a
+                // CLASSIFIED code and a fixed message: the raw reason (a
+                // store error can carry SQL detail) only reaches the logs,
+                // never a ReadHistory reader.
                 let detail = serde_json::json!({
-                    "status": dispatch_status_name(&status),
-                    "reason": reason,
+                    "code": dispatch_status_name(&status),
+                    "message": dispatch_status_message(&status),
                     "attempt": row.attempts,
                     "reference": row.reference,
                 });
@@ -316,7 +331,7 @@ async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &mut Dispatc
         );
         return commit_and_settle(runtime, row, outcome).await;
     }
-    let Some(binding) = executor::binding(&row.case_name, &row.reference) else {
+    let Some(binding) = executor::binding(&row.surface, &row.reference) else {
         let outcome = faulted(
             "UnboundTask",
             format!(
@@ -346,7 +361,7 @@ async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &mut Dispatc
     if row.launcher.is_none() {
         if let Err(reason) = super::authz::authorize_system(
             super::authz::SystemAction::Invoke,
-            &row.case_name,
+            &row.surface,
             binding.item,
         ) {
             return commit_and_settle(runtime, row, faulted("SYSTEM_FORBIDDEN", reason)).await;

@@ -9,10 +9,10 @@ async fn settle(
     // A launcher-less COMPLETION is the System principal's: it must be
     // admitted to `settle` the task (issue #877), else it faults, named.
     let system_denial: Option<String> = if row.launcher.is_none() {
-        match executor::binding(&row.case_name, &row.reference) {
+        match executor::binding(&row.surface, &row.reference) {
             Some(binding) => super::authz::authorize_system(
                 super::authz::SystemAction::Settle,
-                &row.case_name,
+                &row.surface,
                 binding.item,
             )
             .err(),
@@ -51,12 +51,12 @@ async fn settle(
     // result (or its failure), an operation task's completion or fault.
     if let (Ok(Settlement::Settled { fault_sequence, .. }), Some(settled)) = (&settlement, &outcome) {
         let decision = matches!(
-            executor::binding(&row.case_name, &row.reference).map(|binding| &binding.target),
+            executor::binding(&row.surface, &row.reference).map(|binding| &binding.target),
             Some(TaskTarget::Decision(_))
         );
         let detail = serde_json::json!({
             "reference": row.reference,
-            "outcome": serde_json::to_value(settled).unwrap_or(serde_json::Value::Null),
+            "outcome": outcome_detail(settled),
             "fault_sequence": fault_sequence,
         });
         let kind = if decision { "decision_outcome" } else { "task_outcome" };

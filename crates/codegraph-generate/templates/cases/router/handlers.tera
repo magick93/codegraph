@@ -120,7 +120,7 @@ pub async fn case_history(
     params(StuckQuery),
     responses(
         (status = 200, description = "The stuck cases", body = StuckCasesResponse),
-        (status = 400, description = "A negative threshold", body = crate::error::ErrorResponse),
+        (status = 400, description = "A threshold outside 0..=31536000 seconds", body = crate::error::ErrorResponse),
         (status = 403, description = "The session does not hold the CaseAdmin capability", body = crate::error::ErrorResponse),
     ),
     security(("ApiKeyAuth" = []))
@@ -149,6 +149,7 @@ pub async fn stuck_cases(
     ),
     responses(
         (status = 200, description = "The sentry", body = SentryResponse),
+        (status = 400, description = "Not a sentry identifier", body = crate::error::ErrorResponse),
         (status = 403, description = "The session does not hold the CaseAdmin capability", body = crate::error::ErrorResponse),
         (status = 404, description = "Unknown case, instance or sentry", body = crate::error::ErrorResponse),
     ),

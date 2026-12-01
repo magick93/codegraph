@@ -70,7 +70,7 @@ pub async fn launcher_exercise(
     launcher: &super::executor::TaskLauncher,
     item: &str,
 ) -> Result<Result<(), String>, String> {
-    if item_spec(&row.case_name, item).is_none_or(|spec| spec.acts_with.is_empty()) {
+    if item_spec(&row.surface, item).is_none_or(|spec| spec.acts_with.is_empty()) {
         return Ok(Ok(()));
     }
     let repository = runtime.repository(row.tenant_id);
@@ -85,12 +85,12 @@ pub async fn launcher_exercise(
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;
     let facts = CaseFacts::of_instance(
-        &row.case_name,
+        &row.surface,
         case,
         &history,
         &launcher.actor,
         &owners,
     );
     let identity = sod_identity(&launcher.actor, &owners);
-    Ok(authorize_exercise(&identity, &row.case_name, item, &facts))
+    Ok(authorize_exercise(&identity, &row.surface, item, &facts))
 }

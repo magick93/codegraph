@@ -101,6 +101,8 @@ pub fn claim(pool: &CasePool, limit: i64) -> Result<Vec<DispatchRow>, RepoError>
             .map(|row| DispatchRow {
                 tenant_id: row.get(0),
                 case_name: row.get(1),
+                // Refined from the instance's pin before the row runs.
+                surface: row.get(1),
                 instance_id: row.get(2),
                 plan_item_instance: row.get(3),
                 reference: row.get(4),

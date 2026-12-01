@@ -204,6 +204,15 @@ pub trait CaseStore: Send + Sync {
         Ok(None)
     }
 
+    /// Record the definition version a NEW instance is pinned to (issue
+    /// #881) — called by the start route after the create save. The
+    /// Postgres store pins at insert, so its implementation does nothing;
+    /// an in-memory store records it here for [`Self::pinned_version`].
+    fn record_pin(&self, organization_id: Uuid, instance_id: Uuid, version: &str) -> Result<(), RepoError> {
+        let _ = (organization_id, instance_id, version);
+        Ok(())
+    }
+
     /// One instance's audit rows (issue #879). The default has none.
     fn audit(&self, organization_id: Uuid, instance_id: Uuid) -> Result<Vec<AuditRow>, RepoError> {
         let _ = (organization_id, instance_id);

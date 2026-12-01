@@ -17,6 +17,8 @@ struct RuntimeEntry<'a> {
     version: &'a str,
     release: Option<&'a str>,
     latest: bool,
+    /// The static-surface key (issue #881 review H2).
+    surface: String,
     /// The embedded definition's file stem under `definitions/`.
     file: String,
 }
@@ -78,6 +80,11 @@ pub fn case_runtime_module_versioned(
                     version: &version.hash,
                     release: version.release.as_deref(),
                     latest: index == last,
+                    surface: if index == last {
+                        case.name.clone()
+                    } else {
+                        super::versions::surface_key(&case.name, &version.hash)
+                    },
                     file: definition_file(&case.name, &version.hash, index == last),
                 })
         })
