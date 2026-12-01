@@ -71,6 +71,38 @@ fn ci_run_steps() -> Vec<String> {
     steps.into_iter().map(|s| normalize(&s)).collect()
 }
 
+/// Every gate command of the sharded ops matrix: the lines of each
+/// `gates: |` block scalar in ci.yml. These run through the shard's loop
+/// step, so they are not `run:` steps of their own, but they are exactly
+/// what the ops lane executes and must be mirrored like one.
+fn ci_matrix_gates() -> Vec<String> {
+    let ci = read(".github/workflows/ci.yml");
+    let mut gates = Vec::new();
+    let mut lines = ci.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.trim_start() != "gates: |" {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        while let Some(next) = lines.peek() {
+            let next_indent = next.len() - next.trim_start().len();
+            if next.trim().is_empty() || next_indent <= indent {
+                break;
+            }
+            gates.push(normalize(next));
+            lines.next();
+        }
+    }
+    gates
+}
+
+/// A sharded gate splits one test binary by test name (`--exact <names>`
+/// in one shard, the `--skip` complement in another). Locally the recipe
+/// runs the whole binary, so the mirror is the command up to the filter.
+fn unsharded(gate: &str) -> &str {
+    gate.find(" --exact").map_or(gate, |at| &gate[..at])
+}
+
 fn is_runner_only(step: &str) -> bool {
     // Package installs, release downloads, and version probes never run
     // locally — the recipe degrades to a skip WARN instead (see justfile).
@@ -110,6 +142,27 @@ fn every_ci_run_step_appears_in_the_justfile() {
         "ci.yml gained steps the justfile does not mirror (issue #628 drift \
          contract): {missing:?} — add each to the matching `ci-local` leg \
          (lint/test/audit/ops) in the same PR"
+    );
+}
+
+#[test]
+fn every_ops_matrix_gate_appears_in_the_justfile() {
+    let justfile = normalize(&read("justfile"));
+    let gates = ci_matrix_gates();
+    assert!(
+        gates.len() >= 20,
+        "the ops matrix parser found only {} gate lines — the `gates: |` \
+         block shape in ci.yml changed and this contract went blind",
+        gates.len()
+    );
+    let missing: Vec<&String> = gates
+        .iter()
+        .filter(|gate| !justfile.contains(unsharded(gate)))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "ci.yml's ops matrix runs gates the justfile `ops` leg does not \
+         mirror (issue #628 drift contract): {missing:?}"
     );
 }
 
