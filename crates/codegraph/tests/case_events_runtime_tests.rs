@@ -160,6 +160,8 @@ fn scratch_crate(cases_dir: &Path) -> tempfile::TempDir {
         "outbox.rs",
         "decisions.rs",
         "events.rs",
+        // The timer worker (issue #878) — `mod.rs` declares it.
+        "timers.rs",
     ] {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
