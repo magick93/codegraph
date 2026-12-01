@@ -53,6 +53,11 @@ pub struct RunArgs<'a> {
     /// deployment plane (applications/profiles/deployments). Absent/empty =
     /// no deployment ingest, generators unchanged.
     pub deploy_files: &'a [PathBuf],
+    /// pherolang `.actor` / `.json` actor-policy files (issue #236),
+    /// ingested as the authorization plane with no `.ifml` involved
+    /// (driver pass 1a′). An explicit file that is missing or fails to
+    /// compile is a hard error. Absent/empty = no standalone policy.
+    pub actor_files: &'a [PathBuf],
     pub ifml_framework: &'a [String],
     /// Optional `ifml-components.toml` mapping IFML components to
     /// handcrafted framework components. Absent = all built-in templates.
@@ -102,6 +107,7 @@ pub fn run_args_field_names() -> Vec<String> {
         ddd_files: empty_paths,
         evt_files: empty_paths,
         deploy_files: empty_paths,
+        actor_files: &[],
         ifml_framework: empty_strings,
         ifml_components: None,
         ifml_design_system: None,
@@ -134,6 +140,9 @@ pub struct IfmlGenerateArgs<'a> {
     pub config_path: &'a Path,
     pub output: &'a Path,
     pub ifml_files: &'a [PathBuf],
+    /// Standalone actor-policy files (issue #236) — a policy without views is
+    /// legitimate (`policy_rls`, the IFML guards read the graph).
+    pub actor_files: &'a [PathBuf],
     /// Optional JSON schema directory — enables entity resolution enrichment.
     pub schemas: Option<&'a Path>,
     /// Path to classifier.toml (required only with `schemas`).
@@ -187,6 +196,7 @@ mod tests {
                 "ddd_files",
                 "evt_files",
                 "deploy_files",
+                "actor_files",
                 "ifml_framework",
                 "ifml_components",
                 "ifml_design_system",

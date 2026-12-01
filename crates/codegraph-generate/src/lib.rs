@@ -1,3 +1,4 @@
+pub mod authz;
 pub mod code_writer;
 pub mod codelist;
 pub mod consistency;

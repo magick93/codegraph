@@ -237,7 +237,7 @@ pub fn producer_diagnostics_with(
     events_transport: codegraph_generate::events::EventsTransport,
 ) -> Vec<String> {
     let (cross, _) =
-        crate::doctor_graph::gather_cross_surface(&args.ddd_files, &args.evt_files, &[], &[]);
+        crate::doctor_graph::gather_cross_surface(&args.ddd_files, &args.evt_files, &[], &[], &[]);
     producer_lines(
         args,
         Some(config),

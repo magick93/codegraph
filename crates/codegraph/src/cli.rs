@@ -164,6 +164,11 @@ pub enum Commands {
         /// deployment plane
         #[arg(long)]
         deploy_files: Vec<PathBuf>,
+        /// Paths to pherolang .actor (or .json artifact) actor-policy files,
+        /// ingested as the authorization plane with no .ifml needed
+        /// (issue #236). A missing or uncompilable file is a hard error
+        #[arg(long)]
+        actor_files: Vec<PathBuf>,
         /// IFML framework targets for code generation (e.g. svelte, react)
         #[arg(long)]
         ifml_framework: Vec<String>,
@@ -197,6 +202,10 @@ pub enum Commands {
         /// Paths to IFML DSL (.ifml) files
         #[arg(long, required = true)]
         ifml_files: Vec<PathBuf>,
+        /// Standalone pherolang .actor policy files (issue #236), ingested
+        /// beside the .ifml files' own policy imports
+        #[arg(long)]
+        actor_files: Vec<PathBuf>,
         /// Path to JSON schema directory (enables entity resolution enrichment)
         #[arg(long)]
         schemas: Option<PathBuf>,
@@ -301,6 +310,12 @@ pub enum Commands {
         /// syntax diagnostics only.
         #[arg(long)]
         mox_files: Vec<PathBuf>,
+
+        /// pherolang .actor policy files used for .ifml role/capability
+        /// diagnostics when the open document imports no policy of its own
+        /// (issue #236)
+        #[arg(long)]
+        actor_files: Vec<PathBuf>,
     },
     /// Convert a JSON Schema directory tree into pherolang .mox domain sources
     /// plus the shared codegraph_stdlib package. Output is parse-verified
@@ -411,6 +426,12 @@ pub enum Commands {
         /// and unresolvable imports are hard failures
         #[arg(long)]
         ifml_files: Vec<PathBuf>,
+
+        /// Paths to pherolang .actor (or .json artifact) actor-policy files
+        /// (issue #236); compile-verified, and joined to the cross-surface
+        /// union integrity and graph analytics. Errors are hard failures
+        #[arg(long)]
+        actor_files: Vec<PathBuf>,
 
         /// Path to extension-points.toml (optional). Parse-validated and
         /// its entity refs cross-checked against domains.toml and the

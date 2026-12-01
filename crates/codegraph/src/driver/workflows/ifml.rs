@@ -24,6 +24,7 @@ pub async fn ifml_generate(args: IfmlGenerateArgs<'_>) -> Result<()> {
         config_path,
         output,
         ifml_files,
+        actor_files,
         schemas,
         classifier,
         frameworks,
@@ -74,6 +75,10 @@ pub async fn ifml_generate(args: IfmlGenerateArgs<'_>) -> Result<()> {
         classification::apply_entity_classification(&be, &domain_config, &classifier_config)
             .await?;
     }
+
+    // Pass 1a′: standalone actor policies (issue #236) — a policy without
+    // views of its own still feeds the IFML guards and personas.
+    designs::ingest_actor_files(&be, actor_files).await?;
 
     // Pass 1b: ingest IFML DSL files through the checker gate (issue
     // #591 — the same front door the primary run path uses).

@@ -295,6 +295,11 @@ pub struct DoctorArgs {
     /// against the resolved BuildPlan topology and the domains.toml
     /// component coverage; error-severity diagnostics are hard failures.
     pub deploy_files: Vec<PathBuf>,
+    /// pherolang `.actor` / `.json` actor-policy files (optional, issue
+    /// #236). Compile-verified (a failure is a hard error, the run path's
+    /// explicit-input contract) and joined to the cross-surface union
+    /// integrity + graph analytics gather.
+    pub actor_files: Vec<PathBuf>,
     /// pherolang .ifml interaction-model files (optional). Parse-verified
     /// through the same `phero_ifml::parse_ifml_file` the ingest path uses;
     /// `import "….actor"` statements are resolved read-only through
@@ -414,7 +419,14 @@ fn check_graph_cache(args: &DoctorArgs) -> usize {
         &args.deploy_files,
         &args.ifml_files,
         &[],
-    );
+    )
+    .and_then(|mut files| {
+        files.extend(crate::artifact::collect_policy_inputs(
+            &args.actor_files,
+            &args.ifml_files,
+        )?);
+        Ok(files)
+    });
     let Ok(files) = inputs else {
         println!(
             "INFO graph-cache — cannot hash the current inputs (the next run recomputes; cache state unknown)"
@@ -1434,6 +1446,30 @@ fn check_extension_points(
 /// unresolvable policy, so doctor is where a silent skip becomes a hard
 /// failure instead. Returns the (hard_failures, soft_warnings)
 /// contributed.
+/// `--actor-files` (issue #236): compile each file through the run path's
+/// own front door and check the merge for divergent redeclarations
+/// (issue #238) — both hard failures.
+fn check_actor_files(actor_files: &[PathBuf]) -> (usize, usize) {
+    match crate::policy_sources::compile_actor_files(actor_files)
+        .and_then(|sources| crate::policy_sources::merge_policy_sources(&sources))
+    {
+        Ok(policy) => {
+            println!(
+                "PASS actor policies — {} file(s): {} actors, {} capabilities, {} grants",
+                actor_files.len(),
+                policy.actors.len(),
+                policy.capabilities.len(),
+                policy.grants.len()
+            );
+            (0, 0)
+        }
+        Err(e) => {
+            println!("FAIL actor policies — {e}");
+            (1, 0)
+        }
+    }
+}
+
 fn check_ifml_files(ifml_files: &[PathBuf]) -> (usize, usize) {
     let mut hard = 0;
     let mut soft = 0;
@@ -1563,9 +1599,8 @@ fn check_ifml_files(ifml_files: &[PathBuf]) -> (usize, usize) {
 /// (issue #673), so this stage cannot drift from what ingest ships.
 /// Error-severity diagnostics are hard failures; the stage renders
 /// path-tagged against the owning file's source. Actor models arrive
-/// through the `.ifml` policy imports (there are no standalone
-/// `--actor-files`), so actor-side diagnostics render against the
-/// importing flow's source.
+/// through the `.ifml` policy imports and the standalone `--actor-files`
+/// (issue #236); the latter render against their own source.
 ///
 /// Returns the (hard_failures, soft_warnings) contributed.
 fn check_union_integrity(
@@ -2089,6 +2124,14 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
         soft_warnings += soft;
     }
 
+    // Standalone actor policies (issue #236): an explicit file that does
+    // not compile is a hard failure — the run path refuses it the same way.
+    if !args.actor_files.is_empty() {
+        let (hard, soft) = check_actor_files(&args.actor_files);
+        hard_failures += hard;
+        soft_warnings += soft;
+    }
+
     // The .deploy deployment plane (pherolang #49): compile-verify each
     // file when provided. Compilation is hoisted ahead of the
     // extension-points check (#510) so both checks share one parse of the
@@ -2142,6 +2185,7 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
         &args.evt_files,
         &args.deploy_files,
         &args.ifml_files,
+        &args.actor_files,
     );
     {
         let (hard, soft) = check_union_integrity(&cross, &cross_sources);

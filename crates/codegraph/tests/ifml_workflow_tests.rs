@@ -91,6 +91,7 @@ async fn generate(dir: &Path, ifml: &str, mappings: Option<&Path>) -> std::path:
         config_path: &domains_toml_path,
         output: &output,
         ifml_files: &[ifml_path],
+        actor_files: &[],
         schemas: Some(&schemas),
         classifier: Some(&classifier_path),
         frameworks: &["svelte".to_string()],

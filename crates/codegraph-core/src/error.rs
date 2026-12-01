@@ -92,6 +92,34 @@ pub enum Error {
         /// authorization pass.
         reason: String,
     },
+    #[error("actor policy error in '{file}': {reason}")]
+    ActorModel {
+        /// The `.actor` / `.json` policy file (an explicit `--actor-files`
+        /// input) the error came from.
+        file: String,
+        /// Failure cause, including the rendered pherolang diagnostics when
+        /// the error comes from compilation.
+        reason: String,
+    },
+    #[error(
+        "actor policy conflict: {what} `{name}` is declared in '{first}' as {first_decl} \
+         and in '{second}' as {second_decl}; declare it once (delete one declaration \
+         or make both identical)"
+    )]
+    PolicyConflict {
+        /// What is declared twice: `actor`, `capability`, or `grant`.
+        what: &'static str,
+        /// The declaration's name (`Actor` / `Capability` / `Actor -> Capability`).
+        name: String,
+        /// The source that declared it first (a policy file or `.mox` model).
+        first: String,
+        /// The first declaration, rendered.
+        first_decl: String,
+        /// The source that declared it again, differently.
+        second: String,
+        /// The conflicting declaration, rendered.
+        second_decl: String,
+    },
     #[error("Template error: {0}")]
     Template(String),
     #[error("Validation error: {0}")]

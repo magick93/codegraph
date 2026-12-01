@@ -244,13 +244,14 @@ impl GrafeoEngine {
     pub(super) async fn query_actors(&self) -> Result<Vec<ActorNode>, GraphError> {
         query_many(
             self,
-            "MATCH (a:Actor) RETURN a.name, a.kind, a.extends, a.block ORDER BY a.name",
+            "MATCH (a:Actor) RETURN a.name, a.kind, a.extends, a.block, a.source ORDER BY a.name",
             |reader, row| {
                 Ok(ActorNode {
                     name: reader.get_string(row, "a.name")?,
                     kind: reader.get_opt_string(row, "a.kind")?,
                     extends: reader.get_opt_string(row, "a.extends")?,
                     block: reader.get_opt_string(row, "a.block")?,
+                    source: reader.get_opt_string(row, "a.source")?,
                 })
             },
         )
@@ -260,12 +261,13 @@ impl GrafeoEngine {
     pub(super) async fn query_capabilities(&self) -> Result<Vec<CapabilityNode>, GraphError> {
         query_many(
             self,
-            "MATCH (c:Capability) RETURN c.name, c.class, c.block ORDER BY c.name",
+            "MATCH (c:Capability) RETURN c.name, c.class, c.block, c.source ORDER BY c.name",
             |reader, row| {
                 Ok(CapabilityNode {
                     name: reader.get_string(row, "c.name")?,
                     class: reader.get_string(row, "c.class")?,
                     block: reader.get_opt_string(row, "c.block")?,
+                    source: reader.get_opt_string(row, "c.source")?,
                 })
             },
         )

@@ -234,6 +234,20 @@ pub struct PermissionConfig {
 pub struct RbacConfig {
     #[serde(default)]
     pub roles_hierarchy: Option<Vec<String>>,
+    /// Org role → the `.actor` actors a session holding that role acts as
+    /// (issue #239). Keys must be roles of the hierarchy; values name actors
+    /// of the ingested policy (an unknown actor is a validation error). A
+    /// role with no entry falls back to the BaseJump convention (an actor
+    /// whose snake_case name is the role; else `owner` → the first actor,
+    /// `member` → the last). Absent = the convention for every role.
+    ///
+    /// ```toml
+    /// [rbac.role_actors]
+    /// owner = ["Admin"]
+    /// hr_admin = ["Finance", "Payroll"]
+    /// ```
+    #[serde(default)]
+    pub role_actors: Option<std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 impl RbacConfig {
@@ -253,6 +267,30 @@ pub fn default_roles_hierarchy() -> Vec<String> {
         "member".to_string(),
         "employee".to_string(),
     ]
+}
+
+impl PermissionConfig {
+    /// The per-operation minimum role (issue #239): the configured
+    /// `min_roles` entry, else the built-in default. ONE derivation feeds the
+    /// DB `role_enforced_*` RLS policies and the generated HTTP permission
+    /// guard, so the two planes cannot disagree on who may do what.
+    pub fn min_role_for(&self, op: &str) -> Option<String> {
+        if let Some(role) = self.min_roles.as_ref().and_then(|m| m.get(op)) {
+            return Some(role.clone());
+        }
+        default_min_roles()
+            .into_iter()
+            .find(|(default_op, _)| *default_op == op)
+            .map(|(_, role)| role.to_string())
+    }
+
+    /// Every operation's minimum role, in the canonical operation order.
+    pub fn role_minima(&self) -> Vec<(String, String)> {
+        default_min_roles()
+            .into_iter()
+            .filter_map(|(op, _)| self.min_role_for(op).map(|role| (op.to_string(), role)))
+            .collect()
+    }
 }
 
 /// Default per-operation minimum roles — the built-in matrix expressed as

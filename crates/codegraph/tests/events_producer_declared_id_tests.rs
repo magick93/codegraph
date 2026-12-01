@@ -145,6 +145,7 @@ fn doctor_reports_no_producer_refusal_for_declared_id_payloads() {
         ddd_files: vec![fixture("ev.ddd")],
         evt_files: vec![fixture("ev.evt")],
         deploy_files: Vec::new(),
+        actor_files: Vec::new(),
         ifml_files: Vec::new(),
         extension_points: None,
         fail_on_findings: false,

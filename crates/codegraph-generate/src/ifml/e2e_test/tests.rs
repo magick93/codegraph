@@ -1754,6 +1754,7 @@ fn guarded_findings_shaped_view_asserts_the_heading_its_page_renders() {
     let policy = PolicyContext {
         actors: vec![("Auditor".to_string(), vec!["ReadResults".to_string()])],
         capabilities: vec!["ReadResults".to_string()],
+        role_actors: Default::default(),
     };
     let personas = heading_test_generator().build_persona_tests(
         &policy,
@@ -1917,6 +1918,7 @@ fn pom_heading_fallback_requires_a_page_heading() {
     let policy = PolicyContext {
         actors: vec![("Intern".to_string(), Vec::new())],
         capabilities: Vec::new(),
+        role_actors: Default::default(),
     };
     let personas = heading_test_generator().build_persona_tests(
         &policy,

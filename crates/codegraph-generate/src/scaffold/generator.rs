@@ -656,10 +656,26 @@ impl GlobalGenerator for ScaffoldGenerator {
             content: middleware_rs,
         });
 
+        // Issue #239: the HTTP permission guard reads the SAME hierarchy and
+        // per-operation minima as the DB `role_enforced_*` RLS policies.
+        let permission_ctx = PermissionContext {
+            base: &ctx,
+            roles_hierarchy: crate::authz::hierarchy(config.rbac.as_ref()),
+            default_hierarchy: config
+                .rbac
+                .as_ref()
+                .and_then(|r| r.roles_hierarchy.as_ref())
+                .is_none_or(|h| *h == codegraph_config::config::default_roles_hierarchy()),
+            default_minima: codegraph_config::config::default_min_roles()
+                .into_iter()
+                .map(|(op, role)| (op.to_string(), role.to_string()))
+                .collect(),
+            resource_minima: configured_resource_minima(db, config, generation_order).await?,
+        };
         let permission_rs = render_template_with_project(
             tera,
             "scaffold/permission_middleware.tera",
-            &ctx,
+            &permission_ctx,
             project,
         )?;
         files.push(GeneratedFile {
@@ -805,6 +821,64 @@ impl GlobalGenerator for ScaffoldGenerator {
 
         Ok(files)
     }
+}
+
+/// The permission middleware's render context (issue #239): the scaffold
+/// context plus the RBAC tables the generated `role_allows` ranks with.
+#[derive(serde::Serialize)]
+struct PermissionContext<'a> {
+    #[serde(flatten)]
+    base: &'a ScaffoldContext,
+    roles_hierarchy: Vec<String>,
+    default_hierarchy: bool,
+    default_minima: Vec<(String, String)>,
+    resource_minima: Vec<ResourceMinimum>,
+}
+
+/// One configured `permissions.min_roles` entry, keyed by the guard's
+/// resource string (`{domain}:{path_segment}`, the router's own segment).
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResourceMinimum {
+    pub resource: String,
+    pub action: String,
+    pub min_role: String,
+}
+
+/// Every entity that configures `permissions.min_roles`, projected onto the
+/// guard's resource strings (sorted, deterministic). Entities without the
+/// table use the defaults and need no entry.
+pub(crate) async fn configured_resource_minima(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    generation_order: &[GenerationEntry],
+) -> Result<Vec<ResourceMinimum>> {
+    let mut minima = Vec::new();
+    for entry in generation_order {
+        let Some(ec) = config
+            .domains
+            .get(&entry.domain)
+            .and_then(|d| d.get_entity_config(&entry.schema_title))
+        else {
+            continue;
+        };
+        if ec.permissions.min_roles.is_none() {
+            continue;
+        }
+        let Some(schema) = db.get_schema(&entry.schema_title).await? else {
+            continue;
+        };
+        let segment = crate::api::api_model::resolve_path_segment(Some(ec), &schema);
+        for (action, min_role) in ec.permissions.role_minima() {
+            minima.push(ResourceMinimum {
+                resource: format!("{}:{segment}", entry.domain),
+                action,
+                min_role,
+            });
+        }
+    }
+    minima.sort_by(|a, b| (&a.resource, &a.action).cmp(&(&b.resource, &b.action)));
+    minima.dedup();
+    Ok(minima)
 }
 
 #[cfg(test)]

@@ -88,20 +88,29 @@ pub(crate) fn role_token_matches(view_role: &str, actor: &str) -> bool {
 /// policy — see the module-level mapping convention. Empty when the policy
 /// carries no actors (no mapping exists).
 pub(crate) fn basejump_role_tokens(policy: &PolicyContext, account_role: &str) -> Vec<String> {
-    let actors = &policy.actors;
-    let Some(picked) = actors
-        .iter()
-        .find(|(name, _)| to_snake_case(name) == account_role)
-        .map(|(name, _)| name)
-        .or_else(|| match (account_role, actors.first(), actors.last()) {
-            ("owner", Some((name, _)), _) => Some(name),
-            ("member", _, Some((name, _))) => Some(name),
-            _ => None,
-        })
-    else {
-        return Vec::new();
-    };
-    actor_role_tokens(picked)
+    let names: Vec<String> = policy.actors.iter().map(|(name, _)| name.clone()).collect();
+    // Issue #239: the ONE role→actor resolver; with no `[rbac.role_actors]`
+    // entry for this role it is the convention the module docs describe.
+    let mut tokens = Vec::new();
+    for actor in mapped_role_actors(policy, account_role, &names) {
+        for token in actor_role_tokens(&actor) {
+            if !tokens.contains(&token) {
+                tokens.push(token);
+            }
+        }
+    }
+    tokens
+}
+
+fn mapped_role_actors(policy: &PolicyContext, role: &str, names: &[String]) -> Vec<String> {
+    match policy.role_actors.get(role) {
+        Some(mapped) => mapped
+            .iter()
+            .filter(|a| names.contains(a))
+            .cloned()
+            .collect(),
+        None => crate::authz::convention_role_actors(role, names),
+    }
 }
 
 fn role_token_const(name: &str, tokens: &[String]) -> String {

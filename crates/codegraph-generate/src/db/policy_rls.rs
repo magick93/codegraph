@@ -371,6 +371,7 @@ mod tests {
             kind: kind.map(|k| k.to_string()),
             extends: None,
             block: Some("core".to_string()),
+            source: None,
         }
     }
 

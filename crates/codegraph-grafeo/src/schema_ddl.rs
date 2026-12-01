@@ -524,13 +524,15 @@ const AUTHZ_NODE_DDL: &[&str] = &[
             name STRING NOT NULL,
             kind STRING,
             extends STRING,
-            block STRING
+            block STRING,
+            source STRING
         )",
     // Capability — authorization metamodel
     "CREATE NODE TYPE IF NOT EXISTS Capability (
             name STRING NOT NULL,
             class STRING NOT NULL,
-            block STRING
+            block STRING,
+            source STRING
         )",
     // ActorPolicy — authorization metamodel model-level carrier
     "CREATE NODE TYPE IF NOT EXISTS ActorPolicy (

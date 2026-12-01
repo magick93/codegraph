@@ -530,6 +530,7 @@ entities = ["CustomerType"]
         config_path: &dir.path().join("domains.toml"),
         output: &dir.path().join("out"),
         ifml_files: &[ifml_path],
+        actor_files: &[],
         schemas: None,
         classifier: None,
         frameworks: &["svelte".to_string()],
