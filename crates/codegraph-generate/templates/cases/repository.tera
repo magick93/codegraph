@@ -450,44 +450,7 @@ fn refresh_projections(
     Ok(())
 }
 
-/// One OpenTelemetry span per plan-item transition a COMMITTED save
-/// appended (issue #879, epic #872 C7), over the app's tracing → OTel
-/// layer. Each is a child of the calling span — the dispatcher's
-/// `case.operation` / `case.decision` span for a settle, the request span
-/// for a case route — so a transition is linked to the op or decision that
-/// caused it.
-fn trace_transitions(
-    case: &CaseInstance,
-    from: usize,
-    stamp: Option<&super::store::CaseStamp>,
-) {
-    for record in case.history().iter().skip(from) {
-        let event = event_type(&record.event);
-        if !(event.starts_with("PlanItem") || event == "DiscretionaryItemPlanned") {
-            continue;
-        }
-        let detail = serde_json::to_value(&record.event).unwrap_or_default();
-        let item = detail
-            .get(&event)
-            .and_then(|payload| payload.get("definition"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let span = tracing::info_span!(
-            "case.plan_item.transition",
-            case = %case.definition_id.0,
-            instance = %case.id.0,
-            item = %item,
-            transition = %event,
-            sequence = record.sequence,
-            actor = stamp.map_or("", |stamp| stamp.actor.as_str()),
-        );
-        let _entered = span.enter();
-        tracing::debug!("case plan item transition");
-    }
-}
-
-/// The event's wire tag (`caseStarted`, `sentrySatisfied`, ...): the
+{% include "cases/repository_trace.tera" %}/// The event's wire tag (`caseStarted`, `sentrySatisfied`, ...): the
 /// single top-level key of the externally-tagged serde enum.
 fn event_type(event: &cmmn_core::event::CaseEvent) -> String {
     serde_json::to_value(event)

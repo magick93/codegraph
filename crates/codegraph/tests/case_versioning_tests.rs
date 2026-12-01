@@ -102,13 +102,15 @@ fn set_lending(root: &Path, version: &str, performer: &str) {
             "            performer: relationship_manager;\n",
             &format!("            performer: {performer};\n"),
         );
-    assert!(patched.contains(&format!("version \"{version}\"")), "{patched}");
+    assert!(
+        patched.contains(&format!("version \"{version}\"")),
+        "{patched}"
+    );
     std::fs::write(&path, patched).unwrap();
 }
 
 fn lock(output: &Path) -> serde_json::Value {
-    serde_json::from_str(&std::fs::read_to_string(output.join("cases.lock.json")).unwrap())
-        .unwrap()
+    serde_json::from_str(&std::fs::read_to_string(output.join("cases.lock.json")).unwrap()).unwrap()
 }
 
 fn loan_versions(output: &Path) -> Vec<String> {
@@ -192,27 +194,51 @@ async fn breaking_change_flow() {
         "\n[[cases.migrations]]\ncase = \"CommercialLoan\"\nfrom = \"1.0.0\"\nto = \"2.0.0\"\n",
     );
     std::fs::write(&config, domains).unwrap();
-    run(root.path(), &output).await.expect("the declared migration generates");
+    run(root.path(), &output)
+        .await
+        .expect("the declared migration generates");
     assert_eq!(loan_versions(&output), vec!["1.0.0", "2.0.0"]);
     let module = std::fs::read_to_string(output.join("src/cases/mod.rs")).unwrap();
     assert!(module.contains("pub mod migrations;"), "{module}");
-    assert!(module.contains("release: Some(\"1.0.0\"),\n        latest: false,"), "{module}");
-    assert!(module.contains("release: Some(\"2.0.0\"),\n        latest: true,"), "{module}");
+    assert!(
+        module.contains("release: Some(\"1.0.0\"),\n        latest: false,"),
+        "{module}"
+    );
+    assert!(
+        module.contains("release: Some(\"2.0.0\"),\n        latest: true,"),
+        "{module}"
+    );
     let hook = std::fs::read_to_string(hook_path(&output)).expect("the hook is scaffolded");
-    assert!(hook.contains("CV4 breaking: task 'VerifyBorrower' changed its performer"), "{hook}");
-    assert!(hook.contains("pub fn migrate(instance: CaseInstance)"), "{hook}");
+    assert!(
+        hook.contains("CV4 breaking: task 'VerifyBorrower' changed its performer"),
+        "{hook}"
+    );
+    assert!(
+        hook.contains("pub fn migrate(instance: CaseInstance)"),
+        "{hook}"
+    );
     let registry = std::fs::read_to_string(output.join("src/cases/migrations/mod.rs")).unwrap();
-    assert!(registry.contains("pub mod commercial_loan_1_0_0_2_0_0;"), "{registry}");
+    assert!(
+        registry.contains("pub mod commercial_loan_1_0_0_2_0_0;"),
+        "{registry}"
+    );
     assert!(
         std::fs::read_dir(output.join("src/cases/definitions"))
             .unwrap()
             .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("commercial_loan"))
+            .filter(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("commercial_loan"))
             .count()
             == 2,
         "both CommercialLoan definitions embedded"
     );
-    assert!(output.join("migrations/024300_case_versioning_audit.sql").is_file());
+    assert!(
+        output
+            .join("migrations/024300_case_versioning_audit.sql")
+            .is_file()
+    );
 
     // WRITE-ONCE: a hand edit survives the next regeneration, and an
     // unchanged model keeps the same lock.

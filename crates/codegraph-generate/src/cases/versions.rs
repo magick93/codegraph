@@ -353,7 +353,14 @@ fn classify_change(
         classification
             .changes
             .iter()
-            .map(|change| format!("{} {}: {}", change.rule, change.impact.label(), change.detail))
+            .map(|change| {
+                format!(
+                    "{} {}: {}",
+                    change.rule,
+                    change.impact.label(),
+                    change.detail
+                )
+            })
             .collect::<Vec<_>>()
             .join("; ")
     };
@@ -451,7 +458,14 @@ fn resolve_migration(
         (Ok(old), Ok(new)) => classify(&old, &new)
             .changes
             .iter()
-            .map(|change| format!("{} {}: {}", change.rule, change.impact.label(), change.detail))
+            .map(|change| {
+                format!(
+                    "{} {}: {}",
+                    change.rule,
+                    change.impact.label(),
+                    change.detail
+                )
+            })
             .collect(),
         _ => Vec::new(),
     };
@@ -579,11 +593,14 @@ mod tests {
         let first = entry(Some("1.0.0"), &[("A", true)], "{\"v\":1}");
         let lock = locked(&first);
         let next = entry(Some("1.1.0"), &[("A", true), ("B", false)], "{\"v\":2}");
-        let plan = plan_versions(Some(&lock), &[next.clone()], &[]);
+        let plan = plan_versions(Some(&lock), std::slice::from_ref(&next), &[]);
         assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
         let versions = &plan.cases[0].versions;
         assert_eq!(versions.len(), 2, "both versions embedded");
-        assert_eq!(versions[0].hash, first.version, "the old version stays first");
+        assert_eq!(
+            versions[0].hash, first.version,
+            "the old version stays first"
+        );
         assert_eq!(versions[1].hash, next.version, "the latest is last");
     }
 
@@ -593,7 +610,11 @@ mod tests {
         let lock = locked(&first);
         let plan = plan_versions(Some(&lock), std::slice::from_ref(&first), &[]);
         assert_eq!(plan.cases[0].versions.len(), 1);
-        assert_eq!(plan.lock.as_ref(), Some(&lock), "an unchanged model rewrites the same lock");
+        assert_eq!(
+            plan.lock.as_ref(),
+            Some(&lock),
+            "an unchanged model rewrites the same lock"
+        );
     }
 
     #[test]
@@ -603,23 +624,39 @@ mod tests {
         let plan = plan_versions(Some(&lock), &[next], &[]);
         assert_eq!(plan.refusals.len(), 1, "{:?}", plan.refusals);
         assert!(plan.refusals[0].contains("(CV6)"), "{}", plan.refusals[0]);
-        assert!(plan.refusals[0].contains("plan item 'A' was removed"), "{}", plan.refusals[0]);
+        assert!(
+            plan.refusals[0].contains("plan item 'A' was removed"),
+            "{}",
+            plan.refusals[0]
+        );
     }
 
     #[test]
     fn a_breaking_change_between_unversioned_definitions_is_refused_cv7() {
         let lock = locked(&entry(None, &[("A", true)], "{\"v\":1}"));
-        let plan = plan_versions(Some(&lock), &[entry(None, &[("B", true)], "{\"v\":2}")], &[]);
+        let plan = plan_versions(
+            Some(&lock),
+            &[entry(None, &[("B", true)], "{\"v\":2}")],
+            &[],
+        );
         assert!(plan.refusals[0].contains("(CV7)"), "{:?}", plan.refusals);
     }
 
     #[test]
     fn a_breaking_major_bump_needs_a_declared_migration() {
-        let lock = locked(&entry(Some("1.0.0"), &[("A", true), ("K", false)], "{\"v\":1}"));
+        let lock = locked(&entry(
+            Some("1.0.0"),
+            &[("A", true), ("K", false)],
+            "{\"v\":1}",
+        ));
         let next = entry(Some("2.0.0"), &[("B", true), ("K", false)], "{\"v\":2}");
         let refused = plan_versions(Some(&lock), std::slice::from_ref(&next), &[]);
         assert_eq!(refused.refusals.len(), 1, "{:?}", refused.refusals);
-        assert!(refused.refusals[0].contains("BREAKING"), "{}", refused.refusals[0]);
+        assert!(
+            refused.refusals[0].contains("BREAKING"),
+            "{}",
+            refused.refusals[0]
+        );
         assert!(
             refused.refusals[0].contains("[[cases.migrations]] case = \"Desk\" from = \"1.0.0\""),
             "{}",
@@ -640,14 +677,17 @@ mod tests {
         let lock = locked(&entry(Some("1.0.0"), &[("A", true)], "{\"v\":1}"));
         let plan = plan_versions(Some(&lock), &[], &[decl("1.0.0", "9.0.0")]);
         assert!(
-            plan.refusals.iter().any(|r| r.contains("was removed from the model")),
+            plan.refusals
+                .iter()
+                .any(|r| r.contains("was removed from the model")),
             "{:?}",
             plan.refusals
         );
         let other = entry(Some("1.0.0"), &[("A", true)], "{\"v\":1}");
         let plan = plan_versions(Some(&lock), &[other], &[decl("1.0.0", "9.0.0")]);
         assert!(
-            plan.refusals[0].contains("no deployed version of the case declares `version \"9.0.0\"`"),
+            plan.refusals[0]
+                .contains("no deployed version of the case declares `version \"9.0.0\"`"),
             "{:?}",
             plan.refusals
         );

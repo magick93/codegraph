@@ -1,0 +1,80 @@
+/// Settle the task with `outcome` (the save stamped with the launcher);
+/// `committed` says the outcome is stored on the row.
+async fn settle(
+    runtime: &CaseRuntime,
+    row: &DispatchRow,
+    committed: bool,
+    outcome: impl Fn(&cmmn_core::runtime::CaseInstance) -> TaskOutcome + Send + Sync + 'static,
+) -> DispatchStatus {
+    // A launcher-less COMPLETION is the System principal's: it must be
+    // admitted to `settle` the task (issue #877), else it faults, named.
+    let system_denial: Option<String> = if row.launcher.is_none() {
+        match executor::binding(&row.case_name, &row.reference) {
+            Some(binding) => super::authz::authorize_system(
+                super::authz::SystemAction::Settle,
+                &row.case_name,
+                binding.item,
+            )
+            .err(),
+            None => Some(format!(
+                "task reference `{}` is bound to no generated executor",
+                row.reference
+            )),
+        }
+    } else {
+        None
+    };
+    let outcome = move |case: &cmmn_core::runtime::CaseInstance| match (outcome(case), &system_denial) {
+        (TaskOutcome::Completed { .. }, Some(reason)) => faulted("SYSTEM_FORBIDDEN", reason.clone()),
+        (other, _) => other,
+    };
+    let recorded = std::sync::Arc::new(std::sync::Mutex::new(None::<TaskOutcome>));
+    let sink = std::sync::Arc::clone(&recorded);
+    let settlement = runtime
+        .settle_task(
+            row.tenant_id,
+            &row.case_name,
+            CaseId::new(row.instance_id.to_string()),
+            PlanItemInstanceId::new(row.plan_item_instance.clone()),
+            row.launcher.clone(),
+            move |case| {
+                let outcome = outcome(case);
+                if let Ok(mut slot) = sink.lock() {
+                    *slot = Some(outcome.clone());
+                }
+                outcome
+            },
+        )
+        .await;
+    let outcome = recorded.lock().ok().and_then(|mut slot| slot.take());
+    // A settled outcome is history (issue #879): a decision's evaluated
+    // result (or its failure), an operation task's completion or fault.
+    if let (Ok(Settlement::Settled { fault_sequence, .. }), Some(settled)) = (&settlement, &outcome) {
+        let decision = matches!(
+            executor::binding(&row.case_name, &row.reference).map(|binding| &binding.target),
+            Some(TaskTarget::Decision(_))
+        );
+        let detail = serde_json::json!({
+            "reference": row.reference,
+            "outcome": serde_json::to_value(settled).unwrap_or(serde_json::Value::Null),
+            "fault_sequence": fault_sequence,
+        });
+        let kind = if decision { "decision_outcome" } else { "task_outcome" };
+        audit(runtime, row, kind, detail).await;
+    }
+    match (settlement, outcome) {
+        (Err(error), _) if committed => DispatchStatus::SettleRetry(error.to_string()),
+        (Err(error), _) => DispatchStatus::Retry(error.to_string()),
+        (Ok(Settlement::AlreadySettled), _) => DispatchStatus::AlreadySettled,
+        (
+            Ok(Settlement::Settled { fault_sequence, .. }),
+            Some(TaskOutcome::Faulted { error, message, .. }),
+        ) => DispatchStatus::Faulted {
+            error,
+            message,
+            sequence: fault_sequence,
+        },
+        (Ok(Settlement::Settled { .. }), _) => DispatchStatus::Completed,
+    }
+}
+
