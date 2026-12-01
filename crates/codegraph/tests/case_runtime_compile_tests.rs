@@ -440,7 +440,10 @@ impl CaseRepository for InMemory {
 #[test]
 fn lending_and_support_cases_load_and_start() {
     let runtime = CaseRuntime::new("postgres://unused").expect("definitions load and validate");
-    assert_eq!(runtime.definitions().len(), 2, "both cases embedded");
+    // Both cases embedded; CommercialLoan carries its v1 AND v2 definitions
+    // (the scratch generation ran twice, issue #881) — one latest per case.
+    assert_eq!(runtime.definitions().len(), 3, "every deployed version embedded");
+    assert_eq!(runtime.definitions().iter().filter(|d| d.latest).count(), 2);
 
     for (case_name, expected_items) in [("CommercialLoan", 4usize), ("RefundDesk", 6usize)] {
         assert!(

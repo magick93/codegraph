@@ -305,8 +305,19 @@ fn the_admin_endpoints_need_the_case_admin_capability() {
             .status,
         StatusCode::FORBIDDEN
     );
-    // The audit read rides the history gate (the in-memory store has none).
-    assert!(case_audit_on(&ctx, "CommercialLoan", id).unwrap().is_empty());
+    // The audit read rides the HISTORY gate, not the admin one (an API-key
+    // session in the fixture's bypass mode; the in-memory store has none).
+    let reader = ApiKeyInfo {
+        api_key_id: Uuid::new_v4(),
+        ..session("api_key")
+    };
+    let read = CaseContext { runtime: &runtime, store: &store, info: &reader };
+    assert!(case_audit_on(&read, "CommercialLoan", id).unwrap().is_empty());
+    assert_eq!(
+        case_audit_on(&ctx, "CommercialLoan", id).unwrap_err().status,
+        StatusCode::FORBIDDEN,
+        "CaseAdmin alone is not a case participant"
+    );
 
     // The routes act on the PINNED engine: a pin no embedded version
     // carries is a named error, never a silent fallback to the latest. (An
