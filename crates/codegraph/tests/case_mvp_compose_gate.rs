@@ -26,15 +26,20 @@
 //!       pgmq — `events_refunds`, the `refunds` channel's queue;
 //!    5. the history route shows an actor on EVERY step.
 //!
-//! **Modes.** With a reachable Docker daemon the gate runs compose (the CI
-//! `test-ops-integration` lane, where the daemon is required — `CI` set and
-//! no daemon FAILS, never a vacuous green). The app service runs the
-//! host-built binary in `ubuntu:24.04` (a gate override: the fixture's path
-//! dependencies are outside the Docker build context, and a cold in-image
-//! release build would not fit the lane); the database service is the
-//! generated one, verbatim. Without a daemon (a local sandbox) the SAME
-//! drive runs against the app booted on the host over a scratch Postgres
-//! with the pgmq stand-in — the output says which mode ran.
+//! **Modes.** Compose mode runs under `CI` (the `test-ops-integration`
+//! lane, where a Docker daemon is REQUIRED — none fails the gate, never a
+//! vacuous green) or with `CASE_MVP_COMPOSE=1`: `up --wait db` on the
+//! GENERATED file (unique project name per run, `down -v` on every exit
+//! path), the band applied over a scratch database inside it, then `up
+//! --wait api` with a gate override running the host-built binary in
+//! `ubuntu:24.04` (the fixture's path dependencies are outside the Docker
+//! build context, and a cold in-image release build does not fit the lane).
+//! That override is only sound when the host's glibc is not newer than the
+//! image's — true on the ubuntu-24.04 runner, not on an arbitrary dev box —
+//! so everywhere else the SAME drive runs in local mode: the app booted on
+//! the host over a scratch Postgres with the pgmq stand-in. Both modes serve
+//! through the `app_user` pool (`APP_DATABASE_URL`), as the generated
+//! compose file wires it. The output says which mode ran.
 //!
 //! **Persona.** The Agent persona is an API key: under the default
 //! `api_key_mode = "bypass"` a key performs every case role (JWT human
@@ -61,7 +66,37 @@ use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
 use test_framework::process::free_port;
 
 const JWT_SECRET: &str = "case-mvp-gate-secret-0123456789abcdef";
-const COMPOSE_PROJECT: &str = "codegraph-case-mvp";
+/// The `app_user` password the generated band's `CREATE ROLE` sets (the
+/// ops harness pins the same value).
+const APP_USER_PASSWORD: &str = "app_user_pass";
+
+/// A compose project name unique to this run (two runs on one daemon never
+/// share containers or volumes).
+fn compose_project() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    format!("codegraph-case-mvp-{}-{nanos}", std::process::id())
+}
+
+/// `docker compose … down -v` on drop — every exit path tears the project
+/// down, `up db` failures and panics included.
+struct ComposeTeardown {
+    app: PathBuf,
+    project: String,
+    files: Vec<PathBuf>,
+    env: Vec<(&'static str, String)>,
+}
+
+impl Drop for ComposeTeardown {
+    fn drop(&mut self) {
+        let files: Vec<&Path> = self.files.iter().map(PathBuf::as_path).collect();
+        if let Err(error) = compose(&self.app, &self.project, &files, &["down", "-v"], &self.env) {
+            eprintln!("gate: compose teardown failed: {error}");
+        }
+    }
+}
 
 fn gate_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/case-mvp-gate")
@@ -215,14 +250,13 @@ fn docker_usable() -> bool {
 
 fn compose(
     app: &Path,
+    project: &str,
     files: &[&Path],
     args: &[&str],
     env: &[(&str, String)],
 ) -> Result<(), String> {
     let mut cmd = Command::new("docker");
-    cmd.current_dir(app)
-        .arg("compose")
-        .args(["-p", COMPOSE_PROJECT]);
+    cmd.current_dir(app).arg("compose").args(["-p", project]);
     for file in files {
         cmd.arg("-f").arg(file);
     }
@@ -551,12 +585,21 @@ async fn drive(base: &str, key: &str, db: &PgTarget) -> Result<(), String> {
 #[tokio::test]
 #[ignore = "live MVP gate: needs Postgres (or a Docker daemon) and a cargo build of the generated app"]
 async fn the_support_case_mvp_runs_under_docker_compose() {
+    // Mode choice: compose only where the image's userland matches the host
+    // build — CI (ubuntu-24.04 runner, ubuntu:24.04 image) or an explicit
+    // `CASE_MVP_COMPOSE=1`. A local host with a newer glibc would hand the
+    // container a binary it cannot load, so everywhere else runs the SAME
+    // drive in local mode.
     let on_ci = std::env::var_os("CI").is_some();
-    let docker = docker_usable();
-    assert!(
-        docker || !on_ci,
-        "CI runs the MVP gate under docker compose; no Docker daemon is reachable"
-    );
+    let forced = std::env::var("CASE_MVP_COMPOSE").is_ok_and(|value| value == "1");
+    let use_compose = on_ci || forced;
+    if use_compose {
+        assert!(
+            docker_usable(),
+            "the MVP gate runs under docker compose here (CI or CASE_MVP_COMPOSE=1), \
+             but no Docker daemon is reachable"
+        );
+    }
     let app = generate().await;
     fs::create_dir_all(logs_dir()).unwrap();
     let bin = axum_server::build_app(
@@ -568,7 +611,7 @@ async fn the_support_case_mvp_runs_under_docker_compose() {
     )
     .expect("the generated support app builds");
 
-    let result = if docker {
+    let result = if use_compose {
         run_compose(&app, &bin).await
     } else {
         run_local(&app, &bin).await
@@ -585,7 +628,9 @@ async fn the_support_case_mvp_runs_under_docker_compose() {
 /// binary.
 async fn run_compose(app: &Path, bin: &Path) -> Result<(), String> {
     println!("gate: MODE = docker compose");
+    let project = compose_project();
     let compose_file = app.join("docker-compose.yml");
+    let override_file = gate_root().join("docker-compose.gate.yml");
     let db_port = free_port();
     let app_port = free_port();
     let env = vec![
@@ -593,19 +638,32 @@ async fn run_compose(app: &Path, bin: &Path) -> Result<(), String> {
         ("APP_PORT", app_port.to_string()),
         ("SUPABASE_JWT_SECRET", JWT_SECRET.to_string()),
         ("POSTGRES_PASSWORD", "postgres".to_string()),
+        ("APP_USER_PASSWORD", APP_USER_PASSWORD.to_string()),
     ];
-    compose(app, &[&compose_file], &["up", "-d", "--wait", "db"], &env)?;
+    // Armed BEFORE the first `up`: a failing `up db` still tears down.
+    let _teardown = ComposeTeardown {
+        app: app.to_path_buf(),
+        project: project.clone(),
+        files: vec![compose_file.clone()],
+        env: env.clone(),
+    };
+    compose(
+        app,
+        &project,
+        &[&compose_file],
+        &["up", "-d", "--wait", "db"],
+        &env,
+    )?;
+    let base = PgTarget::from_url(&format!(
+        "postgres://postgres:postgres@127.0.0.1:{db_port}/postgres"
+    ))
+    .map_err(|e| e.to_string())?;
+    let db = GateDb::create(base).await?;
     let result = async {
-        let base = PgTarget::from_url(&format!(
-            "postgres://postgres:postgres@127.0.0.1:{db_port}/postgres"
-        ))
-        .map_err(|e| e.to_string())?;
-        let db = GateDb::create(base).await?;
         db.apply_prelude().await?;
         let scratch = PgTarget::from_url(&db.url()).map_err(|e| e.to_string())?;
         apply_pgmq_band(&db, &scratch, app).await?;
         let key = db.provision_api_key().await?;
-        let override_file = gate_root().join("docker-compose.gate.yml");
         fs::write(
             &override_file,
             format!(
@@ -614,43 +672,44 @@ async fn run_compose(app: &Path, bin: &Path) -> Result<(), String> {
                  services:\n  api:\n    build: !reset null\n    image: ubuntu:24.04\n    \
                  command: [\"/app/app\"]\n    volumes:\n      - \"{}:/app/app:ro\"\n      \
                  - \"{}:/app/migrations:ro\"\n    environment:\n      \
-                 DATABASE_URL: postgres://postgres:postgres@db:5432/{}\n",
+                 DATABASE_URL: postgres://postgres:postgres@db:5432/{db}\n      \
+                 APP_DATABASE_URL: postgres://app_user:{APP_USER_PASSWORD}@db:5432/{db}\n",
                 bin.display(),
                 app.join("migrations").display(),
-                scratch.db
+                db = scratch.db
             ),
         )
         .map_err(|e| e.to_string())?;
-        compose(
+        let up = compose(
             app,
+            &project,
             &[&compose_file, &override_file],
             &["up", "-d", "--wait", "api"],
             &env,
-        )?;
-        drive(&format!("http://127.0.0.1:{app_port}"), &key, &scratch).await
+        );
+        let result = match up {
+            Ok(()) => drive(&format!("http://127.0.0.1:{app_port}"), &key, &scratch).await,
+            Err(error) => Err(error),
+        };
+        if result.is_err() {
+            let _ = Command::new("docker")
+                .current_dir(app)
+                .args(["compose", "-p", &project, "logs", "--no-color", "api"])
+                .status();
+        }
+        result
     }
     .await;
-    if result.is_err() {
-        let _ = Command::new("docker")
-            .current_dir(app)
-            .args([
-                "compose",
-                "-p",
-                COMPOSE_PROJECT,
-                "logs",
-                "--no-color",
-                "api",
-            ])
-            .status();
-    }
-    let _ = compose(app, &[&compose_file], &["down", "-v"], &env);
+    db.cleanup().await;
     result
 }
 
 /// Local mode (no Docker daemon): the same drive against the app booted on
 /// the host over a scratch Postgres with the pgmq stand-in.
 async fn run_local(app: &Path, bin: &Path) -> Result<(), String> {
-    println!("gate: MODE = local (no Docker daemon) — app on the host, scratch Postgres");
+    println!(
+        "gate: MODE = local (neither CI nor CASE_MVP_COMPOSE=1) — app on the host, scratch Postgres"
+    );
     let base = resolve_base_target()
         .await
         .map_err(|e| format!("no usable postgres: {e}"))?;
@@ -658,24 +717,35 @@ async fn run_local(app: &Path, bin: &Path) -> Result<(), String> {
         return Err("postgres not reachable".to_string());
     }
     let db = GateDb::create(base).await?;
-    db.apply_prelude().await?;
-    let db_url = db.url();
-    let scratch = PgTarget::from_url(&db_url).map_err(|e| e.to_string())?;
-    apply_pgmq_band(&db, &scratch, app).await?;
-    let key = db.provision_api_key().await?;
-    let server = axum_server::boot_server(
-        bin,
-        &[
-            ("DATABASE_URL", db_url.as_str()),
-            ("SUPABASE_JWT_SECRET", JWT_SECRET),
-            ("APP_NAME", "case-mvp-gate-app"),
-        ],
-        "case-mvp-gate-app",
-        &logs_dir(),
-    )
-    .await?;
-    let result = drive(&format!("http://127.0.0.1:{}", server.port), &key, &scratch).await;
-    drop(server);
+    let result = async {
+        db.apply_prelude().await?;
+        let db_url = db.url();
+        let scratch = PgTarget::from_url(&db_url).map_err(|e| e.to_string())?;
+        apply_pgmq_band(&db, &scratch, app).await?;
+        let key = db.provision_api_key().await?;
+        // The serving pool is app_user (NOBYPASSRLS), as the generated
+        // compose file wires it.
+        let app_url = format!(
+            "postgres://app_user:{APP_USER_PASSWORD}@{}:{}/{}",
+            scratch.host, scratch.port, scratch.db
+        );
+        let server = axum_server::boot_server(
+            bin,
+            &[
+                ("DATABASE_URL", db_url.as_str()),
+                ("APP_DATABASE_URL", app_url.as_str()),
+                ("SUPABASE_JWT_SECRET", JWT_SECRET),
+                ("APP_NAME", "case-mvp-gate-app"),
+            ],
+            "case-mvp-gate-app",
+            &logs_dir(),
+        )
+        .await?;
+        let result = drive(&format!("http://127.0.0.1:{}", server.port), &key, &scratch).await;
+        drop(server);
+        result
+    }
+    .await;
     db.cleanup().await;
     result
 }
