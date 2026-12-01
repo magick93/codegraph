@@ -153,6 +153,9 @@ pub struct CaseCedarPlan {
     /// `(case, case-file item)` the System principal may update (the items
     /// a design references by identity — aggregate triggers).
     pub system_case_file: Vec<(String, String)>,
+    /// `(case, timer event listener)` the System principal may fire (issue
+    /// #878 — the timer worker; read from the lowered definitions).
+    pub system_timers: Vec<(String, String)>,
 }
 
 impl CaseCedarPlan {
@@ -633,6 +636,13 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
             uid("Cases::CaseFile", &format!("{case}/{item}"))
         ));
     }
+    for (case, item) in &plan.system_timers {
+        out.push(format!(
+            "permit(principal == {system}, action == {}, resource == {});",
+            uid("Cases::Action", "timer_fired"),
+            uid("Cases::Task", &format!("{case}/{item}"))
+        ));
+    }
     let mut text = out.join("\n\n");
     text.push('\n');
     text
@@ -902,6 +912,17 @@ mod tests {
         )));
         // No unscoped System permit anywhere.
         assert!(!text.contains(&format!("permit({system}, action,")));
+        // No timer is permitted unless enumerated (issue #878)…
+        assert!(!text.contains("timer_fired"));
+        // …and an enumerated timer listener gets exactly its own permit.
+        let mut timed = plan();
+        timed.system_timers = vec![("Desk".into(), "Reminder".into())];
+        let text = case_action_policies(&timed, &specs());
+        assert!(text.contains(&format!(
+            "permit({system}, action == Cases::Action::\"timer_fired\", resource == \
+             Cases::Task::\"Desk/Reminder\");"
+        )));
+        assert_eq!(text.matches("timer_fired").count(), 1);
     }
 
     #[tokio::test]

@@ -2,14 +2,34 @@
 // component hosts the case runtime. The support case's design import
 // (`support.ddd`) is bound on the api component, so embedded cases resolve
 // their hosting domain to `api`.
+//
+// Issue #878 (epic #872 C6): the `local` deployment projects the application
+// onto `dockerCompose` — the engine runs in-host in the api component, its
+// case store is the connected database's engine (postgres), and the run
+// emits docker-compose.yml (the MVP gate, `case_mvp_compose_gate`).
 import "support.ddd"
 
 application SupportDesk {
     component api: api {
         design "support.ddd#desk"
+        port: 18082
+        env {
+            LOG_LEVEL = "info"
+        }
     }
     component db: database {
         storage: managed
     }
     connects api -> db
+}
+
+profile local_compose {
+    target: dockerCompose
+    defaults {
+        db.engine: postgres
+    }
+}
+
+deployment local for SupportDesk {
+    use local_compose
 }

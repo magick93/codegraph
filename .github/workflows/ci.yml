@@ -179,6 +179,14 @@ jobs:
         run: cargo test -p codegraph --test case_outbox_runtime_tests -- --ignored --nocapture
       - name: Case lifecycle + events runtime gate (issue #876 — trigger → milestone → outbox, replay)
         run: cargo test -p codegraph --test case_events_runtime_tests -- --ignored --nocapture
+      # The epic #872 MVP (issue #878): the generated support app's
+      # docker-compose.yml (Supabase postgres + pgmq) runs the refund-desk
+      # case end to end over HTTP — ticket → start → worklist → review →
+      # raiseRefund → dsntk decision → RefundApproved in pgmq → an actor on
+      # every history row. Needs the runner's Docker daemon (fails closed
+      # under CI without it); reclaims its build cache afterwards.
+      - name: Case MVP docker-compose gate (issue #878, epic #872)
+        run: cargo test -p codegraph --test case_mvp_compose_gate -- --ignored --nocapture
       - name: Worker wasm gate (issue #550)
         run: cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
       - name: Install hurl (service-ops live gates)

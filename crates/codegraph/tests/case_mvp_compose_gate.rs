@@ -1,0 +1,681 @@
+//! The epic #872 MVP gate (issue #878, C6): the generated support app runs
+//! the refund-desk case end to end under its `dockerCompose` deployment.
+//!
+//! ```text
+//! cargo test -p codegraph --test case_mvp_compose_gate -- --ignored --nocapture
+//! ```
+//!
+//! 1. Generate the support application (`support.{mox,ddd,evt,actor,dmn,
+//!    cmmn}` + `support.deploy`, whose `local` deployment targets
+//!    `dockerCompose`) with the current generators; the run must emit
+//!    `docker-compose.yml`.
+//! 2. `docker compose up` the generated file: the Supabase Postgres service
+//!    (with `pgmq`) and the app service running the case engine in-host.
+//! 3. Drive the five MVP steps over HTTP:
+//!    1. raise a ticket (`POST /support/ticket`) and start its refund desk —
+//!       **through the C2 start route** (`POST /cases/RefundDesk`, the
+//!       ticket seeded as the case file): NO IR wires an entity create to a
+//!       case start (recorded upstream gap — `support.cmmn`'s
+//!       `entry on ticket.create` is a CASE-FILE create, which the seed is);
+//!    2. read the Agent persona's worklist — `ReviewTicket`;
+//!    3. complete the work: `ReviewTicket` (claim/start/complete) →
+//!       `AssessRefund` (activated, dispatched: the bound `raiseRefund`
+//!       operation runs) → `AssessAuthority` (activated, the `.dmn` decision
+//!       evaluated by dsntk: "approved at the desk");
+//!    4. `RefundApproved` (the `RefundSettled` milestone's emission) is in
+//!       pgmq — `events_refunds`, the `refunds` channel's queue;
+//!    5. the history route shows an actor on EVERY step.
+//!
+//! **Modes.** With a reachable Docker daemon the gate runs compose (the CI
+//! `test-ops-integration` lane, where the daemon is required — `CI` set and
+//! no daemon FAILS, never a vacuous green). The app service runs the
+//! host-built binary in `ubuntu:24.04` (a gate override: the fixture's path
+//! dependencies are outside the Docker build context, and a cold in-image
+//! release build would not fit the lane); the database service is the
+//! generated one, verbatim. Without a daemon (a local sandbox) the SAME
+//! drive runs against the app booted on the host over a scratch Postgres
+//! with the pgmq stand-in — the output says which mode ran.
+//!
+//! **Persona.** The Agent persona is an API key: under the default
+//! `api_key_mode = "bypass"` a key performs every case role (JWT human
+//! personas need GoTrue, which the compose lane does not run).
+
+#[path = "gate_reset.rs"]
+mod gate_reset;
+
+#[path = "test_framework/mod.rs"]
+mod test_framework;
+
+mod case_runtime_support;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use codegraph_ops::pg::PgTarget;
+use serde_json::{Value, json};
+use test_framework::axum_server;
+use test_framework::pgmq::{apply_pgmq_band, scalar};
+use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::process::free_port;
+
+const JWT_SECRET: &str = "case-mvp-gate-secret-0123456789abcdef";
+const COMPOSE_PROJECT: &str = "codegraph-case-mvp";
+
+fn gate_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/case-mvp-gate")
+}
+
+fn gate_app_dir() -> PathBuf {
+    gate_root().join("app")
+}
+
+fn gate_target_dir() -> PathBuf {
+    gate_root().join("target")
+}
+
+fn logs_dir() -> PathBuf {
+    gate_root().join("logs")
+}
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")
+}
+
+/// The workspace default profile with path deps (the compile gate's recipe).
+fn write_profiles(dir: &Path) -> PathBuf {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let type_contracts = workspace_root.join("crates/codegraph-type-contracts");
+    let mut text = fs::read_to_string(workspace_root.join("profiles.toml")).unwrap();
+    text = text.replace(
+        "[profiles.default.meta]\n",
+        &format!(
+            "[profiles.default.meta]\n\
+             domain_types_base = \"crates/domain-types\"\n\
+             type_contracts_base = \"{}\"\n",
+            type_contracts.display()
+        ),
+    );
+    text = text.replace(
+        "[profiles.default.features]\n",
+        "[profiles.default.features]\ndependency_strategy = \"path\"\n",
+    );
+    let body: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("\"grpc_"))
+        .collect();
+    let path = dir.join("profiles.toml");
+    fs::write(&path, body.join("\n")).unwrap();
+    path
+}
+
+fn find(output: &Path, name: &str) -> Option<PathBuf> {
+    let mut stack = vec![output.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n == "target") {
+                    continue;
+                }
+                stack.push(path);
+            } else if path.file_name().is_some_and(|n| n == name) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Generate the support app; returns the app root (where the compose file
+/// lands).
+async fn generate() -> PathBuf {
+    let fixture = tempfile::tempdir().expect("fixture tempdir");
+    let root = fixture.path();
+    for file in [
+        "support.mox",
+        "support.ddd",
+        "support.evt",
+        "support.actor",
+        "support.dmn",
+        "support.cmmn",
+        "support.deploy",
+        "domains.toml",
+    ] {
+        fs::copy(fixture_dir().join(file), root.join(file)).unwrap();
+    }
+    fs::create_dir_all(root.join("tables")).unwrap();
+    fs::copy(
+        fixture_dir().join("tables/refund-authority.md"),
+        root.join("tables/refund-authority.md"),
+    )
+    .unwrap();
+    case_runtime_support::patch_support_only_for_generation(root);
+    case_runtime_support::drop_unlowerable_mox_ops(root);
+    let profiles = write_profiles(root);
+    let output = gate_app_dir();
+    gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
+    fs::create_dir_all(&output).unwrap();
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        schemas: None,
+        classifier: None,
+        config_path: &root.join("domains.toml"),
+        output: &output,
+        extension_points_path: None,
+        integration_manifests: &[],
+        profile_name: "default",
+        variant: None,
+        profiles_config_path: Some(profiles),
+        no_post_gen: true,
+        template_dir: &[],
+        ifml_files: &[],
+        openapi_files: &[],
+        mox_files: &[root.join("support.mox")],
+        rosetta_files: &[],
+        ddd_files: &[root.join("support.ddd")],
+        evt_files: &[root.join("support.evt")],
+        deploy_files: &[root.join("support.deploy")],
+        ifml_framework: &[],
+        ifml_components: None,
+        ifml_design_system: None,
+        codegraph_rev: None,
+        check: false,
+        ux_rules: None,
+    })
+    .await
+    .expect("generation over the support MVP fixture must succeed");
+    let compose = find(&output, "docker-compose.yml")
+        .expect("the dockerCompose deployment emits docker-compose.yml");
+    let app = compose
+        .parent()
+        .expect("compose file has a parent")
+        .to_path_buf();
+    let manifest = app.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    if !text.contains("[workspace]") {
+        fs::write(&manifest, format!("{text}\n[workspace]\n")).unwrap();
+    }
+    app
+}
+
+fn docker_usable() -> bool {
+    Command::new("docker")
+        .args(["info", "--format", "{{.ServerVersion}}"])
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+        && Command::new("docker")
+            .args(["compose", "version"])
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
+}
+
+fn compose(
+    app: &Path,
+    files: &[&Path],
+    args: &[&str],
+    env: &[(&str, String)],
+) -> Result<(), String> {
+    let mut cmd = Command::new("docker");
+    cmd.current_dir(app)
+        .arg("compose")
+        .args(["-p", COMPOSE_PROJECT]);
+    for file in files {
+        cmd.arg("-f").arg(file);
+    }
+    cmd.args(args);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("spawn docker compose: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "docker compose {args:?} failed ({}):\n{}{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+/// One HTTP call through curl: `(status, json body)`.
+fn http(method: &str, url: &str, key: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-s",
+        "--max-time",
+        "30",
+        "-X",
+        method,
+        "-w",
+        "\n%{http_code}",
+    ])
+    .arg("-H")
+    .arg(format!("Authorization: Bearer {key}"));
+    if let Some(body) = body {
+        cmd.args(["-H", "Content-Type: application/json", "--data"])
+            .arg(body.to_string());
+    }
+    cmd.arg(url);
+    let out = cmd.output().map_err(|e| format!("spawn curl: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, status) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
+    let status: u16 = status
+        .trim()
+        .parse()
+        .map_err(|_| format!("{method} {url}: no status in `{text}`"))?;
+    let json = serde_json::from_str(body).unwrap_or(Value::String(body.to_string()));
+    Ok((status, json))
+}
+
+fn expect(
+    method: &str,
+    url: &str,
+    key: &str,
+    body: Option<&Value>,
+    want: u16,
+) -> Result<Value, String> {
+    let (status, json) = http(method, url, key, body)?;
+    if status != want {
+        return Err(format!(
+            "{method} {url}: expected {want}, got {status}: {json}"
+        ));
+    }
+    Ok(json)
+}
+
+fn item<'a>(case: &'a Value, name: &str) -> Option<&'a Value> {
+    case["data"]["items"]
+        .as_array()?
+        .iter()
+        .find(|item| item["item"] == name)
+}
+
+fn item_state(case: &Value, name: &str) -> String {
+    item(case, name)
+        .and_then(|item| item["state"].as_str())
+        .unwrap_or("<absent>")
+        .to_string()
+}
+
+/// Poll the case until `done` holds (the dispatcher runs every 2 s).
+async fn wait_case(
+    url: &str,
+    key: &str,
+    what: &str,
+    done: impl Fn(&Value) -> bool,
+) -> Result<Value, String> {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let case = expect("GET", url, key, None, 200)?;
+        if done(&case) {
+            return Ok(case);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("timed out waiting for {what}; case = {case:#}"));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Activate every `Enabled` stage on the way (an un-annotated stage waits
+/// for its manual activation, CMMN `manualStart`).
+fn activate_enabled_stages(case_url: &str, key: &str, case: &Value) -> Result<(), String> {
+    for item in case["data"]["items"].as_array().into_iter().flatten() {
+        if item["kind"] == "stage" && item["state"] == "Enabled" {
+            let name = item["item"].as_str().unwrap_or_default();
+            expect(
+                "POST",
+                &format!("{case_url}/items/{name}/activate"),
+                key,
+                None,
+                200,
+            )?;
+            println!("gate: activated stage {name}");
+        }
+    }
+    Ok(())
+}
+
+/// The five MVP steps over HTTP.
+async fn drive(base: &str, key: &str, db: &PgTarget) -> Result<(), String> {
+    let api = format!("{base}/api/v1");
+    // ── 1. Raise a ticket, start its refund desk ─────────────────────────────
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let ticket_no = uuid::Uuid::from_u128(nanos).to_string();
+    let created = expect(
+        "POST",
+        &format!("{api}/support/ticket"),
+        key,
+        Some(&json!({
+            "ticket_no": ticket_no,
+            "title": "Broken kettle",
+            "internal": false,
+            "refund_cents": 1200,
+            "state": "Open",
+        })),
+        201,
+    )?;
+    let ticket_id = created["data"]["id"]
+        .as_str()
+        .ok_or_else(|| format!("ticket create returned no id: {created}"))?
+        .to_string();
+    println!("gate: step 1 — raised ticket {ticket_id}");
+    // The case file carries the ticket under its MODEL feature names (the
+    // shape the B4 consumer writes and the decision/Cedar planes read).
+    let started = expect(
+        "POST",
+        &format!("{api}/cases/RefundDesk"),
+        key,
+        Some(&json!({
+            "case_file": {
+                "ticket": {
+                    "id": ticket_id,
+                    "ticketNo": ticket_no,
+                    "title": "Broken kettle",
+                    "internal": false,
+                    "refundCents": 1200,
+                    "state": "Open",
+                    "needsRefund": true,
+                },
+                "helper": { "userId": "agent-1", "name": "Ari", "active": true },
+                "requested_cents": 1200,
+            }
+        })),
+        201,
+    )?;
+    let case_id = started["data"]["id"]
+        .as_str()
+        .ok_or_else(|| format!("case start returned no id: {started}"))?
+        .to_string();
+    let case_url = format!("{api}/cases/RefundDesk/{case_id}");
+    println!(
+        "gate: step 1 — RefundDesk {case_id} started through the C2 start route \
+         (no IR trigger wires ticket.create to a case start — upstream gap)"
+    );
+    activate_enabled_stages(&case_url, key, &started)?;
+
+    // ── 2. The Agent persona's worklist ──────────────────────────────────────
+    let worklist = expect("GET", &format!("{api}/cases/worklist"), key, None, 200)?;
+    let review = worklist["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["case_id"] == case_id.as_str() && row["item"] == "ReviewTicket")
+        .ok_or_else(|| format!("ReviewTicket not on the worklist: {worklist:#}"))?;
+    println!(
+        "gate: step 2 — worklist carries ReviewTicket ({}, performer {})",
+        review["state"], review["performer"]
+    );
+
+    // ── 3. Complete the work ─────────────────────────────────────────────────
+    for action in ["claim", "start", "complete"] {
+        expect(
+            "POST",
+            &format!("{case_url}/items/ReviewTicket/{action}"),
+            key,
+            None,
+            200,
+        )?;
+    }
+    println!("gate: step 3 — ReviewTicket claimed, started, completed");
+    let case = wait_case(&case_url, key, "AssessRefund to be enabled", |case| {
+        matches!(
+            item_state(case, "AssessRefund").as_str(),
+            "Enabled" | "Active"
+        )
+    })
+    .await?;
+    if item_state(&case, "AssessRefund") == "Enabled" {
+        expect(
+            "POST",
+            &format!("{case_url}/items/AssessRefund/activate"),
+            key,
+            None,
+            200,
+        )?;
+    }
+    let case = wait_case(
+        &case_url,
+        key,
+        "AssessRefund (raiseRefund) to complete",
+        |case| {
+            matches!(
+                item_state(case, "AssessRefund").as_str(),
+                "Completed" | "Failed"
+            )
+        },
+    )
+    .await?;
+    if item_state(&case, "AssessRefund") != "Completed" {
+        return Err(format!("AssessRefund did not complete: {case:#}"));
+    }
+    println!("gate: step 3 — AssessRefund completed (raiseRefund ran through the dispatcher)");
+    let case = wait_case(&case_url, key, "AssessAuthority to be enabled", |case| {
+        matches!(
+            item_state(case, "AssessAuthority").as_str(),
+            "Enabled" | "Active" | "Completed"
+        )
+    })
+    .await?;
+    if item_state(&case, "AssessAuthority") == "Enabled" {
+        expect(
+            "POST",
+            &format!("{case_url}/items/AssessAuthority/activate"),
+            key,
+            None,
+            200,
+        )?;
+    }
+    let case = wait_case(
+        &case_url,
+        key,
+        "AssessAuthority (dsntk) to complete",
+        |case| {
+            matches!(
+                item_state(case, "AssessAuthority").as_str(),
+                "Completed" | "Failed"
+            )
+        },
+    )
+    .await?;
+    if item_state(&case, "AssessAuthority") != "Completed" {
+        return Err(format!("AssessAuthority did not complete: {case:#}"));
+    }
+    let assessment = &case["data"]["case_file"]["assessment"];
+    if !assessment.to_string().contains("approved at the desk") {
+        return Err(format!(
+            "the decision's assessment is not on file: {case:#}"
+        ));
+    }
+    println!("gate: step 3 — AssessAuthority evaluated by dsntk: {assessment}");
+
+    // ── 4. RefundApproved in pgmq ────────────────────────────────────────────
+    let count = scalar(
+        db,
+        &format!(
+            "SELECT count(*) FROM pgmq.q_events_refunds \
+              WHERE message->>'event' = 'RefundApproved' \
+                AND message::text LIKE '%{case_id}%';"
+        ),
+    )
+    .await?;
+    if count != "1" {
+        let all = scalar(
+            db,
+            "SELECT coalesce(string_agg(message::text, E'\\n'), '') FROM pgmq.q_events_refunds;",
+        )
+        .await
+        .unwrap_or_default();
+        return Err(format!(
+            "expected exactly one RefundApproved for {case_id} on events_refunds, got {count}:\n{all}"
+        ));
+    }
+    println!("gate: step 4 — RefundApproved is on pgmq events_refunds");
+
+    // ── 5. The history shows the actor on every step ─────────────────────────
+    let history = expect("GET", &format!("{case_url}/history"), key, None, 200)?;
+    let rows = history["data"]
+        .as_array()
+        .ok_or_else(|| format!("history has no rows: {history}"))?;
+    if rows.is_empty() {
+        return Err("the history is empty".to_string());
+    }
+    let unattributed: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["actor"].as_str().is_none_or(str::is_empty))
+        .collect();
+    if !unattributed.is_empty() {
+        return Err(format!(
+            "{} of {} history rows carry no actor: {unattributed:#?}",
+            unattributed.len(),
+            rows.len()
+        ));
+    }
+    println!(
+        "gate: step 5 — all {} history rows carry an actor",
+        rows.len()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "live MVP gate: needs Postgres (or a Docker daemon) and a cargo build of the generated app"]
+async fn the_support_case_mvp_runs_under_docker_compose() {
+    let on_ci = std::env::var_os("CI").is_some();
+    let docker = docker_usable();
+    assert!(
+        docker || !on_ci,
+        "CI runs the MVP gate under docker compose; no Docker daemon is reachable"
+    );
+    let app = generate().await;
+    fs::create_dir_all(logs_dir()).unwrap();
+    let bin = axum_server::build_app(
+        &app.join("Cargo.toml"),
+        &app,
+        &gate_target_dir(),
+        &logs_dir(),
+        "app",
+    )
+    .expect("the generated support app builds");
+
+    let result = if docker {
+        run_compose(&app, &bin).await
+    } else {
+        run_local(&app, &bin).await
+    };
+    gate_reset::reclaim_build_cache_on_ci(&gate_target_dir());
+    if let Err(error) = result {
+        panic!("case MVP gate failed: {error}");
+    }
+}
+
+/// Compose mode: the generated `docker-compose.yml` brings up the Supabase
+/// Postgres service; the band is applied over a scratch database inside it
+/// (the shared gate recipe), then the app service boots the host-built
+/// binary.
+async fn run_compose(app: &Path, bin: &Path) -> Result<(), String> {
+    println!("gate: MODE = docker compose");
+    let compose_file = app.join("docker-compose.yml");
+    let db_port = free_port();
+    let app_port = free_port();
+    let env = vec![
+        ("DB_PORT", db_port.to_string()),
+        ("APP_PORT", app_port.to_string()),
+        ("SUPABASE_JWT_SECRET", JWT_SECRET.to_string()),
+        ("POSTGRES_PASSWORD", "postgres".to_string()),
+    ];
+    compose(app, &[&compose_file], &["up", "-d", "--wait", "db"], &env)?;
+    let result = async {
+        let base = PgTarget::from_url(&format!(
+            "postgres://postgres:postgres@127.0.0.1:{db_port}/postgres"
+        ))
+        .map_err(|e| e.to_string())?;
+        let db = GateDb::create(base).await?;
+        db.apply_prelude().await?;
+        let scratch = PgTarget::from_url(&db.url()).map_err(|e| e.to_string())?;
+        apply_pgmq_band(&db, &scratch, app).await?;
+        let key = db.provision_api_key().await?;
+        let override_file = gate_root().join("docker-compose.gate.yml");
+        fs::write(
+            &override_file,
+            format!(
+                "# Gate override (case_mvp_compose_gate): the app service runs the\n\
+                 # host-built binary over the scratch database the gate prepared.\n\
+                 services:\n  api:\n    build: !reset null\n    image: ubuntu:24.04\n    \
+                 command: [\"/app/app\"]\n    volumes:\n      - \"{}:/app/app:ro\"\n      \
+                 - \"{}:/app/migrations:ro\"\n    environment:\n      \
+                 DATABASE_URL: postgres://postgres:postgres@db:5432/{}\n",
+                bin.display(),
+                app.join("migrations").display(),
+                scratch.db
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        compose(
+            app,
+            &[&compose_file, &override_file],
+            &["up", "-d", "--wait", "api"],
+            &env,
+        )?;
+        drive(&format!("http://127.0.0.1:{app_port}"), &key, &scratch).await
+    }
+    .await;
+    if result.is_err() {
+        let _ = Command::new("docker")
+            .current_dir(app)
+            .args([
+                "compose",
+                "-p",
+                COMPOSE_PROJECT,
+                "logs",
+                "--no-color",
+                "api",
+            ])
+            .status();
+    }
+    let _ = compose(app, &[&compose_file], &["down", "-v"], &env);
+    result
+}
+
+/// Local mode (no Docker daemon): the same drive against the app booted on
+/// the host over a scratch Postgres with the pgmq stand-in.
+async fn run_local(app: &Path, bin: &Path) -> Result<(), String> {
+    println!("gate: MODE = local (no Docker daemon) — app on the host, scratch Postgres");
+    let base = resolve_base_target()
+        .await
+        .map_err(|e| format!("no usable postgres: {e}"))?;
+    if !database_reachable(&base).await {
+        return Err("postgres not reachable".to_string());
+    }
+    let db = GateDb::create(base).await?;
+    db.apply_prelude().await?;
+    let db_url = db.url();
+    let scratch = PgTarget::from_url(&db_url).map_err(|e| e.to_string())?;
+    apply_pgmq_band(&db, &scratch, app).await?;
+    let key = db.provision_api_key().await?;
+    let server = axum_server::boot_server(
+        bin,
+        &[
+            ("DATABASE_URL", db_url.as_str()),
+            ("SUPABASE_JWT_SECRET", JWT_SECRET),
+            ("APP_NAME", "case-mvp-gate-app"),
+        ],
+        "case-mvp-gate-app",
+        &logs_dir(),
+    )
+    .await?;
+    let result = drive(&format!("http://127.0.0.1:{}", server.port), &key, &scratch).await;
+    drop(server);
+    db.cleanup().await;
+    result
+}

@@ -7,6 +7,8 @@ pub enum SystemAction {
     Settle,
     /// Apply an aggregate-triggered update to a case-file item.
     CaseFileUpdate,
+    /// Fire an armed timer event listener (issue #878, the timer worker).
+    TimerFired,
 }
 
 impl SystemAction {
@@ -16,13 +18,14 @@ impl SystemAction {
             SystemAction::Invoke => "invoke",
             SystemAction::Settle => "settle",
             SystemAction::CaseFileUpdate => "case_file_update",
+            SystemAction::TimerFired => "timer_fired",
         }
     }
 }
 
 /// May the case plane's System principal (no acting session) do `action`
 /// on `target` of `case` (a task for invoke/settle, a case-file item for
-/// case_file_update)? Only the enumerated permits in `case_policies.cedar`
+/// case_file_update, a timer event listener for timer_fired)? Only the enumerated permits in `case_policies.cedar`
 /// admit; everything else is Cedar's default deny, named. Enforced today
 /// at the dispatcher (`invoke` before a launcher-less call, `settle` before
 /// a launcher-less completion); `CaseFileUpdate` is the seam the

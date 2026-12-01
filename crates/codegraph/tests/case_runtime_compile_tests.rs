@@ -143,6 +143,72 @@ async fn emit_cases(root: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// Synthesize a timer-bearing `RefundDesk` in the scratch copy (issue
+/// #878): `.cmmn` has no timer syntax upstream, so the fixture carries no
+/// timer listener. Adds `FollowUpTimer` + `UnpermittedTimer` (PT1H, children
+/// of the case plan) and the `FollowedUp` milestone on
+/// `FollowUpTimer.occur` to the lowered definition, the two listeners to the
+/// emitted `TIMERS` table, and — exactly as the generator emits it for a
+/// collected timer (`cases::cedar`, pinned in-crate) — the System
+/// principal's `timer_fired` permit for `FollowUpTimer` ONLY.
+fn synthesize_timers(cases: &Path) {
+    let path = cases.join("definitions/refund_desk.json");
+    let mut definition: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let plan = &mut definition["plan_model"];
+    let timer = |id: &str| {
+        serde_json::json!({
+            "id": id, "name": id,
+            "kind": {"EventListener": {"Timer": {"duration_iso": "PT1H"}}},
+            "entry_criteria": [], "exit_criteria": [], "control": null
+        })
+    };
+    plan["plan_items"]["FollowUpTimer"] = timer("FollowUpTimer");
+    plan["plan_items"]["UnpermittedTimer"] = timer("UnpermittedTimer");
+    plan["plan_items"]["FollowedUp"] = serde_json::json!({
+        "id": "FollowedUp", "name": "FollowedUp", "kind": {"Milestone": {}},
+        "entry_criteria": [{"id": "crit_FollowedUp_entry_0", "sentry_ref": "sentry_FollowedUp_entry_0"}],
+        "exit_criteria": [], "control": null
+    });
+    plan["sentries"]["sentry_FollowedUp_entry_0"] = serde_json::json!({
+        "id": "sentry_FollowedUp_entry_0",
+        "on_parts": [{"PlanItem": {"source": "FollowUpTimer", "event": "Occur"}}],
+        "if_part": null
+    });
+    let children = plan["plan_items"]["RefundDesk_plan"]["kind"]["Stage"]["children"]
+        .as_array_mut()
+        .expect("the case plan stage lists its children");
+    for child in ["FollowUpTimer", "UnpermittedTimer", "FollowedUp"] {
+        children.push(serde_json::Value::String(child.to_string()));
+    }
+    std::fs::write(&path, serde_json::to_string(&definition).unwrap()).unwrap();
+
+    let timers = cases.join("timers.rs");
+    let text = std::fs::read_to_string(&timers).unwrap();
+    let empty = "pub const TIMERS: &[(&str, &str)] = &[\n];";
+    assert!(
+        text.contains(empty),
+        "the fixture emits the inert timer table"
+    );
+    std::fs::write(
+        &timers,
+        text.replace(
+            empty,
+            "pub const TIMERS: &[(&str, &str)] = &[\n    (\"RefundDesk\", \"FollowUpTimer\"),\n    \
+             (\"RefundDesk\", \"UnpermittedTimer\"),\n];",
+        ),
+    )
+    .unwrap();
+
+    let policies = cases.join("case_policies.cedar");
+    let mut text = std::fs::read_to_string(&policies).unwrap();
+    text.push_str(
+        "\npermit(principal == Cases::System::\"case-runtime\", action == \
+         Cases::Action::\"timer_fired\", resource == Cases::Task::\"RefundDesk/FollowUpTimer\");\n",
+    );
+    std::fs::write(&policies, text).unwrap();
+}
+
 /// Assemble the scratch crate and return its root.
 async fn scratch_crate() -> (TempDir, PathBuf) {
     let fixture_root = tempfile::tempdir().unwrap();
@@ -174,6 +240,8 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         "outbox.rs",
         "decisions.rs",
         "events.rs",
+        // The timer worker (issue #878).
+        "timers.rs",
     ] {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
@@ -188,6 +256,7 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
             .unwrap();
         }
     }
+    synthesize_timers(&src.join("cases"));
     std::fs::write(
         src.join("cases/operations.rs"),
         r#"//! Scratch stub of the app-side operation seam (the emitted module calls
@@ -298,6 +367,12 @@ pub struct ApiKeyInfo {
     std::fs::copy(
         fixture_dir().join("launcher_tasks.rs"),
         root.path().join("tests/launcher_tasks.rs"),
+    )
+    .unwrap();
+    // The timer worker over the real engine + Cedar (issue #878).
+    std::fs::copy(
+        fixture_dir().join("fire_timers.rs"),
+        root.path().join("tests/fire_timers.rs"),
     )
     .unwrap();
     std::fs::write(root.path().join("tests/case_api.rs"), CASE_API_TEST).unwrap();
@@ -451,6 +526,11 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "a_users_own_api_key_is_the_same_principal ... ok",
         "a_launcher_exercise_is_checked_against_the_history ... ok",
         "a_history_that_moved_after_the_decision_answers_409 ... ok",
+        // The timer worker (issue #878).
+        "the_synthesized_timers_are_the_embedded_timer_table ... ok",
+        "a_timer_is_not_fired_before_its_deadline ... ok",
+        "a_due_timer_fires_as_the_system_principal_and_cascades ... ok",
+        "a_timer_without_a_system_permit_is_denied_and_stays_armed ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }
