@@ -2,9 +2,9 @@ use codegraph_core::error::GraphError;
 use codegraph_core::types::{
     Cardinality, CodeList, CompositeColumn, CompositeRange, ConditionKind, ConditionNode,
     EnumValue, Extension, ForeignKeySpec, FunctionNode, MembershipNode, MembershipStatus,
-    Ownership, PolicyKind, PolicyNode, PropagationRule, PropertyNode, RegulatoryEdgeKind,
-    RegulatoryKind, RegulatoryNode, RegulatoryRefRecord, RelationshipNode, RuleNode, SchemaNode,
-    SecurityIdentityNode, StructuredSubField, TenantNode, TenantStrategy,
+    Ownership, PropagationRule, PropertyNode, RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode,
+    RegulatoryRefRecord, RelationshipNode, RuleNode, SchemaNode, SecurityIdentityNode,
+    StructuredSubField, TenantNode, TenantStrategy,
 };
 use codegraph_type_contracts::RefClassificationKind;
 use std::collections::HashMap;
@@ -265,21 +265,6 @@ pub fn row_to_structured_sub_field(
             .get_opt_string(row, "p.description")?
             .unwrap_or_default(),
         is_required: reader.get_bool(row, "p.is_required")?,
-    })
-}
-
-pub fn row_to_policy_node(
-    reader: &RowReader,
-    row: &[grafeo::Value],
-) -> Result<PolicyNode, GraphError> {
-    let kind_json = reader.get_string(row, "kind_json")?;
-    let kind: PolicyKind = serde_json::from_str(&kind_json)
-        .map_err(|e| GraphError::Query(format!("Failed to parse policy kind: {}", e)))?;
-    Ok(PolicyNode {
-        name: reader.get_string(row, "name")?,
-        kind,
-        target_schema: reader.get_string(row, "target_schema")?,
-        domain: reader.get_opt_string(row, "domain")?,
     })
 }
 

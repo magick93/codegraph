@@ -56,11 +56,6 @@ fn tree(
         has_embeddings: false,
         fts_language: "english".to_string(),
         is_auditable,
-        soft_delete_visibility: "exclude_by_default".to_string(),
-        soft_delete_column: soft_delete.map(str::to_string),
-        soft_delete_cascade: "restrict".to_string(),
-        track_updated_user: false,
-        track_deleted_user: false,
         append_only,
         filter_fields: vec![],
         nested_filter_fields: vec![],
@@ -488,37 +483,34 @@ fn dot_include_batch_keys_the_source_and_applies_both_markers() {
     );
 }
 
-/// The include marker derives from the read plane's auditable decision, NOT
-/// from the policy-derived `soft_delete_column` (issue #784): the mox-first
-/// driver path never ingests `SoftDelete` policies, so a marker keyed on that
-/// field is unreachable exactly where the tables ARE auditable. Both arms:
+/// The include marker derives from the read plane's auditable decision
+/// (`EntityTree.is_auditable`, the one `EntityLifecycle` source — #784/#786).
+/// Both arms:
 ///
-/// * an auditable tree with NO policy field still carries the marker (the
-///   mox-first shape — RED before the fix, the #784 root cause);
-/// * a stale policy field over a non-auditable tree invents NO marker (a
-///   table without the column would 500 every include request).
+/// * an auditable tree carries the marker (the mox-first shape — RED before
+///   #784, when the marker keyed on a policy field nothing produced);
+/// * a non-auditable tree invents NO marker (a table without the column
+///   would 500 every include request).
 #[test]
 fn include_sql_marker_follows_the_auditable_decision_not_the_policy_field() {
     let pg = std::collections::HashMap::new();
 
-    // The mox-first auditable shape: no `SoftDelete` policy field, auditable
-    // table (the read plane's decision).
+    // The mox-first auditable shape (the read plane's decision).
     let mut auditable = tree("Person", "person", vec![], None, false);
     auditable.is_auditable = true;
     let sql = render_include_sql(&worker(), &facts("person", "person_id", &auditable, &pg));
     assert!(
         sql.contains("\n  AND \"deleted_at\" IS NULL\nLIMIT 1;"),
-        "an auditable target must carry the marker without any policy field:\n{sql}"
+        "an auditable target must carry the marker:\n{sql}"
     );
 
-    // A stale policy field over a non-auditable tree must NOT resurrect the
-    // marker (explicit `auditable = false` — the DDL gives no column).
+    // A non-auditable tree carries no marker (explicit `auditable = false` —
+    // the DDL gives no column).
     auditable.is_auditable = false;
-    auditable.soft_delete_column = Some("deleted_at".to_string());
     let sql = render_include_sql(&worker(), &facts("person", "person_id", &auditable, &pg));
     assert!(
         !sql.contains("IS NULL"),
-        "a policy field must not invent a marker on a non-auditable tree:\n{sql}"
+        "no marker may be invented on a non-auditable tree:\n{sql}"
     );
 }
 

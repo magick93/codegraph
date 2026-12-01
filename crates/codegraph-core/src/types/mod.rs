@@ -21,7 +21,6 @@ mod media;
 mod mox;
 mod namespace;
 mod persistence;
-mod policy;
 mod property;
 mod regulatory;
 mod relationship;
@@ -108,21 +107,16 @@ pub use namespace::{
     topological_order,
 };
 pub use persistence::{
-    AuditEffect, AuditTimestampKind, AuditUserKind, PersistenceChildTable, PersistenceColumn,
-    PersistenceColumnRole, PersistenceEntity, PersistenceEntityRelation, PersistencePolicies,
-    RetentionEffect, RowSecurityEffect, SoftDeleteEffect, TenantIsolationEffect,
-};
-pub use policy::{
-    AuditPolicy, DeletionPropagation, PolicyKind, PolicyNode, RetentionPolicy, RowOperation,
-    RowSecurityPolicy, SoftDeleteMarker, SoftDeletePolicy, SoftDeleteVisibility,
-    TenantIsolationPolicy, TenantPropagation, TenantStrategy,
+    AuditTimestampKind, AuditUserKind, PersistenceChildTable, PersistenceColumn,
+    PersistenceColumnRole, PersistenceEntity, PersistenceEntityRelation,
 };
 pub use property::{PropertyNode, inject_codelist_properties, ref_target_candidate_title};
 pub use regulatory::{
     RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode, RegulatoryOwner, RegulatoryRefRecord,
 };
 pub use relationship::{
-    Cardinality, ForeignKeySpec, Ownership, PropagationRule, PropagationTrigger, RelationshipNode,
+    Cardinality, DeletionPropagation, ForeignKeySpec, Ownership, PropagationRule,
+    PropagationTrigger, RelationshipNode,
 };
 pub use rule::{RuleKind, RuleNode, RuleRefRecord};
 pub use schema::{
@@ -131,5 +125,6 @@ pub use schema::{
 };
 pub use security::{
     MembershipNode, MembershipStatus, Scope, ScopeKind, SecurityIdentityNode, TenantNode,
+    TenantStrategy,
 };
 pub use stats::IngestStats;

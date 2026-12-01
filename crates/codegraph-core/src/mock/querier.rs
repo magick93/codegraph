@@ -793,20 +793,6 @@ impl GraphQuerier for MockEngine {
 
     // ── Persistence metamodel queries ─────────────────────────────────
 
-    async fn get_policies_for_schema(
-        &self,
-        schema_title: &str,
-    ) -> Result<Vec<PolicyNode>, GraphError> {
-        Ok(self
-            .policies
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|p| p.target_schema == schema_title)
-            .cloned()
-            .collect())
-    }
-
     async fn get_relationships_for_schema(
         &self,
         schema_title: &str,
@@ -826,10 +812,6 @@ impl GraphQuerier for MockEngine {
         name: &str,
     ) -> Result<Option<RelationshipNode>, GraphError> {
         Ok(self.relationships.lock().unwrap().get(name).cloned())
-    }
-
-    async fn list_all_policies(&self) -> Result<Vec<PolicyNode>, GraphError> {
-        Ok(self.policies.lock().unwrap().values().cloned().collect())
     }
 
     async fn list_all_relationships(&self) -> Result<Vec<RelationshipNode>, GraphError> {

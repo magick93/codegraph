@@ -6,9 +6,9 @@ use crate::types::{
     EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, FunctionNode, HttpEndpointNode,
     IfmlManifestNode, IngestStats, InteractionNode, LexiconNode, MembershipNode,
     ModuleDefinitionNode, MoxDomainModel, NamespaceImport, NamespaceNode, ParameterDefinitionNode,
-    PermissionNode, PipelineNode, PolicyNode, PropertyNode, RegulatoryEdgeKind, RegulatoryKind,
-    RegulatoryNode, RegulatoryOwner, RelationshipNode, RepositoryNode, RuleNode, SchemaNode,
-    SecurityIdentityNode, TenantNode, ViewComponentNode, ViewContainerNode,
+    PermissionNode, PipelineNode, PropertyNode, RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode,
+    RegulatoryOwner, RelationshipNode, RepositoryNode, RuleNode, SchemaNode, SecurityIdentityNode,
+    TenantNode, ViewComponentNode, ViewContainerNode,
 };
 use async_trait::async_trait;
 
@@ -138,18 +138,6 @@ pub trait GraphIngestor: Send + Sync {
     async fn ingest_permission(&self, node: &PermissionNode) -> Result<String, GraphError>;
 
     // --- Persistence Metamodel ---
-
-    async fn ingest_policy(&self, policy: &PolicyNode) -> Result<(), GraphError> {
-        let _ = policy;
-        Ok(())
-    }
-
-    async fn ingest_policies(&self, policies: &[PolicyNode]) -> Result<(), GraphError> {
-        for policy in policies {
-            self.ingest_policy(policy).await?;
-        }
-        Ok(())
-    }
 
     async fn ingest_relationship(&self, relationship: &RelationshipNode) -> Result<(), GraphError> {
         let _ = relationship;

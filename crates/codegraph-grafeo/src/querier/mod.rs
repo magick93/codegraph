@@ -26,11 +26,10 @@ use codegraph_core::types::{
     HttpEndpointNode, IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode,
     ModuleDefinitionNode, MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode,
     NamespaceImport, NamespaceNode, NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate,
-    PermissionNode, Permit, PipelineNode, PolicyNode, PropertyNode, RegulatoryNode,
-    RegulatoryRefRecord, RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord,
-    SchemaClassificationData, SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode,
-    ViewComponentNode, ViewContainerNode, descendants, topological_namespace_order,
-    topological_order,
+    PermissionNode, Permit, PipelineNode, PropertyNode, RegulatoryNode, RegulatoryRefRecord,
+    RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord, SchemaClassificationData,
+    SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode,
+    ViewContainerNode, descendants, topological_namespace_order, topological_order,
 };
 
 use self::query::{query_gql, query_gql_params, query_many, query_many_params};
@@ -685,14 +684,6 @@ impl GraphQuerier for GrafeoEngine {
         self.query_pipeline_for_endpoint(endpoint_path).await
     }
 
-    async fn get_policies_for_schema(
-        &self,
-        schema_title: &str,
-    ) -> Result<Vec<PolicyNode>, GraphError> {
-        crate::perf::bump_method_read("get_policies_for_schema");
-        self.query_policies_for_schema(schema_title).await
-    }
-
     async fn get_relationships_for_schema(
         &self,
         schema_title: &str,
@@ -707,11 +698,6 @@ impl GraphQuerier for GrafeoEngine {
     ) -> Result<Option<RelationshipNode>, GraphError> {
         crate::perf::bump_method_read("get_relationship_by_name");
         self.query_relationship_by_name(name).await
-    }
-
-    async fn list_all_policies(&self) -> Result<Vec<PolicyNode>, GraphError> {
-        crate::perf::bump_method_read("list_all_policies");
-        self.query_all_policies().await
     }
 
     async fn list_all_relationships(&self) -> Result<Vec<RelationshipNode>, GraphError> {

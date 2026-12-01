@@ -186,10 +186,7 @@ pub(super) fn build_embedding_contexts(
         .collect()
 }
 
-pub(super) fn is_global_entity(_table_name: &str, _config: &DomainConfig) -> bool {
-    // TODO: check tenancy config for global tables
-    false
-}
+pub(super) use crate::lifecycle::is_global_entity;
 
 /// Property-derived dto fields with no backing column in the DDL context —
 /// the audit-only-skeleton signature (#446: DDL/entity resolve fewer
