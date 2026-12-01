@@ -34,6 +34,10 @@ pub(super) fn compute_inputs_hash(
                 sources.openapi_files,
             )
             .map_err(|e| crate::error::Error::Config(e.to_string()))?;
+            inputs.extend(
+                crate::artifact::collect_policy_inputs(sources.actor_files, sources.ifml_files)
+                    .map_err(|e| crate::error::Error::Config(e.to_string()))?,
+            );
             // Pinned dependency faces shape the graph too (issue #276):
             // editing one must invalidate the persisted graph cache.
             inputs.extend(

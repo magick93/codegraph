@@ -99,6 +99,7 @@ fn actor(name: &str, kind: Option<&str>, extends: Option<&str>) -> ActorNode {
         kind: kind.map(|k| k.to_string()),
         extends: extends.map(|e| e.to_string()),
         block: Some("core".to_string()),
+        source: None,
     }
 }
 
@@ -107,6 +108,7 @@ fn capability(name: &str, class: &str) -> CapabilityNode {
         name: name.to_string(),
         class: class.to_string(),
         block: Some("core".to_string()),
+        source: None,
     }
 }
 

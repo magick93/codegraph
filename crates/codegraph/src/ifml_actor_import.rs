@@ -35,26 +35,22 @@ pub async fn ingest_actor_imports(
         return Ok(0);
     }
     let base_dir = ifml_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut policies: Vec<ActorPolicyModel> = Vec::new();
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    for raw in &model.imports {
-        let resolved = base_dir.join(raw);
-        let dedup_key = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
-        if !seen.insert(dedup_key) {
-            continue;
-        }
-        if let Some(model) = import_actor_model(raw, &resolved) {
-            policies.push(actor_policy_from_model(&model));
-        }
-    }
-
-    let imported = policies.len();
+    // Issue #238: each import keeps its resolved path as its source label, so
+    // a divergent redeclaration across two imports (or against a policy an
+    // earlier source already landed) names both files.
+    let sources: Vec<crate::policy_sources::PolicySource> =
+        resolve_actor_imports(&model.imports, base_dir)
+            .into_iter()
+            .map(|imported| crate::policy_sources::PolicySource {
+                label: imported.resolved.display().to_string(),
+                model: imported.model,
+            })
+            .collect();
+    let imported =
+        crate::policy_sources::ingest_policy_sources(ingestor, querier, &sources).await?;
     if imported == 0 {
         return Ok(0);
     }
-
-    let merged = merge_policies(policies);
-    ingest_actor_policy_merged(ingestor, querier, merged).await?;
 
     validate_views(querier, model).await;
     Ok(imported)
@@ -76,6 +72,10 @@ pub async fn ingest_actor_policy_merged(
     querier: &dyn GraphQuerier,
     mut model: ActorPolicyModel,
 ) -> Result<()> {
+    // Issue #238: an actor/capability the graph already holds identically is
+    // not ingested again; a divergent redeclaration is a hard error naming
+    // both declaring sources.
+    crate::policy_sources::trim_against_graph(querier, &mut model).await?;
     let grant_key = |grant: &GrantEdge| {
         (
             grant.actor.clone(),
@@ -143,9 +143,11 @@ fn union_policy_nodes(mut first: ActorPolicyNode, second: ActorPolicyNode) -> Ac
     first
 }
 
-/// Merge compiled actor models into ONE graph policy (the import merge:
-/// deduped actors/capabilities/grants, every `never_both` group kept) —
-/// shared with the owned-case actor ingest (issue #874).
+/// Merge compiled actor models into ONE graph policy for a READ-ONLY
+/// consumer (LSP, checker, Cedar input): deduped actors/capabilities/grants
+/// (first declaration wins), every `never_both` group kept. Ingest paths use
+/// [`crate::policy_sources::merge_policy_sources`], which refuses a divergent
+/// redeclaration instead (issue #238).
 pub fn merge_actor_models(models: &[ActorModel]) -> ActorPolicyModel {
     merge_policies(models.iter().map(actor_policy_from_model).collect())
 }
@@ -234,46 +236,55 @@ pub fn resolve_actor_imports(import_paths: &[String], base_dir: &Path) -> Vec<Ac
 /// single compile path behind `resolve_actor_models` and
 /// `ingest_actor_imports`. `None` = the import warned and was skipped.
 fn compile_actor_source(raw: &str, resolved: &Path, source: &str) -> Option<ActorModel> {
-    let extension = resolved
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
-    match extension {
-        "json" => match ActorModel::from_json(source) {
-            Ok(model) => Some(model),
-            Err(e) => {
-                eprintln!(
-                    "Warning: policy import '{raw}' is not a valid pherolang actor artifact: {e}"
-                );
-                None
-            }
-        },
-        "actor" => import_actor_source(
-            raw,
-            resolved.parent().unwrap_or_else(|| Path::new(".")),
-            source,
-        ),
-        other => {
-            eprintln!(
-                "Warning: policy import '{raw}' has unsupported extension '{other}' (expected .actor or .json)"
-            );
+    match compile_actor_text(raw, resolved, source) {
+        Ok(model) => Some(model),
+        Err(reason) => {
+            eprintln!("Warning: policy import '{raw}' {reason}");
             None
         }
     }
 }
 
-fn import_actor_model(raw: &str, resolved: &Path) -> Option<ActorModel> {
-    let source = match std::fs::read_to_string(resolved) {
-        Ok(source) => source,
-        Err(e) => {
-            eprintln!("Warning: policy import '{raw}' could not be read: {e}");
-            return None;
-        }
-    };
-    compile_actor_source(raw, resolved, &source)
+/// Compile one explicit policy FILE (issue #236 `--actor-files`): the same
+/// compile path as a policy import, but every failure is returned as the
+/// reason string instead of warned — the caller turns it into a hard
+/// `Error::ActorModel`.
+pub fn compile_actor_file(path: &Path) -> std::result::Result<ActorModel, String> {
+    let source = std::fs::read_to_string(path).map_err(|e| format!("could not be read: {e}"))?;
+    compile_actor_text(&path.display().to_string(), path, &source)
 }
 
-fn import_actor_source(raw: &str, dir: &Path, source: &str) -> Option<ActorModel> {
+/// The compile core: dispatch on the extension, compile `.actor` against its
+/// own `.mox` domains, load `.json` artifacts. `Err` carries the reason
+/// ("is not a valid pherolang actor artifact: …", "failed to compile: …").
+fn compile_actor_text(
+    raw: &str,
+    resolved: &Path,
+    source: &str,
+) -> std::result::Result<ActorModel, String> {
+    let extension = resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    match extension {
+        "json" => ActorModel::from_json(source)
+            .map_err(|e| format!("is not a valid pherolang actor artifact: {e}")),
+        "actor" => import_actor_source(
+            raw,
+            resolved.parent().unwrap_or_else(|| Path::new(".")),
+            source,
+        ),
+        other => Err(format!(
+            "has unsupported extension '{other}' (expected .actor or .json)"
+        )),
+    }
+}
+
+fn import_actor_source(
+    raw: &str,
+    dir: &Path,
+    source: &str,
+) -> std::result::Result<ActorModel, String> {
     let domains = collect_domains(dir, source); // Domain files may declare `import schema "<path>"` (issue #230); the
     // pherolang compiler errors with `imported schema '…' was not provided`
     // unless their content is provided. Policy imports stay
@@ -326,17 +337,30 @@ fn import_actor_source(raw: &str, dir: &Path, source: &str) -> Option<ActorModel
     };
     let inputs = CompileInputs::from_domains(&domain_pairs).with_imports(imports);
     let compilation = compile_actors_str(raw, source, &inputs);
-    for (path, diagnostic) in &compilation.diagnostics {
-        eprintln!(
-            "Warning: policy import '{raw}' diagnostic in {path}: {}",
-            diagnostic.message
-        );
-    }
     match compilation.model {
-        Some(model) => Some(model),
+        Some(model) => {
+            for (path, diagnostic) in &compilation.diagnostics {
+                eprintln!(
+                    "Warning: policy import '{raw}' diagnostic in {path}: {}",
+                    diagnostic.message
+                );
+            }
+            Ok(model)
+        }
         None => {
-            eprintln!("Warning: policy import '{raw}' failed to compile — no policy ingested");
-            None
+            let rendered: Vec<String> = compilation
+                .diagnostics
+                .iter()
+                .map(|(path, diagnostic)| format!("{path}: {}", diagnostic.message))
+                .collect();
+            Err(format!(
+                "failed to compile — no policy ingested{}",
+                if rendered.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", rendered.join("; "))
+                }
+            ))
         }
     }
 }
@@ -346,6 +370,14 @@ fn import_actor_source(raw: &str, dir: &Path, source: &str) -> Option<ActorModel
 /// Public so tests (and future policy consumers) can exercise the grant
 /// mapping — including `expr_json` canonicalization — without a database.
 pub fn actor_policy_from_model(model: &ActorModel) -> ActorPolicyModel {
+    actor_policy_from_source(model, None)
+}
+
+/// [`actor_policy_from_model`] with every actor and capability stamped with
+/// its declaring `source` (issue #238 provenance — the divergence check
+/// names both files with it).
+pub fn actor_policy_from_source(model: &ActorModel, source: Option<&str>) -> ActorPolicyModel {
+    let source = source.map(str::to_string);
     let mut actors = Vec::new();
     let mut capabilities = Vec::new();
     let mut grants = Vec::new();
@@ -364,6 +396,7 @@ pub fn actor_policy_from_model(model: &ActorModel) -> ActorPolicyModel {
                 }),
                 extends: actor.extends.clone(),
                 block: Some(block.name.clone()),
+                source: source.clone(),
             });
         }
         for capability in &block.capabilities {
@@ -371,6 +404,7 @@ pub fn actor_policy_from_model(model: &ActorModel) -> ActorPolicyModel {
                 name: capability.name.clone(),
                 class: class_name(&capability.class),
                 block: Some(block.name.clone()),
+                source: source.clone(),
             });
         }
         for grant in &block.grants {
@@ -440,6 +474,8 @@ fn class_name(type_ref: &phero_ir::TypeRef) -> String {
     }
 }
 
+/// First-declaration-wins merge for READ-ONLY consumers (see
+/// [`merge_actor_models`]): actors/capabilities by name, grants by value.
 fn merge_policies(policies: Vec<ActorPolicyModel>) -> ActorPolicyModel {
     let mut merged = ActorPolicyModel {
         actors: Vec::new(),
@@ -453,9 +489,25 @@ fn merge_policies(policies: Vec<ActorPolicyModel>) -> ActorPolicyModel {
         },
     };
     for policy in policies {
-        merged.actors.extend(policy.actors);
-        merged.capabilities.extend(policy.capabilities);
-        merged.grants.extend(policy.grants);
+        for actor in policy.actors {
+            if !merged.actors.iter().any(|known| known.name == actor.name) {
+                merged.actors.push(actor);
+            }
+        }
+        for capability in policy.capabilities {
+            if !merged
+                .capabilities
+                .iter()
+                .any(|known| known.name == capability.name)
+            {
+                merged.capabilities.push(capability);
+            }
+        }
+        for grant in policy.grants {
+            if !merged.grants.contains(&grant) {
+                merged.grants.push(grant);
+            }
+        }
         merged.policy.blocks.extend(policy.policy.blocks);
         merged.policy.never_both.extend(policy.policy.never_both);
         merged.policy.purposes.extend(policy.policy.purposes);

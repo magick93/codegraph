@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use auto_lsp::anyhow;
 use auto_lsp::default::db::{BaseDatabase, BaseDb};
@@ -202,6 +202,16 @@ fn validate_module_uses(source: &str, root: &tree_sitter::Node, diagnostics: &mu
     }
 }
 
+/// The `codegraph lsp --actor-files` policy (issue #236): the fallback for
+/// `.ifml` documents that import no policy of their own. Set once at server
+/// start; a document's own imports always win.
+static FALLBACK_POLICY: OnceLock<codegraph_core::types::ActorPolicyModel> = OnceLock::new();
+
+/// Install the `--actor-files` fallback policy (first call wins).
+pub fn set_fallback_actor_policy(policy: codegraph_core::types::ActorPolicyModel) {
+    let _ = FALLBACK_POLICY.set(policy);
+}
+
 /// Validate view `roles`/`requires` against the actor policy resolved from
 /// the document's imports. Quiet unless a policy actually resolves: without
 /// one, roles stay undiagnosed (they may be free-form) and unresolvable
@@ -213,15 +223,20 @@ fn validate_policy_refs(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let imports = extract_import_paths(source);
-    if imports.is_empty() {
-        return;
-    }
-    let Ok(doc_path) = uri.to_file_path() else {
-        return;
-    };
-    let base_dir = doc_path.parent().unwrap_or_else(|| Path::new("."));
-    let Some(policy) = resolve_actor_policy(&imports, base_dir) else {
-        return;
+    let policy = if imports.is_empty() {
+        match FALLBACK_POLICY.get() {
+            Some(policy) => policy.clone(),
+            None => return,
+        }
+    } else {
+        let Ok(doc_path) = uri.to_file_path() else {
+            return;
+        };
+        let base_dir = doc_path.parent().unwrap_or_else(|| Path::new("."));
+        let Some(policy) = resolve_actor_policy(&imports, base_dir) else {
+            return;
+        };
+        policy
     };
     let actor_names: HashSet<String> = policy.actors.into_iter().map(|a| a.name).collect();
     let capability_names: HashSet<String> =

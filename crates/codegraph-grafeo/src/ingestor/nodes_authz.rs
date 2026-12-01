@@ -17,7 +17,18 @@ impl GrafeoEngine {
     ) -> Result<(), GraphError> {
         let session = CountingSession::new(self.db().session());
 
+        // Issue #238: an actor/capability already registered in this graph is
+        // the SAME declaration (the driver's divergence check rejects a
+        // conflicting one before it gets here), so re-ingesting a policy file
+        // reached through a second source upserts instead of inserting a
+        // duplicate node.
         for actor in &model.actors {
+            if self
+                .lookup_node(&registry::keys::actor(&actor.name))
+                .is_some()
+            {
+                continue;
+            }
             let props = HashMap::from([
                 (
                     "name".to_string(),
@@ -26,11 +37,18 @@ impl GrafeoEngine {
                 ("kind".to_string(), opt_to_grafeo_value(&actor.kind)),
                 ("extends".to_string(), opt_to_grafeo_value(&actor.extends)),
                 ("block".to_string(), opt_to_grafeo_value(&actor.block)),
+                ("source".to_string(), opt_to_grafeo_value(&actor.source)),
             ]);
             self.create_registered_node("Actor", &[registry::keys::actor(&actor.name)], &props)?;
         }
 
         for capability in &model.capabilities {
+            if self
+                .lookup_node(&registry::keys::capability(&capability.name))
+                .is_some()
+            {
+                continue;
+            }
             let props = HashMap::from([
                 (
                     "name".to_string(),
@@ -41,6 +59,10 @@ impl GrafeoEngine {
                     grafeo::Value::String(capability.class.clone().into()),
                 ),
                 ("block".to_string(), opt_to_grafeo_value(&capability.block)),
+                (
+                    "source".to_string(),
+                    opt_to_grafeo_value(&capability.source),
+                ),
             ]);
             self.create_registered_node(
                 "Capability",

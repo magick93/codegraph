@@ -210,7 +210,8 @@ pub fn gather_artifacts(
     ifml_files: &[PathBuf],
 ) -> UnionGather {
     let mox = crate::init::commands::read_mox_sources(mox_files);
-    let (cross, _sources) = gather_cross_surface(ddd_files, evt_files, deploy_files, ifml_files);
+    let (cross, _sources) =
+        gather_cross_surface(ddd_files, evt_files, deploy_files, ifml_files, &[]);
     full_gather(&mox, &cross)
 }
 
@@ -224,10 +225,37 @@ pub(crate) fn gather_cross_surface(
     evt_files: &[PathBuf],
     deploy_files: &[PathBuf],
     ifml_files: &[PathBuf],
+    actor_files: &[PathBuf],
 ) -> (UnionGather, std::collections::BTreeMap<String, String>) {
     let mut gather = UnionGather::default();
     let mut sources: std::collections::BTreeMap<String, String> = Default::default();
     let mut seen_actors: HashSet<String> = HashSet::new();
+
+    // Standalone `--actor-files` policies (issue #236): one actor GraphFile
+    // each, carrying the file's own import lines — the same shape an
+    // `.ifml` policy import contributes below (deduplicated against it).
+    for path in actor_files {
+        let Ok(model) = crate::ifml_actor_import::compile_actor_file(path) else {
+            continue;
+        };
+        let source = std::fs::read_to_string(path).unwrap_or_default();
+        let key = normalize_path(path);
+        if !seen_actors.insert(key.clone()) {
+            continue;
+        }
+        let actor_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let imports = scan_imports(&source)
+            .iter()
+            .map(|raw| normalize_path(&actor_dir.join(raw)))
+            .collect();
+        sources.insert(path.display().to_string(), source);
+        gather.actors.push(GraphFile::new(
+            path.display().to_string(),
+            key,
+            imports,
+            model,
+        ));
+    }
 
     for path in ddd_files {
         if let Ok(compiled) = read_and_compile_ddd(path) {
@@ -884,7 +912,7 @@ application Payroll {
         .unwrap();
 
         // No flow input ⇒ nothing is bound ⇒ no protected-op warning.
-        let (cross, _) = gather_cross_surface(std::slice::from_ref(&ddd), &[], &[], &[]);
+        let (cross, _) = gather_cross_surface(std::slice::from_ref(&ddd), &[], &[], &[], &[]);
         assert_eq!(cross.designs.len(), 1, "the design must compile");
         assert!(
             protected_op_dead_triggers(&cross).is_empty(),
@@ -931,7 +959,7 @@ action "Unrelated" {
 "#,
         )
         .unwrap();
-        let (cross, _) = gather_cross_surface(&[ddd], &[], &[], &[ifml]);
+        let (cross, _) = gather_cross_surface(&[ddd], &[], &[], &[ifml], &[]);
         assert_eq!(cross.flows.len(), 1, "the flow must compile");
         assert_eq!(
             protected_op_dead_triggers(&cross),

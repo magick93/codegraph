@@ -4305,6 +4305,87 @@ actor (`addInitScript __USER_ROLES__`). Deferred: react/vue/flutter guard parity
 role-conditional per-control capabilities, delegation/purpose persistence
 (currently dropped in conversion).
 
+### Actor policy sources + role mapping (epic #227: #235–#239)
+
+An actor policy no longer needs an `.ifml` file. Four sources reach ONE
+divergence-checked writer (`crates/codegraph/src/policy_sources.rs` →
+`ifml_actor_import::ingest_actor_policy_merged`):
+
+- **Sources.**
+  - `--actor-files <x.actor|x.json>` (repeatable) on `run`, `ifml-generate`,
+    `doctor`, `lsp` and the scaffolded wrapper (`RunArgs.actor_files`, driver
+    pass 1a′).
+  - Inline `actors { … }` blocks in a `.mox` model (upstream
+    `phero_ir::Package::actors`; the mox stats line gains `, N actor blocks`).
+  - The legacy `.ifml` `import "x.actor"`.
+  - An owned case's `.actor` imports (#874).
+- **Explicit inputs are hard errors.** A missing or uncompilable
+  `--actor-files` input is `Error::ActorModel`; policy imports keep
+  warn-and-continue.
+- **Overlap rule (#238).** The SAME declaration collapses: the same file
+  through two sources, or an identical redeclaration. A DIVERGENT one is a hard
+  `Error::PolicyConflict` naming both declaring files. Divergent means:
+  - an actor's `kind`/`extends` differs;
+  - a capability's class differs;
+  - a grant key's (actor, capability, `when`, session kind) permit/forbid set
+    differs.
+- **Provenance.** Each `ActorNode`/`CapabilityNode` carries `source` (its
+  declaring file, a Grafeo nullable prop). It is diagnostic only, so
+  `GRAPH_FORMAT_VERSION` is not bumped: a warm cache never re-runs the check.
+- **No duplicate nodes.** Grafeo `insert_actor_policy` skips an
+  already-registered actor/capability. Before, a policy reached twice inserted
+  duplicate nodes; the mock keyed by name and hid it.
+- **Cache inputs.** `artifact::collect_policy_inputs` hashes `--actor-files`
+  and every `.ifml` `.actor`/`.json` import into the graph-cache inputs.
+- **Doctor.**
+  - `--actor-files` compile and merge-check ("PASS actor policies — …"; a
+    conflict is a hard FAIL).
+  - The files join `gather_cross_surface`, so union integrity and graph
+    analytics see them.
+  - The LSP uses `--actor-files` as the fallback policy for `.ifml` documents
+    without imports.
+
+**Role → actor mapping (#239).** `[rbac.role_actors]` in domains.toml maps an
+org role to the actors a session holding it acts as:
+
+```toml
+[rbac]
+roles_hierarchy = ["owner", "manager", "hr_admin", "member", "employee"]
+
+[rbac.role_actors]
+hr_admin = ["Finance"]
+```
+
+- **One resolver.** `codegraph_generate::authz::role_actors` is the only
+  role→actor mapping. It is read by the service-op `PolicySurface`, the case
+  gate, the Cedar case policies and the IFML hydration layouts. Unmapped roles
+  keep the BaseJump convention: an actor whose snake_case name is the role,
+  else `owner` → the first actor and `member` → the last.
+- **Session roles.** `authz::session_roles` = the BaseJump four in their
+  historical render order, plus every extra hierarchy role. Absent map ⇒
+  byte-identical output.
+- **Validation.**
+  - A key outside the hierarchy, or an empty list, is a parse error.
+  - An actor the policy does not declare is the run-path `rbac_role_actors`
+    Error.
+- **HTTP guard.** `src/middleware/permission.rs` no longer hard-codes the
+  matrix. `role_allows(role, resource, action)` ranks the role in the emitted
+  `ROLES_HIERARCHY` against the operation's minimum:
+  - the minimum is the `RESOURCE_MINIMA` entry (configured `min_roles`, keyed
+    `{domain}:{path_segment}`), else `DEFAULT_MINIMA`;
+  - `PermissionConfig::role_minima()` is the ONE minima derivation the DB
+    `role_enforced_*` RLS policies read too;
+  - with the defaults the guard is exactly the old matrix.
+- **Recorded, not fixed.**
+  - The DB `role_rank` still normalizes `member` → `employee`.
+  - The workers permission module still accepts everything (pre-existing TODO).
+- **Gates.** `cargo test -p codegraph --test policy_sources_tests` (7) and
+  `--test rbac_permission_guard_tests` (4). The latter includes the #551
+  compile pin: the generated guard is compiled in a scratch crate and its tests
+  RUN. Plus the in-crate `authz::tests` and
+  `ddd::service_ops::tests::role_actors_map_custom_roles_onto_policy_actors`.
+- **Record.** `docs/tdd/227-policy-sources.tdd.md`.
+
 ### Reverse inference: `codegraph ifml-derive` (phase 5 spike)
 
 `codegraph ifml-derive --from-svelte <dir> [--output app.ifml]` parses SvelteKit

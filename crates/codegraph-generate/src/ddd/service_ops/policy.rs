@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_naming::to_snake_case;
 
 use super::types::FieldInfo;
 use super::when_lower::{InjectedScope, lower_when_scoped, rust_string_literal};
@@ -53,6 +52,7 @@ impl PolicySurface {
     pub async fn from_graph(
         db: &dyn GraphQuerier,
         authz: crate::profile::ApiKeyAuthz,
+        rbac: Option<&codegraph_config::config::RbacConfig>,
     ) -> Result<Option<Self>, GraphError> {
         use codegraph_core::types::GrantSessionKind;
         let agent_mode = authz.mode.has_agent_keys();
@@ -74,8 +74,11 @@ impl PolicySurface {
         let grants = db.get_grants().await?;
         let actor_names: Vec<String> = actors.iter().map(|a| a.name.clone()).collect();
         let mut roles: BTreeMap<String, BTreeMap<String, Vec<Option<String>>>> = BTreeMap::new();
-        for role in ["owner", "member", "manager", "employee"] {
-            let picked = basejump_role_actors(role, &actor_names);
+        // Issue #239: every role of the hierarchy, mapped through the ONE
+        // role→actor resolver (`[rbac.role_actors]`, else the convention).
+        for role in crate::authz::session_roles(rbac) {
+            let role = role.as_str();
+            let picked = crate::authz::role_actors(rbac, role, &actor_names);
             if picked.is_empty() {
                 continue;
             }
@@ -207,18 +210,6 @@ pub(crate) fn api_key_gate(
         ApiKeyGate::Admitted
     } else {
         ApiKeyGate::Conditional
-    }
-}
-
-/// The actors mapped to one BaseJump account role (the hydration
-/// convention).
-pub(crate) fn basejump_role_actors(role: &str, actor_names: &[String]) -> Vec<String> {
-    let snake_match = actor_names.iter().find(|a| to_snake_case(a) == role);
-    match (role, snake_match, actor_names.first(), actor_names.last()) {
-        (_, Some(a), _, _) => vec![a.clone()],
-        ("owner", None, Some(first), _) => vec![first.clone()],
-        ("member", None, _, Some(last)) => vec![last.clone()],
-        _ => Vec::new(),
     }
 }
 

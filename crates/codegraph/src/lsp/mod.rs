@@ -22,6 +22,7 @@ use auto_lsp::server::notification_registry::NotificationRegistry;
 use auto_lsp::server::options::InitOptions;
 use auto_lsp::server::request_registry::RequestRegistry;
 
+pub use handlers::set_fallback_actor_policy;
 pub use state::*;
 
 mod handlers;

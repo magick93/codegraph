@@ -726,7 +726,9 @@ pub async fn api_key_authz_warnings(
     config: &DomainConfig,
     authz: crate::profile::ApiKeyAuthz,
 ) -> Result<Vec<String>, GraphError> {
-    let Some(surface) = super::policy::PolicySurface::from_graph(db, authz).await? else {
+    let Some(surface) =
+        super::policy::PolicySurface::from_graph(db, authz, config.rbac.as_ref()).await?
+    else {
         return Ok(Vec::new());
     };
     let models = db.get_ddd_models().await?;

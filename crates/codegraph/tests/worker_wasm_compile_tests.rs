@@ -1824,11 +1824,13 @@ async fn build_worker_fixture() -> codegraph_core::mock::MockEngine {
             kind: None,
             extends: None,
             block: None,
+            source: None,
         }],
         capabilities: vec![codegraph_core::types::CapabilityNode {
             name: "ApprovePayRun".to_string(),
             class: "PayRun".to_string(),
             block: None,
+            source: None,
         }],
         grants: vec![codegraph_core::types::GrantEdge {
             actor: "Owner".to_string(),

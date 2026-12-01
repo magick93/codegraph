@@ -117,9 +117,9 @@ pub(crate) use when_lower::{lower_invariant, rust_string_literal};
 
 // The case API gates (issue #874) read the same policy surface and the
 // same BaseJump role → actor mapping the service-op gates render from.
+pub(crate) use policy::PolicySurface;
 #[cfg(test)]
 pub(crate) use policy::{API_KEY_ROLE, render_authorize_fn};
-pub(crate) use policy::{PolicySurface, basejump_role_actors};
 #[cfg(test)]
 pub(crate) use when_lower::{
     InjectedScope, lower_when_scoped, lower_when_to_rust, lower_when_to_rust_with_states,

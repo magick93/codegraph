@@ -238,18 +238,17 @@ impl DdlGenerator {
 
         // Canonical op order; explicit config wins over the synthesized
         // defaults.
-        let mut role_minima: Vec<RoleMinimum> = Vec::new();
-        for (op, default_min) in codegraph_config::config::default_min_roles() {
-            let min_role = min_roles_cfg
-                .as_ref()
-                .and_then(|m| m.get(op))
-                .cloned()
-                .unwrap_or_else(|| default_min.to_string());
-            role_minima.push(RoleMinimum {
-                operation: op.to_string(),
+        // Issue #239: the ONE minima derivation the HTTP guard reads too.
+        let role_minima: Vec<RoleMinimum> = entity_cfg
+            .map(|ec| ec.permissions.clone())
+            .unwrap_or_default()
+            .role_minima()
+            .into_iter()
+            .map(|(operation, min_role)| RoleMinimum {
+                operation,
                 min_role,
-            });
-        }
+            })
+            .collect();
 
         let user_scope_column = entity_cfg.and_then(|ec| ec.permissions.user_scope_column.clone());
 

@@ -92,6 +92,7 @@ async fn main() -> Result<()> {
                 ddd_files: &ddd,
                 evt_files: empty_paths(),
                 deploy_files: empty_paths(),
+                actor_files: &[],
                 ifml_framework: empty_strings(),
                 ifml_components: None,
                 ifml_design_system: None,

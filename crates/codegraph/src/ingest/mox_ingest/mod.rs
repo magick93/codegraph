@@ -117,6 +117,9 @@ pub struct MoxIngestStats {
     /// plane (issue #668). Counter surfaces only when non-zero, so
     /// register-free models keep byte-identical output.
     pub registers: usize,
+    /// Inline `actors { … }` blocks ingested into the policy plane (issue
+    /// #237). Surfaces only when non-zero (byte-identical stats otherwise).
+    pub actor_blocks: usize,
     /// Structured incompleteness findings (issue #279): unresolvable import
     /// aliases and the like, as `UnresolvedReference { target }` holes.
     /// Empty for fully-resolved models.
@@ -155,6 +158,10 @@ impl std::fmt::Display for MoxIngestStats {
         // Register counter only surfaces when register classes exist (#668).
         if self.registers != 0 {
             write!(f, ", {} registers", self.registers)?;
+        }
+        // Inline actor blocks only surface when a model declares some (#237).
+        if self.actor_blocks != 0 {
+            write!(f, ", {} actor blocks", self.actor_blocks)?;
         }
         // Incompleteness counter only surfaces when partial authoring was
         // detected (#279) — fully-resolved models keep byte-identical output.
@@ -485,7 +492,14 @@ pub async fn ingest_mox_files(
     bridge.emit_in_namespace_edges().await?;
     bridge.bridge_class_properties().await?;
     bridge.finish().await?;
-    Ok(bridge.into_outcome(scanned.imported_files))
+    let mut outcome = bridge.into_outcome(scanned.imported_files);
+    // Issue #237: inline `actors { … }` blocks (upstream `Package::actors`,
+    // the `.actor` block type) reach the policy plane through the same
+    // divergence-checked writer as every other policy source.
+    let policies = crate::policy_sources::inline_mox_policies(&model, &scanned.sources);
+    outcome.stats.actor_blocks = policies.iter().map(|p| p.model.blocks.len()).sum();
+    crate::policy_sources::ingest_policy_sources(ingestor, querier, &policies).await?;
+    Ok(outcome)
 }
 
 /// Read and dedupe the `.mox` sources, collecting each file's `import schema`
@@ -1474,6 +1488,7 @@ mod tests {
             unresolved_aliases: 0,
             namespaces: 0,
             registers: 0,
+            actor_blocks: 0,
             incompleteness: Vec::new(),
         };
         assert_eq!(
