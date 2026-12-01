@@ -39,6 +39,13 @@ binding = "{{ domain.binding }}"
 service = "{{ domain.worker_name }}"
 {% endif -%}
 {% endfor %}
+{% if cases_worker %}
+
+# Cases on Cloudflare Workflows (issue #917): `/api/v1/cases/*`.
+[[services]]
+binding = "CASES"
+service = "{{ cases_worker }}"
+{% endif -%}
 {% if gateway_observability %}
 
 # Workers native observability: persist logs emitted by the gateway and surface

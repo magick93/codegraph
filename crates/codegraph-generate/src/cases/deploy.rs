@@ -117,9 +117,23 @@ pub struct CaseProjection {
     /// Named refusals: a case that cannot be projected onto its target or
     /// store. Each fails the run pre-generation.
     pub refusals: Vec<String>,
+    /// The refusals of resolved Workflows hostings while the backend is a
+    /// preview ([`workflows_pending_refusal`]): enforced unless the run
+    /// opts into `case_workflows_preview` ([`Self::refusals_with`]).
+    pub pending: Vec<String>,
 }
 
 impl CaseProjection {
+    /// The refusals a run enforces: the pending Workflows refusals count
+    /// unless the run opts into the preview.
+    pub fn refusals_with(&self, workflows_preview: bool) -> Vec<String> {
+        let mut refusals = self.refusals.clone();
+        if !workflows_preview {
+            refusals.extend(self.pending.iter().cloned());
+        }
+        refusals
+    }
+
     /// The `dockerCompose` deployment, when the run projects onto one.
     pub fn compose(&self) -> Option<&CaseDeployment> {
         self.deployments
@@ -268,6 +282,18 @@ pub fn project(
                 ));
                 continue;
             }
+            if !workers_topology {
+                // The Workflows plane is a set of workers: a monolith run has
+                // no worker tree to host it.
+                projection.refusals.push(format!(
+                    "case `{case}` is hosted by component `{}` on Cloudflare Workflows \
+                     (deployment `{deployment_name}`), which the workers topology generates — \
+                     set `deployment_topology = \"workers\"`, or deploy the hosting component \
+                     in-host",
+                    host.component
+                ));
+                continue;
+            }
             let entry = CaseWorkflowHosting {
                 case: case.clone(),
                 deployment: deployment_name.to_string(),
@@ -275,7 +301,7 @@ pub fn project(
                 component: host.component.clone(),
                 case_store,
             };
-            projection.refusals.push(workflows_pending_refusal(&entry));
+            projection.pending.push(workflows_pending_refusal(&entry));
             projection.workflows.push(entry);
             continue;
         }
@@ -527,14 +553,17 @@ fn edge_refusal(
     )
 }
 
-/// The transitional refusal of a RESOLVED Workflows hosting: the projection
-/// accepts it, but the backend's generator (#931) has not landed, and a case
-/// plane that silently emits nothing must never pass. Deleted with #931.
+/// The refusal of a RESOLVED Workflows hosting while the backend is a
+/// preview: the TypeScript worker is generated (#931), but its engine is a
+/// stub until `cases-core` lands (#930, blocked on #936). A run opts in with
+/// `case_workflows_preview = true`; otherwise this refusal is enforced.
 pub fn workflows_pending_refusal(hosting: &CaseWorkflowHosting) -> String {
     format!(
         "case `{}` is hosted by component `{}` on Cloudflare Workflows (deployment `{}`, \
-         projection store `{}`), and the Cloudflare Workflows case backend is not generated \
-         yet (#917, slice #931) — deploy the hosting component in-host until it lands",
+         projection store `{}`), and the Cloudflare Workflows case backend is a preview: its \
+         wasm engine is not built yet (#930, blocked on #936) — set \
+         `case_workflows_preview = true` under `[features]` to generate it anyway, or deploy \
+         the hosting component in-host",
         hosting.case, hosting.component, hosting.deployment, hosting.case_store
     )
 }
@@ -773,10 +802,10 @@ mod tests {
                 &defaults,
                 &[("api", WORKFLOWS_MAPPING)],
             );
-            for workers in [false, true] {
+            {
                 let projection = run(
                     &[model(vec![edge.clone()], &[])],
-                    workers,
+                    true,
                     DatabaseTarget::Postgres,
                 );
                 assert_eq!(
@@ -791,12 +820,22 @@ mod tests {
                     "{defaults:?}"
                 );
                 assert!(projection.deployments.is_empty());
-                // Until the generator lands (#931) the hosting is refused by
-                // name: never a silently empty case plane.
-                assert_eq!(projection.refusals.len(), 1, "{:?}", projection.refusals);
-                assert!(projection.refusals[0].contains("not generated yet"));
-                assert!(projection.refusals[0].contains(&format!("projection store `{store}`")));
+                // The preview refusal is enforced unless the run opts in.
+                assert!(projection.refusals.is_empty(), "{:?}", projection.refusals);
+                let enforced = projection.refusals_with(false);
+                assert_eq!(enforced.len(), 1, "{enforced:?}");
+                assert!(enforced[0].contains("case_workflows_preview = true"));
+                assert!(enforced[0].contains(&format!("projection store `{store}`")));
+                assert!(projection.refusals_with(true).is_empty());
             }
+            // A monolith run cannot host a Workflows case.
+            let monolith = run(
+                &[model(vec![edge.clone()], &[])],
+                false,
+                DatabaseTarget::Postgres,
+            );
+            assert!(monolith.workflows.is_empty());
+            assert!(monolith.refusals[0].contains("deployment_topology = \"workers\""));
         }
     }
 
@@ -813,7 +852,7 @@ mod tests {
         let projection = run(&[model(vec![edge], &[])], true, DatabaseTarget::Postgres);
         assert_eq!(projection.workflows.len(), 1);
         assert_eq!(projection.workflows[0].case_store, "d1");
-        assert!(projection.refusals[0].contains("not generated yet"));
+        assert!(projection.refusals_with(false)[0].contains("preview"));
     }
 
     #[test]

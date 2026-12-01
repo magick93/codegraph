@@ -266,6 +266,11 @@ pub struct CodegenConfig {
     /// `platform.event_consumption`. Default false = byte-identical.
     #[serde(default)]
     pub event_idempotency: bool,
+    /// Cloudflare Workflows case backend preview (issue #917, W3): a case
+    /// hosted on `cloudflare.workflows` emits the TypeScript cases worker.
+    /// Threaded from `BuildPlan.case_workflows_preview`; default false.
+    #[serde(default)]
+    pub case_workflows_preview: bool,
     /// Event archive + replay substrate (issue #615): the drain archives
     /// delivered envelopes into `platform.event_archive` with a retention
     /// sweep; the ops harness gains the replay verb. Default false —
@@ -318,6 +323,7 @@ impl Default for CodegenConfig {
             event_envelope: "native".into(),
             events_transport: "pgmq".into(),
             event_idempotency: false,
+            case_workflows_preview: false,
             event_archive: false,
             events_producer: false,
             types_import_prefix: "codegraph_type_contracts".into(),
@@ -608,6 +614,7 @@ mod tests {
             ("event_envelope", serde_json::json!("native")),
             ("events_transport", serde_json::json!("pgmq")),
             ("event_idempotency", serde_json::json!(false)),
+            ("case_workflows_preview", serde_json::json!(false)),
             ("event_archive", serde_json::json!(false)),
             ("events_producer", serde_json::json!(false)),
             ("public_operations_rls", serde_json::json!(false)),

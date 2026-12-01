@@ -80,6 +80,12 @@ pub struct BuildPlan {
     /// consumer) through `platform.event_consumption` — an at-least-once
     /// redelivery runs the handler once. Default OFF = byte-identical.
     pub event_idempotency: bool,
+    /// Cloudflare Workflows case backend preview (issue #917, W3 #931):
+    /// when true, a case hosted on `cloudflare.workflows` emits the
+    /// TypeScript cases worker instead of the pending named refusal. Its
+    /// engine is a stub until `cases-core` lands (#930, blocked on #936), so
+    /// the flag defaults OFF.
+    pub case_workflows_preview: bool,
     /// Event archive + replay substrate (issue #615): when true, the
     /// drain archives delivered envelopes into `platform.event_archive`
     /// (with a retention sweep) and the ops harness gains the replay
@@ -332,6 +338,12 @@ impl BuildPlan {
             })?,
             None => false,
         };
+        let case_workflows_preview = match profile.features.get("case_workflows_preview") {
+            Some(v) => v.as_bool().ok_or_else(|| {
+                Error::Config("feature \"case_workflows_preview\" must be a boolean".to_string())
+            })?,
+            None => false,
+        };
         let event_archive = match profile.features.get("event_archive") {
             Some(v) => v.as_bool().ok_or_else(|| {
                 Error::Config("feature \"event_archive\" must be a boolean".to_string())
@@ -535,6 +547,7 @@ impl BuildPlan {
             events_transport,
             api_key_authz,
             event_idempotency,
+            case_workflows_preview,
             event_archive,
             events_producer,
             namespace_layout,
@@ -608,6 +621,7 @@ impl BuildPlan {
             events_transport: EventsTransport::default(),
             api_key_authz: ApiKeyAuthz::default(),
             event_idempotency: false,
+            case_workflows_preview: false,
             event_archive: false,
             events_producer: false,
             namespace_layout: false,

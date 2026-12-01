@@ -142,3 +142,83 @@ second half of the test and drop the Durable Objects mapping from the fixtures.
     another kind's mapping, and the superseded mapping refusal.
 - `cargo test -p codegraph --test case_deployment_tests`
   - Includes the real-compiler mapping pin for Q4.
+
+## W3 (#931) and W5 (#918): the cases worker against a stubbed engine
+
+**Opt-in.** The plane is generated only with `case_workflows_preview = true` under `[features]`.
+It is a strict bool that defaults off, and it is threaded through `BuildPlan` →
+`ProjectConfig.codegen` → `ValidationOptions`.
+
+**Refusals.**
+- Without the flag, a resolved Workflows hosting is the named `workflows_pending_refusal`. It
+  is kept in `CaseProjection.pending` and enforced by `refusals_with(false)`.
+- A monolith run whose cases are hosted on Workflows is refused. The plane is a set of
+  workers, so the fix the refusal names is `deployment_topology = "workers"`.
+
+**What is generated** (`cases/workflows.rs`, `templates/cases/workflows/*.tera`, under
+`workers/cases/`):
+
+- **The Workflow classes.** There is one `WorkflowEntrypoint` class per
+  `(case, definition version)`, named `RefundDeskWorkflow{hash8}` with binding
+  `CASE_REFUND_DESK_{HASH8}`. The definition is embedded verbatim, and wrangler sets
+  `limits.steps = 25000`.
+- **The run loop** (`runtime/loop.ts`):
+  - Every engine call runs inside a `step.do`.
+  - Engine steps never retry, so an engine failure becomes a `NonRetryableError`.
+  - Step names are keyed by sequence plus a wait counter. The counter advances before each
+    wait, because a rejected command leaves the sequence unchanged and a reused name would
+    replay its cached event forever.
+  - The authoritative Cedar gate runs inside the apply step.
+  - A `waitForEvent` timeout fires the due timers.
+  - An automated task is the named `AutomatedTaskUnsupported` failure until W4.
+  - Snapshots are capped at 768 KiB, and a step-budget guard faults before the 25000-step
+    ceiling.
+- **The case API** (`index.ts`):
+  - It keeps the C2 routes and status codes.
+  - It authenticates like the generated worker middleware: `sk_` keys go through
+    `public.verify_api_key`, and HS256 JWTs are resolved with `resolve_user_org` plus the
+    BaseJump role.
+  - It fast-fails against the projection.
+  - Start creates the instance with `create({ id: instanceId })`.
+  - An action calls `sendEvent`, then polls the persisted command outcome for 5 s or less,
+    and answers 202 with a command URL if none arrives.
+  - The stub engine answers 501.
+- **The engine.** `core/index.ts` is a named stub (`CoreUnavailableError`) until `cases-core`
+  lands (#930, blocked on #936).
+- **The projection store**, selected by the CM5 `caseStore` resolution:
+  - `postgres` reuses the `024000` tables and adds `024500_case_workflows.sql` (command
+    outcomes, tenant RLS). It writes inside the #169 bundle, with a monotonic upsert on
+    `sequence`.
+  - `d1` uses `workers/cases/migrations/0001_case_projection.sql`. Every row and every query
+    carries `organization_id`, and each write is one atomic `batch` guarded on the stored
+    sequence.
+- **The gateway** binds `CASES` (`WorkerScaffoldContext.cases_worker`), so
+  `/api/v1/cases/*` forwards to the cases worker. With the field unset, the gateway
+  templates render byte-identically (diffed against the pre-change templates).
+
+**Finding.** The pinned compiler admits only `d1` as a `cloudflareWorkers` engine or case
+store (`target_engines`), so a compiler-legal edge selects the D1 projection. The Postgres
+variant is generated and typechecked through the renderer. The upstream ask is item 2 of
+`docs/proposals/007`.
+
+**Finding.** The workers-topology validation pass recurses past the 2 MiB test-thread stack
+in a debug build. Tests that drive it run on a 32 MiB thread, the `with_compiler_stack`
+size. Whether the production entry points need the same treatment is unverified.
+
+**Gates.**
+- `cargo test -p codegraph-generate --lib -- cases::workflows`: 8 tests covering naming,
+  per-version classes, the stub, the loop's step keys and ordering, both projections, and
+  the unknown-store refusal.
+- `-- scaffold::worker::tests::gateway_binds_the_cases_worker_only_when_cases_run_on_workflows`.
+- `cargo test -p codegraph --test case_workflows_tests`: the real driver over the support
+  fixture with an edge `.deploy`, plus the refusal without the preview.
+- `-- --ignored`: `npm install` plus `tsc --noEmit --strict` over the emitted worker, for both
+  the D1 run and the Postgres renderer. The gate's first run caught a missing `override`.
+
+**Deferred.**
+- The real engine (#930/#936).
+- Service and decision tasks (W4).
+- `vitest-pool-workers` scenarios and the live gate (W6).
+- Versioning ledger, events and doctor parity (W7).
+- ES256 JWTs in the cases worker (it refuses them by name).
+- Continue-as-new beyond the step budget.

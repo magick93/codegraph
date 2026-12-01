@@ -36,8 +36,10 @@
 //!
 //! Presence-gated: a graph with no case models emits ZERO files (the
 //! `media_storage`/`machine_kernel` pattern — registers unconditionally,
-//! gates inside). Workers topology is a named warning + no emission until
-//! the deployment projection (epic #872 C6) routes the engine per target.
+//! gates inside). The deployment projection ([`deploy`]) routes the engine
+//! per target: in-host emits this Rust plane; a case hosted on Cloudflare
+//! Workflows emits the TypeScript cases worker instead ([`workflows`],
+//! issue #917).
 
 pub mod authz;
 pub mod cedar;
@@ -54,6 +56,7 @@ pub mod runtime;
 pub mod scenarios;
 pub mod spec;
 pub mod timers;
+pub mod workflows;
 
 use std::path::PathBuf;
 
@@ -103,10 +106,11 @@ pub async fn case_deployment_refusals(
     db: &dyn GraphQuerier,
     workers_topology: bool,
     database_target: crate::db::dialect::DatabaseTarget,
+    workflows_preview: bool,
 ) -> Result<Vec<String>, GraphError> {
     Ok(project_cases(db, workers_topology, database_target)
         .await?
-        .refusals)
+        .refusals_with(workflows_preview))
 }
 
 /// Whether the graph carries any owned case.
@@ -236,8 +240,24 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         // means a plan-less caller skipped validation.
         let projection =
             project_cases(db, self.workers_topology, project.database.database_target).await?;
-        if let Some(refusal) = projection.refusals.first() {
+        if let Some(refusal) = projection
+            .refusals_with(project.codegen.case_workflows_preview)
+            .first()
+        {
             return Err(Error::Config(format!("case deployment: {refusal}")));
+        }
+        // Cloudflare Workflows (issue #917): the cases are hosted at the edge,
+        // so the case plane is the TypeScript cases worker plus the shared
+        // projection band — none of the in-host Rust runtime below.
+        if let Some(hosting) = projection.workflows.first() {
+            return workflows::render_workflows_plane(
+                tera,
+                project,
+                &entries,
+                &hosting.case_store,
+                &self.root_dir,
+                &self.migrations_dir,
+            );
         }
         // Executor wiring (issue #875): every service/decision task bound to
         // generated code. A refusal is surfaced pre-generation by

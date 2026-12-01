@@ -511,6 +511,7 @@ async fn run_scenarios(target: &PgTarget) -> anyhow::Result<()> {
         events_transport: codegraph::generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: true,
+        case_workflows_preview: false,
         event_archive: true,
         events_producer: false,
         namespace_layout: false,

@@ -33,6 +33,9 @@ pub struct ValidationOptions {
     /// The DSL channel substrate (issue #543) — the producer's R12 resolves
     /// channels through the same binding the events generator uses.
     pub events_transport: codegraph_generate::events::EventsTransport,
+    /// The Cloudflare Workflows case backend preview (issue #917, W3): a
+    /// resolved Workflows hosting is refused by name unless it is on.
+    pub case_workflows_preview: bool,
 }
 
 pub struct ValidationPass;
@@ -188,6 +191,7 @@ impl ValidationPass {
             db,
             options.workers_topology,
             options.database_target,
+            options.case_workflows_preview,
         )
         .await
         else {

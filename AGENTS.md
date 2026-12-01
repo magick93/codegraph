@@ -3887,9 +3887,41 @@ The edge target for cases. It replaces the Durable Objects plan.
     Workflows mapping, a `.deploy` declares both; the ask is drafted in
     `docs/proposals/007-cmmn-cloudflare-workflows.md`.
 
+- **W3 (#931) + W5 (#918), the cases worker against a stubbed engine.**
+  - **Opt-in.** The worker is generated only with `case_workflows_preview = true`. That is a
+    strict `[features]` bool, threaded `BuildPlan` → `ProjectConfig.codegen` →
+    `ValidationOptions`. Without it, the resolved hosting is refused by name
+    (`CaseProjection.pending`, enforced by `refusals_with`). A monolith run is refused too,
+    because the plane is a set of workers.
+  - **Where it lives.** `cases/workflows.rs` renders `templates/cases/workflows/*.tera`
+    into `workers/cases/`.
+  - **One Workflow class per case version.** Each `(case, definition hash)` gets its own
+    `WorkflowEntrypoint`, named `{Case}Workflow{hash8}`, with binding
+    `CASE_{CASE}_{HASH8}`.
+  - **The run loop** (`runtime/loop.ts`): every engine call runs in `step.do`. Step names
+    are keyed by sequence plus a wait counter that advances before each wait.
+    `waitForEvent` timeouts fire timers. The authoritative Cedar gate runs in the apply
+    step.
+  - **The case API** keeps the C2 routes. It authenticates like the worker middleware, then
+    a command is `sendEvent` plus a poll of the outcome for 5 s or less, falling back to 202.
+  - **The engine stub** (`core/index.ts`) refuses every call by name: 501 on the API, and
+    `NonRetryableError` in the Workflow.
+  - **Projection stores.**
+    - `postgres`: the `024000` tables plus `024500_case_workflows.sql` (command outcomes).
+    - `d1`: the worker's own `migrations/0001_case_projection.sql`, with org-scoped queries
+      and an atomic, sequence-guarded `batch`.
+  - **Gateway.** It binds `CASES`; with the binding unset the gateway output is
+    byte-identical.
+  - **Compiler limit.** The pinned pherolang admits only `d1` on `cloudflareWorkers`, so the
+    Postgres variant can't be selected yet. That is ask 2 in `docs/proposals/007`.
+
 **Gates.**
 - `cargo test -p codegraph-generate --lib -- cases::deploy`
+- `cargo test -p codegraph-generate --lib -- cases::workflows`
 - `cargo test -p codegraph --test case_deployment_tests`
+- `cargo test -p codegraph --test case_workflows_tests`
+  - Add `-- --ignored` for the TypeScript compile pin: `npm install` plus `tsc --noEmit
+    --strict` over the D1 run and the Postgres renderer.
 
 ### Generated case scenario tests (issue #880, epic #872 C8)
 

@@ -10,6 +10,10 @@ pub const UPSTREAMS: &[(&str, &str)] = &[
 {% for domain in domains %}
     ("{{ domain.binding }}", "{{ domain.worker_name }}"),
 {% endfor %}
+{% if cases_worker %}
+    // Cases on Cloudflare Workflows (issue #917): `/api/v1/cases/*`.
+    ("CASES", "{{ cases_worker }}"),
+{% endif -%}
 ];
 
 /// Wasm-only worker entrypoint — native builds never compile this module, so

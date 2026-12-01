@@ -29,6 +29,7 @@ pub(super) async fn run_validation_gates(
         build_plan
             .map(|plan| plan.events_transport)
             .unwrap_or_default(),
+        build_plan.is_some_and(|plan| plan.case_workflows_preview),
     )
     .await?;
 
@@ -74,6 +75,7 @@ pub(super) async fn run_validation(
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
     api_key_authz: codegraph_generate::profile::ApiKeyAuthz,
     events_transport: codegraph_generate::events::EventsTransport,
+    case_workflows_preview: bool,
 ) -> Result<()> {
     let issues = crate::validate::ValidationPass::run_with_options(
         querier,
@@ -84,6 +86,7 @@ pub(super) async fn run_validation(
             database_target,
             api_key_authz,
             events_transport,
+            case_workflows_preview,
         },
     )
     .await;
