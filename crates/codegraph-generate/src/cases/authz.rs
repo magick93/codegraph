@@ -201,7 +201,9 @@ pub async fn case_authz_plan(
         }
     }
     Ok(CaseAuthzPlan {
-        bypass: !agent_mode,
+        // Issue #857: only `bypass` keys pass the case gate; `delegated` keys
+        // arrive with their creator's role and are gated by its arm.
+        bypass: authz.mode.keys_bypass(),
         holds: holds.into_iter().collect(),
         conditional: conditional.into_iter().collect(),
         conflicts: conflicts.into_iter().collect(),
@@ -430,6 +432,7 @@ mod tests {
         crate::profile::ApiKeyAuthz {
             mode: crate::profile::ApiKeyMode::Bypass,
             unmodified_grants: GrantSessionKind::Any,
+            rls_plane: false,
         }
     }
 

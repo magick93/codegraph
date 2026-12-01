@@ -106,8 +106,8 @@ pub use types::{
 pub use validation::{
     OpRef, PROTECTED_CHILD_OP_REASON, PROTECTED_OP_REASON, api_key_authz_warnings, body_refusals,
     child_parent_load_refusals, dead_surface_warnings, dead_trigger_message, guard_refusals,
-    ifml_dead_triggers, op_binds_action, protected_binding, throws_refusals,
-    transition_binding_errors, transition_binding_warnings,
+    ifml_dead_triggers, op_binds_action, protected_binding, session_kind_never_both_warnings,
+    throws_refusals, transition_binding_errors, transition_binding_warnings,
 };
 pub use when_lower::InjectedMachine;
 

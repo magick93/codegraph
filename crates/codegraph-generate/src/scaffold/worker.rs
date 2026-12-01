@@ -722,6 +722,21 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             path: crate::db::migrations_root(&self.output_dir).join("0002_api_key_management.sql"),
             content: api_key_migration,
         });
+        // Issue #857: the key-kind stamp + delegated-principal resolution
+        // ships as its OWN migration (0002 is an applied file), only for the
+        // modes that need it — every other mode is byte-identical.
+        if project.api_key_authz().mode.has_delegated_keys() {
+            let kinds = render_template_with_project(
+                tera,
+                "db/api_key_kinds_migration.tera",
+                &grant_ctx,
+                project,
+            )?;
+            files.push(GeneratedFile {
+                path: crate::db::migrations_root(&self.output_dir).join("0004_api_key_kinds.sql"),
+                content: kinds,
+            });
+        }
 
         // ── Workspace manifest ───────────────────────────────────────────
         let workspace_cargo = render_template_with_project(

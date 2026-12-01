@@ -234,7 +234,7 @@ pub async fn case_cedar_plan(
             .and_then(|actor| actor.block.as_ref())
             .map(|block| format!("{block}::{name}"))
     };
-    let agent_mode = authz.mode == crate::profile::ApiKeyMode::Agent;
+    let agent_mode = authz.mode.has_agent_keys();
     for role in SESSION_ROLES {
         let types: Vec<String> = if authz.admits(GrantSessionKind::Any, GrantSessionKind::Human) {
             basejump_role_actors(role, &actor_names)
@@ -823,6 +823,7 @@ mod tests {
         let authz = crate::profile::ApiKeyAuthz {
             mode: crate::profile::ApiKeyMode::Bypass,
             unmodified_grants: GrantSessionKind::Any,
+            rls_plane: false,
         };
         case_cedar_plan(&engine, authz, &[], &CaseExecutorPlan::default())
             .await
@@ -943,6 +944,7 @@ mod tests {
         let authz = crate::profile::ApiKeyAuthz {
             mode: crate::profile::ApiKeyMode::Bypass,
             unmodified_grants: GrantSessionKind::Any,
+            rls_plane: false,
         };
         let plan = case_cedar_plan(&engine, authz, &specs(), &executors)
             .await

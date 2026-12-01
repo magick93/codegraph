@@ -1682,11 +1682,24 @@ fn report_api_key_authz(plan: &crate::profile::BuildPlan) {
             "API-key sessions are agent principals: agent-admitting grants authorize \
              them, human-only grants deny them (403)"
         }
+        crate::profile::ApiKeyMode::Delegated => {
+            "API-key sessions act as the user who minted them (the creator's current \
+             org role, a human session); a key with no member creator answers 401"
+        }
+        crate::profile::ApiKeyMode::PerKey => {
+            "each API key is stamped at mint time: `agent` keys are agent principals, \
+             `human` keys act as the user who minted them"
+        }
     };
     println!(
-        "INFO api-key authorization — api_key_mode = \"{}\", unmodified_grants = \"{}\": {meaning}",
+        "INFO api-key authorization — api_key_mode = \"{}\", unmodified_grants = \"{}\": {meaning}{}",
         authz.mode.as_str(),
-        authz.unmodified_grants.as_str()
+        authz.unmodified_grants.as_str(),
+        if authz.rls_plane {
+            "; the policy-derived RLS carries the session-kind predicate (session_kind_planes \"rls\")"
+        } else {
+            ""
+        }
     );
 }
 

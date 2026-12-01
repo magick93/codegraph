@@ -130,7 +130,15 @@ impl GlobalGenerator for PolicyRlsGenerator {
             return Ok(vec![]);
         }
 
-        let resolved = resolve_policy(db, &actors, &capabilities, &grants, config).await?;
+        let resolved = resolve_policy(
+            db,
+            &actors,
+            &capabilities,
+            &grants,
+            config,
+            project.api_key_authz(),
+        )
+        .await?;
         if resolved.tables.is_empty() {
             return Ok(vec![]);
         }
@@ -211,6 +219,7 @@ async fn resolve_policy(
     capabilities: &[CapabilityNode],
     grants: &[GrantEdge],
     config: &DomainConfig,
+    authz: crate::profile::ApiKeyAuthz,
 ) -> Result<PolicyRlsContext> {
     let type_suffix = &config.defaults.type_suffix;
     let actor_roles: HashMap<&str, String> = actors
@@ -223,11 +232,26 @@ async fn resolve_policy(
         .map(|cap| (cap.name.as_str(), cap.class.as_str()))
         .collect();
 
-    let mut per_capability: BTreeMap<String, CapabilityGrants> = BTreeMap::new();
+    // Keyed by (capability, session kind): `""` is every kind (the only key
+    // without the `rls` session-kind plane — byte-identical); with the plane
+    // a kind-scoped permit gets its OWN policy (issue #857 slice 3), so a
+    // capability split across kinds can never widen to the other kind.
+    // Forbids are kind-blind (fail-closed), so they ride the `""` key.
+    let mut per_capability: BTreeMap<(String, &'static str), CapabilityGrants> = BTreeMap::new();
     for actor in actors {
         for permit in codegraph_core::types::resolve_effective_permits(actors, grants, &actor.name)
         {
-            let entry = per_capability.entry(permit.capability.clone()).or_default();
+            let kind = if authz.rls_plane && permit.effect != "forbid" {
+                match authz.effective_kind(permit.session_kind) {
+                    codegraph_core::types::GrantSessionKind::Any => "",
+                    other => other.as_str(),
+                }
+            } else {
+                ""
+            };
+            let entry = per_capability
+                .entry((permit.capability.clone(), kind))
+                .or_default();
             if entry.class.is_none() {
                 entry.class = capability_class
                     .get(permit.capability.as_str())
@@ -278,7 +302,7 @@ async fn resolve_policy(
     // Group entries per (schema, table).
     let mut tables: BTreeMap<(String, String), Vec<PolicyRlsCapability>> = BTreeMap::new();
     let mut roles: BTreeSet<String> = BTreeSet::new();
-    for (name, grants) in &per_capability {
+    for ((name, kind), grants) in &per_capability {
         let class = grants.class.clone().unwrap_or_default();
         let schema = schema_for_class(db, &class, type_suffix)
             .await
@@ -298,6 +322,14 @@ async fn resolve_policy(
         } else {
             join_predicates(&ordered_predicates)
         };
+        // The session-kind predicate (issue #857 slice 3): the request bundle
+        // sets `app.session_kind`; an unset kind (a non-HTTP session) matches
+        // no kind-scoped policy — fail closed.
+        let using_sql = if kind.is_empty() {
+            using_sql
+        } else {
+            format!("({using_sql} AND current_setting('app.session_kind', true) = '{kind}')")
+        };
 
         let permit_roles: Vec<String> = grants.permit_roles.iter().cloned().collect();
         let forbid_roles: Vec<String> = grants.forbid_roles.iter().cloned().collect();
@@ -308,8 +340,16 @@ async fn resolve_policy(
             .entry((pg_schema, schema.pg_table_name.clone()))
             .or_default()
             .push(PolicyRlsCapability {
-                policy_name: format!("policy_{}", codegraph_naming::to_snake_case(name)),
-                name: name.clone(),
+                policy_name: if kind.is_empty() {
+                    format!("policy_{}", codegraph_naming::to_snake_case(name))
+                } else {
+                    format!("policy_{}_{kind}", codegraph_naming::to_snake_case(name))
+                },
+                name: if kind.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name}, {kind} sessions")
+                },
                 class,
                 permit_roles,
                 forbid_roles,

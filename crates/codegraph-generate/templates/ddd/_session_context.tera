@@ -13,10 +13,11 @@
 /// server-side UUIDs, inlined with quotes escaped (the simple protocol takes
 /// no bind parameters); `SET LOCAL ROLE app_user` is a no-op when the pool
 /// already connects as app_user.
-{% endif %}{% if project.api_key_mode == "agent" %}///
-/// `app.session_kind` (issue #635, `api_key_mode = "agent"`): `agent` for an
-/// API-key session (the middleware's `role = "api_key"` arm), `human` for a
-/// JWT session. Policies key on it, never on the `app.role` literal.
+{% endif %}{% if project.api_key_mode != "bypass" or project.session_kind_rls %}///
+/// `app.session_kind` (issues #635/#857): `agent` for an agent API-key
+/// session (the middleware's `role = "api_key"` arm), `human` for a JWT
+/// session or a delegated key (which carries its creator's role). Policies
+/// key on it, never on the `app.role` literal.
 {% endif %}{% if project.persistence_provider == "cornucopia" %}
 async fn set_rls_session_vars(
     tx: &impl client::GenericClient,
@@ -30,11 +31,11 @@ async fn set_rls_session_vars(
 {% if session_correlation %}        "SELECT set_config($1, $2, true), set_config($3, $4, true), \
                 set_config($5, $6, true), set_config($7, $8, true), \
                 set_config($9, $10, true), set_config($11, $12, true), \
-                {% if project.api_key_mode == "agent" %}set_config($13, $14, true), {% endif %}set_config('role', 'app_user', true)",
+                {% if project.api_key_mode != "bypass" or project.session_kind_rls %}set_config($13, $14, true), {% endif %}set_config('role', 'app_user', true)",
 {% else %}        "SELECT set_config($1, $2, true), set_config($3, $4, true), \
                 set_config($5, $6, true), set_config($7, $8, true), \
                 set_config($9, $10, true), \
-                {% if project.api_key_mode == "agent" %}set_config($11, $12, true), {% endif %}set_config('role', 'app_user', true)",
+                {% if project.api_key_mode != "bypass" or project.session_kind_rls %}set_config($11, $12, true), {% endif %}set_config('role', 'app_user', true)",
 {% endif %}        &[
             &"app.current_api_key",
             &api_key_id.to_string(),
@@ -48,7 +49,7 @@ async fn set_rls_session_vars(
             &user_id.to_string(),
             &"app.role",
             &role.to_string(),
-{% if project.api_key_mode == "agent" %}            &"app.session_kind",
+{% if project.api_key_mode != "bypass" or project.session_kind_rls %}            &"app.session_kind",
             &(if role == "api_key" { "agent" } else { "human" }),
 {% endif %}        ],
     )
@@ -70,7 +71,7 @@ async fn set_rls_session_vars(
                 set_config('app.organization_id', '{}', true), \
 {% if session_correlation %}                set_config('app.correlation_id', '{}', true), \
 {% endif %}                set_config('app.user_id', '{}', true), \
-                set_config('app.role', '{}', true){% if project.api_key_mode == "agent" %}, \
+                set_config('app.role', '{}', true){% if project.api_key_mode != "bypass" or project.session_kind_rls %}, \
                 set_config('app.session_kind', '{}', true){% endif %}; \
          SET LOCAL ROLE app_user",
         api_key_id,
@@ -79,7 +80,7 @@ async fn set_rls_session_vars(
 {% if session_correlation %}        correlation_id,
 {% endif %}        user_id,
         role.replace('\'', "''"),
-{% if project.api_key_mode == "agent" %}        (if role == "api_key" { "agent" } else { "human" }),
+{% if project.api_key_mode != "bypass" or project.session_kind_rls %}        (if role == "api_key" { "agent" } else { "human" }),
 {% endif %}    );
     tx.execute_unprepared(&sql).await?;
     Ok(())

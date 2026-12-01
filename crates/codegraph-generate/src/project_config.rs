@@ -293,6 +293,11 @@ pub struct CodegenConfig {
     /// Which session kind a grant with no `human`/`agent` modifier admits
     /// (issue #635; default `"any"`). Templates read `project.unmodified_grants`.
     pub unmodified_grants: codegraph_core::types::GrantSessionKind,
+    /// `session_kind_planes` lists `"rls"` (issue #857 slice 3): the
+    /// policy-derived RLS carries the session-kind predicate and the bundle
+    /// sets `app.session_kind`. Templates read `project.session_kind_rls`.
+    #[serde(default)]
+    pub session_kind_rls: bool,
     /// Import prefix for structured wrapper types in generated re-exports.
     /// Default: "codegraph_type_contracts".
     /// Domain crates should set this to their own crate or module path (e.g. "crate").
@@ -315,6 +320,7 @@ impl Default for CodegenConfig {
             structural_gates: false,
             api_key_mode: ApiKeyMode::Bypass,
             unmodified_grants: codegraph_core::types::GrantSessionKind::Any,
+            session_kind_rls: false,
             event_envelope: "native".into(),
             events_transport: "pgmq".into(),
             event_idempotency: false,
@@ -493,6 +499,7 @@ impl ProjectConfig {
         ApiKeyAuthz {
             mode: self.codegen.api_key_mode,
             unmodified_grants: self.codegen.unmodified_grants,
+            rls_plane: self.codegen.session_kind_rls,
         }
     }
 
@@ -605,6 +612,7 @@ mod tests {
             ("structural_gates", serde_json::json!(false)),
             ("api_key_mode", serde_json::json!("bypass")),
             ("unmodified_grants", serde_json::json!("any")),
+            ("session_kind_rls", serde_json::json!(false)),
             ("event_envelope", serde_json::json!("native")),
             ("events_transport", serde_json::json!("pgmq")),
             ("event_idempotency", serde_json::json!(false)),

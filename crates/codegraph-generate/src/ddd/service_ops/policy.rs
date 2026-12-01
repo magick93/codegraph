@@ -27,8 +27,14 @@ use super::when_lower::{InjectedScope, lower_when_scoped, rust_string_literal};
 pub(crate) struct PolicySurface {
     pub roles: BTreeMap<String, BTreeMap<String, Vec<Option<String>>>>,
     pub never_both: Vec<Vec<String>>,
-    /// `api_key_mode = "agent"`: the rendered gate has no API-key bypass.
+    /// `api_key_mode = "agent" | "per_key"`: key sessions carrying the
+    /// `"api_key"` role are AGENT principals with their own arm.
     pub agent_mode: bool,
+    /// `api_key_mode = "bypass"` (the default): the rendered gate returns
+    /// early for key sessions. `false` for every other mode — under
+    /// `delegated` keys arrive with their creator's org role and are gated
+    /// by the human arms (issue #857).
+    pub key_bypass: bool,
 }
 
 /// The session role an API-key session carries (`scaffold/middleware.tera`
@@ -49,7 +55,8 @@ impl PolicySurface {
         authz: crate::profile::ApiKeyAuthz,
     ) -> Result<Option<Self>, GraphError> {
         use codegraph_core::types::GrantSessionKind;
-        let agent_mode = authz.mode == crate::profile::ApiKeyMode::Agent;
+        let agent_mode = authz.mode.has_agent_keys();
+        let key_bypass = authz.mode.keys_bypass();
         let actors = db.get_actors().await?;
         if actors.is_empty() {
             if !agent_mode {
@@ -61,6 +68,7 @@ impl PolicySurface {
                 roles,
                 never_both: Vec::new(),
                 agent_mode,
+                key_bypass,
             }));
         }
         let grants = db.get_grants().await?;
@@ -125,6 +133,7 @@ impl PolicySurface {
             roles,
             never_both,
             agent_mode,
+            key_bypass,
         }))
     }
 
@@ -378,10 +387,15 @@ pub(crate) fn render_authorize_fn_with_injected(
         ));
     }
     let agent_mode = surface.is_some_and(|policy| policy.agent_mode);
+    let key_bypass = surface.is_none_or(|policy| policy.key_bypass);
     let key_note = if agent_mode {
         "/// API-key sessions are agent principals (`api_key_mode = \"agent\"`,\n\
          /// issue #635): they hold the permits granted to agent sessions and\n\
          /// are gated like a role (RLS scopes still apply).\n"
+    } else if !key_bypass {
+        "/// API-key sessions act as the user who minted them\n\
+         /// (`api_key_mode = \"delegated\"`, issue #857): they arrive with the\n\
+         /// creator's org role and are gated by its arm.\n"
     } else {
         "/// API-key sessions bypass the policy gates (RLS scopes still\n\
          /// apply) so contract suites and service callers keep working.\n"
@@ -488,7 +502,7 @@ pub(crate) fn render_authorize_fn_with_injected(
                  return Err({message}.to_string());\n            }}\n"
         ));
     }
-    if agent_mode {
+    if !key_bypass {
         body.push_str("    match role {\n");
     } else {
         body.push_str(

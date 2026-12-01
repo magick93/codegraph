@@ -856,6 +856,20 @@ async fn generated_app_compiles_in_every_api_key_mode() {
                 r#""owner" => {"#,
             ],
         },
+        // Issue #857: a delegated key carries its creator's role, so no
+        // bypass and no agent arm; the middleware's creator branch compiles.
+        Row {
+            label: "delegated",
+            features: "api_key_mode = \"delegated\"\n",
+            kind_policy: false,
+            handler_markers: &[r#""owner" => {"#],
+        },
+        Row {
+            label: "per_key × kind-bearing policy",
+            features: "api_key_mode = \"per_key\"\n",
+            kind_policy: true,
+            handler_markers: &[r#""api_key" => {"#, r#""owner" => {"#],
+        },
     ];
     for row in &rows {
         let fixture = write_fixture_in("service_ops_mode_gate", PAYROLL_DDD);
@@ -912,6 +926,19 @@ async fn generated_app_compiles_in_every_api_key_mode() {
                 row.label
             );
         }
+        // Issue #857: the key-kind modes verify through the creator-aware
+        // function the `0004_api_key_kinds.sql` migration defines.
+        let delegated_modes =
+            row.features.contains("delegated") || row.features.contains("per_key");
+        let middleware = fs::read_to_string(output.join("src/middleware/mod.rs"))
+            .or_else(|_| fs::read_to_string(output.join("src/middleware.rs")))
+            .unwrap_or_default();
+        assert_eq!(
+            middleware.contains("verify_api_key_context"),
+            delegated_modes,
+            "{}: the middleware verifies through verify_api_key_context exactly in the key-kind modes",
+            row.label
+        );
         codegraph::driver::check_generated_output(&output)
             .unwrap_or_else(|e| panic!("{}: the generated app must compile: {e}", row.label));
     }
