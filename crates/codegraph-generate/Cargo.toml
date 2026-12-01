@@ -13,6 +13,10 @@ codegraph-ext-points = { path = "../codegraph-ext-points" }
 phero-expr = { workspace = true }
 phero-ifml = { workspace = true }
 phero-ir = { workspace = true }
+# Case versioning (issue #881): the upstream CM7 compatibility classification
+# (`phero_backend_cmmn::compat::{classify, check_versions}`) the generator
+# runs against the committed `cases.lock.json`.
+phero-backend-cmmn = { workspace = true }
 # Machine kernel validation (issue #815): the fail-closed
 # `validate_machine_json` + the `xstate_ir::Machine` type over the pherolang
 # artifact's embedded `machineIr`. Tokio-free (default-features off).

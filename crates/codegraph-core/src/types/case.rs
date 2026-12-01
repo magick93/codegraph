@@ -152,6 +152,13 @@ pub struct CaseNode {
     /// Content identity of [`Self::definition_json`] (FNV-1a 64-bit, hex) —
     /// the definition version stored on every case instance.
     pub definition_hash: String,
+    /// The case's compiled phero-ir `CaseDef`, serialized verbatim (issue
+    /// #881, epic #872 C9): the input of the upstream compatibility
+    /// classification (`phero_backend_cmmn::compat::classify`) the
+    /// generator runs against the committed `cases.lock.json`. Empty on a
+    /// hand-built graph (the classification then refuses by name).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub case_def_json: String,
     /// Case roles, in declaration order.
     #[serde(default)]
     pub roles: Vec<CaseRoleNode>,

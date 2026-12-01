@@ -575,6 +575,7 @@ fn case_node(
         subscriptions,
         definition_json,
         definition_hash,
+        case_def_json: to_json(case)?,
         roles,
         case_file,
         plan_items,

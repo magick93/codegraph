@@ -88,6 +88,7 @@ fn domain_config(domain: &str, entities: &[&str]) -> DomainConfig {
     );
     DomainConfig {
         events: Default::default(),
+        cases: Default::default(),
         namespaces: HashMap::new(),
         defaults: DefaultsConfig {
             operations: vec![

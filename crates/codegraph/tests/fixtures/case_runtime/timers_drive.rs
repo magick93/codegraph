@@ -9,13 +9,20 @@
 //! tenants (cross-tenant), a second `fire_once` fires nothing (exactly
 //! once), the denied listener stays armed, the due rows are gone, and the
 //! history rows carry `system:timer`.
+//!
+//! Issue #881 (PR #927 review): the lock also deploys an OLDER `RefundDesk`
+//! 0.9.0 whose only timer is `OldReminder` (PT3S). An instance pinned to it
+//! is indexed by the in-save refresh at ITS deadline (read from the pin in
+//! the save transaction — not the latest's PT1S), is NOT fired by the first
+//! poll, and fires `OldReminder` on its own engine once that deadline
+//! passes.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use case_events_plane::app_state::AppState;
 use case_events_plane::cases::timers::{SYSTEM_TIMER_ACTOR, fire_once};
-use case_events_plane::cases::CaseRuntime;
+use case_events_plane::cases::{CaseRuntime, DEFINITIONS};
 use cmmn_core::ids::CaseId;
 use uuid::Uuid;
 
@@ -47,6 +54,47 @@ async fn fire_once_fires_due_timers_exactly_once_across_tenants() {
             .expect("the case starts");
         cases.push((tenant, case_id));
     }
+    // An instance pinned to the OLD 0.9.0 definition (as a pre-upgrade
+    // instance would be): started on that version's engine through a store
+    // that pins its insert to it.
+    let old = DEFINITIONS
+        .iter()
+        .find(|definition| definition.name == "RefundDesk" && !definition.latest)
+        .expect("the old RefundDesk version is embedded");
+    let pinned = Uuid::new_v4();
+    {
+        let runtime = Arc::clone(&runtime);
+        let tenant = tenants[0];
+        tokio::task::spawn_blocking(move || {
+            let repository = runtime
+                .repository(tenant)
+                .with_definition_version(old.version);
+            repository
+                .upsert_definition("RefundDesk", old.version, old.definition_json)
+                .expect("the old definition row");
+            let service = runtime
+                .service_at("RefundDesk", old.version, Arc::new(repository))
+                .expect("the old engine");
+            service
+                .start_case(CaseId::new(pinned.to_string()), chrono::Utc::now())
+                .expect("the pinned case starts");
+        })
+        .await
+        .expect("join");
+    }
+    let row = query_one(
+        "SELECT i.definition_version, \
+                d.next_due > i.created_at + interval '2 seconds' \
+           FROM platform.case_instance i \
+           JOIN platform.case_timer_due d ON d.instance_id = i.id \
+          WHERE i.id = $1",
+        &[&pinned],
+    );
+    assert_eq!(row.get::<_, String>(0), old.version, "pinned to 0.9.0");
+    assert!(
+        row.get::<_, bool>(1),
+        "the refresh indexes the PINNED version's PT3S deadline, not the latest's PT1S"
+    );
     // The start save indexed each instance at its earliest permitted deadline.
     for (_, case_id) in &cases {
         let row = query_one(
@@ -61,8 +109,37 @@ async fn fire_once_fires_due_timers_exactly_once_across_tenants() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
 
     let fired = fire_once(&state).await.expect("poll");
-    assert_eq!(fired, 4, "both permitted timers of both tenants fire in one poll");
+    assert_eq!(
+        fired, 4,
+        "both permitted timers of both tenants fire in one poll; the 0.9.0-pinned instance is not due yet"
+    );
     assert_eq!(fire_once(&state).await.expect("poll"), 0, "exactly once");
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert_eq!(
+        fire_once(&state).await.expect("poll"),
+        1,
+        "the pinned instance fires OldReminder on its own engine"
+    );
+    let case = runtime
+        .load_case(tenants[0], CaseId::new(pinned.to_string()))
+        .await
+        .expect("load")
+        .expect("stored");
+    let state_of = |item: &str| {
+        case.plan_items
+            .values()
+            .find(|p| p.definition_id.0 == item)
+            .map(|p| format!("{:?}", p.state()))
+            .unwrap_or_default()
+    };
+    assert_eq!(state_of("OldReminder"), "Completed");
+    assert_eq!(state_of("OldReminded"), "Completed");
+    assert_eq!(state_of("FollowUpTimer"), "", "the latest's timer never reaches v0.9.0");
+    let row = query_one(
+        "SELECT count(*) FROM platform.case_timer_due WHERE instance_id = $1",
+        &[&pinned],
+    );
+    assert_eq!(row.get::<_, i64>(0), 0, "nothing armed: the due row is gone");
 
     for (tenant, case_id) in &cases {
         let case = runtime

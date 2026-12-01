@@ -216,15 +216,20 @@ pub fn synthesize_timers(cases: &Path, duration: &str) {
 
     let timers = cases.join("timers.rs");
     let text = std::fs::read_to_string(&timers).unwrap();
-    // The lending case carries a real timer since the pherolang 04dad98
-    // fixtures (`AssessmentSla`), so the synthesized RefundDesk timers join
-    // the generated table rather than replacing an empty one.
-    let head = "pub const TIMERS: &[(&str, &str)] = &[\n";
-    assert!(text.contains(head), "the fixture emits the timer table");
+    // The table may already list generated timers (the lending case's
+    // `AssessmentSla` since the pherolang 04dad98 fixtures, the compile pin's
+    // v1 `CommercialLoan`, issue #881); RefundDesk carries none, so the
+    // synthesized rows are prepended.
+    let header = "pub const TIMERS: &[(&str, &str)] = &[\n";
+    assert!(text.contains(header), "the fixture emits the timer table");
+    assert!(
+        !text.contains("(\"RefundDesk\","),
+        "the fixture's RefundDesk carries no generated timer"
+    );
     std::fs::write(
         &timers,
         text.replacen(
-            head,
+            header,
             "pub const TIMERS: &[(&str, &str)] = &[\n    (\"RefundDesk\", \"FollowUpTimer\"),\n    \
              (\"RefundDesk\", \"UnpermittedTimer\"),\n    (\"RefundDesk\", \"SecondTimer\"),\n",
             1,

@@ -148,13 +148,26 @@ pub async fn plan_case_events(
     config: &DomainConfig,
 ) -> Result<CaseEventPlan, GraphError> {
     let models = db.get_case_models().await?;
+    plan_case_events_for(db, config, &models).await
+}
+
+/// [`plan_case_events`] over explicit case models — the generator passes
+/// every deployed definition's cases under their REAL names (issue #881), so
+/// the triggers and emissions are the UNION over the versions: an instance
+/// pinned to an older definition keeps receiving the aggregate updates its
+/// case file holds (deduplicated per (case, item)).
+pub async fn plan_case_events_for(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    models: &[codegraph_core::types::CaseModelGraph],
+) -> Result<CaseEventPlan, GraphError> {
     let mut plan = CaseEventPlan::default();
     if models.iter().all(|model| model.cases.is_empty()) {
         return Ok(plan);
     }
     let type_suffix = config.defaults.type_suffix.clone();
     let evt_models = db.get_evt_models().await?;
-    for model in &models {
+    for model in models {
         for case in &model.cases {
             refuse_unlowerable(case, &mut plan.refusals);
             plan_triggers(db, case, &type_suffix, &mut plan).await?;
@@ -349,13 +362,16 @@ fn plan_emissions(
             ));
             queues.push((None, CASE_EMISSIONS_QUEUE.to_string()));
         }
-        plan.emissions.push(CaseEmission {
+        let emission = CaseEmission {
             case: case.name.clone(),
             milestone,
             event: event.name.clone(),
             version,
             queues,
-        });
+        };
+        if !plan.emissions.contains(&emission) {
+            plan.emissions.push(emission);
+        }
     }
 }
 
@@ -552,6 +568,7 @@ mod tests {
             subscriptions,
             definition_json: "{}".to_string(),
             definition_hash: "0".to_string(),
+            case_def_json: String::new(),
             roles: Vec::new(),
             case_file: vec![CaseFileItemNode {
                 name: "ticket".to_string(),

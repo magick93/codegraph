@@ -1,3 +1,64 @@
+/// The case admin capability (issue #879): the admin endpoints (stuck
+/// cases, sentry inspection) require it.
+pub const ADMIN_CAPABILITY: &str = "CaseAdmin";
+
+/// May this session use the case admin endpoints (issue #879)? The Cedar
+/// case gate decides `Cases::Action::"admin"` on `Cases::Admin`: the
+/// `CaseAdmin` capability is held by the organization `owner` role, or
+/// through an actor-policy grant of `CaseAdmin`. A denial is a 403.
+#[allow(clippy::result_large_err)]
+pub fn authorize_admin(info: &ApiKeyInfo) -> Result<(), AppError> {
+    authorize_admin_as(&session_principal(info), &info.role).map_err(|denial| match denial {
+        Denial::Internal(message) => {
+            AppError::internal(format!("case authorization failed: {message}"))
+        }
+        Denial::Forbidden(why) => AppError::forbidden(format!("case admin: {why}")),
+    })
+}
+
+/// [`authorize_admin`] for an explicit principal and session role (the seam
+/// the tests drive).
+pub fn authorize_admin_as(principal: &Principal, role: &str) -> Result<(), Denial> {
+    if principal.bypass {
+        return Ok(());
+    }
+    let actor_policies = actor_policy_set().map_err(Denial::Internal)?;
+    let policies = case_policy_set().map_err(Denial::Internal)?;
+    let held: Vec<&str> = if holds(actor_policies, principal, "", ADMIN_CAPABILITY, &CaseFacts::default())
+        .map_err(Denial::Internal)?
+    {
+        vec![ADMIN_CAPABILITY]
+    } else {
+        Vec::new()
+    };
+    let context = Context::from_json_value(
+        serde_json::json!({ "role": role, "held": held }),
+        None,
+    )
+    .map_err(|error| Denial::Internal(format!("context: {error}")))?;
+    let resource = entity_uid("Cases::Admin", "case-runtime").map_err(Denial::Internal)?;
+    let action = entity_uid("Cases::Action", "admin").map_err(Denial::Internal)?;
+    for uid in principal_uids(principal).map_err(Denial::Internal)? {
+        if evaluate(
+            policies,
+            uid,
+            action.clone(),
+            resource.clone(),
+            context.clone(),
+            &Entities::empty(),
+        )
+        .map_err(Denial::Internal)?
+        .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    Err(Denial::Forbidden(format!(
+        "the `{ADMIN_CAPABILITY}` capability is required (the organization `owner` role, or an \
+         actor-policy grant of `{ADMIN_CAPABILITY}`)"
+    )))
+}
+
 static ACTOR_POLICY_SET: OnceLock<Result<PolicySet, String>> = OnceLock::new();
 static CASE_POLICY_SET: OnceLock<Result<PolicySet, String>> = OnceLock::new();
 

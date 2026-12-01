@@ -74,6 +74,11 @@ fn engine_error(error: EngineError) -> AppError {
 fn runtime_error(error: CaseRuntimeError) -> AppError {
     match error {
         CaseRuntimeError::UnknownCase { .. } => AppError::not_found(error.to_string()),
+        // The instance is pinned to a definition this binary does not embed,
+        // or the store records no pin (issue #881): a named 409, never 500.
+        CaseRuntimeError::UnknownVersion { .. } | CaseRuntimeError::Unpinned { .. } => {
+            AppError::conflict(error.to_string())
+        }
         other => AppError::internal(other.to_string()),
     }
 }

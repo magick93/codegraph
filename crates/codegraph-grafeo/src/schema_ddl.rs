@@ -148,7 +148,14 @@
 /// INTEGER/`i32` property, not TEXT/`String`). The cache inputs hash covers
 /// the model files, not the codegraph rev, so a warm pre-#896 cache would
 /// keep serving the TEXT properties — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 22;
+///
+/// Bumped to 23 for case versioning (issue #881, epic #872 C9): each
+/// `:CaseModel` case gains its verbatim phero-ir `CaseDef`
+/// (`case_def_json`), the input of the compatibility classification the
+/// generator runs against the committed `cases.lock.json`. A cached graph
+/// persisted by a pre-#881 binary carries none, so every changed case would
+/// refuse as unclassifiable — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 23;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

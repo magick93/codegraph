@@ -208,3 +208,36 @@ fn the_testkit_api_lane_is_wired_into_ci_and_mirrored_in_the_justfile() {
          every non-runner-only CI step appears in the justfile)"
     );
 }
+
+/// Every live case gate rides the sharded ops lane's `cases` shard (#939
+/// layout) AND has a justfile mirror — the case versioning gate (#881) was
+/// the one a merge could silently drop.
+#[test]
+fn the_cases_shard_runs_every_live_case_gate() {
+    let ci = read(".github/workflows/ci.yml");
+    let start = ci
+        .find("- shard: cases")
+        .expect("ci.yml must declare the ops `cases` shard");
+    let shard = &ci[start..];
+    let shard = &shard[..shard[1..]
+        .find("- shard:")
+        .map_or(shard.len(), |end| end + 1)];
+    let justfile = read("justfile");
+    for gate in [
+        "case_outbox_runtime_tests",
+        "case_events_runtime_tests",
+        "case_timers_runtime_tests",
+        "case_versioning_runtime_tests",
+        "case_mvp_compose_gate",
+    ] {
+        let command = format!("cargo test -p codegraph --test {gate} -- --ignored --nocapture");
+        assert!(
+            shard.contains(&command),
+            "the `cases` shard must run `{command}`"
+        );
+        assert!(
+            justfile.contains(&command),
+            "the justfile must mirror `{command}`"
+        );
+    }
+}

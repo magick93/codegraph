@@ -200,8 +200,22 @@ pub async fn case_cedar_plan(
     executors: &CaseExecutorPlan,
 ) -> Result<CaseCedarPlan, GraphError> {
     let models = db.get_case_models().await?;
+    case_cedar_plan_for(db, authz, rbac, specs, executors, &models).await
+}
+
+/// [`case_cedar_plan`] over explicit case models — the generator passes the
+/// VERSIONED models (issue #881): an older deployed definition's items are
+/// Cedar resources under its surface key (`{case}:{hash}/{item}`).
+pub async fn case_cedar_plan_for(
+    db: &dyn GraphQuerier,
+    authz: crate::profile::ApiKeyAuthz,
+    rbac: Option<&codegraph_config::config::RbacConfig>,
+    specs: &[CaseSpec],
+    executors: &CaseExecutorPlan,
+    models: &[codegraph_core::types::CaseModelGraph],
+) -> Result<CaseCedarPlan, GraphError> {
     let mut plan = CaseCedarPlan::default();
-    for model in &models {
+    for model in models {
         if plan.refusal.is_none() {
             plan.refusal = model.cedar_refusal.clone();
         }
@@ -298,7 +312,7 @@ pub async fn case_cedar_plan(
         }
         out
     };
-    for model in &models {
+    for model in models {
         for case in &model.cases {
             for capability in &capabilities {
                 let class = bare(&capability.class);
@@ -645,9 +659,32 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
             uid("Cases::Task", &format!("{case}/{item}"))
         ));
     }
+    out.push(admin_policy());
     let mut text = out.join("\n\n");
     text.push('\n');
     text
+}
+
+/// The case admin capability (issue #879): the admin endpoints (stuck
+/// cases, sentry inspection) require it.
+pub const ADMIN_CAPABILITY: &str = "CaseAdmin";
+
+/// The admin endpoints' resource entity id (`Cases::Admin::"case-runtime"`).
+pub const ADMIN_RESOURCE_ID: &str = "case-runtime";
+
+/// The admin permit: the `CaseAdmin` capability is held by the
+/// organization `owner` role, or through an actor-policy grant of
+/// `CaseAdmin` (`context.held`, evaluated against the actor policy set).
+fn admin_policy() -> String {
+    format!(
+        "// the case admin capability `{ADMIN_CAPABILITY}` (issue #879): the admin endpoints —\n\
+         // the organization owner role, or an actor-policy grant of `{ADMIN_CAPABILITY}`\n\
+         permit(principal, action == {}, resource == {}) when {{ context.role == \"owner\" || \
+         context.held.contains({}) }};",
+        uid("Cases::Action", "admin"),
+        uid("Cases::Admin", ADMIN_RESOURCE_ID),
+        lit(ADMIN_CAPABILITY),
+    )
 }
 
 /// The generated `src/cases/actor_policies.cedar`: the upstream actor-policy
@@ -889,6 +926,19 @@ mod tests {
              context.completed.containsAny([\"Raise\"]) };"
         ));
         assert!(text.contains("@reason(\"separation of duties: this session completed"));
+    }
+
+    #[test]
+    fn the_admin_capability_is_a_case_policy() {
+        let text = case_action_policies(&plan(), &specs());
+        assert!(
+            text.contains(
+                "permit(principal, action == Cases::Action::\"admin\", resource == \
+                 Cases::Admin::\"case-runtime\") when { context.role == \"owner\" || \
+                 context.held.contains(\"CaseAdmin\") };"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

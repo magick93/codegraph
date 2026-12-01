@@ -188,6 +188,15 @@ pub async fn run_with_graph_cache(
     )?;
 
     run_validation_gates(&be, &domain_config, build_plan.as_ref()).await?;
+    // Case versioning (issue #881), boxed: see [`check_case_versions`].
+    Box::pin(check_case_versions(
+        be.querier(),
+        &domain_config,
+        build_plan.as_ref(),
+        config_path.parent().unwrap_or(output),
+        &project_config,
+    ))
+    .await?;
 
     let report = crate::generate::run_generators_with_opts(crate::generate::GeneratorOpts {
         db: be.querier(),
@@ -231,4 +240,44 @@ pub async fn run_with_graph_cache(
         graph_cache_reused,
         inputs_hash,
     })
+}
+
+/// Case versioning (issue #881): the committed `cases.lock.json` beside
+/// domains.toml (`lock_dir`) pins every deployed case definition; a
+/// breaking change without a declared migration (or a version-rule
+/// violation) is refused before any tree is written. Skipped under the
+/// workers topology, where the case plane itself is refused
+/// (`check_case_deployment`, #878).
+///
+/// Its own function, awaited BOXED: inlined, its locals and the case
+/// planning future widened `run_with_graph_cache`'s debug-build poll frame,
+/// which every later stage (generation, the Tera parse) runs beneath — the
+/// 2 MiB test-thread stack of `boot_migration_tests` overflowed on a
+/// case-free model (PR #927 CI).
+async fn check_case_versions(
+    db: &dyn codegraph_core::traits::GraphQuerier,
+    domain_config: &codegraph_config::DomainConfig,
+    build_plan: Option<&codegraph_generate::profile::BuildPlan>,
+    lock_dir: &Path,
+    project_config: &codegraph_generate::ProjectConfig,
+) -> Result<()> {
+    if build_plan.is_some_and(|plan| {
+        plan.deployment_topology == codegraph_generate::profile::DeploymentTopology::Workers
+    }) {
+        return Ok(());
+    }
+    let refusals = Box::pin(codegraph_generate::cases::versioned_refusals(
+        db,
+        domain_config,
+        lock_dir,
+        &codegraph_generate::ddd::service_ops::BodyRenderContext::from_project(project_config),
+    ))
+    .await
+    .map_err(|error| crate::error::Error::Config(format!("case versioning: {error}")))?;
+    match refusals.first() {
+        Some(refusal) => Err(crate::error::Error::Config(format!(
+            "case versioning: {refusal}"
+        ))),
+        None => Ok(()),
+    }
 }

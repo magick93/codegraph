@@ -101,6 +101,8 @@ pub fn claim(pool: &CasePool, limit: i64) -> Result<Vec<DispatchRow>, RepoError>
             .map(|row| DispatchRow {
                 tenant_id: row.get(0),
                 case_name: row.get(1),
+                // Refined from the instance's pin before the row runs.
+                surface: row.get(1),
                 instance_id: row.get(2),
                 plan_item_instance: row.get(3),
                 reference: row.get(4),
@@ -339,5 +341,55 @@ pub fn verify_launcher(
             role,
             ..launcher.clone()
         }))
+    })
+}
+
+/// One `platform.case_audit` row (issue #879, epic #872 C7): what the engine
+/// history does not carry — a decision or task outcome, a dispatcher error.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditEntry {
+    /// The case's tenant.
+    pub tenant_id: Uuid,
+    /// The case instance.
+    pub instance_id: Uuid,
+    /// `decision_outcome` | `task_outcome` | `error`.
+    pub kind: &'static str,
+    /// The plan item (its definition id), when the row is about one.
+    pub plan_item: Option<String>,
+    /// The principal the row is attributed to (the task's launcher, else
+    /// `system`).
+    pub actor: Option<String>,
+    /// The payload (the outcome, or the error and its attempt).
+    pub detail: serde_json::Value,
+}
+
+/// Insert one audit row, scoped to its tenant (RLS: the serving role writes
+/// only its own organization's rows).
+pub fn record_audit(pool: &CasePool, entry: &AuditEntry) -> Result<(), RepoError> {
+    pool.with_client(|client| {
+        let mut tx = client
+            .transaction()
+            .map_err(|error| backend("transaction", error))?;
+        tx.batch_execute(&format!(
+            "SET LOCAL ROLE app_user; \
+             SELECT set_config('app.organization_id', '{org}', true);",
+            org = entry.tenant_id,
+        ))
+        .map_err(|error| backend("tenant session", error))?;
+        tx.execute(
+            "INSERT INTO platform.case_audit \
+               (instance_id, tenant_id, kind, plan_item, actor, detail) \
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb)",
+            &[
+                &entry.instance_id,
+                &entry.tenant_id,
+                &entry.kind,
+                &entry.plan_item,
+                &entry.actor,
+                &entry.detail,
+            ],
+        )
+        .map_err(|error| backend("audit insert", error))?;
+        tx.commit().map_err(|error| backend("commit", error))
     })
 }
