@@ -4102,7 +4102,7 @@ executors).
   case_versioning_runtime_tests -- --ignored` (live Postgres: 024400 over the
   pre-B7 band + re-apply, the key + backfill + run-once guard, two versions
   coexisting, pins surviving the CAS update, `case_audit` tenant RLS, the
-  EMITTED stuck-cases read; CI `test-ops-integration` + `just
+  EMITTED stuck-cases read; CI `ops (cases)` shard + `just
   ops-case-versioning`) · `--test artifact_kit_tests`.
 - **Upstream gaps**: make the `artifact check --against` glue public in
   `phero_backend_cmmn::compat`; cmmn-rs exposes no trace of UNSATISFIED
@@ -9043,7 +9043,17 @@ decision-gated.
   (`delete_branch_on_merge` is enabled on the repo).
 - No long-lived integration branches: sync trunk into your feature branch with
   `git merge master` instead of maintaining a parallel line.
-- CI (`lint`, `test`, `test-ops-integration`) must be green before merging;
+- CI (`lint`, `test`, `audit`, `ops-integration`) must be green before merging.
+  The ops lane (`test-ops-integration`) runs as 7 parallel shards (`ops
+  (<shard>)`) whose results the `ops-integration` job aggregates: that one
+  check is the required status. On PRs the shards run only once the PR is
+  out of draft (or labeled `run-ops`); a draft reports `ops-integration`
+  green with the shards skipped, so iterate as a draft and mark ready for the
+  full lane. Every push to master runs it. A new ops gate goes into the
+  `gates: |` list of the least-loaded shard in ci.yml AND the justfile `ops`
+  leg (`ci_local_contract` enforces the mirror). Both the ops shards and
+  `test` compile through sccache (`RUSTC_WRAPPER`), which the gate harnesses
+  inherit;
   lint runs `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
 - Pruning merged branches: `git branch --merged master | xargs -r git branch -d`
   locally; remote heads vanish automatically on merge. Stale/discontinued lines
