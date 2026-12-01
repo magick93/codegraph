@@ -101,25 +101,10 @@ pub enum Error {
         /// the error comes from compilation.
         reason: String,
     },
-    #[error(
-        "actor policy conflict: {what} `{name}` is declared in '{first}' as {first_decl} \
-         and in '{second}' as {second_decl}; declare it once (delete one declaration \
-         or make both identical)"
-    )]
-    PolicyConflict {
-        /// What is declared twice: `actor`, `capability`, or `grant`.
-        what: &'static str,
-        /// The declaration's name (`Actor` / `Capability` / `Actor -> Capability`).
-        name: String,
-        /// The source that declared it first (a policy file or `.mox` model).
-        first: String,
-        /// The first declaration, rendered.
-        first_decl: String,
-        /// The source that declared it again, differently.
-        second: String,
-        /// The conflicting declaration, rendered.
-        second_decl: String,
-    },
+    /// A divergent actor-policy redeclaration across sources (issue #238).
+    /// Boxed: the payload would otherwise bloat every `Result<_, Error>`.
+    #[error("{0}")]
+    PolicyConflict(Box<PolicyConflict>),
     #[error("Template error: {0}")]
     Template(String),
     #[error("Validation error: {0}")]
@@ -127,6 +112,29 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The payload of [`Error::PolicyConflict`]: one name declared differently
+/// by two actor-policy sources.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "actor policy conflict: {what} `{name}` is declared in '{first}' as {first_decl} \
+     and in '{second}' as {second_decl}; declare it once (delete one declaration \
+     or make both identical)"
+)]
+pub struct PolicyConflict {
+    /// What is declared twice: `actor`, `capability`, or `grant`.
+    pub what: &'static str,
+    /// The declaration's name (`Actor` / `Capability` / `Actor -> Capability`).
+    pub name: String,
+    /// The source that declared it first (a policy file or `.mox` model).
+    pub first: String,
+    /// The first declaration, rendered.
+    pub first_decl: String,
+    /// The source that declared it again, differently.
+    pub second: String,
+    /// The conflicting declaration, rendered.
+    pub second_decl: String,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum GraphError {

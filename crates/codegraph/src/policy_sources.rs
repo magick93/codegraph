@@ -30,6 +30,7 @@ use codegraph_core::types::{
 use phero_ir::ActorModel;
 
 use crate::error::{Error, Result};
+use codegraph_core::error::PolicyConflict;
 
 /// One compiled policy and the source that declared it (a policy file path,
 /// or the `.mox` file whose package carries inline `actors` blocks).
@@ -129,14 +130,14 @@ pub fn merge_policies_checked(policies: Vec<ActorPolicyModel>) -> Result<ActorPo
             match merged.actors.iter().find(|known| known.name == actor.name) {
                 Some(known) if actor_decl(known) == actor_decl(&actor) => {}
                 Some(known) => {
-                    return Err(Error::PolicyConflict {
+                    return Err(Error::PolicyConflict(Box::new(PolicyConflict {
                         what: "actor",
                         name: actor.name.clone(),
                         first: label(known.source.as_ref()),
                         first_decl: actor_decl(known),
                         second: label(actor.source.as_ref()),
                         second_decl: actor_decl(&actor),
-                    });
+                    })));
                 }
                 None => merged.actors.push(actor),
             }
@@ -149,14 +150,14 @@ pub fn merge_policies_checked(policies: Vec<ActorPolicyModel>) -> Result<ActorPo
             {
                 Some(known) if known.class == capability.class => {}
                 Some(known) => {
-                    return Err(Error::PolicyConflict {
+                    return Err(Error::PolicyConflict(Box::new(PolicyConflict {
                         what: "capability",
                         name: capability.name.clone(),
                         first: label(known.source.as_ref()),
                         first_decl: capability_decl(known),
                         second: label(capability.source.as_ref()),
                         second_decl: capability_decl(&capability),
-                    });
+                    })));
                 }
                 None => merged.capabilities.push(capability),
             }
@@ -172,14 +173,14 @@ pub fn merge_policies_checked(policies: Vec<ActorPolicyModel>) -> Result<ActorPo
             match grant_effects.get(&key) {
                 Some((known, _)) if *known == effects => {}
                 Some((known, known_source)) => {
-                    return Err(Error::PolicyConflict {
+                    return Err(Error::PolicyConflict(Box::new(PolicyConflict {
                         what: "grant",
                         name: grant_name(&key),
                         first: label(known_source.as_ref()),
                         first_decl: effects_decl(known),
                         second: label(source.as_ref()),
                         second_decl: effects_decl(&effects),
-                    });
+                    })));
                 }
                 None => {
                     grant_effects.insert(key, (effects, source.clone()));
@@ -244,14 +245,14 @@ pub async fn trim_against_graph(
         if let Some(known) = stored_actors.iter().find(|known| known.name == actor.name)
             && actor_decl(known) != actor_decl(actor)
         {
-            return Err(Error::PolicyConflict {
+            return Err(Error::PolicyConflict(Box::new(PolicyConflict {
                 what: "actor",
                 name: actor.name.clone(),
                 first: label(known.source.as_ref()),
                 first_decl: actor_decl(known),
                 second: label(actor.source.as_ref()),
                 second_decl: actor_decl(actor),
-            });
+            })));
         }
     }
     for capability in &model.capabilities {
@@ -260,14 +261,14 @@ pub async fn trim_against_graph(
             .find(|known| known.name == capability.name)
             && known.class != capability.class
         {
-            return Err(Error::PolicyConflict {
+            return Err(Error::PolicyConflict(Box::new(PolicyConflict {
                 what: "capability",
                 name: capability.name.clone(),
                 first: label(known.source.as_ref()),
                 first_decl: capability_decl(known),
                 second: label(capability.source.as_ref()),
                 second_decl: capability_decl(capability),
-            });
+            })));
         }
     }
 
@@ -299,14 +300,14 @@ pub async fn trim_against_graph(
                 .find(|actor| actor.name == key.0)
                 .and_then(|actor| actor.source.clone())
                 .or_else(|| declaring_source(model));
-            return Err(Error::PolicyConflict {
+            return Err(Error::PolicyConflict(Box::new(PolicyConflict {
                 what: "grant",
                 name: grant_name(key),
                 first: label(first.as_ref()),
                 first_decl: effects_decl(known),
                 second: label(second.as_ref()),
                 second_decl: effects_decl(effects),
-            });
+            })));
         }
     }
 
