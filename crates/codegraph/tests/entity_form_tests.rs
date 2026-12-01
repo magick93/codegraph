@@ -41,7 +41,7 @@ use codegraph::init::commands::{InitArgs, cmd_init};
 
 /// The pinned dependency versions the emitted `package.json` must carry —
 /// kept in lockstep with `codegraph_generate::forms::{TANSTACK_SVELTE_FORM_VERSION, ZOD_VERSION}`.
-const TANSTACK_SVELTE_FORM_VERSION: &str = "^1.33.5";
+const TANSTACK_SVELTE_FORM_VERSION: &str = "^1.33.6";
 const ZOD_VERSION: &str = "^4.6.7";
 
 /// Absolute repo root (`<repo>/crates/codegraph` → two parents up).

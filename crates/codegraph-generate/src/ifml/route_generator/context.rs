@@ -88,7 +88,7 @@ pub struct PageSvelteContext {
     /// viewParams resolution, and the load-key markup branches.
     pub(super) remote_awaits: bool,
     /// The live workflow stream needs the `browser` instance guard
-    /// (issue #574 S4c parity) — gates the `$app/environment` import.
+    /// (issue #574 S4c parity) — gates the `$app/env` import.
     pub(super) needs_browser: bool,
     /// Whether any component renders from a machine read model (issue
     /// #817) — gates the shared transition-button helpers (one per page,

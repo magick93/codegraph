@@ -14,7 +14,9 @@ use std::path::Path;
 
 const VITE_CONFIG: &str = r#"// Gate-owned: unlike the generator's skeleton proxy this
 // injects the gate API key (GATE_API_KEY) as a Bearer header.
+import adapter from '@sveltejs/adapter-auto';
 import { sveltekit } from '@sveltejs/kit/vite';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vite';
 
 const apiOrigin = process.env.API_ORIGIN ?? 'http://127.0.0.1:3000';
@@ -36,6 +38,15 @@ const apiProxy = {
 export default defineConfig({
 	plugins: [
 		sveltekit({
+			// SvelteKit 3: the kit config lives in the plugin options and must
+			// match the generator skeleton's (adapter, preprocess, the `$lib`
+			// compat alias the generated views import through).
+			adapter: adapter(),
+			preprocess: vitePreprocess(),
+			alias: {
+				'$lib': 'src/lib',
+				'$lib/*': 'src/lib/*'
+			},
 			// Issue #557: the (views) data plane rides SvelteKit remote
 			// functions — must match the generator skeleton's options or the
 			// generated data.remote.ts modules fail to compile.
@@ -63,7 +74,14 @@ const port = Number(process.env.IFML_PREVIEW_PORT ?? 4173);
 export default defineConfig({
 	testDir: './tests',
 	timeout: 30_000,
-	use: { baseURL: `http://127.0.0.1:${port}` },
+	use: {
+		baseURL: `http://127.0.0.1:${port}`,
+		// GATE_CHROMIUM_EXECUTABLE: a local Chromium for runners that cannot
+		// download Playwright's (see test_framework/playwright.rs).
+		...(process.env.GATE_CHROMIUM_EXECUTABLE
+			? { launchOptions: { executablePath: process.env.GATE_CHROMIUM_EXECUTABLE } }
+			: {})
+	},
 	reporter: [
 		['json', { outputFile: process.env.IFML_GATE_REPORT ?? 'test-results/report.json' }],
 		['list']

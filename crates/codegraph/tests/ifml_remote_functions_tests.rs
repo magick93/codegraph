@@ -14,7 +14,7 @@
 //! Pins:
 //!
 //! - `src/lib/server/api.ts` — the server-only fetch helper
-//!   (`$env/dynamic/private` + `getRequestEvent` auth forwarding);
+//!   (server runtime env + `getRequestEvent` auth forwarding);
 //! - per-view `data.remote.ts` — `query('unchecked', ...)` for loads,
 //!   `command('unchecked', ...)` for submit/transition/action posts;
 //! - view `+page.ts`/`+page.svelte` — `await get…()` / `await submit…({…})`
@@ -220,8 +220,8 @@ async fn remote_functions_flag_emits_the_server_side_data_plane() {
     // The server-only fetch helper.
     let helper = read(&ui, "src/lib/server/api.ts");
     assert!(
-        helper.contains("$env/dynamic/private"),
-        "the origin comes from private env, never the public bundle:\n{helper}"
+        helper.contains(".process?.env") && !helper.contains("$env/"),
+        "the origin comes from the server's runtime env, never the public bundle:\n{helper}"
     );
     assert!(
         helper.contains("env.API_ORIGIN ?? env.IFML_API_ORIGIN"),
@@ -296,7 +296,7 @@ async fn remote_functions_flag_emits_the_server_side_data_plane() {
         "the #598 sessionless defer rides the thin load:\n{form_load}"
     );
     assert!(
-        form_load.contains("import { browser } from '$app/environment';"),
+        form_load.contains("import { browser } from '$app/env';"),
         "the defer needs the browser gate:\n{form_load}"
     );
     assert!(

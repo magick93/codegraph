@@ -12,7 +12,21 @@ use super::node_project::NodeProject;
 /// installed. `npx playwright install chromium` is a fast no-op when the
 /// cache already has the right revision (a present-but-mismatched build does
 /// not count).
+///
+/// A runner that cannot reach the Playwright CDN (an offline or
+/// egress-restricted sandbox) sets `GATE_CHROMIUM_EXECUTABLE` to a local
+/// Chromium binary instead: the download is skipped and the gate-owned
+/// Playwright config launches that binary.
 pub fn install_chromium(project: &NodeProject) -> Result<(), String> {
+    if let Ok(path) = std::env::var("GATE_CHROMIUM_EXECUTABLE")
+        && !path.is_empty()
+    {
+        return if Path::new(&path).exists() {
+            Ok(())
+        } else {
+            Err(format!("GATE_CHROMIUM_EXECUTABLE does not exist: {path}"))
+        };
+    }
     let ok = project.npx(
         &["playwright", "install", "chromium"],
         &[],

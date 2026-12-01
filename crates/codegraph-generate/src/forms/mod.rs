@@ -13,7 +13,7 @@
 //! `z.email()`/`z.url()`/`z.uuid()` top-level and `z.iso.datetime()`.
 
 /// Pinned `@tanstack/svelte-form` version for generated `package.json`s.
-pub const TANSTACK_SVELTE_FORM_VERSION: &str = "^1.33.5";
+pub const TANSTACK_SVELTE_FORM_VERSION: &str = "^1.33.6";
 /// Pinned `zod` version for generated `package.json`s.
 pub const ZOD_VERSION: &str = "^4.6.7";
 
