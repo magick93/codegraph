@@ -22,6 +22,9 @@
 //! cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
 //! ```
 
+#[path = "gate_reset.rs"]
+mod gate_reset;
+
 #[path = "test_framework/mod.rs"]
 mod test_framework;
 
@@ -391,6 +394,11 @@ async fn the_timer_worker_fires_due_timers_exactly_once_over_postgres() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let ok = out.status.success();
     db.cleanup().await;
+    // The result is decided: give the scratch build cache back on CI before
+    // asserting, so a failing run frees the disk too (the #842 ceiling).
+    gate_reset::reclaim_build_cache_on_ci(
+        &std::env::temp_dir().join("case-runtime-compile-target"),
+    );
     assert!(
         ok,
         "the timer drive must pass:\n{stdout}\n{}",

@@ -3759,7 +3759,15 @@ the `.deploy` source):
   than the image's (the ubuntu-24.04 runner), hence the mode choice;
   everywhere else **local mode** runs the same drive against the app booted
   on the host over a scratch Postgres with the pgmq stand-in. Both modes
-  serve through the `app_user` pool (`APP_DATABASE_URL`). The five steps: (1) `POST /support/ticket` then
+  serve through the `app_user` pool (`APP_DATABASE_URL`). **Disk (the
+  #842 ceiling)**: the case live gates that build (`case_events_runtime_tests`,
+  `case_timers_runtime_tests`, the MVP gate) call
+  `gate_reset::reclaim_build_cache_on_ci` once their result is decided —
+  before asserting, and the MVP gate also when the app build fails — and on
+  CI the compose teardown runs `down -v --rmi local` and removes the pulled
+  `ubuntu:24.04` image (the Supabase image stays: the job's service
+  container runs it); `case_outbox_runtime_tests` builds nothing. The ops
+  job logs `df -h /` before and after the case gates. The five steps: (1) `POST /support/ticket` then
   `POST /cases/RefundDesk` seeding the ticket as the case file — the case
   starts through the C2 start route because **no IR wires an entity create
   to a case start** (upstream gap; `entry on ticket.create` is a CASE-FILE

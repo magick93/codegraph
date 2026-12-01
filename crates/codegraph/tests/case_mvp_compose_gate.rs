@@ -89,11 +89,37 @@ struct ComposeTeardown {
     env: Vec<(&'static str, String)>,
 }
 
+/// The image the gate override runs the host-built binary in.
+const GATE_APP_IMAGE: &str = "ubuntu:24.04";
+
 impl Drop for ComposeTeardown {
     fn drop(&mut self) {
         let files: Vec<&Path> = self.files.iter().map(PathBuf::as_path).collect();
-        if let Err(error) = compose(&self.app, &self.project, &files, &["down", "-v"], &self.env) {
+        // On CI also give the disk back (the #842 ceiling): `--rmi local`
+        // drops images compose built itself, and the pulled gate image is
+        // removed explicitly. The Supabase image stays — the job's own
+        // service container runs it.
+        let on_ci = std::env::var_os("CI").is_some();
+        let down: &[&str] = if on_ci {
+            &["down", "-v", "--rmi", "local"]
+        } else {
+            &["down", "-v"]
+        };
+        if let Err(error) = compose(&self.app, &self.project, &files, down, &self.env) {
             eprintln!("gate: compose teardown failed: {error}");
+        }
+        if on_ci {
+            match Command::new("docker")
+                .args(["image", "rm", GATE_APP_IMAGE])
+                .output()
+            {
+                Ok(out) if out.status.success() => {}
+                Ok(out) => eprintln!(
+                    "gate: removing {GATE_APP_IMAGE} failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                ),
+                Err(error) => eprintln!("gate: removing {GATE_APP_IMAGE} failed: {error}"),
+            }
         }
     }
 }
@@ -602,14 +628,19 @@ async fn the_support_case_mvp_runs_under_docker_compose() {
     }
     let app = generate().await;
     fs::create_dir_all(logs_dir()).unwrap();
-    let bin = axum_server::build_app(
+    let bin = match axum_server::build_app(
         &app.join("Cargo.toml"),
         &app,
         &gate_target_dir(),
         &logs_dir(),
         "app",
-    )
-    .expect("the generated support app builds");
+    ) {
+        Ok(bin) => bin,
+        Err(error) => {
+            gate_reset::reclaim_build_cache_on_ci(&gate_target_dir());
+            panic!("the generated support app builds: {error}");
+        }
+    };
 
     let result = if use_compose {
         run_compose(&app, &bin).await
@@ -669,7 +700,7 @@ async fn run_compose(app: &Path, bin: &Path) -> Result<(), String> {
             format!(
                 "# Gate override (case_mvp_compose_gate): the app service runs the\n\
                  # host-built binary over the scratch database the gate prepared.\n\
-                 services:\n  api:\n    build: !reset null\n    image: ubuntu:24.04\n    \
+                 services:\n  api:\n    build: !reset null\n    image: {GATE_APP_IMAGE}\n    \
                  command: [\"/app/app\"]\n    volumes:\n      - \"{}:/app/app:ro\"\n      \
                  - \"{}:/app/migrations:ro\"\n    environment:\n      \
                  DATABASE_URL: postgres://postgres:postgres@db:5432/{db}\n      \

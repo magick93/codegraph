@@ -175,6 +175,8 @@ jobs:
         run: cargo test -p codegraph --test cornucopia_include_runtime_tests -- --ignored --nocapture
       - name: SQLSTATE error mapping runtime pin (issue #828 / the #810 diagnosis)
         run: cargo test -p codegraph --test error_mapping_runtime_tests -- --ignored --nocapture
+      - name: Disk usage before the case gates
+        run: df -h /
       - name: Case task outbox runtime gate (issue #875 — RLS + SECURITY DEFINER boundary)
         run: cargo test -p codegraph --test case_outbox_runtime_tests -- --ignored --nocapture
       - name: Case lifecycle + events runtime gate (issue #876 — trigger → milestone → outbox, replay)
@@ -189,6 +191,8 @@ jobs:
       # under CI without it); reclaims its build cache afterwards.
       - name: Case MVP docker-compose gate (issue #878, epic #872)
         run: cargo test -p codegraph --test case_mvp_compose_gate -- --ignored --nocapture
+      - name: Disk usage after the case gates
+        run: df -h /
       - name: Worker wasm gate (issue #550)
         run: cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
       - name: Install hurl (service-ops live gates)
