@@ -552,6 +552,7 @@ mod tests {
             subscriptions,
             definition_json: "{}".to_string(),
             definition_hash: "0".to_string(),
+            case_def_json: String::new(),
             roles: Vec::new(),
             case_file: vec![CaseFileItemNode {
                 name: "ticket".to_string(),

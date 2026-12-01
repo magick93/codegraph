@@ -142,7 +142,14 @@
 /// graph persisted by a pre-#877 binary carries neither, so the generated
 /// case gate would evaluate an EMPTY actor policy (every capability denied)
 /// — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 21;
+///
+/// Bumped to 22 for case versioning (issue #881, epic #872 C9): each
+/// `:CaseModel` case gains its verbatim phero-ir `CaseDef`
+/// (`case_def_json`), the input of the compatibility classification the
+/// generator runs against the committed `cases.lock.json`. A cached graph
+/// persisted by a pre-#881 binary carries none, so every changed case would
+/// refuse as unclassifiable — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 22;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

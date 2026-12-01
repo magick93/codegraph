@@ -1,0 +1,210 @@
+//! Case versioning through the driver (issue #881, epic #872 C9) — node-free.
+//!
+//! The generator keeps EVERY deployed case definition: the first run writes
+//! a `cases.lock.json` beside the output; a later run classifies each changed
+//! case against the lock with the upstream CM7 classification
+//! (`phero_backend_cmmn::compat::{classify, check_versions}`) and:
+//!
+//! - refuses a breaking change under an unchanged major (CV6), before any
+//!   tree is written;
+//! - refuses a breaking major bump with no declared migration, naming the
+//!   `[[cases.migrations]]` declaration to add;
+//! - accepts it once declared: both versions embedded, the lock appended,
+//!   and the WRITE-ONCE migration hook scaffolded (a hand edit survives the
+//!   next regeneration).
+//!
+//! The runtime half (two versions running side by side, the hook applied)
+//! is `case_runtime_compile_tests` (`tests/case_versions.rs`).
+
+use std::path::{Path, PathBuf};
+
+mod case_runtime_support;
+use case_runtime_support::patch_support_for_generation;
+
+const FIXTURE_FILES: &[&str] = &[
+    "lending.mox",
+    "lending.ddd",
+    "lending.evt",
+    "lending.actor",
+    "lending.cmmn",
+    "support.mox",
+    "support.ddd",
+    "support.evt",
+    "support.actor",
+    "support.dmn",
+    "support.cmmn",
+    "domains.toml",
+    "profiles.toml",
+];
+
+fn fixture(root: &Path) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime");
+    for file in FIXTURE_FILES {
+        std::fs::copy(dir.join(file), root.join(file)).unwrap();
+    }
+    std::fs::create_dir_all(root.join("tables")).unwrap();
+    std::fs::copy(
+        dir.join("tables/refund-authority.md"),
+        root.join("tables/refund-authority.md"),
+    )
+    .unwrap();
+    patch_support_for_generation(root);
+}
+
+async fn run(root: &Path, output: &Path) -> Result<(), String> {
+    let mox_files = vec![root.join("lending.mox"), root.join("support.mox")];
+    let ddd_files = vec![root.join("lending.ddd"), root.join("support.ddd")];
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        integration_manifests: &[],
+        schemas: None,
+        classifier: None,
+        config_path: &root.join("domains.toml"),
+        output,
+        extension_points_path: None,
+        profile_name: "default",
+        variant: None,
+        profiles_config_path: Some(root.join("profiles.toml")),
+        no_post_gen: true,
+        template_dir: &[],
+        ifml_files: &[],
+        openapi_files: &[],
+        mox_files: &mox_files,
+        rosetta_files: &[],
+        ddd_files: &ddd_files,
+        evt_files: &[],
+        deploy_files: &[],
+        ifml_framework: &[],
+        ifml_components: None,
+        ifml_design_system: None,
+        ux_rules: None,
+        codegraph_rev: None,
+        check: false,
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+fn set_lending(root: &Path, version: &str, performer: &str) {
+    let path = root.join("lending.cmmn");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let base = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("version \""))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let patched = base
+        .replace(
+            "case CommercialLoan {\n",
+            &format!("case CommercialLoan {{\n    version \"{version}\";\n"),
+        )
+        .replace(
+            "            performer: relationship_manager;\n",
+            &format!("            performer: {performer};\n"),
+        );
+    assert!(patched.contains(&format!("version \"{version}\"")), "{patched}");
+    std::fs::write(&path, patched).unwrap();
+}
+
+fn lock(output: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(output.join("cases.lock.json")).unwrap())
+        .unwrap()
+}
+
+fn loan_versions(output: &Path) -> Vec<String> {
+    lock(output)["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "CommercialLoan")
+        .unwrap()["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|version| version["version"].as_str().unwrap_or("-").to_string())
+        .collect()
+}
+
+fn hook_path(output: &Path) -> PathBuf {
+    output.join("src/cases/migrations/commercial_loan_1_0_0_2_0_0.rs")
+}
+
+#[tokio::test]
+async fn a_breaking_change_needs_a_major_bump_and_a_declared_migration() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path());
+    let output = root.path().join("out");
+
+    // v1: the first generation locks the definition.
+    set_lending(root.path(), "1.0.0", "relationship_manager");
+    run(root.path(), &output).await.expect("v1 generates");
+    assert_eq!(loan_versions(&output), vec!["1.0.0"]);
+    let v1_lock = std::fs::read_to_string(output.join("cases.lock.json")).unwrap();
+
+    // A changed performer is BREAKING (CV4); under an unchanged major it is
+    // a CV6 refusal — before any tree is written (the lock is untouched).
+    set_lending(root.path(), "1.1.0", "credit_analyst");
+    let refused = run(root.path(), &output).await.unwrap_err();
+    assert!(refused.contains("case versioning"), "{refused}");
+    assert!(refused.contains("(CV6)"), "{refused}");
+    assert!(refused.contains("changed its performer"), "{refused}");
+    assert_eq!(
+        std::fs::read_to_string(output.join("cases.lock.json")).unwrap(),
+        v1_lock,
+        "a refused run writes nothing"
+    );
+
+    // A major bump without a declared migration: refused, naming the fix.
+    set_lending(root.path(), "2.0.0", "credit_analyst");
+    let refused = run(root.path(), &output).await.unwrap_err();
+    assert!(refused.contains("BREAKING"), "{refused}");
+    assert!(
+        refused.contains(
+            "[[cases.migrations]] case = \"CommercialLoan\" from = \"1.0.0\" to = \"2.0.0\""
+        ),
+        "{refused}"
+    );
+    assert!(!hook_path(&output).exists());
+
+    // Declared: both versions embedded, the lock appended, the hook
+    // scaffolded.
+    let config = root.path().join("domains.toml");
+    let mut domains = std::fs::read_to_string(&config).unwrap();
+    domains.push_str(
+        "\n[[cases.migrations]]\ncase = \"CommercialLoan\"\nfrom = \"1.0.0\"\nto = \"2.0.0\"\n",
+    );
+    std::fs::write(&config, domains).unwrap();
+    run(root.path(), &output).await.expect("the declared migration generates");
+    assert_eq!(loan_versions(&output), vec!["1.0.0", "2.0.0"]);
+    let module = std::fs::read_to_string(output.join("src/cases/mod.rs")).unwrap();
+    assert!(module.contains("pub mod migrations;"), "{module}");
+    assert!(module.contains("release: Some(\"1.0.0\"),\n        latest: false,"), "{module}");
+    assert!(module.contains("release: Some(\"2.0.0\"),\n        latest: true,"), "{module}");
+    let hook = std::fs::read_to_string(hook_path(&output)).expect("the hook is scaffolded");
+    assert!(hook.contains("CV4 breaking: task 'VerifyBorrower' changed its performer"), "{hook}");
+    assert!(hook.contains("pub fn migrate(instance: CaseInstance)"), "{hook}");
+    let registry = std::fs::read_to_string(output.join("src/cases/migrations/mod.rs")).unwrap();
+    assert!(registry.contains("pub mod commercial_loan_1_0_0_2_0_0;"), "{registry}");
+    assert!(
+        std::fs::read_dir(output.join("src/cases/definitions"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("commercial_loan"))
+            .count()
+            == 2,
+        "both CommercialLoan definitions embedded"
+    );
+    assert!(output.join("migrations/024300_case_versioning_audit.sql").is_file());
+
+    // WRITE-ONCE: a hand edit survives the next regeneration, and an
+    // unchanged model keeps the same lock.
+    let edited = format!("{hook}\n// hand-edited\n");
+    std::fs::write(hook_path(&output), &edited).unwrap();
+    let lock_before = std::fs::read_to_string(output.join("cases.lock.json")).unwrap();
+    run(root.path(), &output).await.expect("regenerates");
+    assert_eq!(std::fs::read_to_string(hook_path(&output)).unwrap(), edited);
+    assert_eq!(
+        std::fs::read_to_string(output.join("cases.lock.json")).unwrap(),
+        lock_before
+    );
+}

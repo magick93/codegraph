@@ -80,14 +80,23 @@ impl super::CaseRuntime {
             return Ok(DrainReport::default());
         }
         let buffer: Arc<super::executor::DispatchBuffer> = Arc::default();
+        // Every deployed version of every observed case (issue #881): an
+        // update applies on the engine its instance is pinned to.
         let mut engines = BTreeMap::new();
         for trigger in TRIGGERS {
             for target in trigger.items {
-                if !engines.contains_key(target.case) {
-                    engines.insert(
-                        target.case,
-                        self.executing_engine(target.case, Arc::clone(&buffer))?,
-                    );
+                for definition in super::DEFINITIONS.iter().filter(|d| d.name == target.case) {
+                    let key = (definition.name, definition.version);
+                    if !engines.contains_key(&key) {
+                        engines.insert(
+                            key,
+                            self.executing_engine_at(
+                                definition.name,
+                                Some(definition.version),
+                                Arc::clone(&buffer),
+                            )?,
+                        );
+                    }
                 }
             }
         }
@@ -137,7 +146,7 @@ fn read(pool: &super::pool::CasePool, limit: i32) -> Result<Vec<Delivery>, RepoE
 
 fn drain(
     pool: &Arc<super::pool::CasePool>,
-    engines: &BTreeMap<&'static str, CaseEngine>,
+    engines: &BTreeMap<(&'static str, &'static str), CaseEngine>,
     buffer: &Arc<super::executor::DispatchBuffer>,
     deliveries: Vec<Delivery>,
     max_attempts: i32,
@@ -185,7 +194,7 @@ fn drain(
 
 fn handle(
     pool: &Arc<super::pool::CasePool>,
-    engines: &BTreeMap<&'static str, CaseEngine>,
+    engines: &BTreeMap<(&'static str, &'static str), CaseEngine>,
     buffer: &Arc<super::executor::DispatchBuffer>,
     delivery: &Delivery,
 ) -> Outcome {

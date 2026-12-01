@@ -11,7 +11,11 @@ async fn blocking<T: Send + 'static>(
         .case_runtime
         .clone()
         .ok_or_else(|| AppError::internal("the case runtime is not configured"))?;
+    // The engine call's plan-item transition spans are children of the
+    // request span (issue #879).
+    let span = tracing::Span::current();
     tokio::task::spawn_blocking(move || {
+        let _entered = span.enter();
         let ctx = CaseContext {
             runtime: runtime.as_ref(),
             store: runtime.as_ref(),
@@ -78,7 +82,8 @@ pub async fn read_case(
 }
 
 /// A case's history: every engine event, with the acting session and verb
-/// of the rows a case route appended.
+/// of the rows a case route appended, plus the audit rows (decision and
+/// task outcomes, dispatcher errors — issue #879).
 #[utoipa::path(
     get,
     path = "/api/{{ api_version }}/cases/{case}/{id}/history",
@@ -99,11 +104,66 @@ pub async fn case_history(
     Extension(api_key_info): Extension<ApiKeyInfo>,
     Path((case, id)): Path<(String, Uuid)>,
 ) -> Result<Json<CaseHistoryResponse>, AppError> {
-    let data = blocking(&state, api_key_info, move |ctx| {
-        case_history_on(ctx, &case, id)
+    let (data, audit) = blocking(&state, api_key_info, move |ctx| {
+        Ok((case_history_on(ctx, &case, id)?, case_audit_on(ctx, &case, id)?))
     })
     .await?;
-    Ok(Json(CaseHistoryResponse { data }))
+    Ok(Json(CaseHistoryResponse { data, audit }))
+}
+
+/// Admin: the organization's stuck cases — `Active` instances idle past
+/// `idle_secs` (default 3600) or carrying a faulted task (issue #879).
+#[utoipa::path(
+    get,
+    path = "/api/{{ api_version }}/cases/admin/stuck",
+    tag = "cases",
+    params(StuckQuery),
+    responses(
+        (status = 200, description = "The stuck cases", body = StuckCasesResponse),
+        (status = 400, description = "A negative threshold", body = crate::error::ErrorResponse),
+        (status = 403, description = "The session does not hold the CaseAdmin capability", body = crate::error::ErrorResponse),
+    ),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn stuck_cases(
+    State(state): State<AppState>,
+    Extension(api_key_info): Extension<ApiKeyInfo>,
+    Query(query): Query<StuckQuery>,
+) -> Result<Json<StuckCasesResponse>, AppError> {
+    let data = blocking(&state, api_key_info, move |ctx| {
+        stuck_cases_on(ctx, query.idle_secs)
+    })
+    .await?;
+    Ok(Json(StuckCasesResponse { data }))
+}
+
+/// Admin: inspect one sentry of an instance's pinned definition (issue #879).
+#[utoipa::path(
+    get,
+    path = "/api/{{ api_version }}/cases/admin/{case}/{id}/sentries/{sentry}",
+    tag = "cases",
+    params(
+        ("case" = String, Path, description = "The case name"),
+        ("id" = Uuid, Path, description = "The case instance id"),
+        ("sentry" = String, Path, description = "The sentry id"),
+    ),
+    responses(
+        (status = 200, description = "The sentry", body = SentryResponse),
+        (status = 403, description = "The session does not hold the CaseAdmin capability", body = crate::error::ErrorResponse),
+        (status = 404, description = "Unknown case, instance or sentry", body = crate::error::ErrorResponse),
+    ),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn inspect_sentry(
+    State(state): State<AppState>,
+    Extension(api_key_info): Extension<ApiKeyInfo>,
+    Path((case, id, sentry)): Path<(String, Uuid, String)>,
+) -> Result<Json<SentryResponse>, AppError> {
+    let data = blocking(&state, api_key_info, move |ctx| {
+        inspect_sentry_on(ctx, &case, id, &sentry)
+    })
+    .await?;
+    Ok(Json(SentryResponse { data }))
 }
 
 /// The caller's worklist: enabled or active human tasks it performs.

@@ -3647,6 +3647,93 @@ roles / agent keys get actor types at all.
   validation of the policy set (upstream emits `<Block>.cedarschema.json`;
   the gate evaluates schema-less).
 
+### Case audit + OpenTelemetry (issue #879, epic #872 C7)
+
+- **Spans**: one `case.plan_item.transition` span (fields: case, instance,
+  item, transition, sequence, actor) per `PlanItem*` /
+  `DiscretionaryItemPlanned` record a COMMITTED save appended
+  (`repository.tera::trace_transitions`, after the commit) — over the app's
+  existing `tracing` → `tracing-opentelemetry` layer. The dispatcher runs
+  each task under a `case.operation` or `case.decision` span
+  (`dispatch.tera::task_span`, `.instrument`), and every blocking engine call
+  (`settle_task`, `start_case`, `apply_case`, the routes' `blocking`) enters
+  the caller's span, so a transition is the CHILD of the op/decision span
+  (or the request span) that caused it. Linking is parent/child; a cross-run
+  OTel span link (the launching request → the later dispatch) is deferred.
+- **History rows**: `platform.case_audit` (024300) records what the engine
+  history does not carry — `decision_outcome` (the evaluated outputs or the
+  failure), `task_outcome` (an operation task's settled completion/fault)
+  and `error` (retry / unknown outcome / settle retry / abandoned), each
+  with its plan item and the attributed principal (launcher, else
+  `system`); written best-effort by the dispatcher (`outbox::record_audit`,
+  tenant-scoped, RLS). Sentry evaluations that FIRE are engine history
+  (`SentrySatisfied`). The C2 history route now answers
+  `{ data: [...], audit: [...] }` (`case_audit_on`, the same gate).
+- **Admin endpoints** (gated by the `CaseAdmin` capability through B5's
+  Cedar seam — `authz::authorize_admin`, a `Cases::Action::"admin"` permit on
+  `Cases::Admin::"case-runtime"` in `case_policies.cedar`: the org `owner`
+  role, or an actor-policy grant of `CaseAdmin`; bypass-mode API keys pass
+  like every gate): `GET /cases/admin/stuck?idle_secs=N` (Active instances
+  idle ≥ N s — default 3600 — or carrying a faulted dispatch, with their
+  pinned version and dispatch counts) and
+  `GET /cases/admin/{case}/{id}/sentries/{sentry}` (the sentry of the
+  instance's PINNED definition: on-parts, `if` part, guarded items + states,
+  watched items + states, every `SentrySatisfied` row; unknown sentry 404).
+  Registered in both OpenAPI documents; the hurl contract gains admin legs
+  (200 when API keys hold `CaseAdmin`, the deterministic 403 in agent mode
+  without a grant, omitted with a note for a conditional grant).
+
+### Case versioning (issue #881, epic #872 C9)
+
+- **One engine per deployed version**: `cases.lock.json`, committed beside
+  the generated output root, records every deployed definition per case
+  (`version` as written, the FNV-1a `hash`, the phero-ir `case_def`, the
+  engine `definition`), oldest first. The generator embeds EVERY version
+  (`definitions/{case}.json` = latest, `{case}_{hash}.json` = older);
+  `EmbeddedDefinition` gains `release`/`latest`; `CaseRuntime` keys engines
+  by (case, hash). New instances start on the latest and the repository
+  pins `definition_version` at insert (from the runtime registry, no SQL
+  lookup); `apply_case`, the routes (`CaseStore::pinned_version`, default
+  `None` = latest for in-memory stores), the settle paths and the events
+  consumer all act through the PINNED version's engine — an unknown pin is
+  a named `UnknownVersion` error, never a silent fallback.
+- **Schema**: `024300_case_versioning_audit.sql` (024000 frozen) re-keys
+  `platform.case_definition` by `(name, version, hash)` (a pre-#881 row is
+  backfilled `hash = version`), so every deployed version keeps its row
+  (`ON CONFLICT DO NOTHING`).
+- **Classification** (`cases/versions.rs`): a changed case runs the
+  upstream `phero_backend_cmmn::compat::{classify, check_versions}` against
+  the lock's latest. CV6/CV7 version-rule violations, a BREAKING change with
+  no `[[cases.migrations]] case/from/to` declaration in `domains.toml`
+  (`codegraph_config::CasesConfig`), a case removed while the lock pins it,
+  a declaration naming no deployed version, and a hand-edited lock (hash ≠
+  definition) are named refusals — run by the driver BEFORE any tree is
+  written (`case_version_refusals`, monolith only) and again by the
+  generator. The report glue is copied from the upstream CLI
+  (`phero-cli/src/commands/artifact.rs::report_compatibility` @ 4168a7a,
+  private there). An unchanged hash refreshes the latest entry's label only.
+- **Migration hooks**: each declared migration scaffolds a WRITE-ONCE
+  `src/cases/migrations/{case}_{from}_{to}.rs` (an `ITEM_MAP` of kept →
+  itself / removed → dropped, the classified changes in its doc, `migrate`
+  over `remap_plan_items`); the regenerated `migrations/mod.rs` registry
+  (`MIGRATIONS`, `hook(case, from_version)`) is declared only when a
+  migration exists. `GRAPH_FORMAT_VERSION` 21 → 22 (`CaseNode.case_def_json`).
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::` (versions
+  KATs, the admin Cedar policy, hurl admin legs, the re-pinned B1 hashes +
+  the 024300 pin) · `--test case_versioning_tests` (driver: CV6 refusal
+  writes nothing, undeclared major refused naming the declaration, declared
+  → both versions + lock + hook, hand edit survives) ·
+  `--test case_runtime_compile_tests` (scratch crate: TWO generations over
+  one output; `tests/case_versions.rs` runs v1 and v2 side by side, the
+  declared hook mapped onto v2, routes acting through the pin, the admin
+  endpoints' 200/403/404) · `--test artifact_kit_tests`.
+- **Upstream gaps**: make the `artifact check --against` glue public in
+  `phero_backend_cmmn::compat`; cmmn-rs exposes no trace of UNSATISFIED
+  sentry evaluations (only `SentrySatisfied` history), so "every sentry
+  evaluation" is the fired subset. **Deferred**: an admin route that applies
+  a migration hook and re-pins a stored instance; the live Postgres gate for
+  the audit/admin SQL (emission + compile pinned).
+
 ## Namespaces as first-class citizens (issue #267)
 
 Namespace = where a type lives + what it can see (hierarchical, dotted,
@@ -6605,8 +6692,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `21` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v21.md`.
+  `22` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v22.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -6620,7 +6707,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 22` while the constant is 21), NOT derived from
+  (`formatVersion 23` while the constant is 22), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -6629,7 +6716,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898 and #877 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877 and #881 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -6652,7 +6739,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   case executor's embedded `.dmn` decision models + decision-task
   inputs/outputs (#875), 19→20 the `.evt` payload datatype lowering
   (`EvtEventField.datatype`, #898), 20→21 the cases' Cedar policy sets
-  (`cedar_policies` + `cedar_refusal` on the `CaseModelGraph`, #877) —
+  (`cedar_policies` + `cedar_refusal` on the `CaseModelGraph`, #877),
+  21→22 each case's verbatim phero-ir `CaseDef` (`case_def_json`, the
+  case-versioning classification input, #881) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -6661,7 +6750,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v21 / storage gen 2)` when the
+  (inputs hash …, N nodes; graph format v22 / storage gen 2)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.

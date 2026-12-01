@@ -101,10 +101,47 @@ fn emitted(output: &Path, suffix: &str) -> PathBuf {
     );
 }
 
-/// Generate the fixture app and return the emitted `cases/` directory.
+/// Generate the fixture app TWICE (issue #881): first with `CommercialLoan`
+/// at `version "1.0.0"`, then at `version "1.1.0"` with an added optional
+/// milestone and a declared 1.0.0 -> 1.1.0 migration, over the SAME output —
+/// the committed `cases.lock.json` the first run writes keeps v1 embedded
+/// beside v2. Returns the emitted `cases/` directory.
 async fn emit_cases(root: &Path) -> PathBuf {
     case_runtime_support::patch_support_for_generation(root);
     let output = root.join("out");
+    let lending = root.join("lending.cmmn");
+    let source = std::fs::read_to_string(&lending).unwrap();
+    let v1 = source.replace(
+        "case CommercialLoan {\n",
+        "case CommercialLoan {\n    version \"1.0.0\";\n",
+    );
+    assert_ne!(v1, source, "the v1 version patch applies");
+    std::fs::write(&lending, &v1).unwrap();
+    run_driver(root, &output).await;
+    assert!(
+        output.join("cases.lock.json").is_file(),
+        "the first generation writes the lock"
+    );
+    let v2 = v1.replace("version \"1.0.0\";", "version \"1.1.0\";").replace(
+        "        milestone AssessmentComplete {\n            entry on CreditAssessment.complete, ScoreApplication.complete;\n        }\n",
+        "        milestone AssessmentComplete {\n            entry on CreditAssessment.complete, ScoreApplication.complete;\n        }\n        milestone Funded {\n            entry on AssessmentComplete.occur;\n        }\n",
+    );
+    assert!(v2.contains("milestone Funded"), "the v2 patch applies");
+    std::fs::write(&lending, v2).unwrap();
+    let config = root.join("domains.toml");
+    let mut domains = std::fs::read_to_string(&config).unwrap();
+    domains.push_str(
+        "\n[[cases.migrations]]\ncase = \"CommercialLoan\"\nfrom = \"1.0.0\"\nto = \"1.1.0\"\n",
+    );
+    std::fs::write(&config, domains).unwrap();
+    run_driver(root, &output).await;
+    emitted(&output, "cases/mod.rs")
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+async fn run_driver(root: &Path, output: &Path) {
     let mox_files = vec![root.join("lending.mox"), root.join("support.mox")];
     // Cases arrive only inside their owning design (pherolang CM1, issue
     // #872 B1): the `.ddd` files carry `case "…";` members.
@@ -114,7 +151,7 @@ async fn emit_cases(root: &Path) -> PathBuf {
         schemas: None,
         classifier: None,
         config_path: &root.join("domains.toml"),
-        output: &output,
+        output,
         extension_points_path: None,
         profile_name: "default",
         variant: None,
@@ -137,10 +174,6 @@ async fn emit_cases(root: &Path) -> PathBuf {
     })
     .await
     .expect("the case fixture generates");
-    emitted(&output, "cases/mod.rs")
-        .parent()
-        .unwrap()
-        .to_path_buf()
 }
 
 /// Assemble the scratch crate and return its root.
@@ -178,7 +211,8 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
     }
-    for dir in ["definitions", "decisions"] {
+    for dir in ["definitions", "decisions", "migrations"] {
+        std::fs::create_dir_all(src.join("cases").join(dir)).unwrap();
         for entry in std::fs::read_dir(cases_dir.join(dir)).unwrap().flatten() {
             let path = entry.path();
             std::fs::copy(
@@ -302,6 +336,13 @@ pub struct ApiKeyInfo {
     .unwrap();
     std::fs::write(root.path().join("tests/case_api.rs"), CASE_API_TEST).unwrap();
     std::fs::write(root.path().join("tests/case_events.rs"), CASE_EVENTS_TEST).unwrap();
+    // Versioning + audit (issues #881, #879): two definition versions side
+    // by side, the declared migration hook, and the admin endpoints.
+    std::fs::copy(
+        fixture_dir().join("case_versions.rs"),
+        root.path().join("tests/case_versions.rs"),
+    )
+    .unwrap();
     // The Cedar case gate over the real engine (issue #877): every denied
     // path and its admitted twin.
     std::fs::copy(
@@ -451,6 +492,10 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "a_users_own_api_key_is_the_same_principal ... ok",
         "a_launcher_exercise_is_checked_against_the_history ... ok",
         "a_history_that_moved_after_the_decision_answers_409 ... ok",
+        // Versioning + audit (issues #881, #879).
+        "two_definition_versions_run_side_by_side ... ok",
+        "the_declared_migration_maps_a_pinned_instance_onto_the_latest ... ok",
+        "the_admin_endpoints_need_the_case_admin_capability ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }
@@ -470,6 +515,8 @@ const OPENAPI_PROBE: &str = r#"//! Issue #874 pin: the case API's OpenAPI regist
         crate::cases::routes::worklist,
         crate::cases::routes::item_action,
         crate::cases::routes::plan_discretionary,
+        crate::cases::routes::stuck_cases,
+        crate::cases::routes::inspect_sentry,
     ),
     components(schemas(
         crate::cases::routes::StartCaseRequest,
@@ -481,6 +528,13 @@ const OPENAPI_PROBE: &str = r#"//! Issue #874 pin: the case API's OpenAPI regist
         crate::cases::routes::CaseResponse,
         crate::cases::routes::WorklistResponse,
         crate::cases::routes::CaseHistoryResponse,
+        crate::cases::routes::CaseAuditEntry,
+        crate::cases::routes::StuckCaseView,
+        crate::cases::routes::StuckCasesResponse,
+        crate::cases::routes::SentryGuardView,
+        crate::cases::routes::SentryWatchView,
+        crate::cases::routes::SentryInspection,
+        crate::cases::routes::SentryResponse,
         crate::error::ErrorResponse,
         crate::error::ErrorBody,
         crate::error::FieldError,

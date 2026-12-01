@@ -186,6 +186,26 @@ pub async fn run_with_graph_cache(
     )?;
 
     run_validation_gates(&be, &domain_config, build_plan.as_ref()).await?;
+    // Case versioning (issue #881): the committed `cases.lock.json` beside
+    // the output pins every deployed case definition; a breaking change
+    // without a declared migration (or a version-rule violation) is refused
+    // before any tree is written. Monolith-only, like the case plane.
+    if !build_plan.as_ref().is_some_and(|plan| {
+        plan.deployment_topology == codegraph_generate::profile::DeploymentTopology::Workers
+    }) {
+        let refusals = codegraph_generate::cases::versions::case_version_refusals(
+            be.querier(),
+            &domain_config,
+            output,
+        )
+        .await
+        .map_err(|error| crate::error::Error::Config(format!("case versioning: {error}")))?;
+        if let Some(refusal) = refusals.first() {
+            return Err(crate::error::Error::Config(format!(
+                "case versioning: {refusal}"
+            )));
+        }
+    }
 
     let report = crate::generate::run_generators_with_opts(crate::generate::GeneratorOpts {
         db: be.querier(),

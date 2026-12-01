@@ -50,6 +50,7 @@ pub mod repository;
 pub mod routes;
 pub mod runtime;
 pub mod spec;
+pub mod versions;
 
 use std::path::PathBuf;
 
@@ -71,7 +72,8 @@ pub use executor::{
 pub use hosts::{CaseHost, resolve_case_hosts};
 pub use migration::{
     CASE_AUTHZ_MIGRATION_FILE, CASE_RUNTIME_MIGRATION_BAND, CASE_RUNTIME_MIGRATION_FILE,
-    case_authz_migration, case_runtime_migration,
+    CASE_VERSIONING_MIGRATION_FILE, case_authz_migration, case_runtime_migration,
+    case_versioning_migration,
 };
 pub use repository::case_repository_module;
 pub use runtime::case_runtime_module;
@@ -116,6 +118,11 @@ pub struct CaseEntry {
     pub definition_json: String,
     /// FNV-1a 64-bit hex over `definition_json`.
     pub version: String,
+    /// The `version "X.Y.Z"` the case declares (CM7), as written.
+    pub release: Option<String>,
+    /// The compiled phero-ir `CaseDef` JSON (the versioning classification
+    /// input, issue #881).
+    pub case_def_json: String,
 }
 
 /// Collect every embedded case, design-source then module/declaration
@@ -135,6 +142,8 @@ pub async fn collect_case_entries(db: &dyn GraphQuerier) -> Result<Vec<CaseEntry
                 name: case.name.clone(),
                 definition_json: case.definition_json.clone(),
                 version: case.definition_hash.clone(),
+                release: case.version.clone(),
+                case_def_json: case.case_def_json.clone(),
             });
         }
     }
@@ -159,7 +168,10 @@ pub fn case_file_stem(name: &str) -> String {
 
 /// The embedded case runtime generator.
 pub struct CaseRuntimeGenerator {
-    /// The monolith app crate root (`src/` is appended internally).
+    /// The monolith app crate root (`src/` is appended internally) — the
+    /// committed `cases.lock.json` lives here (issue #881).
+    app_dir: PathBuf,
+    /// The app crate's `src/`.
     src_dir: PathBuf,
     /// The generated `migrations/` directory.
     migrations_dir: PathBuf,
@@ -177,6 +189,7 @@ impl CaseRuntimeGenerator {
             migrations_dir: app_dir.join("migrations"),
             hurl_dir: app_dir.join("hurl"),
             src_dir: app_dir.join("src"),
+            app_dir,
             workers_topology,
         }
     }
@@ -232,6 +245,13 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         for warning in &events.warnings {
             eprintln!("warning: case events: {warning}");
         }
+        // Case versioning (issue #881): every deployed definition stays
+        // embedded; a breaking change without a declared migration is
+        // refused (surfaced pre-generation by the driver, re-checked here).
+        let versions = versions::plan_case_versions(db, config, &self.app_dir).await?;
+        if let Some(refusal) = versions.refusals.first() {
+            return Err(Error::Config(format!("case versioning: {refusal}")));
+        }
         if (!events.triggers.is_empty() || !events.emissions.is_empty())
             && project.database.database_target == crate::db::dialect::DatabaseTarget::Sqlite
         {
@@ -255,19 +275,48 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 content: file.content,
             });
         }
-        for entry in &entries {
-            files.push(GeneratedFile {
-                path: self
-                    .src_dir
-                    .join("cases/definitions")
-                    .join(format!("{}.json", case_file_stem(&entry.name))),
-                content: format!("{}\n", entry.definition_json),
-            });
+        for case in &versions.cases {
+            let last = case.versions.len().saturating_sub(1);
+            for (index, version) in case.versions.iter().enumerate() {
+                files.push(GeneratedFile {
+                    path: self.src_dir.join("cases/definitions").join(format!(
+                        "{}.json",
+                        runtime::definition_file(&case.name, &version.hash, index == last)
+                    )),
+                    content: format!("{}\n", version.definition_json),
+                });
+            }
         }
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/mod.rs"),
-            content: case_runtime_module(tera, &entries, plan.has_decisions())?,
+            content: runtime::case_runtime_module_versioned(tera, &versions, plan.has_decisions())?,
         });
+        if let Some(lock) = &versions.lock {
+            files.push(GeneratedFile {
+                path: self.app_dir.join(versions::CASES_LOCK_FILE),
+                content: versions::render_lock(lock).map_err(Error::Config)?,
+            });
+        }
+        if !versions.migrations.is_empty() {
+            files.push(GeneratedFile {
+                path: self.src_dir.join("cases/migrations/mod.rs"),
+                content: runtime::case_migrations_module(tera, &versions)?,
+            });
+            for migration in &versions.migrations {
+                // WRITE-ONCE: the hook is the consumer's from its first
+                // render on — regeneration never overwrites hand edits.
+                let path = self
+                    .src_dir
+                    .join("cases/migrations")
+                    .join(format!("{}.rs", migration.module));
+                if !path.exists() {
+                    files.push(GeneratedFile {
+                        path,
+                        content: runtime::case_migration_hook(tera, migration)?,
+                    });
+                }
+            }
+        }
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/repository.rs"),
             content: case_repository_module(tera)?,
@@ -341,6 +390,12 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             path: self.migrations_dir.join(CASE_AUTHZ_MIGRATION_FILE),
             content: case_authz_migration(tera)?,
         });
+        // Versioned definitions + the audit table (issues #881, #879): its
+        // own band, so every earlier case band stays byte-stable.
+        files.push(GeneratedFile {
+            path: self.migrations_dir.join(CASE_VERSIONING_MIGRATION_FILE),
+            content: case_versioning_migration(tera)?,
+        });
         Ok(files)
     }
 }
@@ -359,6 +414,8 @@ mod tests {
             name: name.to_string(),
             definition_json: "{\"id\":\"x\"}".to_string(),
             version: "0123456789abcdef".to_string(),
+            release: None,
+            case_def_json: String::new(),
         }
     }
 
@@ -476,6 +533,22 @@ mod tests {
     /// are both features' additions together (no line changed on either
     /// side); the 024000 migration pin is untouched — 024100 (events) and
     /// 024200 (authz) are each their own file.
+    ///
+    /// Re-pinned (module + repository) by issues #881/#879 (epic #872
+    /// C9/C7). `mod.tera`: `EmbeddedDefinition` gains `release`/`latest`,
+    /// the registry embeds every deployed version (oldest first) with the
+    /// `latest_definition`/`definition_at` lookups, the gated `pub mod
+    /// migrations;`, the `UnknownVersion` error, engines keyed by (case,
+    /// version), `executing_engine_at`/`pinned_version`/`service_at`/
+    /// `service_with_dispatch_at`/`record_audit`, the pinned engine on
+    /// apply and settle, and the span entered across the blocking calls.
+    /// `repository.tera`: the `definition_version` pin + builder, the
+    /// `(name, version, hash)` definition insert (`ON CONFLICT DO NOTHING`
+    /// — every deployed version keeps its row), the insert's pinned version
+    /// from the runtime registry (no `case_definition` lookup), the
+    /// post-commit `trace_transitions` spans, and the reads' `pinned_version`
+    /// / `audit` / `stuck_cases`. The 024000 migration pin is untouched —
+    /// both schema changes ship as `024300_case_versioning_audit.sql`.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -516,7 +589,25 @@ mod tests {
     }
 
     const AUTHZ_MIGRATION_HASH: &str = "841949266ab3bd19";
-    const PRE_SPLIT_MODULE_HASH: &str = "422d7412fe283c3f";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "e33cc8b62893fa67";
+    /// The `024300_case_versioning_audit.sql` bytes (issues #881, #879) — a
+    /// new file, its own pin; 024000 stays frozen.
+    #[test]
+    fn the_case_versioning_migration_is_its_own_pinned_file() {
+        let sql = case_versioning_migration(&tera()).unwrap();
+        assert!(sql.contains("PRIMARY KEY (name, version, hash)"));
+        assert!(sql.contains("CREATE TABLE IF NOT EXISTS platform.case_audit"));
+        assert_eq!(
+            CASE_VERSIONING_MIGRATION_FILE,
+            "024300_case_versioning_audit.sql"
+        );
+        assert_eq!(
+            codegraph_core::types::fnv1a64_hex(sql.as_bytes()),
+            VERSIONING_MIGRATION_HASH
+        );
+    }
+
+    const VERSIONING_MIGRATION_HASH: &str = "35105323d1d3e9ad";
+    const PRE_SPLIT_MODULE_HASH: &str = "3b182fb7dbfc58c0";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "40a7506bf4181b2e";
     const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

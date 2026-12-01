@@ -8,7 +8,7 @@
 /// history appended).
 fn apply_as_system(
     pool: &Arc<super::pool::CasePool>,
-    engines: &BTreeMap<&'static str, CaseEngine>,
+    engines: &BTreeMap<(&'static str, &'static str), CaseEngine>,
     buffer: &Arc<super::executor::DispatchBuffer>,
     change: &AggregateChange,
     target: &Target,
@@ -21,23 +21,33 @@ fn apply_as_system(
         &target.item,
     )
     .map_err(ApplyError::Denied)?;
-    apply_update(pool, engine_for(engines, target)?, buffer, change, target, value, consumption)
+    apply_update(pool, engines, buffer, change, target, value, consumption)
         .map_err(ApplyError::Failed)
 }
 
+/// The engine of the definition version the instance is PINNED to (issue
+/// #881); an unpinned (unknown) version falls back to the latest.
 fn engine_for<'a>(
-    engines: &'a BTreeMap<&'static str, CaseEngine>,
-    target: &Target,
-) -> Result<&'a CaseEngine, ApplyError> {
+    engines: &'a BTreeMap<(&'static str, &'static str), CaseEngine>,
+    case: &str,
+    pinned: Option<&str>,
+) -> Result<&'a CaseEngine, String> {
+    let definition = match pinned {
+        Some(version) => super::definition_at(case, version).ok_or_else(|| {
+            format!("case `{case}` has no embedded definition version `{version}`")
+        })?,
+        None => super::latest_definition(case)
+            .ok_or_else(|| format!("case `{case}` is not embedded"))?,
+    };
     engines
-        .get(target.case.as_str())
-        .ok_or_else(|| ApplyError::Failed(format!("case `{}` is not embedded", target.case)))
+        .get(&(definition.name, definition.version))
+        .ok_or_else(|| format!("case `{case}` is not embedded"))
 }
 
 /// The update itself (after the gate).
 fn apply_update(
     pool: &Arc<super::pool::CasePool>,
-    engine: &CaseEngine,
+    engines: &BTreeMap<(&'static str, &'static str), CaseEngine>,
     buffer: &Arc<super::executor::DispatchBuffer>,
     change: &AggregateChange,
     target: &Target,
@@ -66,6 +76,10 @@ fn apply_update(
     {
         return Ok(false);
     }
+    let pinned = repository
+        .pinned_version(&case_id)
+        .map_err(|error| error.to_string())?;
+    let engine = engine_for(engines, &target.case, pinned.as_deref())?;
     let service = CaseService::new(engine.clone(), Arc::new(repository));
     service
         .apply_case(

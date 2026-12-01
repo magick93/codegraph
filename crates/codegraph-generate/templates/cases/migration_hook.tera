@@ -1,0 +1,27 @@
+//! Case migration hook: `{{ migration.case }}` {{ migration.from }} -> {{ migration.to }} (issue #881).
+//!
+//! Written ONCE by codegraph — this file is yours: regeneration never
+//! overwrites it. It maps an instance pinned to {{ migration.from }}
+//! (definition `{{ migration.from_hash }}`) onto {{ migration.to }}
+//! (definition `{{ migration.to_hash }}`).
+//!
+//! The upstream classification of the change (`phero_backend_cmmn::compat`):
+{% if migration.changes %}{% for change in migration.changes %}//! - {{ change }}
+{% endfor %}{% else %}//! - (no classified difference)
+{% endif %}//!
+//! The scaffold maps every plan item both definitions declare onto itself
+//! and DROPS the items only {{ migration.from }} declares. Review each
+//! dropped or renamed item before running the migration.
+
+use cmmn_core::runtime::CaseInstance;
+
+/// Old plan item → new plan item (`None` = dropped).
+pub const ITEM_MAP: &[(&str, Option<&str>)] = &[
+{% for item in migration.kept %}    ("{{ item }}", Some("{{ item }}")),
+{% endfor %}{% for item in migration.removed %}    ("{{ item }}", None),
+{% endfor %}];
+
+/// Map an instance pinned to {{ migration.from }} onto the {{ migration.to }} definition.
+pub fn migrate(instance: CaseInstance) -> Result<CaseInstance, String> {
+    super::remap_plan_items(instance, ITEM_MAP)
+}

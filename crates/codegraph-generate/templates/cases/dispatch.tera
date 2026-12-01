@@ -59,6 +59,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use cmmn_core::ids::{CaseId, PlanItemInstanceId};
+use tracing::Instrument;
 use uuid::Uuid;
 
 use super::executor::{self, OperationVerdict, Settlement, TaskLauncher, TaskOutcome, TaskTarget};
@@ -208,18 +209,33 @@ pub async fn dispatch_once(state: &AppState) -> Result<usize, super::CaseRuntime
     let rows = runtime.claim_dispatches(BATCH).await?;
     let count = rows.len();
     for mut row in rows {
-        let status = run_dispatch(state, runtime, &mut row).await;
+        // One OTel span per run: `case.operation` or `case.decision` (issue
+        // #879). The settle's plan-item transition spans are its children.
+        let span = task_span(&row);
+        let status = run_dispatch(state, runtime, &mut row)
+            .instrument(span.clone())
+            .await;
         match &status {
             DispatchStatus::Retry(reason)
             | DispatchStatus::RetryUnknown(reason)
             | DispatchStatus::SettleRetry(reason)
-            | DispatchStatus::Abandoned(reason) => tracing::warn!(
-                case = %row.case_name,
-                instance = %row.instance_id,
-                task = %row.plan_item_instance,
-                attempt = row.attempts,
-                "case task dispatch not finished: {reason}"
-            ),
+            | DispatchStatus::Abandoned(reason) => {
+                tracing::warn!(
+                    case = %row.case_name,
+                    instance = %row.instance_id,
+                    task = %row.plan_item_instance,
+                    attempt = row.attempts,
+                    "case task dispatch not finished: {reason}"
+                );
+                // The dispatcher's errors are history (issue #879).
+                let detail = serde_json::json!({
+                    "status": dispatch_status_name(&status),
+                    "reason": reason,
+                    "attempt": row.attempts,
+                    "reference": row.reference,
+                });
+                audit(runtime, &row, "error", detail).instrument(span).await;
+            }
             _ => {}
         }
         if matches!(status, DispatchStatus::Abandoned(_)) {
@@ -240,6 +256,64 @@ pub async fn dispatch_once(state: &AppState) -> Result<usize, super::CaseRuntime
         }
     }
     Ok(count)
+}
+
+/// The run's span: `case.decision` for a decision task, `case.operation`
+/// otherwise (issue #879).
+fn task_span(row: &DispatchRow) -> tracing::Span {
+    match executor::binding(&row.case_name, &row.reference).map(|binding| &binding.target) {
+        Some(TaskTarget::Decision(_)) => tracing::info_span!(
+            "case.decision",
+            case = %row.case_name,
+            instance = %row.instance_id,
+            task = %row.plan_item_instance,
+            reference = %row.reference,
+        ),
+        _ => tracing::info_span!(
+            "case.operation",
+            case = %row.case_name,
+            instance = %row.instance_id,
+            task = %row.plan_item_instance,
+            reference = %row.reference,
+        ),
+    }
+}
+
+fn dispatch_status_name(status: &DispatchStatus) -> &'static str {
+    match status {
+        DispatchStatus::Completed => "completed",
+        DispatchStatus::Faulted { .. } => "faulted",
+        DispatchStatus::AlreadySettled => "settled",
+        DispatchStatus::Retry(_) => "retry",
+        DispatchStatus::RetryUnknown(_) => "retry_unknown",
+        DispatchStatus::SettleRetry(_) => "settle_retry",
+        DispatchStatus::Abandoned(_) => "abandoned",
+    }
+}
+
+/// Record one audit row (issue #879), best effort: a failed audit write is
+/// logged, never fails the dispatch.
+async fn audit(runtime: &CaseRuntime, row: &DispatchRow, kind: &'static str, detail: serde_json::Value) {
+    let entry = super::outbox::AuditEntry {
+        tenant_id: row.tenant_id,
+        instance_id: row.instance_id,
+        kind,
+        plan_item: executor::binding(&row.case_name, &row.reference)
+            .map(|binding| binding.item.to_string()),
+        actor: Some(
+            row.launcher
+                .as_ref()
+                .map_or_else(|| "system".to_string(), |launcher| launcher.actor.clone()),
+        ),
+        detail,
+    };
+    if let Err(error) = runtime.record_audit(entry).await {
+        tracing::warn!(
+            case = %row.case_name,
+            task = %row.plan_item_instance,
+            "case audit: {error}"
+        );
+    }
 }
 
 fn faulted(error: &str, message: String) -> TaskOutcome {
@@ -299,6 +373,21 @@ async fn settle(
         )
         .await;
     let outcome = recorded.lock().ok().and_then(|mut slot| slot.take());
+    // A settled outcome is history (issue #879): a decision's evaluated
+    // result (or its failure), an operation task's completion or fault.
+    if let (Ok(Settlement::Settled { fault_sequence, .. }), Some(settled)) = (&settlement, &outcome) {
+        let decision = matches!(
+            executor::binding(&row.case_name, &row.reference).map(|binding| &binding.target),
+            Some(TaskTarget::Decision(_))
+        );
+        let detail = serde_json::json!({
+            "reference": row.reference,
+            "outcome": serde_json::to_value(settled).unwrap_or(serde_json::Value::Null),
+            "fault_sequence": fault_sequence,
+        });
+        let kind = if decision { "decision_outcome" } else { "task_outcome" };
+        audit(runtime, row, kind, detail).await;
+    }
     match (settlement, outcome) {
         (Err(error), _) if committed => DispatchStatus::SettleRetry(error.to_string()),
         (Err(error), _) => DispatchStatus::Retry(error.to_string()),
