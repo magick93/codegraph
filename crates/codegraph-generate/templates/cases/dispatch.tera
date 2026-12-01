@@ -42,10 +42,18 @@
 //! op's capability makes the task FAULT (403 → `FORBIDDEN`). Service-op
 //! action routes mount no route-level `require_permission` layer (the
 //! authorize fn inside `{op}_exec` IS their gate), so nothing route-level
-//! is skipped. **Known gap (issue #877):** a task no acting session
-//! launched anywhere in its chain runs as the case plane's SYSTEM session
-//! for the row's tenant (an API-key-shaped principal with no key id:
-//! tenancy-only scope policies, the actor-policy gates' API-key arm).
+//! is skipped. A task no acting session launched anywhere in its chain runs
+//! as the case plane's SYSTEM principal for the row's tenant (issue #877):
+//! BEFORE the call the Cedar gate (`authz::authorize_system`) must admit
+//! `Cases::System` to `invoke` the task — the enumerated permits cover only
+//! operations that declare no capability (the System principal holds no
+//! actor capability), so a capability-gated task faults `SYSTEM_FORBIDDEN`
+//! — and a launcher-less COMPLETION must be admitted to `settle` (a fault
+//! always settles: it never advances the case past its failure). A task
+//! WITH a launcher first passes the per-instance `never_both` check for the
+//! launcher (`authz::authorize_exercise` over the instance history, before
+//! the invoked marker is set): a conflict faults `SOD_FORBIDDEN` without
+//! running the operation.
 
 use std::time::Duration;
 
@@ -250,6 +258,28 @@ async fn settle(
     committed: bool,
     outcome: impl Fn(&cmmn_core::runtime::CaseInstance) -> TaskOutcome + Send + Sync + 'static,
 ) -> DispatchStatus {
+    // A launcher-less COMPLETION is the System principal's: it must be
+    // admitted to `settle` the task (issue #877), else it faults, named.
+    let system_denial: Option<String> = if row.launcher.is_none() {
+        match executor::binding(&row.case_name, &row.reference) {
+            Some(binding) => super::authz::authorize_system(
+                super::authz::SystemAction::Settle,
+                &row.case_name,
+                binding.item,
+            )
+            .err(),
+            None => Some(format!(
+                "task reference `{}` is bound to no generated executor",
+                row.reference
+            )),
+        }
+    } else {
+        None
+    };
+    let outcome = move |case: &cmmn_core::runtime::CaseInstance| match (outcome(case), &system_denial) {
+        (TaskOutcome::Completed { .. }, Some(reason)) => faulted("SYSTEM_FORBIDDEN", reason.clone()),
+        (other, _) => other,
+    };
     let recorded = std::sync::Arc::new(std::sync::Mutex::new(None::<TaskOutcome>));
     let sink = std::sync::Arc::clone(&recorded);
     let settlement = runtime
@@ -358,6 +388,19 @@ async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &mut Dispatc
     if !executor::is_active(&case, &instance) {
         return DispatchStatus::AlreadySettled;
     }
+    // No acting session launched the task: the case plane's System
+    // principal runs it, with ONLY its enumerated Cedar permits (issue
+    // #877) — never a blanket bypass. A capability-gated operation needs a
+    // launching actor, so the System principal faults it, named.
+    if row.launcher.is_none() {
+        if let Err(reason) = super::authz::authorize_system(
+            super::authz::SystemAction::Invoke,
+            &row.case_name,
+            binding.item,
+        ) {
+            return commit_and_settle(runtime, row, faulted("SYSTEM_FORBIDDEN", reason)).await;
+        }
+    }
     match binding.target {
         TaskTarget::Operation(target) => {
             // Re-verify the launcher (revoked since the launch → fault).
@@ -379,6 +422,18 @@ async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &mut Dispatc
                     Err(error) => return DispatchStatus::Retry(error.to_string()),
                 },
             };
+            // Per-instance separation of duties for the launcher (#877),
+            // decided BEFORE the invoked marker: a conflict never runs the op.
+            if let Some(launcher) = &launcher {
+                match super::authz::launcher_exercise(runtime, row, &case, launcher, binding.item).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(reason)) => {
+                        return commit_and_settle(runtime, row, faulted("SOD_FORBIDDEN", reason))
+                            .await;
+                    }
+                    Err(error) => return DispatchStatus::Retry(error),
+                }
+            }
             let call = match executor::operation_call(&case, &target) {
                 Ok(call) => call,
                 Err(reason) => {

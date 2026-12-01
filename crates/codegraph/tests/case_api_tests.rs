@@ -163,7 +163,7 @@ async fn routes_are_nested_under_cases_and_call_the_engine() {
         ".route(\"/{case}/{id}/history\", get(case_history))",
         ".route(\"/{case}/{id}/items/{item}/{action}\", post(item_action))",
         ".route(\"/{case}/{id}/discretionary/{item}/plan\", post(plan_discretionary))",
-        "authz::authorize(verb, case, Some(item), ctx.info)?",
+        "authz::authorize(verb, case, Some(item), ctx.info, &facts)?",
         "CaseAction::Complete(target)",
         "CaseAction::Terminate(target)",
         "CaseAction::Start(target)",
@@ -208,27 +208,51 @@ async fn the_gate_resolves_capabilities_and_performer_roles_through_the_actor_po
             .contains("item: \"AssessRefund\",\n        kind: \"service\",\n        human: false,")
     );
     assert!(authz.contains("item: \"AssessAuthority\",\n        kind: \"decision\","));
-    // Capability membership from the case's `.actor` import: the BaseJump
-    // `manager` session maps to the `Manager` actor, which holds
-    // `ResolveTicket`; nobody in the support policy holds
-    // `RaiseRefund` without `Agent` (the never_both side).
-    assert!(authz.contains("(\"manager\", \"ResolveTicket\")"));
-    // Fail closed: `Manager extends Agent` reaches `RaiseRefund` only through
-    // Agent's `when`-guarded grant -- a conditional arm, never a held one.
-    let conditional = &authz[authz.find("pub fn role_holds_conditionally(").unwrap()..];
-    assert!(conditional.contains("(\"manager\", \"RaiseRefund\")"));
-    let held = &authz
-        [authz.find("pub fn role_holds(").unwrap()..authz.find("pub fn role_performs(").unwrap()];
-    assert!(!held.contains("(\"manager\", \"RaiseRefund\")"));
-    // Performer roles resolve through `Role.actorRef` and `extends`:
-    // `Manager extends Agent`, so a manager performs `triage` (bound to
-    // `Agent`) as well as `escalation` (bound to `Manager`).
-    assert!(authz.contains("(\"manager\", \"RefundDesk\", \"escalation\")"));
-    assert!(authz.contains("(\"manager\", \"RefundDesk\", \"triage\")"));
-    assert!(!authz.contains("(\"manager\", \"RefundDesk\", \"finance\")"));
+    // The Cedar gate (issue #877): the BaseJump `manager` session evaluates
+    // as the `Manager` actor type; performer roles resolve through
+    // `Role.actorRef` and `extends` (`Manager extends Agent`, so a manager
+    // performs `triage`, bound to `Agent`, as well as `escalation`).
+    assert!(authz.contains("\"manager\" => &[\"Support::Manager\"],"));
+    assert!(
+        authz
+            .contains("(\"RefundDesk\", \"triage\", &[\"Support::Agent\", \"Support::Manager\"]),")
+    );
+    assert!(authz.contains("(\"RefundDesk\", \"finance\", &[\"Support::Finance\"]),"));
+    // Completing `ApproveRefund` exercises its `requires` (per-instance
+    // SoD input); starting the case exercises the case's `requires`.
+    assert!(authz.contains("discretionary: true,\n        acts_with: &[\"ApproveRefund\"],"));
+    assert!(authz.contains("if row.detail.get(\"CaseStarted\").is_some() {"));
     assert!(authz.contains(
-        "pub fn authorize(\n    verb: CaseVerb,\n    case: &str,\n    item: Option<&str>,\n    info: &ApiKeyInfo,\n) -> Result<(), AppError>"
+        "pub fn authorize(\n    verb: CaseVerb,\n    case: &str,\n    item: Option<&str>,\n    info: &ApiKeyInfo,\n    facts: &CaseFacts,\n) -> Result<(), AppError>"
     ));
+    assert!(authz.contains("cedar_policy::"));
+    let actor_policies = generated.read("src/cases/actor_policies.cedar");
+    let policies = generated.read("src/cases/case_policies.cedar");
+    // The layers are SEPARATE sets: nothing upstream reaches the case set.
+    assert!(!policies.contains("Support::Action::"));
+    assert!(!actor_policies.contains("Cases::"));
+    // Layer 1: the upstream actor policy, verbatim — the grant `when` is a
+    // Cedar condition over the bound record, inherited along `extends`.
+    assert!(actor_policies.contains(
+        "permit(principal is Support::Manager, action == Support::Action::\"RaiseRefund\", \
+         resource is Support::Ticket) when {"
+    ));
+    // Layer 2: the case-action policies.
+    assert!(policies.contains(
+        "resource == Cases::Item::\"RefundDesk/ApproveRefund\") when { \
+         context.held.contains(\"ApproveRefund\") };"
+    ));
+    assert!(policies.contains("context.completed.containsAny([\"RaiseRefund\"])"));
+    // The System principal: the generation copy's `raiseRefund` declares
+    // no capability, so it may invoke `AssessRefund`; never a human task.
+    assert!(policies.contains(
+        "permit(principal == Cases::System::\"case-runtime\", action == \
+         Cases::Action::\"invoke\", resource == Cases::Task::\"RefundDesk/AssessRefund\");"
+    ));
+    assert!(!policies.contains("Cases::Task::\"RefundDesk/ReviewTicket\""));
+    // The emitted Cargo carries the engine.
+    let cargo = generated.read("Cargo.toml");
+    assert!(cargo.contains("cedar-policy = \"~4.15\""));
     assert!(authz.contains("AppError::forbidden"));
 }
 
@@ -276,6 +300,33 @@ async fn the_case_actor_policy_reaches_the_graph() {
 async fn the_store_keeps_claims_and_stamps_history_with_the_actor() {
     let generated = generate().await;
     let migration = generated.read("migrations/024000_case_runtime.sql");
+    // Issue #877: the key-owner lookup per-instance SoD resolves a key to
+    // its creator through, closed to every role but the serving one — in
+    // its OWN migration (024000 stays byte-stable once applied).
+    let authz_migration = generated.read("migrations/024200_case_authz.sql");
+    assert!(!migration.contains("case_api_key_owner"));
+    for needle in [
+        "CREATE OR REPLACE FUNCTION platform.case_api_key_owner(p_key UUID, p_org UUID)",
+        "SECURITY DEFINER",
+        "REVOKE ALL ON FUNCTION platform.case_api_key_owner(UUID, UUID) FROM PUBLIC;",
+        "GRANT EXECUTE ON FUNCTION platform.case_api_key_owner(UUID, UUID) TO app_user;",
+    ] {
+        assert!(authz_migration.contains(needle), "024200 misses `{needle}`");
+    }
+    let routes = generated.read("src/cases/routes.rs");
+    // Issue #877: the write compare-and-swaps on the authorized snapshot.
+    assert!(routes.contains(".save(&instance, Some(expected))"));
+    let dispatch = generated.read("src/cases/dispatch.rs");
+    // Issue #877: the launcher's per-instance SoD is decided before the
+    // invoked marker; launcher-less completions are gated by `settle`.
+    let sod = dispatch
+        .find("faulted(\"SOD_FORBIDDEN\"")
+        .expect("SOD_FORBIDDEN fault");
+    let touch = dispatch
+        .find("runtime.touch_dispatch(row)")
+        .expect("touch_dispatch");
+    assert!(sod < touch, "the SoD check precedes the invoked marker");
+    assert!(dispatch.contains("super::authz::SystemAction::Settle"));
     for column in [
         "ADD COLUMN IF NOT EXISTS claimed_by TEXT",
         "ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ",
@@ -581,4 +632,55 @@ async fn engine_errors_map_exhaustively_and_planning_matches_definitions() {
     assert!(!routes.contains("option.name == item"));
     // Deterministic item resolution: the caller's claimed instance first.
     assert!(routes.contains("claims.get(&plan_item.id.0).is_some_and(|holder| holder == actor)"));
+}
+
+/// `api_key_mode = "agent"` through the Cedar gate (issue #877): keys are
+/// agent principals evaluating as every actor type whose grants admit agent
+/// sessions, never bypassed; their static `never_both` set is the union of
+/// those grants, so a key holding both refund sides is denied the refund
+/// desk's start — and the hurl contract pins it as a deterministic 403.
+#[tokio::test]
+async fn agent_mode_keys_evaluate_as_agent_principals_through_cedar() {
+    let root = write_fixture();
+    case_runtime_support::patch_support_for_generation(root.path());
+    let profiles = root.path().join("profiles.toml");
+    let text = std::fs::read_to_string(&profiles).unwrap();
+    let patched = text.replace(
+        "dependency_strategy = \"path\"",
+        "dependency_strategy = \"path\"\napi_key_mode = \"agent\"",
+    );
+    assert_ne!(patched, text);
+    std::fs::write(&profiles, patched).unwrap();
+    let output = root.path().join("out");
+    run(root.path(), &output, true).await;
+    let generated = Generated {
+        app: app_dir(&output),
+        _root: root,
+    };
+    let authz = generated.read("src/cases/authz.rs");
+    assert!(authz.contains("pub const API_KEY_BYPASS: bool = false;"));
+    let key_types = &authz[authz.find("\"api_key\" => &[").unwrap()..];
+    let key_types = &key_types[..key_types.find('\n').unwrap()];
+    for actor in ["Support::Agent", "Support::Finance", "Support::Manager"] {
+        assert!(key_types.contains(actor), "{key_types}");
+    }
+    let granted = &authz[authz.find("pub fn role_granted(").unwrap()..];
+    assert!(granted.contains("\"api_key\" => &["), "{granted}");
+    let hurl_dir = generated.app.join("hurl");
+    let support = std::fs::read_dir(&hurl_dir)
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .contains("_cases_refund_desk")
+        })
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+        .expect("the refund desk contract");
+    assert!(
+        support.contains("START — denied to agent sessions"),
+        "{support}"
+    );
+    assert!(support.contains("HTTP 403"), "{support}");
 }
