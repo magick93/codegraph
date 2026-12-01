@@ -4037,10 +4037,22 @@ executors).
   the save transaction and computes the deadline on that version's engine
   (an unresolvable pin deletes the due row — never indexed on the latest);
   `fire_due_timers_on` resolves `pinned_version` → `pinned_definition` →
-  `executing_engine_at` and authorizes on the pinned surface. Pinned by the
-  compile pin's `a_pinned_v1_instance_fires_its_timer_on_v1` (the lock's v1
-  entry gains a timer between the two generations; v2 has none) and the
-  `cases::timers` surface KAT.
+  `executing_engine_at` and authorizes on the pinned surface. A worker that
+  leases a row whose pin it can never serve (`UnknownVersion`/`Unpinned`)
+  DROPS that due row with a named WARN instead of re-claiming it every lease
+  period (`CaseRuntime::drop_due_timer`); the instance's next save
+  re-indexes it. Pinned by the compile pin's
+  `a_pinned_v1_instance_fires_its_timer_on_v1` (the lock's v1 entry gains a
+  timer between the two generations; v2 has none), the `cases::timers`
+  surface KAT, and LIVE by `case_timers_runtime_tests` (the lock gains an
+  older `RefundDesk` 0.9.0 whose only timer is PT3S: a pinned instance is
+  indexed through real Postgres at THAT deadline, skipped by the first poll,
+  and fires `OldReminder` on its own engine). `collect_timers` (latest-only)
+  is test-only; generation reads `collect_versioned_timers`.
+  **Hurl contracts are one per case**, from its LATEST definition, paired
+  with its spec by case NAME — the older `{case}:{hash}` surfaces get none
+  (`case_versioning_tests` pins exactly one contract per case with an older
+  version on the first of two designs).
 - **Schema**: `024400_case_versioning_audit.sql` (024000 frozen; B6 owns
   024300) re-keys `platform.case_definition` by `(name, version, hash)`
   ONCE (a `pg_constraint` guard keeps a re-apply from dropping and re-adding

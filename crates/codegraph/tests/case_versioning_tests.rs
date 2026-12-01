@@ -204,6 +204,43 @@ async fn breaking_change_flow() {
         .await
         .expect("the declared migration generates");
     assert_eq!(loan_versions(root.path()), vec!["1.0.0", "2.0.0"]);
+    // Every case gets exactly ITS OWN hurl contract, from its latest
+    // definition — an older version (here on the FIRST of the two designs)
+    // never shifts the pairing (PR #927 review).
+    let mut contracts: Vec<(String, String)> = std::fs::read_dir(output.join("hurl"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains("_cases_"))
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().to_string(),
+                std::fs::read_to_string(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    contracts.sort();
+    let names: Vec<&str> = contracts.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["70_cases_commercial_loan.hurl", "71_cases_refund_desk.hurl"],
+        "one contract per case, none for an older version"
+    );
+    assert!(
+        contracts[0].1.contains("cases/CommercialLoan"),
+        "{}",
+        contracts[0].1
+    );
+    assert!(!contracts[0].1.contains("RefundDesk"), "{}", contracts[0].1);
+    assert!(
+        contracts[1].1.contains("cases/RefundDesk"),
+        "{}",
+        contracts[1].1
+    );
+    assert!(
+        !contracts[1].1.contains("CommercialLoan"),
+        "{}",
+        contracts[1].1
+    );
     let module = std::fs::read_to_string(output.join("src/cases/mod.rs")).unwrap();
     assert!(module.contains("pub mod migrations;"), "{module}");
     assert!(

@@ -415,8 +415,16 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             path: self.src_dir.join("cases/routes.rs"),
             content: routes::case_routes_module(tera, &project.identity.api_version)?,
         });
-        // The hurl contracts drive fresh instances: the latest definitions.
-        for (index, (spec, entry)) in specs.iter().zip(&entries).enumerate() {
+        // The hurl contracts drive fresh instances: ONE per case, its latest
+        // definition, paired by NAME — `specs` also carries every older
+        // version under `{case}:{hash}` (PR #927 review), which gets none.
+        let latest_specs = entries.iter().filter_map(|entry| {
+            specs
+                .iter()
+                .find(|spec| spec.name == entry.name)
+                .map(|spec| (spec, entry))
+        });
+        for (index, (spec, entry)) in latest_specs.enumerate() {
             files.push(GeneratedFile {
                 path: self
                     .hurl_dir

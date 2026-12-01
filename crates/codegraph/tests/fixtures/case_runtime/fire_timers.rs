@@ -4,7 +4,7 @@
 //! The scratch crate's `RefundDesk` definition is SYNTHESIZED with two timer
 //! event listeners (`.cmmn` has no timer syntax upstream yet): `FollowUpTimer`
 //! (PT1H, the System principal is permitted to fire it — the generator's
-//! `timer_fired` permit, injected the way `collect_timers` would emit it) and
+//! `timer_fired` permit, injected the way `collect_versioned_timers` would emit it) and
 //! `UnpermittedTimer` (PT1H, NO permit). `FollowedUp` is a milestone on
 //! `FollowUpTimer.occur`.
 

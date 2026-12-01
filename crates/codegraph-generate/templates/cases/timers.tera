@@ -34,8 +34,11 @@
 //! of the definition version it is PINNED to, and authorized on that
 //! version's static surface (`{case}:{hash}` for an older version) — an
 //! older version's timers keep firing for its instances even when a newer
-//! definition dropped them. A pin no embedded version carries is never
-//! indexed (the due row is deleted) and never fired on the latest.
+//! definition dropped them. A pin no embedded version carries (or a missing
+//! pin on a multi-version case) is never indexed on the latest: the save's
+//! refresh deletes the due row, and a worker that leased a row it cannot
+//! serve DROPS it (logged, named) instead of re-claiming it every lease
+//! period — the instance's next save re-indexes it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -84,17 +87,6 @@ pub fn poll_interval() -> Duration {
         .filter(|secs| *secs > 0)
         .unwrap_or(15);
     Duration::from_secs(secs)
-}
-
-/// The cases (names) with at least one timer-bearing deployed version.
-pub fn timer_cases() -> Vec<String> {
-    let mut cases: Vec<String> = super::DEFINITIONS
-        .iter()
-        .filter(|definition| TIMERS.iter().any(|(surface, _)| *surface == definition.surface))
-        .map(|definition| definition.name.to_string())
-        .collect();
-    cases.dedup();
-    cases
 }
 
 /// Whether the System principal may fire `listener` on the static `surface`
@@ -291,6 +283,40 @@ impl super::CaseRuntime {
         Ok(pass)
     }
 
+    /// Drop an instance's due row under its tenant's session (issue #881):
+    /// the worker's answer to a pin it can never serve.
+    pub async fn drop_due_timer(
+        &self,
+        tenant_id: Uuid,
+        instance_id: Uuid,
+    ) -> Result<(), super::CaseRuntimeError> {
+        let pool = Arc::clone(&self.pool);
+        tokio::task::spawn_blocking(move || {
+            pool.with_client(|client| {
+                let backend = |what: &str, error: postgres::Error| RepoError::Backend {
+                    message: format!("{what}: {error}"),
+                };
+                let mut tx = client
+                    .transaction()
+                    .map_err(|error| backend("transaction", error))?;
+                tx.batch_execute(&format!(
+                    "SET LOCAL ROLE app_user; \
+                     SELECT set_config('app.organization_id', '{tenant_id}', true);"
+                ))
+                .map_err(|error| backend("tenant session", error))?;
+                tx.execute(
+                    "DELETE FROM platform.case_timer_due WHERE instance_id = $1",
+                    &[&instance_id],
+                )
+                .map_err(|error| backend("drop due timer", error))?;
+                tx.commit().map_err(|error| backend("commit", error))
+            })
+        })
+        .await
+        .map_err(|error| super::CaseRuntimeError::Store(format!("case worker join: {error}")))?
+        .map_err(|error| super::CaseRuntimeError::Store(error.to_string()))
+    }
+
     /// Lease the due instances, every tenant (`platform.claim_case_timers`).
     pub async fn claim_timers(
         &self,
@@ -361,11 +387,11 @@ pub async fn fire_once(state: &AppState) -> Result<usize, super::CaseRuntimeErro
     };
     let mut fired = 0;
     for (tenant, case, instance) in runtime.claim_timers(BATCH).await? {
-        let runtime = Arc::clone(runtime);
+        let worker = Arc::clone(runtime);
         let case_name = case.clone();
         let outcome = tokio::task::spawn_blocking(move || {
-            let store: &dyn CaseStore = runtime.as_ref();
-            runtime.fire_due_timers_on(
+            let store: &dyn CaseStore = worker.as_ref();
+            worker.fire_due_timers_on(
                 store,
                 tenant,
                 &case_name,
@@ -390,6 +416,24 @@ pub async fn fire_once(state: &AppState) -> Result<usize, super::CaseRuntimeErro
                     tracing::debug!(case = %case, instance = %instance, "case timer: concurrent save, retried next poll");
                 }
                 fired += pass.fired.len();
+            }
+            // The instance is pinned to a definition this binary does not
+            // embed, or carries no pin (issue #881): PERMANENT — the due row
+            // is dropped (logged, named) instead of being re-leased every
+            // lease period forever; the instance's next save re-indexes it.
+            Ok(Err(
+                error @ (super::CaseRuntimeError::UnknownVersion { .. }
+                | super::CaseRuntimeError::Unpinned { .. }),
+            )) => {
+                tracing::warn!(
+                    case = %case,
+                    instance = %instance,
+                    "case timer: {error}; its due row is dropped (not re-claimed) until the \
+                     instance's next save"
+                );
+                if let Err(drop_error) = runtime.drop_due_timer(tenant, instance).await {
+                    tracing::warn!(case = %case, instance = %instance, "case timer: dropping the due row failed: {drop_error}");
+                }
             }
             Ok(Err(error)) => {
                 if should_warn(format!("instance:{instance}")) {

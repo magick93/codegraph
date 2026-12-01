@@ -187,9 +187,10 @@ pub async fn run_with_graph_cache(
 
     run_validation_gates(&be, &domain_config, build_plan.as_ref()).await?;
     // Case versioning (issue #881): the committed `cases.lock.json` beside
-    // the output pins every deployed case definition; a breaking change
+    // domains.toml pins every deployed case definition; a breaking change
     // without a declared migration (or a version-rule violation) is refused
-    // before any tree is written. Monolith-only, like the case plane.
+    // before any tree is written. Skipped under the workers topology, where
+    // the case plane itself is refused (`check_case_deployment`, #878).
     if !build_plan.as_ref().is_some_and(|plan| {
         plan.deployment_topology == codegraph_generate::profile::DeploymentTopology::Workers
     }) {

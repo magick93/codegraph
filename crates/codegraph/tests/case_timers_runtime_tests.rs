@@ -16,7 +16,10 @@
 //!    and granted to `app_user`;
 //! 4. the drive (`fixtures/case_runtime/timers_drive.rs`): `fire_once`
 //!    fires the due timers of two tenants exactly once and leaves the denied
-//!    listener armed.
+//!    listener armed; an instance pinned to an OLDER deployed version
+//!    (`RefundDesk` 0.9.0, timer only in that version — issue #881) is
+//!    indexed by the in-save refresh at the PINNED version's deadline and
+//!    fires that version's timer.
 //!
 //! ```text
 //! cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
@@ -61,8 +64,102 @@ fn find(output: &Path, suffix: &str) -> PathBuf {
     panic!("no emitted `{suffix}` under {}", output.display());
 }
 
-/// Generate the support fixture; returns the app dir and the `cases/` dir.
-async fn generate(root: &Path) -> (PathBuf, PathBuf) {
+/// Generate the support fixture TWICE (issue #881, PR #927 review): the
+/// first run locks `RefundDesk` 1.0.0; the lock then gains an OLDER deployed
+/// `0.9.0` whose definition carries a `PT3S` timer `OldReminder` the latest
+/// lacks ([`add_old_timer_version`]); the second run embeds both versions,
+/// keying the old timer by its surface. Returns the app dir and `cases/`.
+fn generate(root: &Path) -> (PathBuf, PathBuf) {
+    let root = root.to_path_buf();
+    // Two `driver::run` futures exceed the default stack: a 64 MiB thread.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    stage(&root);
+                    run_driver(&root).await;
+                    add_old_timer_version(&root);
+                    run_driver(&root).await;
+                    let output = root.join("out");
+                    let migrations = find(&output, "migrations/024000_case_runtime.sql");
+                    let app_dir = migrations.parent().unwrap().parent().unwrap().to_path_buf();
+                    let cases = find(&output, "cases/mod.rs")
+                        .parent()
+                        .unwrap()
+                        .to_path_buf();
+                    (app_dir, cases)
+                })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// Prepend an older deployed `RefundDesk` 0.9.0 to the lock whose definition
+/// carries a `PT3S` timer `OldReminder` (+ the `OldReminded` milestone it
+/// completes). An instance pinned to it must index and fire THAT timer —
+/// the latest's synthesized `PT1S` timers must never apply to it.
+fn add_old_timer_version(root: &Path) {
+    let path = root.join("cases.lock.json");
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let versions = lock["cases"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|case| case["name"] == "RefundDesk")
+        .expect("the lock carries RefundDesk")["versions"]
+        .as_array_mut()
+        .unwrap();
+    let mut old = versions[0].clone();
+    let entry = old.as_object_mut().unwrap();
+    let mut definition: serde_json::Value =
+        serde_json::from_str(entry["definition"].as_str().unwrap()).unwrap();
+    let plan = &mut definition["plan_model"];
+    plan["plan_items"]["OldReminder"] = serde_json::json!({
+        "id": "OldReminder", "name": "OldReminder",
+        "kind": {"EventListener": {"Timer": {"duration_iso": "PT3S"}}},
+        "entry_criteria": [], "exit_criteria": [], "control": null
+    });
+    plan["plan_items"]["OldReminded"] = serde_json::json!({
+        "id": "OldReminded", "name": "OldReminded", "kind": {"Milestone": {}},
+        "entry_criteria": [{"id": "crit_OldReminded_entry_0", "sentry_ref": "sentry_OldReminded_entry_0"}],
+        "exit_criteria": [], "control": null
+    });
+    plan["sentries"]["sentry_OldReminded_entry_0"] = serde_json::json!({
+        "id": "sentry_OldReminded_entry_0",
+        "on_parts": [{"PlanItem": {"source": "OldReminder", "event": "Occur"}}],
+        "if_part": null
+    });
+    let root_stage = plan["id"].as_str().unwrap().to_string();
+    let children = plan["plan_items"][root_stage.as_str()]["kind"]["Stage"]["children"]
+        .as_array_mut()
+        .expect("the case plan stage lists its children");
+    children.push(serde_json::json!("OldReminder"));
+    children.push(serde_json::json!("OldReminded"));
+    let text = serde_json::to_string_pretty(&definition).unwrap();
+    entry.insert("version".to_string(), serde_json::json!("0.9.0"));
+    entry.insert(
+        "hash".to_string(),
+        serde_json::json!(codegraph_core::types::fnv1a64_hex(text.as_bytes())),
+    );
+    let checksum = codegraph_generate::cases::versions::entry_checksum(
+        &text,
+        &entry["case_def"],
+        &entry["node"],
+    );
+    entry.insert("checksum".to_string(), serde_json::json!(checksum));
+    entry.insert("definition".to_string(), serde_json::json!(text));
+    versions.insert(0, old);
+    std::fs::write(&path, serde_json::to_string_pretty(&lock).unwrap() + "\n").unwrap();
+}
+
+/// Copy the support fixture into `root`.
+fn stage(root: &Path) {
     for file in [
         "support.mox",
         "support.ddd",
@@ -82,6 +179,9 @@ async fn generate(root: &Path) -> (PathBuf, PathBuf) {
     )
     .unwrap();
     case_runtime_support::patch_support_only_for_generation(root);
+}
+
+async fn run_driver(root: &Path) {
     let output = root.join("out");
     codegraph::driver::run(codegraph::driver::RunArgs {
         integration_manifests: &[],
@@ -111,13 +211,6 @@ async fn generate(root: &Path) -> (PathBuf, PathBuf) {
     })
     .await
     .expect("the support fixture generates");
-    let migrations = find(&output, "migrations/024000_case_runtime.sql");
-    let app_dir = migrations.parent().unwrap().parent().unwrap().to_path_buf();
-    let cases = find(&output, "cases/mod.rs")
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    (app_dir, cases)
 }
 
 /// The timer migration exactly as a timer-bearing run emits it.
@@ -344,7 +437,12 @@ async fn privilege_contract(target: &PgTarget) {
 #[ignore = "generates the case fixture, builds the case plane, needs Postgres (set DATABASE_URL)"]
 async fn the_timer_worker_fires_due_timers_exactly_once_over_postgres() {
     let fixture = tempfile::tempdir().unwrap();
-    let (app_dir, cases_dir) = generate(fixture.path()).await;
+    let (app_dir, cases_dir) = generate(fixture.path());
+    let timers_rs = std::fs::read_to_string(cases_dir.join("timers.rs")).unwrap();
+    assert!(
+        timers_rs.contains("(\"RefundDesk:") && timers_rs.contains("\"OldReminder\")"),
+        "the old version's timer is keyed by its surface:\n{timers_rs}"
+    );
     let migration = timers_migration();
     std::fs::write(
         app_dir.join("migrations/024300_case_timers.sql"),

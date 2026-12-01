@@ -152,7 +152,6 @@ ops-case-timers:
     fi
     cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
 
-
 ops-case-versioning:
     #!/usr/bin/env bash
     set -euo pipefail

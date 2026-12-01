@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 
+#[cfg(test)]
 use super::CaseEntry;
 use crate::error::Error;
 
@@ -50,9 +51,12 @@ pub fn timer_listeners(definition_json: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Every embedded timer, case declaration order. A listener id outside the
+/// Every embedded timer of the LATEST definitions, case declaration order
+/// (test-only: generation collects every deployed version through
+/// [`collect_versioned_timers`]). A listener id outside the
 /// identifier alphabet (it is rendered into a Rust string literal and a
 /// Cedar entity id) is a named error.
+#[cfg(test)]
 pub fn collect_timers(entries: &[CaseEntry]) -> Result<Vec<CaseTimer>, Error> {
     let mut timers = Vec::new();
     for entry in entries {
