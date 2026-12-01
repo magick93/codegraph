@@ -4030,9 +4030,17 @@ executors).
   record pins at start (`CaseStore::record_pin`; Postgres pins at insert).
   An older version whose operation or decision no longer binds is a named
   pre-generation refusal (`cases::versioned_refusals`, run by the driver).
-  **For the B6 timer worker**: resolve an instance's definition with
-  `CaseRuntime::pinned_version` + `cases::pinned_definition` and drive its
-  engine with `executing_engine_at(case, Some(definition.version), …)`.
+  **The B6 timer worker is pinned too**: `TIMERS` and the System
+  principal's `timer_fired` permits are collected over EVERY deployed
+  version (`timers::collect_versioned_timers` — an older version's under
+  its surface key); the in-save due index reads the instance's pin inside
+  the save transaction and computes the deadline on that version's engine
+  (an unresolvable pin deletes the due row — never indexed on the latest);
+  `fire_due_timers_on` resolves `pinned_version` → `pinned_definition` →
+  `executing_engine_at` and authorizes on the pinned surface. Pinned by the
+  compile pin's `a_pinned_v1_instance_fires_its_timer_on_v1` (the lock's v1
+  entry gains a timer between the two generations; v2 has none) and the
+  `cases::timers` surface KAT.
 - **Schema**: `024400_case_versioning_audit.sql` (024000 frozen; B6 owns
   024300) re-keys `platform.case_definition` by `(name, version, hash)`
   ONCE (a `pg_constraint` guard keeps a re-apply from dropping and re-adding

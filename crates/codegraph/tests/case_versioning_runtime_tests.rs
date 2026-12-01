@@ -30,6 +30,10 @@
 //! ```text
 //! cargo test -p codegraph --test case_versioning_runtime_tests -- --ignored --nocapture
 //! ```
+//!
+//! Disk (the CI ops lane's ceiling, #842/#909): the gate runs the generator
+//! and psql only — it compiles no app, so it owns no build cache and does not
+//! call `gate_reset::reclaim_build_cache_on_ci`.
 
 #[path = "test_framework/mod.rs"]
 mod test_framework;
