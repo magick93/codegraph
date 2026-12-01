@@ -22,6 +22,9 @@ pub mod authz;
 pub mod pool;
 pub mod routes;
 pub mod store;
+// The timer worker (issue #878, epic #872 C6): fires due timer event
+// listeners as the System principal.
+pub mod timers;
 
 pub use repository::PgCaseRepository;
 
@@ -109,6 +112,8 @@ pub struct CaseRuntime {
     /// The store's connection pool, shared by every org-scoped repository
     /// (sized by `CASE_DB_POOL_SIZE`, filled lazily).
     pool: Arc<pool::CasePool>,
+    /// The timer-due index every save refreshes (issue #878).
+    timer_index: Arc<timers::TimerIndex>,
 }
 
 impl CaseRuntime {
@@ -133,9 +138,11 @@ impl CaseRuntime {
             })?;
             engines.insert(definition.name, engine);
         }
+        let timer_index = Arc::new(timers::TimerIndex::new(&engines));
         Ok(Self {
             engines,
             pool: Arc::new(pool::CasePool::from_env(database_url)),
+            timer_index,
         })
     }
 
@@ -174,6 +181,7 @@ impl CaseRuntime {
     /// #169 session bundle on every statement).
     pub fn repository(&self, organization_id: uuid::Uuid) -> PgCaseRepository {
         PgCaseRepository::new(self.pool.clone(), organization_id)
+            .with_timer_index(Arc::clone(&self.timer_index))
     }
 
     /// Builds the case service for `case` over ANY repository.

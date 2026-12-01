@@ -32,6 +32,9 @@
 //! cargo test -p codegraph --test case_events_runtime_tests -- --ignored --nocapture
 //! ```
 
+#[path = "gate_reset.rs"]
+mod gate_reset;
+
 #[path = "test_framework/mod.rs"]
 mod test_framework;
 
@@ -160,6 +163,8 @@ fn scratch_crate(cases_dir: &Path) -> tempfile::TempDir {
         "outbox.rs",
         "decisions.rs",
         "events.rs",
+        // The timer worker (issue #878) — `mod.rs` declares it.
+        "timers.rs",
     ] {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
@@ -272,6 +277,12 @@ async fn aggregate_transition_reaches_the_milestone_and_the_outbox_and_replay_is
         .output()
         .expect("cargo test must run");
     let stdout = String::from_utf8_lossy(&out.stdout);
+    db.cleanup().await;
+    // The result is decided: give the scratch build cache back on CI before
+    // asserting, so a failing run frees the disk too (the #842 ceiling).
+    gate_reset::reclaim_build_cache_on_ci(
+        &std::env::temp_dir().join("case-runtime-compile-target"),
+    );
     assert!(
         out.status.success(),
         "the case events drive must pass:\n{stdout}\n{}",
@@ -281,7 +292,6 @@ async fn aggregate_transition_reaches_the_milestone_and_the_outbox_and_replay_is
         stdout.contains("transition_milestone_outbox_replay ... ok"),
         "the drive ran, not just compiled:\n{stdout}"
     );
-    db.cleanup().await;
 }
 
 /// The drive, compiled into the scratch crate

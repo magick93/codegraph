@@ -2915,8 +2915,9 @@ its owning design.
     main.rs (the binary re-declares the module tree), and the Cargo deps
     (`cmmn-core`/`cmmn-json`/`cmmn-engine` git @ 4482fed2 + the synchronous
     `postgres` client with chrono/uuid/serde_json support).
-- **Workers topology** emits nothing and WARNs once — the case plane is
-  monolith-only until epic #872 C6 routes the engine per deployment target.
+- **Workers topology** is a NAMED rejection since #878 (C6): the edge
+  cannot host the engine (durable state + timers, upstream CM5) and the
+  Durable Objects backend is deferred — see "Deployment projection" below.
 - **Domain keys.** A design that owns cases compiles against ONE domain
   list shared with its cases: every `.mox` takes the upstream gather's
   resolved key, matched by RESOLVED location (`DomainSource.resolved`), and a
@@ -2958,8 +2959,9 @@ its owning design.
   `updateTicket`'s body is outside the #662 subset). Generation-path tests
   run over a copy with those three resolved
   (`tests/case_runtime_support::patch_support_for_generation`); the golden,
-  ingest and hosting tests read the file verbatim. The epic #872 MVP (B6)
-  must close these.
+  ingest and hosting tests read the file verbatim. The epic #872 MVP gate
+  (B6, `case_mvp_compose_gate`) still runs over this copy — the three gaps
+  are recorded there, not closed (see "Deployment projection").
 - **Gates**: `cargo test -p codegraph --test case_runtime_tests` (13: the
   upstream-golden byte equality for both owned cases, the graph mirror incl.
   every B1 field, upsert, no case node for a case-less design, `.deploy`
@@ -3666,6 +3668,180 @@ roles / agent keys get actor types at all.
   HTTP); a live Postgres/HTTP gate for the Cedar plane; Cedar schema
   validation of the policy set (upstream emits `<Block>.cedarschema.json`;
   the gate evaluates schema-less).
+
+### Deployment projection, the timer worker, the MVP gate (issue #878, epic #872 C6)
+
+The case plane is projected onto the hosting component's `.deploy`
+TARGET (`codegraph-generate/src/cases/deploy.rs`, `project_cases`; the host
+is `resolve_case_hosts`, whose `CaseHost` now carries the `application` and
+the `.deploy` source):
+
+- **In-host targets.** `standalone`, `dockerCompose` and `kubernetes` run
+  the engine IN the hosting app process (runtime, dispatcher, event
+  consumer, timer worker). Which deployments a run projects onto is the
+  run's topology: a monolith run selects the hosting application's in-host
+  deployments (upstream `examples/support` declares kubernetes AND an edge
+  deployment — the monolith run takes kubernetes); a workers run is the
+  edge.
+- **The edge is a named rejection** (mirrors upstream CM5): a case hosted
+  only on `cloudflareWorkers`, or any case under the workers topology, fails
+  pre-generation naming the deployment and — when the profile maps
+  `<kind> -> cloudflare.durableObjects` — that the Durable Objects case
+  backend is DEFERRED; without the mapping it names the mapping it lacks.
+  (The pre-#878 workers WARN + silent non-emission is retired.)
+- **The case store** follows upstream rule 12: the hosting component's
+  effective `caseStore` (component baseline → profile `defaults` →
+  deployment `configure`, rule 8), else the effective `engine` of the
+  database component it `connects` to, else the run's `database_target`.
+  `postgres` is the only v1 store; `sqlite`, `d1` and `durableObjects` are
+  named refusals. A sqlite `database_target` refuses the case plane by name
+  WHATEVER the `.deploy` says (the generated app is a sqlite app: no pgmq,
+  no RLS) — `case_events_tests::a_sqlite_target_refuses_the_case_events_plane`
+  now asserts the validation failure; the generator's "no pgmq" check stays
+  as the defensive second line. Several distinct `dockerCompose` deployments
+  of the hosting application are a named refusal (one compose file per
+  app).
+- **Validation**: `ValidationPass::check_case_deployment` (check
+  `case_deployment`, Error, BOTH topologies — `cases::case_deployment_refusals`);
+  the generator refuses too for plan-less callers.
+- **`docker-compose.yml` + `Dockerfile`** (`cases/compose.rs`,
+  `templates/cases/{docker_compose,dockerfile}.tera`), emitted at the app
+  root ONLY for a `dockerCompose` deployment, plus a `.dockerignore`
+  (`target/`, `.env`, `.env.*`, `.graph-cache/`): the database component as
+  the Supabase Postgres image `public.ecr.aws/supabase/postgres:17.6.1.132`
+  (`POSTGRES_USER: supabase_admin`; port bound to `127.0.0.1` only; the
+  image ships `pgmq`, which the band's `CREATE EXTENSION` installs), the
+  hosting component as the app service (`build: .`, `BIND_ADDR` from the
+  component's `port` setting — default 3000 —, `MIGRATIONS_DIR`), `depends_on`
+  the healthy database. Secrets have NO defaults — `POSTGRES_PASSWORD`,
+  `APP_USER_PASSWORD` and `SUPABASE_JWT_SECRET` are `${…:?}`-required. The
+  app migrates as the owner (`DATABASE_URL`, `postgres`) and SERVES — the
+  case runtime included — through the NOBYPASSRLS `app_user` pool
+  (`APP_DATABASE_URL`). `.deploy` env values are YAML-escaped with `$`
+  doubled (no compose interpolation); a multi-line value or an invalid
+  name is WARNed and not emitted. The app applies the band itself at boot
+  (`platform._migrations`). The Dockerfile builds `rust:1.100.0-bookworm`
+  (tag confirmed on Docker Hub; pinned to `rust-toolchain.toml` by
+  `the_rust_image_follows_the_toolchain_pin` — a THIRD site to move on a
+  toolchain bump) into `debian:bookworm-slim`, running as a non-root
+  `app` user; path dependencies outside the app dir
+  (`dependency_strategy = "path"`) are not in the build context.
+- **The timer worker** (`src/cases/timers.rs` ← `templates/cases/timers.tera`,
+  `cases/timers.rs`): the timers are read from the LOWERED definitions
+  (`plan_items.*.kind.EventListener.Timer` — `.cmmn` has no timer syntax
+  upstream), `TIMERS` lists `(case, listener)`.
+  - **The due index** (`024300_case_timers.sql`, emitted only when a timer
+    exists): `platform.case_timer_due` — one row per ACTIVE instance with an
+    armed timer the System principal may fire, holding its earliest such
+    deadline (`next_due`, indexed) and a lease. Every case save refreshes it
+    INSIDE the save transaction (`PgCaseRepository::with_timer_index`,
+    attached by `CaseRuntime::repository`; `TimerIndex::refresh` upserts or
+    deletes; a case without timers issues no statement). Tenant RLS +
+    `app_user` grants. Instances started before a definition gained a
+    timer are not indexed until their next save (versioning, C9).
+  - **The lease** `platform.claim_case_timers(limit, lease_secs)` — the
+    worker's ONE cross-tenant read, `SECURITY DEFINER`, ids only, EXECUTE
+    revoked from PUBLIC/anon/authenticated/api_key and granted to app_user —
+    returns only `next_due <= now()` rows that are not leased, earliest
+    first, `FOR UPDATE SKIP LOCKED`, and leases them 60 s: no starvation by
+    never-saved instances, no double fire across replicas, a failing
+    instance retried after its lease while the rest proceed. A successful
+    fire's save re-indexes (and releases) the row.
+  - **Firing**: `timers::spawn` (in `server.rs`, beside the dispatcher and
+    the event consumer; `None` when no case carries a timer) polls every
+    `CASE_TIMER_POLL_SECS` (15 s); per leased instance, under its tenant's
+    scoped store, `CaseRuntime::fire_due_timers_on` asks
+    `CaseEngine::due_timers(now)`, checks `authz::authorize_system(
+    SystemAction::TimerFired, case, listener)` (`case_policies.cedar`
+    carries one `timer_fired` permit per collected listener —
+    `CaseCedarPlan.system_timers` — and nothing else, so a denied timer
+    stays armed and is never indexed), and applies `CaseAction::TimerFired`
+    through the EXECUTING store stamped `system:timer`/`timer_fired` (tasks
+    it activates launch through the outbox in the same CAS save). Each timer
+    is handled on its own: a failure is recorded (`TimerPass.failed`) and
+    its siblings still fire; a CAS conflict (`TimerPass.conflicted`) logs at
+    DEBUG and the next poll retries; repeated warnings (denied, failed,
+    poll errors) log on the first occurrence and then every 20th.
+    Repetition is the engine's. At most 16 fires per instance per pass.
+- **The MVP gate** `case_mvp_compose_gate` (ignored; CI
+  `test-ops-integration`, `just ops-case-mvp`): generates the support app
+  (`support.{mox,ddd,evt,actor,dmn,cmmn}` + the fixture `support.deploy`,
+  whose `local` deployment now targets `dockerCompose`), builds it, and
+  drives the five MVP steps over HTTP. **Compose mode** runs under `CI` (a
+  Docker daemon REQUIRED — none fails closed) or `CASE_MVP_COMPOSE=1`:
+  `docker compose up --wait db` on the GENERATED file (a unique project name
+  per run; `down -v` from a drop guard armed before the first `up`, so every
+  exit path tears down), the band applied over a scratch database inside it
+  (the shared GateDb recipe, cleaned up after), then `up --wait api` with a
+  gate override running the host-built binary in `ubuntu:24.04` (path deps
+  are outside the build context and a cold in-image release build does not
+  fit the lane). The override is sound only when the host glibc is not newer
+  than the image's (the ubuntu-24.04 runner), hence the mode choice;
+  everywhere else **local mode** runs the same drive against the app booted
+  on the host over a scratch Postgres with the pgmq stand-in. Both modes
+  serve through the `app_user` pool (`APP_DATABASE_URL`). **Disk (the
+  #842 ceiling)**: the case live gates that build (`case_events_runtime_tests`,
+  `case_timers_runtime_tests`, the MVP gate) call
+  `gate_reset::reclaim_build_cache_on_ci` once their result is decided —
+  before asserting, and the MVP gate also when the app build fails — and on
+  CI the compose teardown runs `down -v --rmi local` and removes the pulled
+  `ubuntu:24.04` image (the Supabase image stays: the job's service
+  container runs it); `case_outbox_runtime_tests` builds nothing. The ops
+  job logs `df -h /` before and after the case gates. The five steps: (1) `POST /support/ticket` then
+  `POST /cases/RefundDesk` seeding the ticket as the case file — the case
+  starts through the C2 start route because **no IR wires an entity create
+  to a case start** (upstream gap; `entry on ticket.create` is a CASE-FILE
+  create); (2) the Agent persona's worklist carries `ReviewTicket` (the
+  persona is an API key — bypass mode performs every role; JWT personas
+  need GoTrue); (3) claim/start/complete `ReviewTicket` → activate
+  `AssessRefund` (the dispatcher runs `raiseRefund`) → activate
+  `AssessAuthority` (dsntk: "approved at the desk" on file); (4) exactly
+  one `RefundApproved` for the case on `pgmq.q_events_refunds`; (5) every
+  history row carries an actor. Reclaims its build cache on CI.
+- **Recorded gaps (the MVP runs over the generation copy, not
+  `examples/support` verbatim)**: no entity-create → case-start trigger
+  (upstream); `raise(NewTicket)` cannot map the boundary (it omits the
+  required `refundCents`/`ticketNo`/`state` — the #767 contract refuses it
+  correctly); the `TicketSummary` projection selects the `Uuid` business id
+  as `String` and derives a boolean (#522/#768); `updateTicket`'s body loads
+  by a parameter (#662 subset); `raiseRefund` is abstract upstream (the copy
+  delegates it to `TicketRepository.save`); the `support.mox` ops' `expr`
+  bodies read a parameter (#517 subset — dropped for whole-app builds,
+  `case_runtime_support::drop_unlowerable_mox_ops`).
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::` (the
+  projection KATs in `cases::deploy` — in-host targets, the connected
+  database's engine, an explicit `caseStore`, the edge with and without the
+  Durable Objects mapping, kubernetes beside an edge, the no-binding store —
+  plus `cases::compose`, `cases::timers` and the `timer_fired` permit in
+  `cases::cedar`) · `cargo test -p codegraph --test case_deployment_tests`
+  (node-free, over the driver: the compose projection's files and content,
+  the inert timer worker + its server spawn, the upstream kubernetes+edge
+  shape, the edge-only rejection writing no tree, the sqlite and `d1`
+  store refusals) · `--test case_runtime_compile_tests` (the #551 pin,
+  extended: the emitted `timers.rs` compiles and `tests/fire_timers.rs`
+  drives it over a SYNTHESIZED timer-bearing `RefundDesk` — not due before
+  the deadline, fired as `system:timer` and cascading to a milestone after
+  it, a listener with no System permit denied and left armed, and one
+  failing timer not blocking its sibling) · `--test case_timers_runtime_tests
+  -- --ignored` (live, CI `test-ops-integration` + `just ops-case-timers`:
+  024300 applies and re-applies idempotently; `claim_case_timers` is
+  cross-tenant, due-only, earliest first and leased; EXECUTE revoked from
+  PUBLIC/anon/authenticated/api_key, granted to app_user; and — the scratch
+  drive `fixtures/case_runtime/timers_drive.rs` over a synthesized PT1S
+  `RefundDesk` — the start save indexes the instance, one `fire_once` fires
+  both permitted timers of two tenants, a second fires nothing, the denied
+  listener stays armed, the due rows are gone and the history is stamped
+  `system:timer`) · `--test case_mvp_compose_gate -- --ignored` (live).
+- **Re-pin**: `cases::tests::templates_render_the_pre_split_bytes` — module
+  (`pub mod timers;`, the `timer_index` field, its construction, and
+  `repository()` attaching it) and repository (the `timer_index` field +
+  `with_timer_index` + the in-save `refresh` call), each a pure insertion;
+  the 024000 pin is untouched.
+- **Deferred**: the Durable Objects case backend; sqlite/D1 case stores;
+  kubernetes manifests (the projection runs the engine in-host; no
+  manifest generator exists); indexing instances that predate a timer
+  (versioning, C9); doctor parity for the projection (doctor holds no
+  graph).
 
 ### Generated case scenario tests (issue #880, epic #872 C8)
 

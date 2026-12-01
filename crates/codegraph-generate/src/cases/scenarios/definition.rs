@@ -18,7 +18,10 @@ pub(super) enum ItemKind {
     Stage,
     Task,
     Milestone,
-    /// Event listeners and anything else (never a drive target).
+    /// A timer event listener (issue #878): fires on the clock (the timer
+    /// worker), never on a drive.
+    Timer,
+    /// Other event listeners and anything else (never a drive target).
     Other,
 }
 
@@ -126,6 +129,14 @@ fn parse_item(value: &Value) -> Item {
         ),
         Some(kind) if kind.contains_key("Task") => (ItemKind::Task, Vec::new()),
         Some(kind) if kind.contains_key("Milestone") => (ItemKind::Milestone, Vec::new()),
+        Some(kind)
+            if kind
+                .get("EventListener")
+                .and_then(|listener| listener.get("Timer"))
+                .is_some() =>
+        {
+            (ItemKind::Timer, Vec::new())
+        }
         _ => (ItemKind::Other, Vec::new()),
     };
     let required = match value

@@ -41,6 +41,8 @@
 
 pub mod authz;
 pub mod cedar;
+pub mod compose;
+pub mod deploy;
 pub mod events;
 pub mod executor;
 pub mod hosts;
@@ -51,6 +53,7 @@ pub mod routes;
 pub mod runtime;
 pub mod scenarios;
 pub mod spec;
+pub mod timers;
 
 use std::path::PathBuf;
 
@@ -62,6 +65,7 @@ use crate::error::Error;
 use crate::project_config::ProjectConfig;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 
+pub use deploy::{CaseDeployment, CaseProjection, project_cases};
 pub use events::{
     AggregateTrigger, CASE_EMISSIONS_QUEUE, CASE_EVENTS_QUEUE, CaseEmission, CaseEventPlan,
     case_event_refusals, case_events_module, plan_case_events, trigger_for_entity,
@@ -87,6 +91,20 @@ pub async fn case_cedar_refusal(db: &dyn GraphQuerier) -> Result<Option<String>,
         .await?
         .iter()
         .find_map(|model| model.cedar_refusal.clone()))
+}
+
+/// The case plane's deployment refusals (issue #878, epic #872 C6) — the
+/// `ValidationPass::check_case_deployment` source: a case hosted on
+/// `cloudflareWorkers` (or a workers run), or a case store other than
+/// postgres, is refused by name before any tree is written.
+pub async fn case_deployment_refusals(
+    db: &dyn GraphQuerier,
+    workers_topology: bool,
+    database_target: crate::db::dialect::DatabaseTarget,
+) -> Result<Vec<String>, GraphError> {
+    Ok(project_cases(db, workers_topology, database_target)
+        .await?
+        .refusals)
 }
 
 /// Whether the graph carries any owned case.
@@ -161,7 +179,9 @@ pub fn case_file_stem(name: &str) -> String {
 
 /// The embedded case runtime generator.
 pub struct CaseRuntimeGenerator {
-    /// The monolith app crate root (`src/` is appended internally).
+    /// The monolith app crate root (`docker-compose.yml` lands here).
+    root_dir: PathBuf,
+    /// The app's `src/` directory.
     src_dir: PathBuf,
     /// The generated `migrations/` directory.
     migrations_dir: PathBuf,
@@ -169,8 +189,9 @@ pub struct CaseRuntimeGenerator {
     hurl_dir: PathBuf,
     /// The generated app root (the scenario tests land under `tests/`).
     app_dir: PathBuf,
-    /// Whether the run targets the workers topology (the case plane is
-    /// monolith-only until epic #872 C6 routes the engine per target).
+    /// Whether the run targets the workers topology — the edge, a named
+    /// rejection of the case plane (issue #878: the Durable Objects backend
+    /// is deferred).
     workers_topology: bool,
 }
 
@@ -181,6 +202,7 @@ impl CaseRuntimeGenerator {
             migrations_dir: app_dir.join("migrations"),
             hurl_dir: app_dir.join("hurl"),
             src_dir: app_dir.join("src"),
+            root_dir: app_dir.clone(),
             app_dir,
             workers_topology,
         }
@@ -205,14 +227,15 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        if self.workers_topology {
-            eprintln!(
-                "Warning: case runtime — {} embedded case(s) are not emitted under the workers \
-                 topology; the case plane is monolith-only until the deployment projection \
-                 (epic #872 C6) routes the engine per target",
-                entries.len()
-            );
-            return Ok(Vec::new());
+        // The deployment projection (issue #878, epic #872 C6): the engine
+        // runs in-host on standalone/dockerCompose/kubernetes; the edge and a
+        // non-postgres case store are named refusals, surfaced pre-generation
+        // by `ValidationPass::check_case_deployment` — reaching one here
+        // means a plan-less caller skipped validation.
+        let projection =
+            project_cases(db, self.workers_topology, project.database.database_target).await?;
+        if let Some(refusal) = projection.refusals.first() {
+            return Err(Error::Config(format!("case deployment: {refusal}")));
         }
         // Executor wiring (issue #875): every service/decision task bound to
         // generated code. A refusal is surfaced pre-generation by
@@ -283,7 +306,15 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         let authz_plan = authz::case_authz_plan(db, project.api_key_authz(), &specs).await?;
         // Cedar case authorization (issue #877): the upstream actor-policy
         // sets + the case-action policies, evaluated by the generated gate.
-        let cedar_plan = cedar::case_cedar_plan(db, project.api_key_authz(), &specs, &plan).await?;
+        let mut cedar_plan =
+            cedar::case_cedar_plan(db, project.api_key_authz(), &specs, &plan).await?;
+        // The timer worker (issue #878): the System principal fires exactly
+        // the embedded timer listeners.
+        let case_timers = timers::collect_timers(&entries)?;
+        cedar_plan.system_timers = case_timers
+            .iter()
+            .map(|timer| (timer.case.clone(), timer.item.clone()))
+            .collect();
         if let Some(refusal) = &cedar_plan.refusal {
             return Err(Error::Config(format!("case authorization: {refusal}")));
         }
@@ -363,6 +394,32 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             path: self.migrations_dir.join(CASE_AUTHZ_MIGRATION_FILE),
             content: case_authz_migration(tera)?,
         });
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/timers.rs"),
+            content: timers::case_timers_module(tera, &case_timers)?,
+        });
+        if let Some(sql) = timers::case_timers_migration(tera, &case_timers)? {
+            files.push(GeneratedFile {
+                path: self.migrations_dir.join(timers::CASE_TIMERS_MIGRATION_FILE),
+                content: sql,
+            });
+        }
+        // The dockerCompose projection: emitted only for a `dockerCompose`
+        // deployment of the hosting component.
+        if let Some(deployment) = projection.compose() {
+            files.push(GeneratedFile {
+                path: self.root_dir.join(compose::COMPOSE_FILE),
+                content: compose::compose_file(tera, deployment, &project.identity.app_name)?,
+            });
+            files.push(GeneratedFile {
+                path: self.root_dir.join(compose::DOCKERFILE),
+                content: compose::dockerfile(tera, deployment, &project.identity.app_name)?,
+            });
+            files.push(GeneratedFile {
+                path: self.root_dir.join(compose::DOCKERIGNORE),
+                content: compose::dockerignore(),
+            });
+        }
         Ok(files)
     }
 }
@@ -498,6 +555,16 @@ mod tests {
     /// are both features' additions together (no line changed on either
     /// side); the 024000 migration pin is untouched — 024100 (events) and
     /// 024200 (authz) are each their own file.
+    ///
+    /// Re-pinned by issue #878 (epic #872 C6), module AND repository, each
+    /// a pure insertion: `mod.tera` declares `pub mod timers;`, the
+    /// `CaseRuntime.timer_index` field, its construction in `new`, and
+    /// `repository()` attaches it (`.with_timer_index`); `repository.tera`
+    /// gains the `timer_index` field, its `None` default, the
+    /// `with_timer_index` builder, and the in-save `index.refresh(...)`
+    /// call after `record_consumption`. The 024000 migration pin is
+    /// untouched; the due index and the worker's cross-tenant lease ship as
+    /// their own `024300_case_timers.sql`.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -538,7 +605,7 @@ mod tests {
     }
 
     const AUTHZ_MIGRATION_HASH: &str = "841949266ab3bd19";
-    const PRE_SPLIT_MODULE_HASH: &str = "422d7412fe283c3f";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "e33cc8b62893fa67";
+    const PRE_SPLIT_MODULE_HASH: &str = "4b54d41ceef89635";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "3e919640b4a1df45";
     const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

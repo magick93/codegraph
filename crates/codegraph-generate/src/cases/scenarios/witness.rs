@@ -120,6 +120,14 @@ impl Builder {
             for on_part in &sentry.on_parts {
                 match on_part {
                     OnPart::PlanItem { source, event } => {
+                        if definition.kind(source) == ItemKind::Timer {
+                            return Err(format!(
+                                "the on-part `{source}.{}` is a timer event listener — it \
+                                 fires on the clock (the generated timer worker, \
+                                 `cases::timers`), never on a scenario drive",
+                                lower(event)
+                            ));
+                        }
                         let derived = matches!(
                             (definition.kind(source), event.as_str()),
                             (ItemKind::Task, "Complete") | (ItemKind::Milestone, "Occur")

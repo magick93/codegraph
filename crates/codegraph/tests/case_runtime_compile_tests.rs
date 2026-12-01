@@ -174,6 +174,8 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         "outbox.rs",
         "decisions.rs",
         "events.rs",
+        // The timer worker (issue #878).
+        "timers.rs",
     ] {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
@@ -188,6 +190,7 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
             .unwrap();
         }
     }
+    case_runtime_support::synthesize_timers(&src.join("cases"), "PT1H");
     std::fs::write(
         src.join("cases/operations.rs"),
         r#"//! Scratch stub of the app-side operation seam (the emitted module calls
@@ -298,6 +301,12 @@ pub struct ApiKeyInfo {
     std::fs::copy(
         fixture_dir().join("launcher_tasks.rs"),
         root.path().join("tests/launcher_tasks.rs"),
+    )
+    .unwrap();
+    // The timer worker over the real engine + Cedar (issue #878).
+    std::fs::copy(
+        fixture_dir().join("fire_timers.rs"),
+        root.path().join("tests/fire_timers.rs"),
     )
     .unwrap();
     std::fs::write(root.path().join("tests/case_api.rs"), CASE_API_TEST).unwrap();
@@ -492,6 +501,12 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "a_users_own_api_key_is_the_same_principal ... ok",
         "a_launcher_exercise_is_checked_against_the_history ... ok",
         "a_history_that_moved_after_the_decision_answers_409 ... ok",
+        // The timer worker (issue #878).
+        "the_synthesized_timers_are_the_embedded_timer_table ... ok",
+        "a_timer_is_not_fired_before_its_deadline ... ok",
+        "a_due_timer_fires_as_the_system_principal_and_cascades ... ok",
+        "a_timer_without_a_system_permit_is_denied_and_stays_armed ... ok",
+        "one_failing_timer_does_not_block_its_sibling ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }

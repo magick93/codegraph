@@ -695,3 +695,48 @@ fn the_sweep_removes_only_an_unemitted_generated_file() {
     sweep_unemitted_case_scenarios(root.path(), &std::collections::HashSet::new());
     assert!(path.exists(), "a consumer file is never removed");
 }
+
+/// Issue #878: a timer event listener fires on the CLOCK (the generated
+/// timer worker, `cases::timers`), never on a scenario drive — a milestone
+/// entered on a timer's `occur` is omitted by a named, timer-specific
+/// reason, and the rest of the case still derives (support's own scenarios
+/// are unchanged beside the synthesized timer).
+#[test]
+fn a_timer_on_part_is_a_named_skip_and_the_rest_still_derives() {
+    let mut definition: serde_json::Value = serde_json::from_str(SUPPORT).unwrap();
+    let plan = &mut definition["plan_model"];
+    plan["plan_items"]["FollowUpTimer"] = serde_json::json!({
+        "id": "FollowUpTimer", "name": "FollowUpTimer",
+        "kind": {"EventListener": {"Timer": {"duration_iso": "PT1H"}}},
+        "entry_criteria": [], "exit_criteria": [], "control": null
+    });
+    plan["plan_items"]["FollowedUp"] = serde_json::json!({
+        "id": "FollowedUp", "name": "FollowedUp", "kind": {"Milestone": {}},
+        "entry_criteria": [{"id": "crit_FollowedUp_entry_0", "sentry_ref": "sentry_FollowedUp_entry_0"}],
+        "exit_criteria": [], "control": null
+    });
+    plan["sentries"]["sentry_FollowedUp_entry_0"] = serde_json::json!({
+        "id": "sentry_FollowedUp_entry_0",
+        "on_parts": [{"PlanItem": {"source": "FollowUpTimer", "event": "Occur"}}],
+        "if_part": null
+    });
+    for child in ["FollowUpTimer", "FollowedUp"] {
+        plan["plan_items"]["RefundDesk_plan"]["kind"]["Stage"]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::Value::String(child.to_string()));
+    }
+    let timed = case_scenarios("RefundDesk", &definition.to_string()).unwrap();
+    let plain = case_scenarios("RefundDesk", SUPPORT).unwrap();
+    assert_eq!(names(&timed), names(&plain), "the timer adds no scenario");
+    assert!(
+        timed
+            .skipped
+            .iter()
+            .any(|reason| reason.contains("FollowedUp")
+                && reason.contains("`FollowUpTimer.occur` is a timer event listener")
+                && reason.contains("timer worker")),
+        "{:?}",
+        timed.skipped
+    );
+}
