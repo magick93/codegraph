@@ -257,23 +257,19 @@ fn update_sql_guards_against_deleted_rows_when_auditable() {
     );
 }
 
-/// No marker is EVER invented for a tree the read plane calls non-auditable —
-/// even with a STALE policy field claiming `deleted_at` (a table without the
-/// column would 500 every request, the #784 posture carried to the CRUD
-/// plane). Append-only trees (`is_auditable = auditable && !append_only`)
+/// No marker is EVER invented for a tree the read plane calls non-auditable
+/// (a table without the column would 500 every request, the #784 posture
+/// carried to the CRUD plane). Append-only trees (`is_auditable = auditable && !append_only`)
 /// carry no audit columns at all: byte-absence of `deleted_at` across the
 /// whole file.
 #[test]
 fn non_auditable_and_append_only_sql_invents_no_marker() {
-    // Non-auditable WITH a stale policy field — the stale field must not
-    // resurrect the marker (RED before the fix: the policy field fed the
-    // writers directly).
-    let mut tree = customer(false);
+    // Non-auditable: the one lifecycle decision (#786) says no marker.
+    let tree = customer(false);
     let sql = render(&tree);
     assert!(
         !sql.contains("deleted_at"),
-        "a stale policy field must not invent soft-delete SQL on a \
-         non-auditable tree:\n{sql}"
+        "no soft-delete SQL may be invented on a non-auditable tree:\n{sql}"
     );
 
     // Append-only: no audit column exists on the table, so the whole file is

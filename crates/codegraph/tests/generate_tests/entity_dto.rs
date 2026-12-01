@@ -8,7 +8,7 @@ use codegraph::generate;
 use codegraph::generate::traits::EntityGenerator;
 use codegraph_core::mock::MockEngine;
 use codegraph_core::traits::GraphIngestor;
-use codegraph_core::types::{CodeList, EnumValue, PropertyNode};
+use codegraph_core::types::{CodeList, EnumValue};
 use codegraph_type_contracts::RefClassificationKind;
 use std::path::Path;
 
