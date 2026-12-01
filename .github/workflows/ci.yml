@@ -197,6 +197,15 @@ jobs:
         run: cargo test -p codegraph --test case_mvp_compose_gate -- --ignored --nocapture
       - name: Disk usage after the case gates
         run: df -h /
+      # The #842/#909 ceiling (PR #927): the case gates have run, so their
+      # test executables, the shared case scratch target, the compose gate's
+      # tree and the incremental cache are dead weight for every later step
+      # (each of which builds a full app). Nothing below reads them.
+      - name: Reclaim the case gates' build output
+        run: |
+          rm -rf target/debug/incremental target/case-mvp-gate "${TMPDIR:-/tmp}/case-runtime-compile-target"
+          rm -f target/debug/deps/case_*_tests-* target/debug/deps/case_mvp_compose_gate-*
+          df -h /
       - name: Worker wasm gate (issue #550)
         run: cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
       - name: Install hurl (service-ops live gates)
@@ -216,7 +225,16 @@ jobs:
         run: cargo test -p codegraph --test service_ops_hurl_gate -- --ignored --nocapture
       - name: Design-invariant live gate (issue #666 slices 4d+4e)
         run: cargo test -p codegraph --test ddd_invariants_live_gate -- --ignored --nocapture
+      - name: Disk usage before the boot-migration gate
+        run: df -h /
       - name: Boot-migration tracking gate (issue #756)
         run: cargo test -p codegraph --test boot_migration_tests -- --ignored --nocapture
+      # Its tests share ONE prepared app build (target/boot-migration-gate)
+      # across parallel tests, so no single test can drop it safely: the
+      # reclaim runs once the whole binary is done.
+      - name: Reclaim the boot-migration gate's builds
+        run: rm -rf target/boot-migration-gate target/debug/deps/boot_migration_tests-*
+      - name: Disk usage before the webhook dispatch gate
+        run: df -h /
       - name: Webhook dispatch pgmq statements resolve under the workers binding (issue #825)
         run: cargo test -p codegraph --test webhook_dispatch_pgmq_tests -- --ignored --nocapture

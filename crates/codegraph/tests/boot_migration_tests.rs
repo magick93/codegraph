@@ -1,5 +1,11 @@
 //! One migration tracking table — boot + ops band hand-off (issue #756).
 //!
+//! Disk (the CI ops lane's ceiling, #842/#909/PR #927): the ignored tests share
+//! ONE prepared app build under `target/boot-migration-gate`, and they run in
+//! parallel — no single test can drop it safely. The ops job reclaims it in
+//! the step right after this binary ("Reclaim the boot-migration gate's
+//! builds").
+//!
 //! The generated app's CLI-less boot runner (`has_admin_cli = false`) used to
 //! apply the always-generated SeaORM `migration` crate on every boot, tracking
 //! in `seaql_migrations`. The ops harness band recorded NOTHING, so a boot
