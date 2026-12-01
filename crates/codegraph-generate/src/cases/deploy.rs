@@ -127,6 +127,18 @@ pub fn project(
     database_target: DatabaseTarget,
 ) -> CaseProjection {
     let mut projection = CaseProjection::default();
+    if database_target == DatabaseTarget::Sqlite {
+        // The generated app IS a sqlite app (repository, no pgmq, no RLS):
+        // whatever a `.deploy` says, the case plane cannot run in it.
+        for case in cases {
+            projection.refusals.push(format!(
+                "case `{case}`: the run's `database_target` is `sqlite`, and the case plane \
+                 runs only in a postgres app (the v1 case store is `{SUPPORTED_CASE_STORE}`, \
+                 and its events ride pgmq) — target postgres"
+            ));
+        }
+        return projection;
+    }
     let default_store = match database_target {
         DatabaseTarget::Postgres => "postgres",
         DatabaseTarget::Sqlite => "sqlite",
@@ -284,6 +296,32 @@ pub fn project(
                 projection.deployments.push(entry);
             }
         }
+    }
+    // One generated `docker-compose.yml` per app: several distinct
+    // dockerCompose deployments would silently project onto the first, so
+    // they are refused by name.
+    let composes: Vec<&CaseDeployment> = projection
+        .deployments
+        .iter()
+        .filter(|deployment| deployment.target == DOCKER_COMPOSE)
+        .collect();
+    if composes.len() > 1 {
+        let names: Vec<String> = composes
+            .iter()
+            .map(|deployment| {
+                format!(
+                    "`{}` (component `{}`)",
+                    deployment.deployment, deployment.component
+                )
+            })
+            .collect();
+        projection.refusals.push(format!(
+            "the case plane projects onto {} `{DOCKER_COMPOSE}` deployments ({}) — the app emits \
+             ONE docker-compose.yml; keep one dockerCompose deployment of the hosting \
+             application",
+            composes.len(),
+            names.join(", ")
+        ));
     }
     projection
 }
@@ -617,6 +655,47 @@ mod tests {
     }
 
     #[test]
+    fn several_compose_deployments_are_refused_by_name() {
+        let models = [model(
+            vec![
+                profile("one", DOCKER_COMPOSE, &[("db.engine", "postgres")], &[]),
+                profile(
+                    "two",
+                    DOCKER_COMPOSE,
+                    &[("db.engine", "postgres"), ("api.port", "x")],
+                    &[],
+                ),
+            ],
+            &[],
+        )];
+        let projection = run(&models, false, DatabaseTarget::Postgres);
+        assert_eq!(projection.refusals.len(), 1, "{:?}", projection.refusals);
+        assert!(projection.refusals[0].contains("`oneLive`"));
+        assert!(projection.refusals[0].contains("`twoLive`"));
+        assert!(projection.refusals[0].contains("ONE docker-compose.yml"));
+    }
+
+    #[test]
+    fn a_sqlite_run_refuses_the_case_plane_whatever_the_deploy_says() {
+        // `.deploy` says postgres; the run's database target is sqlite — the
+        // generated app (repository, pgmq, RLS) is a sqlite app, so the
+        // case plane is refused by name.
+        let models = [model(
+            vec![profile(
+                "local",
+                "dockerCompose",
+                &[("db.engine", "postgres")],
+                &[],
+            )],
+            &[],
+        )];
+        let projection = run(&models, false, DatabaseTarget::Sqlite);
+        assert_eq!(projection.refusals.len(), 1, "{:?}", projection.refusals);
+        assert!(projection.refusals[0].contains("database_target` is `sqlite`"));
+        assert!(projection.deployments.is_empty());
+    }
+
+    #[test]
     fn without_a_deploy_binding_the_store_follows_the_database_target() {
         let none = BTreeMap::new();
         let cases = ["RefundDesk".to_string()];
@@ -626,7 +705,7 @@ mod tests {
                 .is_empty()
         );
         let sqlite = project(&cases, &none, &[], false, DatabaseTarget::Sqlite);
-        assert!(sqlite.refusals[0].contains("`sqlite` (from the run's `database_target`)"));
+        assert!(sqlite.refusals[0].contains("`database_target` is `sqlite`"));
         let workers = project(&cases, &none, &[], true, DatabaseTarget::Postgres);
         assert!(workers.refusals[0].contains("workers topology"));
     }

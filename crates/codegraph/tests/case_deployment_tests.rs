@@ -276,35 +276,33 @@ async fn an_edge_only_deployment_is_a_named_rejection() {
 /// decides it: a sqlite target is a named refusal of the case store.
 #[tokio::test]
 async fn a_sqlite_case_store_is_a_named_refusal() {
-    let root = tempfile::tempdir().unwrap();
-    copy_fixture(root.path());
-    let profiles = root.path().join("profiles.toml");
-    let source = std::fs::read_to_string(&profiles).unwrap();
-    std::fs::write(
-        &profiles,
-        source.replace(
-            "database_target = \"postgres\"",
-            "database_target = \"sqlite\"",
-        ),
-    )
-    .unwrap();
-    let error = run(root.path(), false).await.expect_err("sqlite refuses");
-    assert!(error.contains("Validation"), "{error}");
-    let error = deployment_refusals(
-        root.path(),
-        false,
-        codegraph_generate::db::dialect::DatabaseTarget::Sqlite,
-    )
-    .await
-    .join("\n");
-    assert!(
-        error.contains("stores its instances in `sqlite`"),
-        "{error}"
-    );
-    assert!(
-        error.contains("the v1 case store is `postgres` only"),
-        "{error}"
-    );
+    // Both with no `.deploy` and with one that says postgres: a sqlite run
+    // is a sqlite app, so the case plane is refused whatever `.deploy` says.
+    for deploy in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        copy_fixture(root.path());
+        let profiles = root.path().join("profiles.toml");
+        let source = std::fs::read_to_string(&profiles).unwrap();
+        std::fs::write(
+            &profiles,
+            source.replace(
+                "database_target = \"postgres\"",
+                "database_target = \"sqlite\"",
+            ),
+        )
+        .unwrap();
+        let error = run(root.path(), deploy).await.expect_err("sqlite refuses");
+        assert!(error.contains("Validation"), "{error}");
+        let error = deployment_refusals(
+            root.path(),
+            deploy,
+            codegraph_generate::db::dialect::DatabaseTarget::Sqlite,
+        )
+        .await
+        .join("\n");
+        assert!(error.contains("case `RefundDesk`"), "{error}");
+        assert!(error.contains("`database_target` is `sqlite`"), "{error}");
+    }
 }
 
 /// A `caseStore` setting other than postgres — here `sqlite`, which

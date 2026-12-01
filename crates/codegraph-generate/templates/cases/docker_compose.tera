@@ -10,7 +10,13 @@
 # migration band's `CREATE EXTENSION pgmq` installs it); the app applies the
 # whole generated migration band itself at boot (`platform._migrations`).
 #
-#   SUPABASE_JWT_SECRET=<secret> docker compose up --build
+# Required environment (no defaults — nothing secret is baked in):
+#   POSTGRES_PASSWORD    the database superuser/owner password
+#   APP_USER_PASSWORD    the `app_user` password the migration band created
+#                        (the serving pool: NOBYPASSRLS, so tenant RLS binds)
+#   SUPABASE_JWT_SECRET  the JWT secret the auth middleware verifies with
+#
+#   POSTGRES_PASSWORD=… APP_USER_PASSWORD=… SUPABASE_JWT_SECRET=… docker compose up --build
 name: {{ project_name }}
 
 services:
@@ -20,9 +26,10 @@ services:
       # The image's bootstrap runs as supabase_admin; the app connects as
       # postgres (the role the image creates beside it).
       POSTGRES_USER: supabase_admin
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     ports:
-      - "${DB_PORT:-54329}:5432"
+      # Loopback only: the database is never exposed beyond this host.
+      - "127.0.0.1:${DB_PORT:-54329}:5432"
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
       interval: 5s
@@ -40,7 +47,10 @@ services:
       {{ db_service }}:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@{{ db_service }}:5432/postgres
+      # The owner connection runs the boot migrations; the app SERVES (and
+      # the case runtime stores) through the NOBYPASSRLS app_user pool.
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@{{ db_service }}:5432/postgres
+      APP_DATABASE_URL: postgres://app_user:${APP_USER_PASSWORD:?set APP_USER_PASSWORD}@{{ db_service }}:5432/postgres
       MIGRATIONS_DIR: /app/migrations
       BIND_ADDR: 0.0.0.0:{{ port }}
       SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:?set SUPABASE_JWT_SECRET}

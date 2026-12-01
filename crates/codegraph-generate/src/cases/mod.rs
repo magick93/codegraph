@@ -393,6 +393,10 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 path: self.root_dir.join(compose::DOCKERFILE),
                 content: compose::dockerfile(tera, deployment, &project.identity.app_name)?,
             });
+            files.push(GeneratedFile {
+                path: self.root_dir.join(compose::DOCKERIGNORE),
+                content: compose::dockerignore(),
+            });
         }
         Ok(files)
     }
