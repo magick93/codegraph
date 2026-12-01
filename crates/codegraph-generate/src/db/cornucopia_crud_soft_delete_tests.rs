@@ -40,11 +40,6 @@ fn tree(entity: &str, table: &str, columns: Vec<TreeColumn>, is_auditable: bool)
         has_embeddings: false,
         fts_language: "english".to_string(),
         is_auditable,
-        soft_delete_visibility: "exclude_by_default".to_string(),
-        soft_delete_column: None,
-        soft_delete_cascade: "restrict".to_string(),
-        track_updated_user: false,
-        track_deleted_user: false,
         append_only: false,
         filter_fields: vec![],
         nested_filter_fields: vec![],
@@ -274,7 +269,6 @@ fn non_auditable_and_append_only_sql_invents_no_marker() {
     // resurrect the marker (RED before the fix: the policy field fed the
     // writers directly).
     let mut tree = customer(false);
-    tree.soft_delete_column = Some("deleted_at".to_string());
     let sql = render(&tree);
     assert!(
         !sql.contains("deleted_at"),
@@ -287,7 +281,6 @@ fn non_auditable_and_append_only_sql_invents_no_marker() {
     // no update path, issue #284).
     let mut append_only = customer(false);
     append_only.append_only = true;
-    append_only.soft_delete_column = Some("deleted_at".to_string());
     let sql = render(&append_only);
     assert!(!sql.contains("deleted_at"), "{sql}");
     assert!(!sql.contains("--! update_customer"), "{sql}");

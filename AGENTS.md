@@ -7482,7 +7482,6 @@ Defined at `crates/codegraph-core/src/types/persistence.rs`:
 | `PersistenceColumnRole` | Semantic role: Data, PrimaryKey, TenantScope, SoftDeleteMarker, AuditTimestamp, AuditUser, AuditFlag, ForeignKey, HierarchyParent |
 | `PersistenceChildTable` | Child table from a ValueObject property: table_name, struct_name, parent_fk, columns |
 | `PersistenceEntityRelation` | Relationship: name, relation_type, related_entity, from/to_column, is_self_ref |
-| `PersistencePolicies` | Policy effects translated to ORM-agnostic form: SoftDeleteEffect, TenantIsolationEffect, RowSecurityEffect, AuditEffect, RetentionEffect |
 
 ### build_persistence_entity() builder
 
@@ -7505,18 +7504,32 @@ of truth for extracting entity structure + policies from the graph. Both
 | `crates/codegraph-generate/src/project_config.rs` | `ProjectConfig` — Rust fields composed from `#[serde(flatten)]` sub-configs (`identity`/`paths`/`database`/`deployment`/`codegen`/`cargo`/`integration`/`atproto`/`ux`); the serialized Tera map stays flat + generator dispatch in `registry.rs` |
 | `profiles.toml` | `persistence_provider` feature flag |
 
-### Policy-aware query generation
+### Persistence lifecycle: one source (issue #786)
 
-Both SeaORM and Cornucopia backends consume the same `PersistencePolicies`
-struct built from `PolicyNode` graph data. Policy effects drive:
+The policy plane (`PolicyNode`: SoftDelete / TenantIsolation / Audit /
+RowSecurity / Retention) had no production producer since #415, so it was
+retired. That covers the trait methods, the Grafeo/Mock/Caching impls,
+`PersistencePolicies`, and the dead `EntityTree.soft_delete_*`/`track_*`
+fields. ONE resolver now decides an entity's lifecycle:
+`codegraph_generate::lifecycle::EntityLifecycle`.
 
-| Policy | SeaORM effect | Cornucopia SQL effect |
-|--------|--------------|----------------------|
-| `SoftDelete` | `Entity::active()` / `including_deleted()` scopes | `WHERE deleted_at IS NULL` in SELECT, `UPDATE SET deleted_at = NOW()` for delete |
-| `TenantIsolation` | `platform_organization_id` FK column + RLS session vars | `WHERE tenant_column = :tenant_id` on every query |
-| `RowSecurity` | RLS template with `RowSecurityPolicy` | Inline `USING`/`CHECK` expressions (future) |
-| `Audit` | `created_at`, `updated_at`, `updated_by`, `deleted_by` columns | Same columns in RETURNING clauses + trigger queries |
-| `Retention` | Column + archive strategy | Time-partitioned WHERE clauses (future) |
+- **append-only** = the explicit `append_only` flag, or effective operations
+  (design override included) with neither `update` nor `delete` (#284).
+- **auditable** = the `.ddd` design's `flags.auditable` when a design exists,
+  else the domain's `auditable` (default ON), AND NOT append-only.
+- **`soft_delete_marker()`** = `deleted_at` exactly when auditable.
+- **`is_global_entity`** = the ONE tenancy stub. Every table is tenant-scoped
+  today.
+
+Every plane reads it. The DDL, the SeaORM entity, the cornucopia persistence
+IR, the repository trait and impl, the query plane, the handler
+(`resolve_is_auditable`), `workflow_action`, `ux/sort`, the media gate (#699),
+and `include_soft_delete_marker` (#784/#788) all agree by construction. The
+design flag now reaches the DDL. Decision record + consumer map:
+`docs/tdd/786-persistence-lifecycle-single-source.tdd.md`. Gate:
+`cargo test -p codegraph --test lifecycle_agreement_tests`, plus the
+`lifecycle::tests` KATs. Upstream lifecycle DSL (pherolang#371) would become
+an INPUT of the same resolver.
 
 ### Cornucopia CRUD soft-delete parity (issue #788)
 

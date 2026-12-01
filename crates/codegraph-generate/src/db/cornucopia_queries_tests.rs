@@ -56,11 +56,6 @@ fn tree(
         has_embeddings: false,
         fts_language: "english".to_string(),
         is_auditable,
-        soft_delete_visibility: "exclude_by_default".to_string(),
-        soft_delete_column: soft_delete.map(str::to_string),
-        soft_delete_cascade: "restrict".to_string(),
-        track_updated_user: false,
-        track_deleted_user: false,
         append_only,
         filter_fields: vec![],
         nested_filter_fields: vec![],
@@ -514,7 +509,6 @@ fn include_sql_marker_follows_the_auditable_decision_not_the_policy_field() {
     // A stale policy field over a non-auditable tree must NOT resurrect the
     // marker (explicit `auditable = false` — the DDL gives no column).
     auditable.is_auditable = false;
-    auditable.soft_delete_column = Some("deleted_at".to_string());
     let sql = render_include_sql(&worker(), &facts("person", "person_id", &auditable, &pg));
     assert!(
         !sql.contains("IS NULL"),

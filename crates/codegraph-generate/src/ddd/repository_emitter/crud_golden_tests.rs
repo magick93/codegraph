@@ -389,11 +389,6 @@ fn tree(entity: &str, table: &str) -> EntityTree {
         has_embeddings: false,
         fts_language: "english".to_string(),
         is_auditable: false,
-        soft_delete_visibility: "exclude_by_default".to_string(),
-        soft_delete_column: None,
-        soft_delete_cascade: "restrict".to_string(),
-        track_updated_user: false,
-        track_deleted_user: false,
         append_only: false,
         filter_fields: Vec::new(),
         nested_filter_fields: Vec::new(),
@@ -712,7 +707,6 @@ fn cases() -> Vec<(&'static str, EntityTree)> {
 
     let mut flat_audit = tree("FlatAudit", "flat_audit");
     flat_audit.is_auditable = true;
-    flat_audit.soft_delete_column = Some("deleted_at".to_string());
 
     // Auditable AND append-only: `include_deleted` is still a parameter,
     // but the soft-delete filter block does not render.

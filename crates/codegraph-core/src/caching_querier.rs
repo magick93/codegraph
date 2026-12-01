@@ -14,10 +14,10 @@ use crate::types::{
     HttpEndpointNode, IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode,
     ModuleDefinitionNode, MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode,
     NamespaceImport, NamespaceNode, NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate,
-    PermissionNode, Permit, PipelineNode, PolicyNode, PropertyNode, RegulatoryNode,
-    RegulatoryRefRecord, RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord,
-    SchemaClassificationData, SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode,
-    ViewComponentNode, ViewContainerNode, ref_target_candidate_title,
+    PermissionNode, Permit, PipelineNode, PropertyNode, RegulatoryNode, RegulatoryRefRecord,
+    RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord, SchemaClassificationData,
+    SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode,
+    ViewContainerNode, ref_target_candidate_title,
 };
 
 /// Cached codelist-for-property value: `Option<(CodeList, render_as)>`.
@@ -89,9 +89,7 @@ pub struct CachingQuerier<'a> {
     pipeline_for_endpoint_cache: RwLock<HashMap<String, Option<PipelineNode>>>,
     api_resources_cache: RwLock<Option<Vec<ApiResourceNode>>>,
     api_operations_cache: RwLock<HashMap<String, Vec<ApiOperationNode>>>,
-    policies_cache: RwLock<HashMap<String, Vec<PolicyNode>>>,
     relationships_cache: RwLock<HashMap<String, Vec<RelationshipNode>>>,
-    all_policies_cache: RwLock<Option<Vec<PolicyNode>>>,
     all_relationships_cache: RwLock<Option<Vec<RelationshipNode>>>,
     ddd_models_cache: RwLock<Option<Vec<DddModelGraph>>>,
     evt_models_cache: RwLock<Option<Vec<EvtModelGraph>>>,
@@ -149,9 +147,7 @@ impl<'a> CachingQuerier<'a> {
             pipeline_for_endpoint_cache: RwLock::new(HashMap::new()),
             api_resources_cache: RwLock::new(None),
             api_operations_cache: RwLock::new(HashMap::new()),
-            policies_cache: RwLock::new(HashMap::new()),
             relationships_cache: RwLock::new(HashMap::new()),
-            all_policies_cache: RwLock::new(None),
             all_relationships_cache: RwLock::new(None),
             ddd_models_cache: RwLock::new(None),
             evt_models_cache: RwLock::new(None),
@@ -285,12 +281,6 @@ impl<'a> CachingQuerier<'a> {
             for (tgt, sources) in rev_map {
                 cache.insert(tgt, sources);
             }
-        }
-
-        // 6. Bulk-load all policies
-        {
-            let policies = self.inner.list_all_policies().await?;
-            *self.all_policies_cache.write().unwrap() = Some(policies);
         }
 
         // 7. Bulk-load all relationships
@@ -1000,26 +990,6 @@ impl GraphQuerier for CachingQuerier<'_> {
 
     // ── Persistence metamodel queries ──────────────────────────────────
 
-    async fn get_policies_for_schema(
-        &self,
-        schema_title: &str,
-    ) -> Result<Vec<PolicyNode>, GraphError> {
-        {
-            let cache = self.policies_cache.read().unwrap();
-            if let Some(policies) = cache.get(schema_title) {
-                cache_record("get_policies_for_schema", true);
-                return Ok(policies.clone());
-            }
-        }
-        cache_record("get_policies_for_schema", false);
-        let policies = self.inner.get_policies_for_schema(schema_title).await?;
-        self.policies_cache
-            .write()
-            .unwrap()
-            .insert(schema_title.to_string(), policies.clone());
-        Ok(policies)
-    }
-
     async fn get_relationships_for_schema(
         &self,
         schema_title: &str,
@@ -1048,20 +1018,6 @@ impl GraphQuerier for CachingQuerier<'_> {
         name: &str,
     ) -> Result<Option<RelationshipNode>, GraphError> {
         self.inner.get_relationship_by_name(name).await
-    }
-
-    async fn list_all_policies(&self) -> Result<Vec<PolicyNode>, GraphError> {
-        {
-            let cache = self.all_policies_cache.read().unwrap();
-            if let Some(policies) = cache.as_ref() {
-                cache_record("list_all_policies", true);
-                return Ok(policies.clone());
-            }
-        }
-        cache_record("list_all_policies", false);
-        let policies = self.inner.list_all_policies().await?;
-        *self.all_policies_cache.write().unwrap() = Some(policies.clone());
-        Ok(policies)
     }
 
     async fn list_all_relationships(&self) -> Result<Vec<RelationshipNode>, GraphError> {
@@ -1294,12 +1250,12 @@ mod cache_stats_tests {
             let _ = querier.get_ddd_models().await.unwrap();
             let _ = querier.get_evt_models().await.unwrap();
             let _ = querier.get_ddd_models().await.unwrap();
-            let _ = querier.list_all_policies().await.unwrap();
+            let _ = querier.list_all_relationships().await.unwrap();
 
             let snapshot = cache_stats_snapshot();
             assert_eq!(snapshot.get("get_ddd_models"), Some(&(1, 1)));
             assert_eq!(snapshot.get("get_evt_models"), Some(&(0, 1)));
-            assert_eq!(snapshot.get("list_all_policies"), Some(&(0, 1)));
+            assert_eq!(snapshot.get("list_all_relationships"), Some(&(0, 1)));
         });
     }
 
