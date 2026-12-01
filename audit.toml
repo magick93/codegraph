@@ -1,0 +1,6 @@
+# cargo-audit configuration (CI runs bare `cargo audit`).
+[advisories]
+# No ignores. RUSTSEC-2026-0459 (libsqlite3-sys < 0.39, resolved through
+# sqlx-sqlite) cleared with the dependency sweep: the lock now carries
+# libsqlite3-sys 0.40.
+ignore = []
