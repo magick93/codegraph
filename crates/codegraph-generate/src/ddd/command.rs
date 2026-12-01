@@ -40,6 +40,11 @@ pub struct CommandContext {
     /// flag is off or the entity owns no publishable events — byte-identical.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub producer: Option<ProducerCommandContext>,
+    /// The case aggregate-trigger block (issue #876): pre-rendered, inside
+    /// the update transaction before commit. `None` when no case-file item
+    /// holds this aggregate by identity — byte-identical.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub case_trigger: Option<String>,
 }
 
 /// The pre-rendered publishing snippet set for one entity's command module.
@@ -193,6 +198,10 @@ impl EntityGenerator for CommandGenerator {
             })
         };
 
+        let has_update = operations.contains(&"update".to_string());
+        let case_trigger =
+            case_trigger_block(db, config, project, schema_title, has_update).await?;
+
         let ctx = CommandContext {
             has_create: operations.contains(&"create".to_string()),
             has_update: operations.contains(&"update".to_string()),
@@ -208,6 +217,7 @@ impl EntityGenerator for CommandGenerator {
             domain: domain.clone(),
             operations,
             producer,
+            case_trigger,
         };
 
         let content = render_template_with_project(tera, "ddd/command.tera", &ctx, project)?;
@@ -222,6 +232,45 @@ impl EntityGenerator for CommandGenerator {
             content,
         }])
     }
+}
+
+/// The case aggregate-trigger block of an entity a case-file item holds by
+/// identity (issue #876). The case plane is monolith-only (epic #872 C6) and
+/// its enqueue rides the SeaORM transaction; a cornucopia monolith gets a
+/// named warning instead of a silent gap.
+async fn case_trigger_block(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    project: &ProjectConfig,
+    schema_title: &str,
+    has_update: bool,
+) -> Result<Option<String>> {
+    if !has_update
+        || project.deployment.deployment_topology == crate::profile::DeploymentTopology::Workers
+    {
+        return Ok(None);
+    }
+    let Some(trigger) = crate::cases::trigger_for_entity(db, config, schema_title).await? else {
+        return Ok(None);
+    };
+    if project.database.persistence_provider == crate::profile::PersistenceProvider::Cornucopia {
+        eprintln!(
+            "warning: case events: `{}` is held by identity by case-file item(s) {}, but the \
+             aggregate trigger is not generated for the cornucopia provider — its saves do not \
+             update the case",
+            trigger.aggregate,
+            trigger
+                .items
+                .iter()
+                .map(|item| format!("{}.{}", item.case, item.item))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        return Ok(None);
+    }
+    Ok(Some(crate::cases::events::render_trigger_block(
+        &trigger.aggregate,
+    )))
 }
 
 /// Whether the crate carrying this entity's command module also carries the

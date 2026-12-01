@@ -1,0 +1,382 @@
+//! Case lifecycle + events (issue #876, epic #872 C4) — node-free pins.
+//!
+//! The real `driver::run` over the case-runtime fixture (with the events
+//! copy: `TicketSettled` emits `TicketResolved`) and the emitted planes:
+//!
+//! - the aggregate trigger — the `Ticket`/`Borrower` command planes (held by
+//!   identity by `RefundDesk.ticket` / `CommercialLoan.borrower`) enqueue
+//!   every update on `case_runtime_events` INSIDE the update transaction, before
+//!   commit; an entity no case holds keeps its command plane untouched;
+//! - the consumer + emission tables in `src/cases/events.rs`, the
+//!   in-save publish call in the store, the server spawn, the migration's
+//!   queues + ledger, and the typed `pgmq.delete` (#825);
+//! - `.evt` channel resolution: with `support.evt` ingested, an emission
+//!   publishes to its channels' queues instead of the case fallback queue;
+//! - the upstream gaps: a domain-event on-part (`GenerateError::
+//!   LifecycleOnPart`) and a bare `.evt` event on-part (`EventOnPart`) are
+//!   hard, named errors — never a codegraph-side lowering.
+//!
+//! The runtime half (aggregate save → milestone → outbox message, replay
+//! idempotency) is the ignored `case_events_runtime_tests`.
+
+use std::path::{Path, PathBuf};
+
+mod case_runtime_support;
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")
+}
+
+fn copy_fixture(root: &Path) {
+    for file in [
+        "lending.mox",
+        "lending.ddd",
+        "lending.evt",
+        "lending.actor",
+        "lending.cmmn",
+        "support.mox",
+        "support.ddd",
+        "support.evt",
+        "support.actor",
+        "support.dmn",
+        "support.cmmn",
+        "support.deploy",
+        "domains.toml",
+        "profiles.toml",
+    ] {
+        std::fs::copy(fixture_dir().join(file), root.join(file)).unwrap();
+    }
+    std::fs::create_dir_all(root.join("tables")).unwrap();
+    std::fs::copy(
+        fixture_dir().join("tables/refund-authority.md"),
+        root.join("tables/refund-authority.md"),
+    )
+    .unwrap();
+    case_runtime_support::patch_support_for_generation(root);
+    case_runtime_support::patch_support_for_events(root);
+}
+
+async fn run(root: &Path, evt_files: &[PathBuf]) -> Result<PathBuf, String> {
+    let output = root.join("out");
+    let mox_files = vec![root.join("lending.mox"), root.join("support.mox")];
+    let ddd_files = vec![root.join("lending.ddd"), root.join("support.ddd")];
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        integration_manifests: &[],
+        schemas: None,
+        classifier: None,
+        config_path: &root.join("domains.toml"),
+        output: &output,
+        extension_points_path: None,
+        profile_name: "default",
+        variant: None,
+        profiles_config_path: Some(root.join("profiles.toml")),
+        no_post_gen: true,
+        template_dir: &[],
+        ifml_files: &[],
+        openapi_files: &[],
+        mox_files: &mox_files,
+        rosetta_files: &[],
+        ddd_files: &ddd_files,
+        evt_files,
+        deploy_files: &[],
+        ifml_framework: &[],
+        ifml_components: None,
+        ifml_design_system: None,
+        ux_rules: None,
+        codegraph_rev: None,
+        check: false,
+    })
+    .await
+    .map(|_| output)
+    .map_err(|error| format!("{error:?}"))
+}
+
+fn find(output: &Path, suffix: &str) -> Option<PathBuf> {
+    let mut stack = vec![output.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.to_string_lossy().ends_with(suffix) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn read(output: &Path, suffix: &str) -> String {
+    let path = find(output, suffix)
+        .unwrap_or_else(|| panic!("no emitted `{suffix}` under {}", output.display()));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+#[tokio::test]
+async fn aggregate_triggers_and_emissions_are_generated() {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture(root.path());
+    let output = run(root.path(), &[])
+        .await
+        .expect("the events fixture generates");
+
+    // The trigger rides the update transaction: after the write, before
+    // commit (the outbox), re-reading the saved record.
+    let ticket = read(&output, "domain/support/ticket/command.rs");
+    let trigger = ticket
+        .find("crate::cases::events::aggregate_change_sql(\"Ticket\", id, organization_id")
+        .expect("the Ticket command plane enqueues its saves");
+    let write = ticket.find("self.repo.update(&tx, id, cmd)").unwrap();
+    let commit = ticket[trigger..]
+        .find("tx.commit().await?;")
+        .map(|offset| trigger + offset)
+        .expect("a commit follows the trigger");
+    assert!(
+        write < trigger && trigger < commit,
+        "write → trigger → commit"
+    );
+    assert!(ticket.contains("sea_orm::ConnectionTrait::execute_raw("));
+    assert_eq!(ticket.matches("aggregate_change_sql(").count(), 1);
+    // No payload rides the message: the consumer re-reads the record.
+    assert!(!ticket[write..commit].contains("serde_json::to_value"));
+    let borrower = read(&output, "domain/lending/borrower/command.rs");
+    assert!(borrower.contains("aggregate_change_sql(\"Borrower\""));
+
+    let events = read(&output, "src/cases/events.rs");
+    assert!(events.contains("aggregate: \"Ticket\""));
+    // The internal queue cannot collide with an `events_*` domain/channel
+    // queue.
+    assert!(events.contains("pub const EVENTS_QUEUE: &str = \"case_runtime_events\";"));
+    assert!(events.contains("pub const DLQ: &str = \"case_runtime_events_dlq\";"));
+    // The re-read row projects through `resolve_field`: the scalar
+    // `refers User assignee` is its `assignee_id` column read back as the
+    // model's `assignee`.
+    assert!(events.contains("schema: \"support\",\n        table: \"ticket\","));
+    assert!(
+        events.contains("(\"assignee_id\", \"assignee\"),"),
+        "{events}"
+    );
+    assert!(events.contains("(\"refund_cents\", \"refundCents\"),"));
+    // Only ACTIVE cases are targets; the ledger + version marker ride the
+    // case save; the budget dead-letters.
+    assert!(events.contains("AND i.case_state = 'Active'"));
+    assert!(events.contains("ON CONFLICT (msg_id, consumer) DO NOTHING"));
+    assert!(events.contains("WHERE platform.case_file_version.version < EXCLUDED.version"));
+    assert!(
+        events
+            .contains("tx.execute(\"SELECT pgmq.send($1::text, $2::jsonb)\", &[&DLQ, &envelope])")
+    );
+    assert!(events.contains("case: \"RefundDesk\",\n                item: \"ticket\""));
+    assert!(events.contains("aggregate: \"Borrower\""));
+    // No `.evt` ingested: every emission falls back to the case queue.
+    assert!(events.contains(
+        "milestone: Some(\"TicketSettled\"),\n        event: \"TicketResolved\",\n        version: None,\n        queues: &[(None, \"case_emissions\"), ],"
+    ));
+    assert!(
+        events.contains("milestone: Some(\"RefundSettled\"),\n        event: \"RefundApproved\"")
+    );
+    assert!(events.contains("milestone: None,\n        event: \"TicketResolved\""));
+    // The typed delete (#825) and the (msg_id, instance) ledger.
+    assert!(events.contains("SELECT pgmq.delete($1::text, $2::bigint)"));
+    assert!(!events.contains("pgmq.delete($1, $2)"));
+    assert!(events.contains("INSERT INTO platform.event_consumption"));
+    assert!(events.contains("format!(\"{EVENTS_QUEUE}:{}\", target.instance)"));
+    assert!(events.contains("actor: format!(\"system:event:{}\", change.aggregate)"));
+    assert_eq!(
+        events.matches("fn apply_as_system(").count(),
+        1,
+        "one system-session call site"
+    );
+    // The Cedar gate (#877) admits the update BEFORE anything is loaded or
+    // applied, and a denial is permanent: the message dead-letters with the
+    // reason instead of retrying or applying.
+    let site = events.find("fn apply_as_system(").unwrap();
+    let gate = events[site..]
+        .find("super::authz::SystemAction::CaseFileUpdate")
+        .map(|offset| site + offset)
+        .expect("the system call site asks the Cedar gate");
+    let update = events[site..]
+        .find("apply_update(")
+        .map(|offset| site + offset)
+        .unwrap();
+    assert!(gate < update, "authorize, then apply");
+    assert!(events.contains(".map_err(ApplyError::Denied)?;"));
+    assert!(events.contains(
+        "} else if !denials.is_empty() {\n        // A denial never applies and never succeeds on retry.\n        Outcome::Permanent(denials.join(\"; \"))"
+    ));
+
+    let repository = read(&output, "src/cases/repository.rs");
+    let consumption = repository
+        .find("super::events::record_consumption(&mut tx, id, consumption)?;")
+        .expect("the delivery is recorded in the case save");
+    assert!(
+        consumption
+            < repository[consumption..]
+                .find("tx.commit()")
+                .map_or(0, |o| consumption + o)
+    );
+    let refresh = repository
+        .find("refresh_projections(&mut tx, id, case, self.stamp.as_ref())?;")
+        .unwrap();
+    let publish = repository
+        .find("super::events::publish_emissions(")
+        .expect("the store publishes emissions in its save");
+    let commit = repository[publish..]
+        .find("tx.commit()")
+        .map(|o| publish + o);
+    assert!(
+        refresh < publish && commit.is_some(),
+        "publish inside the save tx"
+    );
+    assert!(read(&output, "src/cases/mod.rs").contains("pub mod events;"));
+    assert!(read(&output, "src/server.rs").contains("crate::cases::events::spawn(state.clone())"));
+    // The case runtime band stays byte-stable; B4's schema is its own file.
+    let runtime_band = read(&output, "migrations/024000_case_runtime.sql");
+    assert!(!runtime_band.contains("case_runtime_events"));
+    assert!(!runtime_band.contains("event_consumption"));
+    let migration = read(&output, "migrations/024100_case_events.sql");
+    assert!(migration.contains("RAISE EXCEPTION 'case events (issue #876): pgmq is not installed"));
+    assert!(migration.contains("SELECT pgmq.create('case_runtime_events');"));
+    assert!(migration.contains("SELECT pgmq.create('case_runtime_events_dlq');"));
+    assert!(migration.contains("SELECT pgmq.create('case_emissions');"));
+    assert!(migration.contains("CREATE TABLE IF NOT EXISTS platform.event_consumption"));
+    assert!(migration.contains("CREATE TABLE IF NOT EXISTS platform.case_file_version"));
+    assert!(migration.contains("ix_case_file_item_ref_id"));
+    assert!(
+        !migration.contains("GRANT ALL"),
+        "least-privilege queue grants"
+    );
+}
+
+/// An entity no case-file item holds keeps its command plane byte-identical
+/// (no trigger block, no case reference).
+#[tokio::test]
+async fn an_entity_no_case_holds_carries_no_trigger() {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture(root.path());
+    let output = run(root.path(), &[])
+        .await
+        .expect("the events fixture generates");
+    let mut stack = vec![output.clone()];
+    let mut checked = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.ends_with("command.rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let held = path.to_string_lossy().contains("/ticket/")
+                    || path.to_string_lossy().contains("/borrower/");
+                assert_eq!(
+                    text.contains("crate::cases::events"),
+                    held,
+                    "{}: only by-identity aggregates carry the trigger",
+                    path.display()
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(
+        checked > 2,
+        "more command planes than the held ones ({checked})"
+    );
+}
+
+/// With the `.evt` contracts ingested, an emission publishes to its
+/// channels' pgmq queues (`tickets` publishes `TicketResolved`, `refunds`
+/// publishes `RefundApproved`).
+#[tokio::test]
+async fn emissions_publish_to_the_declared_channel_queues() {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture(root.path());
+    let output = run(root.path(), &[root.path().join("support.evt")])
+        .await
+        .expect("the events fixture generates with the .evt contracts");
+    let events = read(&output, "src/cases/events.rs");
+    assert!(events.contains(
+        "milestone: Some(\"TicketSettled\"),\n        event: \"TicketResolved\",\n        version: Some(\"1.0.0\"),\n        queues: &[(Some(\"tickets\"), \"events_tickets\"), ],"
+    ), "{events}");
+    assert!(events.contains("queues: &[(Some(\"refunds\"), \"events_refunds\"), ],"));
+    // The emission's channel queues exist in the case events band itself
+    // (an emission never targets a missing queue), granted least-privilege.
+    let migration = read(&output, "migrations/024100_case_events.sql");
+    for queue in ["events_tickets", "events_refunds"] {
+        assert!(migration.contains(&format!("SELECT pgmq.create('{queue}');")));
+        assert!(migration.contains(&format!(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE pgmq.q_{queue} TO app_user;"
+        )));
+    }
+    assert!(!migration.contains("case_emissions"), "no fallback needed");
+}
+
+/// A target that cannot have pgmq (sqlite) refuses the case events plane
+/// by name instead of emitting queue calls that would fail at runtime.
+#[tokio::test]
+async fn a_sqlite_target_refuses_the_case_events_plane() {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture(root.path());
+    let profiles = root.path().join("profiles.toml");
+    let source = std::fs::read_to_string(&profiles).unwrap();
+    std::fs::write(
+        &profiles,
+        source.replace(
+            "database_target = \"postgres\"",
+            "database_target = \"sqlite\"",
+        ),
+    )
+    .unwrap();
+    let error = run(root.path(), &[]).await.expect_err("sqlite must refuse");
+    assert!(error.contains("a sqlite target has no pgmq"), "{error}");
+}
+
+async fn refusal(edit: impl Fn(&str) -> String) -> String {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture(root.path());
+    let path = root.path().join("support.cmmn");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let edited = edit(&source);
+    assert_ne!(edited, source, "the edit applies");
+    std::fs::write(&path, edited).unwrap();
+    run(root.path(), &[])
+        .await
+        .expect_err("the run must refuse")
+}
+
+/// A domain-event on-part (`ticket.RefundApproved`, emitted by
+/// `approveRefund` on the ticket) has no engine lowering: the run fails
+/// naming `LifecycleOnPart`'s reason — upstream owns the lowering.
+#[tokio::test]
+async fn a_domain_event_on_part_is_a_named_error() {
+    let error = refusal(|source| {
+        source.replace(
+            "        entry on ticket.resolve;\n",
+            "        entry on ticket.RefundApproved;\n",
+        )
+    })
+    .await;
+    assert!(
+        error.contains("watches the aggregate's lifecycle"),
+        "LifecycleOnPart named: {error}"
+    );
+    assert!(error.contains("TicketSettled"), "{error}");
+}
+
+/// A bare `.evt` event on-part (a case subscription) has no engine lowering
+/// either (`EventOnPart`): the run fails naming it.
+#[tokio::test]
+async fn a_bare_event_on_part_is_a_named_error() {
+    let error = refusal(|source| {
+        source.replace(
+            "        entry on ticket.resolve;\n",
+            "        entry on TicketRaised;\n",
+        )
+    })
+    .await;
+    assert!(error.contains("TicketRaised"), "{error}");
+    assert!(error.contains("TicketSettled"), "{error}");
+}

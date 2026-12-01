@@ -463,6 +463,10 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     // — runs each launched service/decision task in-process, then settles
     // it in its own transaction (a task completes after its op commits).
     let _case_dispatcher = crate::cases::dispatch::spawn(state.clone());
+    // Case aggregate-trigger consumer (issue #876): drains `case_runtime_events` —
+    // every save of an aggregate a case holds by identity becomes a
+    // case-file update of each case holding it.
+    let _case_events = crate::cases::events::spawn(state.clone());
 {% endif %}
 
 {% if has_atproto %}

@@ -2,8 +2,9 @@
 
 impl PgCaseRepository {
     /// Opens a transaction with the #169 session bundle installed and runs
-    /// `body` in it.
-    fn scoped<T>(
+    /// `body` in it (also the case events consumer's projection reads,
+    /// issue #876).
+    pub(super) fn scoped<T>(
         &self,
         body: impl FnOnce(&mut Transaction<'_>) -> Result<T, RepoError>,
     ) -> Result<T, RepoError> {
