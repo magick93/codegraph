@@ -45,8 +45,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{CaseEntry, case_file_stem};
 
-/// The lock file name, beside the generated output root.
+/// The lock file name. It lives beside `domains.toml` (the project root in
+/// the init scaffold), NOT in the generated tree — a fresh clone, `testkit
+/// clean` and the gates' tree wipes never lose it (issue #881 review H1).
 pub const CASES_LOCK_FILE: &str = "cases.lock.json";
+
+/// The directory beside the lock holding each declared migration hook's
+/// source of truth (copied verbatim into `src/cases/migrations/` on every
+/// run).
+pub const CASE_MIGRATIONS_DIR: &str = "case_migrations";
 
 /// The lock document's format version.
 pub const CASES_LOCK_FORMAT: u32 = 1;
@@ -86,6 +93,24 @@ pub struct LockedVersion {
     /// The engine-ready `CaseDefinition` JSON, verbatim (the bytes the
     /// runtime embeds for instances pinned to this version).
     pub definition: String,
+    /// The codegraph graph mirror (`CaseNode`) of the case at this version:
+    /// the per-version static surfaces — authz specs, Cedar resources, task
+    /// bindings, aggregate triggers — are planned from it.
+    pub node: serde_json::Value,
+    /// FNV-1a over `definition`, `case_def` and `node` ([`entry_checksum`])
+    /// — a hand edit of any of them is refused.
+    pub checksum: String,
+}
+
+/// The tamper checksum of one lock entry.
+pub fn entry_checksum(
+    definition: &str,
+    case_def: &serde_json::Value,
+    node: &serde_json::Value,
+) -> String {
+    codegraph_core::types::fnv1a64_hex(
+        format!("{definition}\u{1f}{case_def}\u{1f}{node}").as_bytes(),
+    )
 }
 
 /// One version the runtime embeds.
@@ -97,6 +122,8 @@ pub struct DeployedVersion {
     pub hash: String,
     /// The engine definition JSON.
     pub definition_json: String,
+    /// The version's `CaseNode` mirror (`Null` when unknown).
+    pub node: serde_json::Value,
 }
 
 /// One case and every version the runtime embeds (oldest first).
@@ -142,6 +169,8 @@ pub struct VersionPlan {
     pub migrations: Vec<PlannedMigration>,
     /// Named refusals: a non-empty list refuses the generation.
     pub refusals: Vec<String>,
+    /// Advisory findings (printed, never fatal).
+    pub warnings: Vec<String>,
 }
 
 impl VersionPlan {
@@ -156,6 +185,8 @@ impl VersionPlan {
                         release: entry.release.clone(),
                         hash: entry.version.clone(),
                         definition_json: entry.definition_json.clone(),
+                        node: serde_json::from_str(&entry.node_json)
+                            .unwrap_or(serde_json::Value::Null),
                     }],
                 })
                 .collect(),
@@ -164,9 +195,57 @@ impl VersionPlan {
     }
 }
 
-/// Read the committed lock beside `app_dir` (`None` when absent).
-pub fn read_lock(app_dir: &Path) -> Result<Option<CasesLock>, String> {
-    let path = app_dir.join(CASES_LOCK_FILE);
+/// The static-surface key of an OLDER deployed definition (issue #881
+/// review H2): `{case}:{hash}`. Every per-version table the runtime selects
+/// by an instance's pin — authz specs, Cedar resources, task bindings — is
+/// generated under it; the latest definition keeps the bare case name.
+pub fn surface_key(case: &str, hash: &str) -> String {
+    format!("{case}:{hash}")
+}
+
+/// The graph's case models extended with every OLDER deployed definition of
+/// each case (its locked `CaseNode` mirror), so the per-version static
+/// surfaces are planned by the SAME planners as the latest:
+///
+/// - `keyed = true` names each older case by its [`surface_key`] (authz,
+///   Cedar, task bindings — selected by the pin at runtime);
+/// - `keyed = false` keeps the real name (the aggregate triggers and
+///   emissions — the UNION over the versions, deduplicated by the planner).
+///
+/// An older version whose lock entry carries no mirror is skipped.
+pub fn versioned_models(
+    models: &[codegraph_core::types::CaseModelGraph],
+    plan: &VersionPlan,
+    keyed: bool,
+) -> Vec<codegraph_core::types::CaseModelGraph> {
+    let mut extended = models.to_vec();
+    for model in &mut extended {
+        let mut older = Vec::new();
+        for case in &model.cases {
+            let Some(versioned) = plan.cases.iter().find(|v| v.name == case.name) else {
+                continue;
+            };
+            let last = versioned.versions.len().saturating_sub(1);
+            for version in &versioned.versions[..last] {
+                let Ok(mut node) =
+                    serde_json::from_value::<codegraph_core::types::CaseNode>(version.node.clone())
+                else {
+                    continue;
+                };
+                if keyed {
+                    node.name = surface_key(&case.name, &version.hash);
+                }
+                older.push(node);
+            }
+        }
+        model.cases.extend(older);
+    }
+    extended
+}
+
+/// Read the committed lock in `lock_dir` (`None` when absent).
+pub fn read_lock(lock_dir: &Path) -> Result<Option<CasesLock>, String> {
+    let path = lock_dir.join(CASES_LOCK_FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -184,10 +263,11 @@ pub fn read_lock(app_dir: &Path) -> Result<Option<CasesLock>, String> {
     for case in &lock.cases {
         for version in &case.versions {
             let actual = codegraph_core::types::fnv1a64_hex(version.definition.as_bytes());
-            if actual != version.hash {
+            let checksum = entry_checksum(&version.definition, &version.case_def, &version.node);
+            if actual != version.hash || checksum != version.checksum {
                 return Err(format!(
-                    "{}: case '{}' version {} records hash {} but its definition hashes to \
-                     {actual} — the lock was edited by hand",
+                    "{}: case '{}' version {} (hash {}) fails its integrity check — its \
+                     definition, CaseDef or graph mirror was edited by hand",
                     path.display(),
                     case.name,
                     version.version.as_deref().unwrap_or("-"),
@@ -214,6 +294,14 @@ fn case_def(json: &str, what: &str) -> Result<CaseDef, String> {
         ));
     }
     serde_json::from_str(json).map_err(|error| format!("{what} is not a CaseDef: {error}"))
+}
+
+fn entry_name(entry: &LockedVersion, hash: &str) -> String {
+    entry
+        .node
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map_or_else(|| hash.to_string(), str::to_string)
 }
 
 fn release_label(version: &Option<String>) -> String {
@@ -260,17 +348,43 @@ pub fn plan_versions(
                 continue;
             }
         };
+        let node: serde_json::Value =
+            serde_json::from_str(&entry.node_json).unwrap_or(serde_json::Value::Null);
         let current = LockedVersion {
             version: entry.release.clone(),
             hash: entry.version.clone(),
+            checksum: entry_checksum(&entry.definition_json, &current_def, &node),
             case_def: current_def,
             definition: entry.definition_json.clone(),
+            node,
         };
+        let reverted = versions
+            .iter()
+            .position(|version| version.hash == current.hash);
         match versions.last_mut() {
             None => versions.push(current),
             // The engine definition is unchanged: running instances are
             // unaffected. The release label / IR refresh in place.
             Some(last) if last.hash == current.hash => *last = current,
+            // A REVERT to a definition the lock already holds: no new entry
+            // (the lock never churns per deployed hash); that entry becomes
+            // the latest again — its own engine, its own pins.
+            Some(_) if reverted.is_some() => {
+                if let Some(index) = reverted {
+                    let mut entry = versions.remove(index);
+                    entry.version = current.version.clone();
+                    entry.case_def = current.case_def.clone();
+                    entry.node = current.node.clone();
+                    entry.checksum = current.checksum.clone();
+                    plan.warnings.push(format!(
+                        "case '{}' reverts to its deployed definition {} — it is the latest \
+                         again (no new lock entry)",
+                        entry_name(&entry, &current.hash),
+                        current.hash
+                    ));
+                    versions.push(entry);
+                }
+            }
             Some(last) => {
                 let previous = last.clone();
                 match classify_change(&entry.name, &previous, &current, declared) {
@@ -280,6 +394,20 @@ pub fn plan_versions(
                         continue;
                     }
                 }
+            }
+        }
+        let mut labels: Vec<&str> = versions
+            .iter()
+            .filter_map(|version| version.version.as_deref())
+            .collect();
+        labels.sort_unstable();
+        for pair in labels.windows(2) {
+            if pair[0] == pair[1] {
+                plan.warnings.push(format!(
+                    "case '{}' has several deployed definitions declaring `version \"{}\"` — \
+                     a migration declared from or to it binds the LATEST of them",
+                    entry.name, pair[0]
+                ));
             }
         }
         locked_cases.push(LockedCase {
@@ -300,7 +428,31 @@ pub fn plan_versions(
             }
         }
     }
+    let mut seen: Vec<&CaseMigrationDecl> = Vec::new();
     for declaration in declared {
+        // Identical declarations collapse; two DIFFERENT declarations whose
+        // hook stems collide are a named error (one file cannot hold both).
+        if seen.contains(&declaration) {
+            continue;
+        }
+        let stem = migration_module(&declaration.case, &declaration.from, &declaration.to);
+        if let Some(other) = seen
+            .iter()
+            .find(|other| migration_module(&other.case, &other.from, &other.to) == stem)
+        {
+            plan.refusals.push(format!(
+                "declared migrations `{}` {} -> {} and `{}` {} -> {} both scaffold \
+                 src/cases/migrations/{stem}.rs — rename one version",
+                other.case,
+                other.from,
+                other.to,
+                declaration.case,
+                declaration.from,
+                declaration.to
+            ));
+            continue;
+        }
+        seen.push(declaration);
         match resolve_migration(declaration, &locked_cases) {
             Ok(migration) => plan.migrations.push(migration),
             Err(refusal) => plan.refusals.push(refusal),
@@ -317,6 +469,7 @@ pub fn plan_versions(
                     release: version.version.clone(),
                     hash: version.hash.clone(),
                     definition_json: version.definition.clone(),
+                    node: version.node.clone(),
                 })
                 .collect(),
         })
@@ -487,13 +640,10 @@ fn resolve_migration(
 pub async fn plan_case_versions(
     db: &dyn GraphQuerier,
     config: &codegraph_config::DomainConfig,
-    app_dir: &Path,
+    lock_dir: &Path,
 ) -> Result<VersionPlan, GraphError> {
     let entries = super::collect_case_entries(db).await?;
-    if entries.is_empty() {
-        return Ok(VersionPlan::default());
-    }
-    let lock = match read_lock(app_dir) {
+    let lock = match read_lock(lock_dir) {
         Ok(lock) => lock,
         Err(refusal) => {
             return Ok(VersionPlan {
@@ -502,6 +652,11 @@ pub async fn plan_case_versions(
             });
         }
     };
+    // No cases at all: nothing to plan — unless the lock still pins
+    // deployed versions (every case removed is still CV1, M1).
+    if entries.is_empty() && lock.as_ref().is_none_or(|lock| lock.cases.is_empty()) {
+        return Ok(VersionPlan::default());
+    }
     Ok(plan_versions(
         lock.as_ref(),
         &entries,
@@ -514,9 +669,9 @@ pub async fn plan_case_versions(
 pub async fn case_version_refusals(
     db: &dyn GraphQuerier,
     config: &codegraph_config::DomainConfig,
-    app_dir: &Path,
+    lock_dir: &Path,
 ) -> Result<Vec<String>, GraphError> {
-    Ok(plan_case_versions(db, config, app_dir).await?.refusals)
+    Ok(plan_case_versions(db, config, lock_dir).await?.refusals)
 }
 
 #[cfg(test)]
@@ -552,6 +707,7 @@ mod tests {
             version: codegraph_core::types::fnv1a64_hex(definition.as_bytes()),
             release: version.map(str::to_string),
             case_def_json: def(version, items).to_string(),
+            node_json: serde_json::json!({ "name": "Desk", "v": definition }).to_string(),
         }
     }
 
@@ -706,5 +862,84 @@ mod tests {
         let error = read_lock(dir.path()).unwrap_err();
         assert!(error.contains("edited by hand"), "{error}");
         assert_eq!(read_lock(&dir.path().join("absent")).unwrap(), None);
+        // The CaseDef (the classification input) is covered too.
+        let mut lock = locked(&entry(Some("1.0.0"), &[("A", true)], "{\"v\":1}"));
+        lock.cases[0].versions[0].case_def = def(Some("1.0.0"), &[("A", false)]);
+        std::fs::write(
+            dir.path().join(CASES_LOCK_FILE),
+            render_lock(&lock).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            read_lock(dir.path())
+                .unwrap_err()
+                .contains("edited by hand")
+        );
+    }
+
+    #[test]
+    fn a_revert_reuses_the_locked_entry_instead_of_appending() {
+        let v1 = entry(Some("1.0.0"), &[("A", true)], "{\"v\":1}");
+        let lock = locked(&v1);
+        let v2 = entry(Some("1.1.0"), &[("A", true), ("B", false)], "{\"v\":2}");
+        let lock = plan_versions(Some(&lock), &[v2], &[]).lock.unwrap();
+        assert_eq!(lock.cases[0].versions.len(), 2);
+        let plan = plan_versions(Some(&lock), std::slice::from_ref(&v1), &[]);
+        assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+        let versions = &plan.cases[0].versions;
+        assert_eq!(
+            versions.len(),
+            2,
+            "no churn: the reverted hash is not appended"
+        );
+        assert_eq!(
+            versions[1].hash, v1.version,
+            "the reverted entry is the latest again"
+        );
+        assert!(
+            plan.warnings.iter().any(|w| w.contains("reverts")),
+            "{:?}",
+            plan.warnings
+        );
+    }
+
+    #[test]
+    fn duplicate_declarations_collapse_and_colliding_stems_are_refused() {
+        let lock = locked(&entry(Some("1.0.0"), &[("A", true)], "{\"v\":1}"));
+        let next = entry(Some("2.0.0"), &[("B", true)], "{\"v\":2}");
+        let twice = plan_versions(
+            Some(&lock),
+            std::slice::from_ref(&next),
+            &[decl("1.0.0", "2.0.0"), decl("1.0.0", "2.0.0")],
+        );
+        assert!(twice.refusals.is_empty(), "{:?}", twice.refusals);
+        assert_eq!(twice.migrations.len(), 1);
+        let colliding = plan_versions(
+            Some(&lock),
+            &[next],
+            &[decl("1.0.0", "2.0.0"), decl("1.0.0", "2_0.0")],
+        );
+        assert!(
+            colliding
+                .refusals
+                .iter()
+                .any(|r| r.contains("both scaffold")),
+            "{:?}",
+            colliding.refusals
+        );
+    }
+
+    #[test]
+    fn two_hashes_under_one_release_label_warn() {
+        let lock = locked(&entry(Some("1.0.0"), &[("A", true)], "{\"v\":1}"));
+        let same_label = entry(Some("1.0.0"), &[("A", true), ("B", false)], "{\"v\":2}");
+        let plan = plan_versions(Some(&lock), &[same_label], &[]);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("several deployed definitions")),
+            "{:?}",
+            plan.warnings
+        );
     }
 }

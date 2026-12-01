@@ -196,8 +196,21 @@ pub async fn case_cedar_plan(
     executors: &CaseExecutorPlan,
 ) -> Result<CaseCedarPlan, GraphError> {
     let models = db.get_case_models().await?;
+    case_cedar_plan_for(db, authz, specs, executors, &models).await
+}
+
+/// [`case_cedar_plan`] over explicit case models — the generator passes the
+/// VERSIONED models (issue #881): an older deployed definition's items are
+/// Cedar resources under its surface key (`{case}:{hash}/{item}`).
+pub async fn case_cedar_plan_for(
+    db: &dyn GraphQuerier,
+    authz: crate::profile::ApiKeyAuthz,
+    specs: &[CaseSpec],
+    executors: &CaseExecutorPlan,
+    models: &[codegraph_core::types::CaseModelGraph],
+) -> Result<CaseCedarPlan, GraphError> {
     let mut plan = CaseCedarPlan::default();
-    for model in &models {
+    for model in models {
         if plan.refusal.is_none() {
             plan.refusal = model.cedar_refusal.clone();
         }
@@ -293,7 +306,7 @@ pub async fn case_cedar_plan(
         }
         out
     };
-    for model in &models {
+    for model in models {
         for case in &model.cases {
             for capability in &capabilities {
                 let class = bare(&capability.class);

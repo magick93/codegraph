@@ -119,7 +119,7 @@ async fn emit_cases(root: &Path) -> PathBuf {
     std::fs::write(&lending, &v1).unwrap();
     run_driver(root, &output).await;
     assert!(
-        output.join("cases.lock.json").is_file(),
+        root.join("cases.lock.json").is_file(),
         "the first generation writes the lock"
     );
     let v2 = v1.replace("version \"1.0.0\";", "version \"1.1.0\";").replace(

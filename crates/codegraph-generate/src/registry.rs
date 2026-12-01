@@ -495,10 +495,13 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
     // files), so it registers unconditionally. Monolith-only until the
     // deployment projection (C6) routes the engine per target — the
     // generator warns and emits nothing under the workers topology.
-    global_gens.push(Box::new(crate::cases::CaseRuntimeGenerator::new_with_base(
-        output_dir.to_path_buf(),
-        ctx.workers_topology,
-    )) as Box<dyn GlobalGenerator>);
+    global_gens.push(Box::new(
+        crate::cases::CaseRuntimeGenerator::new_with_base(
+            output_dir.to_path_buf(),
+            ctx.workers_topology,
+        )
+        .with_lock_dir(ctx.domain_config_dir),
+    ) as Box<dyn GlobalGenerator>);
     // Demo-data seed module + CLI (opt-in via the `seed_provision` capability).
     if ctx.capabilities.has(Capability::Seed) {
         global_gens.push(

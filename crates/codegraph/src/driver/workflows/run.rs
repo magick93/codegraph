@@ -193,10 +193,12 @@ pub async fn run_with_graph_cache(
     if !build_plan.as_ref().is_some_and(|plan| {
         plan.deployment_topology == codegraph_generate::profile::DeploymentTopology::Workers
     }) {
-        let refusals = codegraph_generate::cases::versions::case_version_refusals(
+        // The lock lives beside domains.toml (issue #881 review H1).
+        let refusals = codegraph_generate::cases::versioned_refusals(
             be.querier(),
             &domain_config,
-            output,
+            config_path.parent().unwrap_or(output),
+            &codegraph_generate::ddd::service_ops::BodyRenderContext::from_project(&project_config),
         )
         .await
         .map_err(|error| crate::error::Error::Config(format!("case versioning: {error}")))?;
