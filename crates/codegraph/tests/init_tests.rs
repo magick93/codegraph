@@ -713,6 +713,7 @@ generators = [{ui_generators}]
             ddd_files: vec![],
             evt_files: vec![],
             deploy_files: vec![],
+            actor_files: Vec::new(),
             ifml_files: vec![],
             extension_points: None,
             fail_on_findings: false,
