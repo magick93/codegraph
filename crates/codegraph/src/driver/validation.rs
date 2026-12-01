@@ -16,20 +16,22 @@ pub(super) async fn run_validation_gates(
     run_validation(
         be.querier(),
         domain_config,
-        build_plan.is_some_and(|plan| {
-            plan.deployment_topology == codegraph_generate::profile::DeploymentTopology::Workers
-        }),
-        build_plan.is_some_and(|plan| plan.events_producer),
-        build_plan
-            .map(|plan| plan.database_target())
-            .unwrap_or_default(),
-        build_plan
-            .map(|plan| plan.api_key_authz)
-            .unwrap_or_default(),
-        build_plan
-            .map(|plan| plan.events_transport)
-            .unwrap_or_default(),
-        build_plan.is_some_and(|plan| plan.case_workflows_preview),
+        crate::validate::ValidationOptions {
+            workers_topology: build_plan.is_some_and(|plan| {
+                plan.deployment_topology == codegraph_generate::profile::DeploymentTopology::Workers
+            }),
+            events_producer: build_plan.is_some_and(|plan| plan.events_producer),
+            database_target: build_plan
+                .map(|plan| plan.database_target())
+                .unwrap_or_default(),
+            api_key_authz: build_plan
+                .map(|plan| plan.api_key_authz)
+                .unwrap_or_default(),
+            events_transport: build_plan
+                .map(|plan| plan.events_transport)
+                .unwrap_or_default(),
+            case_workflows_preview: build_plan.is_some_and(|plan| plan.case_workflows_preview),
+        },
     )
     .await?;
 
@@ -70,26 +72,9 @@ pub(super) async fn run_validation_gates(
 pub(super) async fn run_validation(
     querier: &dyn codegraph_core::traits::GraphQuerier,
     config: &codegraph_config::DomainConfig,
-    workers_topology: bool,
-    events_producer: bool,
-    database_target: codegraph_generate::db::dialect::DatabaseTarget,
-    api_key_authz: codegraph_generate::profile::ApiKeyAuthz,
-    events_transport: codegraph_generate::events::EventsTransport,
-    case_workflows_preview: bool,
+    options: crate::validate::ValidationOptions,
 ) -> Result<()> {
-    let issues = crate::validate::ValidationPass::run_with_options(
-        querier,
-        config,
-        crate::validate::ValidationOptions {
-            workers_topology,
-            events_producer,
-            database_target,
-            api_key_authz,
-            events_transport,
-            case_workflows_preview,
-        },
-    )
-    .await;
+    let issues = crate::validate::ValidationPass::run_with_options(querier, config, options).await;
     let errors: Vec<_> = issues
         .iter()
         .filter(|i| matches!(i.severity, crate::validate::Severity::Error))
