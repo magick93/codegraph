@@ -1963,11 +1963,10 @@ dependencies = [
 
 [[package]]
 name = "grafeo"
-version = "0.6.0"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debdc653f1533483d3dd13b97eb71b73e51742e17febc3a1969318df05219594"
+checksum = "efcf30ceca036380281bad050e1b66d5b673d9f05c6baca3c17bcd919626a14c"
 dependencies = [
- "grafeo-adapters",
  "grafeo-common",
  "grafeo-core",
  "grafeo-engine",
@@ -1975,58 +1974,52 @@ dependencies = [
 
 [[package]]
 name = "grafeo-adapters"
-version = "0.6.0"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5560538d39e7222c550f583370b864ca8f1b6b70639d9308021f6684cc0cf1ed"
+checksum = "ca11785dbcfd3f5c9c32475ab7722e3da0fdcbfbcb535dff98a245fc245f9145"
 dependencies = [
- "bincode",
  "grafeo-common",
  "grafeo-core",
- "hashbrown 0.17.2",
  "parking_lot 0.13.0",
  "rayon",
- "serde",
- "smallvec",
- "thiserror",
 ]
 
 [[package]]
 name = "grafeo-common"
-version = "0.6.0"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f45665f9989832fd4156f3bd70a41d228456e999be55f6e6acc00b816a9048bb"
+checksum = "aa27dcea8a70c2ce83fc751c3022fb207a2b68066ce52364f60c081863026e59"
 dependencies = [
  "arcstr",
  "bincode",
  "bumpalo",
- "byteorder",
  "bytes",
  "dashmap",
  "foldhash 0.2.0",
  "getrandom 0.4.3",
  "hashbrown 0.17.2",
  "indexmap",
+ "libc",
  "parking_lot 0.13.0",
  "serde",
  "smallvec",
  "thiserror",
  "web-time",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "grafeo-core"
-version = "0.6.0"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "149a87920af7c968f518efbc53534bb5c2cd2e25e4283d7ffbc0852b0d4030e1"
+checksum = "c6de07617c96d44d033929522946c2238a74210c07024f3ac14fab17d6263a22"
 dependencies = [
  "arcstr",
  "bincode",
- "byteorder",
  "bytes",
  "crc32fast",
  "crossbeam",
  "dashmap",
- "foldhash 0.2.0",
  "grafeo-common",
  "hashbrown 0.17.2",
  "indexmap",
@@ -2043,9 +2036,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-engine"
-version = "0.6.0"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4fd03c84e145784745b835b3475cd0d0164b8b922e66dbb43bcb12c41459385"
+checksum = "0500f98699d74a6c3aa966ade00f5ca242c20ecfbcf5fa677c2ae7a5a483c72f"
 dependencies = [
  "arcstr",
  "arrow-array",
@@ -2060,33 +2053,28 @@ dependencies = [
  "grafeo-storage",
  "hashbrown 0.17.2",
  "indexmap",
- "memmap2",
  "parking_lot 0.13.0",
  "regex",
  "serde",
  "serde_json",
- "smallvec",
  "thiserror",
 ]
 
 [[package]]
 name = "grafeo-storage"
-version = "0.6.0"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15aac3e479d7cf531dba9ac7abe87de195d2dd0ff2d4342531ad2c4a830784b8"
+checksum = "31d074f2ce89c265ceae49061121191fe2ffa74e5ddffcd67f2941b96e30af92"
 dependencies = [
  "bincode",
- "byteorder",
  "bytes",
  "crc32fast",
- "crossbeam",
  "fs2",
  "grafeo-common",
  "memmap2",
  "parking_lot 0.13.0",
  "serde",
  "thiserror",
- "tokio",
 ]
 
 [[package]]
