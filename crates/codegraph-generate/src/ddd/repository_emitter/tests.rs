@@ -1,6 +1,10 @@
 use crate::api::include_path::{IncludeSegment, ResolvedIncludePath};
 use crate::code_writer::CodeWriter;
 
+use super::crud::{
+    CrudAction, CrudOp, create_reads_cmd, range_update_columns, request_ident, update_reads_cmd,
+};
+use super::helpers::{RawBind, emit_raw_bind};
 use super::query_search::emit_sort_ordering;
 use super::*;
 
@@ -822,4 +826,401 @@ fn collection_and_media_children_take_no_lock() {
         replace_child("photo", false, true),
     ]);
     assert!(!body.contains("FOR UPDATE"), "{body}");
+}
+
+// --- shared write-path predicates (issue #763) ---
+
+/// A child entity carrying one column of every kind the write filters
+/// distinguish, including all three parent-FK spellings.
+fn filter_matrix_tree() -> EntityTree {
+    let mut tree = sort_test_tree(false);
+    tree.parent_ref = Some("WorkerType".to_string());
+
+    let with = |field: &str, set: fn(&mut TreeColumn)| -> TreeColumn {
+        let mut c = make_column(field, "String", false, None, false, false);
+        set(&mut c);
+        c
+    };
+    let mut by_field = make_column("WorkerType", "Uuid", false, None, false, false);
+    by_field.pg_column_name = "owner".to_string();
+    let mut by_pg_name = make_column("parent", "Uuid", false, None, false, false);
+    by_pg_name.pg_column_name = "WorkerType".to_string();
+    let mut by_convention = make_column("worker_type_id", "Uuid", false, None, false, false);
+    by_convention.field_name = "parent_fk".to_string();
+
+    tree.direct_columns = vec![
+        make_column("name", "String", false, None, false, false),
+        with("status", |c| c.is_workflow_managed = true),
+        with("photo", |c| c.is_media = true),
+        with("collapsed", |c| c.is_composite_range = true),
+        with("validity", |c| c.pg_cast = Some("tstzrange".to_string())),
+        with("status_range", |c| {
+            c.is_workflow_managed = true;
+            c.pg_cast = Some("tstzrange".to_string());
+        }),
+        with("photo_range", |c| {
+            c.is_media = true;
+            c.pg_cast = Some("tstzrange".to_string());
+        }),
+        by_field,
+        by_pg_name,
+        by_convention,
+    ];
+    tree
+}
+
+fn names<'a>(columns: &[&'a TreeColumn]) -> Vec<&'a str> {
+    columns.iter().map(|c| c.field_name.as_str()).collect()
+}
+
+/// Both create paths write exactly the request columns: never a
+/// workflow-managed, media, composite-range or parent-FK column — under any
+/// of the three FK spellings — and cast columns included.
+#[test]
+fn create_columns_skip_the_parent_fk_and_unwritable_kinds() {
+    let tree = filter_matrix_tree();
+    let expected = vec!["name", "validity"];
+    assert_eq!(names(&CrudOp::CreateActiveModel.columns(&tree)), expected);
+    assert_eq!(names(&CrudOp::CreateRawSql.columns(&tree)), expected);
+}
+
+/// The update writes every request column but the cast ones — those belong
+/// to its range block. Unlike the create, it does NOT exclude the parent-FK
+/// columns (pre-existing behaviour, recorded here): only `parent_id` is a
+/// parameter of the create.
+#[test]
+fn update_columns_hand_cast_columns_to_the_range_block() {
+    let tree = filter_matrix_tree();
+    assert_eq!(
+        names(&CrudOp::Update.columns(&tree)),
+        vec!["name", "WorkerType", "parent", "parent_fk"]
+    );
+}
+
+/// The range block's filter is deliberately NOT `has_range_columns`: the
+/// create dispatch counts a cast column even when it is workflow-managed or
+/// media (and so dropped from the INSERT), the range block does not. A
+/// composite-range collapse counts for neither.
+#[test]
+fn range_update_columns_are_stricter_than_has_range_columns() {
+    let tree = filter_matrix_tree();
+    assert!(tree.has_range_columns());
+    assert_eq!(names(&range_update_columns(&tree)), vec!["validity"]);
+
+    let mut collapsed = sort_test_tree(false);
+    let mut span = make_column("span", "String", false, None, false, false);
+    span.is_composite_range = true;
+    span.pg_cast = Some("tstzrange".to_string());
+    collapsed.direct_columns = vec![span];
+    assert!(!collapsed.has_range_columns());
+    assert!(range_update_columns(&collapsed).is_empty());
+}
+
+/// A tree with no parent reference has no parent-FK column to exclude, even
+/// one that happens to end in `_id`.
+#[test]
+fn without_a_parent_reference_no_column_is_the_parent_fk() {
+    let mut tree = sort_test_tree(false);
+    tree.direct_columns = vec![make_column("owner_id", "Uuid", false, None, false, false)];
+    assert_eq!(
+        names(&CrudOp::CreateActiveModel.columns(&tree)),
+        vec!["owner_id"]
+    );
+}
+
+/// `is_written` is the one skip rule: media references and content-free
+/// children are never written, a shell whose only content is nested
+/// children is — and the #852 lock selection is its single-valued subset.
+#[test]
+fn is_written_skips_media_and_content_free_children() {
+    assert!(replace_child("profile", false, false).is_written());
+    assert!(!replace_child("photo", false, true).is_written());
+
+    let mut shell = replace_child("shell", false, false);
+    shell.columns = vec![];
+    assert!(!shell.is_written());
+    shell.child_tables = vec![replace_child("inner", false, false)];
+    assert!(shell.is_written());
+
+    let children = vec![
+        replace_child("items", true, false),
+        replace_child("profile", false, false),
+        replace_child("photo", false, true),
+        shell,
+    ];
+    let locked: Vec<&str> = super::child::single_row_replaced_children(&children)
+        .iter()
+        .map(|c| c.field_name.as_str())
+        .collect();
+    assert_eq!(locked, vec!["profile", "shell"]);
+}
+
+// --- enum-driven CRUD dispatch (issue #763) ---
+
+/// The method list follows the ops and the loaders: the reads are the
+/// trait's own gate (issue #869), in the order the impl declares them.
+#[test]
+fn crud_actions_follow_the_ops_and_the_loaders() {
+    let mut tree = sort_test_tree(false);
+    tree.has_read = false;
+    assert!(tree.crud_actions().is_empty(), "no ops, no methods");
+
+    tree.has_read = true;
+    assert_eq!(
+        tree.crud_actions(),
+        vec![CrudAction::Read { scoped: false }]
+    );
+
+    tree.has_update = true;
+    tree.has_delete = true;
+    assert_eq!(
+        tree.crud_actions(),
+        vec![
+            CrudAction::Read { scoped: false },
+            CrudAction::Update,
+            CrudAction::Delete,
+        ]
+    );
+
+    // A child entity adds the scoped load beside the unscoped one.
+    tree.parent_ref = Some("Worker".to_string());
+    assert_eq!(
+        tree.crud_actions(),
+        vec![
+            CrudAction::Read { scoped: false },
+            CrudAction::Read { scoped: true },
+            CrudAction::Update,
+            CrudAction::Delete,
+        ]
+    );
+}
+
+/// The dispatcher emits exactly the requested methods, in the requested
+/// order, and adds no spacing of its own — each method owns its leading
+/// blank line.
+#[test]
+fn crud_operations_emit_exactly_the_requested_methods_in_order() {
+    let mut tree = sort_test_tree(false);
+    tree.has_update = true;
+    tree.parent_ref = Some("Worker".to_string());
+
+    let mut code = CodeWriter::new();
+    RepositoryImplEmitter.emit_crud_operations(&tree, &mut code, &tree.crud_actions());
+    let out = code.as_str();
+    let position = |needle: &str| {
+        out.find(needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in:\n{out}"))
+    };
+    assert!(position("async fn find_by_id(") < position("async fn find_by_id_scoped("));
+    assert!(position("async fn find_by_id_scoped(") < position("async fn update("));
+    assert!(!out.contains("async fn create("));
+    assert!(!out.contains("async fn delete("));
+
+    let mut code = CodeWriter::new();
+    RepositoryImplEmitter.emit_crud_operations(
+        &tree,
+        &mut code,
+        &[
+            CrudAction::Delete,
+            CrudAction::CreateSuccessor,
+            CrudAction::Read { scoped: false },
+        ],
+    );
+    let out = code.as_str();
+    let position = |needle: &str| {
+        out.find(needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in:\n{out}"))
+    };
+    assert!(
+        out.starts_with('\n'),
+        "delete owns its leading blank line:\n{out}"
+    );
+    assert!(position("async fn delete(") < position("async fn create_successor("));
+    assert!(position("async fn create_successor(") < position("async fn find_by_id("));
+    assert!(!out.contains("find_by_id_scoped"));
+    assert!(!out.contains("async fn update("));
+}
+
+// --- the request parameter's identifier (issue #763) ---
+
+/// `cmd` exactly when something in the body reads the request — derived
+/// from the emitters' own filters, not from scanning the rendered text.
+#[test]
+fn the_request_identifier_follows_what_the_emitters_write() {
+    assert_eq!(request_ident(true), "cmd");
+    assert_eq!(request_ident(false), "_cmd");
+
+    let mut tree = sort_test_tree(false);
+    assert!(!create_reads_cmd(CrudOp::CreateActiveModel, &tree));
+    assert!(!update_reads_cmd(&tree));
+
+    // An insert column is read by both paths.
+    tree.direct_columns = vec![make_column("name", "String", false, None, false, false)];
+    assert!(create_reads_cmd(CrudOp::CreateActiveModel, &tree));
+    assert!(update_reads_cmd(&tree));
+
+    // Only a media child: neither path reads the request.
+    tree.direct_columns = vec![];
+    tree.child_tables = vec![replace_child("photo", false, true)];
+    assert!(!create_reads_cmd(CrudOp::CreateActiveModel, &tree));
+    assert!(!update_reads_cmd(&tree));
+
+    // Only skipped columns, one of them a cast: the create predicate is
+    // false although the tree takes the raw-SQL path for that cast.
+    let mut status_range = make_column("status_range", "String", false, None, false, false);
+    status_range.is_workflow_managed = true;
+    status_range.pg_cast = Some("tstzrange".to_string());
+    tree.child_tables = vec![];
+    tree.direct_columns = vec![status_range];
+    assert!(!create_reads_cmd(CrudOp::CreateRawSql, &tree));
+    assert!(!update_reads_cmd(&tree));
+
+    // A cast column the request carries: read by the raw-SQL insert and by
+    // the update's range block — not by a column assignment.
+    let mut validity = make_column("validity", "String", false, None, false, false);
+    validity.pg_cast = Some("tstzrange".to_string());
+    tree.direct_columns = vec![validity];
+    assert!(create_reads_cmd(CrudOp::CreateRawSql, &tree));
+    assert!(update_reads_cmd(&tree));
+
+    // A junction alone is enough for both.
+    tree.direct_columns = vec![];
+    tree.junction_tables = vec![JunctionTableInfo {
+        field_name: "party_ids".to_string(),
+        sql_table_name: "doc_party_ids".to_string(),
+        sql_schema_name: "common".to_string(),
+        parent_fk_column: "doc_id".to_string(),
+        child_fk_column: "party_id".to_string(),
+        is_required: false,
+    }];
+    assert!(create_reads_cmd(CrudOp::CreateActiveModel, &tree));
+    assert!(update_reads_cmd(&tree));
+}
+
+// --- the value classification and the raw-SQL bind (issue #763) ---
+
+/// One classification decides which branch wins: a structured wrapper is
+/// never treated as a `Display` column, even when it carries a DTO type.
+#[test]
+fn dto_value_kind_is_decided_in_one_place() {
+    let kind = |set: fn(&mut TreeColumn)| -> DtoValueKind {
+        let mut c = make_column("x", "serde_json::Value", false, None, false, false);
+        set(&mut c);
+        c.dto_value_kind()
+    };
+    let plain = DtoValueKind::Plain;
+    assert_eq!(kind(|_| {}), plain);
+    assert_eq!(
+        kind(|c| c.is_nullable = true),
+        plain,
+        "nullability is carried only by the kinds that render it"
+    );
+    assert_eq!(
+        kind(|c| c.dto_rust_type = Some("GenderCodeList".to_string())),
+        DtoValueKind::Display {
+            nullable: false,
+            array: false
+        }
+    );
+    assert_eq!(
+        kind(|c| {
+            c.dto_rust_type = Some("TagCodeList".to_string());
+            c.is_array = true;
+            c.is_nullable = true;
+        }),
+        DtoValueKind::Display {
+            nullable: true,
+            array: true
+        }
+    );
+    assert_eq!(
+        kind(|c| c.is_structured_wrapper = true),
+        DtoValueKind::StructuredWrapper {
+            nullable: false,
+            array: false
+        }
+    );
+    assert_eq!(
+        kind(|c| {
+            c.is_structured_wrapper = true;
+            c.dto_rust_type = Some("X".to_string());
+            c.is_array = true;
+        }),
+        DtoValueKind::StructuredWrapper {
+            nullable: false,
+            array: true
+        },
+        "the structured wrapper wins over a differing DTO type"
+    );
+}
+
+/// One bind function serves the entity INSERT and the child-row INSERTs:
+/// the same column facts bind identically, apart from the accessor.
+#[test]
+fn raw_bind_is_the_same_mapping_for_request_and_child_columns() {
+    let shapes: [(&str, bool, Option<&str>); 12] = [
+        ("String", false, None),
+        ("String", true, None),
+        ("bool", false, None),
+        ("i64", false, None),
+        ("NaiveDate", true, None),
+        ("Vec<String>", false, None),
+        ("Vec<String>", true, None),
+        ("Vec<NaiveDate>", true, None),
+        ("String", false, Some("GenderCodeList")),
+        ("String", true, Some("GenderCodeList")),
+        ("Vec<String>", false, Some("TagCodeList")),
+        ("Vec<KindCodeList>", true, Some("KindCodeList")),
+    ];
+    for (rust_type, nullable, dto) in shapes {
+        let child = ChildColumn {
+            field_name: "amount".to_string(),
+            pg_column_name: "amount".to_string(),
+            rust_type: rust_type.to_string(),
+            is_nullable: nullable,
+            dto_rust_type: dto.map(str::to_string),
+            pg_cast: None,
+        };
+        let column = TreeColumn {
+            dto_field_name: Some("amount".to_string()),
+            is_array: rust_type.starts_with("Vec<"),
+            ..make_column("amount_code", rust_type, nullable, dto, false, false)
+        };
+
+        let mut from_child = CodeWriter::new();
+        emit_raw_bind(&mut from_child, &RawBind::child(&child));
+        let mut from_request = CodeWriter::new();
+        emit_raw_bind(&mut from_request, &RawBind::request(&column));
+
+        let label = format!("{rust_type} nullable={nullable} dto={dto:?}");
+        assert!(
+            from_request.as_str().contains("cmd.amount"),
+            "{label}: {}",
+            from_request.as_str()
+        );
+        assert_eq!(
+            from_child.as_str(),
+            from_request
+                .as_str()
+                .replacen("cmd.amount", "item.amount", 1),
+            "{label}"
+        );
+    }
+
+    // Only a direct column can be a structured wrapper, and it has its own
+    // two binds.
+    let mut wrapper = make_column("address", "serde_json::Value", true, None, false, true);
+    let mut code = CodeWriter::new();
+    emit_raw_bind(&mut code, &RawBind::request(&wrapper));
+    assert_eq!(
+        code.as_str(),
+        ", cmd.address.as_ref().and_then(|v| serde_json::to_value(v).ok().map(|j| sea_orm::Value::Json(Some(Box::new(j))))).unwrap_or(sea_orm::Value::Json(None))"
+    );
+    wrapper.is_nullable = false;
+    let mut code = CodeWriter::new();
+    emit_raw_bind(&mut code, &RawBind::request(&wrapper));
+    assert_eq!(
+        code.as_str(),
+        ", sea_orm::Value::Json(Some(Box::new(serde_json::to_value(&cmd.address).unwrap_or_default())))"
+    );
 }

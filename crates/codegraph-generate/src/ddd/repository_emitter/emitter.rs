@@ -435,28 +435,12 @@ impl RepositoryImplEmitter {
         };
 
         self.emit_header(&tree, &include_paths, project, &mut code);
-        if tree.has_create {
-            self.emit_create_fn(&tree, &mut code);
-        }
-        // find_by_id is only referenced when the query handler emits it
-        // (create bulk path, or read without a parent) or when FTS/embedding
-        // search hydrates results through it.
-        let loaders = tree.query_loaders();
-        let needs_find_by_id = loaders.repository_find_by_id(tree.has_fts, tree.has_embeddings);
-        if needs_find_by_id {
-            self.emit_find_by_id_fn(&tree, &mut code);
-        }
-        // The trait's own gate (issue #869, `ddd::loaders`) — never an impl
-        // method the trait lacks (E0407), never a trait method the impl lacks.
-        if loaders.find_by_id_scoped {
-            self.emit_find_by_id_scoped_fn(&tree, &mut code);
-        }
-        if tree.has_update {
-            self.emit_update_fn(&tree, &mut code);
-        }
-        if tree.has_delete {
-            self.emit_delete_fn(&tree, &mut code);
-        }
+        // The CRUD block, in declaration order. Which methods exist — and
+        // which `find_by_id` the trait's own gate asks for (issue #869,
+        // `ddd::loaders`: never an impl method the trait lacks, never a
+        // trait method the impl lacks) — is `crud_actions`' decision.
+        let actions = tree.crud_actions();
+        self.emit_crud_operations(&tree, &mut code, &actions);
         // Issue #306: map the plan's sortable fields onto the entity's
         // direct columns; fields without a direct column (synthetic or
         // expanded slots) are dropped so the emitted match arms stay
@@ -1283,10 +1267,7 @@ impl RepositoryImplEmitter {
         wln!(code);
         wln!(code, "use async_trait::async_trait;");
         wln!(code, "use sea_orm::{{");
-        let has_range_cols = tree
-            .direct_columns
-            .iter()
-            .any(|c| c.pg_cast.is_some() && !c.is_composite_range);
+        let has_range_cols = tree.has_range_columns();
         // Only count child tables that actually produce raw SQL inserts
         // (empty children are skipped by emit_child_inserts).
         let has_meaningful_children = tree

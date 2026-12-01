@@ -1,0 +1,1063 @@
+// ===== case: flat =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.flat"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        _cmd: UpdateFlatRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.flat — only set fields present in the update request
+        let model = crate::entity::common_flat::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: flat_audit =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.flat_audit"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        _cmd: UpdateFlatAuditRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.flat_audit — only set fields present in the update request
+        let model = crate::entity::common_flat_audit::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: flat_snapshot =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.flat_snapshot"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        _cmd: UpdateFlatSnapshotRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.flat_snapshot — only set fields present in the update request
+        let model = crate::entity::common_flat_snapshot::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: scalar_types =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.scalar_types"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateScalarTypesRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.scalar_types — only set fields present in the update request
+        let mut model = crate::entity::common_scalar_types::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.flag { model.flag = Set(v); }
+        if let Some(v) = cmd.maybe_flag { model.maybe_flag = Set(Some(v)); }
+        if let Some(v) = cmd.small { model.small = Set(v); }
+        if let Some(v) = cmd.big { model.big = Set(v); }
+        if let Some(v) = cmd.ratio { model.ratio = Set(v); }
+        if let Some(v) = cmd.maybe_ratio { model.maybe_ratio = Set(Some(v)); }
+        if let Some(v) = cmd.amount { model.amount = Set(v); }
+        if let Some(v) = cmd.name { model.name = Set(v); }
+        if let Some(v) = cmd.maybe_name { model.maybe_name = Set(Some(v)); }
+        if let Some(v) = cmd.day_a { model.day_a = Set(v); }
+        if let Some(v) = cmd.day_b { model.day_b = Set(v); }
+        if let Some(v) = cmd.at_a { model.at_a = Set(v); }
+        if let Some(v) = cmd.at_b { model.at_b = Set(v); }
+        if let Some(v) = cmd.money_a { model.money_a = Set(v); }
+        if let Some(v) = cmd.money_b { model.money_b = Set(v); }
+        if let Some(v) = cmd.uid_a { model.uid_a = Set(v); }
+        if let Some(v) = cmd.uid_b { model.uid_b = Set(v); }
+        if let Some(v) = cmd.json { model.json = Set(v); }
+        if let Some(v) = cmd.maybe_json { model.maybe_json = Set(Some(v)); }
+        if let Some(v) = cmd.json_list { model.json_list = Set(v); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: vec_types =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.vec_types"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateVecTypesRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.vec_types — only set fields present in the update request
+        let mut model = crate::entity::common_vec_types::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.tags { model.tags = Set(v); }
+        if let Some(v) = cmd.maybe_tags { model.maybe_tags = Set(Some(v)); }
+        if let Some(v) = cmd.days { model.days = Set(v); }
+        if let Some(v) = cmd.maybe_days { model.maybe_days = Set(Some(v)); }
+        if let Some(v) = cmd.ats { model.ats = Set(v); }
+        if let Some(v) = cmd.maybe_ats { model.maybe_ats = Set(Some(v)); }
+        if let Some(v) = cmd.smalls { model.smalls = Set(v); }
+        if let Some(v) = cmd.bigs { model.bigs = Set(v); }
+        if let Some(v) = cmd.ratios { model.ratios = Set(v); }
+        if let Some(v) = cmd.flags { model.flags = Set(v); }
+        if let Some(v) = cmd.maybe_flags { model.maybe_flags = Set(Some(v)); }
+        if let Some(v) = cmd.jsons { model.jsons = Set(v); }
+        if let Some(v) = cmd.uids { model.uids = Set(Some(v)); }
+        if let Some(v) = cmd.ratios32 { model.ratios32 = Set(Some(v)); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: codelist =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.codelist"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateCodelistRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.codelist — only set fields present in the update request
+        let mut model = crate::entity::common_codelist::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.gender_code { model.gender_code = Set(v.to_string()); }
+        if let Some(v) = cmd.currency_code { model.currency_code = Set(Some(v.to_string())); }
+        if let Some(v) = cmd.tag_codes { model.tag_codes = Set(v.into_iter().map(|x| x.to_string()).collect()); }
+        if let Some(v) = cmd.maybe_tag_codes { model.maybe_tag_codes = Set(Some(v.into_iter().map(|x| x.to_string()).collect())); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: structured =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.structured"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateStructuredRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.structured — only set fields present in the update request
+        let mut model = crate::entity::common_structured::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.address { model.address = Set(serde_json::to_value(v).unwrap_or(serde_json::Value::Null)); }
+        if let Some(v) = cmd.maybe_address { model.maybe_address = Set(serde_json::to_value(v).ok()); }
+        if let Some(v) = cmd.contacts { model.contacts = Set(serde_json::to_value(v).unwrap_or(serde_json::Value::Null)); }
+        if let Some(v) = cmd.maybe_contacts { model.maybe_contacts = Set(Some(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: skipped =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.skipped"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        _cmd: UpdateSkippedRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.skipped — only set fields present in the update request
+        let model = crate::entity::common_skipped::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: parent_ref =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.parent_ref"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateParentRefRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.parent_ref — only set fields present in the update request
+        let mut model = crate::entity::common_parent_ref::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.worker_type_id { model.worker_type_id = Set(v); }
+        if let Some(v) = cmd.name { model.name = Set(v); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: parent_ref_flat =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.parent_ref_flat"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        _cmd: UpdateParentRefFlatRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.parent_ref_flat — only set fields present in the update request
+        let model = crate::entity::common_parent_ref_flat::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: parent_ref_names =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.parent_ref_names"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateParentRefNamesRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.parent_ref_names — only set fields present in the update request
+        let mut model = crate::entity::common_parent_ref_names::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.Worker { model.Worker = Set(v); }
+        if let Some(v) = cmd.parent { model.parent = Set(v); }
+        if let Some(v) = cmd.title { model.title = Set(v); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: parent_ref_snapshot =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.parent_ref_snapshot"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateParentRefSnapshotRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.parent_ref_snapshot — only set fields present in the update request
+        let mut model = crate::entity::common_parent_ref_snapshot::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.pay_run_type_id { model.pay_run_type_id = Set(v); }
+        if let Some(v) = cmd.label { model.label = Set(v); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        Ok(())
+    }
+// ===== case: codelist_vec_typed =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.codelist_vec_typed"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateCodelistVecTypedRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.codelist_vec_typed — only set fields present in the update request
+        let mut model = crate::entity::common_codelist_vec_typed::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.kinds { model.kinds = Set(v.into_iter().map(|x| x.to_string()).collect()); }
+        if let Some(v) = cmd.maybe_kinds { model.maybe_kinds = Set(Some(v.into_iter().map(|x| x.to_string()).collect())); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        // Range columns need explicit casts — build a single UPDATE
+        {
+            let mut set_clauses: Vec<String> = Vec::new();
+            let mut values: Vec<sea_orm::Value> = Vec::new();
+            if let Some(v) = cmd.validity {
+                set_clauses.push(format!("validity = ${}::tstzrange", values.len() + 1));
+                values.push(sea_orm::Value::String(Some(v)));
+            }
+            if !set_clauses.is_empty() {
+                let id_placeholder = format!("${}", values.len() + 1);
+                let sql = format!("UPDATE common.codelist_vec_typed SET {} WHERE id = {}", set_clauses.join(", "), id_placeholder);
+                values.push(sea_orm::Value::Uuid(Some(id)));
+                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, &sql, values);
+                tx.execute_raw(stmt).await?;
+            }
+        }
+
+        Ok(())
+    }
+// ===== case: raw_sql =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.raw_sql"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateRawSqlRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.raw_sql — only set fields present in the update request
+        let mut model = crate::entity::common_raw_sql::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.flag { model.flag = Set(v); }
+        if let Some(v) = cmd.maybe_flag { model.maybe_flag = Set(Some(v)); }
+        if let Some(v) = cmd.small { model.small = Set(v); }
+        if let Some(v) = cmd.big { model.big = Set(v); }
+        if let Some(v) = cmd.ratio { model.ratio = Set(v); }
+        if let Some(v) = cmd.maybe_ratio { model.maybe_ratio = Set(Some(v)); }
+        if let Some(v) = cmd.amount { model.amount = Set(v); }
+        if let Some(v) = cmd.name { model.name = Set(v); }
+        if let Some(v) = cmd.maybe_name { model.maybe_name = Set(Some(v)); }
+        if let Some(v) = cmd.day_a { model.day_a = Set(v); }
+        if let Some(v) = cmd.day_b { model.day_b = Set(v); }
+        if let Some(v) = cmd.at_a { model.at_a = Set(v); }
+        if let Some(v) = cmd.at_b { model.at_b = Set(v); }
+        if let Some(v) = cmd.money_a { model.money_a = Set(v); }
+        if let Some(v) = cmd.money_b { model.money_b = Set(v); }
+        if let Some(v) = cmd.uid_a { model.uid_a = Set(v); }
+        if let Some(v) = cmd.uid_b { model.uid_b = Set(v); }
+        if let Some(v) = cmd.json { model.json = Set(v); }
+        if let Some(v) = cmd.maybe_json { model.maybe_json = Set(Some(v)); }
+        if let Some(v) = cmd.json_list { model.json_list = Set(v); }
+        if let Some(v) = cmd.tags { model.tags = Set(v); }
+        if let Some(v) = cmd.maybe_tags { model.maybe_tags = Set(Some(v)); }
+        if let Some(v) = cmd.days { model.days = Set(v); }
+        if let Some(v) = cmd.maybe_days { model.maybe_days = Set(Some(v)); }
+        if let Some(v) = cmd.ats { model.ats = Set(v); }
+        if let Some(v) = cmd.maybe_ats { model.maybe_ats = Set(Some(v)); }
+        if let Some(v) = cmd.smalls { model.smalls = Set(v); }
+        if let Some(v) = cmd.bigs { model.bigs = Set(v); }
+        if let Some(v) = cmd.ratios { model.ratios = Set(v); }
+        if let Some(v) = cmd.flags { model.flags = Set(v); }
+        if let Some(v) = cmd.maybe_flags { model.maybe_flags = Set(Some(v)); }
+        if let Some(v) = cmd.jsons { model.jsons = Set(v); }
+        if let Some(v) = cmd.uids { model.uids = Set(Some(v)); }
+        if let Some(v) = cmd.ratios32 { model.ratios32 = Set(Some(v)); }
+        if let Some(v) = cmd.gender_code { model.gender_code = Set(v.to_string()); }
+        if let Some(v) = cmd.currency_code { model.currency_code = Set(Some(v.to_string())); }
+        if let Some(v) = cmd.tag_codes { model.tag_codes = Set(v.into_iter().map(|x| x.to_string()).collect()); }
+        if let Some(v) = cmd.maybe_tag_codes { model.maybe_tag_codes = Set(Some(v.into_iter().map(|x| x.to_string()).collect())); }
+        if let Some(v) = cmd.address { model.address = Set(serde_json::to_value(v).unwrap_or(serde_json::Value::Null)); }
+        if let Some(v) = cmd.maybe_address { model.maybe_address = Set(serde_json::to_value(v).ok()); }
+        if let Some(v) = cmd.contacts { model.contacts = Set(serde_json::to_value(v).unwrap_or(serde_json::Value::Null)); }
+        if let Some(v) = cmd.maybe_contacts { model.maybe_contacts = Set(Some(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        // Range columns need explicit casts — build a single UPDATE
+        {
+            let mut set_clauses: Vec<String> = Vec::new();
+            let mut values: Vec<sea_orm::Value> = Vec::new();
+            if let Some(v) = cmd.validity {
+                set_clauses.push(format!("validity = ${}::tstzrange", values.len() + 1));
+                values.push(sea_orm::Value::String(Some(v)));
+            }
+            if let Some(v) = cmd.maybe_validity {
+                set_clauses.push(format!("maybe_validity = ${}::tstzrange", values.len() + 1));
+                values.push(sea_orm::Value::String(Some(v)));
+            }
+            if let Some(v) = cmd.zone {
+                set_clauses.push(format!("zone = ST_GeomFromGeoJSON(${})", values.len() + 1));
+                values.push(sea_orm::Value::String(Some(v)));
+            }
+            if let Some(v) = cmd.span_json {
+                set_clauses.push(format!("span_json = ${}::daterange", values.len() + 1));
+                values.push(sea_orm::Value::Json(Some(Box::new(v))));
+            }
+            if let Some(v) = cmd.count_range {
+                set_clauses.push(format!("count_range = ${}::int4range", values.len() + 1));
+                values.push(sea_orm::Value::Int(Some(v)));
+            }
+            if let Some(v) = cmd.big_range {
+                set_clauses.push(format!("big_range = ${}::int8range", values.len() + 1));
+                values.push(sea_orm::Value::BigInt(Some(v)));
+            }
+            if let Some(v) = cmd.ratio_range {
+                set_clauses.push(format!("ratio_range = ${}::numrange", values.len() + 1));
+                values.push(sea_orm::Value::Double(Some(v)));
+            }
+            if let Some(v) = cmd.day_range {
+                set_clauses.push(format!("day_range = ${}::daterange", values.len() + 1));
+                values.push(sea_orm::Value::ChronoDate(Some(v)));
+            }
+            if let Some(v) = cmd.at_range {
+                set_clauses.push(format!("at_range = ${}::tstzrange", values.len() + 1));
+                values.push(sea_orm::Value::ChronoDateTimeUtc(Some(v)));
+            }
+            if let Some(v) = cmd.flag_range {
+                set_clauses.push(format!("flag_range = ${}::daterange", values.len() + 1));
+                values.push(sea_orm::Value::Bool(Some(v)));
+            }
+            if let Some(v) = cmd.uid_range {
+                set_clauses.push(format!("uid_range = ${}::daterange", values.len() + 1));
+                values.push(sea_orm::Value::Uuid(Some(v)));
+            }
+            if let Some(v) = cmd.money_range {
+                set_clauses.push(format!("money_range = ${}::numrange", values.len() + 1));
+                values.push(sea_orm::Value::Decimal(Some(v)));
+            }
+            if let Some(v) = cmd.money_range_b {
+                set_clauses.push(format!("money_range_b = ${}::numrange", values.len() + 1));
+                values.push(sea_orm::Value::Decimal(Some(v)));
+            }
+            if let Some(v) = cmd.day_range_b {
+                set_clauses.push(format!("day_range_b = ${}::daterange", values.len() + 1));
+                values.push(sea_orm::Value::ChronoDate(Some(v)));
+            }
+            if let Some(v) = cmd.at_range_b {
+                set_clauses.push(format!("at_range_b = ${}::tstzrange", values.len() + 1));
+                values.push(sea_orm::Value::ChronoDateTimeUtc(Some(v)));
+            }
+            if let Some(v) = cmd.small_range {
+                set_clauses.push(format!("small_range = ${}::numrange", values.len() + 1));
+                values.push(sea_orm::Value::Float(Some(v)));
+            }
+            if !set_clauses.is_empty() {
+                let id_placeholder = format!("${}", values.len() + 1);
+                let sql = format!("UPDATE common.raw_sql SET {} WHERE id = {}", set_clauses.join(", "), id_placeholder);
+                values.push(sea_orm::Value::Uuid(Some(id)));
+                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, &sql, values);
+                tx.execute_raw(stmt).await?;
+            }
+        }
+
+        Ok(())
+    }
+// ===== case: child_array =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.child_array"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateChildArrayRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.child_array — only set fields present in the update request
+        let mut model = crate::entity::common_child_array::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.title { model.title = Set(v); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        // Replace child rows: common.doc_lines
+        if let Some(ref items) = cmd.lines {
+            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM common.doc_lines WHERE doc_id = $1", vec![id.into()]);
+            tx.execute_raw(del).await?;
+            for item in items {
+                let child_id = Uuid::new_v4();
+                let stmt = Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "INSERT INTO common.doc_lines (id, doc_id, note, maybe_note, flag, small, big, ratio, amount, day, at, money, uid, json, code, maybe_code, span, zone, tags, maybe_tags, days, big_list, jsons, codes, maybe_codes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::tstzrange, $18::geometry, $19, $20, $21, $22, $23, $24, $25)",
+                    vec![child_id.into(), id.into(), sea_orm::Value::String(Some(item.note.clone())), item.maybe_note.clone().map(|v| sea_orm::Value::String(Some(v))).unwrap_or(sea_orm::Value::String(None)), sea_orm::Value::Bool(Some(item.flag)), sea_orm::Value::Int(Some(item.small)), sea_orm::Value::BigInt(Some(item.big)), sea_orm::Value::Float(Some(item.ratio.clone())), sea_orm::Value::Double(Some(item.amount)), sea_orm::Value::ChronoDate(Some(item.day)), sea_orm::Value::ChronoDateTimeUtc(Some(item.at)), sea_orm::Value::Decimal(Some(item.money)), sea_orm::Value::Uuid(Some(item.uid)), sea_orm::Value::Json(Some(Box::new(item.json.clone()))), sea_orm::Value::String(Some(item.code.to_string())), item.maybe_code.as_ref().map(|v| sea_orm::Value::String(Some(v.to_string()))).unwrap_or(sea_orm::Value::String(None)), sea_orm::Value::String(Some(item.span.clone())), sea_orm::Value::String(Some(item.zone.clone())), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(item.tags.clone().into_iter().map(|s| sea_orm::Value::String(Some(s))).collect()))), item.maybe_tags.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some(s))).collect())))).unwrap_or(sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, None)), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::ChronoDate, Some(Box::new(item.days.clone().into_iter().map(|s| sea_orm::Value::ChronoDate(Some(s))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::BigInt, Some(Box::new(item.big_list.clone().into_iter().map(|s| sea_orm::Value::BigInt(Some(s))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::Json, Some(Box::new(item.jsons.clone().into_iter().map(|s| sea_orm::Value::Json(Some(Box::new(s)))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(item.codes.clone().into_iter().map(|s| sea_orm::Value::String(Some(s))).collect()))), item.maybe_codes.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some(s))).collect())))).unwrap_or(sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, None))],
+                );
+                tx.execute_raw(stmt).await?;
+            }
+        }
+
+        Ok(())
+    }
+// ===== case: child_optional =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.child_optional"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateChildOptionalRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.child_optional — only set fields present in the update request
+        let model = crate::entity::common_child_optional::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        // Serialize single-valued child replaces on the parent row (issue #852).
+        if cmd.profile.is_some() {
+            let lock = Statement::from_sql_and_values(DatabaseBackend::Postgres, "SELECT id FROM common.child_optional WHERE id = $1 FOR UPDATE", vec![id.into()]);
+            tx.query_one_raw(lock).await?;
+        }
+
+        // Replace optional child row: common.doc_profile
+        if let Some(ref item) = cmd.profile {
+            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM common.doc_profile WHERE doc_id = $1", vec![id.into()]);
+            tx.execute_raw(del).await?;
+            let child_id = Uuid::new_v4();
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "INSERT INTO common.doc_profile (id, doc_id, note, maybe_note, flag, small, big, ratio, amount, day, at, money, uid, json, code, maybe_code, span, zone, tags, maybe_tags, days, big_list, jsons, codes, maybe_codes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::tstzrange, $18::geometry, $19, $20, $21, $22, $23, $24, $25)",
+                vec![child_id.into(), id.into(), sea_orm::Value::String(Some(item.note.clone())), item.maybe_note.clone().map(|v| sea_orm::Value::String(Some(v))).unwrap_or(sea_orm::Value::String(None)), sea_orm::Value::Bool(Some(item.flag)), sea_orm::Value::Int(Some(item.small)), sea_orm::Value::BigInt(Some(item.big)), sea_orm::Value::Float(Some(item.ratio.clone())), sea_orm::Value::Double(Some(item.amount)), sea_orm::Value::ChronoDate(Some(item.day)), sea_orm::Value::ChronoDateTimeUtc(Some(item.at)), sea_orm::Value::Decimal(Some(item.money)), sea_orm::Value::Uuid(Some(item.uid)), sea_orm::Value::Json(Some(Box::new(item.json.clone()))), sea_orm::Value::String(Some(item.code.to_string())), item.maybe_code.as_ref().map(|v| sea_orm::Value::String(Some(v.to_string()))).unwrap_or(sea_orm::Value::String(None)), sea_orm::Value::String(Some(item.span.clone())), sea_orm::Value::String(Some(item.zone.clone())), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(item.tags.clone().into_iter().map(|s| sea_orm::Value::String(Some(s))).collect()))), item.maybe_tags.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some(s))).collect())))).unwrap_or(sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, None)), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::ChronoDate, Some(Box::new(item.days.clone().into_iter().map(|s| sea_orm::Value::ChronoDate(Some(s))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::BigInt, Some(Box::new(item.big_list.clone().into_iter().map(|s| sea_orm::Value::BigInt(Some(s))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::Json, Some(Box::new(item.jsons.clone().into_iter().map(|s| sea_orm::Value::Json(Some(Box::new(s)))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(item.codes.clone().into_iter().map(|s| sea_orm::Value::String(Some(s))).collect()))), item.maybe_codes.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some(s))).collect())))).unwrap_or(sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, None))],
+            );
+            tx.execute_raw(stmt).await?;
+        }
+
+        Ok(())
+    }
+// ===== case: child_nested =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.child_nested"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateChildNestedRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.child_nested — only set fields present in the update request
+        let model = crate::entity::common_child_nested::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        // Serialize single-valued child replaces on the parent row (issue #852).
+        if cmd.profile.is_some() {
+            let lock = Statement::from_sql_and_values(DatabaseBackend::Postgres, "SELECT id FROM common.child_nested WHERE id = $1 FOR UPDATE", vec![id.into()]);
+            tx.query_one_raw(lock).await?;
+        }
+
+        // Replace child rows: common.doc_lines
+        if let Some(ref items) = cmd.lines {
+            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM common.doc_lines WHERE doc_id = $1", vec![id.into()]);
+            tx.execute_raw(del).await?;
+            for item in items {
+                let child_id = Uuid::new_v4();
+                let stmt = Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "INSERT INTO common.doc_lines (id, doc_id, note) VALUES ($1, $2, $3)",
+                    vec![child_id.into(), id.into(), sea_orm::Value::String(Some(item.note.clone()))],
+                );
+                tx.execute_raw(stmt).await?;
+
+                // Insert child rows: common.doc_stamps
+                for item in &item.stamps {
+                    let child_id_doc_stamps = Uuid::new_v4();
+                    let stmt = Statement::from_sql_and_values(
+                        DatabaseBackend::Postgres,
+                        "INSERT INTO common.doc_stamps (id, doc_id, stamp) VALUES ($1, $2, $3)",
+                        vec![child_id_doc_stamps.into(), child_id.into(), sea_orm::Value::String(Some(item.stamp.clone()))],
+                    );
+                    tx.execute_raw(stmt).await?;
+
+                    // Insert optional child row: common.doc_seal
+                    if let Some(ref item) = item.seal {
+                        let child_id_doc_seal = Uuid::new_v4();
+                        let stmt = Statement::from_sql_and_values(
+                            DatabaseBackend::Postgres,
+                            "INSERT INTO common.doc_seal (id, doc_id, wax) VALUES ($1, $2, $3)",
+                            vec![child_id_doc_seal.into(), child_id_doc_stamps.into(), sea_orm::Value::String(Some(item.wax.clone()))],
+                        );
+                        tx.execute_raw(stmt).await?;
+                    }
+                }
+
+                // Insert child rows: common.doc_flags
+                for item in &item.flags {
+                    let child_id_doc_flags = Uuid::new_v4();
+                    let stmt = Statement::from_sql_and_values(
+                        DatabaseBackend::Postgres,
+                        "INSERT INTO common.doc_flags (id, doc_id, flag) VALUES ($1, $2, $3)",
+                        vec![child_id_doc_flags.into(), child_id.into(), sea_orm::Value::Bool(Some(item.flag))],
+                    );
+                    tx.execute_raw(stmt).await?;
+                }
+            }
+        }
+
+        // Replace optional child row: common.doc_profile
+        if let Some(ref item) = cmd.profile {
+            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM common.doc_profile WHERE doc_id = $1", vec![id.into()]);
+            tx.execute_raw(del).await?;
+            let child_id = Uuid::new_v4();
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "INSERT INTO common.doc_profile (id, doc_id, bio) VALUES ($1, $2, $3)",
+                vec![child_id.into(), id.into(), sea_orm::Value::String(Some(item.bio.clone()))],
+            );
+            tx.execute_raw(stmt).await?;
+
+            // Insert child rows: common.doc_tags
+            for item in &item.tags {
+                let child_id_doc_tags = Uuid::new_v4();
+                let stmt = Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "INSERT INTO common.doc_tags (id, doc_id, tag) VALUES ($1, $2, $3)",
+                    vec![child_id_doc_tags.into(), child_id.into(), sea_orm::Value::String(Some(item.tag.clone()))],
+                );
+                tx.execute_raw(stmt).await?;
+            }
+        }
+
+        Ok(())
+    }
+// ===== case: child_skipped =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.child_skipped"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateChildSkippedRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.child_skipped — only set fields present in the update request
+        let model = crate::entity::common_child_skipped::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        // Replace child rows: common.doc_shell
+        if let Some(ref items) = cmd.shell {
+            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM common.doc_shell WHERE doc_id = $1", vec![id.into()]);
+            tx.execute_raw(del).await?;
+            for item in items {
+                let child_id = Uuid::new_v4();
+                let stmt = Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "INSERT INTO common.doc_shell (id, doc_id) VALUES ($1, $2)",
+                    vec![child_id.into(), id.into()],
+                );
+                tx.execute_raw(stmt).await?;
+
+                // Insert optional child row: common.doc_inner
+                if let Some(ref item) = item.inner {
+                    let child_id_doc_inner = Uuid::new_v4();
+                    let stmt = Statement::from_sql_and_values(
+                        DatabaseBackend::Postgres,
+                        "INSERT INTO common.doc_inner (id, doc_id, note) VALUES ($1, $2, $3)",
+                        vec![child_id_doc_inner.into(), child_id.into(), sea_orm::Value::String(Some(item.note.clone()))],
+                    );
+                    tx.execute_raw(stmt).await?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+// ===== case: child_back_ref =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.child_back_ref"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateChildBackRefRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.child_back_ref — only set fields present in the update request
+        let model = crate::entity::common_child_back_ref::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        // Replace child rows: common.doc_legal
+        if let Some(ref items) = cmd.legal {
+            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM common.doc_legal WHERE doc_id = $1", vec![id.into()]);
+            tx.execute_raw(del).await?;
+            for item in items {
+                let child_id = Uuid::new_v4();
+                let stmt = Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "INSERT INTO common.doc_legal (id, doc_id, note, maybe_note, flag, small, big, ratio, amount, day, at, money, uid, json, code, maybe_code, span, zone, tags, maybe_tags, days, big_list, jsons, codes, maybe_codes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::tstzrange, $18::geometry, $19, $20, $21, $22, $23, $24, $25)",
+                    vec![child_id.into(), id.into(), sea_orm::Value::String(Some(item.note.clone())), item.maybe_note.clone().map(|v| sea_orm::Value::String(Some(v))).unwrap_or(sea_orm::Value::String(None)), sea_orm::Value::Bool(Some(item.flag)), sea_orm::Value::Int(Some(item.small)), sea_orm::Value::BigInt(Some(item.big)), sea_orm::Value::Float(Some(item.ratio.clone())), sea_orm::Value::Double(Some(item.amount)), sea_orm::Value::ChronoDate(Some(item.day)), sea_orm::Value::ChronoDateTimeUtc(Some(item.at)), sea_orm::Value::Decimal(Some(item.money)), sea_orm::Value::Uuid(Some(item.uid)), sea_orm::Value::Json(Some(Box::new(item.json.clone()))), sea_orm::Value::String(Some(item.code.to_string())), item.maybe_code.as_ref().map(|v| sea_orm::Value::String(Some(v.to_string()))).unwrap_or(sea_orm::Value::String(None)), sea_orm::Value::String(Some(item.span.clone())), sea_orm::Value::String(Some(item.zone.clone())), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(item.tags.clone().into_iter().map(|s| sea_orm::Value::String(Some(s))).collect()))), item.maybe_tags.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some(s))).collect())))).unwrap_or(sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, None)), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::ChronoDate, Some(Box::new(item.days.clone().into_iter().map(|s| sea_orm::Value::ChronoDate(Some(s))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::BigInt, Some(Box::new(item.big_list.clone().into_iter().map(|s| sea_orm::Value::BigInt(Some(s))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::Json, Some(Box::new(item.jsons.clone().into_iter().map(|s| sea_orm::Value::Json(Some(Box::new(s)))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(item.codes.clone().into_iter().map(|s| sea_orm::Value::String(Some(s))).collect()))), item.maybe_codes.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some(s))).collect())))).unwrap_or(sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, None))],
+                );
+                tx.execute_raw(stmt).await?;
+            }
+        }
+
+        Ok(())
+    }
+// ===== case: junctions =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.junctions"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateJunctionsRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.junctions — only set fields present in the update request
+        let mut model = crate::entity::common_junctions::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.title { model.title = Set(v); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        // Replace junction rows: common.doc_settlor_ids
+        if let Some(ref ids) = cmd.settlor_ids {
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "DELETE FROM common.doc_settlor_ids WHERE doc_id = $1",
+                vec![id.into()],
+            );
+            tx.execute_raw(stmt).await?;
+            for item in ids {
+                let stmt = Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "INSERT INTO common.doc_settlor_ids (doc_id, party_id) VALUES ($1, $2)",
+                    vec![id.into(), (*item).into()],
+                );
+                tx.execute_raw(stmt).await?;
+            }
+        }
+
+        // Replace junction rows: common.doc_beneficiary_ids
+        if let Some(ref ids) = cmd.beneficiary_ids {
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "DELETE FROM common.doc_beneficiary_ids WHERE doc_id = $1",
+                vec![id.into()],
+            );
+            tx.execute_raw(stmt).await?;
+            for item in ids {
+                let stmt = Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "INSERT INTO common.doc_beneficiary_ids (doc_id, party_id) VALUES ($1, $2)",
+                    vec![id.into(), (*item).into()],
+                );
+                tx.execute_raw(stmt).await?;
+            }
+        }
+
+        Ok(())
+    }
+// ===== case: everything =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.everything"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateEverythingRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.everything — only set fields present in the update request
+        let mut model = crate::entity::common_everything::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.owner_id { model.owner_id = Set(v); }
+        if let Some(v) = cmd.name { model.name = Set(v); }
+        if let Some(v) = cmd.flag { model.flag = Set(v); }
+        if let Some(v) = cmd.maybe_flag { model.maybe_flag = Set(Some(v)); }
+        if let Some(v) = cmd.small { model.small = Set(v); }
+        if let Some(v) = cmd.big { model.big = Set(v); }
+        if let Some(v) = cmd.ratio { model.ratio = Set(v); }
+        if let Some(v) = cmd.maybe_ratio { model.maybe_ratio = Set(Some(v)); }
+        if let Some(v) = cmd.amount { model.amount = Set(v); }
+        if let Some(v) = cmd.name { model.name = Set(v); }
+        if let Some(v) = cmd.maybe_name { model.maybe_name = Set(Some(v)); }
+        if let Some(v) = cmd.day_a { model.day_a = Set(v); }
+        if let Some(v) = cmd.day_b { model.day_b = Set(v); }
+        if let Some(v) = cmd.at_a { model.at_a = Set(v); }
+        if let Some(v) = cmd.at_b { model.at_b = Set(v); }
+        if let Some(v) = cmd.money_a { model.money_a = Set(v); }
+        if let Some(v) = cmd.money_b { model.money_b = Set(v); }
+        if let Some(v) = cmd.uid_a { model.uid_a = Set(v); }
+        if let Some(v) = cmd.uid_b { model.uid_b = Set(v); }
+        if let Some(v) = cmd.json { model.json = Set(v); }
+        if let Some(v) = cmd.maybe_json { model.maybe_json = Set(Some(v)); }
+        if let Some(v) = cmd.json_list { model.json_list = Set(v); }
+        if let Some(v) = cmd.tags { model.tags = Set(v); }
+        if let Some(v) = cmd.maybe_tags { model.maybe_tags = Set(Some(v)); }
+        if let Some(v) = cmd.days { model.days = Set(v); }
+        if let Some(v) = cmd.maybe_days { model.maybe_days = Set(Some(v)); }
+        if let Some(v) = cmd.ats { model.ats = Set(v); }
+        if let Some(v) = cmd.maybe_ats { model.maybe_ats = Set(Some(v)); }
+        if let Some(v) = cmd.smalls { model.smalls = Set(v); }
+        if let Some(v) = cmd.bigs { model.bigs = Set(v); }
+        if let Some(v) = cmd.ratios { model.ratios = Set(v); }
+        if let Some(v) = cmd.flags { model.flags = Set(v); }
+        if let Some(v) = cmd.maybe_flags { model.maybe_flags = Set(Some(v)); }
+        if let Some(v) = cmd.jsons { model.jsons = Set(v); }
+        if let Some(v) = cmd.uids { model.uids = Set(Some(v)); }
+        if let Some(v) = cmd.ratios32 { model.ratios32 = Set(Some(v)); }
+        if let Some(v) = cmd.gender_code { model.gender_code = Set(v.to_string()); }
+        if let Some(v) = cmd.currency_code { model.currency_code = Set(Some(v.to_string())); }
+        if let Some(v) = cmd.tag_codes { model.tag_codes = Set(v.into_iter().map(|x| x.to_string()).collect()); }
+        if let Some(v) = cmd.maybe_tag_codes { model.maybe_tag_codes = Set(Some(v.into_iter().map(|x| x.to_string()).collect())); }
+        if let Some(v) = cmd.address { model.address = Set(serde_json::to_value(v).unwrap_or(serde_json::Value::Null)); }
+        if let Some(v) = cmd.maybe_address { model.maybe_address = Set(serde_json::to_value(v).ok()); }
+        if let Some(v) = cmd.contacts { model.contacts = Set(serde_json::to_value(v).unwrap_or(serde_json::Value::Null)); }
+        if let Some(v) = cmd.maybe_contacts { model.maybe_contacts = Set(Some(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        // Replace junction rows: common.doc_party_ids
+        if let Some(ref ids) = cmd.party_ids {
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "DELETE FROM common.doc_party_ids WHERE doc_id = $1",
+                vec![id.into()],
+            );
+            tx.execute_raw(stmt).await?;
+            for item in ids {
+                let stmt = Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "INSERT INTO common.doc_party_ids (doc_id, party_id) VALUES ($1, $2)",
+                    vec![id.into(), (*item).into()],
+                );
+                tx.execute_raw(stmt).await?;
+            }
+        }
+
+        // Range columns need explicit casts — build a single UPDATE
+        {
+            let mut set_clauses: Vec<String> = Vec::new();
+            let mut values: Vec<sea_orm::Value> = Vec::new();
+            if let Some(v) = cmd.validity {
+                set_clauses.push(format!("validity = ${}::tstzrange", values.len() + 1));
+                values.push(sea_orm::Value::String(Some(v)));
+            }
+            if let Some(v) = cmd.maybe_validity {
+                set_clauses.push(format!("maybe_validity = ${}::tstzrange", values.len() + 1));
+                values.push(sea_orm::Value::String(Some(v)));
+            }
+            if let Some(v) = cmd.zone {
+                set_clauses.push(format!("zone = ST_GeomFromGeoJSON(${})", values.len() + 1));
+                values.push(sea_orm::Value::String(Some(v)));
+            }
+            if let Some(v) = cmd.span_json {
+                set_clauses.push(format!("span_json = ${}::daterange", values.len() + 1));
+                values.push(sea_orm::Value::Json(Some(Box::new(v))));
+            }
+            if let Some(v) = cmd.count_range {
+                set_clauses.push(format!("count_range = ${}::int4range", values.len() + 1));
+                values.push(sea_orm::Value::Int(Some(v)));
+            }
+            if let Some(v) = cmd.big_range {
+                set_clauses.push(format!("big_range = ${}::int8range", values.len() + 1));
+                values.push(sea_orm::Value::BigInt(Some(v)));
+            }
+            if let Some(v) = cmd.ratio_range {
+                set_clauses.push(format!("ratio_range = ${}::numrange", values.len() + 1));
+                values.push(sea_orm::Value::Double(Some(v)));
+            }
+            if let Some(v) = cmd.day_range {
+                set_clauses.push(format!("day_range = ${}::daterange", values.len() + 1));
+                values.push(sea_orm::Value::ChronoDate(Some(v)));
+            }
+            if let Some(v) = cmd.at_range {
+                set_clauses.push(format!("at_range = ${}::tstzrange", values.len() + 1));
+                values.push(sea_orm::Value::ChronoDateTimeUtc(Some(v)));
+            }
+            if let Some(v) = cmd.flag_range {
+                set_clauses.push(format!("flag_range = ${}::daterange", values.len() + 1));
+                values.push(sea_orm::Value::Bool(Some(v)));
+            }
+            if let Some(v) = cmd.uid_range {
+                set_clauses.push(format!("uid_range = ${}::daterange", values.len() + 1));
+                values.push(sea_orm::Value::Uuid(Some(v)));
+            }
+            if let Some(v) = cmd.money_range {
+                set_clauses.push(format!("money_range = ${}::numrange", values.len() + 1));
+                values.push(sea_orm::Value::Decimal(Some(v)));
+            }
+            if let Some(v) = cmd.money_range_b {
+                set_clauses.push(format!("money_range_b = ${}::numrange", values.len() + 1));
+                values.push(sea_orm::Value::Decimal(Some(v)));
+            }
+            if let Some(v) = cmd.day_range_b {
+                set_clauses.push(format!("day_range_b = ${}::daterange", values.len() + 1));
+                values.push(sea_orm::Value::ChronoDate(Some(v)));
+            }
+            if let Some(v) = cmd.at_range_b {
+                set_clauses.push(format!("at_range_b = ${}::tstzrange", values.len() + 1));
+                values.push(sea_orm::Value::ChronoDateTimeUtc(Some(v)));
+            }
+            if let Some(v) = cmd.small_range {
+                set_clauses.push(format!("small_range = ${}::numrange", values.len() + 1));
+                values.push(sea_orm::Value::Float(Some(v)));
+            }
+            if !set_clauses.is_empty() {
+                let id_placeholder = format!("${}", values.len() + 1);
+                let sql = format!("UPDATE common.everything SET {} WHERE id = {}", set_clauses.join(", "), id_placeholder);
+                values.push(sea_orm::Value::Uuid(Some(id)));
+                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, &sql, values);
+                tx.execute_raw(stmt).await?;
+            }
+        }
+
+        // Serialize single-valued child replaces on the parent row (issue #852).
+        if cmd.profile.is_some() {
+            let lock = Statement::from_sql_and_values(DatabaseBackend::Postgres, "SELECT id FROM common.everything WHERE id = $1 FOR UPDATE", vec![id.into()]);
+            tx.query_one_raw(lock).await?;
+        }
+
+        // Replace child rows: common.doc_lines
+        if let Some(ref items) = cmd.lines {
+            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM common.doc_lines WHERE doc_id = $1", vec![id.into()]);
+            tx.execute_raw(del).await?;
+            for item in items {
+                let child_id = Uuid::new_v4();
+                let stmt = Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "INSERT INTO common.doc_lines (id, doc_id, note, maybe_note, flag, small, big, ratio, amount, day, at, money, uid, json, code, maybe_code, span, zone, tags, maybe_tags, days, big_list, jsons, codes, maybe_codes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::tstzrange, $18::geometry, $19, $20, $21, $22, $23, $24, $25)",
+                    vec![child_id.into(), id.into(), sea_orm::Value::String(Some(item.note.clone())), item.maybe_note.clone().map(|v| sea_orm::Value::String(Some(v))).unwrap_or(sea_orm::Value::String(None)), sea_orm::Value::Bool(Some(item.flag)), sea_orm::Value::Int(Some(item.small)), sea_orm::Value::BigInt(Some(item.big)), sea_orm::Value::Float(Some(item.ratio.clone())), sea_orm::Value::Double(Some(item.amount)), sea_orm::Value::ChronoDate(Some(item.day)), sea_orm::Value::ChronoDateTimeUtc(Some(item.at)), sea_orm::Value::Decimal(Some(item.money)), sea_orm::Value::Uuid(Some(item.uid)), sea_orm::Value::Json(Some(Box::new(item.json.clone()))), sea_orm::Value::String(Some(item.code.to_string())), item.maybe_code.as_ref().map(|v| sea_orm::Value::String(Some(v.to_string()))).unwrap_or(sea_orm::Value::String(None)), sea_orm::Value::String(Some(item.span.clone())), sea_orm::Value::String(Some(item.zone.clone())), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(item.tags.clone().into_iter().map(|s| sea_orm::Value::String(Some(s))).collect()))), item.maybe_tags.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some(s))).collect())))).unwrap_or(sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, None)), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::ChronoDate, Some(Box::new(item.days.clone().into_iter().map(|s| sea_orm::Value::ChronoDate(Some(s))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::BigInt, Some(Box::new(item.big_list.clone().into_iter().map(|s| sea_orm::Value::BigInt(Some(s))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::Json, Some(Box::new(item.jsons.clone().into_iter().map(|s| sea_orm::Value::Json(Some(Box::new(s)))).collect()))), sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(item.codes.clone().into_iter().map(|s| sea_orm::Value::String(Some(s))).collect()))), item.maybe_codes.clone().map(|v| sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, Some(Box::new(v.into_iter().map(|s| sea_orm::Value::String(Some(s))).collect())))).unwrap_or(sea_orm::Value::Array(sea_orm::sea_query::ArrayType::String, None))],
+                );
+                tx.execute_raw(stmt).await?;
+
+                // Insert child rows: common.doc_stamps
+                for item in &item.stamps {
+                    let child_id_doc_stamps = Uuid::new_v4();
+                    let stmt = Statement::from_sql_and_values(
+                        DatabaseBackend::Postgres,
+                        "INSERT INTO common.doc_stamps (id, doc_id, stamp) VALUES ($1, $2, $3)",
+                        vec![child_id_doc_stamps.into(), child_id.into(), sea_orm::Value::String(Some(item.stamp.clone()))],
+                    );
+                    tx.execute_raw(stmt).await?;
+                }
+            }
+        }
+
+        // Replace optional child row: common.doc_profile
+        if let Some(ref item) = cmd.profile {
+            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM common.doc_profile WHERE doc_id = $1", vec![id.into()]);
+            tx.execute_raw(del).await?;
+            let child_id = Uuid::new_v4();
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "INSERT INTO common.doc_profile (id, doc_id, bio) VALUES ($1, $2, $3)",
+                vec![child_id.into(), id.into(), sea_orm::Value::String(Some(item.bio.clone()))],
+            );
+            tx.execute_raw(stmt).await?;
+        }
+
+        Ok(())
+    }
+// ===== case: keyword_field =====
+
+    #[tracing::instrument(skip(self, tx), fields(db.operation = "update", db.table = "common.keyword_field"))]
+    async fn update(
+        &self,
+        tx: &DatabaseTransaction,
+        id: Uuid,
+        cmd: UpdateKeywordFieldRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // Update common.keyword_field — only set fields present in the update request
+        let mut model = crate::entity::common_keyword_field::ActiveModel {
+            id: Set(id),
+            ..Default::default()
+        };
+        if let Some(v) = cmd.r#type { model.r#type = Set(v); }
+        if let Some(v) = cmd.r#type { model.r#type = Set(v.to_string()); }
+        match model.update(tx).await {
+            Ok(_) => {}
+            Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
+            Err(e) => return Err(e.into()),
+        }
+
+        // Replace child rows: common.doc_lines
+        if let Some(ref items) = cmd.lines {
+            let del = Statement::from_sql_and_values(DatabaseBackend::Postgres, "DELETE FROM common.doc_lines WHERE doc_id = $1", vec![id.into()]);
+            tx.execute_raw(del).await?;
+            for item in items {
+                let child_id = Uuid::new_v4();
+                let stmt = Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "INSERT INTO common.doc_lines (id, doc_id, type) VALUES ($1, $2, $3)",
+                    vec![child_id.into(), id.into(), sea_orm::Value::String(Some(item.type.clone()))],
+                );
+                tx.execute_raw(stmt).await?;
+            }
+        }
+
+        Ok(())
+    }

@@ -6,6 +6,7 @@
 
 use crate::code_writer::{CodeWriter, wln};
 
+use super::crud::CrudAction;
 use super::finders::emit_rows_result;
 use super::{EntityTree, Lineage, LineageRoot, RepositoryImplEmitter};
 
@@ -14,7 +15,9 @@ impl RepositoryImplEmitter {
         let Some(Lineage { root }) = tree.lineage() else {
             return;
         };
-        self.emit_create_successor_fn(tree, code);
+        // The successor insert is the create body with the lineage pointer;
+        // it rides the CRUD dispatcher like every other method.
+        self.emit_crud_operations(tree, code, &[CrudAction::CreateSuccessor]);
         emit_successors_of(tree, code);
         if let Some(root) = root {
             emit_root_read(tree, &root, false, code);

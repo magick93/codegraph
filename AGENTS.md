@@ -6146,6 +6146,7 @@ cargo test -p codegraph --test pherolang_fixture_sweep
 # Compile-pin policy (#551) — node-free PR-CI pins (scratch-crate cargo check)
 cargo test -p codegraph --test mox_plane_compile_tests   # 3, mox plane native + wasm32 (#517)
 cargo test -p codegraph --test repository_compile_tests  # 5, SeaORM repository impl + design finders + media DTO/repository (#719)
+cargo test -p codegraph-generate --lib -- ddd::repository_emitter  # crud emitter goldens (22 trees, exact bytes) + KATs (#763)
 cargo test -p codegraph --test cornucopia_include_compile_tests  # #781 P1 cornucopia include plane (#551 pin, stubbed cornucopia-queries)
 cargo test -p codegraph --test command_compile_tests     # 1, command/query + dispatcher + hooks types
 cargo test -p codegraph --test case_runtime_compile_tests  # 1, the emitted case plane compiles against cmmn-rs and STARTS both owned cases (#873, #872 B1)
@@ -7426,6 +7427,63 @@ column, `crate::lineage::PREDECESSOR_COLUMN` (`predecessor_id`):
   the cornucopia lineage adapter is not yet COMPILED (the cornucopia CRUD
   plane's compile coverage is `worker_wasm_compile_tests`, whose hand-stubbed
   fixture carries no append-only entity) — recorded follow-up.
+
+### CRUD emitter structure (issue #763)
+
+`ddd/repository_emitter/crud.rs` — the SeaORM impl's create / read /
+update / delete — is a thin module over a few one-home predicates, and its
+output is byte-frozen (a structure refactor, never an output change):
+
+- **Dispatch**: `EntityTree::crud_actions` is the ONE list of methods a
+  tree implies (the reads are the trait's own loader gate, #869). The
+  emitter and the lineage plane both call `emit_crud_operations(tree,
+  code, &actions)`, whose exhaustive match over `CrudAction { Create,
+  CreateSuccessor, Read { scoped }, Update, Delete }` makes an action
+  added later impossible to drop silently. Each method owns its leading
+  blank line and doc comment — the dispatcher adds no spacing.
+- **Predicates**: `ChildTableInfo::is_written` (the one child skip rule:
+  media references and content-free children; create's inserts, update's
+  replace loop and the #852 lock selection all read it),
+  `EntityTree::has_range_columns` (the create dispatch AND the header's
+  raw-SQL import decision), `CrudOp::columns` (one `writes` predicate per
+  operation — `has_updatable_cols` derives from it, no hand copy). The
+  update's `range_update_columns` is DELIBERATELY a separate, stricter
+  predicate (it also skips workflow-managed and media cast columns):
+  unifying the two changes which create path an entity takes, and a KAT
+  pins the difference.
+- **Values**: `TreeColumn::dto_value_kind` is the ONE classification
+  (structured wrapper → differing DTO type → plain) behind both the
+  create's and the update's assignments; `helpers::emit_raw_bind` is the
+  ONE raw-SQL bind (the entity INSERT and every child-row INSERT, on
+  create and on update — `child.rs`'s copy was a line-for-line duplicate).
+- **Request parameter**: `cmd` vs `_cmd` is derived from the emitters' own
+  filters (`create_reads_cmd` / `update_reads_cmd`). The pre-#763 text
+  scan (`contains("cmd.")`) survives as a `debug_assert!` tripwire: a
+  block that starts reading the request without being reflected in the
+  predicate fails in tests (E0425 in the generated app otherwise).
+- **Safety net — the goldens are this file's byte oracle**:
+  `crud_golden_tests` runs 22 synthetic trees through the whole battery
+  and pins the EXACT bytes per emitter function in
+  `repository_emitter/goldens/*.txt`. They were blessed from the
+  PRE-refactor emitter (the first commit of #763 touches no emitter) and
+  reach 636/638 lines of the original file (the two misses were the
+  unreachable `_item` arms). The committed review fixture reaches NONE of
+  the raw-SQL insert, `find_by_id_scoped`, `create_successor`, junction
+  replace, range `UPDATE`, array structured wrapper, enum array or
+  geometry cast branches — a change to those is invisible to the fixture
+  canaries and fatal to a consumer. Re-bless ONLY for a deliberate output
+  change, with an enumerated diff: `CRUD_GOLDEN_BLESS=1 cargo test -p
+  codegraph-generate --lib -- crud_golden`.
+- **Shape rules**: helper functions, not macros — every input is a runtime
+  string (a function name chosen by a flag), so a macro would only wrap a
+  function and step worse in a debugger. `CrudAction` and the dispatcher
+  methods are `pub(super)`: `EntityTree` is public, so nothing may widen
+  them. `crud.rs` stays ONE file — `ddd::repository_error_type_tests`
+  (#813) lists it by `include_str!` path.
+- **Gates**: `cargo test -p codegraph-generate --lib --
+  ddd::repository_emitter` (goldens + KATs). Research record (the
+  `prettyplease` + ast-grep question, measured):
+  `docs/tdd/763-crud-emitter-refactor.tdd.md`.
 
 ### Adding a new persistence provider
 
