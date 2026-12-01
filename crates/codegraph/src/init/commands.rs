@@ -880,9 +880,39 @@ fn check_rosetta_files(
 /// Error-severity diagnostics (or a missing artifact) are hard failures
 /// with the per-file rendered output; warnings count as soft. Returns the
 /// (hard_failures, soft_warnings) contributed.
+/// Case versioning (issue #881): the committed `cases.lock.json` beside
+/// `domains.toml` records every deployed case definition. Owned cases with no
+/// lock while a previous generation exists (the init layout's `generated/`)
+/// is a WARN — that generation's deployed definitions are unknown, so pinned
+/// instances would lose their engine; with no previous generation it is an
+/// INFO (the first generation writes the lock — commit it). Returns the soft
+/// warnings it adds.
+pub fn check_cases_lock(lock_dir: &Path) -> usize {
+    let lock = codegraph_generate::cases::versions::CASES_LOCK_FILE;
+    if lock_dir.join(lock).is_file() {
+        println!("PASS cases — {lock} present beside domains.toml");
+        return 0;
+    }
+    if lock_dir.join("generated/src/cases/mod.rs").is_file() {
+        println!(
+            "WARN cases — no {lock} in {} but generated/ already carries a case plane: the \
+             definitions it deployed are unknown, so instances pinned to them would lose their \
+             engine",
+            lock_dir.display()
+        );
+        println!("     hint: restore the committed {lock} (it is versioned beside domains.toml)");
+        return 1;
+    }
+    println!(
+        "INFO cases — no {lock} yet: the first generation writes it beside domains.toml; commit it"
+    );
+    0
+}
+
 fn check_ddd_files(
     ddd_files: &[PathBuf],
     domain_config: Option<&codegraph_config::DomainConfig>,
+    lock_dir: &Path,
 ) -> (usize, usize) {
     let mut hard = 0;
     let mut soft = 0;
@@ -940,6 +970,7 @@ fn check_ddd_files(
                                     graph.cases.len(),
                                     plan_items
                                 );
+                                soft += check_cases_lock(lock_dir);
                             }
                             Ok(None) => {}
                             Err(e) => {
@@ -2065,7 +2096,12 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
     // each design when provided (issue #449). Not a model-source check, so
     // it never feeds model_warnings.
     if !args.ddd_files.is_empty() {
-        let (hard, soft) = check_ddd_files(&args.ddd_files, domain_config.as_ref().ok());
+        let lock_dir = args
+            .config
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let (hard, soft) = check_ddd_files(&args.ddd_files, domain_config.as_ref().ok(), lock_dir);
         hard_failures += hard;
         soft_warnings += soft;
     }

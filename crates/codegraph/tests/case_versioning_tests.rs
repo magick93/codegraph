@@ -273,3 +273,27 @@ async fn breaking_change_flow() {
         lock_before
     );
 }
+
+/// Doctor (issue #881 review H1): owned cases with no lock beside
+/// `domains.toml` while `generated/` already carries a case plane is a WARN
+/// (its deployed definitions are unknown); a first generation is an INFO; a
+/// present lock passes.
+#[test]
+fn doctor_warns_on_a_missing_lock_only_over_a_previous_generation() {
+    use codegraph::init::commands::check_cases_lock;
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(
+        check_cases_lock(root.path()),
+        0,
+        "a first generation is an INFO"
+    );
+    std::fs::create_dir_all(root.path().join("generated/src/cases")).unwrap();
+    std::fs::write(root.path().join("generated/src/cases/mod.rs"), "").unwrap();
+    assert_eq!(
+        check_cases_lock(root.path()),
+        1,
+        "a previous generation without a lock WARNs"
+    );
+    std::fs::write(root.path().join("cases.lock.json"), "{}").unwrap();
+    assert_eq!(check_cases_lock(root.path()), 0, "a present lock passes");
+}

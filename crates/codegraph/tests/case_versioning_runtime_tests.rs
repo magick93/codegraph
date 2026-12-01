@@ -277,7 +277,11 @@ async fn versioning_and_audit_hold_against_real_postgres() {
                AND conrelid = 'platform.case_definition'::regclass;";
     let before = query(&target, oid).await;
     psql_exec(&target, &sql).await.expect("a third apply");
-    assert_eq!(query(&target, oid).await, before, "the guarded re-key never re-runs");
+    assert_eq!(
+        query(&target, oid).await,
+        before,
+        "the guarded re-key never re-runs"
+    );
 
     // (3) Two versions coexist through the repository's insert (as
     // app_user); a re-insert is a no-op.
