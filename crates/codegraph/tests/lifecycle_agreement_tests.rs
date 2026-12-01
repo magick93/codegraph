@@ -81,6 +81,7 @@ async fn every_plane_agrees_on_the_soft_delete_lifecycle() {
     let mox_files = vec![audited, plain];
     codegraph::driver::run(codegraph::driver::RunArgs {
         integration_manifests: &[],
+        actor_files: &[],
         schemas: None,
         classifier: None,
         config_path: &config,
