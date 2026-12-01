@@ -744,7 +744,7 @@ pub async fn ingest_owned_cases(
     // MERGED with the graph's stored policy (the IFML pass's, an earlier
     // design's): the policy node is a singleton, and replacing it would drop
     // their `never_both` groups.
-    if let Some(policy) = owned_case_actor_policy(compiled, names) {
+    if let Some(policy) = owned_case_actor_policy(compiled, names)? {
         crate::ifml_actor_import::ingest_actor_policy_merged(ingestor, querier, policy).await?;
     }
     Ok(count)
@@ -758,8 +758,8 @@ pub async fn ingest_owned_cases(
 fn owned_case_actor_policy(
     compiled: &DddCompiled,
     names: &mut OwnedCaseNames,
-) -> Option<codegraph_core::types::ActorPolicyModel> {
-    let mut models = Vec::new();
+) -> Result<Option<codegraph_core::types::ActorPolicyModel>> {
+    let mut sources = Vec::new();
     for (case_path, case_source) in &compiled.case_sources {
         let case_dir = parent_dir(Path::new(case_path)).to_path_buf();
         let fresh: Vec<String> = scan_case_imports(case_source)
@@ -772,12 +772,22 @@ fn owned_case_actor_policy(
             })
             .collect();
         if !fresh.is_empty() {
-            models.extend(crate::ifml_actor_import::resolve_actor_models(
-                &fresh, &case_dir,
-            ));
+            // Issue #238: each policy keeps its file as its source label, so
+            // a divergent redeclaration names both files.
+            sources.extend(
+                crate::ifml_actor_import::resolve_actor_imports(&fresh, &case_dir)
+                    .into_iter()
+                    .map(|imported| crate::policy_sources::PolicySource {
+                        label: imported.resolved.display().to_string(),
+                        model: imported.model,
+                    }),
+            );
         }
     }
-    (!models.is_empty()).then(|| crate::ifml_actor_import::merge_actor_models(&models))
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    crate::policy_sources::merge_policy_sources(&sources).map(Some)
 }
 
 /// The case names one run has ingested, across every owning design. The

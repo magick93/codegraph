@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-use super::policy::TenantStrategy;
+/// How a tenant boundary is drawn (the `TenantNode` strategy).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TenantStrategy {
+    Column { property: String },
+    Relationship { relationship: String },
+    Schema,
+    Database,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecurityIdentityNode {

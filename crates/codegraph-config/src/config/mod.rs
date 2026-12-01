@@ -253,6 +253,24 @@ fn validate_rbac_config(config: &DomainConfig) -> Result<(), DomainConfigError> 
         }
     }
 
+    // Issue #239: a role→actor mapping keyed by a role the hierarchy does
+    // not rank would never be consulted (no session carries it).
+    if let Some(role_actors) = config.rbac.as_ref().and_then(|r| r.role_actors.as_ref()) {
+        for (role, actors) in role_actors {
+            if !hierarchy.contains(role) {
+                return Err(DomainConfigError::Invalid(format!(
+                    "[rbac.role_actors] role {role:?} is not in the [rbac] roles_hierarchy"
+                )));
+            }
+            if actors.is_empty() {
+                return Err(DomainConfigError::Invalid(format!(
+                    "[rbac.role_actors] role {role:?} maps to no actor (list at least one, \
+                     or remove the entry to use the naming convention)"
+                )));
+            }
+        }
+    }
+
     for (domain, entry) in &config.domains {
         for (entity, ec) in &entry.entity_config {
             let Some(min_roles) = &ec.permissions.min_roles else {

@@ -36,14 +36,11 @@ use codegraph_core::traits::GraphQuerier;
 use serde::Serialize;
 
 use super::spec::CaseSpec;
-use crate::ddd::service_ops::{PolicySurface, basejump_role_actors};
+use crate::ddd::service_ops::PolicySurface;
 use crate::error::Error;
 
 /// The authorization module's template.
 pub const AUTHZ_TEMPLATE: &str = "cases/authz.tera";
-
-/// The BaseJump account roles the generated middleware resolves.
-pub const SESSION_ROLES: [&str; 4] = ["owner", "member", "manager", "employee"];
 
 /// The session role an API-key session carries.
 pub const API_KEY_ROLE: &str = "api_key";
@@ -124,9 +121,10 @@ impl CaseAuthzPlan {
 pub async fn case_authz_plan(
     db: &dyn GraphQuerier,
     authz: crate::profile::ApiKeyAuthz,
+    rbac: Option<&codegraph_config::config::RbacConfig>,
     cases: &[CaseSpec],
 ) -> Result<CaseAuthzPlan, GraphError> {
-    let surface = PolicySurface::from_graph(db, authz).await?;
+    let surface = PolicySurface::from_graph(db, authz, rbac).await?;
     let agent_mode = surface.as_ref().is_some_and(|surface| surface.agent_mode);
     let mut holds: BTreeSet<(String, String)> = BTreeSet::new();
     let mut conditional: BTreeSet<(String, String)> = BTreeSet::new();
@@ -183,8 +181,9 @@ pub async fn case_authz_plan(
                 // performed by nobody — the Cedar gate's own rule.
                 continue;
             };
-            for session in SESSION_ROLES {
-                if basejump_role_actors(session, &actor_names)
+            for session in crate::authz::session_roles(rbac) {
+                let session = session.as_str();
+                if crate::authz::role_actors(rbac, session, &actor_names)
                     .iter()
                     .any(|mapped| chain(mapped).contains(bound))
                 {
@@ -201,7 +200,9 @@ pub async fn case_authz_plan(
         }
     }
     Ok(CaseAuthzPlan {
-        bypass: !agent_mode,
+        // Issue #857: only `bypass` keys pass the case gate; `delegated` keys
+        // arrive with their creator's role and are gated by its arm.
+        bypass: authz.mode.keys_bypass(),
         holds: holds.into_iter().collect(),
         conditional: conditional.into_iter().collect(),
         conflicts: conflicts.into_iter().collect(),
@@ -363,6 +364,7 @@ mod tests {
             kind: Some("human".into()),
             extends: None,
             block: Some("Desk".into()),
+            source: None,
         };
         let grant = |actor: &str, capability: &str, when: Option<&str>| GrantEdge {
             actor: actor.into(),
@@ -383,6 +385,7 @@ mod tests {
                         name: name.into(),
                         class: "Ticket".into(),
                         block: Some("Desk".into()),
+                        source: None,
                     })
                     .collect(),
                 grants: vec![
@@ -430,12 +433,13 @@ mod tests {
         crate::profile::ApiKeyAuthz {
             mode: crate::profile::ApiKeyMode::Bypass,
             unmodified_grants: GrantSessionKind::Any,
+            rls_plane: false,
         }
     }
 
     #[tokio::test]
     async fn an_unconditional_permit_is_held() {
-        let plan = case_authz_plan(&engine().await, bypass(), &specs())
+        let plan = case_authz_plan(&engine().await, bypass(), None, &specs())
             .await
             .unwrap();
         assert!(plan.role_admits("owner", "Approve"));
@@ -443,7 +447,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_conditional_only_permit_is_not_held() {
-        let plan = case_authz_plan(&engine().await, bypass(), &specs())
+        let plan = case_authz_plan(&engine().await, bypass(), None, &specs())
             .await
             .unwrap();
         assert!(!plan.role_holds("owner", "Raise"));
@@ -455,10 +459,15 @@ mod tests {
         // The Cedar gate evaluates it (issue #877): the item permit is
         // guarded by `context.held`, the capability's `when` is upstream's.
         let engine = engine().await;
-        let cedar =
-            crate::cases::cedar::case_cedar_plan(&engine, bypass(), &specs(), &Default::default())
-                .await
-                .unwrap();
+        let cedar = crate::cases::cedar::case_cedar_plan(
+            &engine,
+            bypass(),
+            None,
+            &specs(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
         let module = case_authz_module(&tera, &plan, &cedar, &specs()).unwrap();
         assert!(module.contains("name: \"Raise\",\n        action_type: \"Desk::Action\","));
@@ -468,7 +477,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_never_both_holder_is_denied() {
-        let plan = case_authz_plan(&engine().await, bypass(), &specs())
+        let plan = case_authz_plan(&engine().await, bypass(), None, &specs())
             .await
             .unwrap();
         // `member` holds `Approve` unconditionally, but also `Prepare`.
@@ -476,10 +485,15 @@ mod tests {
         assert!(plan.role_conflicts("member", "Approve"));
         assert!(!plan.role_admits("member", "Approve"));
         let engine = engine().await;
-        let cedar =
-            crate::cases::cedar::case_cedar_plan(&engine, bypass(), &specs(), &Default::default())
-                .await
-                .unwrap();
+        let cedar = crate::cases::cedar::case_cedar_plan(
+            &engine,
+            bypass(),
+            None,
+            &specs(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
         let module = case_authz_module(&tera, &plan, &cedar, &specs()).unwrap();
         // The static SoD input: every capability the role holds any grant of.

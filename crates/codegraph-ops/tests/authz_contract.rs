@@ -732,6 +732,149 @@ async fn role_gate_follows_the_api_key_mode(admin: PgTarget) {
     scratch.drop_best_effort().await;
 }
 
+/// Issue #857: the key-kind migration (`0004_api_key_kinds.sql`, the
+/// delegated render, held byte-equal to `db/api_key_kinds_migration.tera` by
+/// the codegraph-generate `api_key_kinds_migration_mints_per_mode_and_matches_the_live_fixture`
+/// KAT). It applies twice (idempotent); the 4-argument minter stamps the
+/// minting user and mints `human` under `delegated`; an explicit kind is
+/// honoured and an unknown one refused; and `verify_api_key_context`
+/// resolves the creator's CURRENT org role in one call — as `app_user`.
+async fn api_key_kinds_stamp_the_creator(admin: PgTarget) {
+    if skip_if_no_psql() {
+        return;
+    }
+    let _guard = DB_LOCK.lock().await;
+    let (scratch, _, _, _, _, _) = setup(&admin).await;
+    let owner = PgTarget {
+        db: scratch.db.clone(),
+        role: "fixture".into(),
+        ..admin.clone()
+    };
+    let migration = include_str!("fixtures/api_key_kinds_delegated.sql");
+    for pass in ["first", "second"] {
+        psql_exec(&owner, migration)
+            .await
+            .unwrap_or_else(|e| panic!("{pass} apply of the key-kind migration: {e}"));
+    }
+
+    // The creator is an org-A owner. A plain Postgres target has no basejump
+    // band (it needs Supabase's auth schema), so a minimal stand-in carries the
+    // one table and the one lookup the key-kind verification reads — the same
+    // definition 0002 ships (`db/api_key_migration.tera`). On the Supabase
+    // image the real ones exist and the stand-in is skipped.
+    psql_exec(
+        &owner,
+        "DO $shim$ BEGIN \
+           IF to_regclass('basejump.account_user') IS NULL THEN \
+             CREATE SCHEMA IF NOT EXISTS basejump; \
+             CREATE TABLE basejump.account_user ( \
+               user_id uuid NOT NULL, account_id uuid NOT NULL, account_role text NOT NULL, \
+               PRIMARY KEY (user_id, account_id)); \
+             CREATE OR REPLACE FUNCTION public.get_current_user_role(p_account_id uuid, p_user_id uuid) \
+               RETURNS text LANGUAGE sql STABLE SECURITY DEFINER AS \
+               'SELECT au.account_role::text FROM basejump.account_user au \
+                 WHERE au.account_id = p_account_id AND au.user_id = p_user_id LIMIT 1'; \
+           END IF; \
+         END $shim$;",
+    )
+    .await
+    .expect("basejump stand-in");
+    // FK triggers off: no auth.users / accounts fixture rows.
+    psql_exec(
+        &owner,
+        &format!(
+            "SET session_replication_role = replica; \
+             INSERT INTO basejump.account_user (user_id, account_id, account_role) \
+             VALUES ('{USER_A}', '{ORG_A}', 'owner');"
+        ),
+    )
+    .await
+    .expect("seed the creator's membership");
+
+    let mint = |sql: String| {
+        let owner = owner.clone();
+        async move {
+            let out = psql_query(&owner, &sql).await.expect("mint");
+            let line = out
+                .lines()
+                .rev()
+                .find(|l| l.trim_start().starts_with('{'))
+                .unwrap_or("")
+                .to_string();
+            serde_json::from_str::<serde_json::Value>(&line)
+                .unwrap_or_else(|e| panic!("mint returns JSONB ({e}): {out}"))
+        }
+    };
+    let delegated = mint(format!(
+        "BEGIN; SET LOCAL app.user_id = '{USER_A}'; \
+         SELECT public.create_api_key('{ORG_A}', 'delegated', '[]'::jsonb)::text; COMMIT;"
+    ))
+    .await;
+    assert_eq!(delegated["session_kind"], "human", "{delegated}");
+    assert_eq!(delegated["created_by"], USER_A, "{delegated}");
+
+    let anonymous = mint(format!(
+        "SELECT public.create_api_key('{ORG_A}', 'anonymous', '[]'::jsonb)::text;"
+    ))
+    .await;
+    assert!(
+        anonymous["created_by"].is_null(),
+        "a key minted with no user records no creator: {anonymous}"
+    );
+
+    let agent = mint(format!(
+        "SELECT public.create_api_key_with_kind('{ORG_A}', 'agent', '[]'::jsonb, NULL, 'agent')::text;"
+    ))
+    .await;
+    assert_eq!(agent["session_kind"], "agent", "{agent}");
+    let refused = psql_query(
+        &owner,
+        &format!(
+            "SELECT public.create_api_key_with_kind('{ORG_A}', 'x', '[]'::jsonb, NULL, 'robot');"
+        ),
+    )
+    .await;
+    assert!(refused.is_err(), "an unknown session kind must be refused");
+
+    // Verification resolves kind + creator + creator role, as app_user.
+    let app_user = PgTarget {
+        db: scratch.db.clone(),
+        role: "probe".into(),
+        user: "app_user".into(),
+        password: "app_user_pass".into(),
+        ..admin.clone()
+    };
+    let verify = |key: String| {
+        let app_user = app_user.clone();
+        async move {
+            let out = psql_query(
+                &app_user,
+                &format!(
+                    "SELECT public.verify_api_key_context('{}')::text;",
+                    key.replace('\'', "''")
+                ),
+            )
+            .await
+            .expect("verify_api_key_context as app_user");
+            serde_json::from_str::<serde_json::Value>(out.trim()).expect("JSONB")
+        }
+    };
+    let ctx = verify(delegated["key"].as_str().unwrap().to_string()).await;
+    assert_eq!(ctx["valid"], true, "{ctx}");
+    assert_eq!(ctx["session_kind"], "human", "{ctx}");
+    assert_eq!(ctx["created_by"], USER_A, "{ctx}");
+    assert_eq!(ctx["creator_role"], "owner", "{ctx}");
+    let ctx = verify(anonymous["key"].as_str().unwrap().to_string()).await;
+    assert!(
+        ctx["created_by"].is_null() && ctx["creator_role"].is_null(),
+        "no creator ⇒ no role (the middleware answers 401): {ctx}"
+    );
+    let ctx = verify("sk_not_a_key".to_string()).await;
+    assert_eq!(ctx["valid"], false, "an unknown key stays invalid: {ctx}");
+
+    scratch.drop_best_effort().await;
+}
+
 // ─── Positive paths: in-scope access keeps working ┈────────────────────────
 
 async fn in_scope_access_still_works(admin: PgTarget) {
@@ -852,4 +995,10 @@ async fn in_scope_access_still_works_both_modes() {
 #[ignore = "requires a running Postgres (set DATABASE_URL or default localhost:5432)"]
 async fn role_gate_follows_the_api_key_mode_in_db() {
     role_gate_follows_the_api_key_mode(admin_target()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a running Postgres (set DATABASE_URL or default localhost:5432)"]
+async fn api_key_kinds_stamp_the_creator_in_db() {
+    api_key_kinds_stamp_the_creator(admin_target()).await;
 }

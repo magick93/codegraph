@@ -271,7 +271,7 @@ pub async fn routes_for_entity(
         .await
         .map_err(|e| e.to_string())?;
     let fields = fields_for(&props);
-    let surface = PolicySurface::from_graph(db, body.api_key_authz)
+    let surface = PolicySurface::from_graph(db, body.api_key_authz, config.rbac.as_ref())
         .await
         .map_err(|e| e.to_string())?;
     let Some(schema) = db

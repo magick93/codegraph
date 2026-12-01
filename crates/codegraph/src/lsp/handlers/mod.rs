@@ -13,7 +13,7 @@ mod tree_utils;
 
 pub use code_action::handle_code_action;
 pub use completion::handle_completion;
-pub use diagnostics::{compute_diagnostics, handle_document_diagnostic};
+pub use diagnostics::{compute_diagnostics, handle_document_diagnostic, set_fallback_actor_policy};
 pub use hover::{handle_goto_definition, handle_hover};
 pub use positions::{UpdatePositionsRequest, handle_update_positions};
 pub use semantic_tokens::{TOKEN_MODIFIERS, TOKEN_TYPES, handle_semantic_tokens_full};

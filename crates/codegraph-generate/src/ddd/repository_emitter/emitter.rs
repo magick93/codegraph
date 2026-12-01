@@ -1,8 +1,5 @@
 use codegraph_config::DomainConfig;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::{
-    AuditPolicy, DeletionPropagation, PolicyKind, SoftDeleteMarker, SoftDeleteVisibility,
-};
 use codegraph_type_contracts::RefClassificationKind;
 
 use crate::ProjectConfig;
@@ -863,84 +860,18 @@ impl RepositoryImplEmitter {
             .map(|wf| wf.generate_action_endpoints)
             .unwrap_or(false);
 
-        let policies = db.get_policies_for_schema(schema_title).await?;
-        let has_audit_policy = policies
-            .iter()
-            .any(|p| matches!(p.kind, PolicyKind::Audit(_)));
-        let soft_delete_policy = policies.iter().find_map(|p| {
-            if let PolicyKind::SoftDelete(ref sd) = p.kind {
-                Some(sd.clone())
-            } else {
-                None
-            }
-        });
-        let audit_policy: Option<AuditPolicy> = policies.iter().find_map(|p| {
-            if let PolicyKind::Audit(ref a) = p.kind {
-                Some(a.clone())
-            } else {
-                None
-            }
-        });
-
-        // Append-only snapshot semantics (issue #284) — same inference as
-        // db/ddl.rs: explicit entity-config flag, or effective operations
-        // exclude update AND delete. Append-only tables carry no updated_at
-        // and no audit columns, so repositories must not reference them.
-        // A design override feeds its own mapped operations into the
-        // inference (has_update/has_delete above are already overridden).
-        let append_only = entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only())
-            || !(has_update || has_delete);
-
-        // Issue #449: when a design exists for this title, `flags.auditable`
-        // WINS over the policy/domains.toml fallback ordering.
-        let is_auditable = (if let Some(design) = design {
-            design.flags.auditable
-        } else if has_audit_policy {
-            audit_policy
-                .as_ref()
-                .map(|a| a.track_deleted)
-                .unwrap_or(false)
-        } else {
-            config
-                .domains
-                .get(domain)
-                .and_then(|d| d.auditable)
-                .unwrap_or(true)
-        }) && !append_only;
-
-        let soft_delete_visibility = soft_delete_policy
-            .as_ref()
-            .map(|sd| match sd.visibility {
-                SoftDeleteVisibility::ExcludeByDefault => "exclude_by_default".to_string(),
-                SoftDeleteVisibility::IncludeByDefault => "include_by_default".to_string(),
-                SoftDeleteVisibility::ExplicitOnly => "explicit_only".to_string(),
-            })
-            .unwrap_or_else(|| "exclude_by_default".to_string());
-
-        let soft_delete_column = soft_delete_policy.as_ref().map(|sd| match &sd.marker {
-            SoftDeleteMarker::Timestamp(name)
-            | SoftDeleteMarker::Boolean(name)
-            | SoftDeleteMarker::Status(name) => name.clone(),
-        });
-
-        let soft_delete_cascade = soft_delete_policy
-            .as_ref()
-            .map(|sd| match sd.cascade {
-                DeletionPropagation::Restrict => "restrict".to_string(),
-                DeletionPropagation::Cascade => "cascade".to_string(),
-                DeletionPropagation::SoftCascade => "soft_cascade".to_string(),
-                DeletionPropagation::Ignore => "ignore".to_string(),
-            })
-            .unwrap_or_else(|| "restrict".to_string());
-
-        let track_updated_user = audit_policy
-            .as_ref()
-            .map(|a| a.track_updated)
-            .unwrap_or(false);
-        let track_deleted_user = audit_policy
-            .as_ref()
-            .map(|a| a.track_deleted)
-            .unwrap_or(false);
+        // Issue #786: the ONE lifecycle decision (append-only + auditable:
+        // the design flag, else the domain's `auditable`, AND not
+        // append-only) — the same function the DDL emits the columns by. The
+        // design-overridden operation set above is its input.
+        let lifecycle = crate::lifecycle::EntityLifecycle::decide(
+            entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only()),
+            &operations,
+            design.map(|design| design.flags.auditable),
+            config.domains.get(domain).and_then(|d| d.auditable),
+        );
+        let append_only = lifecycle.append_only;
+        let is_auditable = lifecycle.auditable;
 
         // Workflow-managed fields are excluded from create/update DTOs but
         // included in response DTOs. Mark them so the repository can include
@@ -1239,11 +1170,6 @@ impl RepositoryImplEmitter {
             tree_include,
             design_finders,
             is_auditable,
-            soft_delete_visibility,
-            soft_delete_column,
-            soft_delete_cascade,
-            track_updated_user,
-            track_deleted_user,
         })
     }
 

@@ -372,11 +372,20 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             .iter()
             .flat_map(|model| model.cases.iter().map(case_spec))
             .collect();
-        let authz_plan = authz::case_authz_plan(db, project.api_key_authz(), &specs).await?;
+        let authz_plan =
+            authz::case_authz_plan(db, project.api_key_authz(), config.rbac.as_ref(), &specs)
+                .await?;
         // Cedar case authorization (issue #877): the upstream actor-policy
         // sets + the case-action policies, evaluated by the generated gate.
-        let mut cedar_plan =
-            cedar::case_cedar_plan_for(db, project.api_key_authz(), &specs, &plan, &keyed).await?;
+        let mut cedar_plan = cedar::case_cedar_plan_for(
+            db,
+            project.api_key_authz(),
+            config.rbac.as_ref(),
+            &specs,
+            &plan,
+            &keyed,
+        )
+        .await?;
         // The timer worker (issue #878): the System principal fires exactly
         // the embedded timer listeners — of EVERY deployed version, under its
         // surface key (issue #881: a pinned instance's timers stay firable).

@@ -69,6 +69,7 @@ async fn run(root: &Path, deploy: bool) -> Result<PathBuf, String> {
         ifml_files: &[],
         openapi_files: &[],
         mox_files: &mox_files,
+        actor_files: &[],
         rosetta_files: &[],
         ddd_files: &ddd_files,
         evt_files: &[],

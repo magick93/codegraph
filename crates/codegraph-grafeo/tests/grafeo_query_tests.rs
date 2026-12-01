@@ -1027,18 +1027,21 @@ async fn test_actor_policy_round_trip_and_effective_permits() {
                 kind: Some("human".to_string()),
                 extends: None,
                 block: Some("core".to_string()),
+                source: None,
             },
             ActorNode {
                 name: "Manager".to_string(),
                 kind: Some("human".to_string()),
                 extends: Some("Admin".to_string()),
                 block: Some("core".to_string()),
+                source: None,
             },
             ActorNode {
                 name: "Auditor".to_string(),
                 kind: Some("agent".to_string()),
                 extends: None,
                 block: Some("audit".to_string()),
+                source: None,
             },
         ],
         capabilities: vec![
@@ -1046,11 +1049,13 @@ async fn test_actor_policy_round_trip_and_effective_permits() {
                 name: "approve_expense".to_string(),
                 class: "Expense".to_string(),
                 block: Some("core".to_string()),
+                source: None,
             },
             CapabilityNode {
                 name: "view_report".to_string(),
                 class: "Report".to_string(),
                 block: None,
+                source: None,
             },
         ],
         grants: vec![

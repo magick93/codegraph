@@ -117,6 +117,7 @@ async fn fresh_init_ui_installs_and_builds_without_stubs() {
         ddd_files: &[],
         evt_files: &[],
         deploy_files: &[],
+        actor_files: &[],
         ifml_framework: &[],
         ifml_components: None,
         ifml_design_system: None,

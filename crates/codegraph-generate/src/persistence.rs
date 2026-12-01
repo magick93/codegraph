@@ -1,9 +1,7 @@
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{
-    AuditEffect, AuditTimestampKind, AuditUserKind, PersistenceColumn, PersistenceColumnRole,
-    PersistenceEntity, PersistenceEntityRelation, PersistencePolicies, PolicyKind, RetentionEffect,
-    RowSecurityEffect, SoftDeleteEffect, SoftDeleteMarker, SoftDeletePolicy, SoftDeleteVisibility,
-    TenantIsolationEffect, TenantIsolationPolicy, TenantPropagation, TenantStrategy, resolve_field,
+    AuditTimestampKind, AuditUserKind, PersistenceColumn, PersistenceColumnRole, PersistenceEntity,
+    PersistenceEntityRelation, resolve_field,
 };
 use codegraph_type_contracts::RefClassificationKind;
 
@@ -16,7 +14,7 @@ use std::collections::HashSet;
 /// Build an ORM-agnostic `PersistenceEntity` from the graph querier.
 ///
 /// This is the single source of truth for extracting persistence knowledge
-/// (columns, children, relations, policies) from the graph. Both SeaORM and
+/// (columns, children, relations) from the graph. Both SeaORM and
 /// Cornucopia backends consume this IR and render it in their own way.
 pub async fn build_persistence_entity(
     db: &dyn GraphQuerier,
@@ -46,9 +44,9 @@ pub async fn build_persistence_entity(
     };
     codegraph_core::types::inject_codelist_properties(&mut props, schema.is_codelist, domain);
 
-    // Query policies
-    let policies = db.get_policies_for_schema(schema_title).await?;
-    let (audit_policy, soft_delete_policy, tenant_policy) = split_policy_kinds(&policies);
+    // Issue #786: the ONE lifecycle decision (append-only, auditable).
+    let lifecycle =
+        crate::lifecycle::EntityLifecycle::resolve(db, config, domain, schema_title).await?;
 
     let (composite_range, consumed_fields) = query_range_inputs(db, schema_title).await;
 
@@ -96,29 +94,18 @@ pub async fn build_persistence_entity(
     dedup_columns(&mut columns);
 
     // ── Tenant column ────────────────────────────────────────────────────
-    add_tenant_column(&mut columns, tenant_policy, table_name, config);
+    add_tenant_column(&mut columns, table_name, config);
 
-    // ── Audit timestamp columns ──────────────────────────────────────────
-    add_audit_timestamp_columns(&mut columns, audit_policy);
+    // ── Audit timestamp columns (no `updated_at` on insert-only tables) ──
+    add_audit_timestamp_columns(&mut columns, lifecycle.append_only);
 
-    // ── Soft-delete marker column ────────────────────────────────────────
-    let soft_delete_marker_field = add_soft_delete_marker(&mut columns, soft_delete_policy);
-
-    // ── Additional audit columns ─────────────────────────────────────────
-    let is_auditable = audit_tracking_enabled(
-        audit_policy,
-        config.domains.get(domain).and_then(|d| d.auditable),
-    );
-
-    if is_auditable {
-        push_audit_user_columns(&mut columns, soft_delete_marker_field.as_deref());
+    // ── Soft-delete / audit band ─────────────────────────────────────────
+    if lifecycle.auditable {
+        push_audit_user_columns(&mut columns);
     }
 
     // ── Final dedup ──────────────────────────────────────────────────────
     dedup_columns(&mut columns);
-
-    // ── Build policy effects ─────────────────────────────────────────────
-    let policies = build_policy_effects(&policies, soft_delete_policy, tenant_policy, audit_policy);
 
     // ── Build relations (self-referential hierarchy only for now) ────────
     let relations = build_hierarchy_relations(
@@ -138,33 +125,7 @@ pub async fn build_persistence_entity(
         columns,
         child_tables,
         relations,
-        policies,
     })
-}
-
-fn split_policy_kinds(
-    policies: &[codegraph_core::types::PolicyNode],
-) -> (
-    Option<&codegraph_core::types::AuditPolicy>,
-    Option<&SoftDeletePolicy>,
-    Option<&TenantIsolationPolicy>,
-) {
-    let audit_policy: Option<&codegraph_core::types::AuditPolicy> =
-        policies.iter().find_map(|p| match &p.kind {
-            PolicyKind::Audit(a) => Some(a),
-            _ => None,
-        });
-    let soft_delete_policy: Option<&SoftDeletePolicy> =
-        policies.iter().find_map(|p| match &p.kind {
-            PolicyKind::SoftDelete(sd) => Some(sd),
-            _ => None,
-        });
-    let tenant_policy: Option<&TenantIsolationPolicy> =
-        policies.iter().find_map(|p| match &p.kind {
-            PolicyKind::TenantIsolation(ti) => Some(ti),
-            _ => None,
-        });
-    (audit_policy, soft_delete_policy, tenant_policy)
 }
 
 async fn query_range_inputs(
@@ -481,69 +442,38 @@ fn dedup_columns(columns: &mut Vec<PersistenceColumn>) {
 
 fn add_tenant_column(
     columns: &mut Vec<PersistenceColumn>,
-    tenant_policy: Option<&TenantIsolationPolicy>,
     table_name: &str,
     config: &DomainConfig,
 ) {
-    let (is_tenant_scoped, tenant_column_name): (bool, String) = if let Some(ti) = tenant_policy {
-        match &ti.strategy {
-            TenantStrategy::Column { property } => (true, property.clone()),
-            _ => (true, String::new()),
-        }
-    } else {
-        (
-            !is_global_entity(table_name, config),
-            "platform_organization_id".into(),
-        )
-    };
-    if is_tenant_scoped && !tenant_column_name.is_empty() {
-        columns.insert(
-            1,
-            PersistenceColumn {
-                field_name: tenant_column_name.clone(),
-                column_name: tenant_column_name,
-                rust_type: "Uuid".into(),
-                pg_type: "UUID".into(),
-                is_primary_key: false,
-                is_nullable: false,
-                is_jsonb: false,
-                is_range: false,
-                pg_cast: None,
-                role: PersistenceColumnRole::TenantScope,
-            },
-        );
+    if crate::lifecycle::is_global_entity(table_name, config) {
+        return;
     }
+    let tenant_column_name = "platform_organization_id".to_string();
+    columns.insert(
+        1,
+        PersistenceColumn {
+            field_name: tenant_column_name.clone(),
+            column_name: tenant_column_name,
+            rust_type: "Uuid".into(),
+            pg_type: "UUID".into(),
+            is_primary_key: false,
+            is_nullable: false,
+            is_jsonb: false,
+            is_range: false,
+            pg_cast: None,
+            role: PersistenceColumnRole::TenantScope,
+        },
+    );
 }
 
-fn add_audit_timestamp_columns(
-    columns: &mut Vec<PersistenceColumn>,
-    audit_policy: Option<&codegraph_core::types::AuditPolicy>,
-) {
-    if let Some(audit) = audit_policy {
-        if audit.track_created {
-            columns.push(make_audit_column(
-                "created_at",
-                "chrono::DateTime<chrono::Utc>",
-                "TIMESTAMPTZ",
-                AuditTimestampKind::Created,
-            ));
-        }
-        if audit.track_updated {
-            columns.push(make_audit_column(
-                "updated_at",
-                "chrono::DateTime<chrono::Utc>",
-                "TIMESTAMPTZ",
-                AuditTimestampKind::Updated,
-            ));
-        }
-    } else {
-        // Backward compat: always add timestamps
-        columns.push(make_audit_column(
-            "created_at",
-            "chrono::DateTime<chrono::Utc>",
-            "TIMESTAMPTZ",
-            AuditTimestampKind::Created,
-        ));
+fn add_audit_timestamp_columns(columns: &mut Vec<PersistenceColumn>, append_only: bool) {
+    columns.push(make_audit_column(
+        "created_at",
+        "chrono::DateTime<chrono::Utc>",
+        "TIMESTAMPTZ",
+        AuditTimestampKind::Created,
+    ));
+    if !append_only {
         columns.push(make_audit_column(
             "updated_at",
             "chrono::DateTime<chrono::Utc>",
@@ -553,50 +483,8 @@ fn add_audit_timestamp_columns(
     }
 }
 
-fn add_soft_delete_marker(
-    columns: &mut Vec<PersistenceColumn>,
-    soft_delete_policy: Option<&SoftDeletePolicy>,
-) -> Option<String> {
-    let mut soft_delete_marker_field: Option<String> = None;
-    if let Some(sd) = soft_delete_policy {
-        let (marker_name, marker_type) = match &sd.marker {
-            SoftDeleteMarker::Timestamp(name) => (name.clone(), "chrono::DateTime<chrono::Utc>"),
-            SoftDeleteMarker::Boolean(name) => (name.clone(), "bool"),
-            SoftDeleteMarker::Status(name) => (name.clone(), "String"),
-        };
-        soft_delete_marker_field = Some(marker_name.clone());
-        columns.push(PersistenceColumn {
-            field_name: marker_name.clone(),
-            column_name: marker_name,
-            rust_type: format!("Option<{}>", marker_type),
-            pg_type: "TIMESTAMPTZ".into(),
-            is_primary_key: false,
-            is_nullable: true,
-            is_jsonb: false,
-            is_range: false,
-            pg_cast: None,
-            role: PersistenceColumnRole::SoftDeleteMarker,
-        });
-    }
-    soft_delete_marker_field
-}
-
-fn audit_tracking_enabled(
-    audit_policy: Option<&codegraph_core::types::AuditPolicy>,
-    config_auditable: Option<bool>,
-) -> bool {
-    if let Some(audit) = audit_policy {
-        audit.track_deleted
-    } else {
-        config_auditable.unwrap_or(true)
-    }
-}
-
-fn push_audit_user_columns(
-    columns: &mut Vec<PersistenceColumn>,
-    soft_delete_marker_field: Option<&str>,
-) {
-    if soft_delete_marker_field != Some("deleted_at") {
+fn push_audit_user_columns(columns: &mut Vec<PersistenceColumn>) {
+    {
         columns.push(make_audit_column(
             "deleted_at",
             "Option<chrono::DateTime<chrono::Utc>>",
@@ -646,78 +534,6 @@ fn push_audit_user_columns(
     });
 }
 
-fn build_policy_effects(
-    policies: &[codegraph_core::types::PolicyNode],
-    soft_delete_policy: Option<&SoftDeletePolicy>,
-    tenant_policy: Option<&TenantIsolationPolicy>,
-    audit_policy: Option<&codegraph_core::types::AuditPolicy>,
-) -> PersistencePolicies {
-    PersistencePolicies {
-        soft_delete: soft_delete_policy.map(|sd| SoftDeleteEffect {
-            policy_name: "soft_delete".into(),
-            marker_column: match &sd.marker {
-                SoftDeleteMarker::Timestamp(n)
-                | SoftDeleteMarker::Boolean(n)
-                | SoftDeleteMarker::Status(n) => n.clone(),
-            },
-            marker_type: match &sd.marker {
-                SoftDeleteMarker::Timestamp(_) => "timestamp".into(),
-                SoftDeleteMarker::Boolean(_) => "boolean".into(),
-                SoftDeleteMarker::Status(_) => "status".into(),
-            },
-            visibility: match sd.visibility {
-                SoftDeleteVisibility::ExcludeByDefault => "exclude_by_default".into(),
-                SoftDeleteVisibility::IncludeByDefault => "include_by_default".into(),
-                SoftDeleteVisibility::ExplicitOnly => "explicit_only".into(),
-            },
-            cascade: format!("{:?}", sd.cascade).to_lowercase(),
-        }),
-        tenant_isolation: tenant_policy.map(|ti| {
-            let (strategy_name, column) = match &ti.strategy {
-                TenantStrategy::Column { property } => ("column".into(), Some(property.clone())),
-                TenantStrategy::Relationship { relationship } => {
-                    ("relationship".into(), Some(relationship.clone()))
-                }
-                TenantStrategy::Schema => ("schema".into(), None),
-                TenantStrategy::Database => ("database".into(), None),
-            };
-            TenantIsolationEffect {
-                policy_name: "tenant_isolation".into(),
-                strategy: strategy_name,
-                column,
-                propagation: match ti.propagation {
-                    TenantPropagation::Explicit => "explicit".into(),
-                    TenantPropagation::Inherited => "inherited".into(),
-                    TenantPropagation::Derived => "derived".into(),
-                },
-            }
-        }),
-        row_security: policies
-            .iter()
-            .filter_map(|p| match &p.kind {
-                PolicyKind::RowSecurity(rs) => Some(RowSecurityEffect {
-                    operation: format!("{:?}", rs.operation).to_lowercase(),
-                    using_expr: rs.using_expr.clone(),
-                    check_expr: rs.check_expr.clone(),
-                }),
-                _ => None,
-            })
-            .collect(),
-        audit: audit_policy.map(|a| AuditEffect {
-            track_created: a.track_created,
-            track_updated: a.track_updated,
-            track_deleted: a.track_deleted,
-        }),
-        retention: policies.iter().find_map(|p| match &p.kind {
-            PolicyKind::Retention(r) => Some(RetentionEffect {
-                retention_period_days: r.retention_period_days,
-                archive_strategy: r.archive_strategy.clone(),
-            }),
-            _ => None,
-        }),
-    }
-}
-
 fn build_hierarchy_relations(
     hierarchy_field: Option<String>,
     schema_name: &str,
@@ -756,8 +572,4 @@ fn make_audit_column(
         pg_cast: None,
         role: PersistenceColumnRole::AuditTimestamp { kind },
     }
-}
-
-fn is_global_entity(_table_name: &str, _config: &DomainConfig) -> bool {
-    false
 }

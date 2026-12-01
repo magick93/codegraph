@@ -42,10 +42,10 @@ use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{CaseCedarPolicyNode, GrantSessionKind};
 use serde::Serialize;
 
-use super::authz::{API_KEY_ROLE, SESSION_ROLES};
+use super::authz::API_KEY_ROLE;
 use super::executor::{CaseExecutorPlan, TaskTarget};
 use super::spec::CaseSpec;
-use crate::ddd::service_ops::{PolicySurface, basejump_role_actors};
+use crate::ddd::service_ops::PolicySurface;
 
 /// The Cedar namespace of the case-action layer.
 pub const CASES_NAMESPACE: &str = "Cases";
@@ -195,11 +195,12 @@ fn bare(name: &str) -> &str {
 pub async fn case_cedar_plan(
     db: &dyn GraphQuerier,
     authz: crate::profile::ApiKeyAuthz,
+    rbac: Option<&codegraph_config::config::RbacConfig>,
     specs: &[CaseSpec],
     executors: &CaseExecutorPlan,
 ) -> Result<CaseCedarPlan, GraphError> {
     let models = db.get_case_models().await?;
-    case_cedar_plan_for(db, authz, specs, executors, &models).await
+    case_cedar_plan_for(db, authz, rbac, specs, executors, &models).await
 }
 
 /// [`case_cedar_plan`] over explicit case models — the generator passes the
@@ -208,6 +209,7 @@ pub async fn case_cedar_plan(
 pub async fn case_cedar_plan_for(
     db: &dyn GraphQuerier,
     authz: crate::profile::ApiKeyAuthz,
+    rbac: Option<&codegraph_config::config::RbacConfig>,
     specs: &[CaseSpec],
     executors: &CaseExecutorPlan,
     models: &[codegraph_core::types::CaseModelGraph],
@@ -250,10 +252,11 @@ pub async fn case_cedar_plan_for(
             .and_then(|actor| actor.block.as_ref())
             .map(|block| format!("{block}::{name}"))
     };
-    let agent_mode = authz.mode == crate::profile::ApiKeyMode::Agent;
-    for role in SESSION_ROLES {
+    let agent_mode = authz.mode.has_agent_keys();
+    for role in crate::authz::session_roles(rbac) {
+        let role = role.as_str();
         let types: Vec<String> = if authz.admits(GrantSessionKind::Any, GrantSessionKind::Human) {
-            basejump_role_actors(role, &actor_names)
+            crate::authz::role_actors(rbac, role, &actor_names)
                 .iter()
                 .filter_map(|actor| actor_type(actor))
                 .collect()
@@ -273,7 +276,7 @@ pub async fn case_cedar_plan_for(
         };
         plan.role_types.push((API_KEY_ROLE.to_string(), types));
     }
-    if let Some(surface) = PolicySurface::from_graph(db, authz).await? {
+    if let Some(surface) = PolicySurface::from_graph(db, authz, rbac).await? {
         for (role, permits) in &surface.roles {
             plan.granted
                 .push((role.clone(), permits.keys().cloned().collect()));
@@ -869,8 +872,9 @@ mod tests {
         let authz = crate::profile::ApiKeyAuthz {
             mode: crate::profile::ApiKeyMode::Bypass,
             unmodified_grants: GrantSessionKind::Any,
+            rls_plane: false,
         };
-        case_cedar_plan(&engine, authz, &[], &CaseExecutorPlan::default())
+        case_cedar_plan(&engine, authz, None, &[], &CaseExecutorPlan::default())
             .await
             .unwrap()
     }
@@ -1013,8 +1017,9 @@ mod tests {
         let authz = crate::profile::ApiKeyAuthz {
             mode: crate::profile::ApiKeyMode::Bypass,
             unmodified_grants: GrantSessionKind::Any,
+            rls_plane: false,
         };
-        let plan = case_cedar_plan(&engine, authz, &specs(), &executors)
+        let plan = case_cedar_plan(&engine, authz, None, &specs(), &executors)
             .await
             .unwrap();
         assert!(

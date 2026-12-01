@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use codegraph_config::DomainConfig;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::{PolicyKind, PropertyNode, SoftDeleteMarker};
+use codegraph_core::types::PropertyNode;
 
 use crate::ProjectConfig;
 use crate::error::Result;
@@ -155,25 +155,14 @@ pub async fn collect_ux_plan_context(
     list_fields: Vec<UiField>,
     user_pinned_list_order: bool,
 ) -> Result<UxPlanContext> {
-    // Soft-delete signal, mirroring `build_persistence_entity`: a
-    // SoftDelete graph policy names its marker field; otherwise the
-    // auditable audit band (the DEFAULT — `auditable` unset means true)
-    // carries `deleted_at`, which inactive rows can check.
-    let policies = db.get_policies_for_schema(schema_title).await?;
-    let graph_marker: Option<String> = policies.iter().find_map(|p| match &p.kind {
-        PolicyKind::SoftDelete(sd) => match &sd.marker {
-            SoftDeleteMarker::Timestamp(name)
-            | SoftDeleteMarker::Boolean(name)
-            | SoftDeleteMarker::Status(name) => Some(name.clone()),
-        },
-        _ => None,
-    });
-    let auditable = config
-        .domains
-        .get(domain)
-        .and_then(|d| d.auditable)
-        .unwrap_or(true);
-    let soft_delete_field = graph_marker.or_else(|| auditable.then(|| "deleted_at".to_string()));
+    // Soft-delete signal (issue #786): `deleted_at` exactly when the
+    // table carries it — the ONE lifecycle decision (an append-only table
+    // has no audit band, so inactive rows have nothing to check).
+    let soft_delete_field =
+        crate::lifecycle::EntityLifecycle::resolve(db, config, domain, schema_title)
+            .await?
+            .soft_delete_marker()
+            .map(str::to_string);
 
     // Entity config keys on the rust type name (e.g. `Task`), not the
     // schema title (`TaskType`) — mirror the ui-page generator's lookup so

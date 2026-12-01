@@ -198,6 +198,7 @@ async fn run_driver(root: &Path) {
         ifml_files: &[],
         openapi_files: &[],
         mox_files: &[root.join("support.mox")],
+        actor_files: &[],
         rosetta_files: &[],
         ddd_files: &[root.join("support.ddd")],
         evt_files: &[],

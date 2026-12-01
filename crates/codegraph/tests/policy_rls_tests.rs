@@ -48,18 +48,21 @@ fn fixture_policy() -> ActorPolicyModel {
             kind: Some("human".into()),
             extends: None,
             block: Some("hiring".into()),
+            source: None,
         },
         ActorNode {
             name: "Auditor".into(),
             kind: Some("human".into()),
             extends: Some("Recruiter".into()),
             block: Some("hiring".into()),
+            source: None,
         },
         ActorNode {
             name: "Screener".into(),
             kind: Some("agent".into()),
             extends: Some("Recruiter".into()),
             block: Some("hiring".into()),
+            source: None,
         },
     ];
     let capabilities = vec![
@@ -67,11 +70,13 @@ fn fixture_policy() -> ActorPolicyModel {
             name: "ReviewCandidate".into(),
             class: "recruiting::CandidateType".into(),
             block: Some("hiring".into()),
+            source: None,
         },
         CapabilityNode {
             name: "ArchiveCandidate".into(),
             class: "CandidateType".into(),
             block: Some("hiring".into()),
+            source: None,
         },
     ];
     let grant = |actor: &str, capability: &str, effect: &str, when: Option<&str>| GrantEdge {

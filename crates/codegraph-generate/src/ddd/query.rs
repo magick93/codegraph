@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::{ParentCandidate, PolicyKind};
+use codegraph_core::types::ParentCandidate;
 use serde::Serialize;
 
 use crate::api::api_model::resolve_entity_operations;
@@ -204,32 +204,21 @@ impl EntityGenerator for QueryGenerator {
             false
         };
 
-        let policies = db.get_policies_for_schema(schema_title).await?;
-        // Append-only snapshot semantics (issue #284) — mirror ddl.rs /
-        // repository.rs: no audit columns on insert-only tables, so the
-        // generated query layer must not reference `include_deleted`.
-        let append_only = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(schema_title))
-            .as_ref()
-            .is_some_and(|ec| ec.is_append_only())
-            || !operations.iter().any(|op| op == "update" || op == "delete");
-        // Issue #449: when a design exists for this title, `flags.auditable`
-        // WINS over the policy/domains.toml fallback ordering.
-        let is_auditable = (if let Some(design) = design_surface.design_for(schema_title) {
-            design.flags.auditable
-        } else if policies.is_empty() {
+        // Issue #786: the ONE lifecycle decision (append-only + auditable),
+        // over this plane's own design-overridden operation set.
+        let is_auditable = crate::lifecycle::EntityLifecycle::decide(
             config
                 .domains
                 .get(&domain)
-                .and_then(|d| d.auditable)
-                .unwrap_or(true)
-        } else {
-            policies
-                .iter()
-                .any(|p| matches!(&p.kind, PolicyKind::Audit(a) if a.track_deleted))
-        }) && !append_only;
+                .and_then(|d| d.get_entity_config(schema_title))
+                .is_some_and(|ec| ec.is_append_only()),
+            &operations,
+            design_surface
+                .design_for(schema_title)
+                .map(|design| design.flags.auditable),
+            config.domains.get(&domain).and_then(|d| d.auditable),
+        )
+        .auditable;
 
         // ux sort plane (issue #306): thread the param only when the
         // allow-list is non-empty, so the trait/query/repository

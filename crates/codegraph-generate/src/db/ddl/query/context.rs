@@ -131,12 +131,11 @@ impl DdlGenerator {
             .domains
             .get(domain)
             .and_then(|d| d.get_entity_config(schema_title));
-        let append_only = entity_cfg_early.is_some_and(|ec| ec.is_append_only()) || {
-            let ops =
-                crate::api::api_model::resolve_entity_operations(db, config, domain, schema_title)
-                    .await;
-            !ops.iter().any(|op| op == "update" || op == "delete")
-        };
+        // Issue #786: the ONE lifecycle decision every plane reads (the
+        // design flag, else the domain's `auditable`, AND not append-only).
+        let lifecycle =
+            crate::lifecycle::EntityLifecycle::resolve(db, config, domain, schema_title).await?;
+        let append_only = lifecycle.append_only;
 
         // Add standard timestamp columns and determine tenancy
         let (has_updated_at, is_tenant_scoped) = add_timestamp_and_tenant_columns(
@@ -209,12 +208,7 @@ impl DdlGenerator {
             }
         }
 
-        let is_auditable = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.auditable)
-            .unwrap_or(true)
-            && !append_only;
+        let is_auditable = lifecycle.auditable;
 
         // Role enforcement (#169): same gate the router used for its
         // permission layers — entities with `permissions.scope` configured —
@@ -244,18 +238,17 @@ impl DdlGenerator {
 
         // Canonical op order; explicit config wins over the synthesized
         // defaults.
-        let mut role_minima: Vec<RoleMinimum> = Vec::new();
-        for (op, default_min) in codegraph_config::config::default_min_roles() {
-            let min_role = min_roles_cfg
-                .as_ref()
-                .and_then(|m| m.get(op))
-                .cloned()
-                .unwrap_or_else(|| default_min.to_string());
-            role_minima.push(RoleMinimum {
-                operation: op.to_string(),
+        // Issue #239: the ONE minima derivation the HTTP guard reads too.
+        let role_minima: Vec<RoleMinimum> = entity_cfg
+            .map(|ec| ec.permissions.clone())
+            .unwrap_or_default()
+            .role_minima()
+            .into_iter()
+            .map(|(operation, min_role)| RoleMinimum {
+                operation,
                 min_role,
-            });
-        }
+            })
+            .collect();
 
         let user_scope_column = entity_cfg.and_then(|ec| ec.permissions.user_scope_column.clone());
 

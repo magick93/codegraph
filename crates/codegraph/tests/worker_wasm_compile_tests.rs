@@ -1824,11 +1824,13 @@ async fn build_worker_fixture() -> codegraph_core::mock::MockEngine {
             kind: None,
             extends: None,
             block: None,
+            source: None,
         }],
         capabilities: vec![codegraph_core::types::CapabilityNode {
             name: "ApprovePayRun".to_string(),
             class: "PayRun".to_string(),
             block: None,
+            source: None,
         }],
         grants: vec![codegraph_core::types::GrantEdge {
             actor: "Owner".to_string(),
@@ -2540,6 +2542,20 @@ async fn generated_worker_wasm_check_is_in_ci() {
 #[tokio::test]
 #[ignore = "compiles a generated workers workspace for native + wasm32: downloads crates.io deps, ~3-6 min cold (needs the wasm32-unknown-unknown target)"]
 async fn generated_worker_in_api_key_agent_mode_checks() {
+    check_worker_in_api_key_mode(codegraph::profile::ApiKeyMode::Agent).await;
+}
+
+/// Issue #857: the same worker in `per_key` mode. The worker middleware
+/// verifies through `verify_api_key_context` and carries the delegated
+/// (creator) branch beside the agent arm; both must compile natively AND
+/// for `wasm32-unknown-unknown`.
+#[tokio::test]
+#[ignore = "compiles a generated workers workspace for native + wasm32: downloads crates.io deps, ~3-6 min cold (needs the wasm32-unknown-unknown target)"]
+async fn generated_worker_in_api_key_per_key_mode_checks() {
+    check_worker_in_api_key_mode(codegraph::profile::ApiKeyMode::PerKey).await;
+}
+
+async fn check_worker_in_api_key_mode(mode: codegraph::profile::ApiKeyMode) {
     let _tree = TREE_LOCK.lock().await;
     let mock = build_worker_fixture().await;
     let config = worker_domain_config();
@@ -2556,9 +2572,9 @@ async fn generated_worker_in_api_key_agent_mode_checks() {
     let ext = worker_extension_points();
     let repo = repo_root();
     let mut project = worker_project_config(&repo);
-    project.codegen.api_key_mode = codegraph::profile::ApiKeyMode::Agent;
+    project.codegen.api_key_mode = mode;
     let mut plan = worker_build_plan();
-    plan.api_key_authz.mode = codegraph::profile::ApiKeyMode::Agent;
+    plan.api_key_authz.mode = mode;
 
     let report =
         codegraph::generate::run_generators_with_opts(codegraph::generate::GeneratorOpts {
@@ -2613,12 +2629,22 @@ async fn generated_worker_in_api_key_agent_mode_checks() {
         }
     }
     assert!(bundles > 0, "no cornucopia session bundle emitted");
+    if mode == codegraph::profile::ApiKeyMode::PerKey {
+        let middleware = fs::read_to_string(worker_src.join("middleware.rs")).unwrap();
+        assert!(
+            middleware.contains("verify_api_key_context"),
+            "per_key workers verify through the creator-aware function"
+        );
+    }
 
     install_cornucopia_stub(&output_dir);
     assert_stub_tripwire(&output_dir);
 
     let native = cargo_check(&["check", "-p", WORKER_CRATE]);
-    assert_check_green("native whole-package worker (agent mode)", &native);
+    assert_check_green(
+        &format!("native whole-package worker ({} mode)", mode.as_str()),
+        &native,
+    );
     let wasm_worker = cargo_check(&[
         "check",
         "--lib",
@@ -2630,7 +2656,10 @@ async fn generated_worker_in_api_key_agent_mode_checks() {
         "--target",
         "wasm32-unknown-unknown",
     ]);
-    assert_check_green("wasm32 domain worker lib (agent mode)", &wasm_worker);
+    assert_check_green(
+        &format!("wasm32 domain worker lib ({} mode)", mode.as_str()),
+        &wasm_worker,
+    );
 }
 
 /// Issue #543 (the #551 pin for the Cloudflare Queues transport): the same

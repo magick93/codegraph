@@ -168,8 +168,48 @@ impl ValidationPass {
         issues.extend(Self::check_case_executors(db, config, &options).await);
         issues.extend(Self::check_case_events(db, config, &options).await);
         issues.extend(Self::check_case_authorization(db, &options).await);
+        issues.extend(Self::check_rbac_role_actors(db, config).await);
         issues.extend(Self::check_case_deployment(db, &options).await);
         issues
+    }
+
+    /// `rbac_role_actors` (Error, issue #239): a `[rbac.role_actors]` entry
+    /// naming an actor the ingested policy does not declare. The resolver
+    /// keeps only declared actors, so the role would silently hold nothing
+    /// in the handler arms, the case gate and the IFML hydration. Silent
+    /// without a mapping; a mapping with no policy at all names every actor.
+    async fn check_rbac_role_actors(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+    ) -> Vec<ValidationIssue> {
+        if config
+            .rbac
+            .as_ref()
+            .and_then(|rbac| rbac.role_actors.as_ref())
+            .is_none()
+        {
+            return Vec::new();
+        }
+        let actor_names: Vec<String> = db
+            .get_actors()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|actor| actor.name)
+            .collect();
+        codegraph_generate::authz::unknown_role_actors(config.rbac.as_ref(), &actor_names)
+            .into_iter()
+            .map(|(role, actor)| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(rbac)".to_string(),
+                check: "rbac_role_actors",
+                message: format!(
+                    "[rbac.role_actors] maps role `{role}` to actor `{actor}`, which no \
+                     ingested actor policy declares (pass the policy with --actor-files, an \
+                     inline .mox actors block or an .ifml import, or fix the name)"
+                ),
+            })
+            .collect()
     }
 
     /// Case deployment projection (issue #878, epic #872 C6): the engine
@@ -307,9 +347,16 @@ impl ValidationPass {
         config: &DomainConfig,
         authz: codegraph_generate::profile::ApiKeyAuthz,
     ) -> Vec<ValidationIssue> {
-        codegraph_generate::ddd::service_ops::api_key_authz_warnings(db, config, authz)
-            .await
-            .unwrap_or_default()
+        let mut messages =
+            codegraph_generate::ddd::service_ops::api_key_authz_warnings(db, config, authz)
+                .await
+                .unwrap_or_default();
+        messages.extend(
+            codegraph_generate::ddd::service_ops::session_kind_never_both_warnings(db, authz)
+                .await
+                .unwrap_or_default(),
+        );
+        messages
             .into_iter()
             .map(|message| ValidationIssue {
                 severity: Severity::Warning,

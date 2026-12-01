@@ -2440,6 +2440,7 @@ fn policy_roles_helper_embeds_role_capabilities() {
             ("Intern".to_string(), Vec::new()),
         ],
         capabilities: vec!["approve_expense".to_string(), "manage_refunds".to_string()],
+        role_actors: Default::default(),
     };
     let file = generator
         .roles_helper(&model_with_guards(
@@ -4076,6 +4077,7 @@ fn policy_with(actors: &[(&str, &[&str])]) -> super::super::context::PolicyConte
             })
             .collect(),
         capabilities: Vec::new(),
+        role_actors: Default::default(),
     }
 }
 

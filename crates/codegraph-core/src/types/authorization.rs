@@ -11,6 +11,11 @@ pub struct ActorNode {
     pub kind: Option<String>,
     pub extends: Option<String>,
     pub block: Option<String>,
+    /// The policy file (or `.mox` model) that declared the actor (issue
+    /// #238). Diagnostic provenance only: the cross-source divergence check
+    /// names both declaring files with it. No generator reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// A capability bound to a domain class. `class` is the domain class name the
@@ -21,6 +26,10 @@ pub struct CapabilityNode {
     pub name: String,
     pub class: String,
     pub block: Option<String>,
+    /// The policy file (or `.mox` model) that declared the capability
+    /// (issue #238) — diagnostic provenance, see [`ActorNode::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// Which session kinds a grant entry applies to (pherolang
@@ -227,6 +236,7 @@ mod tests {
             kind: Some("human".to_string()),
             extends: extends.map(|e| e.to_string()),
             block: Some("core".to_string()),
+            source: None,
         }
     }
 

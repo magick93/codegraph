@@ -12,6 +12,7 @@ pub(super) struct ModelSources<'a> {
     pub(super) ddd_files: &'a [PathBuf],
     pub(super) evt_files: &'a [PathBuf],
     pub(super) deploy_files: &'a [PathBuf],
+    pub(super) actor_files: &'a [PathBuf],
     pub(super) ifml_files: &'a [PathBuf],
     pub(super) openapi_files: &'a [PathBuf],
 }

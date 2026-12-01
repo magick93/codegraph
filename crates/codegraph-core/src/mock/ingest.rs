@@ -443,14 +443,6 @@ impl GraphIngestor for MockEngine {
 
     // ── Persistence metamodel ingestion ───────────────────────────────
 
-    async fn ingest_policy(&self, policy: &PolicyNode) -> Result<(), GraphError> {
-        self.policies
-            .lock()
-            .unwrap()
-            .insert(policy.name.clone(), policy.clone());
-        Ok(())
-    }
-
     async fn ingest_relationship(&self, rel: &RelationshipNode) -> Result<(), GraphError> {
         self.relationships
             .lock()
