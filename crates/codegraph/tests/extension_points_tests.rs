@@ -314,7 +314,7 @@ fn dispatcher_signs_events_with_the_installation_secret_on_both_legs() {
     ] {
         // Shared signing machinery.
         for fragment in [
-            "use hmac::{Hmac, Mac};",
+            "use hmac::{Hmac, KeyInit, Mac};",
             "type HmacSha256 = Hmac<Sha256>;",
             "fn event_signature(secret: &str, timestamp: i64, body: &[u8]) -> String",
             "pub fn verify_event_signature(",
@@ -429,8 +429,8 @@ publish = false
 path = "kat.rs"
 
 [dependencies]
-hmac = "0.12"
-sha2 = "0.10"
+hmac = "0.13"
+sha2 = "0.11.3"
 hex = "0.4"
 "#,
     )
@@ -440,7 +440,7 @@ hex = "0.4"
 //! The signing functions below are extracted VERBATIM from the rendered
 //! `integration/dispatcher.tera` output.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;

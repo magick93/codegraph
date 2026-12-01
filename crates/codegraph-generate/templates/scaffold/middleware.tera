@@ -250,7 +250,8 @@ async fn verify_jwt(db: &sea_orm::DatabaseConnection, token: &str, jwt_secret: &
     validation.validate_exp = true;
 
     let decoding_key = match header.alg {
-        Algorithm::HS256 => DecodingKey::from_secret(jwt_secret.as_bytes()),
+        Algorithm::HS256 => DecodingKey::from_secret(jwt_secret.as_bytes())
+            .map_err(|e| reject_unauthorized(&format!("Invalid JWT secret: {e}")))?,
         Algorithm::ES256 => {
             // Fetch JWKS from Supabase for ES256 verification
             let supabase_url = std::env::var("SUPABASE_URL")

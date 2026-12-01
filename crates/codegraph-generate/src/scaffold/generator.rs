@@ -1040,8 +1040,9 @@ mod tests {
             "build.rs must honour PROTOC_INCLUDE:\n{script}"
         );
         assert!(
-            script.contains("compile(&protos, &includes)"),
-            "the discovered include must reach tonic_build:\n{script}"
+            script.contains("tonic_prost_build::configure()")
+                && script.contains("compile_protos(&protos, &includes)"),
+            "the discovered include must reach tonic_prost_build:\n{script}"
         );
 
         // Flag-off: the grpc branch is not rendered at all.
@@ -1053,7 +1054,7 @@ mod tests {
         )
         .unwrap();
         assert!(!off.contains("well_known_types_include"));
-        assert!(!off.contains("tonic_build"));
+        assert!(!off.contains("tonic_prost_build"));
     }
 
     /// Issue #857: the key-kind migration renders per mode, and the live DB

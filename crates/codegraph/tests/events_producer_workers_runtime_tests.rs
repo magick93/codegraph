@@ -653,7 +653,7 @@ chrono = { version = "0.4", features = ["serde"] }
 cornucopia-queries = { path = "../cornucopia-queries", features = ["deadpool"] }
 deadpool-postgres = "0.14"
 domain-types = { path = "../domain-types" }
-garde = { version = "0.22", features = ["derive", "regex"] }
+garde = { version = "0.23", features = ["derive", "regex"] }
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

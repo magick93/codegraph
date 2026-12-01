@@ -42,7 +42,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true, optional = true }
 tower-service = { workspace = true }
 worker = { workspace = true, optional = true }
-reqwest = { version = "0.12", features = ["json"], optional = true }
+reqwest = { version = "0.13", features = ["json"], optional = true }
 codegraph-workflow = { workspace = true }
 codegraph-type-contracts = { workspace = true }
 {% if domain_types_path %}{{ project.domain_types_crate | replace(from="_", to="-") }} = { path = "{{ domain_types_path }}" }{% endif %}
