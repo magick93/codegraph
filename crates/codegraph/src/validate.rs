@@ -169,6 +169,7 @@ impl ValidationPass {
         issues.extend(Self::check_case_events(db, config, &options).await);
         issues.extend(Self::check_case_authorization(db, &options).await);
         issues.extend(Self::check_rbac_role_actors(db, config).await);
+        issues.extend(Self::check_case_deployment(db, &options).await);
         issues
     }
 
@@ -207,6 +208,36 @@ impl ValidationPass {
                      ingested actor policy declares (pass the policy with --actor-files, an \
                      inline .mox actors block or an .ifml import, or fix the name)"
                 ),
+            })
+            .collect()
+    }
+
+    /// Case deployment projection (issue #878, epic #872 C6): the engine
+    /// runs in-host on `standalone`/`dockerCompose`/`kubernetes`; a case
+    /// hosted on `cloudflareWorkers` — or a workers run, which IS the edge —
+    /// is refused by NAME (upstream CM5: durable state + timers; the Durable
+    /// Objects backend is deferred), and so is a case store other than
+    /// postgres (`sqlite`/`d1`). Runs in BOTH topologies.
+    async fn check_case_deployment(
+        db: &dyn GraphQuerier,
+        options: &ValidationOptions,
+    ) -> Vec<ValidationIssue> {
+        let Ok(refusals) = codegraph_generate::cases::case_deployment_refusals(
+            db,
+            options.workers_topology,
+            options.database_target,
+        )
+        .await
+        else {
+            return Vec::new();
+        };
+        refusals
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(case deployment)".to_string(),
+                check: "case_deployment",
+                message,
             })
             .collect()
     }

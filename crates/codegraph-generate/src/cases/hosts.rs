@@ -22,6 +22,11 @@ pub struct CaseHost {
     pub component: String,
     /// The hosting component kind keyword (`api` / `worker` / ...).
     pub kind: String,
+    /// The application declaring the component (issue #878 — its
+    /// deployments decide the target the engine is projected onto).
+    pub application: String,
+    /// The `.deploy` source file declaring the application.
+    pub deploy_source: String,
 }
 
 /// Resolve the hosting component of every owned case against the graph's
@@ -54,6 +59,8 @@ pub async fn resolve_case_hosts(
                                 hosts.entry(case.name.clone()).or_insert(CaseHost {
                                     component: component.name.clone(),
                                     kind: component.kind.clone(),
+                                    application: application.name.clone(),
+                                    deploy_source: deploy.source_path.clone(),
                                 });
                             }
                         }

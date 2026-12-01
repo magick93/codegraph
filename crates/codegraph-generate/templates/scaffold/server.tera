@@ -467,6 +467,10 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     // every save of an aggregate a case holds by identity becomes a
     // case-file update of each case holding it.
     let _case_events = crate::cases::events::spawn(state.clone());
+    // Case timer worker (issue #878): fires the due timer event listeners
+    // of active instances as the System principal (spawned only when an
+    // embedded case declares a timer).
+    let _case_timers = crate::cases::timers::spawn(state.clone());
 {% endif %}
 
 {% if has_atproto %}

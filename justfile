@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-error-mapping ops-case-outbox ops-case-events ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-boot-migration ops-webhook-pgmq
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-error-mapping ops-case-outbox ops-case-events ops-case-timers ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-boot-migration ops-webhook-pgmq
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -141,6 +141,30 @@ ops-case-events:
         exit 0
     fi
     cargo test -p codegraph --test case_events_runtime_tests -- --ignored --nocapture
+
+ops-case-timers:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+        echo "WARN ops — Postgres unreachable ($DB_URL); skipping case_timers_runtime_tests"
+        exit 0
+    fi
+    cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
+
+# The epic #872 MVP (issue #878): docker compose when a daemon is reachable,
+# else the same HTTP drive against a host-booted app over Postgres.
+ops-case-mvp:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! docker info >/dev/null 2>&1; then
+        if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+            echo "WARN ops — no Docker daemon and Postgres unreachable ($DB_URL); skipping case_mvp_compose_gate"
+            exit 0
+        fi
+    fi
+    cargo test -p codegraph --test case_mvp_compose_gate -- --ignored --nocapture
 
 ops-wasm-compile:
     #!/usr/bin/env bash
