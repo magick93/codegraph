@@ -29,7 +29,7 @@ pub const DEFAULT_APP_PORT: i64 = 3000;
 
 /// The Rust image tag the Dockerfile builds with — the workspace toolchain
 /// pin (`rust-toolchain.toml`), kept in step by a test.
-pub const RUST_IMAGE_VERSION: &str = "1.100.0";
+pub const RUST_IMAGE_VERSION: &str = "1.100.1";
 
 #[derive(Serialize)]
 struct ComposeContext<'a> {
@@ -219,7 +219,7 @@ mod tests {
         assert!(text.contains("condition: service_healthy"));
         assert!(text.contains("pgmq"));
         let docker = dockerfile(&tera, &deployment(), "support-desk").unwrap();
-        assert!(docker.contains("FROM rust:1.100.0-bookworm AS build"));
+        assert!(docker.contains("FROM rust:1.100.1-bookworm AS build"));
         assert!(docker.contains("cargo build --release --bin support-desk"));
         assert!(docker.contains("COPY migrations /app/migrations"));
         assert!(docker.contains("USER app"));
