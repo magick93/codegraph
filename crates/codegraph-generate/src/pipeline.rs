@@ -421,6 +421,16 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
         );
     }
 
+    // Issue #880: a `tests/case_scenarios.rs` a previous run emitted for a
+    // model that no longer carries cases (or now targets workers) would keep
+    // compiling against a case plane that is gone. The case runtime
+    // generator runs on every plan, so the sweep is unconditional.
+    {
+        let emitted: std::collections::HashSet<std::path::PathBuf> =
+            report.files.iter().map(|file| file.path.clone()).collect();
+        crate::cases::scenarios::sweep_unemitted_case_scenarios(ctx.output_dir, &emitted);
+    }
+
     // Generate mod.rs files for all directories under src/.
     write_mod_files(&ctx, &domains_with_entities, &mut report)?;
 

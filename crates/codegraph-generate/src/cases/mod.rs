@@ -51,6 +51,7 @@ pub mod migration;
 pub mod repository;
 pub mod routes;
 pub mod runtime;
+pub mod scenarios;
 pub mod spec;
 pub mod timers;
 
@@ -79,6 +80,7 @@ pub use migration::{
 };
 pub use repository::case_repository_module;
 pub use runtime::case_runtime_module;
+pub use scenarios::{CaseScenarios, SCENARIOS_FILE, case_scenarios, case_scenarios_module};
 pub use spec::{CaseItemSpec, CaseRoleSpec, CaseSpec, case_spec};
 
 /// The Cedar lowering's refusal of the cases' actor policy (issue #877) —
@@ -185,6 +187,8 @@ pub struct CaseRuntimeGenerator {
     migrations_dir: PathBuf,
     /// The generated `hurl/` contract directory.
     hurl_dir: PathBuf,
+    /// The generated app root (the scenario tests land under `tests/`).
+    app_dir: PathBuf,
     /// Whether the run targets the workers topology — the edge, a named
     /// rejection of the case plane (issue #878: the Durable Objects backend
     /// is deferred).
@@ -198,7 +202,8 @@ impl CaseRuntimeGenerator {
             migrations_dir: app_dir.join("migrations"),
             hurl_dir: app_dir.join("hurl"),
             src_dir: app_dir.join("src"),
-            root_dir: app_dir,
+            root_dir: app_dir.clone(),
+            app_dir,
             workers_topology,
         }
     }
@@ -354,6 +359,23 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 )?,
             });
         }
+        // The derived scenario tests (issue #880): one integration test file
+        // the app's own `cargo test` runs over an in-memory repository.
+        let mut scenarios = Vec::new();
+        for entry in &entries {
+            let derived = case_scenarios(&entry.name, &entry.definition_json)?;
+            for reason in &derived.skipped {
+                eprintln!(
+                    "Warning: case scenarios — `{}`: {reason}; the scenario is not emitted",
+                    entry.name
+                );
+            }
+            scenarios.push(derived);
+        }
+        files.push(GeneratedFile {
+            path: self.app_dir.join(SCENARIOS_FILE),
+            content: case_scenarios_module(tera, &project.identity.lib_name, &scenarios)?,
+        });
         files.push(GeneratedFile {
             path: self.migrations_dir.join(CASE_RUNTIME_MIGRATION_FILE),
             // The band number rides the file name; the allocator skips

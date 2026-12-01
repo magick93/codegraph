@@ -3815,6 +3815,105 @@ the `.deploy` source):
   (versioning, C9); doctor parity for the projection (doctor holds no
   graph).
 
+### Generated case scenario tests (issue #880, epic #872 C8)
+
+Every app that carries cases also ships `tests/case_scenarios.rs` at the app
+root, so the app's own `cargo test` runs it (auto-discovered; it names the
+library crate once, `use {lib_name} as app;`). The scenarios are DERIVED from
+each case's definition graph (the embedded engine `CaseDefinition` JSON, the
+ONE reference lowering) by `codegraph_generate::cases::scenarios`
+(`definition.rs` reads the plan items/sentries/planning tables,
+`witness.rs` computes drives, `templates/cases/scenarios.tera` renders) and
+run over an in-memory `CaseRepository` through the generated
+`CaseRuntime::service_with` (the validated engines with their task
+executors).
+
+- **Kinds**: one test per `required` task or milestone, observed WAITING
+  (`Available` — never an open Enabled/Active item, which blocks whatever
+  its required-ness): `CompleteCase` names it AND does not name a
+  non-required item waiting beside it under the same drive (a sibling in
+  the same stage preferred), so the test sees required-ness, not the
+  open-item rule; its witness drive then settles it (a milestone occurs) and
+  it no longer blocks. It waits either in its entered stage with no entry
+  criterion fired, or — criterion-less — in a stage not yet entered (the
+  engine instantiates the whole containment tree at case start). Then one
+  test per milestone entry criterion (waits while only its stages are
+  entered, occurs once the criterion's witness fires), one pair per entry
+  criterion carrying a recognised if-part (`_when_holds` / `_when_fails` —
+  the issue's "completing `ReviewTicket` enables `AssessRefund` only while
+  `decision == null`"; both legs assert the case-file VALUE the condition
+  read, the failing leg a PRESENT violating value: a written `decision`, an
+  empty list, a changed field), and one per discretionary item (offered
+  only once its context is active, planned, then entered/completed; the
+  not-yet-offered leg only when the context waits on an entry criterion
+  that does not fire at start).
+- **Witness drives** (`witness.rs`): backwards over the criteria graph — the
+  target's containing stages, ONE entry criterion (the first unless named),
+  a task's `complete` / a milestone's `occur` on-part reached recursively, a
+  case-file `create`/`update` on-part seeded with watchers (the seed lands
+  once its watchers are `Available`, before any action). Payloads satisfy
+  every recognised if-part: `x = {}` (uncreated — the lowering of
+  `x == null`), `count(x) > 0` (one-element list), `x.f = "lit"`; an
+  if-part over an item NO on-part writes is seeded too (watched by the
+  criterion's owner — the engine re-evaluates a false if-part on later
+  passes). A drive that fires ANOTHER item's sentry whose recognised
+  if-part reads an item the drive never writes seeds that item too (an
+  evaluable, false value) — the engine fails the whole apply on an
+  unevaluable if-part such as `flags.mode` over an uncreated `flags`; an
+  unrecognised if-part a drive fires omits the scenario. Because the whole
+  tree exists at case start and a drive applies armed writes before any
+  action, a falsifying write always precedes the on-parts it guards. The
+  emitted driver activates/completes ONLY the witness items (the target is
+  withheld from the blocking leg), never completes a stage, and drives each
+  definition at most once. The engine replays the whole history into its
+  sentries on every apply, so an on-part that fired before its owner existed
+  still counts (lending's `CreditAssessment` watches `ApplicationReady`,
+  which occurs while its stage is being entered — `AssessmentComplete` is
+  witnessed); a waiting leg is omitted only when the drive that
+  instantiates the item already fires one of its on-parts.
+- **Named omissions, never guesses**: an on-part other than task `complete` /
+  milestone `occur` / case-file `create`/`update`, an if-part outside the
+  three forms, a conditional required rule, a required stage, a required
+  item that can never be observed waiting (a criterion-less item at the
+  root) or with no waiting non-required item to contrast, contradictory
+  writes, a falsified if-part item another criterion of the drive also
+  constrains, a criterion with no on-part (an if-part alone — the engine
+  fires it neither at start nor on a later drive, so no write can be shown
+  to precede it), a milestone with no entry criterion (it never occurs in
+  the engine), an if-part pair whose item another (OR-ed) entry
+  criterion would enter anyway, a planning table with applicability rules
+  or a task context. Each omission is listed (one line — line breaks are
+  folded) in the emitted file's header and printed as
+  `Warning: case scenarios — …`; generation never fails on one. Emitted
+  identifiers (test fns, stage consts) are made unique across the file with
+  a deterministic `_N` suffix.
+- **Presence-gated**: emitted only beside the case plane (no cases or the
+  workers topology ⇒ no file — the canaries hold); no migration, no shared
+  template moved (the `templates_render_the_pre_split_bytes` pins hold). A
+  later run that does NOT emit it removes a stale generated copy
+  (`sweep_unemitted_case_scenarios`, post-generation in `pipeline.rs`;
+  unconditional because the case runtime generator runs on every plan; a
+  file without the generated header is never touched).
+- **`.intent` traceability (deferred)**: upstream `verifiedBy` links name
+  only CHECK kinds (`invariant`, `decision` — `IntentLinkKind::CHECK_KINDS`);
+  a case or plan item is an ELEMENT kind (`expresses`), so no `verifiedBy`
+  link can name one (E0453 upstream), and codegraph ingests no `.intent`
+  artifact yet. Tagging the tests waits on both.
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::scenarios`
+  (derivation KATs over both upstream goldens AND the hand-built
+  `tests/fixtures/case_scenarios/synthetic.case.json`, which carries every
+  review shape; the omission classes, the condition parser, identifier
+  disambiguation, comment folding, the sweep) + `cargo test -p codegraph --test
+  case_scenario_tests` (node-free emission pins over the real driver: the
+  file at the app root naming the `[lib]` crate, the issue's example, the
+  listed omission; a case-free app emits none; a case-free regeneration
+  into the same tree sweeps it) + `--test case_runtime_compile_tests` (the
+  #551 pin: the emitted file AND the synthetic definition's rendered
+  scenarios — run through a `CaseRuntime` shim over the real engine — are
+  compiled into the scratch crate and EVERY declared scenario must run and
+  pass, with every scenario kind present). Mutation-checked: an engine whose
+  `is_required` always answers false fails every required scenario.
+
 ## Namespaces as first-class citizens (issue #267)
 
 Namespace = where a type lives + what it can see (hierarchical, dotted,
