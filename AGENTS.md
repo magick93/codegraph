@@ -4026,7 +4026,11 @@ executors).
   (`pinned_definition`): a store recording no pin for a case with several
   deployed versions is `Unpinned`, a pin no embedded version carries is
   `UnknownVersion` — both a named 409 at the routes, a permanent fault of the
-  dispatch row (never retried), a dead-letter in the events consumer. Stores
+  dispatch row (never retried), a dead-letter in the events consumer (a
+  FAILED pin read or any other store/DB error stays transient — retried
+  within `CASE_EVENTS_MAX_ATTEMPTS`; `case_events_runtime_tests` pins both
+  legs; an older pod in a rolling deploy dead-letters a NEWER pin's event, so
+  cycle pods before new versions start instances). Stores
   record pins at start (`CaseStore::record_pin`; Postgres pins at insert).
   An older version whose operation or decision no longer binds is a named
   pre-generation refusal (`cases::versioned_refusals`, run by the driver).
