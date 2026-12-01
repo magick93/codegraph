@@ -8,18 +8,24 @@
 //!   IN-HOST: the embedded runtime, its dispatcher, its event consumer and
 //!   its timer worker live in the hosting app process. A `dockerCompose`
 //!   deployment additionally emits `docker-compose.yml` ([`super::compose`]).
-//! - **`cloudflareWorkers`** is a NAMED rejection, mirroring upstream CM5:
-//!   the engine needs durable state and timers, which the edge provides only
-//!   through a Durable Objects mapping (`api -> cloudflare.durableObjects`)
-//!   — and the Durable Objects case backend is deferred, so the rejection
-//!   names it when the mapping is declared.
+//! - **`cloudflareWorkers`** hosts a case on **Cloudflare Workflows** (issue
+//!   #917) when the profile maps the hosting component's kind to
+//!   `cloudflare.workflows` (`api -> cloudflare.workflows`): each case
+//!   becomes a Workflow whose instances hold the authoritative case state,
+//!   and the read model is a projection store — `postgres` (Hyperdrive) or
+//!   `d1` — chosen by the same `caseStore` resolution as in-host. Without
+//!   that mapping the edge is a NAMED rejection naming it (upstream CM5: the
+//!   engine needs durable state and timers). The Workflows backend is being
+//!   delivered in slices (#928–#934); until its generator lands, a resolved
+//!   Workflows hosting is refused by name too ([`workflows_pending_refusal`]).
 //!
 //! The case STORE follows the effective `caseStore` setting of the hosting
 //! component — upstream rule 12: the component's own setting, else the
 //! `engine` of the database component it `connects` to, layered component
 //! baseline → profile defaults → deployment `configure` — else the run's
-//! `database_target`. v1 supports `postgres`; `sqlite`, `d1` and
-//! `durableObjects` are named refusals.
+//! `database_target`. In-host supports `postgres`; `sqlite`, `d1` and
+//! `durableObjects` are named refusals there. A Workflows hosting accepts
+//! `postgres` and `d1` as its projection store.
 //!
 //! Which deployments a run projects onto is the run's topology: a monolith
 //! run selects the in-host deployments of the hosting application (a
@@ -45,8 +51,21 @@ pub const CLOUDFLARE_WORKERS: &str = "cloudflareWorkers";
 /// The deploy target keyword that emits `docker-compose.yml`.
 pub const DOCKER_COMPOSE: &str = "dockerCompose";
 
-/// The upstream CM5 mapping resource that hosts cases at the edge.
+/// The upstream CM5 edge mapping. The pinned pherolang compiler requires it
+/// for any case-owning module on `cloudflareWorkers` (its `durableState` and
+/// `timers` capability check). codegraph no longer hosts cases on Durable
+/// Objects (#917): the case backend is chosen by [`WORKFLOWS_MAPPING`], so a
+/// `.deploy` carries both until upstream accepts the Workflows mapping as
+/// providing those capabilities (`docs/proposals/007-cmmn-cloudflare-workflows.md`).
 pub const DURABLE_OBJECTS_MAPPING: &str = "cloudflare.durableObjects";
+
+/// The mapping resource that hosts cases at the edge on Cloudflare
+/// Workflows (issue #917).
+pub const WORKFLOWS_MAPPING: &str = "cloudflare.workflows";
+
+/// The projection stores a Workflows hosting accepts (#931 postgres via
+/// Hyperdrive, #918 D1).
+pub const WORKFLOWS_CASE_STORES: [&str; 2] = ["postgres", "d1"];
 
 /// The one case store v1 supports.
 pub const SUPPORTED_CASE_STORE: &str = "postgres";
@@ -73,11 +92,28 @@ pub struct CaseDeployment {
     pub database: Option<(String, BTreeMap<String, DeployValueNode>)>,
 }
 
+/// One case hosted on Cloudflare Workflows (issue #917).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseWorkflowHosting {
+    /// The case.
+    pub case: String,
+    /// The `cloudflareWorkers` deployment.
+    pub deployment: String,
+    /// The profile mapping the host to `cloudflare.workflows`.
+    pub profile: String,
+    /// The hosting component.
+    pub component: String,
+    /// The projection store: one of [`WORKFLOWS_CASE_STORES`].
+    pub case_store: String,
+}
+
 /// The case plane's deployment projection for one run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaseProjection {
     /// The in-host deployments the run projects the case plane onto.
     pub deployments: Vec<CaseDeployment>,
+    /// The cases hosted on Cloudflare Workflows.
+    pub workflows: Vec<CaseWorkflowHosting>,
     /// Named refusals: a case that cannot be projected onto its target or
     /// store. Each fails the run pre-generation.
     pub refusals: Vec<String>,
@@ -193,17 +229,54 @@ pub fn project(
             .into_iter()
             .partition(|(_, _, profile)| profile.target == CLOUDFLARE_WORKERS);
         if workers_topology || (in_host.is_empty() && !edge.is_empty()) {
-            // The edge: refused by name, naming the Durable Objects mapping
-            // when the profile declares one.
-            let (deployment, profile) = edge
-                .first()
-                .map(|(name, _, profile)| (Some(*name), Some(*profile)))
-                .unwrap_or((None, None));
-            projection.refusals.push(edge_refusal(
-                case,
-                deployment.map(|name| (name, host)),
+            // The edge: Cloudflare Workflows when an edge profile maps the
+            // host to `cloudflare.workflows`, else refused by name.
+            let workflows = edge.iter().find(|(_, _, profile)| {
+                profile.mappings.iter().any(|mapping| {
+                    mapping.kind == host.kind && mapping.resource == WORKFLOWS_MAPPING
+                })
+            });
+            let Some((deployment_name, profile_name, profile)) = workflows else {
+                let (deployment, profile) = edge
+                    .first()
+                    .map(|(name, _, profile)| (Some(*name), Some(*profile)))
+                    .unwrap_or((None, None));
+                projection.refusals.push(edge_refusal(
+                    case,
+                    deployment.map(|name| (name, host)),
+                    profile,
+                ));
+                continue;
+            };
+            let (settings, database) = host_settings(
+                model,
+                application,
+                deployment_name,
                 profile,
-            ));
+                &host.component,
+            );
+            // A Workflows hosting has no run-level database default: its
+            // projection is Postgres unless the `.deploy` says otherwise.
+            let (case_store, source) = resolve_case_store(&settings, &database, "postgres");
+            if !WORKFLOWS_CASE_STORES.contains(&case_store.as_str()) {
+                projection.refusals.push(format!(
+                    "case `{case}` hosted by component `{}` on Cloudflare Workflows (deployment \
+                     `{deployment_name}`) projects its read model into `{case_store}` (from \
+                     {source}): a Workflows hosting projects into `postgres` (Hyperdrive) or \
+                     `d1` — set `caseStore: postgres` or `caseStore: d1`",
+                    host.component
+                ));
+                continue;
+            }
+            let entry = CaseWorkflowHosting {
+                case: case.clone(),
+                deployment: deployment_name.to_string(),
+                profile: profile_name.to_string(),
+                component: host.component.clone(),
+                case_store,
+            };
+            projection.refusals.push(workflows_pending_refusal(&entry));
+            projection.workflows.push(entry);
             continue;
         }
         if in_host.is_empty() {
@@ -220,44 +293,14 @@ pub fn project(
             continue;
         }
         for (deployment_name, profile_name, profile) in in_host {
-            let configure = model
-                .deployments
-                .iter()
-                .find(|deployment| deployment.name == deployment_name)
-                .map(|deployment| deployment.configure.as_slice())
-                .unwrap_or_default();
-            let settings = effective_settings(application, profile, configure, &host.component);
-            let database = application
-                .connections
-                .iter()
-                .filter(|connection| connection.from == host.component)
-                .find_map(|connection| {
-                    application
-                        .components
-                        .iter()
-                        .find(|candidate| {
-                            candidate.name == connection.to && candidate.kind == "database"
-                        })
-                        .map(|database| {
-                            (
-                                database.name.clone(),
-                                effective_settings(application, profile, configure, &database.name),
-                            )
-                        })
-                });
-            let (case_store, source) = match settings.get("caseStore").and_then(word) {
-                Some(store) => (store.to_string(), "the hosting component's `caseStore`"),
-                None => match database
-                    .as_ref()
-                    .and_then(|(_, settings)| settings.get("engine").and_then(word))
-                {
-                    Some(engine) => (
-                        engine.to_string(),
-                        "the `engine` of the database component it connects to",
-                    ),
-                    None => (default_store.to_string(), "the run's `database_target`"),
-                },
-            };
+            let (settings, database) = host_settings(
+                model,
+                application,
+                deployment_name,
+                profile,
+                &host.component,
+            );
+            let (case_store, source) = resolve_case_store(&settings, &database, default_store);
             if case_store != SUPPORTED_CASE_STORE {
                 projection.refusals.push(store_refusal(
                     case,
@@ -324,6 +367,68 @@ pub fn project(
         ));
     }
     projection
+}
+
+/// The hosting component's effective settings on one deployment, and the
+/// database component it `connects` to with that one's effective settings.
+#[allow(clippy::type_complexity)]
+fn host_settings(
+    model: &DeployModelGraph,
+    application: &DeployApplicationNode,
+    deployment_name: &str,
+    profile: &DeployProfileNode,
+    component: &str,
+) -> (
+    BTreeMap<String, DeployValueNode>,
+    Option<(String, BTreeMap<String, DeployValueNode>)>,
+) {
+    let configure = model
+        .deployments
+        .iter()
+        .find(|deployment| deployment.name == deployment_name)
+        .map(|deployment| deployment.configure.as_slice())
+        .unwrap_or_default();
+    let settings = effective_settings(application, profile, configure, component);
+    let database = application
+        .connections
+        .iter()
+        .filter(|connection| connection.from == component)
+        .find_map(|connection| {
+            application
+                .components
+                .iter()
+                .find(|candidate| candidate.name == connection.to && candidate.kind == "database")
+                .map(|database| {
+                    (
+                        database.name.clone(),
+                        effective_settings(application, profile, configure, &database.name),
+                    )
+                })
+        });
+    (settings, database)
+}
+
+/// Upstream rule 12: the hosting component's `caseStore`, else the `engine`
+/// of the database component it connects to, else `default_store`. Returns
+/// the store and where it came from (for the refusal texts).
+fn resolve_case_store(
+    settings: &BTreeMap<String, DeployValueNode>,
+    database: &Option<(String, BTreeMap<String, DeployValueNode>)>,
+    default_store: &str,
+) -> (String, &'static str) {
+    match settings.get("caseStore").and_then(word) {
+        Some(store) => (store.to_string(), "the hosting component's `caseStore`"),
+        None => match database
+            .as_ref()
+            .and_then(|(_, settings)| settings.get("engine").and_then(word))
+        {
+            Some(engine) => (
+                engine.to_string(),
+                "the `engine` of the database component it connects to",
+            ),
+            None => (default_store.to_string(), "the run's `database_target`"),
+        },
+    }
 }
 
 fn find_application<'a>(
@@ -395,21 +500,42 @@ fn edge_refusal(
             }) =>
         {
             format!(
-                "profile `{}` maps `{} -> {DURABLE_OBJECTS_MAPPING}`, but the Durable Objects \
-                 case backend is deferred (epic #872 C6)",
-                profile.name, host.kind
+                "profile `{}` maps `{kind} -> {DURABLE_OBJECTS_MAPPING}`, but the edge case \
+                 backend is Cloudflare Workflows, not Durable Objects (#917) — add a `{kind} -> \
+                 {WORKFLOWS_MAPPING}` mapping (the pinned pherolang still requires the Durable \
+                 Objects mapping for its CM5 `durableState`/`timers` check, so keep both)",
+                profile.name,
+                kind = host.kind
             )
         }
+        (Some((_, host)), _) => format!(
+            "the edge hosts cases only on Cloudflare Workflows, through a `{} -> \
+             {WORKFLOWS_MAPPING}` profile mapping (#917)",
+            host.kind
+        ),
         _ => format!(
-            "the edge provides them only through a `<kind> -> {DURABLE_OBJECTS_MAPPING}` mapping \
-             (upstream CM5), and the Durable Objects case backend is deferred (epic #872 C6)"
+            "the edge hosts cases only on Cloudflare Workflows, through a `<kind> -> \
+             {WORKFLOWS_MAPPING}` profile mapping on a `.deploy` binding of the owning design \
+             (#917)"
         ),
     };
     format!(
         "case `{case}` {place}: the case engine needs durable state and timers, which \
-         `{CLOUDFLARE_WORKERS}` does not provide natively — {mapping}. Deploy the hosting \
-         component to `standalone`, `dockerCompose` or `kubernetes`, which run the engine \
-         in-host"
+         `{CLOUDFLARE_WORKERS}` provides only through Cloudflare Workflows — {mapping}. \
+         Otherwise deploy the hosting component to `standalone`, `dockerCompose` or \
+         `kubernetes`, which run the engine in-host"
+    )
+}
+
+/// The transitional refusal of a RESOLVED Workflows hosting: the projection
+/// accepts it, but the backend's generator (#931) has not landed, and a case
+/// plane that silently emits nothing must never pass. Deleted with #931.
+pub fn workflows_pending_refusal(hosting: &CaseWorkflowHosting) -> String {
+    format!(
+        "case `{}` is hosted by component `{}` on Cloudflare Workflows (deployment `{}`, \
+         projection store `{}`), and the Cloudflare Workflows case backend is not generated \
+         yet (#917, slice #931) — deploy the hosting component in-host until it lands",
+        hosting.case, hosting.component, hosting.deployment, hosting.case_store
     )
 }
 
@@ -595,20 +721,18 @@ mod tests {
     }
 
     #[test]
-    fn the_edge_is_a_named_rejection_naming_durable_objects() {
+    fn the_edge_without_a_workflows_mapping_is_a_named_rejection() {
+        // The superseded Durable Objects mapping: refused, pointing at
+        // the Workflows mapping that replaces it.
         let edge = profile(
             "edge",
             CLOUDFLARE_WORKERS,
             &[("db.engine", "d1")],
             &[("api", DURABLE_OBJECTS_MAPPING)],
         );
-        // A monolith run over an edge-only application.
-        let projection = run(
-            &[model(vec![edge.clone()], &[])],
-            false,
-            DatabaseTarget::Postgres,
-        );
+        let projection = run(&[model(vec![edge], &[])], false, DatabaseTarget::Postgres);
         assert_eq!(projection.refusals.len(), 1);
+        assert!(projection.workflows.is_empty());
         let refusal = &projection.refusals[0];
         assert!(refusal.contains("deployment `edgeLive`"), "{refusal}");
         assert!(
@@ -616,16 +740,112 @@ mod tests {
             "{refusal}"
         );
         assert!(
-            refusal.contains("Durable Objects case backend is deferred"),
+            refusal.contains("add a `api -> cloudflare.workflows` mapping"),
             "{refusal}"
         );
-        // Without the mapping the refusal names the mapping it lacks.
+        // Without any mapping the refusal names the one it lacks.
         let bare = profile("edge", CLOUDFLARE_WORKERS, &[], &[]);
         let projection = run(&[model(vec![bare], &[])], false, DatabaseTarget::Postgres);
         assert!(
             projection.refusals[0]
-                .contains("only through a `<kind> -> cloudflare.durableObjects` mapping")
+                .contains("through a `api -> cloudflare.workflows` profile mapping"),
+            "{}",
+            projection.refusals[0]
         );
+    }
+
+    #[test]
+    fn a_workflows_mapping_hosts_the_case_on_cloudflare_workflows() {
+        // The projection store follows the CM5 rule-12 resolution: the
+        // connected database's engine, else postgres.
+        for (defaults, store) in [
+            (vec![("db.engine", "d1")], "d1"),
+            (vec![("db.engine", "postgres")], "postgres"),
+            (vec![], "postgres"),
+            (
+                vec![("db.engine", "d1"), ("api.caseStore", "postgres")],
+                "postgres",
+            ),
+        ] {
+            let edge = profile(
+                "edge",
+                CLOUDFLARE_WORKERS,
+                &defaults,
+                &[("api", WORKFLOWS_MAPPING)],
+            );
+            for workers in [false, true] {
+                let projection = run(
+                    &[model(vec![edge.clone()], &[])],
+                    workers,
+                    DatabaseTarget::Postgres,
+                );
+                assert_eq!(
+                    projection.workflows,
+                    vec![CaseWorkflowHosting {
+                        case: "RefundDesk".into(),
+                        deployment: "edgeLive".into(),
+                        profile: "edge".into(),
+                        component: "api".into(),
+                        case_store: store.into(),
+                    }],
+                    "{defaults:?}"
+                );
+                assert!(projection.deployments.is_empty());
+                // Until the generator lands (#931) the hosting is refused by
+                // name: never a silently empty case plane.
+                assert_eq!(projection.refusals.len(), 1, "{:?}", projection.refusals);
+                assert!(projection.refusals[0].contains("not generated yet"));
+                assert!(projection.refusals[0].contains(&format!("projection store `{store}`")));
+            }
+        }
+    }
+
+    #[test]
+    fn both_mappings_host_the_case_on_workflows() {
+        // The pinned compiler needs the Durable Objects mapping; codegraph
+        // picks the Workflows one beside it.
+        let edge = profile(
+            "edge",
+            CLOUDFLARE_WORKERS,
+            &[("db.engine", "d1")],
+            &[("api", DURABLE_OBJECTS_MAPPING), ("api", WORKFLOWS_MAPPING)],
+        );
+        let projection = run(&[model(vec![edge], &[])], true, DatabaseTarget::Postgres);
+        assert_eq!(projection.workflows.len(), 1);
+        assert_eq!(projection.workflows[0].case_store, "d1");
+        assert!(projection.refusals[0].contains("not generated yet"));
+    }
+
+    #[test]
+    fn a_workflows_hosting_refuses_an_unsupported_projection_store() {
+        let edge = profile(
+            "edge",
+            CLOUDFLARE_WORKERS,
+            &[("api.caseStore", "durableObjects")],
+            &[("api", WORKFLOWS_MAPPING)],
+        );
+        let projection = run(&[model(vec![edge], &[])], true, DatabaseTarget::Postgres);
+        assert!(projection.workflows.is_empty());
+        assert_eq!(projection.refusals.len(), 1);
+        assert!(
+            projection.refusals[0].contains("projects its read model into `durableObjects`"),
+            "{}",
+            projection.refusals[0]
+        );
+        assert!(projection.refusals[0].contains("`caseStore: d1`"));
+    }
+
+    #[test]
+    fn a_workflows_mapping_for_another_kind_does_not_host_the_case() {
+        let edge = profile(
+            "edge",
+            CLOUDFLARE_WORKERS,
+            &[],
+            &[("worker", WORKFLOWS_MAPPING)],
+        );
+        let projection = run(&[model(vec![edge], &[])], true, DatabaseTarget::Postgres);
+        assert!(projection.workflows.is_empty());
+        assert!(projection.refusals[0].contains("`api -> cloudflare.workflows`"));
     }
 
     #[test]
@@ -648,10 +868,12 @@ mod tests {
         assert!(projection.refusals.is_empty(), "{:?}", projection.refusals);
         assert_eq!(projection.deployments.len(), 1);
         assert_eq!(projection.deployments[0].target, "kubernetes");
-        // ...and a workers run is the edge: refused.
+        // ...and a workers run is the edge: refused (the profile maps the
+        // superseded Durable Objects backend, not Workflows).
         let projection = run(&models, true, DatabaseTarget::Postgres);
         assert_eq!(projection.refusals.len(), 1);
         assert!(projection.refusals[0].contains("`cloudflareWorkers` deployment `edgeLive`"));
+        assert!(projection.workflows.is_empty());
     }
 
     #[test]

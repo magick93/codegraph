@@ -95,8 +95,10 @@ pub async fn case_cedar_refusal(db: &dyn GraphQuerier) -> Result<Option<String>,
 
 /// The case plane's deployment refusals (issue #878, epic #872 C6) — the
 /// `ValidationPass::check_case_deployment` source: a case hosted on
-/// `cloudflareWorkers` (or a workers run), or a case store other than
-/// postgres, is refused by name before any tree is written.
+/// `cloudflareWorkers` (or a workers run) without a `cloudflare.workflows`
+/// mapping, a resolved Cloudflare Workflows hosting while its generator is
+/// pending (#917/#931), or an unsupported case store is refused by name
+/// before any tree is written.
 pub async fn case_deployment_refusals(
     db: &dyn GraphQuerier,
     workers_topology: bool,
@@ -189,9 +191,8 @@ pub struct CaseRuntimeGenerator {
     hurl_dir: PathBuf,
     /// The generated app root (the scenario tests land under `tests/`).
     app_dir: PathBuf,
-    /// Whether the run targets the workers topology — the edge, a named
-    /// rejection of the case plane (issue #878: the Durable Objects backend
-    /// is deferred).
+    /// Whether the run targets the workers topology — the edge, where cases
+    /// host only on Cloudflare Workflows (issue #917).
     workers_topology: bool,
 }
 
@@ -228,8 +229,9 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             return Ok(Vec::new());
         }
         // The deployment projection (issue #878, epic #872 C6): the engine
-        // runs in-host on standalone/dockerCompose/kubernetes; the edge and a
-        // non-postgres case store are named refusals, surfaced pre-generation
+        // runs in-host on standalone/dockerCompose/kubernetes; the edge (until
+        // the Cloudflare Workflows backend lands, #917) and an unsupported
+        // case store are named refusals, surfaced pre-generation
         // by `ValidationPass::check_case_deployment` — reaching one here
         // means a plan-less caller skipped validation.
         let projection =

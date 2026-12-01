@@ -175,9 +175,11 @@ impl ValidationPass {
     /// Case deployment projection (issue #878, epic #872 C6): the engine
     /// runs in-host on `standalone`/`dockerCompose`/`kubernetes`; a case
     /// hosted on `cloudflareWorkers` — or a workers run, which IS the edge —
-    /// is refused by NAME (upstream CM5: durable state + timers; the Durable
-    /// Objects backend is deferred), and so is a case store other than
-    /// postgres (`sqlite`/`d1`). Runs in BOTH topologies.
+    /// hosts on Cloudflare Workflows only through a `cloudflare.workflows`
+    /// mapping (#917) and is refused by NAME otherwise (upstream CM5: durable
+    /// state + timers), as is a resolved Workflows hosting until its
+    /// generator lands (#931) and an unsupported case store. Runs in BOTH
+    /// topologies.
     async fn check_case_deployment(
         db: &dyn GraphQuerier,
         options: &ValidationOptions,

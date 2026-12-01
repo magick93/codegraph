@@ -2915,9 +2915,10 @@ its owning design.
     main.rs (the binary re-declares the module tree), and the Cargo deps
     (`cmmn-core`/`cmmn-json`/`cmmn-engine` git @ 4482fed2 + the synchronous
     `postgres` client with chrono/uuid/serde_json support).
-- **Workers topology** is a NAMED rejection since #878 (C6): the edge
-  cannot host the engine (durable state + timers, upstream CM5) and the
-  Durable Objects backend is deferred — see "Deployment projection" below.
+- **Workers topology** hosts cases only on **Cloudflare Workflows** (#917,
+  which supersedes the deferred Durable Objects backend). Until that backend's
+  generator lands (#931), it is a NAMED rejection. See "Deployment
+  projection" and "Cloudflare Workflows case backend" below.
 - **Domain keys.** A design that owns cases compiles against ONE domain
   list shared with its cases: every `.mox` takes the upstream gather's
   resolved key, matched by RESOLVED location (`DomainSource.resolved`), and a
@@ -3683,12 +3684,21 @@ the `.deploy` source):
   deployments (upstream `examples/support` declares kubernetes AND an edge
   deployment — the monolith run takes kubernetes); a workers run is the
   edge.
-- **The edge is a named rejection** (mirrors upstream CM5): a case hosted
-  only on `cloudflareWorkers`, or any case under the workers topology, fails
-  pre-generation naming the deployment and — when the profile maps
-  `<kind> -> cloudflare.durableObjects` — that the Durable Objects case
-  backend is DEFERRED; without the mapping it names the mapping it lacks.
-  (The pre-#878 workers WARN + silent non-emission is retired.)
+- **The edge hosts cases on Cloudflare Workflows** (#917, W1 #929). This
+  covers a case hosted only on `cloudflareWorkers`, and any case under the
+  workers topology.
+  - The case resolves to a `CaseWorkflowHosting` when an edge profile maps the
+    hosting component's kind to `cloudflare.workflows`.
+  - Without that mapping it fails pre-generation. The refusal names the
+    deployment and the mapping it lacks. The superseded
+    `cloudflare.durableObjects` mapping is refused too, with a pointer to the
+    Workflows mapping.
+  - The projection store resolves exactly as in-host. `postgres` and `d1` are
+    accepted, and anything else is refused by name.
+  - Until the Workflows generator lands (#931), a resolved hosting is ALSO
+    refused by name (`workflows_pending_refusal`), so the plane is never
+    silently empty.
+  - The pre-#878 workers WARN and silent non-emission are retired.
 - **The case store** follows upstream rule 12: the hosting component's
   effective `caseStore` (component baseline → profile `defaults` →
   deployment `configure`, rule 8), else the effective `engine` of the
@@ -3837,11 +3847,49 @@ the `.deploy` source):
   `repository()` attaching it) and repository (the `timer_index` field +
   `with_timer_index` + the in-save `refresh` call), each a pure insertion;
   the 024000 pin is untouched.
-- **Deferred**: the Durable Objects case backend; sqlite/D1 case stores;
+- **Deferred**: the Cloudflare Workflows backend's generator (#917,
+  replacing the Durable Objects plan); an in-host sqlite case store (#935);
   kubernetes manifests (the projection runs the engine in-host; no
   manifest generator exists); indexing instances that predate a timer
   (versioning, C9); doctor parity for the projection (doctor holds no
   graph).
+
+### Cloudflare Workflows case backend (issue #917, slices #928–#934 + #918)
+
+The edge target for cases. It replaces the Durable Objects plan.
+
+**Runtime model.**
+- Each `(case, definition hash)` becomes a generated TypeScript
+  `WorkflowEntrypoint`. Workflows supports only TS and Python.
+- The CMMN semantics are computed by cmmn-rs compiled to wasm, in a generated
+  `cases-core` crate. Every engine call runs inside a `step.do`.
+- Human actions and domain events arrive through `step.waitForEvent`. Timers
+  are its timeout. Automated tasks are `step.do` calls to service-binding op
+  routes, keyed by an idempotency key.
+- The Workflow instance is the authority for case state.
+- The worklist, history and claims are served from a configurable projection
+  store: `postgres` via Hyperdrive, or `d1`. The store is selected by the
+  CM5 `caseStore` resolution.
+
+**Landed so far.**
+- **W1, the projection** (see "Deployment projection" above):
+  `CaseWorkflowHosting`, `WORKFLOWS_MAPPING`, and the pending refusal.
+- **W0, the spike record**: `docs/tdd/917-workflows-case-backend.tdd.md`.
+  - `cedar-policy` compiles for wasm32.
+  - cmmn-engine and phero-backend-dmn are blocked by dsntk. The blockers are
+    the `dfp-number-sys` C decimal library (the real one; it needs a pure-Rust
+    `FeelNumber` backend), 64-bit-only conversions, an unconditional
+    `reqwest::blocking` Java evaluator, and `uuid` needing its `js` feature.
+  - With those patched, the stack type-checks for wasm32.
+  - The pinned pherolang accepts the `cloudflare.workflows` mapping only
+    BESIDE `cloudflare.durableObjects`, because CM5's `durableState`/`timers`
+    check requires the Durable Objects mapping. Until upstream accepts the
+    Workflows mapping, a `.deploy` declares both; the ask is drafted in
+    `docs/proposals/007-cmmn-cloudflare-workflows.md`.
+
+**Gates.**
+- `cargo test -p codegraph-generate --lib -- cases::deploy`
+- `cargo test -p codegraph --test case_deployment_tests`
 
 ### Generated case scenario tests (issue #880, epic #872 C8)
 
