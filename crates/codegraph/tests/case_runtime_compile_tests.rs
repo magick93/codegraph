@@ -126,6 +126,7 @@ async fn emit_cases(root: &Path) -> PathBuf {
         root.join("cases.lock.json").is_file(),
         "the first generation writes the lock"
     );
+    add_v1_timer(root);
     let v2 = v1
         .replace("version \"1.0.0\";", "version \"2.0.0\";")
         .replace("task CreditAssessment ", "task CreditReview ")
@@ -161,6 +162,64 @@ async fn emit_cases(root: &Path) -> PathBuf {
         .parent()
         .unwrap()
         .to_path_buf()
+}
+
+/// Give the LOCKED v1 `CommercialLoan` definition a timer (issue #881 ×
+/// #878): `.cmmn` has no timer syntax upstream, so the lock's v1 entry gains
+/// a `Reminder` timer event listener (PT1H) and a `Reminded` milestone on
+/// `Reminder.occur`, its hash and checksum recomputed the way the generator
+/// writes them. The SECOND generation then embeds v1-with-timer through the
+/// real path — its `TIMERS` entry and `timer_fired` permit under v1's
+/// surface key — while v2 (the latest) carries no timer.
+fn add_v1_timer(root: &Path) {
+    let path = root.join("cases.lock.json");
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let entry = lock["cases"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|case| case["name"] == "CommercialLoan")
+        .expect("the lock carries CommercialLoan")["versions"][0]
+        .as_object_mut()
+        .unwrap();
+    let mut definition: serde_json::Value =
+        serde_json::from_str(entry["definition"].as_str().unwrap()).unwrap();
+    let plan = &mut definition["plan_model"];
+    plan["plan_items"]["Reminder"] = serde_json::json!({
+        "id": "Reminder", "name": "Reminder",
+        "kind": {"EventListener": {"Timer": {"duration_iso": "PT1H"}}},
+        "entry_criteria": [], "exit_criteria": [], "control": null
+    });
+    plan["plan_items"]["Reminded"] = serde_json::json!({
+        "id": "Reminded", "name": "Reminded", "kind": {"Milestone": {}},
+        "entry_criteria": [{"id": "crit_Reminded_entry_0", "sentry_ref": "sentry_Reminded_entry_0"}],
+        "exit_criteria": [], "control": null
+    });
+    plan["sentries"]["sentry_Reminded_entry_0"] = serde_json::json!({
+        "id": "sentry_Reminded_entry_0",
+        "on_parts": [{"PlanItem": {"source": "Reminder", "event": "Occur"}}],
+        "if_part": null
+    });
+    let root_stage = plan["id"].as_str().unwrap().to_string();
+    let children = plan["plan_items"][root_stage.as_str()]["kind"]["Stage"]["children"]
+        .as_array_mut()
+        .expect("the case plan stage lists its children");
+    children.push(serde_json::json!("Reminder"));
+    children.push(serde_json::json!("Reminded"));
+    let text = serde_json::to_string_pretty(&definition).unwrap();
+    entry.insert(
+        "hash".to_string(),
+        serde_json::json!(codegraph_core::types::fnv1a64_hex(text.as_bytes())),
+    );
+    let checksum = codegraph_generate::cases::versions::entry_checksum(
+        &text,
+        &entry["case_def"],
+        &entry["node"],
+    );
+    entry.insert("checksum".to_string(), serde_json::json!(checksum));
+    entry.insert("definition".to_string(), serde_json::json!(text));
+    std::fs::write(&path, serde_json::to_string_pretty(&lock).unwrap() + "\n").unwrap();
 }
 
 /// One driver run on a 64 MiB-stack thread with its own runtime: two
@@ -247,6 +306,8 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         "outbox.rs",
         "decisions.rs",
         "events.rs",
+        // The timer worker (issue #878).
+        "timers.rs",
     ] {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
@@ -262,6 +323,7 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
             .unwrap();
         }
     }
+    case_runtime_support::synthesize_timers(&src.join("cases"), "PT1H");
     std::fs::write(
         src.join("cases/operations.rs"),
         r#"//! Scratch stub of the app-side operation seam (the emitted module calls
@@ -329,7 +391,7 @@ pub struct ApiKeyInfo {
     std::fs::write(
         src.join("lib.rs"),
         "pub mod app_state;\npub mod cases;\npub mod error;\npub mod middleware;\n\
-         pub mod openapi_probe;\n",
+         pub mod openapi_probe;\npub mod synthetic;\n",
     )
     .unwrap();
 
@@ -374,7 +436,44 @@ pub struct ApiKeyInfo {
         root.path().join("tests/launcher_tasks.rs"),
     )
     .unwrap();
+    // The timer worker over the real engine + Cedar (issue #878).
+    std::fs::copy(
+        fixture_dir().join("fire_timers.rs"),
+        root.path().join("tests/fire_timers.rs"),
+    )
+    .unwrap();
     std::fs::write(root.path().join("tests/case_api.rs"), CASE_API_TEST).unwrap();
+    // The derived scenario tests (issue #880), emitted at the app root's
+    // `tests/case_scenarios.rs` and run here verbatim but for the one line
+    // naming the app's library crate.
+    std::fs::write(
+        root.path().join("tests/case_scenarios.rs"),
+        scenario_tests_for_scratch(&cases_dir),
+    )
+    .unwrap();
+    // The synthetic definition (issue #880 review): every derivation shape
+    // the fixture cases do not carry, rendered by the SAME generator and run
+    // by the SAME emitted driver over the real engine (a shim stands in for
+    // the generated `CaseRuntime`, which embeds only the generated cases).
+    let synthetic = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/case_scenarios/synthetic.case.json"),
+    )
+    .unwrap();
+    std::fs::write(src.join("synthetic.case.json"), &synthetic).unwrap();
+    std::fs::write(src.join("synthetic.rs"), SYNTHETIC_SHIM).unwrap();
+    let derived = codegraph_generate::cases::case_scenarios("Synthetic", &synthetic)
+        .expect("the synthetic scenarios derive");
+    std::fs::write(
+        root.path().join("tests/synthetic_scenarios.rs"),
+        codegraph_generate::cases::case_scenarios_module(
+            &tera,
+            "case_runtime_plane::synthetic",
+            &[derived],
+        )
+        .expect("the synthetic scenarios render"),
+    )
+    .unwrap();
     std::fs::write(root.path().join("tests/case_events.rs"), CASE_EVENTS_TEST).unwrap();
     // Versioning + audit (issues #881, #879): two definition versions side
     // by side, the declared migration hook, and the admin endpoints.
@@ -500,6 +599,16 @@ fn lending_and_support_cases_load_and_start() {
 #[tokio::test]
 async fn emitted_case_plane_compiles_and_the_cases_start() {
     let (root, _cases_dir) = scratch_crate().await;
+    let scenarios = std::fs::read_to_string(root.path().join("tests/case_scenarios.rs")).unwrap();
+    let mut scenario_names = scenario_test_names(&scenarios);
+    let synthetic =
+        std::fs::read_to_string(root.path().join("tests/synthetic_scenarios.rs")).unwrap();
+    let synthetic_names = scenario_test_names(&synthetic);
+    assert!(
+        synthetic_names.len() == 9,
+        "every synthetic shape derives a scenario: {synthetic_names:?}"
+    );
+    scenario_names.extend(synthetic_names);
     let target = std::env::temp_dir().join("case-runtime-compile-target");
     let mut cmd = Command::new("cargo");
     cmd.arg("test")
@@ -540,9 +649,116 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "the_declared_migration_maps_a_pinned_instance_onto_the_latest ... ok",
         "the_admin_endpoints_need_the_case_admin_capability ... ok",
         "a_pinned_v1_instance_keeps_its_removed_items ... ok",
+        "a_pinned_v1_instance_fires_its_timer_on_v1 ... ok",
+        // The timer worker (issue #878).
+        "the_synthesized_timers_are_the_embedded_timer_table ... ok",
+        "a_timer_is_not_fired_before_its_deadline ... ok",
+        "a_due_timer_fires_as_the_system_principal_and_cascades ... ok",
+        "a_timer_without_a_system_permit_is_denied_and_stays_armed ... ok",
+        "one_failing_timer_does_not_block_its_sibling ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }
+    // The derived scenarios (issue #880) RAN and passed — every one the
+    // emitted file declares, and there are scenarios of every kind.
+    for kind in [
+        "_required_",
+        "_milestone_",
+        "_when_holds",
+        "_when_fails",
+        "_discretionary_",
+    ] {
+        assert!(
+            scenario_names.iter().any(|name| name.contains(kind)),
+            "a `{kind}` scenario must be derived: {scenario_names:?}"
+        );
+    }
+    for name in &scenario_names {
+        let ran = format!("{name} ... ok");
+        assert!(
+            stdout.contains(&ran),
+            "scenario `{name}` must run and pass:\n{stdout}"
+        );
+    }
+}
+
+/// The synthetic scenario shim (issue #880 review): the `cases::CaseRuntime`
+/// surface the emitted scenario driver calls, building the real engine from
+/// the synthetic definition.
+const SYNTHETIC_SHIM: &str = r#"//! Scratch shim: the generated `CaseRuntime` surface over the synthetic
+//! definition (`tests/fixtures/case_scenarios/synthetic.case.json`).
+
+pub mod cases {
+    use std::sync::Arc;
+
+    use cmmn_engine::{CaseEngine, CaseRepository, CaseService};
+
+    const DEFINITION: &str = include_str!("synthetic.case.json");
+
+    pub struct CaseRuntime;
+
+    impl CaseRuntime {
+        pub fn new(_database_url: &str) -> Result<Self, String> {
+            Ok(Self)
+        }
+
+        pub fn service_with(
+            &self,
+            case: &str,
+            repository: Arc<dyn CaseRepository>,
+        ) -> Result<CaseService, String> {
+            if case != "Synthetic" {
+                return Err(format!("unknown case `{case}`"));
+            }
+            let model = cmmn_json::deserialize_case_definition(DEFINITION)
+                .map_err(|error| error.to_string())?;
+            let engine = CaseEngine::new(model).map_err(|error| error.to_string())?;
+            Ok(CaseService::new(engine, repository))
+        }
+    }
+}
+"#;
+
+/// The emitted `tests/case_scenarios.rs` (issue #880) with its one
+/// `use <lib_name> as app;` line pointed at the scratch crate.
+fn scenario_tests_for_scratch(cases_dir: &Path) -> String {
+    let app_root = cases_dir
+        .parent()
+        .and_then(Path::parent)
+        .expect("cases/ sits under the app's src/");
+    let emitted = std::fs::read_to_string(app_root.join("tests/case_scenarios.rs"))
+        .expect("tests/case_scenarios.rs must be emitted at the app root");
+    let mut rewritten = 0;
+    let lines: Vec<String> = emitted
+        .lines()
+        .map(|line| {
+            if line.starts_with("use ") && line.ends_with(" as app;") {
+                rewritten += 1;
+                "use case_runtime_plane as app;".to_string()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    assert_eq!(rewritten, 1, "exactly one crate-naming line");
+    lines.join("\n") + "\n"
+}
+
+/// The scenario test names the emitted file declares.
+fn scenario_test_names(source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut test_attr = false;
+    for line in source.lines() {
+        if line.trim() == "#[test]" {
+            test_attr = true;
+        } else if test_attr {
+            if let Some(rest) = line.strip_prefix("fn ") {
+                names.push(rest.split('(').next().unwrap_or_default().to_string());
+            }
+            test_attr = false;
+        }
+    }
+    names
 }
 
 /// The case API's OpenAPI registration (issue #874) — the paths and schemas

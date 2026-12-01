@@ -32,6 +32,10 @@
 //! cargo test -p codegraph --test case_outbox_runtime_tests -- --ignored --nocapture
 //! ```
 
+// No `gate_reset::reclaim_build_cache_on_ci` here (the #842 disk ceiling):
+// this gate builds nothing — it generates into a `tempfile` dir (removed on
+// drop) and drives the migration band through psql, so it leaves no build
+// cache behind.
 #[path = "test_framework/mod.rs"]
 mod test_framework;
 

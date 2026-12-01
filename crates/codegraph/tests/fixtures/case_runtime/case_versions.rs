@@ -509,3 +509,99 @@ fn a_pinned_v1_instance_keeps_its_removed_items() {
     assert_eq!(error.status, StatusCode::CONFLICT, "{}", error.message);
     assert!(error.message.contains("no pin"), "{}", error.message);
 }
+
+/// Issue #881 × #878: the timer worker is PINNED. The locked v1
+/// `CommercialLoan` carries a `Reminder` timer (PT1H) and a `Reminded`
+/// milestone on its occurrence; v2 (the latest) carries neither. The timer
+/// table and the System principal's `timer_fired` permit are generated
+/// under v1's surface key, and a v1 instance fires its timer on the v1
+/// engine — while a v2 instance has nothing to fire and an unpinned
+/// instance of the two-version case is a named error.
+#[test]
+fn a_pinned_v1_instance_fires_its_timer_on_v1() {
+    use case_runtime_plane::cases::authz::{authorize_system, SystemAction};
+    use case_runtime_plane::cases::timers::TIMERS;
+    let runtime = CaseRuntime::new("postgres://unused").unwrap();
+    let store = Store::default();
+    let (old, new) = loan_versions();
+    assert!(
+        TIMERS.contains(&(old.surface, "Reminder")),
+        "v1's timer is generated under its surface key: {TIMERS:?}"
+    );
+    assert!(!TIMERS.iter().any(|(surface, _)| *surface == new.surface), "v2 has no timer");
+    authorize_system(SystemAction::TimerFired, old.surface, "Reminder")
+        .expect("the System principal may fire v1's timer");
+    assert!(
+        authorize_system(SystemAction::TimerFired, "CommercialLoan", "Reminder").is_err(),
+        "no permit on the latest surface for a timer only v1 declares"
+    );
+
+    let now = chrono::Utc::now();
+    let id = Uuid::new_v4();
+    let case_id = CaseId::new(id.to_string());
+    runtime
+        .service_at("CommercialLoan", old.version, store.cases.clone())
+        .unwrap()
+        .start_case(case_id.clone(), now)
+        .unwrap();
+    store.record_pin(Uuid::nil(), id, old.version).unwrap();
+    let early = runtime
+        .fire_due_timers_on(&store, Uuid::nil(), "CommercialLoan", &case_id, now)
+        .expect("the pass runs");
+    assert!(early.fired.is_empty(), "not due yet: {early:?}");
+    let pass = runtime
+        .fire_due_timers_on(
+            &store,
+            Uuid::nil(),
+            "CommercialLoan",
+            &case_id,
+            now + chrono::Duration::hours(2),
+        )
+        .expect("the pass runs on the pinned v1 engine");
+    assert_eq!(pass.fired, vec!["Reminder".to_string()], "{pass:?}");
+    let fired = store.cases.load(&case_id).unwrap().unwrap();
+    assert!(
+        fired.plan_items.values().any(|item| item.definition_id.0 == "Reminded"
+            && format!("{:?}", item.state()) == "Completed"),
+        "the v1 milestone on the timer's occurrence completed"
+    );
+
+    // A v2 instance: nothing to fire.
+    let fresh = Uuid::new_v4();
+    let fresh_id = CaseId::new(fresh.to_string());
+    runtime
+        .service_with("CommercialLoan", store.cases.clone())
+        .unwrap()
+        .start_case(fresh_id.clone(), now)
+        .unwrap();
+    store.record_pin(Uuid::nil(), fresh, new.version).unwrap();
+    let none = runtime
+        .fire_due_timers_on(
+            &store,
+            Uuid::nil(),
+            "CommercialLoan",
+            &fresh_id,
+            now + chrono::Duration::hours(2),
+        )
+        .unwrap();
+    assert!(none.fired.is_empty() && none.denied.is_empty(), "{none:?}");
+
+    // An unpinned instance of the two-version case: named, never the latest.
+    let unpinned = Uuid::new_v4();
+    let unpinned_id = CaseId::new(unpinned.to_string());
+    runtime
+        .service_at("CommercialLoan", old.version, store.cases.clone())
+        .unwrap()
+        .start_case(unpinned_id.clone(), now)
+        .unwrap();
+    let error = runtime
+        .fire_due_timers_on(
+            &store,
+            Uuid::nil(),
+            "CommercialLoan",
+            &unpinned_id,
+            now + chrono::Duration::hours(2),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("no pin"), "{error}");
+}

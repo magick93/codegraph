@@ -175,18 +175,34 @@ jobs:
         run: cargo test -p codegraph --test cornucopia_include_runtime_tests -- --ignored --nocapture
       - name: SQLSTATE error mapping runtime pin (issue #828 / the #810 diagnosis)
         run: cargo test -p codegraph --test error_mapping_runtime_tests -- --ignored --nocapture
+      - name: Disk usage before the case gates
+        run: df -h /
       - name: Case task outbox runtime gate (issue #875 — RLS + SECURITY DEFINER boundary)
         run: cargo test -p codegraph --test case_outbox_runtime_tests -- --ignored --nocapture
       - name: Case lifecycle + events runtime gate (issue #876 — trigger → milestone → outbox, replay)
         run: cargo test -p codegraph --test case_events_runtime_tests -- --ignored --nocapture
+      - name: Case timer worker runtime gate (issue #878 — due index, leased claim, fire once)
+        run: cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
       - name: Case versioning + audit runtime gate (issues #881/#879 — 024400 re-key, pins, audit RLS, stuck read)
+        # Generation + psql only — it compiles no app, so there is no build
+        # cache to reclaim (gate_reset::reclaim_build_cache_on_ci).
         run: cargo test -p codegraph --test case_versioning_runtime_tests -- --ignored --nocapture
+      # The epic #872 MVP (issue #878): the generated support app's
+      # docker-compose.yml (Supabase postgres + pgmq) runs the refund-desk
+      # case end to end over HTTP — ticket → start → worklist → review →
+      # raiseRefund → dsntk decision → RefundApproved in pgmq → an actor on
+      # every history row. Needs the runner's Docker daemon (fails closed
+      # under CI without it); reclaims its build cache afterwards.
+      - name: Case MVP docker-compose gate (issue #878, epic #872)
+        run: cargo test -p codegraph --test case_mvp_compose_gate -- --ignored --nocapture
+      - name: Disk usage after the case gates
+        run: df -h /
       - name: Worker wasm gate (issue #550)
         run: cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
       - name: Install hurl (service-ops live gates)
         run: |
           HURL_VERSION=8.1.0
-          curl --silent --location --remote-name \
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 3 --remote-name \
             "https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}/hurl_${HURL_VERSION}_amd64.deb"
           scripts/ci/apt-install.sh "./hurl_${HURL_VERSION}_amd64.deb"
           hurl --version

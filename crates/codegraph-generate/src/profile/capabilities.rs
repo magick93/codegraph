@@ -56,6 +56,28 @@ pub struct CapabilityRegistry {
     pub generators: HashMap<String, GeneratorCapability>,
 }
 
+/// Generators that a profile may still NAME but that never run (issue #897).
+/// Each entry is `(name, why it was retired)`. The name stays a known
+/// capability so an old profile keeps parsing; [`BuildPlan`](super::BuildPlan)
+/// drops it with a warning, the registry builds no generator for it, and
+/// `codegraph doctor` warns about it.
+pub const RETIRED_GENERATORS: &[(&str, &str)] = &[(
+    "ui-shell",
+    "it emits a top-level `ui/src/routes/<domain>/<entity>` tree that resolves to \
+     the same URLs as the `(app)` route group `ui_page` writes, so SvelteKit \
+     refuses the project (\"routes conflict with each other\"); retired from \
+     every shipped profile in 59bebef7",
+)];
+
+/// The retirement reason when `name` (`-`/`_`-insensitive) is a retired
+/// generator.
+pub fn retired_generator_reason(name: &str) -> Option<&'static str> {
+    RETIRED_GENERATORS
+        .iter()
+        .find(|(retired, _)| super::plan::same_generator(retired, name))
+        .map(|(_, reason)| *reason)
+}
+
 impl CapabilityRegistry {
     pub fn new() -> Self {
         Self {

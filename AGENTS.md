@@ -116,6 +116,26 @@ mapping (String→TEXT, wraps-String→TEXT, `format "uuid"`→UUID, dates→DAT
 (natural-key parts are plain columns; no UNIQUE; never warns). Gates:
 `cargo test -p codegraph --test mox_identity_tests`.
 
+**Datatypes map by their wrapped base (issue #896)**: a declared `format`
+wins (`uuid`/`date`/`date-time`/`email`/`uri`/`json`/`decimal`, unknown →
+TEXT); with no format a datatype maps exactly like a feature typed with the
+primitive it `wraps` — `type AmountCents wraps int` is `INTEGER`/`i32`,
+`wraps double` `DOUBLE PRECISION`/`f64`, `wraps long` `BIGINT`/`i64`, `wraps
+boolean`/`date` likewise, `wraps String` stays `TEXT`/`String`; an opaque or
+unrecognized base is TEXT with a warning. ONE mapping
+(`mox_ingest::DatatypeFacts` + `datatype_pg_type`, reading
+`DatatypeDef.platform`) feeds the class bridge AND the `.evt` payload
+lowering (`DatatypeLowering`), so a column and an event field cannot
+disagree (#898); `prop_type` reports the base's JSON type. Sigil-imported
+Rune type aliases ride the same rule (`number` → `double`). **Consumer
+migration note**: an existing database holding such a column as TEXT needs
+`ALTER TABLE … ALTER COLUMN … TYPE INTEGER USING col::integer` (or the
+matching type); the boot runner names the changed migration as checksum
+drift. `GRAPH_FORMAT_VERSION` 21 → 22. Gates: `mox_ingest_tests ::
+datatype_without_format_maps_by_its_wrapped_base`, the in-crate
+`platform_spellings_parse_into_primitives` + `evt_ingest ::
+payload_datatypes_lower_by_their_wrapped_base`.
+
 **Explicit table names (the `table` annotation, issue #668)**: `class X
 table "pay_run_rows"` (upstream pherolang#177 `ClassDef::table_name`) is the
 effective storage table on EVERY plane — the mox bridge writes the declared
@@ -2895,8 +2915,9 @@ its owning design.
     main.rs (the binary re-declares the module tree), and the Cargo deps
     (`cmmn-core`/`cmmn-json`/`cmmn-engine` git @ 4482fed2 + the synchronous
     `postgres` client with chrono/uuid/serde_json support).
-- **Workers topology** emits nothing and WARNs once — the case plane is
-  monolith-only until epic #872 C6 routes the engine per deployment target.
+- **Workers topology** is a NAMED rejection since #878 (C6): the edge
+  cannot host the engine (durable state + timers, upstream CM5) and the
+  Durable Objects backend is deferred — see "Deployment projection" below.
 - **Domain keys.** A design that owns cases compiles against ONE domain
   list shared with its cases: every `.mox` takes the upstream gather's
   resolved key, matched by RESOLVED location (`DomainSource.resolved`), and a
@@ -2938,8 +2959,9 @@ its owning design.
   `updateTicket`'s body is outside the #662 subset). Generation-path tests
   run over a copy with those three resolved
   (`tests/case_runtime_support::patch_support_for_generation`); the golden,
-  ingest and hosting tests read the file verbatim. The epic #872 MVP (B6)
-  must close these.
+  ingest and hosting tests read the file verbatim. The epic #872 MVP gate
+  (B6, `case_mvp_compose_gate`) still runs over this copy — the three gaps
+  are recorded there, not closed (see "Deployment projection").
 - **Gates**: `cargo test -p codegraph --test case_runtime_tests` (13: the
   upstream-golden byte equality for both owned cases, the graph mirror incl.
   every B1 field, upsert, no case node for a case-less design, `.deploy`
@@ -3647,6 +3669,279 @@ roles / agent keys get actor types at all.
   validation of the policy set (upstream emits `<Block>.cedarschema.json`;
   the gate evaluates schema-less).
 
+### Deployment projection, the timer worker, the MVP gate (issue #878, epic #872 C6)
+
+The case plane is projected onto the hosting component's `.deploy`
+TARGET (`codegraph-generate/src/cases/deploy.rs`, `project_cases`; the host
+is `resolve_case_hosts`, whose `CaseHost` now carries the `application` and
+the `.deploy` source):
+
+- **In-host targets.** `standalone`, `dockerCompose` and `kubernetes` run
+  the engine IN the hosting app process (runtime, dispatcher, event
+  consumer, timer worker). Which deployments a run projects onto is the
+  run's topology: a monolith run selects the hosting application's in-host
+  deployments (upstream `examples/support` declares kubernetes AND an edge
+  deployment — the monolith run takes kubernetes); a workers run is the
+  edge.
+- **The edge is a named rejection** (mirrors upstream CM5): a case hosted
+  only on `cloudflareWorkers`, or any case under the workers topology, fails
+  pre-generation naming the deployment and — when the profile maps
+  `<kind> -> cloudflare.durableObjects` — that the Durable Objects case
+  backend is DEFERRED; without the mapping it names the mapping it lacks.
+  (The pre-#878 workers WARN + silent non-emission is retired.)
+- **The case store** follows upstream rule 12: the hosting component's
+  effective `caseStore` (component baseline → profile `defaults` →
+  deployment `configure`, rule 8), else the effective `engine` of the
+  database component it `connects` to, else the run's `database_target`.
+  `postgres` is the only v1 store; `sqlite`, `d1` and `durableObjects` are
+  named refusals. A sqlite `database_target` refuses the case plane by name
+  WHATEVER the `.deploy` says (the generated app is a sqlite app: no pgmq,
+  no RLS) — `case_events_tests::a_sqlite_target_refuses_the_case_events_plane`
+  now asserts the validation failure; the generator's "no pgmq" check stays
+  as the defensive second line. Several distinct `dockerCompose` deployments
+  of the hosting application are a named refusal (one compose file per
+  app).
+- **Validation**: `ValidationPass::check_case_deployment` (check
+  `case_deployment`, Error, BOTH topologies — `cases::case_deployment_refusals`);
+  the generator refuses too for plan-less callers.
+- **`docker-compose.yml` + `Dockerfile`** (`cases/compose.rs`,
+  `templates/cases/{docker_compose,dockerfile}.tera`), emitted at the app
+  root ONLY for a `dockerCompose` deployment, plus a `.dockerignore`
+  (`target/`, `.env`, `.env.*`, `.graph-cache/`): the database component as
+  the Supabase Postgres image `public.ecr.aws/supabase/postgres:17.6.1.132`
+  (`POSTGRES_USER: supabase_admin`; port bound to `127.0.0.1` only; the
+  image ships `pgmq`, which the band's `CREATE EXTENSION` installs), the
+  hosting component as the app service (`build: .`, `BIND_ADDR` from the
+  component's `port` setting — default 3000 —, `MIGRATIONS_DIR`), `depends_on`
+  the healthy database. Secrets have NO defaults — `POSTGRES_PASSWORD`,
+  `APP_USER_PASSWORD` and `SUPABASE_JWT_SECRET` are `${…:?}`-required. The
+  app migrates as the owner (`DATABASE_URL`, `postgres`) and SERVES — the
+  case runtime included — through the NOBYPASSRLS `app_user` pool
+  (`APP_DATABASE_URL`). `.deploy` env values are YAML-escaped with `$`
+  doubled (no compose interpolation); a multi-line value or an invalid
+  name is WARNed and not emitted. The app applies the band itself at boot
+  (`platform._migrations`). The Dockerfile builds `rust:1.100.0-bookworm`
+  (tag confirmed on Docker Hub; pinned to `rust-toolchain.toml` by
+  `the_rust_image_follows_the_toolchain_pin` — a THIRD site to move on a
+  toolchain bump) into `debian:bookworm-slim`, running as a non-root
+  `app` user; path dependencies outside the app dir
+  (`dependency_strategy = "path"`) are not in the build context.
+- **The timer worker** (`src/cases/timers.rs` ← `templates/cases/timers.tera`,
+  `cases/timers.rs`): the timers are read from the LOWERED definitions
+  (`plan_items.*.kind.EventListener.Timer` — `.cmmn` has no timer syntax
+  upstream), `TIMERS` lists `(case, listener)`.
+  - **The due index** (`024300_case_timers.sql`, emitted only when a timer
+    exists): `platform.case_timer_due` — one row per ACTIVE instance with an
+    armed timer the System principal may fire, holding its earliest such
+    deadline (`next_due`, indexed) and a lease. Every case save refreshes it
+    INSIDE the save transaction (`PgCaseRepository::with_timer_index`,
+    attached by `CaseRuntime::repository`; `TimerIndex::refresh` upserts or
+    deletes; a case without timers issues no statement). Tenant RLS +
+    `app_user` grants. Instances started before a definition gained a
+    timer are not indexed until their next save (versioning, C9).
+  - **The lease** `platform.claim_case_timers(limit, lease_secs)` — the
+    worker's ONE cross-tenant read, `SECURITY DEFINER`, ids only, EXECUTE
+    revoked from PUBLIC/anon/authenticated/api_key and granted to app_user —
+    returns only `next_due <= now()` rows that are not leased, earliest
+    first, `FOR UPDATE SKIP LOCKED`, and leases them 60 s: no starvation by
+    never-saved instances, no double fire across replicas, a failing
+    instance retried after its lease while the rest proceed. A successful
+    fire's save re-indexes (and releases) the row.
+  - **Firing**: `timers::spawn` (in `server.rs`, beside the dispatcher and
+    the event consumer; `None` when no case carries a timer) polls every
+    `CASE_TIMER_POLL_SECS` (15 s); per leased instance, under its tenant's
+    scoped store, `CaseRuntime::fire_due_timers_on` asks
+    `CaseEngine::due_timers(now)`, checks `authz::authorize_system(
+    SystemAction::TimerFired, case, listener)` (`case_policies.cedar`
+    carries one `timer_fired` permit per collected listener —
+    `CaseCedarPlan.system_timers` — and nothing else, so a denied timer
+    stays armed and is never indexed), and applies `CaseAction::TimerFired`
+    through the EXECUTING store stamped `system:timer`/`timer_fired` (tasks
+    it activates launch through the outbox in the same CAS save). Each timer
+    is handled on its own: a failure is recorded (`TimerPass.failed`) and
+    its siblings still fire; a CAS conflict (`TimerPass.conflicted`) logs at
+    DEBUG and the next poll retries; repeated warnings (denied, failed,
+    poll errors) log on the first occurrence and then every 20th.
+    Repetition is the engine's. At most 16 fires per instance per pass.
+- **The MVP gate** `case_mvp_compose_gate` (ignored; CI
+  `test-ops-integration`, `just ops-case-mvp`): generates the support app
+  (`support.{mox,ddd,evt,actor,dmn,cmmn}` + the fixture `support.deploy`,
+  whose `local` deployment now targets `dockerCompose`), builds it, and
+  drives the five MVP steps over HTTP. **Compose mode** runs under `CI` (a
+  Docker daemon REQUIRED — none fails closed) or `CASE_MVP_COMPOSE=1`:
+  `docker compose up --wait db` on the GENERATED file (a unique project name
+  per run; `down -v` from a drop guard armed before the first `up`, so every
+  exit path tears down), the band applied over a scratch database inside it
+  (the shared GateDb recipe, cleaned up after), then `up --wait api` with a
+  gate override running the host-built binary in `ubuntu:24.04` (path deps
+  are outside the build context and a cold in-image release build does not
+  fit the lane). The override is sound only when the host glibc is not newer
+  than the image's (the ubuntu-24.04 runner), hence the mode choice;
+  everywhere else **local mode** runs the same drive against the app booted
+  on the host over a scratch Postgres with the pgmq stand-in. Both modes
+  serve through the `app_user` pool (`APP_DATABASE_URL`). **Disk (the
+  #842 ceiling)**: the case live gates that build (`case_events_runtime_tests`,
+  `case_timers_runtime_tests`, the MVP gate) call
+  `gate_reset::reclaim_build_cache_on_ci` once their result is decided —
+  before asserting, and the MVP gate also when the app build fails — and on
+  CI the compose teardown runs `down -v --rmi local` and removes the pulled
+  `ubuntu:24.04` image (the Supabase image stays: the job's service
+  container runs it); `case_outbox_runtime_tests` builds nothing. The ops
+  job logs `df -h /` before and after the case gates. The five steps: (1) `POST /support/ticket` then
+  `POST /cases/RefundDesk` seeding the ticket as the case file — the case
+  starts through the C2 start route because **no IR wires an entity create
+  to a case start** (upstream gap; `entry on ticket.create` is a CASE-FILE
+  create); (2) the Agent persona's worklist carries `ReviewTicket` (the
+  persona is an API key — bypass mode performs every role; JWT personas
+  need GoTrue); (3) claim/start/complete `ReviewTicket` → activate
+  `AssessRefund` (the dispatcher runs `raiseRefund`) → activate
+  `AssessAuthority` (dsntk: "approved at the desk" on file); (4) exactly
+  one `RefundApproved` for the case on `pgmq.q_events_refunds`; (5) every
+  history row carries an actor. Reclaims its build cache on CI.
+- **Recorded gaps (the MVP runs over the generation copy, not
+  `examples/support` verbatim)**: no entity-create → case-start trigger
+  (upstream); `raise(NewTicket)` cannot map the boundary (it omits the
+  required `refundCents`/`ticketNo`/`state` — the #767 contract refuses it
+  correctly); the `TicketSummary` projection selects the `Uuid` business id
+  as `String` and derives a boolean (#522/#768); `updateTicket`'s body loads
+  by a parameter (#662 subset); `raiseRefund` is abstract upstream (the copy
+  delegates it to `TicketRepository.save`); the `support.mox` ops' `expr`
+  bodies read a parameter (#517 subset — dropped for whole-app builds,
+  `case_runtime_support::drop_unlowerable_mox_ops`).
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::` (the
+  projection KATs in `cases::deploy` — in-host targets, the connected
+  database's engine, an explicit `caseStore`, the edge with and without the
+  Durable Objects mapping, kubernetes beside an edge, the no-binding store —
+  plus `cases::compose`, `cases::timers` and the `timer_fired` permit in
+  `cases::cedar`) · `cargo test -p codegraph --test case_deployment_tests`
+  (node-free, over the driver: the compose projection's files and content,
+  the inert timer worker + its server spawn, the upstream kubernetes+edge
+  shape, the edge-only rejection writing no tree, the sqlite and `d1`
+  store refusals) · `--test case_runtime_compile_tests` (the #551 pin,
+  extended: the emitted `timers.rs` compiles and `tests/fire_timers.rs`
+  drives it over a SYNTHESIZED timer-bearing `RefundDesk` — not due before
+  the deadline, fired as `system:timer` and cascading to a milestone after
+  it, a listener with no System permit denied and left armed, and one
+  failing timer not blocking its sibling) · `--test case_timers_runtime_tests
+  -- --ignored` (live, CI `test-ops-integration` + `just ops-case-timers`:
+  024300 applies and re-applies idempotently; `claim_case_timers` is
+  cross-tenant, due-only, earliest first and leased; EXECUTE revoked from
+  PUBLIC/anon/authenticated/api_key, granted to app_user; and — the scratch
+  drive `fixtures/case_runtime/timers_drive.rs` over a synthesized PT1S
+  `RefundDesk` — the start save indexes the instance, one `fire_once` fires
+  both permitted timers of two tenants, a second fires nothing, the denied
+  listener stays armed, the due rows are gone and the history is stamped
+  `system:timer`) · `--test case_mvp_compose_gate -- --ignored` (live).
+- **Re-pin**: `cases::tests::templates_render_the_pre_split_bytes` — module
+  (`pub mod timers;`, the `timer_index` field, its construction, and
+  `repository()` attaching it) and repository (the `timer_index` field +
+  `with_timer_index` + the in-save `refresh` call), each a pure insertion;
+  the 024000 pin is untouched.
+- **Deferred**: the Durable Objects case backend; sqlite/D1 case stores;
+  kubernetes manifests (the projection runs the engine in-host; no
+  manifest generator exists); indexing instances that predate a timer
+  (versioning, C9); doctor parity for the projection (doctor holds no
+  graph).
+
+### Generated case scenario tests (issue #880, epic #872 C8)
+
+Every app that carries cases also ships `tests/case_scenarios.rs` at the app
+root, so the app's own `cargo test` runs it (auto-discovered; it names the
+library crate once, `use {lib_name} as app;`). The scenarios are DERIVED from
+each case's definition graph (the embedded engine `CaseDefinition` JSON, the
+ONE reference lowering) by `codegraph_generate::cases::scenarios`
+(`definition.rs` reads the plan items/sentries/planning tables,
+`witness.rs` computes drives, `templates/cases/scenarios.tera` renders) and
+run over an in-memory `CaseRepository` through the generated
+`CaseRuntime::service_with` (the validated engines with their task
+executors).
+
+- **Kinds**: one test per `required` task or milestone, observed WAITING
+  (`Available` — never an open Enabled/Active item, which blocks whatever
+  its required-ness): `CompleteCase` names it AND does not name a
+  non-required item waiting beside it under the same drive (a sibling in
+  the same stage preferred), so the test sees required-ness, not the
+  open-item rule; its witness drive then settles it (a milestone occurs) and
+  it no longer blocks. It waits either in its entered stage with no entry
+  criterion fired, or — criterion-less — in a stage not yet entered (the
+  engine instantiates the whole containment tree at case start). Then one
+  test per milestone entry criterion (waits while only its stages are
+  entered, occurs once the criterion's witness fires), one pair per entry
+  criterion carrying a recognised if-part (`_when_holds` / `_when_fails` —
+  the issue's "completing `ReviewTicket` enables `AssessRefund` only while
+  `decision == null`"; both legs assert the case-file VALUE the condition
+  read, the failing leg a PRESENT violating value: a written `decision`, an
+  empty list, a changed field), and one per discretionary item (offered
+  only once its context is active, planned, then entered/completed; the
+  not-yet-offered leg only when the context waits on an entry criterion
+  that does not fire at start).
+- **Witness drives** (`witness.rs`): backwards over the criteria graph — the
+  target's containing stages, ONE entry criterion (the first unless named),
+  a task's `complete` / a milestone's `occur` on-part reached recursively, a
+  case-file `create`/`update` on-part seeded with watchers (the seed lands
+  once its watchers are `Available`, before any action). Payloads satisfy
+  every recognised if-part: `x = {}` (uncreated — the lowering of
+  `x == null`), `count(x) > 0` (one-element list), `x.f = "lit"`; an
+  if-part over an item NO on-part writes is seeded too (watched by the
+  criterion's owner — the engine re-evaluates a false if-part on later
+  passes). A drive that fires ANOTHER item's sentry whose recognised
+  if-part reads an item the drive never writes seeds that item too (an
+  evaluable, false value) — the engine fails the whole apply on an
+  unevaluable if-part such as `flags.mode` over an uncreated `flags`; an
+  unrecognised if-part a drive fires omits the scenario. Because the whole
+  tree exists at case start and a drive applies armed writes before any
+  action, a falsifying write always precedes the on-parts it guards. The
+  emitted driver activates/completes ONLY the witness items (the target is
+  withheld from the blocking leg), never completes a stage, and drives each
+  definition at most once. The engine replays the whole history into its
+  sentries on every apply, so an on-part that fired before its owner existed
+  still counts (lending's `CreditAssessment` watches `ApplicationReady`,
+  which occurs while its stage is being entered — `AssessmentComplete` is
+  witnessed); a waiting leg is omitted only when the drive that
+  instantiates the item already fires one of its on-parts.
+- **Named omissions, never guesses**: an on-part other than task `complete` /
+  milestone `occur` / case-file `create`/`update`, an if-part outside the
+  three forms, a conditional required rule, a required stage, a required
+  item that can never be observed waiting (a criterion-less item at the
+  root) or with no waiting non-required item to contrast, contradictory
+  writes, a falsified if-part item another criterion of the drive also
+  constrains, a criterion with no on-part (an if-part alone — the engine
+  fires it neither at start nor on a later drive, so no write can be shown
+  to precede it), a milestone with no entry criterion (it never occurs in
+  the engine), an if-part pair whose item another (OR-ed) entry
+  criterion would enter anyway, a planning table with applicability rules
+  or a task context. Each omission is listed (one line — line breaks are
+  folded) in the emitted file's header and printed as
+  `Warning: case scenarios — …`; generation never fails on one. Emitted
+  identifiers (test fns, stage consts) are made unique across the file with
+  a deterministic `_N` suffix.
+- **Presence-gated**: emitted only beside the case plane (no cases or the
+  workers topology ⇒ no file — the canaries hold); no migration, no shared
+  template moved (the `templates_render_the_pre_split_bytes` pins hold). A
+  later run that does NOT emit it removes a stale generated copy
+  (`sweep_unemitted_case_scenarios`, post-generation in `pipeline.rs`;
+  unconditional because the case runtime generator runs on every plan; a
+  file without the generated header is never touched).
+- **`.intent` traceability (deferred)**: upstream `verifiedBy` links name
+  only CHECK kinds (`invariant`, `decision` — `IntentLinkKind::CHECK_KINDS`);
+  a case or plan item is an ELEMENT kind (`expresses`), so no `verifiedBy`
+  link can name one (E0453 upstream), and codegraph ingests no `.intent`
+  artifact yet. Tagging the tests waits on both.
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::scenarios`
+  (derivation KATs over both upstream goldens AND the hand-built
+  `tests/fixtures/case_scenarios/synthetic.case.json`, which carries every
+  review shape; the omission classes, the condition parser, identifier
+  disambiguation, comment folding, the sweep) + `cargo test -p codegraph --test
+  case_scenario_tests` (node-free emission pins over the real driver: the
+  file at the app root naming the `[lib]` crate, the issue's example, the
+  listed omission; a case-free app emits none; a case-free regeneration
+  into the same tree sweeps it) + `--test case_runtime_compile_tests` (the
+  #551 pin: the emitted file AND the synthetic definition's rendered
+  scenarios — run through a `CaseRuntime` shim over the real engine — are
+  compiled into the scratch crate and EVERY declared scenario must run and
+  pass, with every scenario kind present). Mutation-checked: an engine whose
+  `is_required` always answers false fails every required scenario.
+
 ### Case audit + OpenTelemetry (issue #879, epic #872 C7)
 
 - **Spans**: one `case.plan_item.transition` span (fields: case, instance,
@@ -3765,7 +4060,8 @@ roles / agent keys get actor types at all.
   `src/cases/migrations/` on every run (the `[events] handlers` precedent);
   the regenerated `migrations/mod.rs` registry (`MIGRATIONS`,
   `hook(case, from_version)`) is declared only when a migration exists.
-  `GRAPH_FORMAT_VERSION` 21 → 22 (`CaseNode.case_def_json`).
+  `GRAPH_FORMAT_VERSION` 22 → 23 (`CaseNode.case_def_json`; master took
+  21 → 22 for #896 first).
 - **Gates**: `cargo test -p codegraph-generate --lib -- cases::` (versions
   KATs incl. revert, tamper over case_def, dedupe/collision, label warning;
   the admin Cedar policy; hurl admin legs; the re-pinned B1 hashes + the
@@ -4920,9 +5216,13 @@ Rust integration tests deferred.
 `crates/codegraph-generate/src/api/hurl_contract.rs` +
 `templates/hurl/{entity,auth,rls_isolation}.tera`; capability
 `hurl_contract` ON in default/fullstack (+enterprise, + the init scaffold
-template). Per-entity `{nn:02}_{domain}_{entity}.hurl` numbered from 10 in
-entity generation order (codelists are seed tables, not contract surface —
-they don't number and can't anchor): LIST envelope, CREATE 201 + `data.id`
+template). Per-entity `20_{domain}_{entity}.hurl` — a CONSTANT prefix, never
+positional (issue #899: a generation-order number shifted every later file
+when an entity was added and silently re-targeted `[hurl].skip` entries;
+each contract is self-contained, so lexical order is cosmetic; `20` stays
+clear of the 10–17 band consumers' hand-authored files use) — for every
+entity (codelists are seed tables, not contract surface — they get no
+contract and can't anchor): LIST envelope, CREATE 201 + `data.id`
 capture (required FK parents created first via preceding POSTs with their
 own captures), GET field echo, zero-uuid 404, PUT roundtrip, DELETE 204 +
 GET 404 — `{{api_key}}` everywhere, minimal required-field bodies
@@ -6300,6 +6600,12 @@ cargo test -p codegraph --test cornucopia_include_compile_tests  # #781 P1 cornu
 cargo test -p codegraph --test command_compile_tests     # 1, command/query + dispatcher + hooks types
 cargo test -p codegraph --test case_runtime_compile_tests  # 1, the emitted case plane compiles against cmmn-rs and STARTS both owned cases (#873, #872 B1)
 
+# Template-owned TypeScript type-check gate (#900) — ignored, needs node+npm:
+# tsc --noEmit --strict over the emitted POM tree (testid_module on) and the
+# IFML page's money declaration (`UX_MONEY_OPTS: Intl.NumberFormatOptions`;
+# the POM narrows `field(name)` into the typed testids union).
+cargo test -p codegraph --test ui_typecheck_gate -- --ignored --nocapture
+
 # Committed review fixture drift pin (#747) — node-free PR-CI; holds the
 # committed `crates/review/generated-candidate` bytes to the flag-OFF
 # recipe's output. A stale tree, a wiped whitelisted tree, or a
@@ -6429,7 +6735,7 @@ files + the pnpm workspace + the 22 vendored UI package files) + one
 | `codegraph-ops.toml` | Seeded ops manifest with `mox_files = ["model/<d>.mox", ...]` (no `schemas_dir`/`classifier` keys; see "Ops Harness" section). With `--rosetta`: `rosetta_files = ["model/<d>.rosetta", ...]` instead |
 | `ops/testkit/Cargo.toml`, `ops/testkit/src/main.rs` | Testkit workspace member |
 | `hurl/health.hurl` | Health-check hurl file |
-| `justfile` | Recipes: `generate`/`classify`/`doctor` (all pass `--mox-files model/<d>.mox` per domain), `api`, `e2e`, `full`, `clean`. With `--rosetta`: recipes pass `--rosetta-files model/<d>.rosetta` instead |
+| `justfile` | Recipes: `generate`/`classify`/`doctor` (all `cargo run --release -p {graph}` — a debug graph binary makes a cold ingest ~40-50× slower, issue #895; the CI workflow's generate step likewise; pinned by `init_tests :: assert_graph_invocations_are_release`) (all pass `--mox-files model/<d>.mox` per domain), `api`, `e2e`, `full`, `clean`. With `--rosetta`: recipes pass `--rosetta-files model/<d>.rosetta` instead |
 | `.gitignore` | Ignores `generated/` |
 | `README.md` | Getting-started readme (mox-first quickstart + layout) |
 | `.github/workflows/ci.yml` | CI workflow (generate job runs mox-first) |
@@ -6502,8 +6808,15 @@ non-crewbase project could `pnpm install` the generated UI.
   type-only findings: the G1 `$env` move, `Record` casts in list pages, a
   ux-spec `columnValues` call the page class lacks).
 - The `ui-shell` plan-name mismatch is
-  FIXED (#859): `ui-shell` is retired from every profile (its top-level route
-  tree conflicts with `(app)`; plan-less runs still emit it), and generator
+  FIXED (#859), and since #897 `ui-shell` is RETIRED for good: its
+  top-level route tree resolves to the same URLs as `(app)`, so SvelteKit
+  refuses the project. No run constructs it (profiled or plan-less); a
+  profile may still name it (`profile::RETIRED_GENERATORS` keeps old
+  profiles parsing) but `BuildPlan` drops it with a warning and `codegraph
+  doctor` WARNs naming it (`init/retired_generators.rs`). The pipeline also
+  hard-errors when two emitted `+page.svelte` files map to one route once
+  `(group)` segments are stripped (`quality_gates::check_route_uniqueness`)
+  — a "0 errors" run can no longer hand SvelteKit a conflicting tree. Generator
   names compare `-`/`_`-insensitively in `BuildPlan::has_*_gen`
   (`profile::plan::same_generator`) — the mismatch had also silently dropped
   `playwright-entity`, `playwright-global` and `ui-domain-layout` from every
@@ -6754,8 +7067,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `22` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v22.md`.
+  `23` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v23.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -6769,7 +7082,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 23` while the constant is 22), NOT derived from
+  (`formatVersion 24` while the constant is 23), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -6778,7 +7091,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877 and #881 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896 and #881 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -6802,7 +7115,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   inputs/outputs (#875), 19→20 the `.evt` payload datatype lowering
   (`EvtEventField.datatype`, #898), 20→21 the cases' Cedar policy sets
   (`cedar_policies` + `cedar_refusal` on the `CaseModelGraph`, #877),
-  21→22 each case's verbatim phero-ir `CaseDef` (`case_def_json`, the
+  21→22 datatypes mapping by their wrapped base (#896),
+  22→23 each case's verbatim phero-ir `CaseDef` (`case_def_json`, the
   case-versioning classification input, #881) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
@@ -6812,7 +7126,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v22 / storage gen 2)` when the
+  (inputs hash …, N nodes; graph format v23 / storage gen 2)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.
@@ -7158,6 +7472,23 @@ gateway 8787 and worker base 8791 needs no manifest edits. Absent
 + `codegraph-ops` `worker_plan_supports_a_ten_domain_default_profile_consumer`.
 The live 10-domain boot gate is a recorded follow-up (it needs a full
 workers fixture + Postgres).
+
+### `[hurl].skip` matches the unnumbered contract (issue #899)
+
+A `[hurl].skip` entry matches a file by exact basename OR by the same
+unnumbered key (`codegraph_config::ops_manifest::hurl_skip_key` strips
+`.hurl` and a leading `NN_`/`NNx_` ordering prefix), so
+`28_leave_leave_request_actions.hurl`, `leave_leave_request_actions.hurl`
+and `leave_leave_request_actions` all name the same contract — an entry
+written against a pre-#899 positional number keeps naming its contract.
+Both runners (`api`, `workers`) and `testkit doctor` WARN once per entry
+that matches no file (`OpsHurl::unmatched_skips` — always a stale entry).
+The workers `DEFAULT_HURL_SKIPS` stay EXACT (they name consumers'
+hand-authored files; an unnumbered match could swallow a generated
+contract). Stage 8 picks the skip entry whose key is `rls_isolation`, never
+`skip.first()`. Gates: `cargo test -p codegraph-config --lib hurl_skip`,
+`cargo test -p codegraph-ops --lib skip`, and `hurl_contract_tests ::
+adding_an_entity_never_renames_an_existing_contract`.
 
 ### The api suite regenerates from clean (issue #796)
 

@@ -331,7 +331,12 @@ async fn a_sqlite_target_refuses_the_case_events_plane() {
     )
     .unwrap();
     let error = run(root.path(), &[]).await.expect_err("sqlite must refuse");
-    assert!(error.contains("a sqlite target has no pgmq"), "{error}");
+    // Since issue #878 the deployment projection refuses the sqlite CASE
+    // STORE first (pre-generation, `case_deployment`); the events plane's
+    // own "no pgmq" refusal stays as the generator's defensive check.
+    // (The message is pinned by `case_deployment_tests::a_sqlite_case_store_is_a_named_refusal`;
+    // the driver reports a validation failure.)
+    assert!(error.contains("Validation"), "{error}");
 }
 
 async fn refusal(edit: impl Fn(&str) -> String) -> String {

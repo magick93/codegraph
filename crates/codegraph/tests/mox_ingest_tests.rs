@@ -1168,3 +1168,100 @@ async fn descriptions_and_value_constraints_ingest_without_loss() {
         vec![("Draft", Some("Draft")), ("Approved", Some("Approved"))]
     );
 }
+
+/// Issue #896: a datatype wrapping a primitive with no `format` maps by its
+/// wrapped base — exactly like a feature typed with that primitive — instead
+/// of collapsing to TEXT/String. A `format` still wins, and `wraps String`
+/// stays TEXT.
+const DATATYPE_BASE_MOX: &str = r#"
+package recruiting
+
+type AmountCents wraps int
+type Hours wraps double
+type Big wraps long
+type Flag wraps boolean
+type OnDate wraps date
+type Label wraps String
+type Stamp wraps int {
+    format "date-time"
+}
+
+class ChargeType {
+    id readonly String chargeId
+    AmountCents amount
+    Hours hours
+    Big total
+    Flag active
+    OnDate effective
+    Label note
+    Stamp createdOn
+    int plainCount
+    double plainHours
+}
+"#;
+
+#[tokio::test]
+async fn datatype_without_format_maps_by_its_wrapped_base() {
+    let engine = GrafeoEngine::in_memory().unwrap();
+    let config = load_fixture_config();
+    let dir = tempfile::tempdir().unwrap();
+    let mox = write_mox_fixture(dir.path(), "charge.mox", DATATYPE_BASE_MOX);
+    codegraph::ingest::mox_ingest::ingest_mox_files(
+        &engine,
+        &engine,
+        &[mox],
+        &config,
+        &config.defaults.type_suffix,
+    )
+    .await
+    .unwrap();
+
+    let props = engine.get_properties("ChargeType").await.unwrap();
+    let prop = |name: &str| {
+        props
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("property {name} missing: {props:?}"))
+    };
+    let shape = |name: &str| {
+        let p = prop(name);
+        (
+            p.pg_column_type.clone(),
+            p.rust_field_type.clone(),
+            p.prop_type.clone(),
+        )
+    };
+
+    assert_eq!(
+        shape("amount"),
+        (
+            "INTEGER".to_string(),
+            "i32".to_string(),
+            "integer".to_string()
+        )
+    );
+    assert_eq!(
+        (shape("amount").0, shape("amount").1),
+        (shape("plainCount").0, shape("plainCount").1),
+        "a `wraps int` datatype maps exactly like a plain `int` feature"
+    );
+    assert_eq!(
+        (shape("hours").0, shape("hours").1),
+        (shape("plainHours").0, shape("plainHours").1),
+        "a `wraps double` datatype maps exactly like a plain `double` feature"
+    );
+    assert_eq!(shape("hours").2, "number");
+    assert_eq!(shape("total").0, "BIGINT");
+    assert_eq!(shape("total").1, "i64");
+    assert_eq!(shape("active").0, "BOOLEAN");
+    assert_eq!(shape("active").1, "bool");
+    assert_eq!(shape("effective").0, "DATE");
+    assert_eq!(shape("note").0, "TEXT", "`wraps String` stays TEXT");
+    assert_eq!(shape("note").1, "String");
+    assert_eq!(
+        shape("createdOn").0,
+        "TIMESTAMPTZ",
+        "a format overrides the base"
+    );
+    dir.close().unwrap();
+}

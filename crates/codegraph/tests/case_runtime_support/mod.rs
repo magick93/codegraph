@@ -38,7 +38,15 @@ pub const RAISE_REFUND_VERBATIM: &str = "            boolean raiseRefund(String 
 pub const RAISE_REFUND_DELEGATION: &str =
     "            raiseRefund => TicketRepository.save throws NotFound;\n";
 
+#[allow(dead_code)]
 pub fn patch_support_for_generation(root: &Path) {
+    patch_lending_for_generation(root);
+    patch_support_only_for_generation(root);
+}
+
+/// The lending half of [`patch_support_for_generation`].
+#[allow(dead_code)]
+fn patch_lending_for_generation(root: &Path) {
     let lending = root.join("lending.ddd");
     let source = std::fs::read_to_string(&lending).unwrap();
     let patched = source
@@ -52,7 +60,12 @@ pub fn patch_support_for_generation(root: &Path) {
         );
     assert_ne!(patched, source, "the lending.ddd generation patch applies");
     std::fs::write(&lending, patched).unwrap();
+}
 
+/// The support half of [`patch_support_for_generation`] — for runs over the
+/// support design alone (issue #878's deployment tests and MVP gate).
+#[allow(dead_code)]
+pub fn patch_support_only_for_generation(root: &Path) {
     let path = root.join("support.ddd");
     let source = std::fs::read_to_string(&path).unwrap();
     let patched = source
@@ -101,4 +114,102 @@ pub fn patch_support_for_events(root: &Path) {
     let patched = source.replace(TICKET_SETTLED_VERBATIM, TICKET_SETTLED_EMITTING);
     assert_ne!(patched, source, "the support.cmmn events patch applies");
     std::fs::write(&path, patched).unwrap();
+}
+
+/// The verbatim `support.mox` `Ticket` ops read their parameter (`cents`) in
+/// an `expr` body, outside the #517 mox-op subset: the domain-types crate
+/// would declare a `mox_types` module the generator refused to write. Whole-
+/// app builds (the compile gate, the MVP gate) drop the two ops from their
+/// copy — a pre-existing gap unrelated to the case plane.
+#[allow(dead_code)]
+pub fn drop_unlowerable_mox_ops(root: &Path) {
+    let mox = root.join("support.mox");
+    let source = std::fs::read_to_string(&mox).unwrap();
+    let start = source
+        .find("    op boolean raiseRefund(")
+        .expect("support.mox declares raiseRefund");
+    let end = source[start..]
+        .find("\n}\n")
+        .map(|offset| start + offset + 1)
+        .expect("the Ticket class closes");
+    std::fs::write(&mox, format!("{}{}", &source[..start], &source[end..])).unwrap();
+}
+
+/// Synthesize a timer-bearing `RefundDesk` in the scratch copy (issue
+/// #878): `.cmmn` has no timer syntax upstream, so the fixture carries no
+/// timer listener. Adds `FollowUpTimer` + `UnpermittedTimer` (`duration`, children
+/// of the case plan, plus a permitted `SecondTimer`) and the `FollowedUp` milestone on
+/// `FollowUpTimer.occur` to the lowered definition, the two listeners to the
+/// emitted `TIMERS` table, and — exactly as the generator emits it for a
+/// collected timer (`cases::cedar`, pinned in-crate) — the System
+/// principal's `timer_fired` permit for `FollowUpTimer` ONLY.
+#[allow(dead_code)]
+pub fn synthesize_timers(cases: &Path, duration: &str) {
+    let path = cases.join("definitions/refund_desk.json");
+    let mut definition: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let plan = &mut definition["plan_model"];
+    let timer = |id: &str| {
+        serde_json::json!({
+            "id": id, "name": id,
+            "kind": {"EventListener": {"Timer": {"duration_iso": duration}}},
+            "entry_criteria": [], "exit_criteria": [], "control": null
+        })
+    };
+    plan["plan_items"]["FollowUpTimer"] = timer("FollowUpTimer");
+    plan["plan_items"]["UnpermittedTimer"] = timer("UnpermittedTimer");
+    plan["plan_items"]["SecondTimer"] = timer("SecondTimer");
+    plan["plan_items"]["FollowedUp"] = serde_json::json!({
+        "id": "FollowedUp", "name": "FollowedUp", "kind": {"Milestone": {}},
+        "entry_criteria": [{"id": "crit_FollowedUp_entry_0", "sentry_ref": "sentry_FollowedUp_entry_0"}],
+        "exit_criteria": [], "control": null
+    });
+    plan["sentries"]["sentry_FollowedUp_entry_0"] = serde_json::json!({
+        "id": "sentry_FollowedUp_entry_0",
+        "on_parts": [{"PlanItem": {"source": "FollowUpTimer", "event": "Occur"}}],
+        "if_part": null
+    });
+    let children = plan["plan_items"]["RefundDesk_plan"]["kind"]["Stage"]["children"]
+        .as_array_mut()
+        .expect("the case plan stage lists its children");
+    for child in [
+        "FollowUpTimer",
+        "UnpermittedTimer",
+        "SecondTimer",
+        "FollowedUp",
+    ] {
+        children.push(serde_json::Value::String(child.to_string()));
+    }
+    std::fs::write(&path, serde_json::to_string(&definition).unwrap()).unwrap();
+
+    let timers = cases.join("timers.rs");
+    let text = std::fs::read_to_string(&timers).unwrap();
+    // The table may already list generated timers (the compile pin's v1
+    // `CommercialLoan` carries one, issue #881); RefundDesk carries none.
+    let header = "pub const TIMERS: &[(&str, &str)] = &[\n";
+    assert!(text.contains(header), "the fixture emits the timer table");
+    assert!(
+        !text.contains("(\"RefundDesk\","),
+        "the fixture's RefundDesk carries no generated timer"
+    );
+    std::fs::write(
+        &timers,
+        text.replacen(
+            header,
+            "pub const TIMERS: &[(&str, &str)] = &[\n    (\"RefundDesk\", \"FollowUpTimer\"),\n    \
+             (\"RefundDesk\", \"UnpermittedTimer\"),\n    (\"RefundDesk\", \"SecondTimer\"),\n",
+            1,
+        ),
+    )
+    .unwrap();
+
+    let policies = cases.join("case_policies.cedar");
+    let mut text = std::fs::read_to_string(&policies).unwrap();
+    text.push_str(
+        "\npermit(principal == Cases::System::\"case-runtime\", action == \
+         Cases::Action::\"timer_fired\", resource == Cases::Task::\"RefundDesk/FollowUpTimer\");\n\
+         permit(principal == Cases::System::\"case-runtime\", action == \
+         Cases::Action::\"timer_fired\", resource == Cases::Task::\"RefundDesk/SecondTimer\");\n",
+    );
+    std::fs::write(&policies, text).unwrap();
 }

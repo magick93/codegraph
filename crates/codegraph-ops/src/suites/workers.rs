@@ -215,13 +215,19 @@ fn gateway_env_name(domain: &str) -> String {
 }
 
 /// Skip reason for a hurl file on the workers topology: `Some(reason)` when
-/// the file must not run. Default skips carry their specific explanation;
-/// other manifest `hurl.skip` entries fall back to the generic reason.
+/// the file must not run. Default skips carry their specific explanation and
+/// match EXACTLY (they name consumer hand-authored files; an unnumbered match
+/// could swallow a generated contract with the same suffix). Manifest
+/// `hurl.skip` entries match on the unnumbered key too (issue #899) and fall
+/// back to the generic reason.
 fn skip_reason(name: &str, manifest_skip: &[String]) -> Option<String> {
     if let Some((_, reason)) = DEFAULT_HURL_SKIPS.iter().find(|(f, _)| *f == name) {
         return Some((*reason).to_string());
     }
-    if manifest_skip.iter().any(|s| s == name) {
+    if manifest_skip
+        .iter()
+        .any(|s| codegraph_config::ops_manifest::hurl_skip_matches(s, name))
+    {
         return Some("manifest hurl.skip".to_string());
     }
     None
@@ -752,6 +758,14 @@ async fn run_boot_and_tests(
                 .map(|e| e.path())
                 .collect();
             files.sort();
+            // Issue #899: a manifest skip entry naming no file is stale.
+            let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
+            for entry in hurl.unmatched_skips(&names) {
+                output::warn(format!(
+                    "hurl skip entry {entry:?} matches no file in {} — stale [hurl].skip entry",
+                    hurl_dir.display()
+                ));
+            }
             let mut passed = 0usize;
             let mut failed = 0usize;
             for f in files {
@@ -1140,6 +1154,21 @@ mod tests {
             Some("manifest hurl.skip")
         );
         assert!(skip_reason("01_candidate_crud.hurl", &skip).is_none());
+    }
+
+    #[test]
+    fn manifest_skips_match_the_unnumbered_key_but_defaults_stay_exact() {
+        // Issue #899: an entry written against an old positional number keeps
+        // naming its contract after the generator renames it.
+        let skip = vec!["35_core_worker_actions.hurl".to_string()];
+        assert_eq!(
+            skip_reason("20_core_worker_actions.hurl", &skip).as_deref(),
+            Some("manifest hurl.skip")
+        );
+        assert!(skip_reason("20_core_worker.hurl", &skip).is_none());
+        // A default (hand-authored-file) skip never swallows a generated
+        // contract that merely shares its suffix.
+        assert!(skip_reason("20_compliance_rules.hurl", &[]).is_none());
     }
 
     #[test]

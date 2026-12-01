@@ -41,6 +41,8 @@
 
 pub mod authz;
 pub mod cedar;
+pub mod compose;
+pub mod deploy;
 pub mod events;
 pub mod executor;
 pub mod hosts;
@@ -49,7 +51,9 @@ pub mod migration;
 pub mod repository;
 pub mod routes;
 pub mod runtime;
+pub mod scenarios;
 pub mod spec;
+pub mod timers;
 pub mod versions;
 
 use std::path::PathBuf;
@@ -62,6 +66,7 @@ use crate::error::Error;
 use crate::project_config::ProjectConfig;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 
+pub use deploy::{CaseDeployment, CaseProjection, project_cases};
 pub use events::{
     AggregateTrigger, CASE_EMISSIONS_QUEUE, CASE_EVENTS_QUEUE, CaseEmission, CaseEventPlan,
     case_event_refusals, case_events_module, plan_case_events, trigger_for_entity,
@@ -77,6 +82,7 @@ pub use migration::{
 };
 pub use repository::case_repository_module;
 pub use runtime::case_runtime_module;
+pub use scenarios::{CaseScenarios, SCENARIOS_FILE, case_scenarios, case_scenarios_module};
 pub use spec::{CaseItemSpec, CaseRoleSpec, CaseSpec, case_spec};
 
 /// The Cedar lowering's refusal of the cases' actor policy (issue #877) —
@@ -107,6 +113,20 @@ pub async fn versioned_refusals(
     let models = db.get_case_models().await?;
     let keyed = versions::versioned_models(&models, &versions, true);
     Ok(executor::plan_case_executors_for(db, config, body, &keyed)
+        .await?
+        .refusals)
+}
+
+/// The case plane's deployment refusals (issue #878, epic #872 C6) — the
+/// `ValidationPass::check_case_deployment` source: a case hosted on
+/// `cloudflareWorkers` (or a workers run), or a case store other than
+/// postgres, is refused by name before any tree is written.
+pub async fn case_deployment_refusals(
+    db: &dyn GraphQuerier,
+    workers_topology: bool,
+    database_target: crate::db::dialect::DatabaseTarget,
+) -> Result<Vec<String>, GraphError> {
+    Ok(project_cases(db, workers_topology, database_target)
         .await?
         .refusals)
 }
@@ -194,10 +214,12 @@ pub fn case_file_stem(name: &str) -> String {
 
 /// The embedded case runtime generator.
 pub struct CaseRuntimeGenerator {
-    /// The monolith app crate root (`src/` is appended internally) — the
-    /// committed `cases.lock.json` lives here (issue #881).
+    /// The generated app root (the scenario tests land under `tests/`; the
+    /// lock falls back here for a plan-less caller, issue #881).
     app_dir: PathBuf,
-    /// The app crate's `src/`.
+    /// The monolith app crate root (`docker-compose.yml` lands here).
+    root_dir: PathBuf,
+    /// The app's `src/` directory.
     src_dir: PathBuf,
     /// Where the committed `cases.lock.json` (and the migration hooks'
     /// source) live: the `domains.toml` directory (issue #881 review H1);
@@ -207,8 +229,9 @@ pub struct CaseRuntimeGenerator {
     migrations_dir: PathBuf,
     /// The generated `hurl/` contract directory.
     hurl_dir: PathBuf,
-    /// Whether the run targets the workers topology (the case plane is
-    /// monolith-only until epic #872 C6 routes the engine per target).
+    /// Whether the run targets the workers topology — the edge, a named
+    /// rejection of the case plane (issue #878: the Durable Objects backend
+    /// is deferred).
     workers_topology: bool,
 }
 
@@ -219,6 +242,7 @@ impl CaseRuntimeGenerator {
             migrations_dir: app_dir.join("migrations"),
             hurl_dir: app_dir.join("hurl"),
             src_dir: app_dir.join("src"),
+            root_dir: app_dir.clone(),
             app_dir,
             lock_dir: None,
             workers_topology,
@@ -261,14 +285,15 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        if self.workers_topology {
-            eprintln!(
-                "Warning: case runtime — {} embedded case(s) are not emitted under the workers \
-                 topology; the case plane is monolith-only until the deployment projection \
-                 (epic #872 C6) routes the engine per target",
-                entries.len()
-            );
-            return Ok(Vec::new());
+        // The deployment projection (issue #878, epic #872 C6): the engine
+        // runs in-host on standalone/dockerCompose/kubernetes; the edge and a
+        // non-postgres case store are named refusals, surfaced pre-generation
+        // by `ValidationPass::check_case_deployment` — reaching one here
+        // means a plan-less caller skipped validation.
+        let projection =
+            project_cases(db, self.workers_topology, project.database.database_target).await?;
+        if let Some(refusal) = projection.refusals.first() {
+            return Err(Error::Config(format!("case deployment: {refusal}")));
         }
         for warning in &versions.warnings {
             eprintln!("warning: case versioning: {warning}");
@@ -350,8 +375,16 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         let authz_plan = authz::case_authz_plan(db, project.api_key_authz(), &specs).await?;
         // Cedar case authorization (issue #877): the upstream actor-policy
         // sets + the case-action policies, evaluated by the generated gate.
-        let cedar_plan =
+        let mut cedar_plan =
             cedar::case_cedar_plan_for(db, project.api_key_authz(), &specs, &plan, &keyed).await?;
+        // The timer worker (issue #878): the System principal fires exactly
+        // the embedded timer listeners — of EVERY deployed version, under its
+        // surface key (issue #881: a pinned instance's timers stay firable).
+        let case_timers = timers::collect_versioned_timers(&versions)?;
+        cedar_plan.system_timers = case_timers
+            .iter()
+            .map(|timer| (timer.case.clone(), timer.item.clone()))
+            .collect();
         if let Some(refusal) = &cedar_plan.refusal {
             return Err(Error::Config(format!("case authorization: {refusal}")));
         }
@@ -395,6 +428,49 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                     &entry.definition_json,
                     &authz_plan,
                 )?,
+            });
+        }
+        // The derived scenario tests (issue #880): one integration test file
+        // the app's own `cargo test` runs over an in-memory repository.
+        let mut scenarios = Vec::new();
+        for entry in &entries {
+            let derived = case_scenarios(&entry.name, &entry.definition_json)?;
+            for reason in &derived.skipped {
+                eprintln!(
+                    "Warning: case scenarios — `{}`: {reason}; the scenario is not emitted",
+                    entry.name
+                );
+            }
+            scenarios.push(derived);
+        }
+        files.push(GeneratedFile {
+            path: self.app_dir.join(SCENARIOS_FILE),
+            content: case_scenarios_module(tera, &project.identity.lib_name, &scenarios)?,
+        });
+        files.push(GeneratedFile {
+            path: self.src_dir.join("cases/timers.rs"),
+            content: timers::case_timers_module(tera, &case_timers)?,
+        });
+        if let Some(sql) = timers::case_timers_migration(tera, &case_timers)? {
+            files.push(GeneratedFile {
+                path: self.migrations_dir.join(timers::CASE_TIMERS_MIGRATION_FILE),
+                content: sql,
+            });
+        }
+        // The dockerCompose projection: emitted only for a `dockerCompose`
+        // deployment of the hosting component.
+        if let Some(deployment) = projection.compose() {
+            files.push(GeneratedFile {
+                path: self.root_dir.join(compose::COMPOSE_FILE),
+                content: compose::compose_file(tera, deployment, &project.identity.app_name)?,
+            });
+            files.push(GeneratedFile {
+                path: self.root_dir.join(compose::DOCKERFILE),
+                content: compose::dockerfile(tera, deployment, &project.identity.app_name)?,
+            });
+            files.push(GeneratedFile {
+                path: self.root_dir.join(compose::DOCKERIGNORE),
+                content: compose::dockerignore(),
             });
         }
         self.migration_files(tera, &events, &mut files)?;
@@ -643,6 +719,16 @@ mod tests {
     /// side); the 024000 migration pin is untouched — 024100 (events) and
     /// 024200 (authz) are each their own file.
     ///
+    /// Re-pinned by issue #878 (epic #872 C6), module AND repository, each
+    /// a pure insertion: `mod.tera` declares `pub mod timers;`, the
+    /// `CaseRuntime.timer_index` field, its construction in `new`, and
+    /// `repository()` attaches it (`.with_timer_index`); `repository.tera`
+    /// gains the `timer_index` field, its `None` default, the
+    /// `with_timer_index` builder, and the in-save `index.refresh(...)`
+    /// call after `record_consumption`. The 024000 migration pin is
+    /// untouched; the due index and the worker's cross-tenant lease ship as
+    /// their own `024300_case_timers.sql`.
+    ///
     /// Re-pinned (module + repository) by issues #881/#879 (epic #872
     /// C9/C7). `mod.tera`: `EmbeddedDefinition` gains `release`/`latest`,
     /// the registry embeds every deployed version (oldest first) with the
@@ -666,6 +752,15 @@ mod tests {
     /// paths (`apply_case`, the settles) run on the pinned definition, and the
     /// task executors register the version's own bindings
     /// (`with_task_executors(engine, name, surface, buffer)`).
+    ///
+    /// Re-pinned for the #878 × #881 merge (module + repository): both
+    /// features' additions together, no line of either changed — `mod.tera`
+    /// carries B6's `pub mod timers;`, `timer_index` field, construction and
+    /// `.with_timer_index` beside B7's versioned registry (the TimerIndex is
+    /// now built over the (case, version) engine map — the call is the same
+    /// line); `repository.tera` carries both the `definition_version` and
+    /// `timer_index` fields, defaults and builders. The 024000 pin is
+    /// untouched (024300 timers and 024400 versioning are their own files).
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -724,7 +819,7 @@ mod tests {
     }
 
     const VERSIONING_MIGRATION_HASH: &str = "82bdd261572ad3b3";
-    const PRE_SPLIT_MODULE_HASH: &str = "cf333b81ed1f6ebe";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "40a7506bf4181b2e";
+    const PRE_SPLIT_MODULE_HASH: &str = "706d7d56b9b65f88";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "edd63f41ead1b52e";
     const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

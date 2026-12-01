@@ -13,6 +13,69 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::project_config::ProjectConfig;
 
+/// SvelteKit route uniqueness (issue #897). Route GROUPS (`(app)`,
+/// `(views)`, …) organize the filesystem only and never reach the URL, so
+/// `routes/(app)/hr/worker/+page.svelte` and `routes/hr/worker/+page.svelte`
+/// are the SAME route — and SvelteKit refuses the whole project ("routes
+/// conflict with each other"). Two generators emitting the same route is
+/// therefore a generation error, never a silent "0 errors" run. Always on:
+/// it only reads the paths this run emitted, so a consumer's own routes are
+/// never judged.
+pub fn check_route_uniqueness<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<()> {
+    use std::collections::BTreeMap;
+
+    // (routes root, normalized route) → the DISTINCT page files emitted for
+    // it (one file written twice — e.g. two titles sharing a module — is
+    // the same page, not a conflict).
+    let mut routes: BTreeMap<(String, String), std::collections::BTreeSet<String>> =
+        BTreeMap::new();
+    for path in paths {
+        if path.file_name().and_then(|n| n.to_str()) != Some("+page.svelte") {
+            continue;
+        }
+        let parts: Vec<String> = path
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let Some(at) = parts
+            .windows(2)
+            .position(|w| w[0] == "src" && w[1] == "routes")
+        else {
+            continue;
+        };
+        let root = parts[..at + 2].join("/");
+        let route_dirs = &parts[at + 2..parts.len() - 1];
+        let normalized: Vec<&str> = route_dirs
+            .iter()
+            .map(String::as_str)
+            .filter(|seg| !(seg.starts_with('(') && seg.ends_with(')')))
+            .collect();
+        routes
+            .entry((root, format!("/{}", normalized.join("/"))))
+            .or_default()
+            .insert(path.to_string_lossy().into_owned());
+    }
+    let conflicts: Vec<String> = routes
+        .into_iter()
+        .filter(|(_, files)| files.len() > 1)
+        .map(|((_, route), files)| {
+            let files: Vec<String> = files.into_iter().collect();
+            format!("  {route}: {}", files.join(" vs "))
+        })
+        .collect();
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Config(format!(
+        "route conflict: {} SvelteKit route(s) are emitted by more than one page \
+         (route groups like `(app)` do not reach the URL, so SvelteKit would refuse \
+         the project). Remove one of the emitting generators from the profile \
+         (e.g. the retired `ui-shell`):\n{}",
+        conflicts.len(),
+        conflicts.join("\n")
+    )))
+}
+
 /// One structural rule: a needle that must not appear in files under a
 /// scope, with the phase that owns its absence.
 struct Gate {
@@ -154,6 +217,35 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn route_groups_do_not_make_routes_distinct() {
+        let paths = [
+            Path::new("out/ui/src/routes/(app)/hr/worker/+page.svelte"),
+            Path::new("out/ui/src/routes/hr/worker/+page.svelte"),
+            Path::new("out/ui/src/routes/(app)/hr/position/+page.svelte"),
+        ];
+        let err = check_route_uniqueness(paths).unwrap_err().to_string();
+        assert!(err.contains("/hr/worker"), "{err}");
+        assert!(err.contains("(app)/hr/worker/+page.svelte"), "{err}");
+        assert!(!err.contains("/hr/position"), "{err}");
+    }
+
+    #[test]
+    fn distinct_routes_and_separate_route_roots_pass() {
+        let paths = [
+            Path::new("out/ui/src/routes/(app)/hr/worker/+page.svelte"),
+            Path::new("out/ui/src/routes/(app)/hr/worker/[id]/+page.svelte"),
+            Path::new("out/ui/src/routes/(views)/workerdetail/+page.svelte"),
+            // A standalone IFML app is its own SvelteKit project.
+            Path::new("out/svelte/src/routes/hr/worker/+page.svelte"),
+            Path::new("out/ui/src/routes/hr/worker/+page.server.ts"),
+            // The same file emitted twice is one page, not a conflict.
+            Path::new("out/ui/src/routes/(app)/hr/position/+page.svelte"),
+            Path::new("out/ui/src/routes/(app)/hr/position/+page.svelte"),
+        ];
+        assert!(check_route_uniqueness(paths).is_ok());
     }
 
     #[test]

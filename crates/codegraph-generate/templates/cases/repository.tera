@@ -32,6 +32,8 @@ pub struct PgCaseRepository {
     /// The definition version (content hash) a NEW instance this store
     /// inserts pins (issue #881); `None` = the case's latest.
     definition_version: Option<String>,
+    /// The timer-due index the save refreshes (issue #878).
+    timer_index: Option<std::sync::Arc<super::timers::TimerIndex>>,
 }
 
 fn backend(what: &str, error: impl std::fmt::Display) -> RepoError {
@@ -56,12 +58,20 @@ impl PgCaseRepository {
             dispatch: None,
             consumption: None,
             definition_version: None,
+            timer_index: None,
         }
     }
 
     /// Pins the instances this store inserts to `version` (issue #881).
     pub fn with_definition_version(mut self, version: &str) -> Self {
         self.definition_version = Some(version.to_string());
+        self
+    }
+
+    /// The same store, refreshing the instance's timer-due row inside every
+    /// save transaction (issue #878 — the timer worker reads only that row).
+    pub fn with_timer_index(mut self, index: std::sync::Arc<super::timers::TimerIndex>) -> Self {
+        self.timer_index = Some(index);
         self
     }
 
@@ -303,6 +313,11 @@ impl CaseRepository for PgCaseRepository {
             .map_err(|error| backend("case emissions", error))?;
             if let Some(consumption) = &self.consumption {
                 super::events::record_consumption(&mut tx, id, consumption)?;
+            }
+            if let Some(index) = &self.timer_index {
+                index
+                    .refresh(&mut tx, id, self.organization_id, case)
+                    .map_err(|error| backend("case timers", error))?;
             }
             if let Some(buffer) = &self.dispatch {
                 super::outbox::insert_dispatches(
