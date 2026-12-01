@@ -91,7 +91,7 @@ DECLARE
     v_role TEXT;
 BEGIN
     v_role := coalesce(current_setting('app.role', true), '');
-{% if project.api_key_mode == "agent" %}    -- api_key_mode = "agent" (issue #635): API-key sessions pass by SESSION
+{% if project.api_key_mode != "bypass" %}    -- api_key_mode = "agent" (issue #635): API-key sessions pass by SESSION
     -- KIND (`app.session_kind`, set by the request bundle), never by the
     -- `app.role` literal. The actor policy gates them in the handler.
     IF v_role = '' OR coalesce(current_setting('app.session_kind', true), '') = 'agent' THEN

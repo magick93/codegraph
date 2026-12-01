@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use codegraph_core::error::GraphError;
-use codegraph_core::types::{ActorPolicyModel, PolicyNode};
+use codegraph_core::types::ActorPolicyModel;
 
 use super::gql::CountingSession;
 use super::gql::{escape_gql, opt_str, opt_to_grafeo_value};
@@ -9,26 +9,6 @@ use super::registry;
 use crate::engine::GrafeoEngine;
 
 impl GrafeoEngine {
-    pub(super) async fn insert_policy(&self, policy: &PolicyNode) -> Result<(), GraphError> {
-        let session = CountingSession::new(self.db().session());
-        let kind_json =
-            serde_json::to_string(&policy.kind).map_err(|e| GraphError::Ingest(e.to_string()))?;
-        let domain = policy.domain.clone().unwrap_or_default();
-        let gql = format!(
-            "INSERT (:Policy {{ \
-                name: '{}', kind_json: '{}', target_schema: '{}', domain: '{}' \
-            }})",
-            escape_gql(&policy.name),
-            escape_gql(&kind_json),
-            escape_gql(&policy.target_schema),
-            escape_gql(&domain),
-        );
-        session
-            .execute(&gql)
-            .map_err(|e| GraphError::Ingest(format!("ingest_policy failed: {e}")))?;
-        Ok(())
-    }
-
     // ── Authorization metamodel ──────────────────────────────────────
 
     pub(super) async fn insert_actor_policy(

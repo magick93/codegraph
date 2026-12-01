@@ -8,10 +8,10 @@ use crate::types::{
     HttpEndpointNode, IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode,
     ModuleDefinitionNode, MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode,
     NamespaceImport, NamespaceNode, NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate,
-    PermissionNode, Permit, PipelineNode, PolicyNode, PropertyNode, RegulatoryNode,
-    RegulatoryRefRecord, RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord,
-    SchemaClassificationData, SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode,
-    ViewComponentNode, ViewContainerNode,
+    PermissionNode, Permit, PipelineNode, PropertyNode, RegulatoryNode, RegulatoryRefRecord,
+    RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord, SchemaClassificationData,
+    SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode,
+    ViewContainerNode,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -425,14 +425,6 @@ pub trait GraphQuerier: Send + Sync {
 
     // --- Persistence Metamodel queries ---
 
-    async fn get_policies_for_schema(
-        &self,
-        schema_title: &str,
-    ) -> Result<Vec<PolicyNode>, GraphError> {
-        let _ = schema_title;
-        Ok(Vec::new())
-    }
-
     async fn get_relationships_for_schema(
         &self,
         schema_title: &str,
@@ -447,10 +439,6 @@ pub trait GraphQuerier: Send + Sync {
     ) -> Result<Option<RelationshipNode>, GraphError> {
         let _ = name;
         Ok(None)
-    }
-
-    async fn list_all_policies(&self) -> Result<Vec<PolicyNode>, GraphError> {
-        Ok(Vec::new())
     }
 
     async fn list_all_relationships(&self) -> Result<Vec<RelationshipNode>, GraphError> {

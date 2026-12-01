@@ -226,8 +226,8 @@ fn render_entity_sql(
     let table = format!("\"{}\".\"{}\"", tree.schema_name, tree.table_name);
     let entity_name = snake_name(tree);
     // ONE derivation for the whole CRUD plane (issue #788): the read plane's
-    // auditable decision (`include_soft_delete_marker`, issue #784), NOT the
-    // policy-derived `soft_delete_column` the mox-first path never populates.
+    // auditable decision (`include_soft_delete_marker`, issue #784, which
+    // reads `EntityTree.is_auditable` — the one `EntityLifecycle` source, #786).
     // Every writer below — list/count/get/scoped/update/delete/search/
     // embeddings/design finders — filters on it, so the cornucopia plane
     // matches the SeaORM twin's soft-delete semantics exactly.
@@ -1093,8 +1093,8 @@ async fn pg_types_for_entity(
 ///
 /// Soft-delete: the TARGET's auditable decision filters in both queries
 /// (`include_soft_delete_marker`, issue #784 — the read plane's own
-/// predicate, NOT the policy-derived `soft_delete_column` the mox-first path
-/// never populates), matching the SeaORM include fetch. There is no
+/// predicate, from the one `EntityLifecycle` source, #786), matching the
+/// SeaORM include fetch. There is no
 /// per-include `include_deleted` request parameter; a relation of a
 /// soft-deleted source still hydrates, because the `include_deleted`
 /// decision belongs to the CRUD read that produced the source row.

@@ -6,15 +6,17 @@
 //! complete generated mode with its own gates:
 //!
 //! ```toml
-//! api_key_mode = "bypass"            # "bypass" | "agent"
+//! api_key_mode = "bypass"            # "bypass" | "agent" | "delegated" | "per_key"
 //! unmodified_grants = "any"          # "any" | "human" | "agent"
-//! session_kind_planes = ["handler"]  # "handler"
+//! session_kind_planes = ["handler"]  # "handler" [, "rls"]
 //! ```
 //!
-//! The defaults reproduce the pre-#635 output byte for byte. `delegated` /
-//! `per_key` and the `rls` plane are reserved: they parse to a NAMED
-//! "not yet supported" error (a mode is selectable only once its gates are
-//! green — never a silently partial mode).
+//! The defaults reproduce the pre-#635 output byte for byte. Slice 2
+//! (issue #857): `delegated` keys act as the user who minted them (the
+//! creator's CURRENT org role, a `human` session); `per_key` stamps each key
+//! at mint time as an `agent` principal or a `human` (delegated) credential.
+//! Slice 3: the `rls` plane adds the session-kind predicate to the
+//! policy-derived RLS (`rls_from_policy`), one policy per (capability, kind).
 
 use std::fmt;
 
@@ -35,6 +37,13 @@ pub enum ApiKeyMode {
     /// sessions authorize it, human-only grants deny it, and separation of
     /// duty + grant `when`s evaluate.
     Agent,
+    /// A key session acts as the user who minted it (issue #857): the
+    /// creator's CURRENT org role, a `human` session. A key with no
+    /// (member) creator is refused with 401.
+    Delegated,
+    /// Each key is stamped at mint time (issue #857): `agent` keys are agent
+    /// principals (the `agent` mode arm), `human` keys are delegated.
+    PerKey,
 }
 
 impl ApiKeyMode {
@@ -43,14 +52,11 @@ impl ApiKeyMode {
         match s {
             "bypass" => Ok(Self::Bypass),
             "agent" => Ok(Self::Agent),
-            "delegated" | "per_key" => Err(Error::Config(format!(
-                "api_key_mode \"{s}\" is not yet supported (issue #635 slice 2: it \
-                 needs the api_keys minter/kind stamp); supported values are \
-                 \"bypass\" (default) and \"agent\""
-            ))),
+            "delegated" => Ok(Self::Delegated),
+            "per_key" => Ok(Self::PerKey),
             other => Err(Error::Config(format!(
                 "unknown api_key_mode \"{other}\" in profile features; expected \
-                 \"bypass\" (default) or \"agent\""
+                 \"bypass\" (default), \"agent\", \"delegated\" or \"per_key\""
             ))),
         }
     }
@@ -59,7 +65,26 @@ impl ApiKeyMode {
         match self {
             Self::Bypass => "bypass",
             Self::Agent => "agent",
+            Self::Delegated => "delegated",
+            Self::PerKey => "per_key",
         }
+    }
+
+    /// Whether key sessions skip the actor-policy gates (`bypass`).
+    pub fn keys_bypass(&self) -> bool {
+        matches!(self, Self::Bypass)
+    }
+
+    /// Whether some key sessions are AGENT principals carrying the
+    /// `"api_key"` role — the handler renders an agent arm for them.
+    pub fn has_agent_keys(&self) -> bool {
+        matches!(self, Self::Agent | Self::PerKey)
+    }
+
+    /// Whether some key sessions act as their creator (a human session with
+    /// the creator's org role) — needs the key-kind migration + middleware.
+    pub fn has_delegated_keys(&self) -> bool {
+        matches!(self, Self::Delegated | Self::PerKey)
     }
 }
 
@@ -77,6 +102,9 @@ pub struct ApiKeyAuthz {
     /// `unmodified_grants`: which session kind a grant WITHOUT a
     /// `human`/`agent` modifier admits. `Any` (default) = every kind.
     pub unmodified_grants: GrantSessionKind,
+    /// `session_kind_planes` contains `"rls"` (issue #857 slice 3): the
+    /// policy-derived RLS carries the session-kind predicate.
+    pub rls_plane: bool,
 }
 
 impl ApiKeyAuthz {
@@ -94,12 +122,26 @@ impl ApiKeyAuthz {
             })?)?,
             None => GrantSessionKind::Any,
         };
-        if let Some(v) = features.get("session_kind_planes") {
-            parse_planes(v)?;
+        let rls_plane = match features.get("session_kind_planes") {
+            Some(v) => parse_planes(v)?,
+            None => false,
+        };
+        if rls_plane
+            && !features
+                .get("rls_from_policy")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false)
+        {
+            return Err(Error::Config(
+                "session_kind_planes \"rls\" requires rls_from_policy = true (the \
+                 session-kind predicate rides the policy-derived RLS migration)"
+                    .to_string(),
+            ));
         }
         Ok(Self {
             mode,
             unmodified_grants,
+            rls_plane,
         })
     }
 
@@ -120,6 +162,12 @@ impl ApiKeyAuthz {
         kind.is_any() || kind == session
     }
 
+    /// Whether the request bundle sets `app.session_kind`: any non-bypass
+    /// mode (the handler + role gate read it) or the `rls` plane.
+    pub fn sets_session_kind(&self) -> bool {
+        !self.mode.keys_bypass() || self.rls_plane
+    }
+
     /// Whether this is the pre-#635 configuration (byte-identical output).
     pub fn is_default(&self) -> bool {
         *self == Self::default()
@@ -138,24 +186,20 @@ fn parse_unmodified(s: &str) -> Result<GrantSessionKind> {
     }
 }
 
-fn parse_planes(v: &toml::Value) -> Result<()> {
+/// Parse `session_kind_planes`; returns whether `"rls"` is listed.
+fn parse_planes(v: &toml::Value) -> Result<bool> {
     let arr = v.as_array().ok_or_else(|| {
         Error::Config("feature \"session_kind_planes\" must be an array of strings".to_string())
     })?;
     let mut handler = false;
+    let mut rls = false;
     for item in arr {
         match item.as_str() {
             Some("handler") => handler = true,
-            Some("rls") => {
-                return Err(Error::Config(
-                    "session_kind_planes \"rls\" is not yet supported (issue #635 slice 3: \
-                     one policy per (capability, kind)); supported: [\"handler\"]"
-                        .to_string(),
-                ));
-            }
+            Some("rls") => rls = true,
             Some(other) => {
                 return Err(Error::Config(format!(
-                    "unknown session_kind_planes entry \"{other}\"; expected \"handler\""
+                    "unknown session_kind_planes entry \"{other}\"; expected \"handler\" or \"rls\""
                 )));
             }
             None => {
@@ -172,7 +216,7 @@ fn parse_planes(v: &toml::Value) -> Result<()> {
                 .to_string(),
         ));
     }
-    Ok(())
+    Ok(rls)
 }
 
 #[cfg(test)]
@@ -213,13 +257,24 @@ mod tests {
     }
 
     #[test]
-    fn reserved_values_name_their_slice() {
-        for mode in ["delegated", "per_key"] {
-            let e = err(&format!("api_key_mode = \"{mode}\""));
-            assert!(e.contains("not yet supported") && e.contains(mode), "{e}");
-        }
+    fn slice_two_and_three_values_parse() {
+        // Issue #857: the formerly reserved values are accepted modes.
+        assert_eq!(
+            parse("api_key_mode = \"delegated\"").unwrap().mode,
+            ApiKeyMode::Delegated
+        );
+        let per_key = parse("api_key_mode = \"per_key\"").unwrap();
+        assert_eq!(per_key.mode, ApiKeyMode::PerKey);
+        assert!(per_key.mode.has_agent_keys() && per_key.mode.has_delegated_keys());
+        assert!(!ApiKeyMode::Delegated.has_agent_keys());
+        assert!(per_key.sets_session_kind());
+
+        let rls =
+            parse("rls_from_policy = true\nsession_kind_planes = [\"handler\", \"rls\"]").unwrap();
+        assert!(rls.rls_plane && rls.mode.keys_bypass() && rls.sets_session_kind());
+        // The rls plane rides the policy-derived RLS migration.
         let e = err("session_kind_planes = [\"handler\", \"rls\"]");
-        assert!(e.contains("not yet supported") && e.contains("rls"), "{e}");
+        assert!(e.contains("requires rls_from_policy"), "{e}");
     }
 
     #[test]
@@ -244,6 +299,7 @@ mod tests {
         let human = ApiKeyAuthz {
             mode: ApiKeyMode::Agent,
             unmodified_grants: Human,
+            rls_plane: false,
         };
         assert!(human.admits(Any, Human) && !human.admits(Any, Agent));
         // An authored modifier always wins over the default.

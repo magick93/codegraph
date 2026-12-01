@@ -347,9 +347,16 @@ impl ValidationPass {
         config: &DomainConfig,
         authz: codegraph_generate::profile::ApiKeyAuthz,
     ) -> Vec<ValidationIssue> {
-        codegraph_generate::ddd::service_ops::api_key_authz_warnings(db, config, authz)
-            .await
-            .unwrap_or_default()
+        let mut messages =
+            codegraph_generate::ddd::service_ops::api_key_authz_warnings(db, config, authz)
+                .await
+                .unwrap_or_default();
+        messages.extend(
+            codegraph_generate::ddd::service_ops::session_kind_never_both_warnings(db, authz)
+                .await
+                .unwrap_or_default(),
+        );
+        messages
             .into_iter()
             .map(|message| ValidationIssue {
                 severity: Severity::Warning,

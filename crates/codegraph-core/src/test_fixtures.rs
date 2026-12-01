@@ -230,49 +230,6 @@ pub fn person_edges() -> Vec<(String, String, EdgeType, Option<EdgeProperties>)>
     ]
 }
 
-/// Audit policy for PersonType — enables tracking of created/updated/deleted.
-pub fn person_audit_policy() -> PolicyNode {
-    PolicyNode {
-        name: "person_audit".into(),
-        kind: PolicyKind::Audit(AuditPolicy {
-            track_created: true,
-            track_updated: true,
-            track_deleted: false,
-        }),
-        target_schema: "PersonType".into(),
-        domain: Some("common".into()),
-    }
-}
-
-/// Soft-delete policy for PersonType — uses deleted_at timestamp, hidden by default.
-pub fn person_soft_delete_policy() -> PolicyNode {
-    PolicyNode {
-        name: "person_soft_delete".into(),
-        kind: PolicyKind::SoftDelete(SoftDeletePolicy {
-            marker: SoftDeleteMarker::Timestamp("deleted_at".into()),
-            visibility: SoftDeleteVisibility::ExcludeByDefault,
-            cascade: DeletionPropagation::Restrict,
-        }),
-        target_schema: "PersonType".into(),
-        domain: Some("common".into()),
-    }
-}
-
-/// Tenant isolation policy — column-based using platform_organization_id.
-pub fn person_tenant_isolation_policy() -> PolicyNode {
-    PolicyNode {
-        name: "person_tenant_isolation".into(),
-        kind: PolicyKind::TenantIsolation(TenantIsolationPolicy {
-            strategy: TenantStrategy::Column {
-                property: "platform_organization_id".into(),
-            },
-            propagation: TenantPropagation::Explicit,
-        }),
-        target_schema: "PersonType".into(),
-        domain: Some("common".into()),
-    }
-}
-
 /// Relationship: CandidateType belongs to PersonType.
 pub fn candidate_person_relationship() -> RelationshipNode {
     RelationshipNode {
@@ -325,11 +282,6 @@ pub async fn ingest_fixtures(
             .await?;
     }
 
-    engine.ingest_policy(&person_audit_policy()).await?;
-    engine.ingest_policy(&person_soft_delete_policy()).await?;
-    engine
-        .ingest_policy(&person_tenant_isolation_policy())
-        .await?;
     engine
         .ingest_relationship(&candidate_person_relationship())
         .await?;
@@ -415,12 +367,6 @@ pub async fn assert_conformance_queries(querier: &dyn crate::traits::GraphQuerie
     );
 
     // ── Persistence Metamodel queries ──
-    let policies = querier.get_policies_for_schema("PersonType").await.unwrap();
-    assert_eq!(policies.len(), 3, "PersonType should have 3 policies");
-
-    let all_policies = querier.list_all_policies().await.unwrap();
-    assert_eq!(all_policies.len(), 3, "should have 3 policies total");
-
     let relationships = querier
         .get_relationships_for_schema("CandidateType")
         .await

@@ -40,11 +40,6 @@ fn tree(entity: &str, table: &str, columns: Vec<TreeColumn>, is_auditable: bool)
         has_embeddings: false,
         fts_language: "english".to_string(),
         is_auditable,
-        soft_delete_visibility: "exclude_by_default".to_string(),
-        soft_delete_column: None,
-        soft_delete_cascade: "restrict".to_string(),
-        track_updated_user: false,
-        track_deleted_user: false,
         append_only: false,
         filter_fields: vec![],
         nested_filter_fields: vec![],
@@ -262,24 +257,19 @@ fn update_sql_guards_against_deleted_rows_when_auditable() {
     );
 }
 
-/// No marker is EVER invented for a tree the read plane calls non-auditable —
-/// even with a STALE policy field claiming `deleted_at` (a table without the
-/// column would 500 every request, the #784 posture carried to the CRUD
-/// plane). Append-only trees (`is_auditable = auditable && !append_only`)
+/// No marker is EVER invented for a tree the read plane calls non-auditable
+/// (a table without the column would 500 every request, the #784 posture
+/// carried to the CRUD plane). Append-only trees (`is_auditable = auditable && !append_only`)
 /// carry no audit columns at all: byte-absence of `deleted_at` across the
 /// whole file.
 #[test]
 fn non_auditable_and_append_only_sql_invents_no_marker() {
-    // Non-auditable WITH a stale policy field — the stale field must not
-    // resurrect the marker (RED before the fix: the policy field fed the
-    // writers directly).
-    let mut tree = customer(false);
-    tree.soft_delete_column = Some("deleted_at".to_string());
+    // Non-auditable: the one lifecycle decision (#786) says no marker.
+    let tree = customer(false);
     let sql = render(&tree);
     assert!(
         !sql.contains("deleted_at"),
-        "a stale policy field must not invent soft-delete SQL on a \
-         non-auditable tree:\n{sql}"
+        "no soft-delete SQL may be invented on a non-auditable tree:\n{sql}"
     );
 
     // Append-only: no audit column exists on the table, so the whole file is
@@ -287,7 +277,6 @@ fn non_auditable_and_append_only_sql_invents_no_marker() {
     // no update path, issue #284).
     let mut append_only = customer(false);
     append_only.append_only = true;
-    append_only.soft_delete_column = Some("deleted_at".to_string());
     let sql = render(&append_only);
     assert!(!sql.contains("deleted_at"), "{sql}");
     assert!(!sql.contains("--! update_customer"), "{sql}");

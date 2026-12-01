@@ -7739,7 +7739,6 @@ Defined at `crates/codegraph-core/src/types/persistence.rs`:
 | `PersistenceColumnRole` | Semantic role: Data, PrimaryKey, TenantScope, SoftDeleteMarker, AuditTimestamp, AuditUser, AuditFlag, ForeignKey, HierarchyParent |
 | `PersistenceChildTable` | Child table from a ValueObject property: table_name, struct_name, parent_fk, columns |
 | `PersistenceEntityRelation` | Relationship: name, relation_type, related_entity, from/to_column, is_self_ref |
-| `PersistencePolicies` | Policy effects translated to ORM-agnostic form: SoftDeleteEffect, TenantIsolationEffect, RowSecurityEffect, AuditEffect, RetentionEffect |
 
 ### build_persistence_entity() builder
 
@@ -7762,18 +7761,32 @@ of truth for extracting entity structure + policies from the graph. Both
 | `crates/codegraph-generate/src/project_config.rs` | `ProjectConfig` — Rust fields composed from `#[serde(flatten)]` sub-configs (`identity`/`paths`/`database`/`deployment`/`codegen`/`cargo`/`integration`/`atproto`/`ux`); the serialized Tera map stays flat + generator dispatch in `registry.rs` |
 | `profiles.toml` | `persistence_provider` feature flag |
 
-### Policy-aware query generation
+### Persistence lifecycle: one source (issue #786)
 
-Both SeaORM and Cornucopia backends consume the same `PersistencePolicies`
-struct built from `PolicyNode` graph data. Policy effects drive:
+The policy plane (`PolicyNode`: SoftDelete / TenantIsolation / Audit /
+RowSecurity / Retention) had no production producer since #415, so it was
+retired. That covers the trait methods, the Grafeo/Mock/Caching impls,
+`PersistencePolicies`, and the dead `EntityTree.soft_delete_*`/`track_*`
+fields. ONE resolver now decides an entity's lifecycle:
+`codegraph_generate::lifecycle::EntityLifecycle`.
 
-| Policy | SeaORM effect | Cornucopia SQL effect |
-|--------|--------------|----------------------|
-| `SoftDelete` | `Entity::active()` / `including_deleted()` scopes | `WHERE deleted_at IS NULL` in SELECT, `UPDATE SET deleted_at = NOW()` for delete |
-| `TenantIsolation` | `platform_organization_id` FK column + RLS session vars | `WHERE tenant_column = :tenant_id` on every query |
-| `RowSecurity` | RLS template with `RowSecurityPolicy` | Inline `USING`/`CHECK` expressions (future) |
-| `Audit` | `created_at`, `updated_at`, `updated_by`, `deleted_by` columns | Same columns in RETURNING clauses + trigger queries |
-| `Retention` | Column + archive strategy | Time-partitioned WHERE clauses (future) |
+- **append-only** = the explicit `append_only` flag, or effective operations
+  (design override included) with neither `update` nor `delete` (#284).
+- **auditable** = the `.ddd` design's `flags.auditable` when a design exists,
+  else the domain's `auditable` (default ON), AND NOT append-only.
+- **`soft_delete_marker()`** = `deleted_at` exactly when auditable.
+- **`is_global_entity`** = the ONE tenancy stub. Every table is tenant-scoped
+  today.
+
+Every plane reads it. The DDL, the SeaORM entity, the cornucopia persistence
+IR, the repository trait and impl, the query plane, the handler
+(`resolve_is_auditable`), `workflow_action`, `ux/sort`, the media gate (#699),
+and `include_soft_delete_marker` (#784/#788) all agree by construction. The
+design flag now reaches the DDL. Decision record + consumer map:
+`docs/tdd/786-persistence-lifecycle-single-source.tdd.md`. Gate:
+`cargo test -p codegraph --test lifecycle_agreement_tests`, plus the
+`lifecycle::tests` KATs. Upstream lifecycle DSL (pherolang#371) would become
+an INPUT of the same resolver.
 
 ### Cornucopia CRUD soft-delete parity (issue #788)
 
@@ -8538,20 +8551,17 @@ is a complete generated mode with its own gates, and the defaults are
 byte-identical to the pre-#635 output:
 
 ```toml
-api_key_mode = "bypass"            # "bypass" (default) | "agent"
+api_key_mode = "bypass"            # "bypass" (default) | "agent" | "delegated" | "per_key"
 unmodified_grants = "any"          # "any" (default) | "human" | "agent"
-session_kind_planes = ["handler"]  # "handler"
+session_kind_planes = ["handler"]  # "handler" [, "rls"]
 ```
 
 - **Config** (`codegraph-generate/src/profile/api_key_authz.rs`,
   `ApiKeyAuthz` on `BuildPlan.api_key_authz` → `CodegenConfig.api_key_mode`
   / `.unmodified_grants`; templates read `project.api_key_mode`). Unknown
   values and non-strings are hard config errors (the `deployment_topology`
-  precedent). RESERVED values parse to a NAMED "not yet supported" error:
-  `api_key_mode = "delegated" | "per_key"` (slice 2 — needs the
-  `api_keys` minter/kind stamp) and `session_kind_planes = ["rls"]`
-  (slice 3 — one policy per (capability, kind)). A mode is selectable only
-  once its gates are green; never a silently partial mode.
+  precedent). `delegated` / `per_key` and the `rls` plane landed with
+  issue #857 (see "API-key kinds + the RLS session-kind plane" below).
 - **The model owns the grant's kind**: pherolang `GrantEntry.sessionKind`
   (`permit human X` / `permit agent X`, default `any`) ingests as
   `GrantEdge.session_kind: GrantSessionKind` (serde-defaulted,
@@ -8619,7 +8629,7 @@ session_kind_planes = ["handler"]  # "handler"
   role gate and the warning per row — a new accepted value adds its rows
   there; its first run caught the bypass warning over-reporting a
   `never_both` no arm held) + `--test init_tests ::
-  doctor_resolves_api_key_modes_and_refuses_reserved_ones`, the compile
+  doctor_resolves_api_key_modes_and_refuses_unknown_ones`, the compile
   pins `service_ops_compile_gate :: generated_app_compiles_in_every_api_key_mode`
   (ignored, SeaORM monolith, table-driven: bypass / agent × any / agent ×
   human over the kind policy — the policy rides an `.ifml` import shim, so
@@ -8630,13 +8640,60 @@ session_kind_planes = ["handler"]  # "handler"
   -- --ignored :: role_gate_follows_the_api_key_mode_in_db` (live: bypass
   passes the role literal; agent passes `app.session_kind = 'agent'` only;
   the literal alone and a human member are denied).
-- **Deferred**: `delegated` / `per_key` (slice 2: `created_by =
-  auth.uid()` stamp, an `api_keys.session_kind` column), the `rls` plane
-  (slice 3), a JWT human leg + per-mode run in the live
+- **Deferred**: a JWT human leg + per-mode run in the live
   `service_ops_hurl_gate` (needs the Supabase stack), `init` scaffolding a
-  non-bypass default (the next emitted-contract major), session kinds on
-  `forbid`/delegation grants (sign-off), and `policy_rls` reading
-  `session_kind` (today it ignores the modifier, as before #635).
+  non-bypass default (the next emitted-contract major), and session kinds
+  on `forbid`/delegation grants (sign-off).
+
+### API-key kinds + the RLS session-kind plane (issue #857, #635 slices 2–3)
+
+- **`api_key_mode = "delegated"`**: a key acts as the user who minted it.
+  - The session gets the creator's CURRENT org role and `user_id`, and is a
+    `human` session.
+  - A key with no member creator answers 401, never a downgrade.
+  - No bypass and no agent arm: the creator role's arm gates it, and the DB
+    role gate ranks it by `app.role`.
+- **`api_key_mode = "per_key"`**: each key is stamped at mint time
+  (`create_api_key_with_kind(…, 'agent' | 'human')`).
+  - `agent` keys are agent principals: the `agent` arm, and
+    `app.session_kind = agent`.
+  - `human` keys are delegated.
+- **One new migration, `0004_api_key_kinds.sql`**
+  (`db/api_key_kinds_migration.tera`), emitted ONLY for those two modes.
+  `0002` is an applied file and is never edited. The migration adds:
+  - the `api_keys.session_kind` column;
+  - `created_by` stamped from `request.jwt.claim.sub` / `app.user_id` (this
+    also feeds #877's per-principal SoD);
+  - `verify_api_key_context` — key, kind, creator and creator role in ONE
+    round trip.
+- **The middleware** (`scaffold/middleware.tera` + `worker_middleware.tera`)
+  verifies through `verify_api_key_context` in those modes.
+- **The request bundle** sets `app.session_kind` in every non-bypass mode,
+  or when the `rls` plane is on (`project.session_kind_rls`).
+- **`session_kind_planes = ["handler", "rls"]`** requires
+  `rls_from_policy = true`.
+  - `policy_rls` emits ONE policy per (capability, kind):
+    `policy_{cap}_{kind}`, with
+    `… AND current_setting('app.session_kind', true) = '<kind>'`. An unset
+    kind fails closed.
+  - Kind-less grants are byte-identical, and forbids stay kind-blind.
+- **Run-path `api_key_authz` warnings.**
+  - Delegated modes: keys minted with no user (hurl contracts, IFML persona
+    keys, seeds) answer 401.
+  - The `rls` plane: a `never_both` pair sharing a session kind (RLS scopes by
+    kind; SoD is the handler's).
+- **Gates.**
+  - The profile KATs.
+  - `service_ops_tests::api_key_mode_matrix`, which now has the `delegated`
+    and `per_key` rows.
+  - `policy_rls_snapshot_tests::rls_plane_emits_one_policy_per_capability_and_kind`.
+  - The migration fixture KAT (`api_key_kinds_migration_mints_per_mode_and_matches_the_live_fixture`,
+    re-bless `API_KEY_KINDS_BLESS=1`) and its live leg
+    `authz_contract -- --ignored :: api_key_kinds_stamp_the_creator_in_db`.
+  - The compile pins: the `delegated`/`per_key` rows of
+    `service_ops_compile_gate::generated_app_compiles_in_every_api_key_mode`,
+    and `worker_wasm_compile_tests::generated_worker_in_api_key_per_key_mode_checks`.
+- **Record.** `docs/tdd/857-api-key-kinds.tdd.md`.
 
 ## Lifecycle hardening phase 2 (Nov 2026)
 

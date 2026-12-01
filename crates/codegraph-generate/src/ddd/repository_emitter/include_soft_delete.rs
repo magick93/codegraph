@@ -20,31 +20,20 @@ use super::types::EntityTree;
 /// construction: a related row the primary resource would have hidden is
 /// hidden from the include too.
 ///
-/// Why the read plane's decision and not the DDL context's own auditable
-/// decision: the entity model carries the `DeletedAt` column exactly when the
-/// read plane filters on it (`db/entity.rs`'s auditable push — "the
-/// repository emitter's auditable soft-delete filter compiles only when the
-/// entity model has the column"), so a filter derived HERE compiles wherever
-/// the read plane does. The DDL emits `deleted_at` for the same default
-/// domain decision, so the column exists for every auditable tree; the
-/// exotic divergences (a `.ddd` design's `auditable = false` over an
-/// auditable domain, an `Audit` policy with `track_deleted = false`) are
-/// pre-existing tensions shared with the read plane, not new risk introduced
-/// by includes.
-///
-/// Why NOT the policy-derived [`EntityTree::soft_delete_column`]: that field
-/// comes from a `SoftDelete` policy node and
-/// `ingest_policies_and_relationships` has no caller on the mox-first driver
-/// path, so it is `None` for every mox-first model — the #784 root cause.
-/// The include planes stopped reading it; its non-include consumers (the
-/// policy-driven query SQL shapes) are untouched.
+/// Since issue #786 the read plane's `is_auditable` and the DDL's own
+/// decision are the SAME value: both come from
+/// [`crate::lifecycle::EntityLifecycle`] (the `.ddd` design flag, else the
+/// domain's `auditable`, AND not append-only), so the marker filters exactly
+/// the tables that carry the column. The policy plane this once had to be
+/// defended against is retired.
 ///
 /// `None` means "no marker on this target": the include hydrates unfiltered,
 /// exactly like a tree the emitter could not resolve. No column is ever
 /// invented — a marker naming a column the table lacks would 500 every
 /// include request.
 pub(crate) fn include_soft_delete_marker(tree: &EntityTree) -> Option<&'static str> {
-    tree.is_auditable.then_some("deleted_at")
+    tree.is_auditable
+        .then_some(crate::lifecycle::SOFT_DELETE_COLUMN)
 }
 
 #[cfg(test)]
@@ -62,10 +51,8 @@ mod tests {
         tree.is_auditable = true;
         assert_eq!(include_soft_delete_marker(&tree), Some("deleted_at"));
 
-        // Explicit `auditable = false`: no marker, whatever a stale policy
-        // field claims.
+        // Explicit `auditable = false`: no marker.
         tree.is_auditable = false;
-        tree.soft_delete_column = Some("deleted_at".to_string());
         assert_eq!(include_soft_delete_marker(&tree), None);
 
         // Append-only: `is_auditable` is already false (`(...) &&
@@ -96,11 +83,6 @@ mod tests {
             has_embeddings: false,
             fts_language: "english".into(),
             is_auditable: false,
-            soft_delete_visibility: "exclude_by_default".into(),
-            soft_delete_column: None,
-            soft_delete_cascade: "restrict".into(),
-            track_updated_user: false,
-            track_deleted_user: false,
             append_only: false,
             filter_fields: vec![],
             nested_filter_fields: vec![],

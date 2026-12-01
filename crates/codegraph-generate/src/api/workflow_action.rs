@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::PolicyKind;
 use serde::Serialize;
 
 use crate::error::Result;
@@ -331,19 +330,13 @@ impl EntityGenerator for WorkflowActionGenerator {
             (None, None, None)
         };
 
-        // Soft-delete audit policy detection (mirrors handler.rs / query.rs).
-        let policies = db.get_policies_for_schema(schema_title).await?;
-        let is_auditable = if policies.is_empty() {
-            config
-                .domains
-                .get(&domain)
-                .and_then(|d| d.auditable)
-                .unwrap_or(true)
-        } else {
-            policies
-                .iter()
-                .any(|p| matches!(&p.kind, PolicyKind::Audit(a) if a.track_deleted))
-        };
+        // Issue #786: the ONE lifecycle decision the query plane's
+        // `include_deleted` parameter follows (design flag + append-only
+        // included — this plane used to ignore both).
+        let is_auditable =
+            crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title)
+                .await?
+                .auditable;
 
         let generate_endpoints = workflow
             .map(|wf| wf.generate_action_endpoints)

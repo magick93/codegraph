@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::{ParentCandidate, PolicyKind, SoftDeleteVisibility};
+use codegraph_core::types::ParentCandidate;
 use serde::Serialize;
 
 use crate::api::api_model::resolve_entity_operations;
@@ -48,9 +48,6 @@ pub struct RepositoryContext {
     /// Whether this entity has soft-delete / audit tracking enabled.
     #[serde(default)]
     pub is_auditable: bool,
-    /// The soft-delete visibility mode: "exclude_by_default", "include_by_default", or "explicit_only".
-    #[serde(default)]
-    pub soft_delete_visibility: String,
     /// Whether the list query accepts the ux sort param (issue #306).
     /// When false, the trait keeps its pre-#306 signature so flag-off
     /// output stays byte-identical. Must agree with the query handler and
@@ -226,61 +223,24 @@ impl EntityGenerator for RepositoryTraitGenerator {
             Vec::new()
         };
 
-        // Query policies to determine audit and soft-delete behavior.
-        let policies = db.get_policies_for_schema(schema_title).await?;
-        let has_audit_policy = policies
-            .iter()
-            .any(|p| matches!(p.kind, PolicyKind::Audit(_)));
-        // Append-only snapshot semantics (issue #284) — same inference as
-        // db/ddl.rs and the repository emitter: no update/delete ops (or an
-        // explicit flag) means no audit columns, so the repository trait must
-        // not declare `include_deleted` (the impl side omits it). A design
-        // override feeds its OWN mapped operation set into the inference.
-        let append_only = entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only()) || {
-            let ops = if design_surface.design_for(schema_title).is_some() {
-                operations.clone()
-            } else {
-                crate::api::api_model::resolve_entity_operations(db, config, &domain, schema_title)
-                    .await
-            };
-            !ops.iter().any(|op| op == "update" || op == "delete")
-        };
-        // Issue #449: when a design exists for this title, `flags.auditable`
-        // WINS over the policy/domains.toml fallback ordering.
-        let is_auditable = (if let Some(design) = design_surface.design_for(schema_title) {
-            design.flags.auditable
-        } else if has_audit_policy {
-            policies
-                .iter()
-                .find_map(|p| {
-                    if let PolicyKind::Audit(ref a) = p.kind {
-                        Some(a.track_deleted)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(false)
+        // Issue #786: the ONE lifecycle decision. A design override feeds its
+        // OWN mapped operation set into the append-only inference, exactly as
+        // the repository emitter does.
+        let lifecycle_ops = if design_surface.design_for(schema_title).is_some() {
+            operations.clone()
         } else {
-            config
-                .domains
-                .get(&domain)
-                .and_then(|d| d.auditable)
-                .unwrap_or(true)
-        } && !append_only);
-        let soft_delete_visibility = policies
-            .iter()
-            .find_map(|p| {
-                if let PolicyKind::SoftDelete(ref sd) = p.kind {
-                    Some(match sd.visibility {
-                        SoftDeleteVisibility::ExcludeByDefault => "exclude_by_default".to_string(),
-                        SoftDeleteVisibility::IncludeByDefault => "include_by_default".to_string(),
-                        SoftDeleteVisibility::ExplicitOnly => "explicit_only".to_string(),
-                    })
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| "exclude_by_default".to_string());
+            crate::api::api_model::resolve_entity_operations(db, config, &domain, schema_title)
+                .await
+        };
+        let is_auditable = crate::lifecycle::EntityLifecycle::decide(
+            entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only()),
+            &lifecycle_ops,
+            design_surface
+                .design_for(schema_title)
+                .map(|design| design.flags.auditable),
+            config.domains.get(&domain).and_then(|d| d.auditable),
+        )
+        .auditable;
 
         // ux sort plane (issue #306): must agree with the query handler and
         // both repository impls — all resolve through the same helper.
@@ -319,7 +279,6 @@ impl EntityGenerator for RepositoryTraitGenerator {
             hierarchy_field,
             tree_include,
             is_auditable,
-            soft_delete_visibility,
             entity_name,
             module_name: module_name.clone(),
             domain: domain.clone(),

@@ -734,6 +734,21 @@ impl GlobalGenerator for ScaffoldGenerator {
             path: crate::db::migrations_root(&self.output_dir).join("0002_api_key_management.sql"),
             content: api_key_migration,
         });
+        // Issue #857: the key-kind stamp + delegated-principal resolution
+        // ships as its OWN migration (0002 is an applied file), only for the
+        // modes that need it — every other mode is byte-identical.
+        if project.api_key_authz().mode.has_delegated_keys() {
+            let kinds = render_template_with_project(
+                tera,
+                "db/api_key_kinds_migration.tera",
+                &ctx,
+                project,
+            )?;
+            files.push(GeneratedFile {
+                path: crate::db::migrations_root(&self.output_dir).join("0004_api_key_kinds.sql"),
+                content: kinds,
+            });
+        }
 
         // SeaORM migration crate: applies the raw SQL files in migrations/ via
         // the Migrator (run with `sea-orm-cli migrate up` or `cargo run
@@ -1039,6 +1054,49 @@ mod tests {
         .unwrap();
         assert!(!off.contains("well_known_types_include"));
         assert!(!off.contains("tonic_build"));
+    }
+
+    /// Issue #857: the key-kind migration renders per mode, and the live DB
+    /// leg (`codegraph-ops` `authz_contract`) applies exactly the delegated
+    /// render from a committed fixture, held byte-equal here. Re-bless with
+    /// `API_KEY_KINDS_BLESS=1`.
+    #[test]
+    fn api_key_kinds_migration_mints_per_mode_and_matches_the_live_fixture() {
+        let render = |mode: crate::profile::ApiKeyMode| {
+            let mut project = crate::ProjectConfig::default();
+            project.codegen.api_key_mode = mode;
+            render_template_with_project(
+                &tera(),
+                "db/api_key_kinds_migration.tera",
+                &test_ctx(),
+                &project,
+            )
+            .unwrap()
+        };
+        let delegated = render(crate::profile::ApiKeyMode::Delegated);
+        let per_key = render(crate::profile::ApiKeyMode::PerKey);
+        assert!(
+            delegated
+                .contains("p_organization_id, p_name, p_scopes, p_expires_at,\n        'human'")
+        );
+        assert!(
+            per_key.contains("p_organization_id, p_name, p_scopes, p_expires_at,\n        'agent'")
+        );
+        for sql in [&delegated, &per_key] {
+            assert!(sql.contains("ADD COLUMN IF NOT EXISTS session_kind"));
+            assert!(sql.contains("FUNCTION public.verify_api_key_context(p_key TEXT)"));
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../codegraph-ops/tests/fixtures/api_key_kinds_delegated.sql");
+        if std::env::var_os("API_KEY_KINDS_BLESS").is_some() {
+            std::fs::write(&fixture, &delegated).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&fixture).unwrap_or_default(),
+            delegated,
+            "the authz_contract key-kind fixture drifted from \
+             db/api_key_kinds_migration.tera (re-bless with API_KEY_KINDS_BLESS=1)"
+        );
     }
 }
 

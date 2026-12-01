@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::{ParentCandidate, PolicyKind};
+use codegraph_core::types::ParentCandidate;
 use serde::Serialize;
 
 use crate::ProjectConfig;
@@ -1430,41 +1430,14 @@ pub(crate) async fn resolve_is_auditable(
     config: &DomainConfig,
     domain: &str,
 ) -> Result<bool> {
-    let policies = db.get_policies_for_schema(schema_title).await?;
-    // Issue #449: a `.ddd` design overrides both the operation set and the
-    // auditable flag — the handler's call shape must match the design-mapped
-    // query layer exactly (include_deleted on read methods exists only when
-    // the query layer accepts it), so mirror ddd/query.rs's resolution.
-    let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
-    let mut operations =
-        crate::api::api_model::resolve_entity_operations(db, config, domain, schema_title).await;
-    if let Some(design_ops) = design_surface.operations_for(schema_title) {
-        operations = design_ops;
-    }
-    // Append-only snapshot semantics (issue #284) — same inference as
-    // db/ddl.rs: insert-only entities carry no audit columns, so the API
-    // layer never passes `include_deleted` to the query/repository traits.
-    let append_only = config
-        .domains
-        .get(domain)
-        .and_then(|d| d.get_entity_config(schema_title))
-        .as_ref()
-        .is_some_and(|ec| ec.is_append_only())
-        || !operations.iter().any(|op| op == "update" || op == "delete");
-    let is_auditable = (if let Some(design) = design_surface.design_for(schema_title) {
-        design.flags.auditable
-    } else if policies.is_empty() {
-        config
-            .domains
-            .get(domain)
-            .and_then(|d| d.auditable)
-            .unwrap_or(true)
-    } else {
-        policies
-            .iter()
-            .any(|p| matches!(&p.kind, PolicyKind::Audit(a) if a.track_deleted))
-    }) && !append_only;
-    Ok(is_auditable)
+    // Issue #786: the ONE lifecycle decision — the handler's call shape
+    // (`include_deleted` on read methods) matches the query layer exactly
+    // because both read it.
+    Ok(
+        crate::lifecycle::EntityLifecycle::resolve(db, config, domain, schema_title)
+            .await?
+            .auditable,
+    )
 }
 
 /// Template pins for the `?sort=` list surface (issue #306): the

@@ -619,7 +619,7 @@ generators = ["ddl"]
 /// SAME plan parse the run path uses — `agent` resolves; a reserved mode
 /// (`per_key`) is a hard failure naming the slice, never a partial mode.
 #[test]
-fn doctor_resolves_api_key_modes_and_refuses_reserved_ones() {
+fn doctor_resolves_api_key_modes_and_refuses_unknown_ones() {
     let doctor = |mode: &str| {
         let dir = TempDir::new().unwrap();
         cmd_init(&init_args(dir.path(), "demo-app", Some(repo_root()), false)).unwrap();
@@ -670,7 +670,15 @@ generators = ["ddl"]
         0,
         "bypass mode must resolve"
     );
-    let err = doctor("per_key").expect_err("per_key is reserved (issue #635 slice 2)");
+    // Issue #857: the slice-2 modes are accepted now.
+    for mode in ["delegated", "per_key"] {
+        assert_eq!(
+            doctor(mode).unwrap().hard_failures,
+            0,
+            "{mode} mode must resolve"
+        );
+    }
+    let err = doctor("superuser").expect_err("an unknown mode is a hard failure");
     assert!(err.to_string().contains("1 hard check(s) failed"), "{err}");
 }
 

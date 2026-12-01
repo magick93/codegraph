@@ -40,9 +40,9 @@ use codegraph_core::types::{
     EdgeType, EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, FunctionNode,
     HttpEndpointNode, IfmlManifestNode, IngestStats, InteractionNode, LexiconNode, MembershipNode,
     ModuleDefinitionNode, MoxDomainModel, NamespaceImport, NamespaceNode, ParameterDefinitionNode,
-    PermissionNode, PipelineNode, PolicyNode, PropertyNode, RegulatoryEdgeKind, RegulatoryKind,
-    RegulatoryNode, RegulatoryOwner, RelationshipNode, RepositoryNode, RuleNode, SchemaNode,
-    SecurityIdentityNode, TenantNode, ViewComponentNode, ViewContainerNode,
+    PermissionNode, PipelineNode, PropertyNode, RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode,
+    RegulatoryOwner, RelationshipNode, RepositoryNode, RuleNode, SchemaNode, SecurityIdentityNode,
+    TenantNode, ViewComponentNode, ViewContainerNode,
 };
 
 use self::gql::CountingSession;
@@ -545,7 +545,6 @@ impl GrafeoEngine {
                 self,
                 "MATCH (r:ApiResource) RETURN count(r) AS cnt",
             )?,
-            policy_count: count_from_gql(self, "MATCH (p:Policy) RETURN count(p) AS cnt")?,
             relationship_count: count_from_gql(
                 self,
                 "MATCH (r:Relationship) RETURN count(r) AS cnt",
@@ -819,11 +818,6 @@ impl GraphIngestor for GrafeoEngine {
     async fn ingest_permission(&self, node: &PermissionNode) -> Result<String, GraphError> {
         crate::perf::bump_ingest_node();
         self.insert_permission(node).await
-    }
-
-    async fn ingest_policy(&self, policy: &PolicyNode) -> Result<(), GraphError> {
-        crate::perf::bump_ingest_node();
-        self.insert_policy(policy).await
     }
 
     async fn ingest_relationship(&self, relationship: &RelationshipNode) -> Result<(), GraphError> {
