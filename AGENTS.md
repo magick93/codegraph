@@ -3733,6 +3733,11 @@ roles / agent keys get actor types at all.
   evaluation" is the fired subset. **Deferred**: an admin route that applies
   a migration hook and re-pins a stored instance; the live Postgres gate for
   the audit/admin SQL (emission + compile pinned).
+- **Template fragments** (the 500-line template budget): the grown case
+  templates include `cases/runtime/settle_dispatch.tera` (mod.tera's settle
+  + outbox methods), `cases/repository_trace.tera`, `cases/dispatch_audit.tera`
+  + `cases/dispatch_settle.tera`, and `cases/router/admin.tera` — split at
+  line boundaries, byte-identical render (the B1 hash pins hold).
 
 ## Namespaces as first-class citizens (issue #267)
 
