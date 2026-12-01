@@ -264,12 +264,20 @@ async fn versioning_and_audit_hold_against_real_postgres() {
     assert_eq!(
         query(
             &target,
-            "SELECT hash FROM platform.case_definition WHERE name = 'CommercialLoan';"
+            "SELECT hash || '|' || version FROM platform.case_definition \
+              WHERE name = 'CommercialLoan';"
         )
         .await,
-        "legacyhash000001",
-        "the pre-B7 row is backfilled hash = version"
+        "legacyhash000001|",
+        "the pre-B7 row is backfilled hash = <its hash>, version = '' (a new insert's shape)"
     );
+    // The re-key ran ONCE: a re-apply found the three-column key and did
+    // not drop and re-add it (the constraint's oid is stable).
+    let oid = "SELECT oid::text FROM pg_constraint WHERE conname = 'case_definition_pkey' \
+               AND conrelid = 'platform.case_definition'::regclass;";
+    let before = query(&target, oid).await;
+    psql_exec(&target, &sql).await.expect("a third apply");
+    assert_eq!(query(&target, oid).await, before, "the guarded re-key never re-runs");
 
     // (3) Two versions coexist through the repository's insert (as
     // app_user); a re-insert is a no-op.
