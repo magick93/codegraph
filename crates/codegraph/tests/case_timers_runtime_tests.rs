@@ -38,7 +38,7 @@ use test_framework::pgmq::scalar;
 use test_framework::postgres::{GateDb, resolve_base_target};
 
 /// Lockstep with `templates/scaffold/cargo_toml.tera` (and the compile pin).
-const CMMN_REV: &str = "4482fed2d14cb6db31822abe911d9fbbbebbfb80";
+const CMMN_REV: &str = "1abaa95e97797bfbb85ccf5dc0f284e78447009b";
 const CEDAR_REQ: &str = "~4.15";
 const PHERO_REV: &str = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27";
 

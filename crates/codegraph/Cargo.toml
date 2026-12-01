@@ -57,10 +57,8 @@ phero-expr = { workspace = true }
 # Sigil (Rune DSL) — issue #255: workspace rev-pins, codegraph-crate-only.
 # Provenance for rosetta-derived graph data rides custom_annotations under a
 # distinct `origin=rosetta` key (never the mox `source` key).
-sigil-model = { workspace = true }
-sigil-resolve = { workspace = true }
-sigil-syntax = { workspace = true }
-sigil-diag = { workspace = true }
+phero-rune-model = { workspace = true }
+phero-rune-resolve = { workspace = true }
 # The ONE reference lowering from the compiled `CmmnModel` (+ domain model) to
 # the cmmn-rs engine's `CaseDefinition` JSON (issue #873, epic #872 C1). The
 # ingest pass lowers once and the generated case runtime embeds the bytes.

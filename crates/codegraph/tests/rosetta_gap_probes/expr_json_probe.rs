@@ -13,9 +13,8 @@
 
 use std::collections::BTreeSet;
 
-use sigil_diag::{Diagnostic, Severity, SourceFile};
-use sigil_model::expr::Expr;
-use sigil_model::{ModelFile, SemanticElement};
+use phero_rune_model::expr::Expr;
+use phero_rune_model::{ModelFile, SemanticElement};
 
 const FAMILIES_MODEL_NAME: &str = "families_probe.rosetta";
 
@@ -142,11 +141,38 @@ type Widget:
 	condition UnknownHead: bogus + 1.0 = 1.0
 "#;
 
-fn parse_lower(source_name: &str, text: &str) -> (ModelFile, Vec<Diagnostic>) {
-    let source = SourceFile::new(source_name, text);
-    let (unit, diags) = sigil_syntax::parse(&source);
-    let unit = unit.unwrap_or_else(|| panic!("parse produced no unit: {diags:?}"));
-    (sigil_syntax::lower(source_name, &unit), diags)
+fn parse_lower(source_name: &str, text: &str) -> (ModelFile, Vec<String>) {
+    // Parse + lower through the pherolang Rune front door (the retired
+    // sigil-syntax crates moved there). The lowered file is the resolution's
+    // single user file; the syntax diagnostics are those the resolver did not
+    // raise (resolution diagnostics carry an `at <path>` help line).
+    let pool = vec![(source_name.to_string(), text.to_string())];
+    let compilation = phero_driver::rune::compile_rune(
+        &[source_name],
+        &pool,
+        phero_driver::rune::RuneSelection::Exact,
+    );
+    let syntax: Vec<String> = compilation
+        .diagnostics
+        .iter()
+        .filter(|(_, d)| d.help.is_none())
+        .map(|(file, d)| format!("{file}: {}", d.message))
+        .collect();
+    let resolution = compilation
+        .resolution
+        .unwrap_or_else(|| panic!("parse produced no unit: {syntax:?}"));
+    let model = resolution
+        .user_files()
+        .first()
+        .cloned()
+        .expect("one lowered user file");
+    (model, syntax)
+}
+
+/// Whether a resolver diagnostic is an error (the severity type lives in
+/// pherolang's staged Rune diagnostics crate, which codegraph does not name).
+fn is_error(severity: &impl std::fmt::Debug) -> bool {
+    format!("{severity:?}") == "Error"
 }
 
 /// Visit every Expr node (DFS pre-order) hanging off the model: Data
@@ -206,11 +232,11 @@ fn parse_and_resolve_exercises_expression_families() {
     let (model, syntax) = parse_lower(FAMILIES_MODEL_NAME, FAMILIES_MODEL);
     assert!(syntax.is_empty(), "syntax diagnostics: {syntax:?}");
 
-    let mut resolution = sigil_resolve::resolve(vec![model]);
+    let mut resolution = phero_rune_resolve::resolve(vec![model]);
     let errors: Vec<String> = resolution
         .diagnostics
         .iter()
-        .filter(|d| d.severity == Severity::Error)
+        .filter(|d| is_error(&d.severity))
         .map(|d| format!("{:?} {} {}: {}", d.severity, d.code, d.path, d.message))
         .collect();
     assert!(errors.is_empty(), "resolution errors: {errors:?}");
@@ -300,7 +326,7 @@ fn parse_and_resolve_exercises_expression_families() {
 fn to_json_is_deterministic_and_serialization_stable() {
     let (model, syntax) = parse_lower(FAMILIES_MODEL_NAME, FAMILIES_MODEL);
     assert!(syntax.is_empty(), "syntax diagnostics: {syntax:?}");
-    let mut resolution = sigil_resolve::resolve(vec![model]);
+    let mut resolution = phero_rune_resolve::resolve(vec![model]);
 
     let mut pairs = Vec::new();
     walk_model_exprs(&mut resolution.files, &mut |e| {
@@ -371,7 +397,7 @@ fn resolve_does_not_typecheck_expressions() {
         "syntax rejected the ill-typed expressions: {syntax:?}"
     );
 
-    let resolution = sigil_resolve::resolve(vec![model]);
+    let resolution = phero_rune_resolve::resolve(vec![model]);
     let described: Vec<String> = resolution
         .diagnostics
         .iter()
@@ -384,7 +410,7 @@ fn resolve_does_not_typecheck_expressions() {
     assert_eq!(described.len(), 1, "diagnostics: {described:?}");
     let d = &resolution.diagnostics[0];
     assert_eq!(d.code, "E0101");
-    assert_eq!(d.severity, Severity::Error);
+    assert!(is_error(&d.severity), "{:?}", d.severity);
     assert!(
         d.message.contains("unknown symbol 'bogus'"),
         "unexpected message: {}",
@@ -404,7 +430,7 @@ fn resolve_does_not_typecheck_expressions() {
 fn canonical_json_embds_expressions_losslessly() {
     let (model, syntax) = parse_lower(ILLTYPED_MODEL_NAME, ILLTYPED_MODEL);
     assert!(syntax.is_empty(), "syntax diagnostics: {syntax:?}");
-    let resolution = sigil_resolve::resolve(vec![model]);
+    let resolution = phero_rune_resolve::resolve(vec![model]);
 
     // Model-side truth: Widget's four condition expressions.
     let widget = resolution.user_files()[0]
@@ -423,7 +449,7 @@ fn canonical_json_embds_expressions_losslessly() {
     assert_eq!(model_exprs.len(), 4);
 
     let sources = vec![(ILLTYPED_MODEL_NAME.to_string(), ILLTYPED_MODEL.to_string())];
-    let canonical = sigil_resolve::canonical_json(&resolution, &sources);
+    let canonical = phero_rune_resolve::canonical_json(&resolution, &sources);
 
     let mut canonical_exprs = Vec::new();
     for file in canonical["files"].as_array().unwrap() {

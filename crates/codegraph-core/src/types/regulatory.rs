@@ -2,29 +2,29 @@ use serde::{Deserialize, Serialize};
 
 /// The kind of a [`RegulatoryNode`] (regulatory reference plane, issue
 /// #265). Mirrors the sigil semantic elements that carry regulatory
-/// reference metadata (`sigil_model::{Report, Body, Corpus, Segment,
+/// reference metadata (`phero_rune_model::{Report, Body, Corpus, Segment,
 /// ExternalRuleSource, Schema, MetaType}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RegulatoryKind {
     /// `report Body (Corpus)* (Segment "ref")* in <timing> from T ...` —
-    /// anonymous in sigil ([`sigil_model::SemanticElement::name`] returns
+    /// anonymous in sigil ([`phero_rune_model::SemanticElement::name`] returns
     /// `""`); the bridge synthesizes a deterministic name (see
     /// `ROSETTA_REPORT_NAME_PREFIX` doc there).
     Report,
-    /// `body <type> <name> <"...">?` (`sigil_model::Body`).
+    /// `body <type> <name> <"...">?` (`phero_rune_model::Body`).
     Body,
     /// `corpus <type> [Body] ["display"] <name> <"...">?`
-    /// (`sigil_model::Corpus`).
+    /// (`phero_rune_model::Corpus`).
     Corpus,
-    /// `segment <name>` (`sigil_model::Segment`).
+    /// `segment <name>` (`phero_rune_model::Segment`).
     Segment,
-    /// `rule source <name> (extends S)? {...}` (`sigil_model::ExternalRuleSource`).
+    /// `rule source <name> (extends S)? {...}` (`phero_rune_model::ExternalRuleSource`).
     RuleSource,
-    /// `schema <name> <format> <"...">?` (`sigil_model::Schema`,
+    /// `schema <name> <format> <"...">?` (`phero_rune_model::Schema`,
     /// main-branch metamodel).
     RuleSchema,
-    /// `metaType <name> <type>` (`sigil_model::MetaType`).
+    /// `metaType <name> <type>` (`phero_rune_model::MetaType`).
     MetaType,
 }
 

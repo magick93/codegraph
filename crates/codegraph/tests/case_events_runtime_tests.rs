@@ -46,7 +46,7 @@ use std::process::Command;
 use test_framework::postgres::{GateDb, resolve_base_target};
 
 /// Lockstep with `templates/scaffold/cargo_toml.tera` (and the compile pin).
-const CMMN_REV: &str = "4482fed2d14cb6db31822abe911d9fbbbebbfb80";
+const CMMN_REV: &str = "1abaa95e97797bfbb85ccf5dc0f284e78447009b";
 /// Lockstep with the emitted `cedar-policy` pin (issue #877; the compile
 /// pin's `the_emitted_cedar_pin_is_the_tested_one` holds the template).
 const CEDAR_REQ: &str = "~4.15";

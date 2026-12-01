@@ -25,7 +25,7 @@ mod case_runtime_support;
 
 /// The cmmn-rs rev the emitted `Cargo.toml` pins (kept in lockstep with
 /// `templates/scaffold/cargo_toml.tera` — a drift is a compile failure here).
-const CMMN_REV: &str = "4482fed2d14cb6db31822abe911d9fbbbebbfb80";
+const CMMN_REV: &str = "1abaa95e97797bfbb85ccf5dc0f284e78447009b";
 
 /// The `cedar-policy` requirement the emitted `Cargo.toml` pins (issue
 /// #877) — the scratch crate evaluates against exactly it, and
