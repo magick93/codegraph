@@ -179,6 +179,8 @@ jobs:
         run: cargo test -p codegraph --test case_outbox_runtime_tests -- --ignored --nocapture
       - name: Case lifecycle + events runtime gate (issue #876 — trigger → milestone → outbox, replay)
         run: cargo test -p codegraph --test case_events_runtime_tests -- --ignored --nocapture
+      - name: Case versioning + audit runtime gate (issues #881/#879 — 024400 re-key, pins, audit RLS, stuck read)
+        run: cargo test -p codegraph --test case_versioning_runtime_tests -- --ignored --nocapture
       - name: Worker wasm gate (issue #550)
         run: cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
       - name: Install hurl (service-ops live gates)
