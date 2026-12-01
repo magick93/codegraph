@@ -534,11 +534,15 @@ mod tests {
     /// side); the 024000 migration pin is untouched — 024100 (events) and
     /// 024200 (authz) are each their own file.
     ///
-    /// Re-pinned (module only) by issue #878 (epic #872 C6): `mod.tera`
-    /// declares `pub mod timers;` (a two-line comment + the declaration,
-    /// after `pub mod store;`) — a pure insertion. The repository and 024000
-    /// migration pins are untouched; the timer worker's cross-tenant read
-    /// ships as its own `024300_case_timers.sql`.
+    /// Re-pinned by issue #878 (epic #872 C6), module AND repository, each
+    /// a pure insertion: `mod.tera` declares `pub mod timers;`, the
+    /// `CaseRuntime.timer_index` field, its construction in `new`, and
+    /// `repository()` attaches it (`.with_timer_index`); `repository.tera`
+    /// gains the `timer_index` field, its `None` default, the
+    /// `with_timer_index` builder, and the in-save `index.refresh(...)`
+    /// call after `record_consumption`. The 024000 migration pin is
+    /// untouched; the due index and the worker's cross-tenant lease ship as
+    /// their own `024300_case_timers.sql`.
     #[test]
     fn templates_render_the_pre_split_bytes() {
         let tera = tera();
@@ -579,7 +583,7 @@ mod tests {
     }
 
     const AUTHZ_MIGRATION_HASH: &str = "841949266ab3bd19";
-    const PRE_SPLIT_MODULE_HASH: &str = "3b40178c22c9d8da";
-    const PRE_SPLIT_REPOSITORY_HASH: &str = "e33cc8b62893fa67";
+    const PRE_SPLIT_MODULE_HASH: &str = "4b54d41ceef89635";
+    const PRE_SPLIT_REPOSITORY_HASH: &str = "3e919640b4a1df45";
     const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

@@ -23,6 +23,8 @@ use uuid::Uuid;
 #[derive(Default)]
 struct Cases {
     cases: Mutex<BTreeMap<String, CaseInstance>>,
+    /// Fail the next N saves with a backend error (a failing timer).
+    fail_saves: Mutex<usize>,
 }
 
 impl CaseRepository for Cases {
@@ -31,6 +33,13 @@ impl CaseRepository for Cases {
     }
 
     fn save(&self, case: &CaseInstance, expected: Option<u64>) -> Result<(), RepoError> {
+        {
+            let mut fail = self.fail_saves.lock().unwrap();
+            if *fail > 0 {
+                *fail -= 1;
+                return Err(RepoError::Backend { message: "injected save failure".into() });
+            }
+        }
         let mut cases = self.cases.lock().unwrap();
         let stored = cases.get(&case.id.0).map(|stored| stored.history().len() as u64);
         match (expected, stored) {
@@ -119,6 +128,7 @@ fn started() -> (CaseRuntime, Store, Uuid, CaseId, chrono::DateTime<Utc>) {
 fn the_synthesized_timers_are_the_embedded_timer_table() {
     assert!(TIMERS.contains(&("RefundDesk", "FollowUpTimer")));
     assert!(TIMERS.contains(&("RefundDesk", "UnpermittedTimer")));
+    assert!(TIMERS.contains(&("RefundDesk", "SecondTimer")));
 }
 
 #[test]
@@ -138,7 +148,9 @@ fn a_due_timer_fires_as_the_system_principal_and_cascades() {
     let pass = runtime
         .fire_due_timers_on(&store, org, "RefundDesk", &case_id, at + Duration::minutes(61))
         .expect("the pass runs");
-    assert_eq!(pass.fired, vec!["FollowUpTimer".to_string()], "{pass:?}");
+    let mut fired = pass.fired.clone();
+    fired.sort();
+    assert_eq!(fired, vec!["FollowUpTimer".to_string(), "SecondTimer".to_string()], "{pass:?}");
     assert_eq!(state(&store, &case_id, "FollowUpTimer"), "Completed");
     // The occurrence flows through the ordinary sentry machinery.
     assert_eq!(state(&store, &case_id, "FollowedUp"), "Completed");
@@ -167,4 +179,20 @@ fn a_timer_without_a_system_permit_is_denied_and_stays_armed() {
         "{pass:?}"
     );
     assert_eq!(state(&store, &case_id, "UnpermittedTimer"), "Available");
+}
+
+#[test]
+fn one_failing_timer_does_not_block_its_sibling() {
+    let (runtime, store, org, case_id, at) = started();
+    *store.cases.fail_saves.lock().unwrap() = 1;
+    let pass = runtime
+        .fire_due_timers_on(&store, org, "RefundDesk", &case_id, at + Duration::minutes(61))
+        .expect("the pass runs");
+    assert_eq!(pass.failed.len(), 1, "{pass:?}");
+    assert!(pass.failed[0].1.contains("injected save failure"), "{pass:?}");
+    assert_eq!(pass.fired.len(), 1, "the sibling still fires: {pass:?}");
+    assert!(!pass.conflicted);
+    // The failed one stays armed for the next poll.
+    let failed = &pass.failed[0].0;
+    assert_eq!(state(&store, &case_id, failed), "Available");
 }

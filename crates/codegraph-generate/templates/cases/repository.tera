@@ -29,6 +29,8 @@ pub struct PgCaseRepository {
     /// The event delivery a save applies (issue #876): its ledger row and
     /// version marker are written inside the save transaction.
     consumption: Option<super::events::CaseConsumption>,
+    /// The timer-due index the save refreshes (issue #878).
+    timer_index: Option<std::sync::Arc<super::timers::TimerIndex>>,
 }
 
 fn backend(what: &str, error: impl std::fmt::Display) -> RepoError {
@@ -52,7 +54,15 @@ impl PgCaseRepository {
             stamp: None,
             dispatch: None,
             consumption: None,
+            timer_index: None,
         }
+    }
+
+    /// The same store, refreshing the instance's timer-due row inside every
+    /// save transaction (issue #878 — the timer worker reads only that row).
+    pub fn with_timer_index(mut self, index: std::sync::Arc<super::timers::TimerIndex>) -> Self {
+        self.timer_index = Some(index);
+        self
     }
 
     /// The same store, stamping the history rows its saves append with the
@@ -285,6 +295,11 @@ impl CaseRepository for PgCaseRepository {
             .map_err(|error| backend("case emissions", error))?;
             if let Some(consumption) = &self.consumption {
                 super::events::record_consumption(&mut tx, id, consumption)?;
+            }
+            if let Some(index) = &self.timer_index {
+                index
+                    .refresh(&mut tx, id, self.organization_id, case)
+                    .map_err(|error| backend("case timers", error))?;
             }
             if let Some(buffer) = &self.dispatch {
                 super::outbox::insert_dispatches(

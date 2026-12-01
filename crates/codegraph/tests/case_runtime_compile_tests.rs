@@ -146,7 +146,7 @@ async fn emit_cases(root: &Path) -> PathBuf {
 /// Synthesize a timer-bearing `RefundDesk` in the scratch copy (issue
 /// #878): `.cmmn` has no timer syntax upstream, so the fixture carries no
 /// timer listener. Adds `FollowUpTimer` + `UnpermittedTimer` (PT1H, children
-/// of the case plan) and the `FollowedUp` milestone on
+/// of the case plan, plus a permitted `SecondTimer`) and the `FollowedUp` milestone on
 /// `FollowUpTimer.occur` to the lowered definition, the two listeners to the
 /// emitted `TIMERS` table, and — exactly as the generator emits it for a
 /// collected timer (`cases::cedar`, pinned in-crate) — the System
@@ -165,6 +165,7 @@ fn synthesize_timers(cases: &Path) {
     };
     plan["plan_items"]["FollowUpTimer"] = timer("FollowUpTimer");
     plan["plan_items"]["UnpermittedTimer"] = timer("UnpermittedTimer");
+    plan["plan_items"]["SecondTimer"] = timer("SecondTimer");
     plan["plan_items"]["FollowedUp"] = serde_json::json!({
         "id": "FollowedUp", "name": "FollowedUp", "kind": {"Milestone": {}},
         "entry_criteria": [{"id": "crit_FollowedUp_entry_0", "sentry_ref": "sentry_FollowedUp_entry_0"}],
@@ -178,7 +179,12 @@ fn synthesize_timers(cases: &Path) {
     let children = plan["plan_items"]["RefundDesk_plan"]["kind"]["Stage"]["children"]
         .as_array_mut()
         .expect("the case plan stage lists its children");
-    for child in ["FollowUpTimer", "UnpermittedTimer", "FollowedUp"] {
+    for child in [
+        "FollowUpTimer",
+        "UnpermittedTimer",
+        "SecondTimer",
+        "FollowedUp",
+    ] {
         children.push(serde_json::Value::String(child.to_string()));
     }
     std::fs::write(&path, serde_json::to_string(&definition).unwrap()).unwrap();
@@ -195,7 +201,7 @@ fn synthesize_timers(cases: &Path) {
         text.replace(
             empty,
             "pub const TIMERS: &[(&str, &str)] = &[\n    (\"RefundDesk\", \"FollowUpTimer\"),\n    \
-             (\"RefundDesk\", \"UnpermittedTimer\"),\n];",
+             (\"RefundDesk\", \"UnpermittedTimer\"),\n    (\"RefundDesk\", \"SecondTimer\"),\n];",
         ),
     )
     .unwrap();
@@ -204,7 +210,9 @@ fn synthesize_timers(cases: &Path) {
     let mut text = std::fs::read_to_string(&policies).unwrap();
     text.push_str(
         "\npermit(principal == Cases::System::\"case-runtime\", action == \
-         Cases::Action::\"timer_fired\", resource == Cases::Task::\"RefundDesk/FollowUpTimer\");\n",
+         Cases::Action::\"timer_fired\", resource == Cases::Task::\"RefundDesk/FollowUpTimer\");\n\
+         permit(principal == Cases::System::\"case-runtime\", action == \
+         Cases::Action::\"timer_fired\", resource == Cases::Task::\"RefundDesk/SecondTimer\");\n",
     );
     std::fs::write(&policies, text).unwrap();
 }
@@ -531,6 +539,7 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "a_timer_is_not_fired_before_its_deadline ... ok",
         "a_due_timer_fires_as_the_system_principal_and_cascades ... ok",
         "a_timer_without_a_system_permit_is_denied_and_stays_armed ... ok",
+        "one_failing_timer_does_not_block_its_sibling ... ok",
     ] {
         assert!(stdout.contains(test), "`{test}` must run:\n{stdout}");
     }

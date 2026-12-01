@@ -134,7 +134,9 @@ mod tests {
         assert!(module.contains("(\"Desk\", \"Reminder\"),"));
         assert!(module.contains("SystemAction::TimerFired"));
         let migration = case_timers_migration(&tera, &timers).unwrap().unwrap();
-        assert!(migration.contains("platform.case_timer_candidates"));
+        assert!(migration.contains("platform.claim_case_timers"));
+        assert!(migration.contains("FOR UPDATE SKIP LOCKED"));
+        assert!(migration.contains("ix_case_timer_due_next"));
         assert!(migration.contains("SECURITY DEFINER"));
         assert!(migration.contains("FROM PUBLIC"));
         assert!(case_timers_migration(&tera, &[]).unwrap().is_none());
