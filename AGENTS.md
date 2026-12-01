@@ -3350,6 +3350,135 @@ plane: no owned case ⇒ none of it is emitted (pinned by
   `70 + index` with no collision check against hand-authored contracts or a
   case count past 19 (the `80_`/`90_` hand-authored precedent).
 
+### Case lifecycle + events (issue #876, epic #872 C4)
+
+A case reacts to the domain instead of polling it, and publishes what it
+achieves. Planned by `codegraph-generate/src/cases/events.rs`
+(`plan_case_events`), rendered into `src/cases/events.rs`
+(`templates/cases/events.tera` + `events/consumer.tera`) — always emitted
+with the case plane, its tables empty when nothing applies.
+
+- **Aggregate triggers.** Every aggregate a case-file item holds BY
+  IDENTITY (`CaseFileDesignNode::by_identity`, CM2; class → schema through
+  `schema_title_for_class`) gets ONE pre-rendered block in its command
+  plane's shared update body (`CommandContext.case_trigger`,
+  `render_trigger_block`, slotted before the producer publish block and the
+  commit in `templates/ddd/command_update.tera`). The CRUD `PUT` and every
+  machine-transition service op route through that body, so both fire.
+  **Only `update` triggers**: create, delete and the domains.toml
+  `workflow_action` transitions (`workflow_service.transition`) do not. The
+  block runs the emitted `cases::events::aggregate_change_sql` — a
+  `pgmq.send('case_runtime_events', jsonb_build_object(…))` carrying the
+  aggregate type, id, tenant and version (the row's `updated_at`, read in
+  the same transaction) and NO payload — so the message commits with the
+  write (the outbox, at-least-once). A state-observed machine transition is
+  lowered UPSTREAM to a case-file `update` on-part plus the FEEL state test
+  (pherolang#452), so the update IS the transition. Gating: monolith only
+  (the case plane); SeaORM only — a cornucopia monolith prints a named
+  WARN instead; an entity no case holds renders byte-identical.
+- **The consumer** (`CaseRuntime::drain_case_events`, spawned by
+  `cases::events::spawn` from `server.rs`): `pgmq.read` (with `read_ct`),
+  then per message: RE-READ the aggregate row under the message tenant's
+  #169 scoped session (`to_jsonb` of the row; soft-deleted or invisible =
+  nothing to apply — the payload is never trusted), find the ACTIVE
+  instances whose case-file item holds the id (`case_file_item.value` = the
+  id or `value->>'id'`; suspended/completed/terminated/closed cases are not
+  updated), and apply `CaseFileUpdate` with the row's STORED features under
+  their model names — the column through the DTO plane's `resolve_field`
+  (`stored_feature_columns`: a scalar `refers vendor` reads `vendor_id`
+  back as `vendor`, a `…Code` codelist its `status_code` column back as
+  `statusCode`; collections, contained VOs, composite/media wrappers are
+  not copied) — plus `id`. Applied as the SYSTEM session: history rows
+  carry the actor `system:event:<Aggregate>`; the ONE system-session call
+  site is `cases::events::apply_as_system`, which asks the Cedar case gate
+  FIRST (`authz::authorize_system(SystemAction::CaseFileUpdate, case,
+  item)`, #877 — the System principal's enumerated permit covers exactly
+  the by-identity items the consumer observes). A denial applies nothing
+  and dead-letters the message with the reason (a denial beside a
+  transient failure rides the attempt budget instead).
+- **Exactly-once effect.** The delivery's ledger row `(msg_id,
+  case_runtime_events:<instance>)` (`platform.event_consumption`) and the
+  item's version marker (`platform.case_file_version`, a guarded
+  `ON CONFLICT … WHERE version < EXCLUDED.version`) are written by
+  `record_consumption` INSIDE the case save (`PgCaseRepository::
+  with_consumption`), so a delivery is consumed exactly when its update
+  commits; a duplicate or an older version refuses the save
+  (`ALREADY_CONSUMED` / `STALE_VERSION`) and counts as unchanged. A
+  pre-check skips consumed deliveries and messages/rows not newer than the
+  marker; an unchanged value is skipped — a replay or out-of-order
+  delivery changes nothing. A message is deleted (`pgmq.delete($1::text,
+  $2::bigint)`, #825) only once every target is handled. **Dead letters**
+  (`case_runtime_events_dlq`, the #611 `_dlq` metadata shape, send + delete
+  in ONE transaction): at once for a message that can never succeed
+  (unreadable, a nil organization, an unobserved aggregate), and once
+  `read_ct` reaches `CASE_EVENTS_MAX_ATTEMPTS` (default 5) for a transient
+  failure. The ledger's own rows are swept past
+  `CASE_EVENTS_LEDGER_RETENTION_DAYS` (default 30) every poll.
+- **Emissions.** `PgCaseRepository::save` calls
+  `events::publish_emissions` inside its transaction after the projection
+  refresh: the history the save appends (from `expected_sequence`) is
+  scanned for `PlanItemOccurred` (a milestone `emits`) and `CaseCompleted`
+  (the case `emits`), and each event is `pgmq.send`-ed to every queue of the
+  ingested `.evt` channels publishing it (`events_{channel}`), else to the
+  case plane's own `case_emissions` queue (a generation WARN names it). The
+  envelope is the native events-plane shape (or CloudEvents 1.0 under
+  `event_envelope = "cloudevents"`, with a deterministic
+  `<instance>:<sequence>:<event>` id) plus `emission: "outbox"` (the EV3
+  contract) and the case identity; the payload is the case-file snapshot.
+- **Migration** `024100_case_events.sql` (`case_events_migration`, emitted
+  only when a case observes an aggregate or emits; `024000_case_runtime.sql`
+  stays byte-stable so an applied app never hits checksum drift). It
+  RAISEs, by name, when pgmq is missing; creates the trigger queue, its
+  DLQ and every emission queue (the `.evt` channel queues too, so an
+  emission never targets a missing queue); the ledger + version-marker
+  tables (marker under tenant RLS); the two `case_file_item` lookup
+  expression indexes; and `app_user` grants of SELECT/INSERT/UPDATE/DELETE
+  on those queues only (the serving role is producer AND consumer — the
+  drain runs on the app's connection — so it needs send, read and delete,
+  but never TRUNCATE/REFERENCES/TRIGGER). A **sqlite** target with case
+  events is a named run-path refusal (no pgmq). The internal queue names
+  cannot collide with a domain or channel: the events plane only creates
+  `events_*` queues.
+- **Upstream gaps, named, never lowered here**: a bare `.evt` event
+  on-part (a `CaseDef.subscriptions` entry — phero-backend-cmmn
+  `GenerateError::EventOnPart`; the engine has no event on-part) and a
+  machine-transition / domain-event on-part that is not state-observed
+  (`GenerateError::LifecycleOnPart`). Both already fail the ingest's
+  lowering (hard `Error::DddModel`); `ValidationPass::check_case_events`
+  (check `case_events`, Error) refuses them again for a stale or hand-built
+  graph. NOT expressible upstream at all (no IR on-part, so nothing to
+  refuse): a repository-SAVE on-part distinct from a case-file update, and
+  an entity-create → case-start trigger ("raising a ticket starts the
+  case").
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::events`
+  (planner KATs: both refusals, the fallback queue, the `resolve_field`
+  projection incl. `statusCode`/`vendor`) · `cargo test -p codegraph
+  --test case_events_tests` (node-free: the trigger inside the update
+  transaction with no payload, only held aggregates carry it, the tables,
+  channel resolution + queue creation with `.evt` ingested, the new band
+  vs the byte-stable runtime band, the sqlite refusal, both upstream gaps
+  as named run errors) · `--test case_runtime_compile_tests` (the #551 pin:
+  `events.rs` compiles and its pure surface runs) · `--test
+  case_events_runtime_tests -- --ignored` (live, CI `test-ops-integration`
+  + `just ops-case-events`; the drive is
+  `fixtures/case_runtime/events_drain.rs`: a real ticket row updated in one
+  app_user transaction with the emitted trigger statement → re-read →
+  `TicketSettled` occurs → `TicketResolved` in the outbox; a terminated
+  case untouched; replay, out-of-order and ledger redelivery change
+  nothing; poison and the attempt budget dead-letter) · the command-plane
+  block compiles in the whole app through
+  `service_ops_compile_gate::generated_app_with_case_executors_compiles`.
+- **Deferred**: event payload bindings for case emissions (the snapshot is
+  v1); `.evt` subscriptions → consumers (upstream EventOnPart); triggers on
+  create/delete/`workflow_action` and in the cornucopia command plane;
+  updates to a suspended case (skipped, not queued for resume); an
+  entity-declared `version` column as the guard (codegraph emits none —
+  `updated_at` is the version; a table without it has no guard and relies
+  on the ledger + equal-value skip); multi-valued by-identity items (the
+  lookup matches single values); doctor parity for the pgmq requirement
+  (doctor holds no graph — the migration RAISE and the run-path sqlite
+  refusal are the checks).
+
 ### Cedar case authorization (issue #877, epic #872 C5)
 
 The case gate (`cases::authz::authorize`, the B2 seam) is now evaluated by

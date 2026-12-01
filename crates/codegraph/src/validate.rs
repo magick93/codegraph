@@ -166,8 +166,37 @@ impl ValidationPass {
         issues.extend(r24);
         issues.extend(r25);
         issues.extend(Self::check_case_executors(db, config, &options).await);
+        issues.extend(Self::check_case_events(db, config, &options).await);
         issues.extend(Self::check_case_authorization(db, &options).await);
         issues
+    }
+
+    /// Case lifecycle + events (issue #876, epic #872 C4): the upstream gaps
+    /// the case plane refuses by NAME — a bare `.evt` event on-part (a case
+    /// subscription) and a lifecycle on-part beyond a state-observed machine
+    /// transition. The reference lowering already rejects both at ingest;
+    /// this covers a stale or hand-built graph. Monolith-only, like the
+    /// case plane.
+    async fn check_case_events(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+        options: &ValidationOptions,
+    ) -> Vec<ValidationIssue> {
+        if options.workers_topology {
+            return Vec::new();
+        }
+        let Ok(refusals) = codegraph_generate::cases::case_event_refusals(db, config).await else {
+            return Vec::new();
+        };
+        refusals
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(case events)".to_string(),
+                check: "case_events",
+                message,
+            })
+            .collect()
     }
 
     /// Case authorization (issue #877, epic #872 C5): the cases' actor

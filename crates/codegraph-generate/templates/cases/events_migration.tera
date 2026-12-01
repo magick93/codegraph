@@ -1,0 +1,90 @@
+-- Case lifecycle + events (issue #876, epic #872 C4). Its own band after
+-- `024000_case_runtime.sql` (which stays byte-stable, so an app that
+-- already applied it never hits the boot runner's checksum drift).
+-- Emitted only when a case observes an aggregate or publishes an emission.
+-- Idempotent.
+--
+-- pgmq is REQUIRED here: the aggregate triggers enqueue inside the command
+-- transaction and the case store publishes inside its save — without the
+-- queues every such write would fail at runtime, so a missing pgmq fails
+-- the migration now, by name.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'pgmq') THEN
+        RAISE EXCEPTION 'case events (issue #876): pgmq is not installed — the case plane''s aggregate triggers and emissions need it (install the pgmq extension; the generated 0003_pgmq_setup.sql does)';
+    END IF;
+END $$;
+
+-- The consumer idempotency ledger, keyed on (pgmq msg_id,
+-- `{{ events_queue }}:<instance>`): the row is written INSIDE the case save
+-- that applies the delivery, so a crash can never record a delivery whose
+-- update did not commit. The #612 table — created here too, so the case
+-- plane does not depend on the `event_idempotency` feature. System surface
+-- (no tenant RLS); the consumer sweeps its own rows past retention.
+CREATE TABLE IF NOT EXISTS platform.event_consumption (
+    msg_id BIGINT NOT NULL,
+    consumer TEXT NOT NULL,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (msg_id, consumer)
+);
+CREATE INDEX IF NOT EXISTS ix_event_consumption_processed
+    ON platform.event_consumption (processed_at);
+
+-- The monotonic guard: the newest aggregate version (its `updated_at`)
+-- applied to each case-file item, written in the same save. A delivery
+-- carrying an older version is skipped — no stale overwrite, no
+-- out-of-order regression.
+CREATE TABLE IF NOT EXISTS platform.case_file_version (
+    instance_id UUID NOT NULL REFERENCES platform.case_instance(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL,
+    version TIMESTAMPTZ NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (instance_id, item_id)
+);
+ALTER TABLE platform.case_file_version ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation_case_file_version ON platform.case_file_version;
+CREATE POLICY tenant_isolation_case_file_version ON platform.case_file_version
+    USING (EXISTS (
+        SELECT 1 FROM platform.case_instance i
+        WHERE i.id = instance_id AND i.tenant_id = public.get_current_org_id()
+    ))
+    WITH CHECK (EXISTS (
+        SELECT 1 FROM platform.case_instance i
+        WHERE i.id = instance_id AND i.tenant_id = public.get_current_org_id()
+    ));
+
+-- The consumer's target lookup: case-file items holding an aggregate id
+-- (the value itself, or its `id` member).
+CREATE INDEX IF NOT EXISTS ix_case_file_item_ref_id
+    ON platform.case_file_item (definition_id, (value ->> 'id'));
+CREATE INDEX IF NOT EXISTS ix_case_file_item_ref_value
+    ON platform.case_file_item (definition_id, (value #>> '{}'));
+
+-- The queues. `{{ events_queue }}` (the aggregate triggers) and its DLQ
+-- are the case plane's own names: the events plane only ever creates
+-- `events_*` queues, so they cannot collide. The emission queues are the
+-- `.evt` channel queues the case emissions publish to (re-created
+-- idempotently here, so an emission never targets a missing queue) or the
+-- case plane's own fallback queue.
+SELECT pgmq.create('{{ events_queue }}');
+SELECT pgmq.create('{{ dlq }}');
+{% for queue in emission_queues %}SELECT pgmq.create('{{ queue }}');
+{% endfor %}
+-- The serving role is BOTH the producer (the command transaction, the case
+-- save) and the consumer (the drain runs on the app's own connection), so
+-- it needs send (INSERT + the RETURNING SELECT), read (UPDATE of the
+-- visibility timeout) and delete — every DML right, but not TRUNCATE,
+-- REFERENCES or TRIGGER. A serial-keyed queue (the functional stand-in)
+-- draws msg_id from a sequence.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
+        GRANT USAGE ON SCHEMA pgmq TO app_user;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE pgmq.q_{{ events_queue }} TO app_user;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE pgmq.q_{{ dlq }} TO app_user;
+{% for queue in emission_queues %}        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE pgmq.q_{{ queue }} TO app_user;
+{% endfor %}        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA pgmq TO app_user;
+        GRANT SELECT, INSERT, DELETE ON platform.event_consumption TO app_user;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_file_version TO app_user;
+    END IF;
+END $$;

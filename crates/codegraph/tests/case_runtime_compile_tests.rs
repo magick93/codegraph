@@ -156,7 +156,8 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
     // Every emitted module of the case plane, verbatim: the runtime, the
     // Postgres store, the API (issue #874 — authz, store seam, routes) and
     // the executor plane (issue #875 — executor, dispatcher, outbox,
-    // decisions), except `operations.rs`, the one app-side seam (it calls
+    // decisions) and the events plane (issue #876 — triggers consumer,
+    // emissions), except `operations.rs`, the one app-side seam (it calls
     // the whole app's `{op}_exec` handlers), which the scratch crate stubs.
     for module in [
         "mod.rs",
@@ -172,6 +173,7 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         "dispatch.rs",
         "outbox.rs",
         "decisions.rs",
+        "events.rs",
     ] {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
@@ -299,6 +301,7 @@ pub struct ApiKeyInfo {
     )
     .unwrap();
     std::fs::write(root.path().join("tests/case_api.rs"), CASE_API_TEST).unwrap();
+    std::fs::write(root.path().join("tests/case_events.rs"), CASE_EVENTS_TEST).unwrap();
     // The Cedar case gate over the real engine (issue #877): every denied
     // path and its admitted twin.
     std::fs::copy(
@@ -435,6 +438,7 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "a_session_without_the_capability_is_forbidden ... ok",
         "a_conditional_grant_is_evaluated_over_the_start_case_file ... ok",
         "the_start_body_seeds_the_case_file_and_discretionary_items_plan ... ok",
+        "the_trigger_message_and_the_case_file_value ... ok",
         // The Cedar plane (issue #877), evaluated by the real engine.
         "the_embedded_policy_set_parses_and_carries_both_layers ... ok",
         "an_unheld_capability_is_denied ... ok",
@@ -815,5 +819,63 @@ fn a_history_that_moved_after_the_decision_answers_409() {
     }));
     let raced = item_action_on(&ctx, "CommercialLoan", id, "VerifyBorrower", "start").unwrap_err();
     assert_eq!(raced.status, StatusCode::CONFLICT, "{}", raced.message);
+}
+"##;
+
+/// The case events plane (issue #876): the trigger statement the command
+/// plane runs, the case-file value the consumer applies, and the emitted
+/// trigger/emission tables.
+const CASE_EVENTS_TEST: &str = r##"//! Issue #876: the emitted events plane's pure surface.
+
+use case_runtime_plane::cases::events::{
+    aggregate_change_sql, case_file_value, AggregateChange, EMISSIONS, EVENTS_QUEUE, TRIGGERS,
+};
+use uuid::Uuid;
+
+#[test]
+fn the_trigger_message_and_the_case_file_value() {
+    let id = Uuid::new_v4();
+    let org = Uuid::new_v4();
+    let sql = aggregate_change_sql("Ticket", id, org);
+    assert!(sql.starts_with(&format!("SELECT pgmq.send('{EVENTS_QUEUE}', jsonb_build_object(")), "{sql}");
+    assert!(sql.contains(&format!("'id', '{id}', 'tenant_id', '{org}'")), "{sql}");
+    assert!(sql.contains("to_jsonb(t) -> 'updated_at' FROM \"support\".\"ticket\" t"), "{sql}");
+    assert!(!sql.contains("'value'"), "identity + version only: {sql}");
+    let change: AggregateChange = serde_json::from_value(serde_json::json!({
+        "aggregate": "Ticket", "id": id, "tenant_id": org,
+        "version": "2026-11-30T20:24:42.765123+00:00"
+    }))
+    .expect("the message parses");
+    assert!(change.version.is_some());
+    let ticket = TRIGGERS.iter().find(|t| t.aggregate == "Ticket").expect("Ticket observed");
+    assert!(ticket.items.iter().any(|i| i.case == "RefundDesk" && i.item == "ticket"));
+    let row = serde_json::json!({
+        "id": id, "ticket_no": "T-1", "refund_cents": 5, "state": "Resolved",
+        "assignee_id": "u-1", "platform_organization_id": org, "deleted_at": null
+    });
+    let file = case_file_value(ticket, &row, id);
+    assert_eq!(file["ticketNo"], "T-1");
+    assert_eq!(file["refundCents"], 5);
+    assert_eq!(file["state"], "Resolved");
+    assert_eq!(file["assignee"], "u-1");
+    assert_eq!(file["id"], id.to_string());
+    assert!(file.get("platform_organization_id").is_none(), "only stored features");
+    // The Cedar case gate (#877) admits the System principal's
+    // case-file update on EVERY item the consumer observes (otherwise its
+    // deliveries would dead-letter), and denies an item no design holds by
+    // identity — the denial `apply_as_system` dead-letters.
+    use case_runtime_plane::cases::authz::{authorize_system, SystemAction};
+    for trigger in TRIGGERS {
+        for item in trigger.items {
+            authorize_system(SystemAction::CaseFileUpdate, item.case, item.item)
+                .unwrap_or_else(|e| panic!("{}.{} must be admitted: {e}", item.case, item.item));
+        }
+    }
+    let denied = authorize_system(SystemAction::CaseFileUpdate, "RefundDesk", "requested_cents")
+        .expect_err("a by-value item is not the System principal's to update");
+    assert!(denied.contains("case_file_update"), "{denied}");
+    assert!(EMISSIONS.iter().any(|e| e.case == "RefundDesk"
+        && e.milestone == Some("RefundSettled")
+        && e.event == "RefundApproved"));
 }
 "##;
