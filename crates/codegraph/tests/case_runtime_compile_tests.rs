@@ -141,7 +141,25 @@ async fn emit_cases(root: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// One driver run on a 64 MiB-stack thread with its own runtime: two
+/// `driver::run` futures in one test future exceed the default stack.
 async fn run_driver(root: &Path, output: &Path) {
+    let (root, output) = (root.to_path_buf(), output.to_path_buf());
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(drive(&root, &output))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn drive(root: &Path, output: &Path) {
     let mox_files = vec![root.join("lending.mox"), root.join("support.mox")];
     // Cases arrive only inside their owning design (pherolang CM1, issue
     // #872 B1): the `.ddd` files carry `case "…";` members.

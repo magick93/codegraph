@@ -129,8 +129,26 @@ fn hook_path(output: &Path) -> PathBuf {
     output.join("src/cases/migrations/commercial_loan_1_0_0_2_0_0.rs")
 }
 
-#[tokio::test]
-async fn a_breaking_change_needs_a_major_bump_and_a_declared_migration() {
+/// Four driver runs in one future exceed the 2 MiB test-thread stack (each
+/// `driver::run` future is large), so the test drives them on a thread with
+/// a 64 MiB stack.
+#[test]
+fn a_breaking_change_needs_a_major_bump_and_a_declared_migration() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(breaking_change_flow())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn breaking_change_flow() {
     let root = tempfile::tempdir().unwrap();
     fixture(root.path());
     let output = root.path().join("out");
