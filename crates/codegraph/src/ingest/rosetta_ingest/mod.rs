@@ -246,9 +246,10 @@ pub async fn ingest_rosetta_files(
 
     // `Resolution.files` = builtin files first, then user files in
     // submission order. Builtins contribute to the name universes but are
-    // never bridged.
-    let builtin_count = phero_rune_resolve::builtin_files().len();
-    let user_files = resolution.files.get(builtin_count..).unwrap_or(&[]);
+    // never bridged. (`user_files()` slices them off without re-parsing the
+    // builtin models, which recurses deeply enough to overflow a 2 MiB
+    // async worker stack.)
+    let user_files = resolution.user_files();
 
     let mut state = RosettaBridgeState::new(stats);
     let universe = scan_elements(
@@ -317,9 +318,16 @@ fn compile_rosetta_workspace(
         } else {
             "rosetta workspace".to_string()
         };
+        // A file that fails to parse blocks resolution, so an absent
+        // resolution means the errors are syntax errors.
+        let stage = if workspace.resolution.is_some() {
+            "resolution"
+        } else {
+            "syntax"
+        };
         return Err(Error::RosettaModel {
             file,
-            reason: workspace.errors.join("; "),
+            reason: format!("{stage} errors: {}", workspace.errors.join("; ")),
         });
     }
     match workspace.resolution {

@@ -383,10 +383,12 @@ async fn a_nested_child_entity_operation_is_a_named_refusal() {
 
 /// The VERBATIM upstream `raiseRefund` binds `Ticket` through its
 /// `RaiseRefund` capability — the case's own `.actor` policy reaches the
-/// graph since #874 — but it is abstract, so its route is a 501 seam: a
-/// named refusal (why the generation copy makes it a `save` delegation).
+/// graph since #874 — but its statement body (pherolang#465) loads by a
+/// parameter (`self.findById(ticketNo)`), outside the #662 lowering subset:
+/// a named pre-generation refusal (why the generation copy makes it a
+/// `save` delegation).
 #[tokio::test]
-async fn the_verbatim_abstract_operation_is_a_named_seam_refusal() {
+async fn the_verbatim_bodied_operation_is_a_named_refusal() {
     let root = patched_fixture();
     let ddd = root.path().join("support.ddd");
     let source = read(&ddd).replace(
@@ -395,9 +397,10 @@ async fn the_verbatim_abstract_operation_is_a_named_seam_refusal() {
     );
     std::fs::write(&ddd, source).unwrap();
     let refusals = refusals(root.path()).await;
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(!refusals.is_empty(), "{refusals:?}");
     assert!(
-        refusals[0].contains("operation `TicketService.raiseRefund` has no executable lowering"),
+        refusals.iter().any(|refusal| refusal
+            .contains("service op `raiseRefund` of service `TicketService`: the statement body uses `self.findById(ticketNo)`")),
         "{refusals:?}"
     );
 }

@@ -409,7 +409,7 @@ fn resolve_does_not_typecheck_expressions() {
     // `amount + "x"` and `name > 5` produce nothing at all.
     assert_eq!(described.len(), 1, "diagnostics: {described:?}");
     let d = &resolution.diagnostics[0];
-    assert_eq!(d.code, "E0101");
+    assert_eq!(d.code, "E0520");
     assert!(is_error(&d.severity), "{:?}", d.severity);
     assert!(
         d.message.contains("unknown symbol 'bogus'"),
@@ -482,14 +482,14 @@ fn canonical_json_embds_expressions_losslessly() {
     assert!(embedded.contains(r#""kind":"String""#), "{embedded}");
 
     // Diagnostics ride along next to the (unchecked) expressions.
-    // Characterization: expression-head E0101s are pushed WITHOUT a span
+    // Characterization: expression-head E0520s (E0101 before the pherolang Rune registry) are pushed WITHOUT a span
     // (sigil-resolve lib.rs resolve_head), so canonical_json renders
     // "span": null / "location": null — the bridge cannot point at the
     // offending expression head from resolution output alone; only file +
     // model path identify it.
     let diags = canonical["diagnostics"].as_array().unwrap();
     assert_eq!(diags.len(), 1, "{diags:?}");
-    assert_eq!(diags[0]["code"], "E0101");
+    assert_eq!(diags[0]["code"], "E0520");
     assert_eq!(diags[0]["severity"], "error");
     assert_eq!(diags[0]["file"], ILLTYPED_MODEL_NAME);
     assert!(

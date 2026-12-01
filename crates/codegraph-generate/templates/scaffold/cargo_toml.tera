@@ -85,8 +85,8 @@ postgres = { version = "0.19", features = ["with-chrono-0_4", "with-uuid-1", "wi
 cedar-policy = "~4.15"{% if has_case_decisions %}
 # Case decision tasks (issue #875): the embedded `.dmn` models evaluate
 # through pherolang's DecisionEngine over the dsntk fork it pins.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "4168a7aaefde548e2fc3da9ef737f6f607a2fe27" }{% endif %}{% endif %}
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "04dad982e767f42519e7c53648cd6f829994c583" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "04dad982e767f42519e7c53648cd6f829994c583" }{% endif %}{% endif %}
 garde = { version = "0.22", features = ["derive", "regex"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 jsonwebtoken = "9"

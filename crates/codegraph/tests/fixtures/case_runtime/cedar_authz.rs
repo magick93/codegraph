@@ -26,6 +26,7 @@ fn principal(id: &str, types: &[&str], granted: &[&str]) -> Principal {
         types: types.iter().map(|t| t.to_string()).collect(),
         granted: granted.iter().map(|c| c.to_string()).collect(),
         bypass: false,
+        session_kind: "human".to_string(),
     }
 }
 

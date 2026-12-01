@@ -23,6 +23,9 @@ case RefundDesk {
     // publishes the ticket's resolution (CM4).
     requires: RaiseRefund;
     emits TicketResolved;
+    // Raising a ticket starts the desk (pherolang#463): the host starts an
+    // instance when a ticket is created and seeds the case file with it.
+    start on ticket.create;
     roles {
         role triage as Agent;
         role finance as Finance;
@@ -52,6 +55,9 @@ case RefundDesk {
         /// designed service operation.
         service AssessRefund {
             execute support.TicketService.raiseRefund;
+            // The ticket number reads off the ticket; the amount is the
+            // requested one (pherolang#467).
+            inputs { ticket cents = requested_cents }
             entry on ReviewTicket.complete when (decision == null);
             required;
         }

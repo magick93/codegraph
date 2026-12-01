@@ -11,7 +11,7 @@ segment Section2
 
 metaType Calculation number
 
-schema FpMLSchema FpML <"the FpML wire schema">
+schema FpMLSchema XML <"the FpML wire schema">
 
 enum OrderStatus:
 	NEW

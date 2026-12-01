@@ -68,7 +68,9 @@
             "children": [
               "CreditAssessment",
               "ScoreApplication",
-              "AssessmentComplete"
+              "AssessmentComplete",
+              "AssessmentSla",
+              "EscalateAssessment"
             ],
             "auto_complete": false
           }
@@ -94,6 +96,20 @@
             "sentry_ref": "sentry_AssessmentComplete_entry_0"
           }
         ],
+        "exit_criteria": [],
+        "control": null
+      },
+      "AssessmentSla": {
+        "id": "AssessmentSla",
+        "name": "AssessmentSla",
+        "kind": {
+          "EventListener": {
+            "Timer": {
+              "duration_iso": "PT72H"
+            }
+          }
+        },
+        "entry_criteria": [],
         "exit_criteria": [],
         "control": null
       },
@@ -138,6 +154,26 @@
         ],
         "control": null
       },
+      "EscalateAssessment": {
+        "id": "EscalateAssessment",
+        "name": "EscalateAssessment",
+        "kind": {
+          "Task": {
+            "task_type": "User",
+            "required_role": "relationship_manager",
+            "planning_mode": "None",
+            "composition": null
+          }
+        },
+        "entry_criteria": [
+          {
+            "id": "crit_EscalateAssessment_entry_0",
+            "sentry_ref": "sentry_EscalateAssessment_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "control": null
+      },
       "Intake": {
         "id": "Intake",
         "name": "Intake",
@@ -166,7 +202,20 @@
               "Process": {
                 "process_ref": "lending.CreditAssessmentService.assess",
                 "is_blocking": true,
-                "mappings": []
+                "mappings": [
+                  {
+                    "direction": "Input",
+                    "parameter": "statements",
+                    "case_file_item": "financials",
+                    "transformation": null
+                  },
+                  {
+                    "direction": "Input",
+                    "parameter": "borrower",
+                    "case_file_item": "borrower",
+                    "transformation": null
+                  }
+                ]
               }
             }
           }
@@ -263,6 +312,18 @@
           {
             "PlanItem": {
               "source": "AssessmentComplete",
+              "event": "Occur"
+            }
+          }
+        ],
+        "if_part": null
+      },
+      "sentry_EscalateAssessment_entry_0": {
+        "id": "sentry_EscalateAssessment_entry_0",
+        "on_parts": [
+          {
+            "PlanItem": {
+              "source": "AssessmentSla",
               "event": "Occur"
             }
           }

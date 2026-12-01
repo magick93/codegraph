@@ -142,6 +142,10 @@ pub struct Principal {
     pub granted: Vec<String>,
     /// `api_key_mode = "bypass"` and an API-key session.
     pub bypass: bool,
+    /// The session kind the actor policy's session-kind grants test
+    /// (`context.sessionKind`, pherolang#469): `"agent"` for an API-key
+    /// session, `"human"` otherwise.
+    pub session_kind: String,
 }
 
 /// The principal of an authenticated session.
@@ -157,6 +161,7 @@ pub fn session_principal(info: &ApiKeyInfo) -> Principal {
         types: role_types(role).iter().map(|ty| ty.to_string()).collect(),
         granted: role_granted(role).iter().map(|c| c.to_string()).collect(),
         bypass: API_KEY_BYPASS && role == "api_key",
+        session_kind: if role == "api_key" { "agent" } else { "human" }.to_string(),
     }
 }
 
@@ -255,7 +260,7 @@ fn holds(
             uid,
             action.clone(),
             resource.clone(),
-            Context::empty(),
+            hold_context(principal, facts)?,
             &entities,
         )?;
         if verdict.is_ok() {
@@ -263,6 +268,22 @@ fn holds(
         }
     }
     Ok(false)
+}
+
+/// The context of a capability-hold request — what the upstream actor
+/// policy's conditions read: `performed`, the capabilities this principal
+/// already exercised in the instance (the per-instance `never_both`
+/// forbids, pherolang#469), and `sessionKind` (session-kind grants). A
+/// missing attribute would make those policies error, and errors deny.
+fn hold_context(principal: &Principal, facts: &CaseFacts) -> Result<Context, String> {
+    Context::from_json_value(
+        serde_json::json!({
+            "performed": facts.completed,
+            "sessionKind": principal.session_kind,
+        }),
+        None,
+    )
+    .map_err(|error| format!("context: {error}"))
 }
 
 /// FAIL CLOSED: an unknown role, or one binding no actor, is performed by
