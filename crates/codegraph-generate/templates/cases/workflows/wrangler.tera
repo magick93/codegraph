@@ -6,6 +6,14 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "{{ worker_name }}",
   "main": "src/index.ts",
+  // The CMMN engine (`../cases-core`, issue #930): built to wasm32 and bound
+  // with wasm-bindgen into `src/core/wasm/` before every deploy. Needs the
+  // `wasm32-unknown-unknown` target and `wasm-bindgen-cli` matching the
+  // crate's `wasm-bindgen` version.
+  "build": {
+    "command": "cargo build --release --target wasm32-unknown-unknown --manifest-path ../cases-core/Cargo.toml && wasm-bindgen --target web --out-dir src/core/wasm ../cases-core/target/wasm32-unknown-unknown/release/cases_core.wasm",
+    "watch_dir": "../cases-core/src"
+  },
   "compatibility_date": "2026-11-01",
   // `pg` needs the Node.js compatibility layer.
   "compatibility_flags": ["nodejs_compat"],

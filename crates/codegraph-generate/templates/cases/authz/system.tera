@@ -65,7 +65,7 @@ pub fn authorize_system(action: SystemAction, case: &str, target: &str) -> Resul
         "the case plane's System principal is not permitted to {} `{case}.{target}`",
         action.as_str()
     ))
-}
+}{% if not edge %}
 
 /// The per-instance `never_both` check for a task's launcher (issue #877):
 /// may the launcher EXERCISE the task's capabilities given what it (or any
@@ -101,4 +101,4 @@ pub async fn launcher_exercise(
     );
     let identity = sod_identity(&launcher.actor, &owners);
     Ok(authorize_exercise(&identity, &row.surface, item, &facts))
-}
+}{% endif %}

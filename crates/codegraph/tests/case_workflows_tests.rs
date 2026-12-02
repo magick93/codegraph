@@ -179,6 +179,10 @@ fn generate(preview: bool) -> (tempfile::TempDir, Result<PathBuf, String>) {
     })
 }
 
+fn wrangler_build(worker: &Path) -> String {
+    read(worker, "wrangler.jsonc")
+}
+
 fn read(output: &Path, relative: &str) -> String {
     std::fs::read_to_string(output.join(relative))
         .unwrap_or_else(|error| panic!("{relative}: {error}"))
@@ -205,6 +209,20 @@ fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
     ] {
         assert!(worker.join(file).is_file(), "{file} not emitted");
     }
+    // The engine: the `cases-core` wasm crate (#930), with the in-host Cedar
+    // gate and policies.
+    let core = output.join("workers/cases-core");
+    for file in [
+        "Cargo.toml",
+        "src/lib.rs",
+        "src/engine.rs",
+        "src/cases/authz.rs",
+        "src/cases/actor_policies.cedar",
+        "src/cases/case_policies.cedar",
+    ] {
+        assert!(core.join(file).is_file(), "cases-core {file} not emitted");
+    }
+    assert!(wrangler_build(&worker).contains("wasm32-unknown-unknown"));
     // One Workflow class per case version, its definition embedded verbatim.
     let workflows: Vec<String> = std::fs::read_dir(worker.join("src/workflows"))
         .unwrap()
@@ -322,4 +340,43 @@ fn typecheck(worker: &Path) {
         String::from_utf8_lossy(&check.stdout),
         String::from_utf8_lossy(&check.stderr)
     );
+}
+
+/// The #551 compile pin for the generated `cases-core` crate (issue #930):
+/// generate the edge fixture, run the crate's native KATs
+/// (`fixtures/case_runtime/cases_core_kat.rs`) against the real cmmn-rs
+/// engine and Cedar gate, then `cargo check` it for wasm32 — the target the
+/// cases worker loads. Needs the git dependencies and the
+/// `wasm32-unknown-unknown` target.
+#[test]
+#[ignore = "builds cmmn-rs and cedar (native + wasm32)"]
+fn generated_cases_core_compiles_and_runs() {
+    let (_root, result) = generate(true);
+    let output = result.expect("the preview run generates");
+    let core = output.join("workers/cases-core");
+    assert!(core.join("Cargo.toml").is_file(), "cases-core not emitted");
+    let tests = core.join("tests");
+    std::fs::create_dir_all(&tests).unwrap();
+    std::fs::copy(
+        fixture_dir().join("cases_core_kat.rs"),
+        tests.join("cases_core_kat.rs"),
+    )
+    .unwrap();
+    let target = std::env::temp_dir().join("case-core-compile-target");
+    let cargo = |args: &[&str]| {
+        let out = Command::new("cargo")
+            .args(args)
+            .current_dir(&core)
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+            .expect("cargo runs");
+        assert!(
+            out.status.success(),
+            "cargo {args:?} failed:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    cargo(&["test", "--quiet"]);
+    cargo(&["check", "--lib", "--target", "wasm32-unknown-unknown"]);
 }

@@ -37,7 +37,7 @@ function failure(status: number, code: string, message: string): Response {
   return json(status, { error: { code, message } });
 }
 
-/** Run an engine call on the request path; the stub engine answers 501. */
+/** Run an engine call on the request path; an engine that cannot load answers 501. */
 function guarded<T>(operation: () => T): T | Response {
   try {
     return operation();
@@ -56,12 +56,13 @@ function gate(
   item: string | null,
   principal: Principal,
   view: CaseView | null,
+  seed?: Record<string, unknown>,
 ): Response | null {
   const registered = caseVersion(caseName, version);
   if (registered === undefined) {
     return failure(404, "NOT_FOUND", `case ${caseName} version ${version} is not deployed`);
   }
-  const decision = guarded(() => core.authorize(registered.definition, verb, item, principal, view));
+  const decision = guarded(() => core.authorize(registered.definition, verb, item, principal, view, seed));
   if (decision instanceof Response) {
     return decision;
   }
@@ -85,12 +86,13 @@ async function startCase(request: Request, env: Env, principal: Principal, caseN
   if (registered === undefined) {
     return failure(404, "NOT_FOUND", `unknown case ${caseName}`);
   }
-  const denied = gate(caseName, registered.latest, "start_case", null, principal, null);
+  // The seeded case file is the record a start grant's `when` reads.
+  const body = await readBody(request);
+  const seed = (body["case_file"] ?? {}) as Record<string, unknown>;
+  const denied = gate(caseName, registered.latest, "start_case", null, principal, null, seed);
   if (denied !== null) {
     return denied;
   }
-  const body = await readBody(request);
-  const seed = (body["case_file"] ?? {}) as Record<string, unknown>;
   const instanceId = crypto.randomUUID();
   const params: CaseParams = { instanceId, principal, seed };
   const version = registered.versions[registered.latest];
