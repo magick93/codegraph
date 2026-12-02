@@ -64,6 +64,7 @@ fn column(name: &str) -> ColumnInfo {
         classification: Some(RefClassificationKind::PrimitiveWrapper),
         fk_target: None,
         check_values: vec![],
+        distinct: false,
     }
 }
 
@@ -94,9 +95,11 @@ fn engine_with_tree(parent: &str, parent_table: &str, child_field: &str) -> Mock
                 children: vec![],
                 composite_range: None,
                 consumed_fields: Vec::new(),
+                distinct: false,
             }],
             composite_range: None,
             consumed_fields: Vec::new(),
+            distinct: false,
         },
     };
     MockEngine::builder()

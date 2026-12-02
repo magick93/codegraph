@@ -95,6 +95,7 @@ fn string_prop(name: &str, required: bool) -> PropertyNode {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
     }
 }
 
@@ -133,6 +134,7 @@ fn required_array_ref_prop(name: &str, target: &str) -> PropertyNode {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
     }
 }
 
@@ -170,6 +172,7 @@ fn optional_scalar_ref_prop(name: &str, target: &str) -> PropertyNode {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
     }
 }
 
@@ -207,6 +210,7 @@ fn vo_array_prop(name: &str, target: &str) -> PropertyNode {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
     }
 }
 

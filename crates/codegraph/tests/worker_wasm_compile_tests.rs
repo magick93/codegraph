@@ -1197,6 +1197,7 @@ fn fixture_text_prop(name: &str, nullable: bool) -> codegraph_core::types::Prope
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     }
 }
@@ -1238,6 +1239,7 @@ fn fixture_ref_prop(
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     }
 }
@@ -1351,6 +1353,7 @@ fn fixture_vo_array_prop(name: &str, ref_target: &str) -> codegraph_core::types:
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     }
 }

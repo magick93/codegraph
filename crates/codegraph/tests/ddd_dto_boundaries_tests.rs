@@ -107,6 +107,7 @@ async fn ingest_book_properties(engine: &MockEngine) {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
         };
         engine
             .ingest_property("BookType", "library/BookType", &prop)
@@ -986,6 +987,7 @@ fn stored(name: &str, rust_type: &str, pg_type: &str, required: bool) -> Propert
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
     }
 }
 

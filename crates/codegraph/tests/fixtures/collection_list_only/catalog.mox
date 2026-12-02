@@ -1,0 +1,28 @@
+package catalog
+
+/// A product colour.
+enum Color {
+    Red as "red" = 0
+    Green as "green" = 1
+    Blue as "blue" = 2
+}
+
+/// A stock-keeping category.
+class CategoryType {
+    String label
+}
+
+/// A note attached to a product.
+class NoteType {
+    String body
+}
+
+/// A catalog product with every list-shaped feature kind.
+class ProductType {
+    String name
+    String[] notes
+    int[] scores
+    Color[] palette
+    refers CategoryType[] categories
+    contains NoteType[] attachments
+}

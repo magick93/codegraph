@@ -113,6 +113,14 @@ pub(crate) fn child_table_rls_context(parent: &DdlContext, child: &ChildTableDef
         // Non-media single-valued children (issue #852).
         unique_parent_fk: (child.single_row && !child.media_reference)
             .then(|| child.parent_fk_column.clone()),
+        // Distinct collection children (issue #664).
+        unique_value_index: child.unique_value_column.as_ref().map(|value| {
+            crate::db::ddl::types::UniqueValueIndex {
+                parent_fk_column: child.parent_fk_column.clone(),
+                value_column: value.clone(),
+            }
+        }),
+        distinct_array_columns: Vec::new(),
     }
 }
 

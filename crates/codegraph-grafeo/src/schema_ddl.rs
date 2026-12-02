@@ -155,7 +155,13 @@
 /// generator runs against the committed `cases.lock.json`. A cached graph
 /// persisted by a pre-#881 binary carries none, so every changed case would
 /// refuse as unclassifiable — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 23;
+///
+/// Bumped to 24 for collection kinds (issue #664): a many-valued `.mox`
+/// property carries its `collection` (`unique_list` / `set`). The cache
+/// inputs hash covers the model files, not the codegraph rev, so a warm
+/// pre-#664 cache would serve every set as a plain list — cold re-ingest
+/// instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 24;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -319,6 +325,7 @@ const SCHEMA_NODE_DDL: &[&str] = &[
             render_strategy STRING NOT NULL,
             ref_target STRING,
             classification STRING,
+            collection STRING,
             _schema_title STRING NOT NULL,
             _schema_id STRING
         )",

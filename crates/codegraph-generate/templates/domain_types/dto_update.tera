@@ -32,7 +32,7 @@ pub struct Update{{ entity_name }}Request {
 {%- endif %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
 {%- if field.is_array %}
-    pub {{ field.name }}: Option<Vec<{{ field.rust_type }}>>,
+    pub {{ field.name }}: Option<{% if field.collection == "set" %}std::collections::BTreeSet{% else %}Vec{% endif %}<{{ field.rust_type }}>>,
 {%- else %}
     pub {{ field.name }}: Option<{{ field.rust_type }}>,
 {%- endif %}
@@ -49,7 +49,7 @@ pub struct Update{{ entity_name }}Request {
 {%- endif %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
 {%- if field.is_array %}
-    pub {{ field.name }}: Option<Vec<uuid::Uuid>>,
+    pub {{ field.name }}: Option<{% if field.collection == "set" %}std::collections::BTreeSet{% else %}Vec{% endif %}<uuid::Uuid>>,
 {%- else %}
     pub {{ field.name }}: Option<uuid::Uuid>,
 {%- endif %}
@@ -63,7 +63,7 @@ pub struct Update{{ entity_name }}Request {
     #[garde(skip)]
 {%- endif %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub {{ child.field_name }}: Option<Vec<Create{{ child.struct_name }}Request>>,
+    pub {{ child.field_name }}: Option<{% if child.is_set %}std::collections::BTreeSet{% else %}Vec{% endif %}<Create{{ child.struct_name }}Request>>,
 {%- else %}
 {%- if has_validate %}
     #[garde(skip)]

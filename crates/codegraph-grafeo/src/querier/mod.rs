@@ -52,7 +52,7 @@ pub(super) const PROPERTY_RETURN_COLS: &str = "\
     p.min_length, p.max_length, p.minimum, p.maximum, \n    p.min_items, p.max_items, \
     p.pg_column_name, p.pg_column_type, p.rust_field_name, p.rust_field_type, \
     p.sea_orm_type, p.render_strategy, p.ref_target, p.classification, \
-    p.classification_kind";
+    p.classification_kind, p.collection";
 
 impl GrafeoEngine {
     pub(super) async fn query_generation_order(&self) -> Result<Vec<String>, GraphError> {

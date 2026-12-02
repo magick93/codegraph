@@ -104,6 +104,7 @@ async fn dto_create_template_omits_garde_when_disabled() {
                 maximum: None,
                 pattern: None,
                 format: None,
+                collection: Default::default(),
             },
             codegraph::generate::ddd::dto::DtoField {
                 name: "email".to_string(),
@@ -120,6 +121,7 @@ async fn dto_create_template_omits_garde_when_disabled() {
                 maximum: None,
                 pattern: None,
                 format: Some("email".to_string()),
+                collection: Default::default(),
             },
             codegraph::generate::ddd::dto::DtoField {
                 name: "parent".to_string(),
@@ -136,6 +138,7 @@ async fn dto_create_template_omits_garde_when_disabled() {
                 maximum: None,
                 pattern: None,
                 format: None,
+                collection: Default::default(),
             },
         ],
         immutable_fields: vec![],
@@ -309,6 +312,7 @@ async fn candidate_create_dto_renders_entity_ref_as_id_field() {
                     ui_override_list_cell: None,
                     ui_override_form: None,
                     ui_override_inline: None,
+                    collection: Default::default(),
                     type_expr: None,
                 },
                 PropertyNode {
@@ -341,6 +345,7 @@ async fn candidate_create_dto_renders_entity_ref_as_id_field() {
                     ui_override_list_cell: None,
                     ui_override_form: None,
                     ui_override_inline: None,
+                    collection: Default::default(),
                     type_expr: None,
                 },
             ],
@@ -417,6 +422,7 @@ async fn codelist_enum_template_renders_correctly() {
                 serde_rename: None,
             },
         ],
+        ordered: false,
     };
 
     let content = generate::render_template_with_project(
@@ -487,6 +493,7 @@ async fn codelist_enum_template_renders_serde_rename() {
                 serde_rename: Some("EUR".to_string()),
             },
         ],
+        ordered: false,
     };
 
     let content = generate::render_template_with_project(

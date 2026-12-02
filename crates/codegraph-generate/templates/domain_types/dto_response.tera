@@ -23,10 +23,10 @@ pub struct {{ entity_name }}Response {
 {%- if field.is_entity_ref %}
 {%- if field.is_array %}
 {%- if field.is_required %}
-    pub {{ field.name }}: Vec<uuid::Uuid>,
+    pub {{ field.name }}: {% if field.collection == "set" %}std::collections::BTreeSet{% else %}Vec{% endif %}<uuid::Uuid>,
 {%- else %}
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub {{ field.name }}: Option<Vec<uuid::Uuid>>,
+    pub {{ field.name }}: Option<{% if field.collection == "set" %}std::collections::BTreeSet{% else %}Vec{% endif %}<uuid::Uuid>>,
 {%- endif %}
 {%- elif field.is_required %}
     pub {{ field.name }}: uuid::Uuid,
@@ -36,14 +36,14 @@ pub struct {{ entity_name }}Response {
 {%- endif %}
 {%- elif field.is_required %}
 {%- if field.is_array %}
-    pub {{ field.name }}: Vec<{{ field.rust_type }}>,
+    pub {{ field.name }}: {% if field.collection == "set" %}std::collections::BTreeSet{% else %}Vec{% endif %}<{{ field.rust_type }}>,
 {%- else %}
     pub {{ field.name }}: {{ field.rust_type }},
 {%- endif %}
 {%- else %}
     #[serde(skip_serializing_if = "Option::is_none")]
 {%- if field.is_array %}
-    pub {{ field.name }}: Option<Vec<{{ field.rust_type }}>>,
+    pub {{ field.name }}: Option<{% if field.collection == "set" %}std::collections::BTreeSet{% else %}Vec{% endif %}<{{ field.rust_type }}>>,
 {%- else %}
     pub {{ field.name }}: Option<{{ field.rust_type }}>,
 {%- endif %}
@@ -51,7 +51,7 @@ pub struct {{ entity_name }}Response {
 {%- endfor %}
 {%- for child in child_dtos %}
 {%- if child.is_array %}
-    pub {{ child.field_name }}: Vec<{{ child.struct_name }}Response>,
+    pub {{ child.field_name }}: {% if child.is_set %}std::collections::BTreeSet{% else %}Vec{% endif %}<{{ child.struct_name }}Response>,
 {%- else %}
     #[serde(skip_serializing_if = "Option::is_none")]
     pub {{ child.field_name }}: Option<{{ child.struct_name }}Response>,
@@ -74,7 +74,7 @@ pub struct {{ entity_name }}Response {
 }
 {%- for child in all_child_dtos %}
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default{% if child.is_set %}, PartialEq, Eq, PartialOrd, Ord{% endif %}, Serialize, Deserialize, ToSchema)]
 {% if project.dto_key_casing == "camel" %}#[serde(rename_all = "camelCase")]{% endif %}
 pub struct {{ child.struct_name }}Response {
 {%- for field in child.fields %}

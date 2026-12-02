@@ -53,6 +53,7 @@ pub fn inject_codelist_properties(props: &mut Vec<PropertyNode>, is_codelist: bo
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         }
     };
@@ -146,6 +147,69 @@ pub struct PropertyNode {
     /// UI override component for 'inline' render context.
     #[serde(default)]
     pub ui_override_inline: Option<String>,
+    /// The collection kind of a many-valued property (issue #664, upstream
+    /// DD6): an ordered list (the default), an ordered distinct list
+    /// (`T[] { unique }`), or an unordered distinct set (`T[] { set }`).
+    /// Serde-defaulted and omitted for a list, so pre-#664 payloads and
+    /// list-only graphs are unchanged.
+    #[serde(default, skip_serializing_if = "CollectionKind::is_list")]
+    pub collection: CollectionKind,
+}
+
+/// The collection kind of a many-valued property (issue #664).
+///
+/// Mirrors the upstream contract (pherolang `docs/LANGUAGE.md`,
+/// "Collections"): a **list** keeps insertion order and duplicates; a
+/// **unique list** keeps insertion order and rejects duplicates; a **set** is
+/// unordered and duplicate-free — equality is order-insensitive and it
+/// serializes in element order (`std::collections::BTreeSet`). Every plane
+/// reads this one field; `List` changes nothing anywhere.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionKind {
+    /// Ordered, duplicates allowed (`T[]`).
+    #[default]
+    List,
+    /// Ordered, pairwise distinct (`T[] { unique }`).
+    UniqueList,
+    /// Unordered, pairwise distinct (`T[] { set }`).
+    Set,
+}
+
+impl CollectionKind {
+    /// `true` for the default ordered list.
+    pub fn is_list(&self) -> bool {
+        matches!(self, Self::List)
+    }
+
+    /// `true` for an unordered set (`BTreeSet` in Rust).
+    pub fn is_set(&self) -> bool {
+        matches!(self, Self::Set)
+    }
+
+    /// `true` when elements must be pairwise distinct (unique list or set).
+    pub fn is_distinct(&self) -> bool {
+        !self.is_list()
+    }
+
+    /// The persisted tag (`None` for a list — the Grafeo prop is written only
+    /// for a non-default kind).
+    pub fn as_tag(&self) -> Option<&'static str> {
+        match self {
+            Self::List => None,
+            Self::UniqueList => Some("unique_list"),
+            Self::Set => Some("set"),
+        }
+    }
+
+    /// Parse a persisted tag; anything unknown or absent is a list.
+    pub fn from_tag(tag: Option<&str>) -> Self {
+        match tag {
+            Some("unique_list") => Self::UniqueList,
+            Some("set") => Self::Set,
+            _ => Self::List,
+        }
+    }
 }
 
 impl PropertyNode {
@@ -255,6 +319,7 @@ mod tests {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         }
     }

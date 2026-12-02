@@ -25,6 +25,42 @@ pub struct RustEnumContext {
     pub enum_name: String,
     pub description: String,
     pub variants: Vec<RustEnumVariant>,
+    /// Derive `PartialOrd, Ord` (issue #664): the enum is the element of a
+    /// `{ set }` feature, which the DTO plane renders as a `BTreeSet`. The
+    /// derived order is declaration order — upstream's "enums by declared
+    /// variant". `false` for every other enum, so their bytes never move.
+    pub ordered: bool,
+}
+
+/// Codelist enum names that are the element of a set-valued property
+/// somewhere in the graph (issue #664) — exactly the enums a `BTreeSet`
+/// needs to be totally ordered.
+pub async fn set_element_codelists(db: &dyn GraphQuerier) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let Ok(schemas) = db.list_schemas(None).await else {
+        return out;
+    };
+    for schema in schemas {
+        let Ok(props) = db.get_properties(&schema.title).await else {
+            continue;
+        };
+        for prop in props {
+            if prop.collection.is_set()
+                && matches!(
+                    prop.effective_kind(),
+                    Some(
+                        codegraph_type_contracts::RefClassificationKind::CodelistReference
+                            | codegraph_type_contracts::RefClassificationKind::CodelistCheck
+                    )
+                )
+                && let Some(name) =
+                    codegraph_core::types::codelist_enum_name_from_ref(&prop.ref_target)
+            {
+                out.insert(name);
+            }
+        }
+    }
+    out
 }
 
 /// A single variant in a codelist Rust enum.
@@ -114,6 +150,7 @@ impl RustCodelistGenerator {
 
         let mut files = Vec::new();
         let mut mod_entries: Vec<(String, String)> = Vec::new(); // (snake_name, EnumName)
+        let ordered_enums = set_element_codelists(db).await;
 
         for cl in &codelists {
             let enum_values = db.get_enum_values(&cl.name).await.unwrap_or_default();
@@ -130,6 +167,7 @@ impl RustCodelistGenerator {
                     enum_name: enum_name.clone(),
                     description: description.to_string(),
                     variants: vec![],
+                    ordered: ordered_enums.contains(&enum_name),
                 };
                 render_template_with_project(tera, "codelist/empty_enum.tera", &ctx, project)?
             } else {
@@ -154,6 +192,7 @@ impl RustCodelistGenerator {
                     enum_name: enum_name.clone(),
                     description: description.to_string(),
                     variants,
+                    ordered: ordered_enums.contains(&enum_name),
                 };
                 render_template_with_project(tera, "codelist/enum.tera", &ctx, project)?
             };

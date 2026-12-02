@@ -35,6 +35,20 @@ pub(crate) fn emit_entity_to_dto_field(
                 "{pad}{dto_field}: serde_json::from_value({row_var}.{entity_field}).unwrap_or_default(),",
             );
         }
+    } else if col.is_array && col.collection.is_set() && col.dto_rust_type.is_none() {
+        // Issue #664: a set column (`Vec` in the entity model) hydrates the
+        // DTO's `BTreeSet` — sorted and duplicate-free by construction.
+        if col.is_nullable {
+            wln!(
+                code,
+                "{pad}{dto_field}: {row_var}.{entity_field}.map(|v| v.into_iter().collect()),",
+            );
+        } else {
+            wln!(
+                code,
+                "{pad}{dto_field}: {row_var}.{entity_field}.into_iter().collect(),",
+            );
+        }
     } else if col.is_array && col.dto_rust_type.is_some() {
         if col.is_nullable {
             wln!(
@@ -88,7 +102,14 @@ pub(crate) fn emit_child_field_population(
     pad: &str,
 ) {
     for child in children {
-        if child.is_array {
+        if child.is_array && child.collection.is_set() {
+            // Issue #664: a set child collection is the DTO's `BTreeSet`.
+            wln!(
+                code,
+                "{pad}{field}: {field}_rows.into_iter().collect(),",
+                field = child.field_name
+            );
+        } else if child.is_array {
             wln!(
                 code,
                 "{pad}{field}: {field}_rows,",

@@ -65,6 +65,7 @@ fn col(field: &str, pg_column: &str, rust_type: &str, is_nullable: bool) -> Tree
         is_composite_range: false,
         is_structured_wrapper: false,
         is_media: false,
+        collection: Default::default(),
     }
 }
 

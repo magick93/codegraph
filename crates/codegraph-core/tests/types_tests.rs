@@ -71,6 +71,7 @@ fn property_node_serde_round_trip() {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
     let json = serde_json::to_string(&prop).unwrap();
@@ -158,11 +159,13 @@ fn composition_tree_basic() {
                 classification: None,
                 fk_target: None,
                 check_values: vec![],
+                distinct: false,
             }],
             jsonb_columns: vec![],
             children: vec![],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
     assert_eq!(tree.node_count(), 1);
@@ -244,6 +247,7 @@ fn fk_direction_on_parent() {
         children: vec![],
         composite_range: None,
         consumed_fields: vec![],
+        distinct: false,
     };
     assert_eq!(node.parent_fk_column(), Some("person_id"));
     assert_eq!(node.child_fk_column(), None);
@@ -303,6 +307,7 @@ fn composition_node_dedup_fields() {
                 classification: None,
                 fk_target: None,
                 check_values: vec![],
+                distinct: false,
             },
             ColumnInfo {
                 name: "id".into(),
@@ -316,12 +321,14 @@ fn composition_node_dedup_fields() {
                 classification: None,
                 fk_target: None,
                 check_values: vec![],
+                distinct: false,
             },
         ],
         jsonb_columns: vec![],
         children: vec![],
         composite_range: None,
         consumed_fields: vec![],
+        distinct: false,
     };
     node.dedup_fields();
     assert_eq!(node.columns.len(), 1);
@@ -354,6 +361,7 @@ fn composition_tree_leaf_nodes() {
                     children: vec![],
                     composite_range: None,
                     consumed_fields: vec![],
+                    distinct: false,
                 },
                 CompositionNode {
                     field_name: "child2".into(),
@@ -369,10 +377,12 @@ fn composition_tree_leaf_nodes() {
                     children: vec![],
                     composite_range: None,
                     consumed_fields: vec![],
+                    distinct: false,
                 },
             ],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
     assert_eq!(tree.node_count(), 3);

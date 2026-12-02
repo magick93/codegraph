@@ -102,6 +102,7 @@ pub(super) async fn build_child_dto(
             maximum: None,
             pattern: None,
             format: None,
+            collection: Default::default(),
         });
     }
 
@@ -136,6 +137,7 @@ pub(super) async fn build_child_dto(
                             maximum: None,
                             pattern: None,
                             format: None,
+                            collection: Default::default(),
                         });
                     }
                 }
@@ -157,6 +159,7 @@ pub(super) async fn build_child_dto(
                     maximum: None,
                     pattern: None,
                     format: None,
+                    collection: Default::default(),
                 });
             }
             Some(RefClassificationKind::StructuredWrapper) => {
@@ -177,6 +180,7 @@ pub(super) async fn build_child_dto(
                     maximum: None,
                     pattern: None,
                     format: None,
+                    collection: Default::default(),
                 });
             }
             Some(RefClassificationKind::ValueObject) => {
@@ -224,10 +228,12 @@ pub(super) async fn build_child_dto(
                             maximum: None,
                             pattern: None,
                             format: None,
+                            collection: Default::default(),
                         }],
                         is_array: true,
                         child_dtos: vec![],
                         is_media: false,
+                        is_set: false,
                     });
                 } else {
                     let fd = codegraph_core::types::resolve_field(c);
@@ -248,6 +254,7 @@ pub(super) async fn build_child_dto(
                         maximum: None,
                         pattern: None,
                         format: None,
+                        collection: Default::default(),
                     });
                 }
             }
@@ -272,6 +279,7 @@ pub(super) async fn build_child_dto(
                     maximum: c.maximum,
                     pattern: c.pattern.clone(),
                     format: c.format.clone(),
+                    collection: Default::default(),
                 });
             }
             None => {
@@ -300,6 +308,7 @@ pub(super) async fn build_child_dto(
                         maximum: c.maximum,
                         pattern: c.pattern.clone(),
                         format: c.format.clone(),
+                        collection: Default::default(),
                     });
                 }
             }
@@ -321,6 +330,8 @@ pub(super) async fn build_child_dto(
         // The top-level caller knows whether this property is a media field
         // (the plan is per entity/domain); nested children are never media.
         is_media: false,
+        // Contained value-object sets are a recorded #664 deferral.
+        is_set: false,
     })
 }
 
@@ -381,6 +392,7 @@ pub(super) async fn resolve_dto_fields(
                         maximum: None,
                         pattern: None,
                         format: None,
+                        collection: Default::default(),
                     });
                 }
             }
@@ -417,6 +429,7 @@ pub(super) async fn resolve_dto_fields(
                     maximum: None,
                     pattern: None,
                     format: None,
+                    collection: Default::default(),
                 });
             } else {
                 let mut visited = HashSet::new();
@@ -497,6 +510,7 @@ pub(super) async fn resolve_dto_fields(
                     maximum: None,
                     pattern: None,
                     format: None,
+                    collection: prop.collection,
                 });
             }
             continue;
@@ -536,10 +550,12 @@ pub(super) async fn resolve_dto_fields(
                         maximum: None,
                         pattern: None,
                         format: None,
+                        collection: Default::default(),
                     }],
                     is_array: true,
                     child_dtos: vec![],
                     is_media: false,
+                    is_set: prop.collection.is_set(),
                 });
             }
             continue;
@@ -598,6 +614,11 @@ pub(super) async fn resolve_dto_fields(
             maximum: prop.maximum,
             pattern: prop.pattern.clone(),
             format: prop.format.clone(),
+            collection: if prop.is_array {
+                prop.collection
+            } else {
+                codegraph_core::types::CollectionKind::List
+            },
         });
     }
 }
@@ -644,6 +665,7 @@ mod tests {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         };
         engine

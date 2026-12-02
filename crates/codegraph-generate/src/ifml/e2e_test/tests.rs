@@ -738,6 +738,7 @@ fn ux_test_prop(name: &str) -> PropertyNode {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
     }
 }
 
@@ -779,6 +780,7 @@ fn ux_column_checks_pin_dimensions_and_alignment() {
         ref_api_path: None,
         structured_sub_fields: Vec::new(),
         nested_type_name: None,
+        collection: Default::default(),
     };
     let input = UxPlanInput {
         entity_title: "RefundRequest",

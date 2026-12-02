@@ -30,6 +30,7 @@ fn make_column(
         is_composite_range: false,
         is_structured_wrapper,
         is_media: false,
+        collection: Default::default(),
     }
 }
 
@@ -234,6 +235,7 @@ fn child_population_array() {
         child_tables: vec![],
         is_back_ref: false,
         is_media: false,
+        collection: Default::default(),
     }];
     let mut code = CodeWriter::new();
     emit_child_field_population(&mut code, &children, "    ");
@@ -253,6 +255,7 @@ fn child_population_single() {
         child_tables: vec![],
         is_back_ref: false,
         is_media: false,
+        collection: Default::default(),
     }];
     let mut code = CodeWriter::new();
     emit_child_field_population(&mut code, &children, "    ");
@@ -782,6 +785,7 @@ fn replace_child(field: &str, is_array: bool, is_media: bool) -> ChildTableInfo 
         child_tables: vec![],
         is_back_ref: false,
         is_media,
+        collection: Default::default(),
     }
 }
 
@@ -1087,6 +1091,7 @@ fn the_request_identifier_follows_what_the_emitters_write() {
         parent_fk_column: "doc_id".to_string(),
         child_fk_column: "party_id".to_string(),
         is_required: false,
+        collection: Default::default(),
     }];
     assert!(create_reads_cmd(CrudOp::CreateActiveModel, &tree));
     assert!(update_reads_cmd(&tree));

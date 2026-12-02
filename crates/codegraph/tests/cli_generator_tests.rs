@@ -87,6 +87,7 @@ fn candidate_properties() -> Vec<PropertyNode> {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
         PropertyNode {
@@ -119,6 +120,7 @@ fn candidate_properties() -> Vec<PropertyNode> {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
         PropertyNode {
@@ -151,6 +153,7 @@ fn candidate_properties() -> Vec<PropertyNode> {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
     ]
@@ -935,6 +938,7 @@ async fn cli_files_produced_by_full_pipeline() {
                             classification: Some(RefClassificationKind::PrimitiveWrapper),
                             fk_target: None,
                             check_values: vec![],
+                            distinct: false,
                         },
                         ColumnInfo {
                             name: "family_name".to_string(),
@@ -948,12 +952,14 @@ async fn cli_files_produced_by_full_pipeline() {
                             classification: Some(RefClassificationKind::PrimitiveWrapper),
                             fk_target: None,
                             check_values: vec![],
+                            distinct: false,
                         },
                     ],
                     jsonb_columns: vec![],
                     children: vec![],
                     composite_range: None,
                     consumed_fields: vec![],
+                    distinct: false,
                 },
             },
         )

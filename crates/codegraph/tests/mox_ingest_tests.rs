@@ -1265,3 +1265,118 @@ async fn datatype_without_format_maps_by_its_wrapped_base() {
     );
     dir.close().unwrap();
 }
+
+/// Issue #664: the three collection kinds over every to-many feature shape
+/// the bridge projects (primitive arrays, a codelist array, a junction).
+const COLLECTION_MOX: &str = r#"
+package recruiting
+
+enum Shade {
+    Light as "light" = 0
+    Dark as "dark" = 1
+}
+
+class SkillType {
+    String label
+}
+
+class ProfileType {
+    String name
+    String[] tags { set }
+    String[] aliases { unique }
+    String[] notes
+    double[] scores { unique }
+    Shade[] shades { set }
+    refers SkillType[] skills { set }
+}
+"#;
+
+async fn ingest_collection_mox(
+    ingestor: &dyn codegraph_core::traits::GraphIngestor,
+    querier: &dyn GraphQuerier,
+    source: &str,
+) -> codegraph::error::Result<codegraph::ingest::mox_ingest::MoxIngestOutcome> {
+    let config = load_fixture_config();
+    let dir = tempfile::tempdir().unwrap();
+    let mox = write_mox_fixture(dir.path(), "collections.mox", source);
+    codegraph::ingest::mox_ingest::ingest_mox_files(
+        ingestor,
+        querier,
+        &[mox],
+        &config,
+        &config.defaults.type_suffix,
+    )
+    .await
+}
+
+fn collection_of(props: &[codegraph_core::types::PropertyNode], name: &str) -> CollectionKind {
+    props
+        .iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("no property `{name}`"))
+        .collection
+}
+
+use codegraph_core::types::CollectionKind;
+
+#[tokio::test]
+async fn mox_collection_kinds_ride_the_property_node() {
+    // Both stores: the mock keeps the struct, Grafeo round-trips the
+    // persisted `collection` prop (written only for a non-list kind).
+    let mock = codegraph_core::mock::MockEngine::new();
+    ingest_collection_mox(&mock, &mock, COLLECTION_MOX)
+        .await
+        .expect("collection model ingests");
+    let grafeo = GrafeoEngine::in_memory().unwrap();
+    ingest_collection_mox(&grafeo, &grafeo, COLLECTION_MOX)
+        .await
+        .expect("collection model ingests");
+
+    for props in [
+        mock.get_properties("ProfileType").await.unwrap(),
+        grafeo.get_properties("ProfileType").await.unwrap(),
+    ] {
+        assert_eq!(collection_of(&props, "tags"), CollectionKind::Set);
+        assert_eq!(collection_of(&props, "shades"), CollectionKind::Set);
+        assert_eq!(collection_of(&props, "skills"), CollectionKind::Set);
+        assert_eq!(collection_of(&props, "notes"), CollectionKind::List);
+        assert_eq!(collection_of(&props, "name"), CollectionKind::List);
+        // `{ unique }` is an ORDERED distinct list — not a set (the two are
+        // not redundant: a set lowers `collection: set` AND `unique`).
+        assert_eq!(collection_of(&props, "aliases"), CollectionKind::UniqueList);
+        assert!(!CollectionKind::UniqueList.is_set());
+        assert!(CollectionKind::UniqueList.is_distinct());
+        // A unique list of doubles is the documented float fallback — legal.
+        assert_eq!(collection_of(&props, "scores"), CollectionKind::UniqueList);
+    }
+}
+
+#[tokio::test]
+async fn mox_float_set_is_a_named_error_naming_the_unique_list_fallback() {
+    for (source, element) in [
+        (
+            "package recruiting\nclass GaugeType {\n    String name\n    float[] readings { set }\n}\n",
+            "float",
+        ),
+        (
+            "package recruiting\nclass GaugeType {\n    String name\n    double[] readings { set }\n}\n",
+            "double",
+        ),
+        (
+            "package recruiting\ntype Weight wraps double\nclass GaugeType {\n    String name\n    Weight[] readings { set }\n}\n",
+            "double",
+        ),
+    ] {
+        let mock = codegraph_core::mock::MockEngine::new();
+        let err = ingest_collection_mox(&mock, &mock, source)
+            .await
+            .expect_err("a float set must refuse");
+        let text = err.to_string();
+        assert!(
+            text.contains("GaugeType.readings")
+                && text.contains(&format!("element type {element}"))
+                && text.contains(&format!("`{element}[] readings {{ unique }}`")),
+            "the refusal must name the feature, its element type and the fallback: {text}"
+        );
+    }
+}

@@ -6,7 +6,7 @@ use codegraph_core::traits::GraphQuerier;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::forms::{ZodField, ZodKind, ZodObject, ts_string_literal};
+use crate::forms::{ZodCheck, ZodField, ZodKind, ZodObject, ts_string_literal};
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
@@ -71,6 +71,7 @@ pub fn ui_field_from_property(
         ref_api_path: None, // Populated later by collect_ui_fields
         structured_sub_fields: vec![],
         nested_type_name: None,
+        collection: prop.collection,
     }
 }
 
@@ -167,6 +168,9 @@ pub struct TanstackFieldPlan {
     /// True for junction arrays (`refers T[]` features): the form renders
     /// `mode="array"` machinery with `pushValue`/`removeValue` rows.
     pub is_junction: bool,
+    /// A distinct collection (issue #664): the add only pushes an unseen
+    /// value and the change handler dedupes.
+    pub is_distinct: bool,
     /// True when this is an array-typed codelist feature — the form value
     /// collapses to a single select (the hand-rolled form's behavior) and
     /// the payload wraps it as `[{ code }]` for the nested child DTO.
@@ -276,11 +280,18 @@ fn zod_field_for(field: &UiField) -> Option<ZodField> {
     if field.is_range || field.input_type == "geometry" {
         return None;
     }
+    // Issue #664: a distinct collection refuses duplicate elements.
+    // (A codelist array collapses to a single select — no array, no check.)
+    let checks = if matches!(kind, ZodKind::Array(_)) && field.collection.is_distinct() {
+        vec![ZodCheck::Distinct { message: None }]
+    } else {
+        Vec::new()
+    };
     Some(ZodField {
         name: field.name.clone(),
         kind,
         required: field.is_required || field.is_junction(),
-        checks: Vec::new(),
+        checks,
     })
 }
 
@@ -397,6 +408,7 @@ pub fn tanstack_form_plan(fields: &[UiField], module: &str, entity_name: &str) -
             kind: kind.to_string(),
             component: component.to_string(),
             is_junction: field.is_junction(),
+            is_distinct: field.is_array && !field.is_codelist && field.collection.is_distinct(),
             is_array_codelist,
             is_range: field.is_range,
             open_end: field.open_end,

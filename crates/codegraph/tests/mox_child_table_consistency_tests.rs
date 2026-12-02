@@ -438,6 +438,7 @@ async fn consistency_sweep_flags_repository_tables_ddl_never_creates() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
         }
     }
 
@@ -463,6 +464,7 @@ async fn consistency_sweep_flags_repository_tables_ddl_never_creates() {
                     children: vec![],
                     composite_range: None,
                     consumed_fields: vec![],
+                    distinct: false,
                 },
             },
         )
@@ -611,6 +613,7 @@ async fn consistency_sweep_flags_dto_ref_fields_with_no_repository_writer() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
         }
     }
 
@@ -712,14 +715,17 @@ async fn consistency_sweep_flags_dto_ref_fields_with_no_repository_writer() {
                                 on_delete: "CASCADE".to_string(),
                             }),
                             check_values: vec![],
+                            distinct: false,
                         }],
                         jsonb_columns: vec![],
                         children: vec![],
                         composite_range: None,
                         consumed_fields: vec![],
+                        distinct: false,
                     }],
                     composite_range: None,
                     consumed_fields: vec![],
+                    distinct: false,
                 },
             },
         )

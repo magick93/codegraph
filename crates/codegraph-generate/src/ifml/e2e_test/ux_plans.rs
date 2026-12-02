@@ -191,5 +191,6 @@ fn ux_synth_field(
         ref_api_path: None,
         structured_sub_fields: Vec::new(),
         nested_type_name: None,
+        collection: Default::default(),
     }
 }

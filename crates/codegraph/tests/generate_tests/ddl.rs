@@ -108,6 +108,7 @@ async fn test_ddl_generator_defaults_workflow_status_column_to_initial_state() {
                     on_delete: "RESTRICT".to_string(),
                 }),
                 check_values: vec![],
+                distinct: false,
             }];
             tree
         })
@@ -211,6 +212,7 @@ async fn generate_policy_driven_ddl_with_soft_delete() {
                 ui_override_list_cell: None,
                 ui_override_form: None,
                 ui_override_inline: None,
+                collection: Default::default(),
                 type_expr: None,
             }],
         )

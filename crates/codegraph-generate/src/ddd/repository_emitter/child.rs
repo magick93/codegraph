@@ -45,14 +45,24 @@ pub(crate) fn child_insert_sql(
             child.parent_fk_column,
         )
     } else {
-        format!(
+        let insert = format!(
             "INSERT INTO {}.{} (id, {}, {}) VALUES ($1, $2, {})",
             child.sql_schema_name,
             q(&child.sql_table_name),
             child.parent_fk_column,
             col_names,
             placeholders,
-        )
+        );
+        if child.collection.is_distinct() {
+            // Issue #664: a distinct codelist collection dedupes on write
+            // against the `uq_{table}_{parent}_{value}` index.
+            format!(
+                "{insert} ON CONFLICT ({}, {col_names}) DO NOTHING",
+                child.parent_fk_column
+            )
+        } else {
+            insert
+        }
     }
 }
 

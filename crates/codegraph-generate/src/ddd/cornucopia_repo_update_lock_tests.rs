@@ -31,6 +31,7 @@ fn child(field: &str, is_array: bool) -> ChildTableInfo {
         child_tables: vec![],
         is_back_ref: false,
         is_media: false,
+        collection: Default::default(),
     }
 }
 

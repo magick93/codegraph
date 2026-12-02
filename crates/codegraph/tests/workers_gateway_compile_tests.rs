@@ -92,6 +92,7 @@ async fn workers_gateway_catalog_surface_compiles() {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     }];
     let mock = codegraph_core::mock::MockEngine::builder()

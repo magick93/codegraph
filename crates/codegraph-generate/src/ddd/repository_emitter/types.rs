@@ -245,6 +245,10 @@ pub struct TreeColumn {
     /// dedicated upload/download handlers. Included in responses but excluded
     /// from create/update commands since media is set via separate endpoints.
     pub is_media: bool,
+    /// The collection kind of an array (issue #664): a `set` hydrates into
+    /// the DTO's `BTreeSet`; a distinct kind (`set` / unique list) dedupes on
+    /// write. `List` for every scalar and every list — byte-identical.
+    pub collection: codegraph_core::types::CollectionKind,
 }
 
 impl TreeColumn {
@@ -270,6 +274,11 @@ impl TreeColumn {
                 nullable: self.is_nullable,
                 array: self.is_array,
             }
+        } else if self.is_array && self.collection.is_distinct() {
+            DtoValueKind::Collection {
+                nullable: self.is_nullable,
+                set: self.collection.is_set(),
+            }
         } else {
             DtoValueKind::Plain
         }
@@ -286,9 +295,18 @@ pub enum DtoValueKind {
     StructuredWrapper { nullable: bool, array: bool },
     /// A codelist or other custom DTO type: stored as its `Display` text.
     Display { nullable: bool, array: bool },
+    /// A distinct array (issue #664): a set (`BTreeSet` DTO → `Vec` column,
+    /// already sorted and duplicate-free) collects; a unique list dedupes in
+    /// order — the first occurrence wins.
+    Collection { nullable: bool, set: bool },
     /// The same type on both sides.
     Plain,
 }
+
+/// Order-preserving dedupe of a `Vec` bound to `v` (issue #664 unique
+/// lists): the first occurrence wins. `PartialEq` only — a unique list of
+/// doubles (the documented float-set fallback) has no `Hash`.
+pub const DEDUPE_ORDERED: &str = "{ let mut out = Vec::with_capacity(v.len()); for x in v { if !out.contains(&x) { out.push(x); } } out }";
 
 /// Tracks a child (value object) table that the repository must persist and read.
 #[allow(dead_code)]
@@ -325,6 +343,10 @@ pub struct ChildTableInfo {
     /// without `[media]`, and for `presigned` / client-direct (the client IS
     /// the writer there) — byte-identical.
     pub is_media: bool,
+    /// The collection kind of an array (issue #664): a `set` hydrates into
+    /// the DTO's `BTreeSet`; a distinct kind (`set` / unique list) dedupes on
+    /// write. `List` for every scalar and every list — byte-identical.
+    pub collection: codegraph_core::types::CollectionKind,
 }
 
 impl ChildTableInfo {
@@ -358,6 +380,10 @@ pub struct JunctionTableInfo {
     pub child_fk_column: String,
     /// Whether the schema marks the array property as required
     pub is_required: bool,
+    /// The collection kind of an array (issue #664): a `set` hydrates into
+    /// the DTO's `BTreeSet`; a distinct kind (`set` / unique list) dedupes on
+    /// write. `List` for every scalar and every list — byte-identical.
+    pub collection: codegraph_core::types::CollectionKind,
 }
 
 #[allow(dead_code)]

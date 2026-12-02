@@ -971,6 +971,7 @@ mod tests {
             ref_api_path: None,
             structured_sub_fields: vec![],
             nested_type_name: None,
+            collection: Default::default(),
         }
     }
 
@@ -1164,6 +1165,7 @@ mod tests {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
         };
         let mut prop_by_name = BTreeMap::new();
         prop_by_name.insert("status", &prop);

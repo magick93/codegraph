@@ -104,6 +104,10 @@ pub struct DtoField {
     pub maximum: Option<rust_decimal::Decimal>,
     pub pattern: Option<String>,
     pub format: Option<String>,
+    /// The collection kind of an array field (issue #664). Templates render a
+    /// `set` as `std::collections::BTreeSet<..>` and every other kind as
+    /// `Vec<..>` — a list stays byte-identical.
+    pub collection: codegraph_core::types::CollectionKind,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -122,6 +126,11 @@ pub struct ChildDtoContext {
     /// client-direct (no handler writes the row there) — byte-identical.
     #[serde(default)]
     pub is_media: bool,
+    /// A child collection with set semantics (issue #664 — a codelist array
+    /// `Enum[] x { set }`): the parent renders it as a `BTreeSet` and the
+    /// child structs derive the ordering it keys on.
+    #[serde(default)]
+    pub is_set: bool,
 }
 
 // `build_child_dto`, `DtoFieldResolution` and `resolve_dto_fields` live in
@@ -434,6 +443,7 @@ fn inject_hierarchy_fields(
             maximum: None,
             pattern: None,
             format: None,
+            collection: Default::default(),
         });
     }
 
@@ -463,6 +473,7 @@ fn inject_hierarchy_fields(
             maximum: None,
             pattern: None,
             format: None,
+            collection: Default::default(),
         });
     }
 }

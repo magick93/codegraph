@@ -6,6 +6,7 @@ use super::helpers::{
     DISPLAY_ARRAY, DISPLAY_SCALAR, RawBind, emit_instrument, emit_raw_bind, q, typed_value_expr,
 };
 use super::junction::{emit_junction_inserts, emit_junction_replace};
+use super::types::DEDUPE_ORDERED;
 use super::{ChildTableInfo, DtoValueKind, EntityTree, RepositoryImplEmitter, TreeColumn};
 
 /// The generated request parameter's name once the body reads it.
@@ -313,6 +314,22 @@ impl RepositoryImplEmitter {
                     nullable: false,
                     array: false,
                 } => format!("cmd.{dto_field}.to_string()"),
+                DtoValueKind::Collection {
+                    nullable: true,
+                    set: true,
+                } => format!("cmd.{dto_field}.map(|v| v.into_iter().collect())"),
+                DtoValueKind::Collection {
+                    nullable: false,
+                    set: true,
+                } => format!("cmd.{dto_field}.into_iter().collect()"),
+                DtoValueKind::Collection {
+                    nullable: true,
+                    set: false,
+                } => format!("cmd.{dto_field}.map(|v| {DEDUPE_ORDERED})"),
+                DtoValueKind::Collection {
+                    nullable: false,
+                    set: false,
+                } => format!("{{ let v = cmd.{dto_field}; {DEDUPE_ORDERED} }}"),
                 DtoValueKind::Plain => format!("cmd.{dto_field}"),
             };
             wln!(code, "            {entity_field}: Set({expr}),");
@@ -591,6 +608,12 @@ impl RepositoryImplEmitter {
                     wrap_nullable(col.is_nullable, DISPLAY_ARRAY)
                 }
                 DtoValueKind::Display { .. } => wrap_nullable(col.is_nullable, DISPLAY_SCALAR),
+                DtoValueKind::Collection { set: true, .. } => {
+                    wrap_nullable(col.is_nullable, "v.into_iter().collect()")
+                }
+                DtoValueKind::Collection { set: false, .. } => {
+                    wrap_nullable(col.is_nullable, DEDUPE_ORDERED)
+                }
                 DtoValueKind::Plain => wrap_nullable(col.is_nullable, "v"),
             };
             wln!(

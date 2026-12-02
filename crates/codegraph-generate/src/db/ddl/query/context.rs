@@ -314,6 +314,13 @@ impl DdlGenerator {
             tenant_backfill: None,
             media_unique_parent_fk: None,
             unique_parent_fk: None,
+            unique_value_index: None,
+            distinct_array_columns: root
+                .columns
+                .iter()
+                .filter(|c| c.is_array && c.distinct)
+                .map(|c| c.name.clone())
+                .collect(),
         })
     }
 }

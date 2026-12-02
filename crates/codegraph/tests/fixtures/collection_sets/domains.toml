@@ -1,0 +1,7 @@
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.catalog]
+label = "Catalog"
+schema_dir = "catalog"
+postgres_schema = "catalog"

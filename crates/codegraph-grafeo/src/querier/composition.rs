@@ -707,6 +707,7 @@ fn push_codelist_array_child(
         classification: col.classification.clone(),
         fk_target: col.fk_target.clone(),
         check_values: col.check_values.clone(),
+        distinct: false,
     };
 
     children.push(CompositionNode {
@@ -723,6 +724,7 @@ fn push_codelist_array_child(
         children: vec![],
         composite_range: None,
         consumed_fields: vec![],
+        distinct: prop.collection.is_distinct(),
     });
 }
 
@@ -806,6 +808,7 @@ impl GrafeoEngine {
                 classification: classification.clone(),
                 fk_target,
                 check_values,
+                distinct: prop.is_array && prop.collection.is_distinct(),
             };
 
             // ValueObject properties → recurse into child nodes instead of
@@ -916,6 +919,7 @@ impl GrafeoEngine {
             children,
             composite_range,
             consumed_fields: consumed_field_names,
+            distinct: false,
         })
     }
 
@@ -1157,6 +1161,7 @@ impl GrafeoEngine {
                     on_delete: "CASCADE".to_string(),
                 }),
                 check_values: vec![],
+                distinct: false,
             };
 
             children.push(CompositionNode {
@@ -1173,6 +1178,7 @@ impl GrafeoEngine {
                 children: vec![],
                 composite_range: None,
                 consumed_fields: vec![],
+                distinct: prop.collection.is_distinct(),
             });
         }
         Ok(())

@@ -522,6 +522,9 @@ fn property_node_from_record(node: &NodeRecord) -> Result<PropertyNode> {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: codegraph_core::types::CollectionKind::from_tag(
+            prop_str(node, "collection").as_deref(),
+        ),
     })
 }
 

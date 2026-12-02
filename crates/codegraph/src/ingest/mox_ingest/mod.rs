@@ -62,7 +62,8 @@ use codegraph_classifier::projection_builder::ProjectionBuilder;
 use codegraph_config::config::DomainConfig;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{
-    EdgeProperties, EdgeType, Incompleteness, NamespaceNode, PropertyNode, SchemaNode,
+    CollectionKind, EdgeProperties, EdgeType, Incompleteness, NamespaceNode, PropertyNode,
+    SchemaNode,
 };
 use codegraph_naming::{escape_rust_keyword, strip_suffix, to_kebab_case, to_snake_case};
 use codegraph_type_contracts::{DddFieldProjection, PgType, RefClassificationKind, TypeExpr};
@@ -1314,6 +1315,19 @@ pub(super) fn feature_property(
         _ => "string".to_string(),
     };
 
+    // Collection kind (issue #664, upstream DD6): `{ set }` lowers BOTH
+    // `collection: set` and `constraints.unique`; `{ unique }` only the
+    // latter. Meaningful only on a many-valued feature.
+    let collection = if !is_array {
+        CollectionKind::List
+    } else if feature.collection == Some(phero_ir::CollectionKind::Set) {
+        CollectionKind::Set
+    } else if feature.constraints.unique {
+        CollectionKind::UniqueList
+    } else {
+        CollectionKind::List
+    };
+
     // Express the frozen classification structurally (issue #277); the
     // legacy strings on the node stay populated either way.
     let type_expr = TypeExpr::from_frozen(&kind, ref_target.as_deref(), &rust_type);
@@ -1348,8 +1362,31 @@ pub(super) fn feature_property(
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection,
         type_expr,
     })
+}
+
+/// The named refusal for a set whose element has no total order (issue
+/// #664): a set is a `BTreeSet`, and IEEE `float`/`double` (or a datatype
+/// wrapping one) is not `Ord`. Upstream documents the fallback — an ordered
+/// unique list — and the message names it. `None` for every other property.
+pub fn unordered_set_element_refusal(prop: &PropertyNode, class: &str) -> Option<String> {
+    if !prop.collection.is_set() {
+        return None;
+    }
+    let element = prop.pg_column_type.trim_end_matches("[]");
+    let element_type = match element {
+        "REAL" => "float",
+        "DOUBLE PRECISION" => "double",
+        _ => return None,
+    };
+    Some(format!(
+        "set feature '{class}.{feature}' has element type {element_type}, which has no total \
+         order: a set is a BTreeSet and requires an ordered element type. Model it as an \
+         ordered unique list instead: `{element_type}[] {feature} {{ unique }}`",
+        feature = prop.name,
+    ))
 }
 
 fn primitive_pg_type(p: PrimitiveType) -> PgType {

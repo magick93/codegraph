@@ -103,6 +103,7 @@ fn make_entity_ref_property(name: &str, ref_target: &str) -> PropertyNode {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     }
 }
@@ -346,18 +347,23 @@ async fn validation_warns_on_deep_composition_tree() {
                             children: vec![],
                             composite_range: None,
                             consumed_fields: vec![],
+                            distinct: false,
                         }],
                         composite_range: None,
                         consumed_fields: vec![],
+                        distinct: false,
                     }],
                     composite_range: None,
                     consumed_fields: vec![],
+                    distinct: false,
                 }],
                 composite_range: None,
                 consumed_fields: vec![],
+                distinct: false,
             }],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
 
@@ -455,9 +461,11 @@ async fn validation_passes_for_shallow_composition_tree() {
                 children: vec![],
                 composite_range: None,
                 consumed_fields: vec![],
+                distinct: false,
             }],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
 
@@ -512,11 +520,13 @@ async fn validation_detects_phantom_fk_for_array_entity_ref() {
                     on_delete: "SET NULL".into(),
                 }),
                 check_values: vec![],
+                distinct: false,
             }],
             jsonb_columns: vec![],
             children: vec![],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
 
@@ -575,11 +585,13 @@ async fn validation_allows_non_array_entity_ref_fk() {
                     on_delete: "SET NULL".into(),
                 }),
                 check_values: vec![],
+                distinct: false,
             }],
             jsonb_columns: vec![],
             children: vec![],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
 
@@ -639,6 +651,7 @@ async fn mock_engine_does_not_produce_phantom_fk_for_array_entity_ref() {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
 

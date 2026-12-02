@@ -317,6 +317,7 @@ fn build_mock_node(
             classification,
             fk_target,
             check_values: vec![],
+            distinct: false,
         });
     }
 
@@ -332,6 +333,7 @@ fn build_mock_node(
         children,
         composite_range: cr,
         consumed_fields: cf,
+        distinct: false,
     }
 }
 

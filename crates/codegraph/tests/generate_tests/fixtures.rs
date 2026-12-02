@@ -76,6 +76,7 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
         PropertyNode {
@@ -108,6 +109,7 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
     ]
@@ -139,6 +141,7 @@ pub(crate) fn mock_composition_tree(
                     classification: Some(RefClassificationKind::PrimitiveWrapper),
                     fk_target: None,
                     check_values: vec![],
+                    distinct: false,
                 },
                 ColumnInfo {
                     name: "family_name".to_string(),
@@ -152,12 +155,14 @@ pub(crate) fn mock_composition_tree(
                     classification: Some(RefClassificationKind::PrimitiveWrapper),
                     fk_target: None,
                     check_values: vec![],
+                    distinct: false,
                 },
             ],
             jsonb_columns: vec![],
             children: vec![],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     }
 }
@@ -212,6 +217,7 @@ pub(crate) fn prop(
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     }
 }
@@ -261,6 +267,7 @@ pub(crate) fn prop_split(
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     }
 }
