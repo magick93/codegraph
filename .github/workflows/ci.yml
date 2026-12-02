@@ -162,9 +162,11 @@ jobs:
           # design-invariant live gate (#666 slices 4d+4e).
           - shard: live-b
             hurl: true
+            edge: true
             gates: |
               cargo test -p codegraph --test service_ops_hurl_gate -- --ignored --nocapture
               cargo test -p codegraph --test ddd_invariants_live_gate -- --ignored --nocapture
+              cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture case_workflows_live_gate
     # Issue #708: the job exists to exercise the full generated platform
     # band (basejump + pgmq + extensions), so the service must BE the
     # Supabase postgres image — the same image ifml-gate.yml /
@@ -252,6 +254,18 @@ jobs:
             "https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}/hurl_${HURL_VERSION}_amd64.deb"
           scripts/ci/apt-install.sh "./hurl_${HURL_VERSION}_amd64.deb"
           hurl --version
+      # The Workflows live gate (#933) boots the cases worker under
+      # `wrangler dev`: node for wrangler, and the wasm-bindgen-cli the
+      # generated build command runs — the version the `cases-core` crate pins
+      # exactly (`case_workflows_tests` holds the two equal).
+      - uses: actions/setup-node@v7
+        if: matrix.edge
+        with:
+          node-version: 22
+      - uses: taiki-e/install-action@v2
+        if: matrix.edge
+        with:
+          tool: wasm-bindgen@0.2.130
       - name: Disk usage before the gates
         run: df -h /
       - name: Run gates (${{ matrix.shard }})

@@ -4113,6 +4113,35 @@ The edge target for cases. It replaces the Durable Objects plan.
     typecheck. Recorded: API-key and System-launched operations on the edge (a scoped
     service credential), `case_audit` rows for edge outcomes, a domain-side
     `Idempotency-Key` honouring.
+- **W6 (#933), the live gate.** `case_workflows_tests::case_workflows_live_gate`
+  (ignored; the `live-b` ops shard, `just ops-case-workflows-live`) boots the GENERATED
+  cases worker under `wrangler dev`.
+  - **Setup.**
+    - The generated build command produces the release wasm and the wasm-bindgen output.
+    - `wrangler deploy --dry-run` proves the bundle; this is the #936 Q2.
+    - The D1 migration is applied locally.
+    - Hyperdrive points at a scratch Postgres that carries the `resolve_user_org` +
+      BaseJump stand-in.
+    - A stub domain worker sits behind `SUPPORT_WORKER`
+      (`fixtures/case_runtime/workflows_live/`).
+  - **Drive** (`drive.mjs`):
+    - start → worklist → a no-actor role 403 → claim/start/complete.
+    - The service task POSTs exactly once to the domain worker as its launcher, with the
+      task's `Idempotency-Key` and the `raiseRefund` body.
+    - The milestone occurs.
+    - The decision runs in the wasm engine in workerd and writes "approved at the desk".
+    - Every history row is stamped, and the settle is stamped with the launcher.
+  - **Gate mechanics.**
+    - Each `wrangler dev` runs in its own process group; killing node alone orphans
+      `workerd`, and an orphaned stub keeps answering under the registry name.
+    - `WRANGLER_REGISTRY_PATH` is per run.
+    - `wasm-bindgen` is pinned EXACTLY (`WASM_BINDGEN_VERSION`), and CI installs the same
+      literal (`the_ci_wasm_bindgen_install_matches_the_crate_pin`).
+  - **Teeth.** Dropping the idempotency key fails the gate.
+  - **Recorded.**
+    - The apply-step authorize is not reachable past the API's fast-fail over HTTP, so it
+      stays unit-pinned (the run-loop pin).
+    - The `vitest-pool-workers` scenario specs are the second slice of #933.
 
 **Gates.**
 - `cargo test -p codegraph-generate --lib -- cases::deploy`
