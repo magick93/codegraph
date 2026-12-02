@@ -353,3 +353,4 @@ fn engine_refusal(error: &EngineError) -> Outcome {
 {% include "cases/workflows/core/engine/commands.tera" -%}
 {% include "cases/workflows/core/engine/timers_authz.tera" -%}
 {% include "cases/workflows/core/engine/tasks.tera" -%}
+{% include "cases/workflows/core/engine/probes.tera" -%}

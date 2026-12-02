@@ -4141,7 +4141,51 @@ The edge target for cases. It replaces the Durable Objects plan.
   - **Recorded.**
     - The apply-step authorize is not reachable past the API's fast-fail over HTTP, so it
       stays unit-pinned (the run-loop pin).
-    - The `vitest-pool-workers` scenario specs are the second slice of #933.
+
+- **W6 (#933), slice 2: generated scenario specs.** The C8 witnesses
+  (`cases::scenarios::case_scenarios`, the in-host `tests/case_scenarios.rs`
+  steps verbatim) are re-emitted as `workers/cases/test/scenarios.spec.ts`. They
+  run with `npm test` under `@cloudflare/vitest-plugin` (the renamed
+  `vitest-pool-workers`), against the REAL Workflows runtime, local D1 and the
+  generated wasm engine.
+  - **Files.** `scenarios_spec.tera` renders the steps as JSON data, one
+    `describe` per case version. `scenario_runtime.tera` (a static interpreter
+    mirroring `scenarios.tera`), `vitest_config.tera`, `test_setup.tera` (D1:
+    `applyD1Migrations`; `postgres`: point the local Hyperdrive at the app's
+    band) and `test_tsconfig.tera`.
+  - **Pinned devDeps** (each at least two weeks old): `@cloudflare/vitest-plugin
+    1.8.2`, `vitest 5.1.0`, `vite 8.3.8`.
+  - **`.npmrc`** sets `legacy-peer-deps=true`, because npm 10's resolver crashes
+    on vitest's optional peer set ("reading 'edgesOut'").
+  - **How a scenario drives.** Commands are the `case-command` events the API
+    sends (`instance.sendEvent`), applied and authorized by the instance's own
+    apply step. State is the authoritative snapshot of the last engine step
+    (`introspectWorkflowInstance(...).waitForStepResult` over `start`,
+    `apply:{seq}:{cmd}`, `prepare:`/`settle:{pii}`, following the run loop).
+  - **Two new pure core probes.** `blockers` (`CompleteCase` applied to a copy)
+    and `planningOptions` (`engine/probes.tera`, wasm + TS + `CaseCore`) serve
+    `assert_blocks` / `assert_offered` / `plan`.
+  - **Stubbed, deliberately:**
+    - The principal is a bypass-mode API key. A scenario checks case logic,
+      not the gate; the in-host drive bypasses it too.
+    - Every automated task settles as completed: its `prepare:`/`decide:` steps
+      are `mockStepResult`-ed, using ids from a deterministic dry `core.start`,
+      as the in-host drive completes it by fiat. The real call and decision are
+      the live gate's job.
+  - **Gates.**
+    - The live gate runs `npm test` after the dry run and holds the JSON report
+      to the spec's own `it(...)` count (12/12 for RefundDesk, about 5 s).
+    - Node-free pins: `cases::workflows::tests::scenario_specs_carry_the_c8_witnesses_verbatim`,
+      `the_scenario_runner_is_the_pinned_vitest_plugin_over_the_worker` and
+      `the_runner_stubs_every_domain_worker_binding`.
+    - The probe KAT (`cases_core_kat.rs`).
+    - The typecheck pins, now also `tsc -p test/tsconfig.json`.
+  - **Teeth.** A no-op `start` in the interpreter fails 9 of 12 scenarios.
+  - **Recorded.**
+    - workerd logs `Instance dispose` when a test disposes a still-waiting
+      instance (harmless).
+    - A repetition successor's automated task is not pre-mocked.
+    - The `postgres` store's specs need a real local Hyperdrive.
 
 **Gates.**
 - `cargo test -p codegraph-generate --lib -- cases::deploy`

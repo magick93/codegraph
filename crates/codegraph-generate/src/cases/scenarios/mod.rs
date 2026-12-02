@@ -841,7 +841,7 @@ fn unique(name: &str, taken: &mut std::collections::BTreeSet<String>) -> String 
 /// snaking to one prefix, a criterion suffix meeting an item name) with a
 /// deterministic `_N` suffix in emission order, and keep every comment line
 /// one line.
-fn finalize(cases: &[CaseScenarios]) -> Vec<CaseScenarios> {
+pub(crate) fn finalize(cases: &[CaseScenarios]) -> Vec<CaseScenarios> {
     let mut tests = std::collections::BTreeSet::new();
     let mut consts = std::collections::BTreeSet::new();
     cases

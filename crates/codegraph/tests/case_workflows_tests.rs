@@ -345,17 +345,21 @@ fn typecheck(worker: &Path) {
         .status()
         .expect("npm runs");
     assert!(install.success(), "npm install failed");
-    let check = Command::new("npx")
-        .args(["tsc", "--noEmit", "-p", "tsconfig.json"])
-        .current_dir(worker)
-        .output()
-        .expect("tsc runs");
-    assert!(
-        check.status.success(),
-        "tsc --noEmit failed:\n{}{}",
-        String::from_utf8_lossy(&check.stdout),
-        String::from_utf8_lossy(&check.stderr)
-    );
+    // The worker, then the scenario specs (issue #933) with the vitest
+    // plugin's `cloudflare:test` types.
+    for project in ["tsconfig.json", "test/tsconfig.json"] {
+        let check = Command::new("npx")
+            .args(["tsc", "--noEmit", "-p", project])
+            .current_dir(worker)
+            .output()
+            .expect("tsc runs");
+        assert!(
+            check.status.success(),
+            "tsc --noEmit -p {project} failed:\n{}{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
 }
 
 /// The #551 compile pin for the generated `cases-core` crate (issue #930):
@@ -575,6 +579,38 @@ fn http_ok(url: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// The generated scenario specs (issue #933, slice 2): `npm test` under
+/// `@cloudflare/vitest-plugin`, over the wasm the dry run just built. Every
+/// emitted scenario must run and pass — the JSON report is held to the
+/// spec's own `it(...)` count, so a scenario silently skipped fails too.
+fn run_scenario_specs(worker: &Path, scratch: &Path) {
+    let spec = read(worker, "test/scenarios.spec.ts");
+    let declared = spec.matches("\n  it(\"").count();
+    assert!(declared > 0, "the scenario spec declares no scenario");
+    let report = scratch.join("scenarios.json");
+    let run = Command::new(worker.join("node_modules/.bin/vitest"))
+        .args(["run", "--reporter=json", "--outputFile"])
+        .arg(&report)
+        .current_dir(worker)
+        .output()
+        .expect("vitest runs");
+    let report = std::fs::read_to_string(&report).unwrap_or_default();
+    assert!(
+        run.status.success(),
+        "the case scenario specs failed:\n{}{}\n{report}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&report).expect("vitest wrote its JSON report");
+    assert_eq!(
+        report["numPassedTests"].as_u64(),
+        Some(declared as u64),
+        "every declared scenario must pass: {report}"
+    );
+    assert_eq!(report["numTotalTests"].as_u64(), Some(declared as u64));
+}
+
 fn run_live_gate(worker: &Path, scratch: &Path, database_url: &str, secret: &str) {
     let fixture = fixture_dir().join("workflows_live");
     let npm = Command::new("npm")
@@ -597,6 +633,7 @@ fn run_live_gate(worker: &Path, scratch: &Path, database_url: &str, secret: &str
         String::from_utf8_lossy(&dry_run.stdout),
         String::from_utf8_lossy(&dry_run.stderr)
     );
+    run_scenario_specs(worker, scratch);
     let migrate = Command::new(worker.join("node_modules/.bin/wrangler"))
         .args(["d1", "migrations", "apply", "CASES_DB", "--local"])
         .current_dir(worker)
