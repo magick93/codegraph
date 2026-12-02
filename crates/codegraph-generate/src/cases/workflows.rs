@@ -154,6 +154,8 @@ pub fn render_workflows_plane(
         file(src.join("db.ts"), render("db")?),
         file(src.join("core/types.ts"), render("core_types")?),
         file(src.join("core/index.ts"), render("core_index")?),
+        file(src.join("core/wasm/cases_core.d.ts"), render("core_wasm_dts")?),
+        file(src.join("core/wasm-module.d.ts"), render("wasm_module_dts")?),
         file(src.join("runtime/loop.ts"), render("loop")?),
         file(src.join("projection/index.ts"), render("projection_index")?),
         file(
@@ -328,13 +330,28 @@ mod tests {
     }
 
     #[test]
-    fn the_engine_is_a_named_stub_until_cases_core_lands() {
+    fn the_engine_is_the_wasm_cases_core_with_its_build_and_declarations() {
         let files = render();
         let core = content(&files, "out/workers/cases/src/core/index.ts");
-        assert!(core.contains("class StubCore implements CaseCore"));
-        assert!(core.contains("#930, blocked on #936"));
+        assert!(core.contains("import * as wasm from \"./wasm/cases_core.js\""));
+        assert!(core.contains("wasm.initSync({ module: wasmModule })"));
+        assert!(core.contains("class WasmCore implements CaseCore"));
+        assert!(!core.contains("StubCore"));
+        let declared = content(&files, "out/workers/cases/src/core/wasm/cases_core.d.ts");
+        for export in ["start(", "apply(", "settle(", "fireTimers(", "nextDue(", "authorize("] {
+            assert!(declared.contains(export), "the wasm declarations miss {export}");
+        }
+        content(&files, "out/workers/cases/src/core/wasm-module.d.ts");
+        let wrangler = content(&files, "out/workers/cases/wrangler.jsonc");
+        assert!(wrangler.contains("--manifest-path ../cases-core/Cargo.toml"));
+        assert!(wrangler.contains("wasm-bindgen --target web --out-dir src/core/wasm"));
         let index = content(&files, "out/workers/cases/src/index.ts");
+        // An engine that cannot load still answers a named 501.
         assert!(index.contains("failure(501, \"NOT_IMPLEMENTED\""));
+        // The start gate reads the seeded case file.
+        let seed = index.find("const seed =").unwrap();
+        let gate = index.find("\"start_case\", null, principal, null, seed").unwrap();
+        assert!(seed < gate);
         let run_loop = content(&files, "out/workers/cases/src/runtime/loop.ts");
         assert!(run_loop.contains("new NonRetryableError(error.message, \"CoreUnavailable\")"));
     }

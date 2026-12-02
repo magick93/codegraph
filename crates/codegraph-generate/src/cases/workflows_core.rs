@@ -1,0 +1,161 @@
+//! The `cases-core` crate (issue #930, epic #917 W2): the CMMN engine and
+//! the Cedar case gate the Cloudflare Workflows cases worker runs, compiled
+//! to wasm32 with wasm-bindgen.
+//!
+//! The crate reuses the in-host case gate verbatim: `src/cases/authz.rs` is
+//! the SAME `cases/authz.tera` render (with `edge`, which leaves out the
+//! dispatcher-only launcher check), over the SAME Cedar policy files, so the
+//! edge and the in-host app cannot disagree on a decision. The engine module
+//! (`templates/cases/workflows/core/engine.tera`) mirrors the in-host case
+//! routes over a serialized snapshot.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use super::CaseEntry;
+use super::workflows::WorkflowCase;
+use crate::error::Error;
+use crate::output::render_template_with_project;
+use crate::project_config::ProjectConfig;
+use crate::traits::GeneratedFile;
+
+/// The crate's directory under the output root.
+pub const CASES_CORE_DIR: &str = "workers/cases-core";
+
+/// The cmmn-rs revision the crate pins — the one the in-host app pins
+/// (`templates/scaffold/cargo_toml.tera`; a unit test holds the two equal).
+pub const CMMN_REV: &str = "30245e085bfbf21959272fe696d2f7fe7e445846";
+
+/// The rendered case gate the crate embeds.
+#[derive(Debug, Clone)]
+pub struct EdgeGate {
+    /// `src/cases/authz.rs`, rendered with `edge`.
+    pub authz: String,
+    /// The upstream actor-policy set.
+    pub actor_policies: String,
+    /// The case-action policy set.
+    pub case_policies: String,
+}
+
+/// One event a case or a milestone emits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Emission {
+    /// The case.
+    pub case: String,
+    /// The emitting milestone; `None` for the case's own completion.
+    pub milestone: Option<String>,
+    /// The event.
+    pub event: String,
+}
+
+/// The emissions of the cases: a case's own `emits` publish when it
+/// completes, a milestone's when it occurs.
+pub fn emissions(entries: &[CaseEntry]) -> Result<Vec<Emission>, Error> {
+    let mut emissions = Vec::new();
+    for entry in entries {
+        if entry.node_json.is_empty() {
+            continue;
+        }
+        let node: codegraph_core::types::CaseNode = serde_json::from_str(&entry.node_json)
+            .map_err(|error| Error::Config(format!("case `{}` node: {error}", entry.name)))?;
+        for event in &node.emits {
+            emissions.push(Emission {
+                case: entry.name.clone(),
+                milestone: None,
+                event: event.name.clone(),
+            });
+        }
+        for item in node.plan_items.iter().filter(|item| item.kind == "milestone") {
+            for event in &item.emits {
+                emissions.push(Emission {
+                    case: entry.name.clone(),
+                    milestone: Some(item.name.clone()),
+                    event: event.name.clone(),
+                });
+            }
+        }
+    }
+    Ok(emissions)
+}
+
+/// Render the crate.
+pub fn render_cases_core(
+    tera: &tera::Tera,
+    project: &ProjectConfig,
+    entries: &[CaseEntry],
+    gate: &EdgeGate,
+    root_dir: &Path,
+) -> Result<Vec<GeneratedFile>, Error> {
+    let app_name = &project.identity.app_name;
+    let cases: Vec<WorkflowCase> = entries
+        .iter()
+        .map(|entry| WorkflowCase::new(app_name, &entry.name, &entry.version))
+        .collect();
+    let ctx = serde_json::json!({
+        "cases": cases,
+        "emissions": emissions(entries)?,
+        "cmmn_rev": CMMN_REV,
+    });
+    let root = root_dir.join(CASES_CORE_DIR);
+    let src = root.join("src");
+    let render = |template: &str| -> Result<String, Error> {
+        render_template_with_project(
+            tera,
+            &format!("cases/workflows/core/{template}.tera"),
+            &ctx,
+            project,
+        )
+    };
+    let mut files = vec![
+        file(root.join("Cargo.toml"), render("cargo_toml")?),
+        file(src.join("lib.rs"), render("lib")?),
+        file(src.join("engine.rs"), render("engine")?),
+        file(src.join("error.rs"), render("error")?),
+        file(src.join("middleware.rs"), render("middleware")?),
+        file(src.join("cases/store.rs"), render("store")?),
+        file(src.join("cases/authz.rs"), gate.authz.clone()),
+        file(
+            src.join("cases/actor_policies.cedar"),
+            gate.actor_policies.clone(),
+        ),
+        file(
+            src.join("cases/case_policies.cedar"),
+            gate.case_policies.clone(),
+        ),
+    ];
+    for (case, entry) in cases.iter().zip(entries) {
+        files.push(file(
+            src.join(format!("definitions/{}.json", case.file_stem)),
+            format!("{}\n", entry.definition_json),
+        ));
+    }
+    Ok(files)
+}
+
+fn file(path: PathBuf, content: String) -> GeneratedFile {
+    GeneratedFile { path, content }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_crate_pins_the_in_host_engine_revision() {
+        let in_host = include_str!("../../templates/scaffold/cargo_toml.tera");
+        for name in ["cmmn-core", "cmmn-json", "cmmn-engine"] {
+            let line = in_host
+                .lines()
+                .find(|line| line.starts_with(&format!("{name} = ")))
+                .unwrap_or_else(|| panic!("the in-host Cargo.toml no longer pins {name}"));
+            assert!(
+                line.contains(&format!("rev = \"{CMMN_REV}\"")),
+                "{name}: the edge core pins {CMMN_REV}, the in-host app `{line}`"
+            );
+        }
+        let edge = include_str!("../../templates/cases/workflows/core/cargo_toml.tera");
+        assert!(edge.contains("cedar-policy = \"~4.15\""));
+        assert!(in_host.contains("cedar-policy = \"~4.15\""));
+    }
+}

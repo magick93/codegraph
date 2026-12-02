@@ -3972,8 +3972,8 @@ The edge target for cases. It replaces the Durable Objects plan.
     step.
   - **The case API** keeps the C2 routes. It authenticates like the worker middleware, then
     a command is `sendEvent` plus a poll of the outcome for 5 s or less, falling back to 202.
-  - **The engine stub** (`core/index.ts`) refuses every call by name: 501 on the API, and
-    `NonRetryableError` in the Workflow.
+  - **The engine** was a stub until W2 (below); `CoreUnavailableError` remains for a
+    missing wasm build.
   - **Projection stores.**
     - `postgres`: the `024000` tables plus `024500_case_workflows.sql` (command outcomes).
     - `d1`: the worker's own `migrations/0001_case_projection.sql`, with org-scoped queries
@@ -3982,6 +3982,36 @@ The edge target for cases. It replaces the Durable Objects plan.
     byte-identical.
   - **Compiler limit.** The pinned pherolang admits only `d1` on `cloudflareWorkers`, so the
     Postgres variant can't be selected yet. That is ask 2 in `docs/proposals/007`.
+- **W2 (#930), the `cases-core` wasm engine.** `cases/workflows_core.rs` renders
+  `templates/cases/workflows/core/*.tera` into `workers/cases-core/`, its own cargo
+  workspace (`cdylib` + `rlib`), built for wasm32 by `wrangler.jsonc`'s build command
+  (`cargo build --target wasm32-unknown-unknown` + `wasm-bindgen --target web`);
+  `core/index.ts` loads it with `initSync` over the CompiledWasm import (declared by the
+  emitted `core/wasm.d.ts` + `wasm_module.d.ts`, so `tsc` passes without a build).
+  - **The engine** (`engine.rs`) drives cmmn-rs (the in-host pin, `CMMN_REV`, held equal
+    by a unit test) over a serialized snapshot `{ instance, version, organization_id,
+    stamps, claims }` — the edge has no store, so the history stamps and the claims ride
+    the snapshot. Ids come from a `SequentialAllocator` continuing from the snapshot and
+    the clock is the `now` argument, so a Workflow replay reproduces the snapshot. The
+    snapshot is capped at 768 KiB (a named error — a step returns at most 1 MiB).
+    `apply` mirrors the in-host routes: the item-instance choice, another session's claim
+    → 409, `complete`/`terminate` of an automated task → 409, the `EngineError` status
+    table. Automated tasks are recorded as `launchTask` effects (the Workflow runs them —
+    W4 #932; `settle` is a named error until then); case/milestone `emits` become `emit`
+    effects. `fireTimers`/`nextDue` fire only timers the System principal may fire,
+    stamped `system:timer`.
+  - **The Cedar gate is the in-host one.** `src/cases/authz.rs` is the SAME
+    `cases/authz.tera` render (`case_authz_module_for(…, edge = true)`, which leaves out
+    the dispatcher-only `launcher_exercise`; the in-host render is byte-identical) over
+    the same two policy files, through shim `error`/`middleware`/`cases::store` modules.
+    The facts are rebuilt from the view the worker holds (`facts_of_view` = the
+    `CaseFacts::of_instance` rule); the start gate reads the seed. On the edge an API key
+    is its own principal (no key-owner lookup).
+  - **Gate**: `case_workflows_tests -- --ignored generated_cases_core_compiles_and_runs`
+    (the #551 pin, the `live-a` ops shard): the crate's native KATs
+    (`fixtures/case_runtime/cases_core_kat.rs` — claim/start/complete over snapshots, the
+    replay-identical snapshot, the 409s, the Cedar 403s for a role-less session and an
+    over-ceiling refund seed, timers, the size cap) + `cargo check` for wasm32.
 
 **Gates.**
 - `cargo test -p codegraph-generate --lib -- cases::deploy`

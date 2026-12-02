@@ -58,6 +58,7 @@ pub mod spec;
 pub mod timers;
 pub mod versions;
 pub mod workflows;
+pub mod workflows_core;
 
 use std::path::PathBuf;
 
@@ -324,14 +325,23 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         // so the case plane is the TypeScript cases worker plus the shared
         // projection band — none of the in-host Rust runtime below.
         if let Some(hosting) = projection.workflows.first() {
-            return workflows::render_workflows_plane(
+            let mut files = workflows::render_workflows_plane(
                 tera,
                 project,
                 &entries,
                 &hosting.case_store,
                 &self.root_dir,
                 &self.migrations_dir,
-            );
+            )?;
+            let gate = self.edge_gate(tera, db, config, project, &entries).await?;
+            files.extend(workflows_core::render_cases_core(
+                tera,
+                project,
+                &entries,
+                &gate,
+                &self.root_dir,
+            )?);
+            return Ok(files);
         }
         let models = db.get_case_models().await?;
         let keyed = versions::versioned_models(&models, &versions, true);
@@ -527,6 +537,54 @@ impl GlobalGenerator for CaseRuntimeGenerator {
 }
 
 impl CaseRuntimeGenerator {
+    /// The case gate of the Cloudflare Workflows `cases-core` crate (issue
+    /// #930): the in-host `authz.rs` and Cedar policy files, planned over the
+    /// deployed (latest) definitions. Automated tasks are not dispatched on
+    /// the edge yet (#932), so no operation binding contributes.
+    async fn edge_gate(
+        &self,
+        tera: &tera::Tera,
+        db: &dyn GraphQuerier,
+        config: &codegraph_config::config::DomainConfig,
+        project: &ProjectConfig,
+        entries: &[CaseEntry],
+    ) -> Result<workflows_core::EdgeGate, Error> {
+        let models = db.get_case_models().await?;
+        let specs: Vec<CaseSpec> = models
+            .iter()
+            .flat_map(|model| model.cases.iter().map(case_spec))
+            .collect();
+        let authz_plan =
+            authz::case_authz_plan(db, project.api_key_authz(), config.rbac.as_ref(), &specs)
+                .await?;
+        let mut cedar_plan = cedar::case_cedar_plan_for(
+            db,
+            project.api_key_authz(),
+            config.rbac.as_ref(),
+            &specs,
+            &executor::CaseExecutorPlan::default(),
+            &models,
+        )
+        .await?;
+        for entry in entries {
+            let listeners = timers::timer_listeners(&entry.definition_json)
+                .map_err(|error| Error::Config(format!("case `{}`: {error}", entry.name)))?;
+            cedar_plan.system_timers.extend(
+                listeners
+                    .into_iter()
+                    .map(|item| (entry.name.clone(), item)),
+            );
+        }
+        if let Some(refusal) = &cedar_plan.refusal {
+            return Err(Error::Config(format!("case authorization: {refusal}")));
+        }
+        Ok(workflows_core::EdgeGate {
+            authz: authz::case_authz_module_for(tera, &authz_plan, &cedar_plan, &specs, true)?,
+            actor_policies: cedar::actor_policy_file(&cedar_plan),
+            case_policies: cedar::case_policy_file(&cedar_plan, &specs),
+        })
+    }
+
     /// The versioned outputs (issue #881): one embedded definition per
     /// deployed version, the runtime registry, the lock beside the config,
     /// and the declared migration hooks.

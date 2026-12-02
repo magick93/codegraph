@@ -242,6 +242,9 @@ struct AuthzContext<'a> {
     performers: &'a [super::cedar::RolePerformers],
     system_refusals: Vec<RefusalRow<'a>>,
     system_principal: &'static str,
+    /// Rendered for the edge `cases-core` crate (issue #930): the
+    /// dispatcher-only `launcher_exercise` is left out (no tokio, no store).
+    edge: bool,
 }
 
 /// Whether `name` is safe inside a generated Rust string literal: the
@@ -304,6 +307,18 @@ pub fn case_authz_module(
     cedar: &super::cedar::CaseCedarPlan,
     cases: &[CaseSpec],
 ) -> Result<String, Error> {
+    case_authz_module_for(tera, plan, cedar, cases, false)
+}
+
+/// [`case_authz_module`] for a host: `edge` renders it for the Cloudflare
+/// Workflows `cases-core` crate (issue #930), which carries no dispatcher.
+pub fn case_authz_module_for(
+    tera: &tera::Tera,
+    plan: &CaseAuthzPlan,
+    cedar: &super::cedar::CaseCedarPlan,
+    cases: &[CaseSpec],
+    edge: bool,
+) -> Result<String, Error> {
     check_literal_names(cedar, cases)?;
     let items = cases
         .iter()
@@ -341,6 +356,7 @@ pub fn case_authz_module(
             })
             .collect(),
         system_principal: super::cedar::SYSTEM_PRINCIPAL_ID,
+        edge,
     };
     crate::output::render_template(tera, AUTHZ_TEMPLATE, &context)
 }

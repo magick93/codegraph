@@ -155,6 +155,7 @@ jobs:
             gates: |
               cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
               cargo test -p codegraph --test case_core_wasm_compile_tests -- --ignored --nocapture
+              cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture generated_cases_core_compiles_and_runs
               cargo test -p codegraph --test events_producer_live_gate -- --ignored --nocapture
               cargo test -p codegraph --test boot_migration_tests -- --ignored --nocapture
           # The service-ops hurl gate (lifecycle hardening WS1) and the

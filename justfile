@@ -209,7 +209,7 @@ ops-wasm-compile:
     #!/usr/bin/env bash
     set -euo pipefail
     if ! command -v rustup >/dev/null 2>&1; then
-        echo "WARN ops — rustup not installed; cannot ensure wasm32-unknown-unknown; skipping worker_wasm_compile_tests and case_core_wasm_compile_tests"
+        echo "WARN ops — rustup not installed; cannot ensure wasm32-unknown-unknown; skipping worker_wasm_compile_tests, case_core_wasm_compile_tests and the cases-core compile pin"
         exit 0
     fi
     if ! rustup target list --installed 2>/dev/null | grep -q wasm32-unknown-unknown; then
@@ -218,6 +218,7 @@ ops-wasm-compile:
     fi
     cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
     cargo test -p codegraph --test case_core_wasm_compile_tests -- --ignored --nocapture
+    cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture generated_cases_core_compiles_and_runs
 
 ops-service-ops-compile:
     #!/usr/bin/env bash
