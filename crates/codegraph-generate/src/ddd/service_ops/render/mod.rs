@@ -135,6 +135,7 @@ mod tests {
             extraction: String::new(),
             construct: String::new(),
             defaulted: Vec::new(),
+            server_defaults: Vec::new(),
             request_body: None,
             sample: serde_json::json!({}),
             required_class_refs: Vec::new(),

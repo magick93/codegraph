@@ -11,9 +11,6 @@ use std::path::Path;
 ///   onto `CreateTicketRequest` (it omits the required `refundCents`/`state`
 ///   columns and the `ticketNo` business id, which the sole `id` feature
 ///   forces to `Uuid` — #767 + #522), so the copy drops `raise`;
-/// - the `TicketSummary` projection selects `ticketNo` (a `Uuid` column,
-///   #522) as a `String` and derives the boolean `refundable` (projection
-///   derives are numeric-only, #768), so the copy drops both members;
 /// - `updateTicket`'s statement body loads by a parameter
 ///   (`self.findById(ticketNo)`) and reads `TicketState.Resolved`, both
 ///   outside the #662 lowering subset, so the copy drops the op.
@@ -100,11 +97,6 @@ pub fn patch_support_only_for_generation(root: &Path) {
             "            Ticket raise(NewTicket draft) emits TicketRaised;\n",
             "",
         )
-        .replace(
-            "            ticketNo;\n            title;\n            state;",
-            "            title;\n            state;",
-        )
-        .replace("            refundable = refundCents > 0;\n", "")
         .replace(RAISE_REFUND_VERBATIM, RAISE_REFUND_DELEGATION);
     // `updateTicket`'s statement body (`self.findById(ticketNo)` and the
     // `TicketState.Resolved` enum read) is outside the #662 lowering subset.
