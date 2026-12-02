@@ -45,6 +45,16 @@
     }
   ],
 {% endif %}
+{% if workers | length > 0 %}
+  // The domain workers bound case operations run on (issue #932): the
+  // Workflow POSTs each automated task's operation route as its launcher.
+  "services": [
+{%- for worker in workers %}
+    { "binding": "{{ worker.binding }}", "service": "{{ worker.service }}" }{% if not loop.last %},{% endif %}
+{%- endfor %}
+  ],
+{% endif %}
   // SUPABASE_JWT_SECRET (or JWT_SECRET) is a secret: `wrangler secret put`.
+  // It also signs the short-lived sessions bound operations run under.
   "vars": {}
 }

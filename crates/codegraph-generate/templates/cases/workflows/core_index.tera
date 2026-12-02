@@ -15,7 +15,9 @@ import type {
   CoreOutcome,
   CoreResult,
   Decision,
+  OperationResponse,
   Principal,
+  TaskPlan,
   TaskSettlement,
 } from "./types";
 
@@ -67,9 +69,31 @@ class WasmCore implements CaseCore {
     return result(wasm.apply(definition.name, snapshot, JSON.stringify(command), now));
   }
 
-  settle(definition: CaseDefinitionRef, _snapshot: string, _settlement: TaskSettlement, _now: string): CoreResult {
+  prepareTask(definition: CaseDefinitionRef, snapshot: string, planItemInstance: string): TaskPlan {
+    ready("prepareTask");
+    return JSON.parse(wasm.prepareTask(definition.name, snapshot, planItemInstance)) as TaskPlan;
+  }
+
+  taskVerdict(
+    definition: CaseDefinitionRef,
+    snapshot: string,
+    planItemInstance: string,
+    response: OperationResponse,
+  ): TaskSettlement {
+    ready("taskVerdict");
+    return JSON.parse(
+      wasm.taskVerdict(definition.name, snapshot, planItemInstance, JSON.stringify(response)),
+    ) as TaskSettlement;
+  }
+
+  evaluateDecision(definition: CaseDefinitionRef, snapshot: string, planItemInstance: string, now: string): TaskSettlement {
+    ready("evaluateDecision");
+    return JSON.parse(wasm.evaluateDecision(definition.name, snapshot, planItemInstance, now)) as TaskSettlement;
+  }
+
+  settle(definition: CaseDefinitionRef, snapshot: string, settlement: TaskSettlement, now: string): CoreResult {
     ready("settle");
-    return result(wasm.settle(definition.name));
+    return result(wasm.settle(definition.name, snapshot, JSON.stringify(settlement), now));
   }
 
   fireTimers(definition: CaseDefinitionRef, snapshot: string, now: string): CoreResult {

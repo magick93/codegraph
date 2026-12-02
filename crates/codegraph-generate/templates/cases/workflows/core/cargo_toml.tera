@@ -24,7 +24,11 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["serde"] }
-
+{% if has_decisions %}# Decision tasks (issue #932): pherolang's DecisionEngine over the dsntk
+# fork it pins (pure-Rust decimals on wasm32, #936).
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "{{ phero_rev }}" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "{{ phero_rev }}" }
+{% endif %}
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 

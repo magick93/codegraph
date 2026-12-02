@@ -37,13 +37,48 @@ export interface CaseCommand {
 
 /** Work the engine asks the Workflow to perform after a transition. */
 export type Effect =
-  | { kind: "launchTask"; planItemInstance: string; planItem: string; processRef: string }
+  | {
+      kind: "launchTask";
+      planItemInstance: string;
+      planItem: string;
+      processRef: string;
+      /** The session whose action launched it; `null` = the System principal. */
+      launcher: string | null;
+    }
   | { kind: "emit"; event: string; payload: unknown };
 
 /** How an automated task ended (W4, #932). */
 export type TaskSettlement =
-  | { kind: "complete"; planItemInstance: string; output: unknown }
-  | { kind: "fault"; planItemInstance: string; errorName: string; message: string };
+  | { kind: "complete"; planItemInstance: string; outputs: [string, unknown][] }
+  | { kind: "fault"; planItemInstance: string; errorName: string; message: string }
+  /** A transient failure: retry the call with backoff (never settled). */
+  | { kind: "retry"; planItemInstance: string; message: string };
+
+/** What the Workflow does with a launched task (W4, #932). */
+export type TaskPlan =
+  /** The task is no longer `Active`: nothing to run. */
+  | { kind: "settled" }
+  /** POST the bound operation over `binding` as the launching user. */
+  | {
+      kind: "operation";
+      binding: string;
+      path: string;
+      body: unknown;
+      userId: string;
+      idempotencyKey: string;
+    }
+  /** Evaluate the bound decision in the engine. */
+  | { kind: "decision" }
+  /** The task cannot run: settle it as this fault. */
+  | { kind: "fault"; errorName: string; message: string };
+
+/** One operation call's answer, as the Workflow saw it. */
+export interface OperationResponse {
+  status: number;
+  /** The generated error envelope's `code` (empty on success). */
+  code: string;
+  message: string;
+}
 
 export interface CasePlanItemView {
   id: string;
@@ -119,6 +154,17 @@ export interface CaseCore {
     now: string,
   ): CoreResult;
   apply(definition: CaseDefinitionRef, snapshot: string, command: CaseCommand, now: string): CoreResult;
+  /** Plan a launched task (the in-host dispatcher's checks). */
+  prepareTask(definition: CaseDefinitionRef, snapshot: string, planItemInstance: string): TaskPlan;
+  /** Map an operation call's answer onto the task (declared `throws` → its name). */
+  taskVerdict(
+    definition: CaseDefinitionRef,
+    snapshot: string,
+    planItemInstance: string,
+    response: OperationResponse,
+  ): TaskSettlement;
+  /** Evaluate a decision task's service against the case file. */
+  evaluateDecision(definition: CaseDefinitionRef, snapshot: string, planItemInstance: string, now: string): TaskSettlement;
   settle(definition: CaseDefinitionRef, snapshot: string, settlement: TaskSettlement, now: string): CoreResult;
   fireTimers(definition: CaseDefinitionRef, snapshot: string, now: string): CoreResult;
   /** The earliest armed timer deadline (ISO 8601), or `null`. */

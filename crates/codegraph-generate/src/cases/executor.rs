@@ -84,6 +84,11 @@ pub struct OperationBinding {
     /// The handler fn name (`service_op_{snake}`); the callable is
     /// `{fn_name}_exec`.
     pub fn_name: String,
+    /// The bound entity's URL path segment (the router's own resolution) —
+    /// the edge calls the route over HTTP (issue #932).
+    pub path_segment: String,
+    /// The operation's route segment (`…/actions/{snake}`).
+    pub snake: String,
     /// How the route is addressed.
     pub addressing: OperationAddressing,
     /// `(body key, case-file item, field)`: where each operation parameter
@@ -386,6 +391,10 @@ async fn plan_operation(
         domain,
         module: schema.pg_table_name.clone(),
         fn_name: route.fn_name.clone(),
+        path_segment: crate::api::api_model::resolve_path_segment_with_config(
+            None, &schema, config,
+        ),
+        snake: route.snake.clone(),
         addressing,
         params,
         declared_errors,
@@ -640,6 +649,9 @@ pub struct ExecutorFile {
 #[derive(Serialize)]
 struct DecisionsContext<'a> {
     models: Vec<DecisionModelContext<'a>>,
+    /// The Cloudflare Workflows engine (issue #932): the clock is the
+    /// caller's `now` (no system clock on wasm32, and a replay must agree).
+    edge: bool,
 }
 
 #[derive(Serialize)]
@@ -698,35 +710,50 @@ pub fn render_executor_plane(
         },
     ];
     if has_decisions {
-        let context = DecisionsContext {
-            models: plan
-                .models
-                .iter()
-                .map(|model| DecisionModelContext {
-                    stem: &model.stem,
-                    tables: model
-                        .tables
-                        .iter()
-                        .map(|(path, file, _)| (format!("{path:?}"), file.as_str()))
-                        .collect(),
-                })
-                .collect(),
-        };
+        for file in render_decision_files(tera, plan, false)? {
+            files.push(file);
+        }
+    }
+    Ok(files)
+}
+
+/// The embedded decision models (`decisions.rs` + `decisions/`), relative
+/// to the module directory. `edge` renders the Cloudflare Workflows variant
+/// (issue #932), whose `evaluate` takes the caller's clock.
+pub fn render_decision_files(
+    tera: &tera::Tera,
+    plan: &CaseExecutorPlan,
+    edge: bool,
+) -> Result<Vec<ExecutorFile>, crate::error::Error> {
+    let context = DecisionsContext {
+        models: plan
+            .models
+            .iter()
+            .map(|model| DecisionModelContext {
+                stem: &model.stem,
+                tables: model
+                    .tables
+                    .iter()
+                    .map(|(path, file, _)| (format!("{path:?}"), file.as_str()))
+                    .collect(),
+            })
+            .collect(),
+        edge,
+    };
+    let mut files = vec![ExecutorFile {
+        relative: "decisions.rs".to_string(),
+        content: crate::output::render_template(tera, DECISIONS_TEMPLATE, &context)?,
+    }];
+    for model in &plan.models {
         files.push(ExecutorFile {
-            relative: "decisions.rs".to_string(),
-            content: crate::output::render_template(tera, DECISIONS_TEMPLATE, &context)?,
+            relative: format!("decisions/{}.dmn.json", model.stem),
+            content: format!("{}\n", model.model_json),
         });
-        for model in &plan.models {
+        for (_, file, content) in &model.tables {
             files.push(ExecutorFile {
-                relative: format!("decisions/{}.dmn.json", model.stem),
-                content: format!("{}\n", model.model_json),
+                relative: format!("decisions/{file}"),
+                content: content.clone(),
             });
-            for (_, file, content) in &model.tables {
-                files.push(ExecutorFile {
-                    relative: format!("decisions/{file}"),
-                    content: content.clone(),
-                });
-            }
         }
     }
     Ok(files)

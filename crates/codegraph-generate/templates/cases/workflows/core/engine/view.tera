@@ -103,15 +103,31 @@ fn case_file_values(instance: &CaseInstance) -> BTreeMap<String, Value> {
 
 fn finish(
     case: &str,
-    snapshot: Snapshot,
+    mut snapshot: Snapshot,
     from: usize,
     launches: &Launches,
     outcome: Outcome,
 ) -> Result<CoreResult, String> {
-    let mut effects: Vec<Value> = launches
+    let launched = launches
         .0
         .lock()
         .map_err(|_| "the launch buffer is poisoned".to_string())?
+        .clone();
+    // The session whose action launched a task is the last stamped one; a
+    // system stamp (a timer, a launcher-less settle) records no launcher.
+    let launcher = snapshot
+        .stamps
+        .last()
+        .map(|stamp| stamp.actor.clone())
+        .filter(|actor| actor.starts_with("user:") || actor.starts_with("api_key:"));
+    for launch in &launched {
+        if let Some(actor) = &launcher {
+            snapshot
+                .launchers
+                .insert(launch.plan_item_instance.clone(), actor.clone());
+        }
+    }
+    let mut effects: Vec<Value> = launched
         .iter()
         .map(|launch| {
             json!({
@@ -119,6 +135,7 @@ fn finish(
                 "planItemInstance": launch.plan_item_instance,
                 "planItem": launch.plan_item,
                 "processRef": launch.process_ref,
+                "launcher": snapshot.launchers.get(&launch.plan_item_instance),
             })
         })
         .collect();

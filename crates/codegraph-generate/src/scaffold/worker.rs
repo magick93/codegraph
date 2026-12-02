@@ -43,7 +43,7 @@ pub fn worker_binding_name(domain: &str) -> String {
 
 /// Resolved deployed worker name for `domain`: the explicit `worker_name`
 /// from config, or the `{app_name}-{domain}` convention.
-fn resolved_worker_name(app_name: &str, config: &DomainConfig, domain: &str) -> String {
+pub(crate) fn resolved_worker_name(app_name: &str, config: &DomainConfig, domain: &str) -> String {
     config
         .domains
         .get(domain)

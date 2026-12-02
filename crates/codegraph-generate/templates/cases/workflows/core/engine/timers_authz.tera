@@ -51,13 +51,6 @@ pub fn fire_timers(case: &str, snapshot: &str, now: &str) -> Result<CoreResult, 
     finish(case, snapshot, from, &launches, Outcome::ok())
 }
 
-/// Settles an automated task — the W4 slice (issue #932).
-pub fn settle(case: &str) -> Result<CoreResult, String> {
-    Err(format!(
-        "case `{case}`: settling automated tasks on Cloudflare Workflows is not wired yet (#932)"
-    ))
-}
-
 fn case_verb(verb: &str) -> Option<CaseVerb> {
     Some(match verb {
         "start_case" => CaseVerb::StartCase,

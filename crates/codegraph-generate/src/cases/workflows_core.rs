@@ -27,6 +27,10 @@ pub const CASES_CORE_DIR: &str = "workers/cases-core";
 /// (`templates/scaffold/cargo_toml.tera`; a unit test holds the two equal).
 pub const CMMN_REV: &str = "30245e085bfbf21959272fe696d2f7fe7e445846";
 
+/// The pherolang revision the crate's decision evaluator pins — the one the
+/// in-host app pins (a unit test holds the two equal).
+pub const PHERO_REV: &str = "b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f";
+
 /// The rendered case gate the crate embeds.
 #[derive(Debug, Clone)]
 pub struct EdgeGate {
@@ -36,6 +40,45 @@ pub struct EdgeGate {
     pub actor_policies: String,
     /// The case-action policy set.
     pub case_policies: String,
+    /// The task bindings (issue #932): the in-host binding table.
+    pub executors: super::executor::CaseExecutorPlan,
+}
+
+/// One bound operation's HTTP route on its domain worker (issue #932).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OperationRoute {
+    /// The case.
+    pub case: String,
+    /// The task's `processRef`.
+    pub reference: String,
+    /// The cases worker's service binding to the domain worker.
+    pub binding: String,
+    /// The route under the domain worker, without the record id:
+    /// `/{segment}` (the gateway strips `/api/{v}/{domain}`).
+    pub base: String,
+    /// The operation's route segment.
+    pub snake: String,
+    /// Whether the route is item-addressed (`/{id}/actions/…`).
+    pub item: bool,
+}
+
+/// The HTTP routes of the bound operations.
+pub fn operation_routes(plan: &super::executor::CaseExecutorPlan) -> Vec<OperationRoute> {
+    use super::executor::{OperationAddressing, TaskTarget};
+    plan.bindings
+        .iter()
+        .filter_map(|binding| match &binding.target {
+            TaskTarget::Operation(op) => Some(OperationRoute {
+                case: binding.case.clone(),
+                reference: binding.reference.clone(),
+                binding: super::workflows::worker_binding(&op.domain),
+                base: format!("/{}", op.path_segment),
+                snake: op.snake.clone(),
+                item: matches!(op.addressing, OperationAddressing::Item { .. }),
+            }),
+            TaskTarget::Decision(_) => None,
+        })
+        .collect()
 }
 
 /// One event a case or a milestone emits.
@@ -100,6 +143,9 @@ pub fn render_cases_core(
         "cases": cases,
         "emissions": emissions(entries)?,
         "cmmn_rev": CMMN_REV,
+        "phero_rev": PHERO_REV,
+        "routes": operation_routes(&gate.executors),
+        "has_decisions": gate.executors.has_decisions(),
     });
     let root = root_dir.join(CASES_CORE_DIR);
     let src = root.join("src");
@@ -128,6 +174,22 @@ pub fn render_cases_core(
             gate.case_policies.clone(),
         ),
     ];
+    files.push(file(
+        src.join("cases/executor.rs"),
+        crate::output::render_template(
+            tera,
+            super::executor::EXECUTOR_TEMPLATE,
+            &serde_json::json!({ "bindings": gate.executors.bindings }),
+        )?,
+    ));
+    if gate.executors.has_decisions() {
+        for decision in super::executor::render_decision_files(tera, &gate.executors, true)? {
+            files.push(file(
+                src.join("cases").join(decision.relative),
+                decision.content,
+            ));
+        }
+    }
     for (case, entry) in cases.iter().zip(entries) {
         files.push(file(
             src.join(format!("definitions/{}.json", case.file_stem)),
@@ -156,6 +218,16 @@ mod tests {
             assert!(
                 line.contains(&format!("rev = \"{CMMN_REV}\"")),
                 "{name}: the edge core pins {CMMN_REV}, the in-host app `{line}`"
+            );
+        }
+        for name in ["phero-ir", "phero-backend-dmn"] {
+            let line = in_host
+                .lines()
+                .find(|line| line.starts_with(&format!("{name} = ")))
+                .unwrap_or_else(|| panic!("the in-host Cargo.toml no longer pins {name}"));
+            assert!(
+                line.contains(&format!("rev = \"{PHERO_REV}\"")),
+                "{name}: the edge core pins {PHERO_REV}, the in-host app `{line}`"
             );
         }
         let edge = include_str!("../../templates/cases/workflows/core/cargo_toml.tera");
