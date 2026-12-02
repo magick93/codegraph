@@ -56,11 +56,7 @@ pub async fn generate(
     run_validation(
         be.querier(),
         &config,
-        false,
-        false,
-        codegraph_generate::db::dialect::DatabaseTarget::default(),
-        codegraph_generate::profile::ApiKeyAuthz::default(),
-        codegraph_generate::events::EventsTransport::default(),
+        crate::validate::ValidationOptions::default(),
     )
     .await?;
     let ifml_component_mappings =

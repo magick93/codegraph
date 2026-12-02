@@ -146,13 +146,15 @@ jobs:
               cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test case_versioning_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test case_mvp_compose_gate -- --ignored --nocapture
-          # The worker wasm gate (#550), the events-producer monolith leg
-          # (#820b — skips vacuously without hurl, hence `hurl: true`), and
-          # boot-migration tracking (#756).
+          # The worker wasm gate (#550), the edge case engine's wasm32 pin
+          # (#936), the events-producer monolith leg (#820b — skips
+          # vacuously without hurl, hence `hurl: true`), and boot-migration
+          # tracking (#756).
           - shard: live-a
             hurl: true
             gates: |
               cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
+              cargo test -p codegraph --test case_core_wasm_compile_tests -- --ignored --nocapture
               cargo test -p codegraph --test events_producer_live_gate -- --ignored --nocapture
               cargo test -p codegraph --test boot_migration_tests -- --ignored --nocapture
           # The service-ops hurl gate (lifecycle hardening WS1) and the

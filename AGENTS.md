@@ -2913,11 +2913,12 @@ its owning design.
   - App wiring, all presence-gated (flag off ⇒ byte-identical):
     `AppState::case_runtime`, `pub mod cases;` in lib.rs AND `mod cases;` in
     main.rs (the binary re-declares the module tree), and the Cargo deps
-    (`cmmn-core`/`cmmn-json`/`cmmn-engine` git @ 1abaa95 + the synchronous
+    (`cmmn-core`/`cmmn-json`/`cmmn-engine` git @ 30245e0 + the synchronous
     `postgres` client with chrono/uuid/serde_json support).
-- **Workers topology** is a NAMED rejection since #878 (C6): the edge
-  cannot host the engine (durable state + timers, upstream CM5) and the
-  Durable Objects backend is deferred — see "Deployment projection" below.
+- **Workers topology** hosts cases only on **Cloudflare Workflows** (#917,
+  which supersedes the deferred Durable Objects backend). Until that backend's
+  generator lands (#931), it is a NAMED rejection. See "Deployment
+  projection" and "Cloudflare Workflows case backend" below.
 - **Domain keys.** A design that owns cases compiles against ONE domain
   list shared with its cases: every `.mox` takes the upstream gather's
   resolved key, matched by RESOLVED location (`DomainSource.resolved`), and a
@@ -3683,12 +3684,21 @@ the `.deploy` source):
   deployments (upstream `examples/support` declares kubernetes AND an edge
   deployment — the monolith run takes kubernetes); a workers run is the
   edge.
-- **The edge is a named rejection** (mirrors upstream CM5): a case hosted
-  only on `cloudflareWorkers`, or any case under the workers topology, fails
-  pre-generation naming the deployment and — when the profile maps
-  `<kind> -> cloudflare.durableObjects` — that the Durable Objects case
-  backend is DEFERRED; without the mapping it names the mapping it lacks.
-  (The pre-#878 workers WARN + silent non-emission is retired.)
+- **The edge hosts cases on Cloudflare Workflows** (#917, W1 #929). This
+  covers a case hosted only on `cloudflareWorkers`, and any case under the
+  workers topology.
+  - The case resolves to a `CaseWorkflowHosting` when an edge profile maps the
+    hosting component's kind to `cloudflare.workflows`.
+  - Without that mapping it fails pre-generation. The refusal names the
+    deployment and the mapping it lacks. The superseded
+    `cloudflare.durableObjects` mapping is refused too, with a pointer to the
+    Workflows mapping.
+  - The projection store resolves exactly as in-host. `postgres` and `d1` are
+    accepted, and anything else is refused by name.
+  - Until the Workflows generator lands (#931), a resolved hosting is ALSO
+    refused by name (`workflows_pending_refusal`), so the plane is never
+    silently empty.
+  - The pre-#878 workers WARN and silent non-emission are retired.
 - **The case store** follows upstream rule 12: the hosting component's
   effective `caseStore` (component baseline → profile `defaults` →
   deployment `configure`, rule 8), else the effective `engine` of the
@@ -3837,11 +3847,81 @@ the `.deploy` source):
   `repository()` attaching it) and repository (the `timer_index` field +
   `with_timer_index` + the in-save `refresh` call), each a pure insertion;
   the 024000 pin is untouched.
-- **Deferred**: the Durable Objects case backend; sqlite/D1 case stores;
+- **Deferred**: the Cloudflare Workflows backend's generator (#917,
+  replacing the Durable Objects plan); an in-host sqlite case store (#935);
   kubernetes manifests (the projection runs the engine in-host; no
   manifest generator exists); indexing instances that predate a timer
   (versioning, C9); doctor parity for the projection (doctor holds no
   graph).
+
+### Cloudflare Workflows case backend (issue #917, slices #928–#934 + #918)
+
+The edge target for cases. It replaces the Durable Objects plan.
+
+**Runtime model.**
+- Each `(case, definition hash)` becomes a generated TypeScript
+  `WorkflowEntrypoint`. Workflows supports only TS and Python.
+- The CMMN semantics are computed by cmmn-rs compiled to wasm, in a generated
+  `cases-core` crate. Every engine call runs inside a `step.do`.
+- Human actions and domain events arrive through `step.waitForEvent`. Timers
+  are its timeout. Automated tasks are `step.do` calls to service-binding op
+  routes, keyed by an idempotency key.
+- The Workflow instance is the authority for case state.
+- The worklist, history and claims are served from a configurable projection
+  store: `postgres` via Hyperdrive, or `d1`. The store is selected by the
+  CM5 `caseStore` resolution.
+
+**Landed so far.**
+- **W1, the projection** (see "Deployment projection" above):
+  `CaseWorkflowHosting`, `WORKFLOWS_MAPPING`, and the pending refusal.
+- **W0, the spike record**: `docs/tdd/917-workflows-case-backend.tdd.md`.
+  - `cedar-policy` compiles for wasm32.
+  - cmmn-engine and phero-backend-dmn are blocked by dsntk. The blockers are
+    the `dfp-number-sys` C decimal library (the real one; it needs a pure-Rust
+    `FeelNumber` backend), 64-bit-only conversions, an unconditional
+    `reqwest::blocking` Java evaluator, and `uuid` needing its `js` feature.
+  - With those patched, the stack type-checks for wasm32.
+  - The pinned pherolang accepts the `cloudflare.workflows` mapping only
+    BESIDE `cloudflare.durableObjects`, because CM5's `durableState`/`timers`
+    check requires the Durable Objects mapping. Until upstream accepts the
+    Workflows mapping, a `.deploy` declares both; the ask is drafted in
+    `docs/proposals/007-cmmn-cloudflare-workflows.md`.
+
+- **W3 (#931) + W5 (#918), the cases worker against a stubbed engine.**
+  - **Opt-in.** The worker is generated only with `case_workflows_preview = true`. That is a
+    strict `[features]` bool, threaded `BuildPlan` → `ProjectConfig.codegen` →
+    `ValidationOptions`. Without it, the resolved hosting is refused by name
+    (`CaseProjection.pending`, enforced by `refusals_with`). A monolith run is refused too,
+    because the plane is a set of workers.
+  - **Where it lives.** `cases/workflows.rs` renders `templates/cases/workflows/*.tera`
+    into `workers/cases/`.
+  - **One Workflow class per case version.** Each `(case, definition hash)` gets its own
+    `WorkflowEntrypoint`, named `{Case}Workflow{hash8}`, with binding
+    `CASE_{CASE}_{HASH8}`.
+  - **The run loop** (`runtime/loop.ts`): every engine call runs in `step.do`. Step names
+    are keyed by sequence plus a wait counter that advances before each wait.
+    `waitForEvent` timeouts fire timers. The authoritative Cedar gate runs in the apply
+    step.
+  - **The case API** keeps the C2 routes. It authenticates like the worker middleware, then
+    a command is `sendEvent` plus a poll of the outcome for 5 s or less, falling back to 202.
+  - **The engine stub** (`core/index.ts`) refuses every call by name: 501 on the API, and
+    `NonRetryableError` in the Workflow.
+  - **Projection stores.**
+    - `postgres`: the `024000` tables plus `024500_case_workflows.sql` (command outcomes).
+    - `d1`: the worker's own `migrations/0001_case_projection.sql`, with org-scoped queries
+      and an atomic, sequence-guarded `batch`.
+  - **Gateway.** It binds `CASES`; with the binding unset the gateway output is
+    byte-identical.
+  - **Compiler limit.** The pinned pherolang admits only `d1` on `cloudflareWorkers`, so the
+    Postgres variant can't be selected yet. That is ask 2 in `docs/proposals/007`.
+
+**Gates.**
+- `cargo test -p codegraph-generate --lib -- cases::deploy`
+- `cargo test -p codegraph-generate --lib -- cases::workflows`
+- `cargo test -p codegraph --test case_deployment_tests`
+- `cargo test -p codegraph --test case_workflows_tests`
+  - Add `-- --ignored` for the TypeScript compile pin: `npm install` plus `tsc --noEmit
+    --strict` over the D1 run and the Postgres renderer.
 
 ### Generated case scenario tests (issue #880, epic #872 C8)
 
@@ -6708,6 +6788,7 @@ cargo test -p codegraph-generate --lib -- ddd::repository_emitter  # crud emitte
 cargo test -p codegraph --test cornucopia_include_compile_tests  # #781 P1 cornucopia include plane (#551 pin, stubbed cornucopia-queries)
 cargo test -p codegraph --test command_compile_tests     # 1, command/query + dispatcher + hooks types
 cargo test -p codegraph --test case_runtime_compile_tests  # 1, the emitted case plane compiles against cmmn-rs and STARTS both owned cases (#873, #872 B1)
+cargo test -p codegraph --test case_core_wasm_compile_tests -- --ignored  # 1, the edge engine stack (cmmn-rs + phero-backend-dmn) builds for wasm32 on one dsntk (#936)
 
 # Template-owned TypeScript type-check gate (#900) — ignored, needs node+npm:
 # tsc --noEmit --strict over the emitted POM tree (testid_module on) and the
@@ -9150,10 +9231,12 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.11.4` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.2` (0.6.3 is BLOCKED: `grafeo-common` 0.6.3 requires `bumpalo ^3.20.4` while restingstate's `xstate-parser` — pulled in by `phero-driver` — pins `oxc_allocator 0.77`, which requires `bumpalo =3.19.0`; it moves once restingstate bumps oxc. 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ 04dad98 (yestechgroup/pherolang) — case-runtime gaps from codegraph#872 (pherolang#463–#474): CMMN timers (`PlanItemKind::Timer`, mirrored as `CASE_PLAN_ITEM_TIMER`), `start on <item>.create`, service/decision-task `inputs { … }` bindings lowered to engine parameter mappings, Cedar session-kind grants (`context.sessionKind`) and `never_both` lowered as `context.performed` forbids in the actor policy (the generated capability-hold request now supplies both — without them the fail-closed gate denied every hold), machine references across `.ddd` fragments (`DddAppImports::with_owned_cases` became `with_companions`), the Rune registry renumbering (unknown symbol E0101 → E0520) and schema-format validation against the builtin `SerializationFormat` enum. **sigil is RETIRED**: yestechgroup/sigil is archived (the Rune toolchain lives in pherolang), so codegraph depends on `phero-rune-model` + `phero-rune-resolve` (same rev) and parses/lowers/resolves through `phero_driver::rune::compile_rune` (`compiler_stack::compile_rune_workspace`, the one helper the rosetta ingest, `init --rosetta` and doctor share); the only sigil-named crates left in the lock are pherolang's own staged `sigil-diag`/`sigil-syntax`, transitively. Gate: `pherolang_fixture_sweep` + the case/rosetta suites.
+  - `phero-*` @ b5a14b1 (yestechgroup/pherolang; was 04dad98) — dsntk-rs moves to a7352b9 (pherolang#477): wasm32 support, a pure-Rust decimal128 `FeelNumber` backend on wasm32 (native keeps Intel's library), 32-bit-safe conversions, a pinnable clock for `now()`/`today()`, and no uuid/reqwest in dsntk. Also carried: #475 (site only). No IR, driver signature or FORMAT_VERSION moved. The workspace lock and the committed `workers_gate` fixture lock moved together. Gate: `case_core_wasm_compile_tests` (ignored; the `live-a` shard) + the case suites.
+  - `cmmn-rs` @ 30245e0 in the emitted `Cargo.toml` (was 1abaa95; yestechgroup/cmmn-rs#9): cmmn-core depends on the same dsntk-rs a7352b9 fork instead of crates.io `dsntk 0.3.0`, and enables `uuid/js` on wasm32 only, so the engine stack (`cmmn-core`/`cmmn-json`/`cmmn-engine` + `phero-backend-dmn`) builds for `wasm32-unknown-unknown` on ONE dsntk (issue #936, the edge case backend #917). `case_core_wasm_compile_tests` reads both pins from `cargo_toml.tera`, asserts one `dsntk-feel` in the resolved lock, checks native + wasm32, and REJECTS crates.io `dsntk-feel 0.3.0` on wasm32 (teeth).
+  - Previous pin: `phero-*` @ 04dad98 (yestechgroup/pherolang) — case-runtime gaps from codegraph#872 (pherolang#463–#474): CMMN timers (`PlanItemKind::Timer`, mirrored as `CASE_PLAN_ITEM_TIMER`), `start on <item>.create`, service/decision-task `inputs { … }` bindings lowered to engine parameter mappings, Cedar session-kind grants (`context.sessionKind`) and `never_both` lowered as `context.performed` forbids in the actor policy (the generated capability-hold request now supplies both — without them the fail-closed gate denied every hold), machine references across `.ddd` fragments (`DddAppImports::with_owned_cases` became `with_companions`), the Rune registry renumbering (unknown symbol E0101 → E0520) and schema-format validation against the builtin `SerializationFormat` enum. **sigil is RETIRED**: yestechgroup/sigil is archived (the Rune toolchain lives in pherolang), so codegraph depends on `phero-rune-model` + `phero-rune-resolve` (same rev) and parses/lowers/resolves through `phero_driver::rune::compile_rune` (`compiler_stack::compile_rune_workspace`, the one helper the rosetta ingest, `init --rosetta` and doctor share); the only sigil-named crates left in the lock are pherolang's own staged `sigil-diag`/`sigil-syntax`, transitively. Gate: `pherolang_fixture_sweep` + the case/rosetta suites.
   - Previous pin: `phero-*` @ 4168a7a (yestechgroup/pherolang) — Epic CM lands whole (9 commits past a0498bf8): CM1a/b — a `.ddd` application OWNS its `.cmmn` cases (`case "<path>";`, ADR 0014; `DddModel.modules[].cases: Vec<OwnedCase>`, `gather_ddd_app_imports` returns `cases`/`case_buckets`/`case_errors`, `with_owned_cases` feeds them, an unprovided member is E0417); CM2+CM4 aggregate lifecycle on-parts (`OnPart::{Transition, DomainEvent}`, by-identity case-file items, case `emits`/`emission`/`subscriptions`); CM3 `requires`/`requiresRef` + `Role.actorRef`; CM5 deploy awareness (`durableState`/`timers`, `caseStore`); CM7 case versioning (`CaseDef.version`, `phero_backend_cmmn::compat`); CM8 the lowering validated against the real cmmn-rs engine; and `phero_backend_cmmn::generate_owned`. No driver signature and no FORMAT_VERSION moved (`library.ddd.json` needed no re-bless). codegraph's case plane now ingests cases only through the owning `.ddd` (the `--cmmn-files` input is retired — see "Case plane"); `GRAPH_FORMAT_VERSION` 17 → 18 rides the bump. `phero-backend-dmn` (the dsntk-backed `DecisionEngine`) and `phero-backend-cedar` join the workspace pin set for epic #872's later batches; no crate links them yet (cargo reports them as unused workspace deps). The committed `workers_gate` fixture lock moved in the same change. Gate: `pherolang_fixture_sweep` + `case_runtime_tests` + `ddd_golden_tests`.
   - Previous pin: `phero-*` @ a0498bf8 (yestechgroup/pherolang) — the Rune + case-citizenship era (28 commits past the 958acd0b machine-reference pin). The Rune epic (pherolang#417–#441, RN8–RN17) makes `.rosetta` a first-class compiler Surface (`phero-rune-model`/`phero-rune-resolve`, the Rune parser in `phero_syntax::rune`, sigil-cli retired) and upstream now VENDORS its staged `sigil-diag`/`sigil-syntax` crates in-tree, so there is no shared sigil rev to lockstep with any more — our rosetta ingest keeps consuming the yestechgroup/sigil pin directly. CM6 (pherolang#436) lands `.cmmn` cross-layer citizenship: `compile_cmmn_str` with the five import buckets, `execute <alias>.Service.op` resolving against the design, criterion graph edges, and the `E0600`–`E0649` diagnostic band — the surface issue #873's C1 consumes (CM1's `DddModel.cases` is still open upstream). Epic EV (pherolang#435) adds `ServiceOperation.emitted_refs` + `emission` (the outbox producer contract) beside the unchanged `emits` string list, so the events-producer mirror (#820) is wire-compatible. Also carried: `E0416` (a repeated `emits` name in one clause is now a compile error — the R5 planner rule stays as the stale-artifact gate, unit-pinned on the planner). `DDD_MODEL_FORMAT_VERSION` stays 3, `phero_syntax::words` (the `migrate` escape tables) and the restingstate pin are unchanged. `phero-backend-cmmn` joins the pin set — the ONE reference lowering from `CmmnModel` to the cmmn-rs engine's `CaseDefinition` JSON. **Stack depth**: the pinned compiler resolves the Rune builtin models on every domain lowering and its Rune expression parser recurses per nesting level — on a 2 MiB thread (the tokio worker default, where the async driver and every consumer's `#[tokio::main]` run the ingest) a model with `import sigil` overflows. Every phero compile therefore runs on a dedicated 32 MiB thread (`ingest/compiler_stack.rs::with_compiler_stack`, with transparent `compile_*` wrappers; the ingest, doctor, LSP, migrate and IFML paths all route through it). Upstream should grow the parser stack (`stacker`) or parse iteratively; the helper can then go. Gate: `pherolang_fixture_sweep` + `ddd_pipeline_tests` (the library fixture imports sigil).
-  - `cmmn-rs` @ 1abaa95 (yestechgroup/cmmn-rs; was 4482fed2 — engine fixes: criterion-free milestones, if-part-only sentries, null if-parts, the unsatisfied-sentry audit, and ENFORCED task input mappings: a task whose mapped case-file input is unavailable refuses to start, which the generated case scenarios now seed) — the CMMN 1.1 engine (`cmmn-core`/`cmmn-json`/`cmmn-engine`) generated case runtimes embed (#873), pinned by rev; its `xstate-core`/`xstate-ir` deps are git-pinned to the same restingstate rev codegraph carries (yestechgroup/cmmn-rs#3 made the crates git-consumable), so exactly ONE restingstate version exists in the tree.
+  - Previous pin: `cmmn-rs` @ 1abaa95 (yestechgroup/cmmn-rs; was 4482fed2 — engine fixes: criterion-free milestones, if-part-only sentries, null if-parts, the unsatisfied-sentry audit, and ENFORCED task input mappings: a task whose mapped case-file input is unavailable refuses to start, which the generated case scenarios now seed) — the CMMN 1.1 engine (`cmmn-core`/`cmmn-json`/`cmmn-engine`) generated case runtimes embed (#873), pinned by rev; its `xstate-core`/`xstate-ir` deps are git-pinned to the same restingstate rev codegraph carries (yestechgroup/cmmn-rs#3 made the crates git-consumable), so exactly ONE restingstate version exists in the tree.
   - Previous pin: `phero-*` @ 958acd0b (yestechgroup/pherolang) — the machine-reference era (pherolang#387/#388): `.ddd` machines may be authored in TypeScript/XState (`machine <field>: <Enum> from "path.machine.ts";`) and the compiled artifact embeds the canonical `xstate_ir::Machine` JSON (`machineIr`) + provenance (`machineProvenance`: path/machineId/contentSha256); `DDD_MODEL_FORMAT_VERSION` 2 → 3. Also carried: resolved event identities (`Design.emits` vs `.evt` contracts), intent traceability (`.intent`), DF1–DF4 design-contract hardening, and the `extend` child-op alias RETIRED (the grammar accepts only `children <Class>`). `phero-ir|driver|expr|ifml|syntax|backend-common` are the crates we consume; sigil stays on 69115a7 (upstream's own pin, so lockstep is a no-op). Gate: `pherolang_fixture_sweep` (+ `DDD_GOLDEN_BLESS=1` when the artifact stamps move). Previous pins: `phero-*` @ 4f497e1 (v0.4.0 + the shared surface kernel, epic pherolang#328 SK1–SK6 via PRs #336/#337), `phero-*` @ 298267e (the 0.3 rebrand + DDD epic DD1–DD9, `docs/pherolang-upgrade.md`), and `rex-*` @ 1fe0ca9 (the 0.2-era PR #174 dedup sweep — artifacts then carried `rexVersion` with `formatVersion` 1).
   - `xstate-core` @ da0c804d (yestechgroup/restingstate) — the machine kernel (issue #815, Lane 1 of epic #812): re-exports `xstate_ir` (the `Machine` IR the pherolang artifact embeds as `machineIr`), the fail-closed `validate_machine_json` boundary, and the interpreter/snapshot surface Stages 2–3 build on. Pinned by rev; pherolang itself pins this same rev for its machine-reference work, so exactly ONE restingstate version exists in the tree — **move only in lockstep with a `phero-*` bump**. `default-features = false` (tokio-free, wasm32-safe). Gate: `machine_kernel_tests`.
   - `tree-sitter = "0.25"` and (no direct) `salsa` — **gated on an auto-lsp release > 0.6.2**: `links = "tree-sitter"` forbids version coexistence and auto-lsp re-exports 0.25 / pins salsa 0.22 internally (documented next to the workspace pins, #422/#423).

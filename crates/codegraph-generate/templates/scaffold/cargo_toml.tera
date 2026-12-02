@@ -74,9 +74,9 @@ anyhow = "1"{% endif %}{% if has_cases %}
 # Embedded CMMN case runtime (issue #873, epic #872 C1): the cmmn-rs engine
 # (git-consumable since yestechgroup/cmmn-rs#3) and the synchronous Postgres
 # client its CaseRepository port runs on (each call rides a blocking thread).
-cmmn-core = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "1abaa95e97797bfbb85ccf5dc0f284e78447009b" }
-cmmn-json = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "1abaa95e97797bfbb85ccf5dc0f284e78447009b" }
-cmmn-engine = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "1abaa95e97797bfbb85ccf5dc0f284e78447009b" }
+cmmn-core = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "30245e085bfbf21959272fe696d2f7fe7e445846" }
+cmmn-json = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "30245e085bfbf21959272fe696d2f7fe7e445846" }
+cmmn-engine = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "30245e085bfbf21959272fe696d2f7fe7e445846" }
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
 # Cedar case authorization (issue #877, epic #872 C5): the generated gate
 # evaluates the embedded `src/cases/{actor,case}_policies.cedar` with the real
@@ -85,8 +85,8 @@ postgres = { version = "0.19", features = ["with-chrono-0_4", "with-uuid-1", "wi
 cedar-policy = "~4.15"{% if has_case_decisions %}
 # Case decision tasks (issue #875): the embedded `.dmn` models evaluate
 # through pherolang's DecisionEngine over the dsntk fork it pins.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "04dad982e767f42519e7c53648cd6f829994c583" }
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "04dad982e767f42519e7c53648cd6f829994c583" }{% endif %}{% endif %}
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f" }{% endif %}{% endif %}
 garde = { version = "0.23", features = ["derive", "regex"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }

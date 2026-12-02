@@ -1,0 +1,453 @@
+//! Cases on Cloudflare Workflows (issue #917, W3 #931).
+//!
+//! When the deployment projection ([`super::deploy`]) hosts the cases on
+//! Cloudflare Workflows, the case plane is a TypeScript Worker under
+//! `workers/cases/` instead of the in-host Rust runtime:
+//!
+//! - one `WorkflowEntrypoint` class per `(case, definition version)` — the
+//!   instance IS the case (its persisted step results are the authoritative
+//!   state; `waitForEvent` serializes the commands; its timeout is the timer);
+//! - the case API (the C2 routes and status codes) in front of them, which
+//!   authenticates like the generated worker middleware, fast-fails against
+//!   the projection, and `sendEvent`s commands;
+//! - the read model as a projection store, written inside the Workflow's
+//!   steps: `postgres` over Hyperdrive (the C1/C2 projection tables + the
+//!   command-outcome band, tenant RLS) or `d1` (#918: a SQLite schema the
+//!   worker migrates itself, application-level tenancy). The pinned
+//!   pherolang admits only `d1` as a `cloudflareWorkers` case store
+//!   (`target_engines`), so `postgres` is reachable once upstream accepts it
+//!   (`docs/proposals/007-cmmn-cloudflare-workflows.md`).
+//!
+//! The CMMN semantics run in `cases-core` — cmmn-rs compiled to wasm (#930),
+//! blocked on the dsntk wasm32 work (#936). Until it lands the worker embeds
+//! a STUB engine that refuses every call by name (501 on the API, a
+//! non-retryable failure in the Workflow), and the plane is generated only
+//! under `case_workflows_preview = true` (else a named refusal,
+//! [`super::deploy::workflows_pending_refusal`]).
+//!
+//! Every emitted body is a Tera template under `templates/cases/workflows/`.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+pub use super::CaseEntry;
+use crate::error::Error;
+use crate::output::render_template_with_project;
+use crate::project_config::ProjectConfig;
+use crate::traits::GeneratedFile;
+
+/// The cases worker directory under the output root.
+pub const CASES_WORKER_DIR: &str = "workers/cases";
+
+/// The gateway's service binding for the cases worker: the gateway forwards
+/// `/api/{v}/{domain}/*` to the binding named after the segment, so
+/// `/api/{v}/cases/*` reaches this worker.
+pub const CASES_BINDING: &str = "CASES";
+
+/// The Workflows command-outcome band (after the case authz band).
+pub const CASE_WORKFLOWS_MIGRATION_FILE: &str = "024500_case_workflows.sql";
+
+/// The Postgres projection store (Hyperdrive).
+pub const POSTGRES_PROJECTION: &str = "postgres";
+
+/// The D1 projection store (issue #918).
+pub const D1_PROJECTION: &str = "d1";
+
+/// The D1 projection schema, inside the cases worker (applied with
+/// `wrangler d1 migrations apply`).
+pub const D1_MIGRATION_FILE: &str = "migrations/0001_case_projection.sql";
+
+/// The deployed worker name of the cases worker.
+pub fn cases_worker_name(app_name: &str) -> String {
+    format!("{app_name}-cases")
+}
+
+/// One case definition version as the TypeScript plane names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkflowCase {
+    /// The case name (`RefundDesk`).
+    pub name: String,
+    /// The full definition version (16 hex, FNV-1a of the definition).
+    pub version: String,
+    /// `refund_desk_0123abcd`: the workflow module and definition file stem.
+    pub file_stem: String,
+    /// `RefundDeskWorkflow0123abcd`: the `WorkflowEntrypoint` class.
+    pub class_name: String,
+    /// `REFUND_DESK_0123ABCD`: the definition constant.
+    pub const_name: String,
+    /// `CASE_REFUND_DESK_0123ABCD`: the Workflow binding.
+    pub binding: String,
+    /// `{app}-refund-desk-0123abcd`: the deployed Workflow name.
+    pub workflow_name: String,
+}
+
+impl WorkflowCase {
+    /// Names one case version. The version suffix keeps every definition
+    /// version its own Workflow (a running instance stays on its class).
+    pub fn new(app_name: &str, name: &str, version: &str) -> Self {
+        let short: String = version.chars().take(8).collect::<String>().to_lowercase();
+        let snake = codegraph_naming::to_snake_case(name);
+        let kebab = snake.replace('_', "-");
+        let screaming = snake.to_uppercase();
+        let pascal = codegraph_naming::to_pascal_case(name);
+        Self {
+            name: name.to_string(),
+            version: version.to_string(),
+            file_stem: format!("{snake}_{short}"),
+            class_name: format!("{pascal}Workflow{short}"),
+            const_name: format!("{screaming}_{}", short.to_uppercase()),
+            binding: format!("CASE_{screaming}_{}", short.to_uppercase()),
+            workflow_name: format!("{}-{kebab}-{short}", app_name.replace('_', "-")),
+        }
+    }
+}
+
+/// The emitted file set for the Workflows plane: the cases worker plus the
+/// projection schema of its store — the Postgres bands (`024000` shared
+/// projection tables + `024500` command outcomes) or the worker's own D1
+/// migration.
+pub fn render_workflows_plane(
+    tera: &tera::Tera,
+    project: &ProjectConfig,
+    entries: &[CaseEntry],
+    store: &str,
+    root_dir: &Path,
+    migrations_dir: &Path,
+) -> Result<Vec<GeneratedFile>, Error> {
+    if store != POSTGRES_PROJECTION && store != D1_PROJECTION {
+        return Err(Error::Config(format!(
+            "case deployment: the Cloudflare Workflows case backend projects into `{store}`, \
+             which is not a projection store — set `caseStore: postgres` or `caseStore: d1` on \
+             the hosting component"
+        )));
+    }
+    let app_name = &project.identity.app_name;
+    let cases: Vec<WorkflowCase> = entries
+        .iter()
+        .map(|entry| WorkflowCase::new(app_name, &entry.name, &entry.version))
+        .collect();
+    let ctx = serde_json::json!({
+        "cases": cases,
+        "store": store,
+        "worker_name": cases_worker_name(app_name),
+        "api_version": project.identity.api_version,
+    });
+    let worker = root_dir.join(CASES_WORKER_DIR);
+    let src = worker.join("src");
+    let render = |template: &str| -> Result<String, Error> {
+        render_template_with_project(
+            tera,
+            &format!("cases/workflows/{template}.tera"),
+            &ctx,
+            project,
+        )
+    };
+    let mut files = vec![
+        file(worker.join("package.json"), render("package_json")?),
+        file(worker.join("tsconfig.json"), render("tsconfig")?),
+        file(worker.join("wrangler.jsonc"), render("wrangler")?),
+        file(src.join("index.ts"), render("index")?),
+        file(src.join("env.ts"), render("env")?),
+        file(src.join("registry.ts"), render("registry")?),
+        file(src.join("auth.ts"), render("auth")?),
+        file(src.join("db.ts"), render("db")?),
+        file(src.join("core/types.ts"), render("core_types")?),
+        file(src.join("core/index.ts"), render("core_index")?),
+        file(src.join("runtime/loop.ts"), render("loop")?),
+        file(src.join("projection/index.ts"), render("projection_index")?),
+        file(
+            src.join(format!("projection/{store}.ts")),
+            render(&format!("projection_{store}"))?,
+        ),
+    ];
+    for (case, entry) in cases.iter().zip(entries) {
+        let case_ctx = serde_json::json!({ "case": case });
+        files.push(file(
+            src.join(format!("workflows/{}.ts", case.file_stem)),
+            render_template_with_project(
+                tera,
+                "cases/workflows/workflow_class.tera",
+                &case_ctx,
+                project,
+            )?,
+        ));
+        files.push(file(
+            src.join(format!("definitions/{}.json", case.file_stem)),
+            format!("{}\n", entry.definition_json),
+        ));
+    }
+    if store == D1_PROJECTION {
+        files.push(file(
+            worker.join(D1_MIGRATION_FILE),
+            render("d1_migration")?,
+        ));
+    } else {
+        files.push(file(
+            migrations_dir.join(super::CASE_RUNTIME_MIGRATION_FILE),
+            super::case_runtime_migration(tera)?,
+        ));
+        files.push(file(
+            migrations_dir.join(CASE_WORKFLOWS_MIGRATION_FILE),
+            render("migration")?,
+        ));
+    }
+    Ok(files)
+}
+
+fn file(path: PathBuf, content: String) -> GeneratedFile {
+    GeneratedFile { path, content }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tera() -> tera::Tera {
+        crate::template_engine::create_tera_with_overrides(&[]).unwrap()
+    }
+
+    fn entries() -> Vec<CaseEntry> {
+        vec![
+            CaseEntry {
+                domain: "support".into(),
+                name: "RefundDesk".into(),
+                definition_json: "{\"id\":\"RefundDesk\"}".into(),
+                version: "0123abcd89ef4567".into(),
+                release: None,
+                case_def_json: String::new(),
+                node_json: String::new(),
+            },
+            CaseEntry {
+                domain: "lending".into(),
+                name: "CommercialLoan".into(),
+                definition_json: "{\"id\":\"CommercialLoan\"}".into(),
+                version: "fedcba9876543210".into(),
+                release: None,
+                case_def_json: String::new(),
+                node_json: String::new(),
+            },
+        ]
+    }
+
+    fn project() -> ProjectConfig {
+        let mut project = ProjectConfig::default();
+        project.identity.app_name = "desk".into();
+        project.identity.api_version = "v1".into();
+        project
+    }
+
+    fn render_with(store: &str) -> Vec<GeneratedFile> {
+        render_workflows_plane(
+            &tera(),
+            &project(),
+            &entries(),
+            store,
+            Path::new("out"),
+            Path::new("out/migrations"),
+        )
+        .unwrap()
+    }
+
+    fn render() -> Vec<GeneratedFile> {
+        render_with(POSTGRES_PROJECTION)
+    }
+
+    fn content<'a>(files: &'a [GeneratedFile], path: &str) -> &'a str {
+        files
+            .iter()
+            .find(|file| file.path == Path::new(path))
+            .map(|file| file.content.as_str())
+            .unwrap_or_else(|| panic!("{path} not emitted"))
+    }
+
+    #[test]
+    fn names_carry_the_definition_version() {
+        let case = WorkflowCase::new("desk_app", "RefundDesk", "0123ABCD89ef4567");
+        assert_eq!(case.file_stem, "refund_desk_0123abcd");
+        assert_eq!(case.class_name, "RefundDeskWorkflow0123abcd");
+        assert_eq!(case.const_name, "REFUND_DESK_0123ABCD");
+        assert_eq!(case.binding, "CASE_REFUND_DESK_0123ABCD");
+        assert_eq!(case.workflow_name, "desk-app-refund-desk-0123abcd");
+    }
+
+    #[test]
+    fn one_workflow_class_and_binding_per_case_version() {
+        let files = render();
+        let wrangler = content(&files, "out/workers/cases/wrangler.jsonc");
+        for (name, binding, class) in [
+            (
+                "desk-refund-desk-0123abcd",
+                "CASE_REFUND_DESK_0123ABCD",
+                "RefundDeskWorkflow0123abcd",
+            ),
+            (
+                "desk-commercial-loan-fedcba98",
+                "CASE_COMMERCIAL_LOAN_FEDCBA98",
+                "CommercialLoanWorkflowfedcba98",
+            ),
+        ] {
+            assert!(
+                wrangler.contains(&format!("\"name\": \"{name}\"")),
+                "{wrangler}"
+            );
+            assert!(wrangler.contains(&format!("\"binding\": \"{binding}\"")));
+            assert!(wrangler.contains(&format!("\"class_name\": \"{class}\"")));
+            let index = content(&files, "out/workers/cases/src/index.ts");
+            assert!(
+                index.contains(&format!("export {{ {class} }} from")),
+                "{index}"
+            );
+            let env = content(&files, "out/workers/cases/src/env.ts");
+            assert!(
+                env.contains(&format!("{binding}: Workflow<CaseParams>;")),
+                "{env}"
+            );
+        }
+        assert!(wrangler.contains("\"limits\": { \"steps\": 25000 }"));
+        assert!(wrangler.contains("\"name\": \"desk-cases\""));
+        assert!(wrangler.contains("\"binding\": \"HYPERDRIVE\""));
+        let class = content(
+            &files,
+            "out/workers/cases/src/workflows/refund_desk_0123abcd.ts",
+        );
+        assert!(
+            class.contains("export class RefundDeskWorkflow0123abcd extends WorkflowEntrypoint")
+        );
+        assert!(
+            class.contains("import definition from \"../definitions/refund_desk_0123abcd.json\";")
+        );
+        assert!(class.contains("version: \"0123abcd89ef4567\""));
+        assert_eq!(
+            content(
+                &files,
+                "out/workers/cases/src/definitions/refund_desk_0123abcd.json"
+            ),
+            "{\"id\":\"RefundDesk\"}\n"
+        );
+    }
+
+    #[test]
+    fn the_engine_is_a_named_stub_until_cases_core_lands() {
+        let files = render();
+        let core = content(&files, "out/workers/cases/src/core/index.ts");
+        assert!(core.contains("class StubCore implements CaseCore"));
+        assert!(core.contains("#930, blocked on #936"));
+        let index = content(&files, "out/workers/cases/src/index.ts");
+        assert!(index.contains("failure(501, \"NOT_IMPLEMENTED\""));
+        let run_loop = content(&files, "out/workers/cases/src/runtime/loop.ts");
+        assert!(run_loop.contains("new NonRetryableError(error.message, \"CoreUnavailable\")"));
+    }
+
+    #[test]
+    fn the_run_loop_keys_every_step_on_the_sequence_and_a_fresh_wait_counter() {
+        let files = render();
+        let run_loop = content(&files, "out/workers/cases/src/runtime/loop.ts");
+        for name in [
+            "step.do(\"start\"",
+            "`deadline:${sequence}:${attempt}`",
+            "`wait:${sequence}:${attempt}`",
+            "`timers:${sequence}:${attempt}`",
+            "`apply:${sequence}:${issued.commandId}`",
+            "`project:${sequence}:${attempt}`",
+        ] {
+            assert!(run_loop.contains(name), "{name} missing");
+        }
+        // The counter advances BEFORE the wait: a rejected command keeps the
+        // sequence, and a reused name would replay its cached event.
+        let advance = run_loop.find("wait += 1;").unwrap();
+        let wait = run_loop.find("step.waitForEvent").unwrap();
+        assert!(advance < wait);
+        // The authoritative gate runs inside the apply step.
+        let apply = run_loop.find("`apply:").unwrap();
+        let authorize = run_loop[apply..].find("core.authorize").unwrap();
+        let applied = run_loop[apply..].find("core.apply").unwrap();
+        assert!(authorize < applied);
+        // Automated tasks are a named failure until W4.
+        assert!(run_loop.contains("\"AutomatedTaskUnsupported\""));
+    }
+
+    #[test]
+    fn the_projection_is_monotonic_and_tenant_scoped() {
+        let files = render();
+        let projection = content(&files, "out/workers/cases/src/projection/postgres.ts");
+        assert!(projection.contains("WHERE platform.case_instance.sequence <= EXCLUDED.sequence"));
+        assert!(projection.contains("ON CONFLICT (command_id) DO NOTHING"));
+        let db = content(&files, "out/workers/cases/src/db.ts");
+        assert!(db.contains("set_config('role', 'app_user', true)"));
+        assert!(db.contains("set_config('app.organization_id', $1, true)"));
+        let migration = content(&files, "out/migrations/024500_case_workflows.sql");
+        assert!(migration.contains("CREATE TABLE IF NOT EXISTS platform.case_command_outcome"));
+        assert!(migration.contains("tenant_id = public.get_current_org_id()"));
+    }
+
+    #[test]
+    fn the_d1_projection_is_cloudflare_native_and_org_scoped() {
+        let files = render_with(D1_PROJECTION);
+        let index = content(&files, "out/workers/cases/src/projection/index.ts");
+        assert!(
+            index.contains("import { D1Projection } from \"./d1\";"),
+            "{index}"
+        );
+        assert!(index.contains("return new D1Projection(env);"));
+        let d1 = content(&files, "out/workers/cases/src/projection/d1.ts");
+        assert!(d1.contains("WHERE case_instance.sequence <= excluded.sequence"));
+        assert!(d1.contains("await db.batch(statements);"));
+        for query in ["load", "outcome", "openInstances"] {
+            let body = &d1[d1.find(&format!("async {query}(")).unwrap()..];
+            assert!(
+                body.contains("organization_id = ?"),
+                "{query} is not org-scoped"
+            );
+        }
+        let wrangler = content(&files, "out/workers/cases/wrangler.jsonc");
+        assert!(wrangler.contains("\"binding\": \"CASES_DB\""), "{wrangler}");
+        let env = content(&files, "out/workers/cases/src/env.ts");
+        assert!(env.contains("CASES_DB: D1Database;"));
+        assert!(
+            content(
+                &files,
+                "out/workers/cases/migrations/0001_case_projection.sql"
+            )
+            .contains("CREATE TABLE IF NOT EXISTS case_command_outcome")
+        );
+        // No Postgres bands for a D1 projection.
+        assert!(
+            !files
+                .iter()
+                .any(|file| file.path.starts_with("out/migrations"))
+        );
+        assert!(
+            !files
+                .iter()
+                .any(|file| file.path.ends_with("projection/postgres.ts"))
+        );
+    }
+
+    #[test]
+    fn the_postgres_projection_emits_both_bands_and_no_d1_binding() {
+        let files = render();
+        content(&files, "out/migrations/024000_case_runtime.sql");
+        content(&files, "out/migrations/024500_case_workflows.sql");
+        assert!(!content(&files, "out/workers/cases/wrangler.jsonc").contains("CASES_DB"));
+        assert!(
+            !files
+                .iter()
+                .any(|file| file.path.ends_with("projection/d1.ts"))
+        );
+    }
+
+    #[test]
+    fn an_unknown_projection_store_is_refused_by_name() {
+        let error = render_workflows_plane(
+            &tera(),
+            &project(),
+            &entries(),
+            "durableObjects",
+            Path::new("out"),
+            Path::new("out/migrations"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("`caseStore: d1`"), "{error}");
+    }
+}

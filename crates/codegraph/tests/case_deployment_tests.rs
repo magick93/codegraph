@@ -5,8 +5,11 @@
 //!   `standalone`/`dockerCompose`/`kubernetes` run the engine in-host;
 //!   `dockerCompose` additionally emits `docker-compose.yml` + `Dockerfile`.
 //! - A case hosted only on `cloudflareWorkers` is a NAMED refusal naming
-//!   the deferred Durable Objects backend; a non-postgres case store is a
-//!   named refusal.
+//!   the `cloudflare.workflows` mapping (the superseded Durable Objects
+//!   mapping points at it); with that mapping the case resolves to a
+//!   Cloudflare Workflows hosting (#917), refused by name until its
+//!   generator lands (#931); a non-postgres in-host case store is a named
+//!   refusal.
 //! - The timer worker module is emitted with the case plane and spawned by
 //!   `server.rs`; the timer migration and the System `timer_fired` permits
 //!   exist only for cases that carry a timer listener (none of the fixtures).
@@ -94,6 +97,17 @@ async fn deployment_refusals(
     deploy: bool,
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
 ) -> Vec<String> {
+    deployment_refusals_with(root, deploy, database_target, false, false).await
+}
+
+/// [`deployment_refusals`] at an explicit topology and Workflows preview.
+async fn deployment_refusals_with(
+    root: &Path,
+    deploy: bool,
+    database_target: codegraph_generate::db::dialect::DatabaseTarget,
+    workers_topology: bool,
+    case_workflows_preview: bool,
+) -> Vec<String> {
     let config = codegraph_config::config::parse_domain_config(&root.join("domains.toml")).unwrap();
     let engine = codegraph_grafeo::GrafeoEngine::in_memory().unwrap();
     codegraph::ingest::mox_ingest::ingest_mox_files(
@@ -126,6 +140,8 @@ async fn deployment_refusals(
         &config,
         codegraph::validate::ValidationOptions {
             database_target,
+            workers_topology,
+            case_workflows_preview,
             ..Default::default()
         },
     )
@@ -232,9 +248,10 @@ async fn an_in_host_deployment_beside_an_edge_one_projects_in_host() {
     assert!(find(&output, "src/cases/timers.rs").is_some());
 }
 
-/// An application deployed ONLY to `cloudflareWorkers` cannot host the case
-/// engine: a named refusal naming the deployment, the Durable Objects
-/// mapping it declares, and the deferred backend — before any tree.
+/// An application deployed ONLY to `cloudflareWorkers` with the superseded
+/// Durable Objects mapping cannot host the case engine: a named refusal
+/// naming the deployment, the mapping it declares, and the
+/// `cloudflare.workflows` mapping that replaces it — before any tree.
 #[tokio::test]
 async fn an_edge_only_deployment_is_a_named_rejection() {
     let root = tempfile::tempdir().unwrap();
@@ -264,13 +281,95 @@ async fn an_edge_only_deployment_is_a_named_rejection() {
         "{error}"
     );
     assert!(
-        error.contains("Durable Objects case backend is deferred"),
+        error.contains("add a `api -> cloudflare.workflows` mapping"),
         "{error}"
     );
     assert!(
         find(&root.path().join("out"), "src/cases/mod.rs").is_none(),
         "no tree written"
     );
+}
+
+/// Issue #917 (W1, #929): a `cloudflareWorkers` profile mapping the hosting
+/// component to `cloudflare.workflows` resolves the case to a Workflows
+/// hosting whose projection store follows the connected database's engine
+/// (`d1` here). While the engine is a stub the hosting is a named refusal
+/// unless the run opts into `case_workflows_preview`; a monolith run is
+/// refused (the plane is a set of workers).
+///
+/// W0 question 4: the pinned pherolang compiler REJECTS a Workflows-only
+/// edge. Its CM5 check demands `api -> cloudflare.durableObjects` for the
+/// `durableState`/`timers` capabilities, so the fixture keeps that mapping
+/// beside the Workflows one. The second half of this test pins the rejection;
+/// it flips when upstream accepts the Workflows mapping
+/// (`docs/proposals/007-cmmn-cloudflare-workflows.md`).
+#[test]
+fn a_workflows_mapping_resolves_a_cloudflare_workflows_hosting() {
+    // The workers-topology validation pass recurses deeper than the 2 MiB
+    // test-thread default in a debug build; run on a 32 MiB thread (the
+    // `with_compiler_stack` size).
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(workflows_mapping_case())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn workflows_mapping_case() {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture(root.path());
+    let workflows = UPSTREAM_SHAPE
+        .replace(
+            "deployment production for SupportDesk {\n    use production_k8s\n}\n",
+            "",
+        )
+        .replace(
+            "api -> cloudflare.durableObjects",
+            "api -> cloudflare.workflows\n        api -> cloudflare.durableObjects",
+        );
+    assert!(workflows.contains("api -> cloudflare.workflows"));
+    std::fs::write(root.path().join("support.deploy"), &workflows).unwrap();
+    let postgres = codegraph_generate::db::dialect::DatabaseTarget::Postgres;
+    // A workers run: the preview refusal is enforced unless opted into.
+    let refusals = deployment_refusals_with(root.path(), true, postgres, true, false)
+        .await
+        .join("\n");
+    assert!(
+        refusals.contains("case `RefundDesk` is hosted by component `api` on Cloudflare Workflows"),
+        "{refusals}"
+    );
+    assert!(refusals.contains("projection store `d1`"), "{refusals}");
+    assert!(
+        refusals.contains("case_workflows_preview = true"),
+        "{refusals}"
+    );
+    let preview = deployment_refusals_with(root.path(), true, postgres, true, true).await;
+    assert!(preview.is_empty(), "{preview:?}");
+    // A monolith run has no worker tree to host the Workflows plane.
+    let monolith = deployment_refusals_with(root.path(), true, postgres, false, true)
+        .await
+        .join("\n");
+    assert!(
+        monolith.contains("deployment_topology = \"workers\""),
+        "{monolith}"
+    );
+
+    // A Workflows-only edge: the pinned compiler's CM5 capability check
+    // refuses it (the upstream ask).
+    let only = workflows.replace("\n        api -> cloudflare.durableObjects", "");
+    assert!(!only.contains("durableObjects"));
+    std::fs::write(root.path().join("support.deploy"), only).unwrap();
+    let error = run(root.path(), true)
+        .await
+        .expect_err("the pinned compiler refuses a Workflows-only edge");
+    assert!(error.contains("durableState"), "{error}");
 }
 
 /// The case store follows the run's database setting when no `.deploy`

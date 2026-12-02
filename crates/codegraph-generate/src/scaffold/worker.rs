@@ -304,6 +304,10 @@ pub struct WorkerScaffoldContext {
     /// from the domains: true when any domain enables observability (the
     /// gateway is the shared entry point, so its logs are useful then too).
     pub gateway_observability: bool,
+    /// The cases worker's deployed name when the cases are hosted on
+    /// Cloudflare Workflows (issue #917): the gateway binds it as `CASES`, so
+    /// `/api/{v}/cases/*` forwards there. `None` = no binding (byte-identical).
+    pub cases_worker: Option<String>,
 }
 
 /// One Cloudflare-Queues-bound event channel as a worker sees it (issue
@@ -693,6 +697,20 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         grant_schemas.sort();
         grant_schemas.dedup();
 
+        // Cases on Cloudflare Workflows (issue #917): the same projection the
+        // case generator emits the cases worker from.
+        let cases_worker = if project.codegen.case_workflows_preview
+            && !crate::cases::project_cases(db, true, project.database.database_target)
+                .await
+                .map_err(crate::error::Error::Graph)?
+                .workflows
+                .is_empty()
+        {
+            Some(crate::cases::workflows::cases_worker_name(&app_name))
+        } else {
+            None
+        };
+
         let ctx = WorkerScaffoldContext {
             app_name,
             gateway_name,
@@ -701,6 +719,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             codegraph_workflow_path: codegraph_workflow_rel,
             type_contracts_path: type_contracts_rel,
             gateway_observability,
+            cases_worker,
         };
 
         let workers_dir = self.output_dir.join("workers");
@@ -1727,6 +1746,59 @@ entities = ["CodeType"]
         assert!(parsed.get("observability").is_none());
     }
 
+    /// Issue #917: with cases on Cloudflare Workflows the gateway binds the
+    /// cases worker as `CASES`, so `/api/v1/cases/*` forwards there; without
+    /// them neither template mentions it.
+    #[test]
+    fn gateway_binds_the_cases_worker_only_when_cases_run_on_workflows() {
+        let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+        let tera = crate::template_engine::create_tera(&template_dir).unwrap();
+        let project = ProjectConfig::default();
+        for cases_worker in [None, Some("hr-cases".to_string())] {
+            let domains = build_worker_domains(
+                "hr",
+                &test_config(),
+                vec![scaffold_domain("payroll")],
+                None,
+                None,
+                &HashSet::new(),
+                Default::default(),
+                false,
+            );
+            let ctx = WorkerScaffoldContext {
+                app_name: "hr".to_string(),
+                gateway_name: "hr-gateway".to_string(),
+                gateway_lib_name: "hr_gateway".to_string(),
+                domains,
+                codegraph_workflow_path: String::new(),
+                type_contracts_path: String::new(),
+                gateway_observability: false,
+                cases_worker: cases_worker.clone(),
+            };
+            let wrangler = render_template_with_project(
+                &tera,
+                "scaffold/gateway_wrangler.tera",
+                &ctx,
+                &project,
+            )
+            .unwrap();
+            let parsed: toml::Value = toml::from_str(&wrangler).expect("wrangler.toml must parse");
+            let services = parsed["services"].as_array().unwrap();
+            let bound = services
+                .iter()
+                .any(|service| service["binding"].as_str() == Some("CASES"));
+            assert_eq!(bound, cases_worker.is_some(), "{wrangler}");
+            let gateway =
+                render_template_with_project(&tera, "scaffold/gateway.tera", &ctx, &project)
+                    .unwrap();
+            assert_eq!(
+                gateway.contains("(\"CASES\", \"hr-cases\"),"),
+                cases_worker.is_some(),
+                "{gateway}"
+            );
+        }
+    }
+
     /// Render the gateway wrangler + workspace manifest templates.
     #[test]
     fn gateway_wrangler_and_workspace_manifest_render() {
@@ -1759,6 +1831,7 @@ entities = ["CodeType"]
             codegraph_workflow_path: String::new(),
             type_contracts_path: String::new(),
             gateway_observability: false,
+            cases_worker: None,
         };
 
         let rendered =
@@ -2227,6 +2300,7 @@ entities = ["TimeEntryType"]
             codegraph_workflow_path: String::new(),
             type_contracts_path: String::new(),
             gateway_observability: false,
+            cases_worker: None,
         };
         let rendered =
             render_template_with_project(&tera, "scaffold/gateway_wrangler.tera", &ctx, &project)

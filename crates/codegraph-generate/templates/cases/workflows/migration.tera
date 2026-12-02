@@ -1,0 +1,31 @@
+-- Cases on Cloudflare Workflows (issue #917, W3 #931): the command outcome
+-- the case API polls after it `sendEvent`s a command to an instance. The
+-- Workflow writes it inside the step that applied the command; the API
+-- answers the persisted status, or 202 while it is pending. Tenant RLS like
+-- the case instance. Static band 024500. Idempotent.
+CREATE SCHEMA IF NOT EXISTS platform;
+
+CREATE TABLE IF NOT EXISTS platform.case_command_outcome (
+    command_id UUID PRIMARY KEY,
+    instance_id UUID NOT NULL REFERENCES platform.case_instance(id) ON DELETE CASCADE,
+    tenant_id UUID NOT NULL,
+    status INTEGER NOT NULL,
+    body JSONB,
+    sequence BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_case_command_outcome_instance
+    ON platform.case_command_outcome (instance_id);
+
+ALTER TABLE platform.case_command_outcome ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation_case_command_outcome ON platform.case_command_outcome;
+CREATE POLICY tenant_isolation_case_command_outcome ON platform.case_command_outcome
+    USING (tenant_id = public.get_current_org_id())
+    WITH CHECK (tenant_id = public.get_current_org_id());
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_command_outcome TO app_user;
+    END IF;
+END $$;

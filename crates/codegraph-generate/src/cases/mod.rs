@@ -36,8 +36,10 @@
 //!
 //! Presence-gated: a graph with no case models emits ZERO files (the
 //! `media_storage`/`machine_kernel` pattern — registers unconditionally,
-//! gates inside). Workers topology is a named warning + no emission until
-//! the deployment projection (epic #872 C6) routes the engine per target.
+//! gates inside). The deployment projection ([`deploy`]) routes the engine
+//! per target: in-host emits this Rust plane; a case hosted on Cloudflare
+//! Workflows emits the TypeScript cases worker instead ([`workflows`],
+//! issue #917).
 
 pub mod authz;
 pub mod cedar;
@@ -55,6 +57,7 @@ pub mod scenarios;
 pub mod spec;
 pub mod timers;
 pub mod versions;
+pub mod workflows;
 
 use std::path::PathBuf;
 
@@ -119,16 +122,19 @@ pub async fn versioned_refusals(
 
 /// The case plane's deployment refusals (issue #878, epic #872 C6) — the
 /// `ValidationPass::check_case_deployment` source: a case hosted on
-/// `cloudflareWorkers` (or a workers run), or a case store other than
-/// postgres, is refused by name before any tree is written.
+/// `cloudflareWorkers` (or a workers run) without a `cloudflare.workflows`
+/// mapping, a resolved Cloudflare Workflows hosting while its generator is
+/// pending (#917/#931), or an unsupported case store is refused by name
+/// before any tree is written.
 pub async fn case_deployment_refusals(
     db: &dyn GraphQuerier,
     workers_topology: bool,
     database_target: crate::db::dialect::DatabaseTarget,
+    workflows_preview: bool,
 ) -> Result<Vec<String>, GraphError> {
     Ok(project_cases(db, workers_topology, database_target)
         .await?
-        .refusals)
+        .refusals_with(workflows_preview))
 }
 
 /// Whether the graph carries any owned case.
@@ -229,9 +235,8 @@ pub struct CaseRuntimeGenerator {
     migrations_dir: PathBuf,
     /// The generated `hurl/` contract directory.
     hurl_dir: PathBuf,
-    /// Whether the run targets the workers topology — the edge, a named
-    /// rejection of the case plane (issue #878: the Durable Objects backend
-    /// is deferred).
+    /// Whether the run targets the workers topology — the edge, where cases
+    /// host only on Cloudflare Workflows (issue #917).
     workers_topology: bool,
 }
 
@@ -286,13 +291,17 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             return Ok(Vec::new());
         }
         // The deployment projection (issue #878, epic #872 C6): the engine
-        // runs in-host on standalone/dockerCompose/kubernetes; the edge and a
-        // non-postgres case store are named refusals, surfaced pre-generation
+        // runs in-host on standalone/dockerCompose/kubernetes; the edge (until
+        // the Cloudflare Workflows backend lands, #917) and an unsupported
+        // case store are named refusals, surfaced pre-generation
         // by `ValidationPass::check_case_deployment` — reaching one here
         // means a plan-less caller skipped validation.
         let projection =
             project_cases(db, self.workers_topology, project.database.database_target).await?;
-        if let Some(refusal) = projection.refusals.first() {
+        if let Some(refusal) = projection
+            .refusals_with(project.codegen.case_workflows_preview)
+            .first()
+        {
             return Err(Error::Config(format!("case deployment: {refusal}")));
         }
         for warning in &versions.warnings {
@@ -308,6 +317,19 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                  belongs beside domains.toml, under version control) before deploying.",
                 versions::CASES_LOCK_FILE,
                 lock_dir.display()
+            );
+        }
+        // Cloudflare Workflows (issue #917): the cases are hosted at the edge,
+        // so the case plane is the TypeScript cases worker plus the shared
+        // projection band — none of the in-host Rust runtime below.
+        if let Some(hosting) = projection.workflows.first() {
+            return workflows::render_workflows_plane(
+                tera,
+                project,
+                &entries,
+                &hosting.case_store,
+                &self.root_dir,
+                &self.migrations_dir,
             );
         }
         let models = db.get_case_models().await?;
