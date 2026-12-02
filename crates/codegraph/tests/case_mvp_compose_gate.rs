@@ -97,31 +97,37 @@ member = [\"Customer\"]
 ";
 
 /// `auth.users` + BaseJump, the minimum the JWT identity resolution reads —
-/// only where the database has no Supabase `auth` schema (plain Postgres).
+/// only where the database cannot install the real BaseJump (no `pg_tle`:
+/// plain Postgres).
 /// Applied BEFORE the band, so its `resolve_user_org` binds to real tables.
 const PERSONA_STAND_IN: &str = r"
-DO $$ BEGIN
-  IF to_regclass('auth.users') IS NULL THEN
-    CREATE SCHEMA IF NOT EXISTS auth;
-    CREATE TABLE auth.users (id uuid PRIMARY KEY, email text);
-    CREATE SCHEMA IF NOT EXISTS basejump;
-    CREATE TYPE basejump.account_role AS ENUM ('owner', 'member');
-    CREATE TABLE basejump.accounts (
-      id uuid PRIMARY KEY,
-      name text,
-      slug text,
-      personal_account boolean NOT NULL DEFAULT false,
-      primary_owner_user_id uuid,
-      created_at timestamptz NOT NULL DEFAULT now()
-    );
-    CREATE TABLE basejump.account_user (
-      account_id uuid NOT NULL REFERENCES basejump.accounts (id),
-      user_id uuid NOT NULL REFERENCES auth.users (id),
-      account_role basejump.account_role NOT NULL,
-      PRIMARY KEY (account_id, user_id)
-    );
+DO $outer$ BEGIN
+  -- The Supabase image installs the real BaseJump through pg_tle during the
+  -- band; a stand-in there would shadow it.
+  IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_tle') THEN
+    RETURN;
   END IF;
-END $$;
+  CREATE SCHEMA IF NOT EXISTS auth;
+  CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text);
+  CREATE SCHEMA IF NOT EXISTS basejump;
+  IF to_regtype('basejump.account_role') IS NULL THEN
+    CREATE TYPE basejump.account_role AS ENUM ('owner', 'member');
+  END IF;
+  CREATE TABLE IF NOT EXISTS basejump.accounts (
+    id uuid PRIMARY KEY,
+    name text,
+    slug text,
+    personal_account boolean NOT NULL DEFAULT false,
+    primary_owner_user_id uuid,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE TABLE IF NOT EXISTS basejump.account_user (
+    account_id uuid NOT NULL REFERENCES basejump.accounts (id),
+    user_id uuid NOT NULL REFERENCES auth.users (id),
+    account_role basejump.account_role NOT NULL,
+    PRIMARY KEY (account_id, user_id)
+  );
+END $outer$;
 ";
 
 /// The persona users, the team account, and their memberships (idempotent).
