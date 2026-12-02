@@ -5,7 +5,7 @@ pub fn view(case: &str, snapshot: &Snapshot) -> Value {
         .plan_items
         .values()
         .map(|plan_item| {
-            let spec = authz::item_spec(case, &plan_item.definition_id.0);
+            let spec = authz::item_spec(surface(case, &snapshot.version), &plan_item.definition_id.0);
             json!({
                 "id": plan_item.id.0,
                 "definitionId": plan_item.definition_id.0,
@@ -60,7 +60,7 @@ pub fn view(case: &str, snapshot: &Snapshot) -> Value {
 }
 
 /// The emissions the history appended from `from` triggers.
-fn emissions(case: &str, instance: &CaseInstance, from: usize) -> Vec<Value> {
+fn emissions(case: &str, surface: &str, instance: &CaseInstance, from: usize) -> Vec<Value> {
     let mut effects = Vec::new();
     for record in instance.history().iter().skip(from) {
         let detail = serde_json::to_value(&record.event).unwrap_or(Value::Null);
@@ -74,7 +74,7 @@ fn emissions(case: &str, instance: &CaseInstance, from: usize) -> Vec<Value> {
         };
         for (_, _, event) in EMISSIONS
             .iter()
-            .filter(|(emitting, item, _)| *emitting == case && item.map(str::to_string) == milestone)
+            .filter(|(emitting, item, _)| *emitting == surface && item.map(str::to_string) == milestone)
         {
             effects.push(json!({
                 "kind": "emit",
@@ -139,7 +139,12 @@ fn finish(
             })
         })
         .collect();
-    effects.extend(emissions(case, &snapshot.instance, from));
+    effects.extend(emissions(
+        case,
+        surface(case, &snapshot.version),
+        &snapshot.instance,
+        from,
+    ));
     let serialized = serde_json::to_string(&snapshot).map_err(|error| error.to_string())?;
     if serialized.len() > MAX_SNAPSHOT_BYTES {
         return Err(format!(

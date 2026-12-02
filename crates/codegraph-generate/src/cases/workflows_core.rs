@@ -100,8 +100,11 @@ pub struct Emission {
 /// The emissions of the cases: a case's own `emits` publish when it
 /// completes, a milestone's when it occurs.
 pub fn emissions(entries: &[CaseEntry]) -> Result<Vec<Emission>, Error> {
+    let latest = super::versions::latest_versions(entries);
     let mut emissions = Vec::new();
     for entry in entries {
+        // Keyed by the version's static surface (issue #934).
+        let surface = super::versions::entry_surface(entry, &latest);
         if entry.node_json.is_empty() {
             continue;
         }
@@ -109,7 +112,7 @@ pub fn emissions(entries: &[CaseEntry]) -> Result<Vec<Emission>, Error> {
             .map_err(|error| Error::Config(format!("case `{}` node: {error}", entry.name)))?;
         for event in &node.emits {
             emissions.push(Emission {
-                case: entry.name.clone(),
+                case: surface.clone(),
                 milestone: None,
                 event: event.name.clone(),
             });
@@ -121,7 +124,7 @@ pub fn emissions(entries: &[CaseEntry]) -> Result<Vec<Emission>, Error> {
         {
             for event in &item.emits {
                 emissions.push(Emission {
-                    case: entry.name.clone(),
+                    case: surface.clone(),
                     milestone: Some(item.name.clone()),
                     event: event.name.clone(),
                 });
@@ -140,10 +143,7 @@ pub fn render_cases_core(
     root_dir: &Path,
 ) -> Result<Vec<GeneratedFile>, Error> {
     let app_name = &project.identity.app_name;
-    let cases: Vec<WorkflowCase> = entries
-        .iter()
-        .map(|entry| WorkflowCase::new(app_name, &entry.name, &entry.version))
-        .collect();
+    let cases = WorkflowCase::all(app_name, entries);
     let ctx = serde_json::json!({
         "cases": cases,
         "emissions": emissions(entries)?,

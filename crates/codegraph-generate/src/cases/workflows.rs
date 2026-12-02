@@ -80,6 +80,12 @@ pub struct WorkflowCase {
     pub binding: String,
     /// `{app}-refund-desk-0123abcd`: the deployed Workflow name.
     pub workflow_name: String,
+    /// The version new instances start on (issue #934): the case's last
+    /// deployed version.
+    pub latest: bool,
+    /// The version's static-surface key in `cases-core`: the case name for
+    /// the latest version, `{case}:{hash}` for an older one.
+    pub surface: String,
 }
 
 impl WorkflowCase {
@@ -99,8 +105,59 @@ impl WorkflowCase {
             const_name: format!("{screaming}_{}", short.to_uppercase()),
             binding: format!("CASE_{screaming}_{}", short.to_uppercase()),
             workflow_name: format!("{}-{kebab}-{short}", app_name.replace('_', "-")),
+            latest: true,
+            surface: name.to_string(),
         }
     }
+
+    /// Every deployed version of every case (`entries` oldest first per
+    /// case — `versions::deployed_entries`): the LAST one per case is the
+    /// latest.
+    pub fn all(app_name: &str, entries: &[CaseEntry]) -> Vec<Self> {
+        let latest = super::versions::latest_versions(entries);
+        entries
+            .iter()
+            .map(|entry| {
+                let mut case = Self::new(app_name, &entry.name, &entry.version);
+                case.surface = super::versions::entry_surface(entry, &latest);
+                case.latest = case.surface == entry.name;
+                case
+            })
+            .collect()
+    }
+}
+
+/// One case in the cases worker's registry: its deployed versions, the
+/// latest last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RegistryCase {
+    /// The case name.
+    pub name: String,
+    /// The version new instances start on.
+    pub latest: String,
+    /// Every deployed version, oldest first.
+    pub versions: Vec<WorkflowCase>,
+}
+
+/// Group `cases` by case name, in first-appearance order.
+pub fn registry_cases(cases: &[WorkflowCase]) -> Vec<RegistryCase> {
+    let mut registry: Vec<RegistryCase> = Vec::new();
+    for case in cases {
+        match registry.iter_mut().find(|entry| entry.name == case.name) {
+            Some(entry) => entry.versions.push(case.clone()),
+            None => registry.push(RegistryCase {
+                name: case.name.clone(),
+                latest: String::new(),
+                versions: vec![case.clone()],
+            }),
+        }
+        if case.latest
+            && let Some(entry) = registry.iter_mut().find(|entry| entry.name == case.name)
+        {
+            entry.latest = case.version.clone();
+        }
+    }
+    registry
 }
 
 /// A domain worker the cases worker calls bound operations on (issue #932):
@@ -172,12 +229,10 @@ pub fn render_workflows_plane(
         )));
     }
     let app_name = &project.identity.app_name;
-    let cases: Vec<WorkflowCase> = entries
-        .iter()
-        .map(|entry| WorkflowCase::new(app_name, &entry.name, &entry.version))
-        .collect();
+    let cases = WorkflowCase::all(app_name, entries);
     let ctx = serde_json::json!({
         "cases": cases,
+        "registry": registry_cases(&cases),
         "store": store,
         "worker_name": cases_worker_name(app_name),
         "api_version": project.identity.api_version,
@@ -203,10 +258,16 @@ pub fn render_workflows_plane(
             worker.join("test/scenario_runtime.ts"),
             render("scenario_runtime")?,
         ),
-        file(
-            worker.join(SCENARIOS_SPEC_FILE),
-            scenarios_spec(tera, project, &cases, entries)?,
-        ),
+        file(worker.join(SCENARIOS_SPEC_FILE), {
+            // The C8 witnesses drive the version new instances start on.
+            let (latest, latest_entries): (Vec<_>, Vec<_>) = cases
+                .iter()
+                .zip(entries)
+                .filter(|(case, _)| case.latest)
+                .map(|(case, entry)| (case.clone(), entry.clone()))
+                .unzip();
+            scenarios_spec(tera, project, &latest, &latest_entries)?
+        }),
         file(worker.join("tsconfig.json"), render("tsconfig")?),
         file(worker.join("wrangler.jsonc"), render("wrangler")?),
         file(src.join("index.ts"), render("index")?),
@@ -400,6 +461,60 @@ mod tests {
             .find(|file| file.path == Path::new(path))
             .map(|file| file.content.as_str())
             .unwrap_or_else(|| panic!("{path} not emitted"))
+    }
+
+    #[test]
+    fn every_deployed_version_is_its_own_workflow_and_new_instances_start_on_the_latest() {
+        // A retired RefundDesk version (issue #934) beside the current one:
+        // `versions::deployed_entries` orders them oldest first.
+        let mut older = entries()[0].clone();
+        older.version = "99aa88bb77cc66dd".into();
+        let mut deployed = vec![older];
+        deployed.extend(entries());
+        let files = render_workflows_plane(
+            &tera(),
+            &project(),
+            &deployed,
+            D1_PROJECTION,
+            &[],
+            Path::new("out"),
+            Path::new("out/migrations"),
+        )
+        .unwrap();
+        let wrangler = content(&files, "out/workers/cases/wrangler.jsonc");
+        for binding in ["CASE_REFUND_DESK_99AA88BB", "CASE_REFUND_DESK_0123ABCD"] {
+            assert!(
+                wrangler.contains(&format!("\"binding\": \"{binding}\"")),
+                "{wrangler}"
+            );
+        }
+        content(
+            &files,
+            "out/workers/cases/src/workflows/refund_desk_99aa88bb.ts",
+        );
+        let registry = content(&files, "out/workers/cases/src/registry.ts");
+        let refund = &registry[registry.find("\"RefundDesk\": {").expect("RefundDesk")..];
+        let refund = &refund[..refund.find("\"CommercialLoan\"").expect("next case")];
+        assert!(refund.contains("latest: \"0123abcd89ef4567\""), "{refund}");
+        assert!(refund.contains("\"99aa88bb77cc66dd\": {"), "{refund}");
+        assert!(refund.contains("env.CASE_REFUND_DESK_99AA88BB"), "{refund}");
+        assert!(refund.contains("env.CASE_REFUND_DESK_0123ABCD"), "{refund}");
+        // The scenario specs drive the version new instances start on.
+        let spec = content(&files, "out/workers/cases/test/scenarios.spec.ts");
+        assert!(spec.contains("REFUND_DESK_0123ABCD"), "{spec}");
+        assert!(!spec.contains("99AA88BB"), "{spec}");
+        let cases = WorkflowCase::all("desk", &deployed);
+        assert_eq!(
+            cases
+                .iter()
+                .map(|case| (case.surface.as_str(), case.latest))
+                .collect::<Vec<_>>(),
+            [
+                ("RefundDesk:99aa88bb77cc66dd", false),
+                ("RefundDesk", true),
+                ("CommercialLoan", true),
+            ]
+        );
     }
 
     #[test]

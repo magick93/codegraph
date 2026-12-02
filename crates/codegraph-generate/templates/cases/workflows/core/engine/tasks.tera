@@ -106,7 +106,7 @@ fn active_task(
     let item = plan_item.definition_id.0.clone();
     let binding = executor::TASK_BINDINGS
         .iter()
-        .find(|binding| binding.case == case && binding.item == item);
+        .find(|binding| binding.case == surface(case, &snapshot.version) && binding.item == item);
     Ok(Some((item, binding)))
 }
 
@@ -137,7 +137,11 @@ pub fn prepare_task(
     };
     let launcher = snapshot.launchers.get(plan_item_instance);
     if launcher.is_none()
-        && let Err(reason) = authz::authorize_system(SystemAction::Invoke, case, binding.item)
+        && let Err(reason) = authz::authorize_system(
+            SystemAction::Invoke,
+            surface(case, &snapshot.version),
+            binding.item,
+        )
     {
         return Ok(TaskPlan::fault("SYSTEM_FORBIDDEN", reason));
     }
@@ -163,7 +167,7 @@ pub fn prepare_task(
     };
     let Some((_, _, service, base, snake, item_addressed)) = ROUTES
         .iter()
-        .find(|route| route.0 == case && route.1 == binding.reference)
+        .find(|route| route.0 == surface(case, &snapshot.version) && route.1 == binding.reference)
     else {
         return Ok(TaskPlan::fault(
             "UNBOUND_OPERATION",
@@ -325,7 +329,11 @@ pub fn settle(
     let mut settlement = settlement.clone();
     if launcher.is_none()
         && matches!(settlement, TaskSettlement::Complete { .. })
-        && let Err(reason) = authz::authorize_system(SystemAction::Settle, case, &item)
+        && let Err(reason) = authz::authorize_system(
+            SystemAction::Settle,
+            surface(case, &snapshot.version),
+            &item,
+        )
     {
         settlement = TaskSettlement::Fault {
             plan_item_instance: pii.clone(),

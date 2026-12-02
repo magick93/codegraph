@@ -5,7 +5,7 @@ pub fn next_due(case: &str, snapshot: &str) -> Result<Option<String>, String> {
     Ok(engine
         .timer_deadlines(&snapshot.instance)
         .into_iter()
-        .filter(|(id, _)| timer_permitted(case, &snapshot.instance, id))
+        .filter(|(id, _)| timer_permitted(surface(case, &snapshot.version), &snapshot.instance, id))
         .map(|(_, due)| due)
         .min()
         .map(|due| due.to_rfc3339()))
@@ -28,7 +28,7 @@ pub fn fire_timers(case: &str, snapshot: &str, now: &str) -> Result<CoreResult, 
         let Some((id, _)) = engine
             .due_timers(&snapshot.instance, at)
             .into_iter()
-            .find(|(id, _)| timer_permitted(case, &snapshot.instance, id))
+            .find(|(id, _)| timer_permitted(surface(case, &snapshot.version), &snapshot.instance, id))
         else {
             break;
         };
@@ -121,11 +121,20 @@ pub fn authorize(
     if verb == CaseVerb::Plan && item.is_none() {
         verb = CaseVerb::StartCase;
     }
+    // The gate surface of the instance's own definition version (issue
+    // #934); a start has no instance, and starts on the latest version.
+    let key = match view
+        .and_then(|view| view.get("definitionVersion"))
+        .and_then(Value::as_str)
+    {
+        Some(version) => surface(case, version),
+        None => case,
+    };
     let facts = match view {
-        Some(view) => facts_of_view(case, view, &principal.actor),
+        Some(view) => facts_of_view(key, view, &principal.actor),
         None => CaseFacts::of_case_file(seed.cloned().unwrap_or_default()),
     };
-    match authz::authorize(verb, case, item, &principal.session(), &facts) {
+    match authz::authorize(verb, key, item, &principal.session(), &facts) {
         Ok(()) => Outcome::ok(),
         Err(error) => Outcome::app(error),
     }
