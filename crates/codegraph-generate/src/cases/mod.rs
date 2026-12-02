@@ -325,11 +325,18 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         // so the case plane is the TypeScript cases worker plus the shared
         // projection band — none of the in-host Rust runtime below.
         if let Some(hosting) = projection.workflows.first() {
-            let gate = self.edge_gate(tera, db, config, project, &entries).await?;
+            // Every deployed version stays a Workflow class of its own
+            // (issue #934): an instance runs on the version it started on,
+            // and the lock beside the config keeps retired versions embedded
+            // while their instances run.
+            let edge_entries = versions::deployed_entries(&versions, &entries);
+            let gate = self
+                .edge_gate(tera, db, config, project, &versions, &edge_entries)
+                .await?;
             let mut files = workflows::render_workflows_plane(
                 tera,
                 project,
-                &entries,
+                &edge_entries,
                 &hosting.case_store,
                 &workflows::operation_workers(project, config, &gate.executors),
                 &self.root_dir,
@@ -338,10 +345,16 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             files.extend(workflows_core::render_cases_core(
                 tera,
                 project,
-                &entries,
+                &edge_entries,
                 &gate,
                 &self.root_dir,
             )?);
+            if let Some(lock) = &versions.lock {
+                files.push(GeneratedFile {
+                    path: lock_dir.join(versions::CASES_LOCK_FILE),
+                    content: versions::render_lock(lock).map_err(Error::Config)?,
+                });
+            }
             return Ok(files);
         }
         let models = db.get_case_models().await?;
@@ -548,9 +561,13 @@ impl CaseRuntimeGenerator {
         db: &dyn GraphQuerier,
         config: &codegraph_config::config::DomainConfig,
         project: &ProjectConfig,
+        versions: &versions::VersionPlan,
         entries: &[CaseEntry],
     ) -> Result<workflows_core::EdgeGate, Error> {
-        let models = db.get_case_models().await?;
+        // Every deployed version's static surface, an older one keyed
+        // `{case}:{hash}` (the in-host H2 rule; `cases-core`'s `surface`
+        // selects it by an instance's version).
+        let models = versions::versioned_models(&db.get_case_models().await?, versions, true);
         let specs: Vec<CaseSpec> = models
             .iter()
             .flat_map(|model| model.cases.iter().map(case_spec))
@@ -580,12 +597,14 @@ impl CaseRuntimeGenerator {
             &models,
         )
         .await?;
+        let latest = versions::latest_versions(entries);
         for entry in entries {
             let listeners = timers::timer_listeners(&entry.definition_json)
                 .map_err(|error| Error::Config(format!("case `{}`: {error}", entry.name)))?;
+            let surface = versions::entry_surface(entry, &latest);
             cedar_plan
                 .system_timers
-                .extend(listeners.into_iter().map(|item| (entry.name.clone(), item)));
+                .extend(listeners.into_iter().map(|item| (surface.clone(), item)));
         }
         if let Some(refusal) = &cedar_plan.refusal {
             return Err(Error::Config(format!("case authorization: {refusal}")));

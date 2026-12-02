@@ -243,6 +243,65 @@ pub fn versioned_models(
     extended
 }
 
+/// Every deployed definition as a [`CaseEntry`] (issue #934), oldest first
+/// per case — the Cloudflare Workflows plane renders one Workflow class per
+/// entry. An older version takes its hosting component from the case's
+/// current entry; a case the graph no longer carries is skipped (the
+/// versioning plan already refuses removing a case the lock pins).
+pub fn deployed_entries(plan: &VersionPlan, current: &[CaseEntry]) -> Vec<CaseEntry> {
+    if plan.cases.is_empty() {
+        return current.to_vec();
+    }
+    let mut entries = Vec::new();
+    for case in &plan.cases {
+        let Some(latest) = current.iter().find(|entry| entry.name == case.name) else {
+            continue;
+        };
+        for version in &case.versions {
+            if version.hash == latest.version {
+                entries.push(latest.clone());
+                continue;
+            }
+            entries.push(CaseEntry {
+                domain: latest.domain.clone(),
+                name: case.name.clone(),
+                definition_json: version.definition_json.clone(),
+                version: version.hash.clone(),
+                release: version.release.clone(),
+                case_def_json: String::new(),
+                node_json: if version.node.is_null() {
+                    String::new()
+                } else {
+                    version.node.to_string()
+                },
+            });
+        }
+    }
+    entries
+}
+
+/// The latest version of each case in `entries`: the LAST entry per case
+/// ([`deployed_entries`] orders oldest first).
+pub fn latest_versions(entries: &[CaseEntry]) -> std::collections::BTreeMap<String, String> {
+    entries
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.version.clone()))
+        .collect()
+}
+
+/// The static-surface key of `entry`: the case name for its latest version,
+/// [`surface_key`] for an older one.
+pub fn entry_surface(
+    entry: &CaseEntry,
+    latest: &std::collections::BTreeMap<String, String>,
+) -> String {
+    if latest.get(&entry.name) == Some(&entry.version) {
+        entry.name.clone()
+    } else {
+        surface_key(&entry.name, &entry.version)
+    }
+}
+
 /// Read the committed lock in `lock_dir` (`None` when absent).
 pub fn read_lock(lock_dir: &Path) -> Result<Option<CasesLock>, String> {
     let path = lock_dir.join(CASES_LOCK_FILE);
@@ -742,6 +801,40 @@ mod tests {
         assert_eq!(plan.cases[0].versions.len(), 1);
         let lock = plan.lock.expect("lock");
         assert_eq!(lock.cases[0].versions[0].hash, first.version);
+    }
+
+    #[test]
+    fn deployed_entries_keep_every_version_oldest_first_with_its_surface() {
+        // Issue #934: the Cloudflare Workflows plane renders one Workflow
+        // class per deployed version.
+        let first = entry(Some("1.0.0"), &[("A", true)], "{\"v\":1}");
+        let lock = locked(&first);
+        let next = entry(Some("1.1.0"), &[("A", true), ("B", false)], "{\"v\":2}");
+        let plan = plan_versions(Some(&lock), std::slice::from_ref(&next), &[]);
+        let deployed = deployed_entries(&plan, std::slice::from_ref(&next));
+        assert_eq!(
+            deployed
+                .iter()
+                .map(|e| (e.version.as_str(), e.release.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (first.version.as_str(), Some("1.0.0")),
+                (next.version.as_str(), Some("1.1.0")),
+            ]
+        );
+        assert_eq!(deployed[0].definition_json, first.definition_json);
+        assert_eq!(deployed[0].domain, next.domain);
+        let latest = latest_versions(&deployed);
+        assert_eq!(
+            entry_surface(&deployed[0], &latest),
+            surface_key("Desk", &first.version)
+        );
+        assert_eq!(entry_surface(&deployed[1], &latest), "Desk");
+        // A lock-less plan is the current entries verbatim.
+        assert_eq!(
+            deployed_entries(&VersionPlan::default(), std::slice::from_ref(&next)),
+            [next]
+        );
     }
 
     #[test]

@@ -41,11 +41,14 @@ pub const MAX_FIRES_PER_CALL: usize = 16;
 /// The actor a timer fire is stamped with.
 pub const SYSTEM_TIMER_ACTOR: &str = "system:timer";
 
-/// One embedded definition version: (case, version, lowered JSON).
-pub const DEFINITIONS: &[(&str, &str, &str)] = &[
+/// One embedded definition version: (case, version, static-surface key,
+/// lowered JSON). Every deployed version stays embedded (issue #934): an
+/// instance runs on the version it started on.
+pub const DEFINITIONS: &[(&str, &str, &str, &str)] = &[
 {% for case in cases %}    (
         "{{ case.name }}",
         "{{ case.version }}",
+        "{{ case.surface }}",
         include_str!("definitions/{{ case.file_stem }}.json"),
     ),
 {% endfor %}];
@@ -63,7 +66,7 @@ fn engines() -> Result<&'static Engines, String> {
     ENGINES
         .get_or_init(|| {
             let mut engines = BTreeMap::new();
-            for (name, version, json) in DEFINITIONS {
+            for (name, version, _, json) in DEFINITIONS {
                 let definition = cmmn_json::deserialize_case_definition(json)
                     .map_err(|error| format!("case `{name}` definition {version}: {error}"))?;
                 let engine = CaseEngine::new(definition)
@@ -74,6 +77,18 @@ fn engines() -> Result<&'static Engines, String> {
         })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+/// The static-surface key of `case`'s definition `version` (issue #934):
+/// the gate specs, Cedar resources, task bindings, routes and emissions of
+/// an OLDER deployed version are keyed `{case}:{hash}` (the in-host
+/// `versions::surface_key`); the latest version's are keyed by the case
+/// name.
+pub fn surface(case: &str, version: &str) -> &'static str {
+    DEFINITIONS
+        .iter()
+        .find(|(name, embedded, _, _)| *name == case && *embedded == version)
+        .map_or("", |(_, _, surface, _)| surface)
 }
 
 /// Builds every embedded engine (the worker calls this once; a bad

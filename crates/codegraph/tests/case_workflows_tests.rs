@@ -179,6 +179,86 @@ fn generate(preview: bool) -> (tempfile::TempDir, Result<PathBuf, String>) {
     })
 }
 
+/// Two generations over one root (issue #934): RefundDesk 0.9.0, whose
+/// `ReviewTicket` the `escalation` role performs, then the fixture's 1.0.0.
+/// The lock beside `domains.toml` keeps the retired version deployed.
+fn generate_two_versions() -> (tempfile::TempDir, PathBuf) {
+    on_big_stack(move || {
+        let root = tempfile::tempdir().unwrap();
+        prepare(root.path(), true);
+        let cmmn = root.path().join("support.cmmn");
+        let current = std::fs::read_to_string(&cmmn).unwrap();
+        let retired = current
+            .replacen("version \"1.0.0\";", "version \"0.9.0\";", 1)
+            .replacen(
+                "task ReviewTicket {\n            performer: triage;",
+                "task ReviewTicket {\n            performer: escalation;",
+                1,
+            );
+        assert!(retired.contains("performer: escalation;"), "{retired}");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        std::fs::write(&cmmn, retired).unwrap();
+        runtime
+            .block_on(run(root.path()))
+            .expect("the 0.9.0 generation");
+        std::fs::write(&cmmn, current).unwrap();
+        // A performer change is BREAKING (CV4): the major bump declares its
+        // migration.
+        let config = root.path().join("domains.toml");
+        let mut domains = std::fs::read_to_string(&config).unwrap();
+        domains.push_str(
+            "\n[[cases.migrations]]\ncase = \"RefundDesk\"\nfrom = \"0.9.0\"\nto = \"1.0.0\"\n",
+        );
+        std::fs::write(&config, domains).unwrap();
+        let output = runtime
+            .block_on(run(root.path()))
+            .expect("the 1.0.0 generation");
+        (root, output)
+    })
+}
+
+#[test]
+fn every_locked_version_stays_a_workflow_class() {
+    let (root, output) = generate_two_versions();
+    let lock = read(root.path(), "cases.lock.json");
+    let worker = output.join("workers/cases");
+    let mut workflows: Vec<String> = std::fs::read_dir(worker.join("src/workflows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    workflows.sort();
+    assert_eq!(workflows.len(), 2, "{workflows:?}\n{lock}");
+    let registry = read(&worker, "src/registry.ts");
+    assert_eq!(
+        registry
+            .matches("workflow: (env: Env) => env.CASE_REFUND_DESK_")
+            .count(),
+        2
+    );
+    let wrangler = read(&worker, "wrangler.jsonc");
+    assert_eq!(
+        wrangler
+            .matches("\"class_name\": \"RefundDeskWorkflow")
+            .count(),
+        2
+    );
+    // The scenario specs drive the latest version only.
+    let spec = read(&worker, "test/scenarios.spec.ts");
+    assert_eq!(
+        spec.matches("from \"../src/workflows/").count(),
+        1,
+        "{spec}"
+    );
+    // The core embeds both, the retired one on its own gate surface.
+    let engine = read(&output, "workers/cases-core/src/engine.rs");
+    assert!(engine.contains("\"RefundDesk:"), "{engine}");
+    let authz = read(&output, "workers/cases-core/src/cases/authz.rs");
+    assert!(authz.contains("\"RefundDesk:"), "{authz}");
+}
+
 fn wrangler_build(worker: &Path) -> String {
     read(worker, "wrangler.jsonc")
 }
@@ -371,8 +451,7 @@ fn typecheck(worker: &Path) {
 #[test]
 #[ignore = "builds cmmn-rs and cedar (native + wasm32)"]
 fn generated_cases_core_compiles_and_runs() {
-    let (_root, result) = generate(true);
-    let output = result.expect("the preview run generates");
+    let (_root, output) = generate_two_versions();
     let core = output.join("workers/cases-core");
     assert!(core.join("Cargo.toml").is_file(), "cases-core not emitted");
     let tests = core.join("tests");

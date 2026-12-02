@@ -11,12 +11,23 @@ const CASE: &str = "RefundDesk";
 const ORG: &str = "00000000-0000-4000-8000-0000000000a1";
 const NOW: &str = "2026-12-02T10:00:00Z";
 
+/// The version new instances start on: its gate surface is the case name.
 fn version() -> String {
     cases_core::engine::DEFINITIONS
         .iter()
-        .find(|(case, _, _)| *case == CASE)
-        .map(|(_, version, _)| version.to_string())
+        .find(|(case, _, surface, _)| *case == CASE && *surface == CASE)
+        .map(|(_, version, _, _)| version.to_string())
         .expect("RefundDesk is embedded")
+}
+
+/// The retired version the compile pin's first generation deployed
+/// (issue #934): its gate surface is `{case}:{hash}`.
+fn retired_version() -> String {
+    cases_core::engine::DEFINITIONS
+        .iter()
+        .find(|(case, _, surface, _)| *case == CASE && *surface != CASE)
+        .map(|(_, version, _, _)| version.to_string())
+        .expect("the retired RefundDesk version stays embedded")
 }
 
 /// A BaseJump `owner`: the policy's first actor (Agent), who performs
@@ -481,4 +492,47 @@ fn the_probes_name_blockers_and_planning_options_without_changing_the_snapshot()
     )
     .unwrap();
     assert!(options.is_empty(), "{options:?}");
+}
+
+#[test]
+fn a_retired_version_runs_and_is_gated_by_its_own_definition() {
+    // The first generation's RefundDesk 0.9.0 gave `ReviewTicket` to the
+    // `escalation` role (Manager); the latest gives it to `triage` (Agent).
+    // An instance keeps its version, so the same agent is refused on the
+    // retired instance and admitted on the latest one.
+    let retired = retired_version();
+    assert_ne!(retired, version());
+    assert_eq!(
+        cases_core::engine::surface(CASE, &retired),
+        format!("{CASE}:{retired}")
+    );
+    let old = parse(
+        &json::start(
+            CASE,
+            &retired,
+            "22222222-2222-4222-8222-222222222222",
+            &agent().to_string(),
+            &seed(100).to_string(),
+            NOW,
+        )
+        .expect("a retired version still starts its stored instances"),
+    );
+    assert_eq!(old["view"]["definitionVersion"], retired.as_str(), "{old}");
+    let claim = |view: &Value| {
+        parse(
+            &json::authorize(
+                CASE,
+                "claim",
+                "ReviewTicket",
+                &agent().to_string(),
+                &view.to_string(),
+                "",
+            )
+            .unwrap(),
+        )
+    };
+    let denied = claim(&old["view"]);
+    assert_eq!(denied["status"], 403, "{denied}");
+    let admitted = claim(&started()["view"]);
+    assert_eq!(admitted["status"], 200, "{admitted}");
 }

@@ -140,7 +140,7 @@ pub fn apply(
                     Outcome::error(404, "NOT_FOUND", format!("unknown case item action `{verb}`")),
                 );
             };
-            let Some(spec) = authz::item_spec(case, item) else {
+            let Some(spec) = authz::item_spec(surface(case, &snapshot.version), item) else {
                 return finish(
                     case,
                     snapshot,

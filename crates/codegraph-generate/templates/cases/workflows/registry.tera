@@ -21,15 +21,17 @@ export interface RegisteredCase {
 }
 
 export const CASES: Record<string, RegisteredCase> = {
-{% for case in cases %}
-  "{{ case.name }}": {
-    name: "{{ case.name }}",
-    latest: "{{ case.version }}",
+{% for entry in registry %}
+  "{{ entry.name }}": {
+    name: "{{ entry.name }}",
+    latest: "{{ entry.latest }}",
     versions: {
+{%- for case in entry.versions %}
       "{{ case.version }}": {
         definition: {{ case.const_name }},
         workflow: (env: Env) => env.{{ case.binding }},
       },
+{%- endfor %}
     },
   },
 {% endfor %}

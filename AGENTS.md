@@ -4187,6 +4187,41 @@ The edge target for cases. It replaces the Durable Objects plan.
     - A repetition successor's automated task is not pre-mocked.
     - The `postgres` store's specs need a real local Hyperdrive.
 
+- **W7a (#934): versioning on the edge (the Workflows leg of #881).**
+  - **The lock.** The edge now writes the committed `cases.lock.json` beside
+    `domains.toml`; before this, the workflows branch returned before
+    `versioned_files`. Retired versions stay deployed while their instances
+    run.
+  - **Entries.** `versions::deployed_entries` turns the plan into one
+    `CaseEntry` per (case, hash), oldest first. Each becomes its own Workflow
+    class, binding and definition.
+  - **Registry.** `registry.ts` groups the versions per case. New instances
+    start on `latest`, and commands route by the projection's
+    `definitionVersion`; that routing was already in place.
+  - **Scenario specs** drive the latest version only.
+  - **Surface keys.** `cases-core` embeds every version, and each version
+    keeps its own gate surface: an older version is keyed `{case}:{hash}`
+    (the in-host H2 rule, `versions::entry_surface`). The edge gate is
+    planned over `versioned_models(keyed)`. `engine::surface(case, version)`
+    selects the surface for every lookup by the instance's version:
+    `authz::item_spec`/`authorize`/`authorize_system`, `TASK_BINDINGS`,
+    `ROUTES`, `EMISSIONS` and the timer permits. A start authorizes on the
+    latest version.
+  - **Gates.**
+    - Unit: `cases::workflows::tests::every_deployed_version_is_its_own_workflow_and_new_instances_start_on_the_latest`
+      and `cases::versions::tests::deployed_entries_keep_every_version_oldest_first_with_its_surface`.
+    - Node-free: `case_workflows_tests::every_locked_version_stays_a_workflow_class`
+      (two generations: 0.9.0, where `ReviewTicket` is performed by
+      `escalation`, then 1.0.0 with a declared migration).
+    - The compile pin `generated_cases_core_compiles_and_runs` runs the same
+      two generations. Its KAT
+      `a_retired_version_runs_and_is_gated_by_its_own_definition` refuses the
+      Agent on the 0.9.0 instance and admits them on 1.0.0.
+  - **Recorded.**
+    - Migration hooks re-pinning a stored edge instance: the in-host hook
+      route has no edge twin yet.
+    - Retiring a version, which is pruning its lock entry, stays manual.
+
 **Gates.**
 - `cargo test -p codegraph-generate --lib -- cases::deploy`
 - `cargo test -p codegraph-generate --lib -- cases::workflows`
