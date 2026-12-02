@@ -1,5 +1,6 @@
 pub mod artifact;
 pub mod classify;
+pub mod doctor_cases;
 pub mod doctor_dependencies;
 pub mod doctor_events;
 pub mod doctor_extras;
