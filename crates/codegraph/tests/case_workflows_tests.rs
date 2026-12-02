@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod case_runtime_support;
+#[path = "test_framework/mod.rs"]
+mod test_framework;
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")
@@ -655,6 +657,12 @@ impl LiveDatabase {
                ('00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-00000000000a', 'owner'),
                ('00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-00000000000b', 'nobody');",
         );
+        // The case events band (issue #934) needs pgmq: the real extension
+        // where the server ships it (the Supabase image on CI), else the
+        // shared functional stand-in.
+        if !psql_ok(&url, "CREATE EXTENSION IF NOT EXISTS pgmq") {
+            psql(&url, test_framework::pgmq::PGMQ_FUNCTIONAL_SHIM);
+        }
         Self { admin, name, url }
     }
 
@@ -664,6 +672,27 @@ impl LiveDatabase {
             &format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
         );
     }
+}
+
+fn psql_ok(url: &str, sql: &str) -> bool {
+    Command::new("psql")
+        .args([url, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql])
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+/// The first value `sql` selects.
+fn psql_scalar(url: &str, sql: &str) -> String {
+    let out = Command::new("psql")
+        .args([url, "-v", "ON_ERROR_STOP=1", "-qtA", "-c", sql])
+        .output()
+        .expect("psql runs");
+    assert!(
+        out.status.success(),
+        "psql failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 fn psql(url: &str, sql: &str) {
@@ -743,7 +772,7 @@ fn http_ok(url: &str) -> bool {
 /// `@cloudflare/vitest-plugin`, over the wasm the dry run just built. Every
 /// emitted scenario must run and pass — the JSON report is held to the
 /// spec's own `it(...)` count, so a scenario silently skipped fails too.
-fn run_scenario_specs(worker: &Path, scratch: &Path) {
+fn run_scenario_specs(worker: &Path, scratch: &Path, database_url: &str) {
     let spec = read(worker, "test/scenarios.spec.ts");
     let declared = spec.matches("\n  it(\"").count();
     assert!(declared > 0, "the scenario spec declares no scenario");
@@ -752,6 +781,11 @@ fn run_scenario_specs(worker: &Path, scratch: &Path) {
         .args(["run", "--reporter=json", "--outputFile"])
         .arg(&report)
         .current_dir(worker)
+        // The emission steps publish over Hyperdrive (issue #934).
+        .env(
+            "CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE",
+            database_url,
+        )
         .output()
         .expect("vitest runs");
     let report = std::fs::read_to_string(&report).unwrap_or_default();
@@ -793,7 +827,13 @@ fn run_live_gate(worker: &Path, scratch: &Path, database_url: &str, secret: &str
         String::from_utf8_lossy(&dry_run.stdout),
         String::from_utf8_lossy(&dry_run.stderr)
     );
-    run_scenario_specs(worker, scratch);
+    // The case events band (issue #934): the queues the emission steps
+    // publish to.
+    let band = worker.join("../../migrations/024600_case_workflows_events.sql");
+    let band = std::fs::read_to_string(&band)
+        .unwrap_or_else(|e| panic!("the edge events band {}: {e}", band.display()));
+    psql(database_url, &band);
+    run_scenario_specs(worker, scratch, database_url);
     let migrate = Command::new(worker.join("node_modules/.bin/wrangler"))
         .args(["d1", "migrations", "apply", "CASES_DB", "--local"])
         .current_dir(worker)
@@ -887,6 +927,18 @@ fn run_live_gate(worker: &Path, scratch: &Path, database_url: &str, secret: &str
         logs()
     );
     println!("{}", String::from_utf8_lossy(&drive.stdout));
+    // The milestone's emission landed in the outbox (issue #934): published
+    // inside a Workflow step, in the in-host envelope.
+    let published = psql_scalar(
+        database_url,
+        "SELECT count(*) FROM pgmq.q_case_emissions \
+         WHERE message->>'event' = 'RefundApproved' AND message->>'emission' = 'outbox'",
+    );
+    assert_ne!(
+        published, "0",
+        "the drive's RefundSettled milestone published no RefundApproved envelope\n{}",
+        logs()
+    );
 }
 
 /// The CI install pins the crate's exact `wasm-bindgen` version: a mismatch

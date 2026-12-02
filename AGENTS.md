@@ -4283,7 +4283,11 @@ The edge target for cases. It replaces the Durable Objects plan.
       worker gate's fixture carries no case. It is pinned by string only,
       and mirrors the existing cornucopia `execute` calls.
     - The drain's live leg is not covered (the live gate does not run the
-      cron).
+      cron). Emissions ARE live-gated: `case_workflows_live_gate` applies
+      the 024600 band (pgmq: the real extension, else the shared stand-in)
+      to its scratch Postgres, points Hyperdrive at it for both the
+      scenario specs and the `wrangler dev` drive, and asserts the
+      `RefundApproved` outbox envelope in `pgmq.q_case_emissions`.
     - CF-Queues transport for emissions is not implemented.
 
 **Gates.**
