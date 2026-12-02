@@ -214,12 +214,18 @@ mod tests {
                 name: "RefundDesk".into(),
                 definition_json: "{\"id\":\"RefundDesk\"}".into(),
                 version: "0123abcd89ef4567".into(),
+                release: None,
+                case_def_json: String::new(),
+                node_json: String::new(),
             },
             CaseEntry {
                 domain: "lending".into(),
                 name: "CommercialLoan".into(),
                 definition_json: "{\"id\":\"CommercialLoan\"}".into(),
                 version: "fedcba9876543210".into(),
+                release: None,
+                case_def_json: String::new(),
+                node_json: String::new(),
             },
         ]
     }

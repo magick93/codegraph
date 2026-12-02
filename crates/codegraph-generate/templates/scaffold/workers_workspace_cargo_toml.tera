@@ -26,16 +26,16 @@ sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls"] 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1"
-serde_qs = "0.13"
+serde_qs = "1"
 percent-encoding = "2"
 uuid = { version = "1", features = ["v4", "serde", "js"] }
 chrono = { version = "0.4", features = ["serde"] }
 utoipa = { version = "6", features = ["axum_extras", "chrono", "uuid", "decimal"] }
-garde = { version = "0.22", features = ["derive"] }
+garde = { version = "0.23", features = ["derive"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
-jsonwebtoken = "9"
-hmac = "0.12"
-sha2 = "0.10"
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+hmac = "0.13"
+sha2 = "0.11.3"
 hex = "0.4"
 async-trait = "0.1"
 thiserror = "2"
@@ -48,7 +48,7 @@ tower-service = "0.3"
 http-body-util = "0.1"
 futures-channel = "0.3"
 wasm-bindgen-futures = "0.4"
-worker = { version = "0.8", default-features = false }
+worker = { version = "0.9", default-features = false }
 # Wasm-only panic hook; no-op on native targets. worker-rs 0.8 ships its own
 # `console_log!`/`console_error!` macros unconditionally, so console logging
 # needs no feature gate — only the panic hook is a separate crate.

@@ -186,6 +186,7 @@ fn domain_config_with_postgres_schema(pg_schema: &str) -> DomainConfig {
     );
     DomainConfig {
         events: Default::default(),
+        cases: Default::default(),
         namespaces: HashMap::new(),
         defaults: DefaultsConfig {
             operations: vec!["create".into(), "read".into()],

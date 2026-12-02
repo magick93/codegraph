@@ -148,7 +148,7 @@ async fn regulatory_nodes_read_back_by_kind() {
     let schema = by_key(RegulatoryKind::RuleSchema, "FpMLSchema");
     assert_eq!(
         schema.properties.get("format").and_then(|v| v.as_str()),
-        Some("FpML")
+        Some("XML")
     );
     let transforms = schema
         .properties

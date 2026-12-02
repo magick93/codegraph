@@ -29,6 +29,16 @@
 //!
 //! Repetition is the engine's: a repeated listener is another armed
 //! instance, re-indexed by the save that created it.
+//!
+//! **Pinned** (issue #881): an instance is indexed and fired on the engine
+//! of the definition version it is PINNED to, and authorized on that
+//! version's static surface (`{case}:{hash}` for an older version) — an
+//! older version's timers keep firing for its instances even when a newer
+//! definition dropped them. A pin no embedded version carries (or a missing
+//! pin on a multi-version case) is never indexed on the latest: the save's
+//! refresh deletes the due row, and a worker that leased a row it cannot
+//! serve DROPS it (logged, named) instead of re-claiming it every lease
+//! period — the instance's next save re-indexes it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -44,7 +54,9 @@ use super::authz::{SystemAction, authorize_system};
 use super::store::{CaseStamp, CaseStore};
 use crate::app_state::AppState;
 
-/// `(case, timer event listener definition id)` of every embedded timer.
+/// `(surface, timer event listener definition id)` of every embedded timer —
+/// the surface is the case name for its latest definition, `{case}:{hash}`
+/// for an older deployed version (issue #881).
 pub const TIMERS: &[(&str, &str)] = &[
 {% for timer in timers %}    ("{{ timer.case }}", "{{ timer.item }}"),
 {% endfor %}];
@@ -77,43 +89,51 @@ pub fn poll_interval() -> Duration {
     Duration::from_secs(secs)
 }
 
-/// The cases carrying at least one timer event listener.
-pub fn timer_cases() -> Vec<String> {
-    let mut cases: Vec<String> = TIMERS.iter().map(|(case, _)| (*case).to_string()).collect();
-    cases.dedup();
-    cases
+/// Whether the System principal may fire `listener` on the static `surface`
+/// of a definition version.
+fn permitted(surface: &str, listener: &str) -> bool {
+    authorize_system(SystemAction::TimerFired, surface, listener).is_ok()
 }
 
-/// Whether the System principal may fire `listener` of `case`.
-fn permitted(case: &str, listener: &str) -> bool {
-    authorize_system(SystemAction::TimerFired, case, listener).is_ok()
-}
-
-/// The timer-due index: the engines of the timer-bearing cases, consulted
-/// by every case save.
+/// The timer-due index: the engines of the timer-bearing definition
+/// VERSIONS, keyed (case, version hash), consulted by every case save.
 pub struct TimerIndex {
-    engines: BTreeMap<String, CaseEngine>,
+    engines: BTreeMap<(String, String), CaseEngine>,
 }
 
 impl TimerIndex {
-    /// Index the timer-bearing cases among `engines`.
-    pub fn new(engines: &BTreeMap<&'static str, CaseEngine>) -> Self {
-        let cases = timer_cases();
+    /// Index the timer-bearing definition versions among `engines` (keyed
+    /// by (case, version hash), as the runtime holds them).
+    pub fn new(engines: &BTreeMap<(&'static str, &'static str), CaseEngine>) -> Self {
         Self {
             engines: engines
                 .iter()
-                .filter(|(name, _)| cases.iter().any(|case| case == *name))
-                .map(|(name, engine)| ((*name).to_string(), engine.clone()))
+                .filter(|((name, version), _)| {
+                    super::definition_at(name, version).is_some_and(|definition| {
+                        TIMERS
+                            .iter()
+                            .any(|(surface, _)| *surface == definition.surface)
+                    })
+                })
+                .map(|((name, version), engine)| {
+                    (((*name).to_string(), (*version).to_string()), engine.clone())
+                })
                 .collect(),
         }
     }
 
     /// The earliest deadline of an armed timer the System principal may fire
-    /// (`None`: nothing for the worker to do — no such timer, or the case is
-    /// not `Active`).
-    pub fn next_due(&self, case: &CaseInstance) -> Option<DateTime<Utc>> {
-        let name = case.definition_id.0.as_str();
-        let engine = self.engines.get(name)?;
+    /// on `definition` — the version the instance is PINNED to (`None`:
+    /// nothing for the worker to do — no such timer, or the case is not
+    /// `Active`).
+    pub fn next_due(
+        &self,
+        case: &CaseInstance,
+        definition: &super::EmbeddedDefinition,
+    ) -> Option<DateTime<Utc>> {
+        let engine = self
+            .engines
+            .get(&(definition.name.to_string(), definition.version.to_string()))?;
         if format!("{:?}", case.state()) != "Active" {
             return None;
         }
@@ -122,14 +142,17 @@ impl TimerIndex {
             .into_iter()
             .filter(|(id, _)| {
                 case.plan_item(id)
-                    .is_some_and(|item| permitted(name, &item.definition_id.0))
+                    .is_some_and(|item| permitted(definition.surface, &item.definition_id.0))
             })
             .map(|(_, due)| due)
             .min()
     }
 
     /// Refresh the instance's due row inside the save transaction (a case
-    /// without timers issues no statement).
+    /// without timers issues no statement). The instance's pin is read IN
+    /// the transaction (the insert of this very save included): the due
+    /// time is computed on the pinned version's engine, and an unresolvable
+    /// pin is never indexed on the latest (issue #881).
     pub fn refresh(
         &self,
         tx: &mut postgres::Transaction<'_>,
@@ -137,10 +160,20 @@ impl TimerIndex {
         tenant_id: Uuid,
         case: &CaseInstance,
     ) -> Result<(), postgres::Error> {
-        if !self.engines.contains_key(case.definition_id.0.as_str()) {
+        let name = case.definition_id.0.as_str();
+        if !self.engines.keys().any(|(case_name, _)| case_name == name) {
             return Ok(());
         }
-        match self.next_due(case) {
+        let pin: Option<String> = tx
+            .query_opt(
+                "SELECT definition_version FROM platform.case_instance WHERE id = $1",
+                &[&instance_id],
+            )?
+            .map(|row| row.get(0));
+        let due = super::pinned_definition(name, pin.as_deref())
+            .ok()
+            .and_then(|definition| self.next_due(case, definition));
+        match due {
             Some(due) => {
                 tx.execute(
                     "INSERT INTO platform.case_timer_due \
@@ -192,7 +225,16 @@ impl super::CaseRuntime {
         now: DateTime<Utc>,
     ) -> Result<TimerPass, super::CaseRuntimeError> {
         let buffer: Arc<super::executor::DispatchBuffer> = Arc::default();
-        let engine = self.executing_engine(case, Arc::clone(&buffer))?;
+        // The instance fires on the definition it is PINNED to (issue #881):
+        // that version's engine and that version's `timer_fired` permits.
+        let pinned = Uuid::parse_str(&case_id.0)
+            .ok()
+            .map(|id| store.pinned_version(organization_id, id))
+            .transpose()
+            .map_err(|error| super::CaseRuntimeError::Store(error.to_string()))?
+            .flatten();
+        let definition = super::pinned_definition(case, pinned.as_deref())?;
+        let engine = self.executing_engine_at(case, Some(definition.version), Arc::clone(&buffer))?;
         let stamp = CaseStamp {
             actor: SYSTEM_TIMER_ACTOR.to_string(),
             action: "timer_fired".to_string(),
@@ -201,6 +243,7 @@ impl super::CaseRuntime {
         };
         let repository = store.executing_repository(organization_id, Some(stamp), buffer);
         let service = CaseService::new(engine.clone(), Arc::clone(&repository));
+        let pinned_surface = definition.surface;
         let mut pass = TimerPass::default();
         let mut skipped: BTreeSet<String> = BTreeSet::new();
         for _ in 0..MAX_FIRES_PER_INSTANCE {
@@ -222,7 +265,9 @@ impl super::CaseRuntime {
                 .map(|item| item.definition_id.0.clone())
                 .unwrap_or_else(|| id.to_string());
             skipped.insert(id.to_string());
-            if let Err(reason) = authorize_system(SystemAction::TimerFired, case, &definition) {
+            if let Err(reason) =
+                authorize_system(SystemAction::TimerFired, pinned_surface, &definition)
+            {
                 pass.denied.push(reason);
                 continue;
             }
@@ -236,6 +281,40 @@ impl super::CaseRuntime {
             }
         }
         Ok(pass)
+    }
+
+    /// Drop an instance's due row under its tenant's session (issue #881):
+    /// the worker's answer to a pin it can never serve.
+    pub async fn drop_due_timer(
+        &self,
+        tenant_id: Uuid,
+        instance_id: Uuid,
+    ) -> Result<(), super::CaseRuntimeError> {
+        let pool = Arc::clone(&self.pool);
+        tokio::task::spawn_blocking(move || {
+            pool.with_client(|client| {
+                let backend = |what: &str, error: postgres::Error| RepoError::Backend {
+                    message: format!("{what}: {error}"),
+                };
+                let mut tx = client
+                    .transaction()
+                    .map_err(|error| backend("transaction", error))?;
+                tx.batch_execute(&format!(
+                    "SET LOCAL ROLE app_user; \
+                     SELECT set_config('app.organization_id', '{tenant_id}', true);"
+                ))
+                .map_err(|error| backend("tenant session", error))?;
+                tx.execute(
+                    "DELETE FROM platform.case_timer_due WHERE instance_id = $1",
+                    &[&instance_id],
+                )
+                .map_err(|error| backend("drop due timer", error))?;
+                tx.commit().map_err(|error| backend("commit", error))
+            })
+        })
+        .await
+        .map_err(|error| super::CaseRuntimeError::Store(format!("case worker join: {error}")))?
+        .map_err(|error| super::CaseRuntimeError::Store(error.to_string()))
     }
 
     /// Lease the due instances, every tenant (`platform.claim_case_timers`).
@@ -308,11 +387,11 @@ pub async fn fire_once(state: &AppState) -> Result<usize, super::CaseRuntimeErro
     };
     let mut fired = 0;
     for (tenant, case, instance) in runtime.claim_timers(BATCH).await? {
-        let runtime = Arc::clone(runtime);
+        let worker = Arc::clone(runtime);
         let case_name = case.clone();
         let outcome = tokio::task::spawn_blocking(move || {
-            let store: &dyn CaseStore = runtime.as_ref();
-            runtime.fire_due_timers_on(
+            let store: &dyn CaseStore = worker.as_ref();
+            worker.fire_due_timers_on(
                 store,
                 tenant,
                 &case_name,
@@ -337,6 +416,24 @@ pub async fn fire_once(state: &AppState) -> Result<usize, super::CaseRuntimeErro
                     tracing::debug!(case = %case, instance = %instance, "case timer: concurrent save, retried next poll");
                 }
                 fired += pass.fired.len();
+            }
+            // The instance is pinned to a definition this binary does not
+            // embed, or carries no pin (issue #881): PERMANENT — the due row
+            // is dropped (logged, named) instead of being re-leased every
+            // lease period forever; the instance's next save re-indexes it.
+            Ok(Err(
+                error @ (super::CaseRuntimeError::UnknownVersion { .. }
+                | super::CaseRuntimeError::Unpinned { .. }),
+            )) => {
+                tracing::warn!(
+                    case = %case,
+                    instance = %instance,
+                    "case timer: {error}; its due row is dropped (not re-claimed) until the \
+                     instance's next save"
+                );
+                if let Err(drop_error) = runtime.drop_due_timer(tenant, instance).await {
+                    tracing::warn!(case = %case, instance = %instance, "case timer: dropping the due row failed: {drop_error}");
+                }
             }
             Ok(Err(error)) => {
                 if should_warn(format!("instance:{instance}")) {

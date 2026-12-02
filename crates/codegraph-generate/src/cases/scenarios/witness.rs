@@ -28,6 +28,9 @@ pub(super) struct Witness {
     pub only: Vec<String>,
     /// Case-file writes, merged per `(item, transition)`.
     pub seeds: Vec<ScenarioSeed>,
+    /// `(task, item)`: the seeds a driven task's `Input` mappings alone
+    /// require — dropped by a step that drives everything but that task.
+    pub input_seeds: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -38,6 +41,8 @@ struct Builder {
     /// `(condition, owner)`.
     constraints: Vec<(Condition, String)>,
     visiting: BTreeSet<String>,
+    /// `(task, case-file item)`: the `Input` mappings of a reached task.
+    inputs: Vec<(String, String)>,
 }
 
 /// The drive activating `item`'s containing stages (not `item` itself).
@@ -170,6 +175,11 @@ impl Builder {
                 self.constraints.push((condition, item.to_string()));
             }
         }
+        if let Some(definition_item) = definition.items.get(item) {
+            for input in &definition_item.inputs {
+                self.inputs.push((item.to_string(), input.clone()));
+            }
+        }
         self.visiting.remove(item);
         self.only.push(item.to_string());
         Ok(())
@@ -225,6 +235,22 @@ impl Builder {
         for (watcher, item) in unwritten.into_iter().rev() {
             self.seeds.insert(0, (watcher, item, "Create".to_string()));
         }
+        // A DRIVEN task (one the drive activates/completes, i.e. in `only`)
+        // whose composition maps case-file inputs starts only once they exist
+        // (the engine refuses the start otherwise): seed each one no drive
+        // write covers, watched by the task itself so it lands before the
+        // task is driven. A task the drive only observes is left alone.
+        let inputs = std::mem::take(&mut self.inputs);
+        let mut input_seeds: Vec<(String, String)> = Vec::new();
+        for (task, input) in inputs {
+            if self.only.contains(&task)
+                && !self.seeds.iter().any(|(_, written, _)| *written == input)
+            {
+                self.seeds
+                    .push((task.clone(), input.clone(), "Create".to_string()));
+                input_seeds.push((task, input));
+            }
+        }
         let mut seeds: Vec<ScenarioSeed> = Vec::new();
         for (watcher, item, transition) in &self.seeds {
             let value = self.payload(item, violate)?;
@@ -248,6 +274,7 @@ impl Builder {
         Ok(Witness {
             only: self.only,
             seeds,
+            input_seeds,
         })
     }
 

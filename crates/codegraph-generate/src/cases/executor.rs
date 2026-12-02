@@ -174,13 +174,27 @@ pub async fn plan_case_executors(
     body: &BodyRenderContext,
 ) -> Result<CaseExecutorPlan, GraphError> {
     let case_models = db.get_case_models().await?;
+    plan_case_executors_for(db, config, body, &case_models).await
+}
+
+/// [`plan_case_executors`] over explicit case models — the generator passes
+/// the VERSIONED models (issue #881): every older deployed definition's
+/// cases under their surface key (`{case}:{hash}`), so an instance pinned to
+/// it keeps its own task bindings. An older version whose operation or
+/// decision no longer binds is a named refusal (its instances would strand).
+pub async fn plan_case_executors_for(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    body: &BodyRenderContext,
+    case_models: &[codegraph_core::types::CaseModelGraph],
+) -> Result<CaseExecutorPlan, GraphError> {
     let mut plan = CaseExecutorPlan::default();
     if case_models.iter().all(|model| model.cases.is_empty()) {
         return Ok(plan);
     }
     let ddd_models = db.get_ddd_models().await?;
     let mut model_keys: Vec<String> = Vec::new();
-    for model in &case_models {
+    for model in case_models {
         for case in &model.cases {
             for item in &case.plan_items {
                 if item.kind == CASE_PLAN_ITEM_SERVICE {

@@ -168,3 +168,86 @@ impl PgCaseRepository {
         })
     }
 }
+
+// ── Versioning, audit and admin reads (issues #881, #879) ──────────────────
+
+impl PgCaseRepository {
+    /// The definition version (content hash) an instance is pinned to —
+    /// the engine it runs on (issue #881). `None` = no such instance.
+    pub fn pinned_version(&self, case_id: &CaseId) -> Result<Option<String>, RepoError> {
+        let id = case_uuid(case_id)?;
+        self.scoped(|tx| {
+            Ok(tx
+                .query_opt(
+                    "SELECT definition_version FROM platform.case_instance \
+                      WHERE id = $1 AND tenant_id = $2",
+                    &[&id, &self.organization_id],
+                )
+                .map_err(|error| backend("pinned version", error))?
+                .map(|row| row.get::<_, String>(0)))
+        })
+    }
+
+    /// One instance's audit rows (issue #879), oldest first.
+    pub fn audit(&self, instance_id: Uuid) -> Result<Vec<super::store::AuditRow>, RepoError> {
+        self.scoped(|tx| {
+            let rows = tx
+                .query(
+                    "SELECT a.recorded_at, a.kind, a.plan_item, a.actor, a.detail \
+                       FROM platform.case_audit a \
+                      WHERE a.instance_id = $1 AND a.tenant_id = $2 \
+                      ORDER BY a.recorded_at, a.id",
+                    &[&instance_id, &self.organization_id],
+                )
+                .map_err(|error| backend("audit", error))?;
+            Ok(rows
+                .iter()
+                .map(|row| super::store::AuditRow {
+                    recorded_at: row.get(0),
+                    kind: row.get(1),
+                    plan_item: row.get(2),
+                    actor: row.get(3),
+                    detail: row.get(4),
+                })
+                .collect())
+        })
+    }
+
+    /// The organization's STUCK cases (issue #879): `Active` instances idle
+    /// for at least `idle_secs`, or carrying a faulted task dispatch.
+    pub fn stuck_cases(&self, idle_secs: i64) -> Result<Vec<super::store::StuckRow>, RepoError> {
+        self.scoped(|tx| {
+            let rows = tx
+                .query(
+                    "SELECT i.id, i.case_name, i.case_state, i.definition_version, i.updated_at, \
+                            EXTRACT(EPOCH FROM now() - i.updated_at)::bigint, \
+                            (SELECT count(*) FROM platform.case_task_dispatch d \
+                              WHERE d.instance_id = i.id AND d.status = 'faulted'), \
+                            (SELECT count(*) FROM platform.case_task_dispatch d \
+                              WHERE d.instance_id = i.id \
+                                AND d.status IN ('pending', 'running', 'committed')) \
+                       FROM platform.case_instance i \
+                      WHERE i.tenant_id = $1 AND i.case_state = 'Active' \
+                        AND (i.updated_at < now() - make_interval(secs => $2::double precision) \
+                             OR EXISTS (SELECT 1 FROM platform.case_task_dispatch d \
+                                         WHERE d.instance_id = i.id AND d.status = 'faulted')) \
+                      ORDER BY i.updated_at, i.id",
+                    &[&self.organization_id, &(idle_secs as f64)],
+                )
+                .map_err(|error| backend("stuck cases", error))?;
+            Ok(rows
+                .iter()
+                .map(|row| super::store::StuckRow {
+                    instance_id: row.get(0),
+                    case_name: row.get(1),
+                    state: row.get(2),
+                    definition_version: row.get(3),
+                    updated_at: row.get(4),
+                    idle_secs: row.get(5),
+                    faulted_dispatches: row.get(6),
+                    open_dispatches: row.get(7),
+                })
+                .collect())
+        })
+    }
+}

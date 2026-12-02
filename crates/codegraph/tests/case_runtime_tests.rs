@@ -293,7 +293,9 @@ async fn ingest_lands_cases_roles_case_file_and_plan_items() {
         vec![
             "CreditAssessment".to_string(),
             "ScoreApplication".to_string(),
-            "AssessmentComplete".to_string()
+            "AssessmentComplete".to_string(),
+            "AssessmentSla".to_string(),
+            "EscalateAssessment".to_string()
         ]
     );
     assert!(
@@ -576,18 +578,26 @@ async fn generation_embeds_definitions_the_runtime_and_the_store() {
     assert!(cargo.contains("cmmn-engine = { git = \"https://github.com/yestechgroup/cmmn-rs\""));
     assert!(cargo.contains("postgres = { version = \"0.19\""));
 
-    let lending_definition =
-        std::fs::read_to_string(cases_dir.join("definitions/commercial_loan.json")).unwrap();
-    let upstream = std::fs::read_to_string(fixture_path("lending.case.json")).unwrap();
-    assert_eq!(lending_definition.trim_end(), upstream.trim_end());
-    let support_definition =
-        std::fs::read_to_string(cases_dir.join("definitions/refund_desk.json")).unwrap();
-    let upstream = std::fs::read_to_string(fixture_path("support.case.json")).unwrap();
-    assert_eq!(
-        support_definition.trim_end(),
-        upstream.trim_end(),
-        "the generation patch leaves the owned case's lowering untouched"
-    );
+    // The generation copy drops the service tasks' `inputs { … }` clauses
+    // (its parameterless delegations declare no parameters to bind), so the
+    // embedded definitions equal the upstream goldens modulo the service
+    // tasks' parameter mappings; the verbatim byte equality is
+    // `lowering_matches_the_upstream_goldens`.
+    for (generated, golden) in [
+        ("definitions/commercial_loan.json", "lending.case.json"),
+        ("definitions/refund_desk.json", "support.case.json"),
+    ] {
+        let generated: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(cases_dir.join(generated)).unwrap())
+                .unwrap();
+        let upstream: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(fixture_path(golden)).unwrap()).unwrap();
+        assert_eq!(
+            without_mappings(generated),
+            without_mappings(upstream),
+            "the generation patch leaves {golden}'s lowering untouched beyond the parameter mappings"
+        );
+    }
 
     let repository = std::fs::read_to_string(cases_dir.join("repository.rs")).unwrap();
     for needle in [
@@ -832,4 +842,26 @@ fn doctor_fails_a_design_whose_owned_case_file_is_missing() {
         error.to_string().contains("hard check"),
         "the hard failure is reported: {error}"
     );
+}
+
+/// `value` with every `"mappings"` array emptied (a service task's
+/// `Process` parameter mappings).
+fn without_mappings(mut value: serde_json::Value) -> serde_json::Value {
+    fn walk(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, child) in map.iter_mut() {
+                    if key == "mappings" {
+                        *child = serde_json::Value::Array(Vec::new());
+                    } else {
+                        walk(child);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut value);
+    value
 }

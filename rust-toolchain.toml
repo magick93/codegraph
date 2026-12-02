@@ -8,6 +8,6 @@
 # the channel here AND the PINNED_CHANNEL literal in
 # crates/codegraph/tests/ci_toolchain_contract.rs in the same commit.
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-unknown-unknown"]

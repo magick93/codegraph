@@ -282,6 +282,9 @@ fn generated_postgres_projection_worker_typechecks() {
         name: "RefundDesk".into(),
         definition_json: definition.trim().to_string(),
         version: "0123abcd89ef4567".into(),
+        release: None,
+        case_def_json: String::new(),
+        node_json: String::new(),
     }];
     let files = render_workflows_plane(
         &tera,

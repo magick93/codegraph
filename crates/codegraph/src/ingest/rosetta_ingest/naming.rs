@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sigil_model::SemanticElement;
+use phero_rune_model::SemanticElement;
 
 use codegraph_core::types::{
     FunctionAlias, FunctionDispatch, FunctionInput, FunctionNode, FunctionOperation,
@@ -16,7 +16,7 @@ use super::ROSETTA_ORIGIN;
 /// cycle)` when a cycle exists. The walk is deterministic (caller sorted
 /// by (domain, name)); the described cycle names every member.
 pub(super) fn detect_function_extends_cycle(
-    func_index: &[(&sigil_model::Function, String)],
+    func_index: &[(&phero_rune_model::Function, String)],
 ) -> Option<String> {
     let parent_of: HashMap<&str, String> = func_index
         .iter()
@@ -54,10 +54,10 @@ pub(super) fn detect_function_extends_cycle(
 /// One sigil `Attribute` (function input/output) → the typed
 /// [`FunctionInput`]: bare type title plus cardinality collapsed to the
 /// two flags codegen needs.
-fn attribute_to_function_input(attribute: &sigil_model::Attribute) -> FunctionInput {
+fn attribute_to_function_input(attribute: &phero_rune_model::Attribute) -> FunctionInput {
     let is_array = match attribute.cardinality.max {
-        sigil_model::CardinalityMax::Unbounded => true,
-        sigil_model::CardinalityMax::Finite(max) => max > 1,
+        phero_rune_model::CardinalityMax::Unbounded => true,
+        phero_rune_model::CardinalityMax::Finite(max) => max > 1,
     };
     FunctionInput {
         name: attribute.name.clone(),
@@ -72,7 +72,7 @@ fn attribute_to_function_input(attribute: &sigil_model::Attribute) -> FunctionIn
 /// canonical `Expr::to_json()` payload — the generation-time transpiler's
 /// input (issue #262/#263 embedding contract). `pub(crate)` so the
 /// doctor's function-lifecycle checks reuse the exact bridge conversion.
-pub(crate) fn function_node(function: &sigil_model::Function, domain: &str) -> FunctionNode {
+pub(crate) fn function_node(function: &phero_rune_model::Function, domain: &str) -> FunctionNode {
     let inputs: Vec<FunctionInput> = function
         .inputs
         .iter()
@@ -119,9 +119,9 @@ pub(crate) fn function_node(function: &sigil_model::Function, domain: &str) -> F
         .iter()
         .map(|transform| FunctionTransform {
             kind: match transform.kind {
-                sigil_model::TransformKind::Ingest => FunctionTransformKind::Ingest,
-                sigil_model::TransformKind::Enrich => FunctionTransformKind::Enrich,
-                sigil_model::TransformKind::Projection => FunctionTransformKind::Projection,
+                phero_rune_model::TransformKind::Ingest => FunctionTransformKind::Ingest,
+                phero_rune_model::TransformKind::Enrich => FunctionTransformKind::Enrich,
+                phero_rune_model::TransformKind::Projection => FunctionTransformKind::Projection,
             },
             reference: transform.reference.clone(),
         })
@@ -196,7 +196,7 @@ pub(crate) fn function_node(function: &sigil_model::Function, domain: &str) -> F
 /// the body persists as the canonical `Expr::to_json()` payload. Doc
 /// references ride the properties payload AND emit `RegulatoryReference`
 /// edges (owner `RegulatoryOwner::Rule`).
-pub(super) fn rule_node(rule: &sigil_model::Rule, domain: &str) -> RuleNode {
+pub(super) fn rule_node(rule: &phero_rune_model::Rule, domain: &str) -> RuleNode {
     let properties = serde_json::json!({
         "origin": ROSETTA_ORIGIN,
         "doc_references": rule.doc_references.iter().map(|doc| {
@@ -230,7 +230,7 @@ pub(super) fn rule_node(rule: &sigil_model::Rule, domain: &str) -> RuleNode {
 /// element name; empty when not found — namespace recording is best-effort
 /// until #268 gives namespaces nodes).
 pub(super) fn model_namespace<'a>(
-    user_files: &'a [sigil_model::ModelFile],
+    user_files: &'a [phero_rune_model::ModelFile],
     element_name: &str,
 ) -> &'a str {
     user_files
@@ -261,7 +261,7 @@ pub(super) fn element_dedup_key(element: &SemanticElement, name: &str) -> String
 /// Sigil renders reports nameless in canonical JSON too (there is no
 /// `RosettaReport.name`); without a synthesis, one graph key could not
 /// distinguish a workspace's reports.
-pub(super) fn synthesize_report_name(report: &sigil_model::Report) -> String {
+pub(super) fn synthesize_report_name(report: &phero_rune_model::Report) -> String {
     let mut name = format!("Report {}", named_ref_title(&report.regulatory.body));
     for corpus in &report.regulatory.corpora {
         name.push(' ');
@@ -280,7 +280,7 @@ pub(super) fn synthesize_report_name(report: &sigil_model::Report) -> String {
 
 /// Bare title of a `NamedRef` (the report's reference parts may be written
 /// namespace-qualified; titles are bare, matching `referenced_title`).
-pub(super) fn named_ref_title(named_ref: &sigil_model::NamedRef) -> String {
+pub(super) fn named_ref_title(named_ref: &phero_rune_model::NamedRef) -> String {
     referenced_title_str(&named_ref.name)
 }
 
@@ -318,7 +318,7 @@ pub(super) fn schema_id(namespace: &str, name: &str) -> String {
 /// Bare title of a reference: the last segment of the written name (v1 —
 /// Rosetta references are namespace-qualified but titles are bare; the
 /// resolution pass already rejected unknown names).
-pub(super) fn referenced_title(type_ref: &sigil_model::TypeRef) -> String {
+pub(super) fn referenced_title(type_ref: &phero_rune_model::TypeRef) -> String {
     type_ref
         .name
         .rsplit('.')
@@ -328,7 +328,7 @@ pub(super) fn referenced_title(type_ref: &sigil_model::TypeRef) -> String {
 }
 
 pub(super) fn collect_universes(
-    model: &sigil_model::ModelFile,
+    model: &phero_rune_model::ModelFile,
     types: &mut HashSet<String>,
     enums: &mut HashSet<String>,
 ) {
@@ -348,9 +348,9 @@ pub(super) fn collect_universes(
 /// Enum values with `extends` parents merged first (root ancestor first),
 /// each level in declaration order; first occurrence of a value name wins.
 pub(super) fn merged_enum_values<'a>(
-    enumeration: &'a sigil_model::Enumeration,
-    enum_by_name: &HashMap<&str, &'a sigil_model::Enumeration>,
-) -> Vec<&'a sigil_model::EnumValue> {
+    enumeration: &'a phero_rune_model::Enumeration,
+    enum_by_name: &HashMap<&str, &'a phero_rune_model::Enumeration>,
+) -> Vec<&'a phero_rune_model::EnumValue> {
     let mut chain = Vec::new();
     let mut current = Some(enumeration);
     let mut visited: HashSet<String> = HashSet::new();

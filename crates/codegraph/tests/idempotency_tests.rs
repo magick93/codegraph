@@ -325,7 +325,11 @@ async fn schema_fingerprint(t: &PgTarget) -> String {
         hasher.update(line.as_bytes());
         hasher.update(b"\n");
     }
-    format!("{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
 }
 
 /// Apply the generated migrations, fingerprint the schema; reset to a fresh

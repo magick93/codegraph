@@ -3,7 +3,7 @@ import type { PageLoad } from './$types';
 {% if guard_only %}
 {%- if view_roles or view_requires %}
 import { redirect } from '@sveltejs/kit';
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 {%- if view_roles %}
 import { currentRoles } from '$lib/roles';
 {%- endif %}
@@ -33,7 +33,7 @@ import { PUBLIC_API_URL, PUBLIC_API_KEY } from '$app/env/public';
 {%- if not guard_only and (view_roles or view_requires or (auth_surface and has_fetch)) %}
 import { redirect } from '@sveltejs/kit';
 {%- if not integrated or view_roles or view_requires %}
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 {%- endif %}
 {%- if view_roles %}
 import { currentRoles } from '$lib/roles';

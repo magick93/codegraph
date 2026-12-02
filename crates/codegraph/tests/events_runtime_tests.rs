@@ -189,12 +189,12 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = "0.4"
 anyhow = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
-metrics = "0.24"
-hmac = "0.12"
-sha2 = "0.10"
+metrics = "0.25"
+hmac = "0.13"
+sha2 = "0.11.3"
 hex = "0.4"
 fastrand = "2"
 

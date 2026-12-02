@@ -8,30 +8,33 @@
 /// history appended).
 fn apply_as_system(
     pool: &Arc<super::pool::CasePool>,
-    engines: &BTreeMap<&'static str, CaseEngine>,
+    engines: &BTreeMap<(&'static str, &'static str), CaseEngine>,
     buffer: &Arc<super::executor::DispatchBuffer>,
     change: &AggregateChange,
     target: &Target,
     value: &serde_json::Value,
     consumption: CaseConsumption,
 ) -> Result<bool, ApplyError> {
+    // The instance is served by its PINNED definition (issue #881 review
+    // H2): the gate admits the update on THAT version's surface, and the
+    // update runs on that version's engine. A pin no embedded version
+    // carries is permanent (dead-lettered, named).
+    let pinned = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id)
+        .pinned_version(&CaseId::new(target.instance.to_string()))
+        .map_err(|error| ApplyError::Failed(error.to_string()))?;
+    let definition = super::pinned_definition(&target.case, pinned.as_deref())
+        .map_err(|error| ApplyError::Denied(error.to_string()))?;
     super::authz::authorize_system(
         super::authz::SystemAction::CaseFileUpdate,
-        &target.case,
+        definition.surface,
         &target.item,
     )
     .map_err(ApplyError::Denied)?;
-    apply_update(pool, engine_for(engines, target)?, buffer, change, target, value, consumption)
+    let engine = engines
+        .get(&(definition.name, definition.version))
+        .ok_or_else(|| ApplyError::Failed(format!("case `{}` is not embedded", target.case)))?;
+    apply_update(pool, engine, buffer, change, target, value, consumption)
         .map_err(ApplyError::Failed)
-}
-
-fn engine_for<'a>(
-    engines: &'a BTreeMap<&'static str, CaseEngine>,
-    target: &Target,
-) -> Result<&'a CaseEngine, ApplyError> {
-    engines
-        .get(target.case.as_str())
-        .ok_or_else(|| ApplyError::Failed(format!("case `{}` is not embedded", target.case)))
 }
 
 /// The update itself (after the gate).

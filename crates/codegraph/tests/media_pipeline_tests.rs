@@ -3902,7 +3902,13 @@ fn sha256_hex(text: &str) -> String {
 /// design (its upload response carries no exposed ETag), and `mod.tera`'s
 /// `StoredRef`/`MediaHttpResponse` gains are module-level (not rendered
 /// here).
-const R2_ADAPTER_SHA256: &str = "6ebc23bb1d2d416247927afdd1c49ab4e1ab451d5fc3efffbb021f18124ba1cd";
+///
+/// hmac 0.13 re-bless (the dependency sweep): the ONLY delta is the signing
+/// helper's import, `use hmac::Mac;` -> `use hmac::{KeyInit, Mac};` —
+/// `new_from_slice` moved to the digest `KeyInit` trait. That one line is
+/// the whole `_s3_core.tera` change (previous pin `6ebc23bb1d2d416247927afd
+/// d1c49ab4e1ab451d5fc3efffbb021f18124ba1cd`).
+const R2_ADAPTER_SHA256: &str = "294ef49c0f96b713f13b4dfbecc0283d8302169509f65455d5800e804730d02b";
 
 #[tokio::test]
 async fn r2_adapter_output_is_byte_identical() {

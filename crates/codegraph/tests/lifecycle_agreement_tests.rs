@@ -94,6 +94,7 @@ async fn every_plane_agrees_on_the_soft_delete_lifecycle() {
         ifml_files: &[],
         openapi_files: &[],
         mox_files: &mox_files,
+        actor_files: &[],
         rosetta_files: &[],
         ddd_files: &[],
         evt_files: &[],

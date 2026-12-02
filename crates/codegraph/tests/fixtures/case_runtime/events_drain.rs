@@ -3,7 +3,7 @@
 //! Postgres + pgmq.
 
 use case_events_plane::cases::events::{aggregate_change_sql, DLQ, EVENTS_QUEUE};
-use case_events_plane::cases::CaseRuntime;
+use case_events_plane::cases::{latest_definition, CaseRuntime};
 use cmmn_core::ids::{CaseFileItemId, CaseId};
 use cmmn_engine::CaseAction;
 use uuid::Uuid;
@@ -253,8 +253,13 @@ async fn transition_milestone_outbox_replay() {
 
     // (6) The attempt budget: a case whose stored body cannot load fails
     // every attempt; once `read_ct` reaches the budget the message is
-    // dead-lettered instead of redelivered forever.
+    // dead-lettered instead of redelivered forever. The instance carries a
+    // REAL pin (the latest definition): the failure is the body, which is
+    // transient — only an unresolvable pin is permanent (leg 7).
     std::env::set_var("CASE_EVENTS_MAX_ATTEMPTS", "2");
+    let pin = latest_definition("RefundDesk")
+        .expect("RefundDesk is embedded")
+        .version;
     let broken_ticket = Uuid::new_v4();
     insert_ticket(org, broken_ticket);
     let broken = Uuid::new_v4();
@@ -263,7 +268,7 @@ async fn transition_milestone_outbox_replay() {
         &format!(
             "INSERT INTO platform.case_instance \
                (id, case_name, definition_version, tenant_id, case_state, sequence, body, created_at) \
-             VALUES ('{broken}', 'RefundDesk', 'v', '{org}', 'Active', 0, '{{}}', now()); \
+             VALUES ('{broken}', 'RefundDesk', '{pin}', '{org}', 'Active', 0, '{{}}', now()); \
              INSERT INTO platform.case_file_item (instance_id, item_id, definition_id, value, state) \
              VALUES ('{broken}', 'ticket', 'ticket', '{{\"id\": \"{broken_ticket}\"}}', 'Available');"
         ),
@@ -285,6 +290,39 @@ async fn transition_milestone_outbox_replay() {
         count(&format!(
             "SELECT count(*) FROM pgmq.q_{DLQ} \
               WHERE message->'_dlq'->'errors'->>0 LIKE '%attempt budget (2) spent%'"
+        )),
+        1
+    );
+
+    // (7) An instance pinned to a definition this binary does not embed
+    // (issue #881) is PERMANENT: dead-lettered at once, naming the pin —
+    // never redelivered, never applied on the latest.
+    let orphan_ticket = Uuid::new_v4();
+    insert_ticket(org, orphan_ticket);
+    let orphan = Uuid::new_v4();
+    as_tenant(
+        org,
+        &format!(
+            "INSERT INTO platform.case_instance \
+               (id, case_name, definition_version, tenant_id, case_state, sequence, body, created_at) \
+             VALUES ('{orphan}', 'RefundDesk', 'not-deployed', '{org}', 'Active', 0, '{{}}', now()); \
+             INSERT INTO platform.case_file_item (instance_id, item_id, definition_id, value, state) \
+             VALUES ('{orphan}', 'ticket', 'ticket', '{{\"id\": \"{orphan_ticket}\"}}', 'Available');"
+        ),
+    );
+    update_ticket(org, orphan_ticket, "refund_cents = 1");
+    let report = runtime.drain_case_events(32).await.expect("unknown pin");
+    println!("unknown pin: {report:?}");
+    assert_eq!(
+        (report.failed, report.dead_lettered),
+        (0, 1),
+        "an unresolvable pin is permanent"
+    );
+    assert_eq!(queued(), 0);
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM pgmq.q_{DLQ} \
+              WHERE message->'_dlq'->'errors'->>0 LIKE '%no embedded definition version ''not-deployed''%'"
         )),
         1
     );

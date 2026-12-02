@@ -148,7 +148,14 @@
 /// INTEGER/`i32` property, not TEXT/`String`). The cache inputs hash covers
 /// the model files, not the codegraph rev, so a warm pre-#896 cache would
 /// keep serving the TEXT properties — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 22;
+///
+/// Bumped to 23 for case versioning (issue #881, epic #872 C9): each
+/// `:CaseModel` case gains its verbatim phero-ir `CaseDef`
+/// (`case_def_json`), the input of the compatibility classification the
+/// generator runs against the committed `cases.lock.json`. A cached graph
+/// persisted by a pre-#881 binary carries none, so every changed case would
+/// refuse as unclassifiable — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 23;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -157,8 +164,12 @@ pub const GRAPH_FORMAT_VERSION: u32 = 22;
 /// first open (old files kept as `.pre-0.6`). Folding this into the
 /// persisted-graph cache inputs hash forces one clean cold re-ingest per
 /// engine-format change instead. Bump on every grafeo minor that changes
-/// the database file format.
-pub const GRAFEO_STORAGE_GENERATION: u32 = 2;
+/// the database file format — or, as at 0.6.0 → 0.6.2 (generation 3), on a
+/// release whose query semantics change what an ingest writes (0.6.2: a
+/// string never equals a number, `{k: NULL}` matches nothing, wrong-kind
+/// operands raise 22G12), so a warm cache never serves a graph the old
+/// engine built.
+pub const GRAFEO_STORAGE_GENERATION: u32 = 3;
 
 /// Returns GQL DDL statements for node types and edge types.
 /// These match the `codegraph-core` shared types (derived from `db/schema.hx`).

@@ -143,7 +143,32 @@
               "Process": {
                 "process_ref": "RefundDecisions.AssessRefund",
                 "is_blocking": true,
-                "mappings": []
+                "mappings": [
+                  {
+                    "direction": "Input",
+                    "parameter": "ticket",
+                    "case_file_item": "ticket",
+                    "transformation": null
+                  },
+                  {
+                    "direction": "Input",
+                    "parameter": "helper",
+                    "case_file_item": "helper",
+                    "transformation": null
+                  },
+                  {
+                    "direction": "Input",
+                    "parameter": "requested_cents",
+                    "case_file_item": "requested_cents",
+                    "transformation": null
+                  },
+                  {
+                    "direction": "Output",
+                    "parameter": "RefundAssessment",
+                    "case_file_item": "assessment",
+                    "transformation": null
+                  }
+                ]
               }
             }
           }
@@ -175,7 +200,23 @@
               "Process": {
                 "process_ref": "support.TicketService.raiseRefund",
                 "is_blocking": true,
-                "mappings": []
+                "mappings": [
+                  {
+                    "direction": "Input",
+                    "parameter": "ticketNo",
+                    "case_file_item": "ticket",
+                    "transformation": {
+                      "language": "Feel",
+                      "source": "value.ticketNo"
+                    }
+                  },
+                  {
+                    "direction": "Input",
+                    "parameter": "cents",
+                    "case_file_item": "requested_cents",
+                    "transformation": null
+                  }
+                ]
               }
             }
           }

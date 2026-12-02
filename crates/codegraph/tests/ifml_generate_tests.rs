@@ -526,7 +526,6 @@ async fn ifml_generate_emits_buildable_sveltekit_skeleton() {
     for rel in [
         "package.json",
         "vite.config.ts",
-        "svelte.config.js",
         "tsconfig.json",
         "src/app.html",
         "src/app.d.ts",
@@ -536,6 +535,10 @@ async fn ifml_generate_emits_buildable_sveltekit_skeleton() {
             "ifml-generate must emit the SvelteKit skeleton file {rel}"
         );
     }
+    assert!(
+        !svelte.join("svelte.config.js").exists(),
+        "SvelteKit 3 rejects a svelte.config.js — its config lives in the vite plugin"
+    );
     let pkg = std::fs::read_to_string(svelte.join("package.json")).unwrap();
     assert!(
         pkg.contains("@sveltejs/kit"),

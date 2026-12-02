@@ -13,6 +13,10 @@ codegraph-ext-points = { path = "../codegraph-ext-points" }
 phero-expr = { workspace = true }
 phero-ifml = { workspace = true }
 phero-ir = { workspace = true }
+# Case versioning (issue #881): the upstream CM7 compatibility classification
+# (`phero_backend_cmmn::compat::{classify, check_versions}`) the generator
+# runs against the committed `cases.lock.json`.
+phero-backend-cmmn = { workspace = true }
 # Machine kernel validation (issue #815): the fail-closed
 # `validate_machine_json` + the `xstate_ir::Machine` type over the pherolang
 # artifact's embedded `machineIr`. Tokio-free (default-features off).
@@ -20,7 +24,7 @@ xstate-core = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-toml = "0.8"
+toml = "1"
 tera = { version = "2", features = ["preserve_order"] }
 heck = "0.5"
 uuid = { version = "1", features = ["v4", "v5"] }
@@ -31,7 +35,7 @@ tracing = "0.1"
 pathdiff = "0.2"
 walkdir = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
-sqlglot-rust = "=0.10.30"
+sqlglot-rust = "=0.11.4"
 
 [dev-dependencies]
 tempfile = "3"

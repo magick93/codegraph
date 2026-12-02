@@ -11,6 +11,8 @@
 //! | My worklist (enabled human tasks I perform) | `GET /cases/worklist` |
 //! | Act on a plan item | `POST /cases/{case}/{id}/items/{item}/{claim\|start\|complete\|terminate\|activate}` |
 //! | Plan a discretionary item | `POST /cases/{case}/{id}/discretionary/{item}/plan` |
+//! | Admin: stuck cases (`CaseAdmin`) | `GET /cases/admin/stuck?idle_secs=N` |
+//! | Admin: inspect a sentry (`CaseAdmin`) | `GET /cases/admin/{case}/{id}/sentries/{sentry}` |
 //!
 //! Every route asks [`super::authz::authorize`] first (403), then runs the
 //! embedded engine over the org-scoped store on a blocking thread. An
@@ -27,7 +29,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
@@ -49,6 +51,8 @@ use crate::middleware::ApiKeyInfo;
 pub fn case_routes() -> Router<AppState> {
     Router::new()
         .route("/worklist", get(worklist))
+        .route("/admin/stuck", get(stuck_cases))
+        .route("/admin/{case}/{id}/sentries/{sentry}", get(inspect_sentry))
         .route("/{case}", post(start_case))
         .route("/{case}/{id}", get(read_case))
         .route("/{case}/{id}/history", get(case_history))
@@ -169,11 +173,119 @@ pub struct WorklistResponse {
     pub data: Vec<WorkItemView>,
 }
 
-/// `{ "data": [CaseHistoryEntry] }`.
+/// One case audit row (issue #879): a decision or task outcome, or a
+/// dispatcher error the engine history does not carry.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct CaseAuditEntry {
+    /// When it was recorded (RFC 3339).
+    pub recorded_at: String,
+    /// `decision_outcome` | `task_outcome` | `error`.
+    pub kind: String,
+    /// The plan item it is about.
+    pub plan_item: Option<String>,
+    /// The principal it is attributed to (the task's launcher, else
+    /// `system`).
+    pub actor: Option<String>,
+    /// The payload.
+    #[schema(value_type = Object)]
+    pub detail: serde_json::Value,
+}
+
+/// `{ "data": [CaseHistoryEntry], "audit": [CaseAuditEntry] }`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CaseHistoryResponse {
     /// The history, in sequence order.
     pub data: Vec<CaseHistoryEntry>,
+    /// The audit rows (issue #879), oldest first.
+    pub audit: Vec<CaseAuditEntry>,
+}
+
+/// The `GET /cases/admin/stuck` query.
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct StuckQuery {
+    /// The idle threshold in seconds (default 3600).
+    pub idle_secs: Option<i64>,
+}
+
+/// One stuck case (issue #879).
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct StuckCaseView {
+    /// The case name.
+    pub case: String,
+    /// The instance id.
+    pub case_id: String,
+    /// The case state.
+    pub state: String,
+    /// The definition version the instance is pinned to (issue #881).
+    pub definition_version: String,
+    /// The last save (RFC 3339).
+    pub updated_at: String,
+    /// Seconds since the last save.
+    pub idle_secs: i64,
+    /// Faulted task dispatches.
+    pub faulted_dispatches: i64,
+    /// Pending / running / committed task dispatches.
+    pub open_dispatches: i64,
+}
+
+/// `{ "data": [StuckCaseView] }`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct StuckCasesResponse {
+    /// The stuck cases, longest idle first.
+    pub data: Vec<StuckCaseView>,
+}
+
+/// A plan item a sentry guards.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct SentryGuardView {
+    /// The plan item name.
+    pub item: String,
+    /// `entry` or `exit`.
+    pub criterion: String,
+    /// The states of the item's instances.
+    pub states: Vec<String>,
+}
+
+/// A plan item a sentry's on-part watches.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct SentryWatchView {
+    /// The plan item name.
+    pub item: String,
+    /// The states of the item's instances.
+    pub states: Vec<String>,
+}
+
+/// One sentry of an instance's pinned definition (issue #879).
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct SentryInspection {
+    /// The case name.
+    pub case: String,
+    /// The instance id.
+    pub case_id: String,
+    /// The definition version the instance is pinned to.
+    pub definition_version: String,
+    /// The sentry id.
+    pub sentry: String,
+    /// Its on-parts, as the definition declares them.
+    #[schema(value_type = Object)]
+    pub on_parts: serde_json::Value,
+    /// Its `if` part (a FEEL condition), when declared.
+    #[schema(value_type = Object)]
+    pub if_part: serde_json::Value,
+    /// The plan items it guards.
+    pub guards: Vec<SentryGuardView>,
+    /// The plan items its on-parts watch.
+    pub watched: Vec<SentryWatchView>,
+    /// Every time it fired (`SentrySatisfied`).
+    pub fired: Vec<CaseHistoryEntry>,
+}
+
+/// `{ "data": SentryInspection }`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SentryResponse {
+    /// The inspection.
+    pub data: SentryInspection,
 }
 
 {% include "cases/router/core.tera" %}{% include "cases/router/handlers.tera" %}

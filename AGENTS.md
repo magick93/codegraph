@@ -2913,7 +2913,7 @@ its owning design.
   - App wiring, all presence-gated (flag off ⇒ byte-identical):
     `AppState::case_runtime`, `pub mod cases;` in lib.rs AND `mod cases;` in
     main.rs (the binary re-declares the module tree), and the Cargo deps
-    (`cmmn-core`/`cmmn-json`/`cmmn-engine` git @ 4482fed2 + the synchronous
+    (`cmmn-core`/`cmmn-json`/`cmmn-engine` git @ 1abaa95 + the synchronous
     `postgres` client with chrono/uuid/serde_json support).
 - **Workers topology** hosts cases only on **Cloudflare Workflows** (#917,
   which supersedes the deferred Durable Objects backend). Until that backend's
@@ -3730,7 +3730,7 @@ the `.deploy` source):
   (`APP_DATABASE_URL`). `.deploy` env values are YAML-escaped with `$`
   doubled (no compose interpolation); a multi-line value or an invalid
   name is WARNed and not emitted. The app applies the band itself at boot
-  (`platform._migrations`). The Dockerfile builds `rust:1.100.0-bookworm`
+  (`platform._migrations`). The Dockerfile builds `rust:1.100.1-bookworm`
   (tag confirmed on Docker Hub; pinned to `rust-toolchain.toml` by
   `the_rust_image_follows_the_toolchain_pin` — a THIRD site to move on a
   toolchain bump) into `debian:bookworm-slim`, running as a non-root
@@ -4021,6 +4021,180 @@ executors).
   compiled into the scratch crate and EVERY declared scenario must run and
   pass, with every scenario kind present). Mutation-checked: an engine whose
   `is_required` always answers false fails every required scenario.
+
+### Case audit + OpenTelemetry (issue #879, epic #872 C7)
+
+- **Spans**: one `case.plan_item.transition` span (fields: case, instance,
+  item, transition, sequence, actor) per `PlanItem*` /
+  `DiscretionaryItemPlanned` record a COMMITTED save appended
+  (`repository_trace.tera::trace_transitions`) — over the app's existing
+  `tracing` → `tracing-opentelemetry` layer. The dispatcher runs each task
+  under a `case.operation` or `case.decision` span (`dispatch_audit.tera::
+  task_span`, `.instrument`), and every blocking engine call (`settle_task`,
+  `start_case`, `apply_case`, the routes' `blocking`) enters the caller's
+  span, so a transition is the CHILD of the op/decision span (or the request
+  span) that caused it. A cross-run OTel span LINK (the launching request →
+  the later dispatch) is deferred.
+- **History rows**: `platform.case_audit` (024400) records what the engine
+  history does not carry — `decision_outcome` (the evaluated outputs or the
+  failure), `task_outcome` (an operation task's settled completion/fault;
+  a fault message is truncated to 200 chars and is the operation's own
+  envelope message) and `error` (retry / unknown outcome / settle retry /
+  abandoned) as a CLASSIFIED `code` plus a FIXED message — the raw reason (a
+  store error can carry SQL detail) goes to the logs only, never to a
+  ReadHistory reader. Each row carries its plan item and the attributed
+  principal (launcher, else `system`); written best-effort by the dispatcher
+  (`outbox::record_audit`, tenant-scoped, RLS). Sentry evaluations that FIRE
+  are engine history (`SentrySatisfied`). The C2 history route answers
+  `{ data: [...], audit: [...] }` (`case_audit_on`, the same gate).
+  **Retention is a recorded deferral** (the table grows with the
+  dispatcher's activity; no sweep yet).
+- **Admin endpoints**: `GET /cases/admin/stuck?idle_secs=N` (Active
+  instances idle ≥ N s — default 3600, `0..=31536000` else 400 — or carrying
+  a faulted dispatch, with their pinned version and dispatch counts) and
+  `GET /cases/admin/{case}/{id}/sentries/{sentry}` (the sentry of the
+  instance's PINNED definition — the id must be an identifier, it is a
+  JSON-pointer segment; on-parts, `if` part, guarded items + states, watched
+  items + states, every `SentrySatisfied` row; unknown sentry 404). Design
+  decisions, deliberate:
+  - **The gate** is the `CaseAdmin` capability through B5's Cedar seam
+    (`authz::authorize_admin`, a `Cases::Action::"admin"` permit on
+    `Cases::Admin::"case-runtime"` in `case_policies.cedar`): held through an
+    actor-policy grant of `CaseAdmin`, OR by the organization `owner` role —
+    the owner default is a HARDCODED `context.role == "owner"` condition in
+    the generated permit (not a generated actor grant; overriding it means a
+    template override of `cedar.rs::admin_policy`'s output). Recorded as a
+    follow-up: express the owner default as an overridable default grant.
+  - **Bypass-mode API keys pass** the admin gate, like every case gate
+    (`api_key_mode = "bypass"`; RLS still scopes the reads).
+  - **Sentry inspection overrides per-instance ReadHistory**: a `CaseAdmin`
+    holder inspects any instance of the organization, including its fired
+    sentry history, without taking part in the case. Intended.
+  - Registered in both OpenAPI documents; the hurl contract gains admin legs
+    (200 when API keys hold `CaseAdmin`, the deterministic 403 in agent mode
+    without a grant, omitted with a note for a conditional grant).
+
+### Case versioning (issue #881, epic #872 C9)
+
+- **The lock lives beside `domains.toml`** (the init scaffold's project
+  root), NOT in the generated tree: `cases.lock.json` survives a fresh
+  clone, `testkit clean` and the gates' tree wipes, and must be COMMITTED.
+  Per case it records every deployed definition — `version` as written, the
+  definition `hash`, the phero-ir `case_def`, the engine `definition`, the
+  graph `node` mirror and a `checksum` over definition + case_def + node (a
+  hand edit of any of them is refused). **Lifecycle**: one entry is appended
+  per NEWLY deployed hash; a regeneration that lands on a hash the lock
+  already holds is a REVERT (no new entry — that entry becomes the latest
+  again); pruning an entry is a manual edit, safe ONLY once no instance pins
+  it (`SELECT DISTINCT definition_version FROM platform.case_instance`).
+  Removing a case (even every case) while the lock pins it is refused (CV1).
+  The run path WARNs when the output already carries a case plane but no
+  lock is found; `codegraph doctor --ddd-files` WARNs on owned cases with no
+  lock while `generated/` holds a case plane (INFO before the first
+  generation).
+- **Every surface is pinned, not only the engine** (review H2): each OLDER
+  deployed definition's static surfaces — authz specs, Cedar resources and
+  performer permits, executor `TASK_BINDINGS` — are planned by the SAME
+  planners from its locked `CaseNode`, under the surface key
+  `{case}:{hash}` (`versions::versioned_models`); aggregate `TRIGGERS` and
+  emissions are the UNION over the versions (real names, deduplicated).
+  `EmbeddedDefinition` carries `release`/`latest`/`surface`; engines are
+  keyed (case, hash) and each version's task executors register its own
+  bindings. Routes (read/history/item actions/discretionary/worklist/audit),
+  the dispatcher (`DispatchRow.surface` from the pin), the settles and the
+  events consumer all select by the instance's pin. Pins resolve STRICTLY
+  (`pinned_definition`): a store recording no pin for a case with several
+  deployed versions is `Unpinned`, a pin no embedded version carries is
+  `UnknownVersion` — both a named 409 at the routes, a permanent fault of the
+  dispatch row (never retried), a dead-letter in the events consumer (a
+  FAILED pin read or any other store/DB error stays transient — retried
+  within `CASE_EVENTS_MAX_ATTEMPTS`; `case_events_runtime_tests` pins both
+  legs; an older pod in a rolling deploy dead-letters a NEWER pin's event, so
+  cycle pods before new versions start instances). Stores
+  record pins at start (`CaseStore::record_pin`; Postgres pins at insert).
+  An older version whose operation or decision no longer binds is a named
+  pre-generation refusal (`cases::versioned_refusals`, run by the driver).
+  **The B6 timer worker is pinned too**: `TIMERS` and the System
+  principal's `timer_fired` permits are collected over EVERY deployed
+  version (`timers::collect_versioned_timers` — an older version's under
+  its surface key); the in-save due index reads the instance's pin inside
+  the save transaction and computes the deadline on that version's engine
+  (an unresolvable pin deletes the due row — never indexed on the latest);
+  `fire_due_timers_on` resolves `pinned_version` → `pinned_definition` →
+  `executing_engine_at` and authorizes on the pinned surface. A worker that
+  leases a row whose pin it can never serve (`UnknownVersion`/`Unpinned`)
+  DROPS that due row with a named WARN instead of re-claiming it every lease
+  period (`CaseRuntime::drop_due_timer`); the instance's next save
+  re-indexes it. Pinned by the compile pin's
+  `a_pinned_v1_instance_fires_its_timer_on_v1` (the lock's v1 entry gains a
+  timer between the two generations; v2 has none), the `cases::timers`
+  surface KAT, and LIVE by `case_timers_runtime_tests` (the lock gains an
+  older `RefundDesk` 0.9.0 whose only timer is PT3S: a pinned instance is
+  indexed through real Postgres at THAT deadline, skipped by the first poll,
+  and fires `OldReminder` on its own engine). `collect_timers` (latest-only)
+  is test-only; generation reads `collect_versioned_timers`.
+  **Hurl contracts are one per case**, from its LATEST definition, paired
+  with its spec by case NAME — the older `{case}:{hash}` surfaces get none
+  (`case_versioning_tests` pins exactly one contract per case with an older
+  version on the first of two designs).
+- **Schema**: `024400_case_versioning_audit.sql` (024000 frozen; B6 owns
+  024300) re-keys `platform.case_definition` by `(name, version, hash)`
+  ONCE (a `pg_constraint` guard keeps a re-apply from dropping and re-adding
+  the key under ACCESS EXCLUSIVE); a pre-B7 row is backfilled `hash = <its
+  hash>, version = ''` — a new insert's shape for a definition with no known
+  release. **Rolling deploys**: a pre-B7 binary upserts `ON CONFLICT (name)`,
+  which matches no unique index any more, so its `start_case` fails until its
+  pods cycle (existing instances keep working) — cycle every pod before
+  starting cases.
+- **Classification** (`cases/versions.rs`): a changed case runs the
+  upstream `phero_backend_cmmn::compat::{classify, check_versions}` against
+  the lock's latest. CV6/CV7 version-rule violations, a BREAKING change with
+  no `[[cases.migrations]] case/from/to` declaration in `domains.toml`
+  (`codegraph_config::CasesConfig`), a declaration naming no deployed
+  version, and two DIFFERENT declarations colliding on one hook stem are
+  named refusals (identical declarations collapse); several deployed hashes
+  under one release label WARN (a migration from/to it binds the LATEST of
+  them). The report glue is copied from the upstream CLI
+  (`phero-cli/src/commands/artifact.rs::report_compatibility` @ 4168a7a,
+  private there).
+- **Migration hooks**: each declared migration's hook SOURCE lives beside
+  the lock (`case_migrations/{case}_{from}_{to}.rs`, scaffolded ONCE: an
+  `ITEM_MAP` of kept → itself / removed → dropped, the classified changes in
+  its doc, `migrate` over `remap_plan_items`) and is copied verbatim into
+  `src/cases/migrations/` on every run (the `[events] handlers` precedent);
+  the regenerated `migrations/mod.rs` registry (`MIGRATIONS`,
+  `hook(case, from_version)`) is declared only when a migration exists.
+  `GRAPH_FORMAT_VERSION` 22 → 23 (`CaseNode.case_def_json`; master took
+  21 → 22 for #896 first).
+- **Gates**: `cargo test -p codegraph-generate --lib -- cases::` (versions
+  KATs incl. revert, tamper over case_def, dedupe/collision, label warning;
+  the admin Cedar policy; hurl admin legs; the re-pinned B1 hashes + the
+  024400 pin) · `--test case_versioning_tests` (driver: CV6 refusal writes
+  nothing, undeclared major refused naming the declaration, declared → both
+  versions + lock beside domains.toml + hook source; a WIPED output tree
+  regenerates with the lock and the hand-edited hook intact; the doctor lock
+  check) · `--test case_runtime_compile_tests` (scratch crate: two
+  generations over one output, v2 a BREAKING rename; `tests/case_versions.rs`
+  — v1/v2 side by side, the declared hook, the admin endpoints, and a pinned
+  v1 instance completing its v2-removed human task through the route + the
+  worklist and its v2-renamed service task through the v1 binding + launch +
+  settle; an unpinned multi-version instance is a 409) · `--test
+  case_versioning_runtime_tests -- --ignored` (live Postgres: 024400 over the
+  pre-B7 band + re-apply, the key + backfill + run-once guard, two versions
+  coexisting, pins surviving the CAS update, `case_audit` tenant RLS, the
+  EMITTED stuck-cases read; CI `ops (cases)` shard + `just
+  ops-case-versioning`) · `--test artifact_kit_tests`.
+- **Upstream gaps**: make the `artifact check --against` glue public in
+  `phero_backend_cmmn::compat`; cmmn-rs exposes no trace of UNSATISFIED
+  sentry evaluations (only `SentrySatisfied` history), so "every sentry
+  evaluation" is the fired subset. **Deferred**: an admin route that applies
+  a migration hook and re-pins a stored instance; audit retention; an OTel
+  span link across the outbox hop.
+- **Template fragments** (the 500-line template budget): the grown case
+  templates include `cases/runtime/settle_dispatch.tera` (mod.tera's settle
+  + outbox methods), `cases/repository_trace.tera`, `cases/dispatch_audit.tera`
+  + `cases/dispatch_settle.tera`, and `cases/router/admin.tera` — split at
+  line boundaries, byte-identical render (the B1 hash pins hold).
 
 ## Namespaces as first-class citizens (issue #267)
 
@@ -4497,7 +4671,7 @@ Master's first #557 slice resolved `PUBLIC_API_URL` and attached a
 `PUBLIC_API_KEY` Bearer on CLIENT-side fetches — the key is baked into the
 browser bundle. The `ifml_remote_functions` feature (default/fullstack ON;
 absent = the client plane, byte-identical) replaces it with SvelteKit
-**remote functions** (kit ≥ 2.27, `experimental.remoteFunctions` +
+**remote functions** (kit ≥ 2.27, now the SvelteKit 3 line; `experimental.remoteFunctions` +
 `compilerOptions.experimental.async`): per-view colocated
 `src/routes/[{group}/]{view}/data.remote.ts` modules whose
 `query('unchecked', …)` / `command('unchecked', …)` exports execute on the
@@ -4975,7 +5149,10 @@ worse: the gate that was meant to catch it **could not fail**.
   `-- --ignored` (nightly, both lane tests; self-serialized by the fixture
   lock — #694) +
   `entity_form_tests` (3) + `cargo test -p codegraph-generate --lib -- ui::remote ui::page`.
-- Deferred / gaps (`docs/tdd/entity-kit-sweep.tdd.md`): G1
+- Deferred / gaps (`docs/tdd/entity-kit-sweep.tdd.md`): G1 (CLOSED by the
+  SvelteKit 3 GA move — the shared helper now reads the server's runtime env
+  on both planes and the gate's `KNOWN_DEFECTS` ledger is empty; the text
+  below is the historical record)
   `$env/dynamic/private` in the SHARED `server_api.rs` helper (kit 3 moved
   it to `$app/env/private`; the IFML plane is still kit 2 — a
   version-aware emit is a two-plane decision), G2 the review fixture's ux
@@ -5045,7 +5222,9 @@ if-absent stubs never clobber it) emits a buildable SvelteKit app skeleton
 never-overwrite: `package.json` (svelte ^5.56, kit, vite, adapter-auto,
 svelte-check, typescript, @playwright/test; dev/build/preview/check/test:e2e
 scripts), `vite.config.ts` (`sveltekit()` + `/api` proxy → `API_ORIGIN`
-env (issue #574 S1), default `http://127.0.0.1:3000`), `svelte.config.js`,
+env (issue #574 S1), default `http://127.0.0.1:3000`; under SvelteKit 3 the
+vite plugin also carries the adapter, preprocess and the `$lib` compat alias —
+kit 3 rejects a `svelte.config.js`, so none is emitted),
 `tsconfig.json`,
 `src/app.html`, `src/app.d.ts`. Svelte-only; other frameworks keep the
 e2e-generator stubs. Forms branch at runtime: id-param views emit
@@ -6360,14 +6539,13 @@ including CI's `test` job, which installs no protobuf-compiler
 recorded follow-up; until then a green CI run of this test means "skipped",
 not "compiled".
 
-**Recorded finding (separate, pre-existing).** The emitted `build.rs` calls
-`tonic_build::configure()` / `.compile(...)` while the scaffold's Cargo.toml
-declares `tonic-build = "0.14"`; in 0.14 prost/protoc functionality moved to
-`tonic-prost-build` (`configure()`/`compile_protos(&protos, &includes)`), so
-the grpc build.rs branch has an independent API drift. The gRPC plane has no
-compile pin (no `cargo check` of emitted grpc Rust), which is why it went
-unnoticed; fixing it is its own change (dependency + `tonic::include_proto!`
-surface). The WKT include discovery above is independent of that drift.
+**tonic 0.14 codegen (fixed in the dependency sweep).** The emitted
+`build.rs` uses `tonic_prost_build::configure()…compile_protos(&protos,
+&includes)` with `tonic-prost-build = "0.14"` as the build dependency, and
+the app depends on `tonic-prost` + `prost`/`prost-types` 0.14 (the `grpc`
+feature enables all four). The gRPC plane still has no compile pin (no
+`cargo check` of emitted grpc Rust — the build needs protoc); the unit pin
+is `scaffold::generator::tests::grpc_build_rs_puts_the_well_known_types_include_on_the_compile_path`.
 
 ### Dependency graph
 
@@ -6881,7 +7059,7 @@ non-crewbase project could `pnpm install` the generated UI.
 | `--schemas` | optional | schemas dir contains JSON schema(s); absent + no `--mox-files` = hard failure, absent + mox files = info line (mox-first shape) |
 | `--classifier` | optional | classifier.toml parses; absent + JSON schemas present = hard failure, absent + no JSON schemas = info line |
 | `--profiles-config` | optional | profiles.toml parses + BuildPlan capability validation |
-| `--rosetta-files <file>` | repeatable | Each file sigil-verified (parse → lower → resolve; severity-Error diagnostics = hard failure). A namespace whose last segment matches no domains.toml key = WARN (generation silently drops it); `import <ns>.*` with no file among `--rosetta-files` and no matching domain key = WARN. Prints an INFO line with the embedded sigil rev (`rev::sigil_rev()`, WARN when unpinned) |
+| `--rosetta-files <file>` | repeatable | Each file Rune-verified through `phero_driver::rune::compile_rune` (parse → lower → resolve; severity-Error diagnostics = hard failure). A namespace whose last segment matches no domains.toml key = WARN (generation silently drops it); `import <ns>.*` with no file among `--rosetta-files` and no matching domain key = WARN. Prints an INFO line with the embedded Rune toolchain rev (`rev::rune_rev()`, the pherolang rev of `phero-rune-model`; WARN when unpinned) |
 | `--fail-on-findings` | off | Issue #673: every definite graph-analytics finding (separation-of-duty, monotonicity, dead capabilities, unreachable reachability targets) is a HARD failure; without it findings are `WARN` lines (+1 soft warning each) |
 | `--emit-graph <path>` | none | Write the built semantic-graph artifact (`GraphModel` pretty JSON) to the path — the commit side of `--graph-artifact` |
 | `--graph-artifact <path>` | none | Analyze a COMMITTED semantic-graph artifact instead of building from sources — the analysis runs from the artifact alone, no sources, no recompile; an unreadable/invalid artifact is a hard failure |
@@ -7078,8 +7256,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `22` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v22.md`.
+  `23` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v23.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -7093,7 +7271,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 23` while the constant is 22), NOT derived from
+  (`formatVersion 24` while the constant is 23), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -7102,7 +7280,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877 and #896 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896 and #881 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -7126,7 +7304,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   inputs/outputs (#875), 19→20 the `.evt` payload datatype lowering
   (`EvtEventField.datatype`, #898), 20→21 the cases' Cedar policy sets
   (`cedar_policies` + `cedar_refusal` on the `CaseModelGraph`, #877),
-  21→22 datatypes mapping by their wrapped base (#896) —
+  21→22 datatypes mapping by their wrapped base (#896),
+  22→23 each case's verbatim phero-ir `CaseDef` (`case_def_json`, the
+  case-versioning classification input, #881) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -7135,7 +7315,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v22 / storage gen 2)` when the
+  (inputs hash …, N nodes; graph format v23 / storage gen 3)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.
@@ -8947,7 +9127,17 @@ decision-gated.
   (`delete_branch_on_merge` is enabled on the repo).
 - No long-lived integration branches: sync trunk into your feature branch with
   `git merge master` instead of maintaining a parallel line.
-- CI (`lint`, `test`, `test-ops-integration`) must be green before merging;
+- CI (`lint`, `test`, `audit`, `ops-integration`) must be green before merging.
+  The ops lane (`test-ops-integration`) runs as 7 parallel shards (`ops
+  (<shard>)`) whose results the `ops-integration` job aggregates: that one
+  check is the required status. On PRs the shards run only once the PR is
+  out of draft (or labeled `run-ops`); a draft reports `ops-integration`
+  green with the shards skipped, so iterate as a draft and mark ready for the
+  full lane. Every push to master runs it. A new ops gate goes into the
+  `gates: |` list of the least-loaded shard in ci.yml AND the justfile `ops`
+  leg (`ci_local_contract` enforces the mirror). Both the ops shards and
+  `test` compile through sccache (`RUSTC_WRAPPER`), which the gate harnesses
+  inherit;
   lint runs `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
 - Pruning merged branches: `git branch --merged master | xargs -r git branch -d`
   locally; remote heads vanish automatically on merge. Stale/discontinued lines
@@ -9038,19 +9228,21 @@ enumerated, reviewed diff). Template size budget is 500 lines
 
 - **Cadence**: monthly Tier-0 lockfile refresh (`cargo update`, lockfile-only PR — the #418 shape); quarterly review of Tier-3 majors against the #417 table. Majors are deliberate epic work — no drive-by major bumps.
 - **Deliberate pins** (bump only with their stated gate green):
-  - `sqlglot-rust =0.10.30` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
-  - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.0` (0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ 4168a7a (yestechgroup/pherolang) — Epic CM lands whole (9 commits past a0498bf8): CM1a/b — a `.ddd` application OWNS its `.cmmn` cases (`case "<path>";`, ADR 0014; `DddModel.modules[].cases: Vec<OwnedCase>`, `gather_ddd_app_imports` returns `cases`/`case_buckets`/`case_errors`, `with_owned_cases` feeds them, an unprovided member is E0417); CM2+CM4 aggregate lifecycle on-parts (`OnPart::{Transition, DomainEvent}`, by-identity case-file items, case `emits`/`emission`/`subscriptions`); CM3 `requires`/`requiresRef` + `Role.actorRef`; CM5 deploy awareness (`durableState`/`timers`, `caseStore`); CM7 case versioning (`CaseDef.version`, `phero_backend_cmmn::compat`); CM8 the lowering validated against the real cmmn-rs engine; and `phero_backend_cmmn::generate_owned`. No driver signature and no FORMAT_VERSION moved (`library.ddd.json` needed no re-bless). codegraph's case plane now ingests cases only through the owning `.ddd` (the `--cmmn-files` input is retired — see "Case plane"); `GRAPH_FORMAT_VERSION` 17 → 18 rides the bump. `phero-backend-dmn` (the dsntk-backed `DecisionEngine`) and `phero-backend-cedar` join the workspace pin set for epic #872's later batches; no crate links them yet (cargo reports them as unused workspace deps). The committed `workers_gate` fixture lock moved in the same change. Gate: `pherolang_fixture_sweep` + `case_runtime_tests` + `ddd_golden_tests`.
+  - `sqlglot-rust =0.11.4` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
+  - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.2` (0.6.3 is BLOCKED: `grafeo-common` 0.6.3 requires `bumpalo ^3.20.4` while restingstate's `xstate-parser` — pulled in by `phero-driver` — pins `oxc_allocator 0.77`, which requires `bumpalo =3.19.0`; it moves once restingstate bumps oxc. 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
+  - `phero-*` @ 04dad98 (yestechgroup/pherolang) — case-runtime gaps from codegraph#872 (pherolang#463–#474): CMMN timers (`PlanItemKind::Timer`, mirrored as `CASE_PLAN_ITEM_TIMER`), `start on <item>.create`, service/decision-task `inputs { … }` bindings lowered to engine parameter mappings, Cedar session-kind grants (`context.sessionKind`) and `never_both` lowered as `context.performed` forbids in the actor policy (the generated capability-hold request now supplies both — without them the fail-closed gate denied every hold), machine references across `.ddd` fragments (`DddAppImports::with_owned_cases` became `with_companions`), the Rune registry renumbering (unknown symbol E0101 → E0520) and schema-format validation against the builtin `SerializationFormat` enum. **sigil is RETIRED**: yestechgroup/sigil is archived (the Rune toolchain lives in pherolang), so codegraph depends on `phero-rune-model` + `phero-rune-resolve` (same rev) and parses/lowers/resolves through `phero_driver::rune::compile_rune` (`compiler_stack::compile_rune_workspace`, the one helper the rosetta ingest, `init --rosetta` and doctor share); the only sigil-named crates left in the lock are pherolang's own staged `sigil-diag`/`sigil-syntax`, transitively. Gate: `pherolang_fixture_sweep` + the case/rosetta suites.
+  - Previous pin: `phero-*` @ 4168a7a (yestechgroup/pherolang) — Epic CM lands whole (9 commits past a0498bf8): CM1a/b — a `.ddd` application OWNS its `.cmmn` cases (`case "<path>";`, ADR 0014; `DddModel.modules[].cases: Vec<OwnedCase>`, `gather_ddd_app_imports` returns `cases`/`case_buckets`/`case_errors`, `with_owned_cases` feeds them, an unprovided member is E0417); CM2+CM4 aggregate lifecycle on-parts (`OnPart::{Transition, DomainEvent}`, by-identity case-file items, case `emits`/`emission`/`subscriptions`); CM3 `requires`/`requiresRef` + `Role.actorRef`; CM5 deploy awareness (`durableState`/`timers`, `caseStore`); CM7 case versioning (`CaseDef.version`, `phero_backend_cmmn::compat`); CM8 the lowering validated against the real cmmn-rs engine; and `phero_backend_cmmn::generate_owned`. No driver signature and no FORMAT_VERSION moved (`library.ddd.json` needed no re-bless). codegraph's case plane now ingests cases only through the owning `.ddd` (the `--cmmn-files` input is retired — see "Case plane"); `GRAPH_FORMAT_VERSION` 17 → 18 rides the bump. `phero-backend-dmn` (the dsntk-backed `DecisionEngine`) and `phero-backend-cedar` join the workspace pin set for epic #872's later batches; no crate links them yet (cargo reports them as unused workspace deps). The committed `workers_gate` fixture lock moved in the same change. Gate: `pherolang_fixture_sweep` + `case_runtime_tests` + `ddd_golden_tests`.
   - Previous pin: `phero-*` @ a0498bf8 (yestechgroup/pherolang) — the Rune + case-citizenship era (28 commits past the 958acd0b machine-reference pin). The Rune epic (pherolang#417–#441, RN8–RN17) makes `.rosetta` a first-class compiler Surface (`phero-rune-model`/`phero-rune-resolve`, the Rune parser in `phero_syntax::rune`, sigil-cli retired) and upstream now VENDORS its staged `sigil-diag`/`sigil-syntax` crates in-tree, so there is no shared sigil rev to lockstep with any more — our rosetta ingest keeps consuming the yestechgroup/sigil pin directly. CM6 (pherolang#436) lands `.cmmn` cross-layer citizenship: `compile_cmmn_str` with the five import buckets, `execute <alias>.Service.op` resolving against the design, criterion graph edges, and the `E0600`–`E0649` diagnostic band — the surface issue #873's C1 consumes (CM1's `DddModel.cases` is still open upstream). Epic EV (pherolang#435) adds `ServiceOperation.emitted_refs` + `emission` (the outbox producer contract) beside the unchanged `emits` string list, so the events-producer mirror (#820) is wire-compatible. Also carried: `E0416` (a repeated `emits` name in one clause is now a compile error — the R5 planner rule stays as the stale-artifact gate, unit-pinned on the planner). `DDD_MODEL_FORMAT_VERSION` stays 3, `phero_syntax::words` (the `migrate` escape tables) and the restingstate pin are unchanged. `phero-backend-cmmn` joins the pin set — the ONE reference lowering from `CmmnModel` to the cmmn-rs engine's `CaseDefinition` JSON. **Stack depth**: the pinned compiler resolves the Rune builtin models on every domain lowering and its Rune expression parser recurses per nesting level — on a 2 MiB thread (the tokio worker default, where the async driver and every consumer's `#[tokio::main]` run the ingest) a model with `import sigil` overflows. Every phero compile therefore runs on a dedicated 32 MiB thread (`ingest/compiler_stack.rs::with_compiler_stack`, with transparent `compile_*` wrappers; the ingest, doctor, LSP, migrate and IFML paths all route through it). Upstream should grow the parser stack (`stacker`) or parse iteratively; the helper can then go. Gate: `pherolang_fixture_sweep` + `ddd_pipeline_tests` (the library fixture imports sigil).
-  - `cmmn-rs` @ 4482fed2 (yestechgroup/cmmn-rs) — the CMMN 1.1 engine (`cmmn-core`/`cmmn-json`/`cmmn-engine`) generated case runtimes embed (#873), pinned by rev; its `xstate-core`/`xstate-ir` deps are git-pinned to the same restingstate rev codegraph carries (yestechgroup/cmmn-rs#3 made the crates git-consumable), so exactly ONE restingstate version exists in the tree.
+  - `cmmn-rs` @ 1abaa95 (yestechgroup/cmmn-rs; was 4482fed2 — engine fixes: criterion-free milestones, if-part-only sentries, null if-parts, the unsatisfied-sentry audit, and ENFORCED task input mappings: a task whose mapped case-file input is unavailable refuses to start, which the generated case scenarios now seed) — the CMMN 1.1 engine (`cmmn-core`/`cmmn-json`/`cmmn-engine`) generated case runtimes embed (#873), pinned by rev; its `xstate-core`/`xstate-ir` deps are git-pinned to the same restingstate rev codegraph carries (yestechgroup/cmmn-rs#3 made the crates git-consumable), so exactly ONE restingstate version exists in the tree.
   - Previous pin: `phero-*` @ 958acd0b (yestechgroup/pherolang) — the machine-reference era (pherolang#387/#388): `.ddd` machines may be authored in TypeScript/XState (`machine <field>: <Enum> from "path.machine.ts";`) and the compiled artifact embeds the canonical `xstate_ir::Machine` JSON (`machineIr`) + provenance (`machineProvenance`: path/machineId/contentSha256); `DDD_MODEL_FORMAT_VERSION` 2 → 3. Also carried: resolved event identities (`Design.emits` vs `.evt` contracts), intent traceability (`.intent`), DF1–DF4 design-contract hardening, and the `extend` child-op alias RETIRED (the grammar accepts only `children <Class>`). `phero-ir|driver|expr|ifml|syntax|backend-common` are the crates we consume; sigil stays on 69115a7 (upstream's own pin, so lockstep is a no-op). Gate: `pherolang_fixture_sweep` (+ `DDD_GOLDEN_BLESS=1` when the artifact stamps move). Previous pins: `phero-*` @ 4f497e1 (v0.4.0 + the shared surface kernel, epic pherolang#328 SK1–SK6 via PRs #336/#337), `phero-*` @ 298267e (the 0.3 rebrand + DDD epic DD1–DD9, `docs/pherolang-upgrade.md`), and `rex-*` @ 1fe0ca9 (the 0.2-era PR #174 dedup sweep — artifacts then carried `rexVersion` with `formatVersion` 1).
   - `xstate-core` @ da0c804d (yestechgroup/restingstate) — the machine kernel (issue #815, Lane 1 of epic #812): re-exports `xstate_ir` (the `Machine` IR the pherolang artifact embeds as `machineIr`), the fail-closed `validate_machine_json` boundary, and the interpreter/snapshot surface Stages 2–3 build on. Pinned by rev; pherolang itself pins this same rev for its machine-reference work, so exactly ONE restingstate version exists in the tree — **move only in lockstep with a `phero-*` bump**. `default-features = false` (tokio-free, wasm32-safe). Gate: `machine_kernel_tests`.
   - `tree-sitter = "0.25"` and (no direct) `salsa` — **gated on an auto-lsp release > 0.6.2**: `links = "tree-sitter"` forbids version coexistence and auto-lsp re-exports 0.25 / pins salsa 0.22 internally (documented next to the workspace pins, #422/#423).
-  - Rust toolchain: root `rust-toolchain.toml` pins the channel (currently `1.100.0` — issue #627). `dtolnay/rust-toolchain@stable` reads it, so local and CI compilers cannot drift (the PR #626 clippy-lint-drift class is structurally closed). The pin moves MONTHLY alongside the Tier-0 lockfile refresh, never silently: bump the channel AND the `PINNED_CHANNEL` literal in `crates/codegraph/tests/ci_toolchain_contract.rs` in the same commit (the contract test enforces the pairing and the file's presence/shape — components rustfmt+clippy, target wasm32-unknown-unknown for the #517/#550 gates).
-- **Committed fixture locks move with the pin**. Any PR that moves the `phero-*`/`xstate-core` rev MUST refresh the committed fixture lock in the same PR — a fixture is its own workspace with its own lock, and cargo does not repair a locked package that conflicts with a newly required one (not even without `--locked`), so a stale lock fails at resolution rather than re-resolving (issue #841: after the pherolang 0.4 pin the `crates/codegraph/tests/fixtures/workers_gate/Cargo.lock` still pinned `phero-* @ 4f497e1`/`bumpalo 3.20.3`, the new `oxc_allocator 0.77` demands `bumpalo =3.19.0`, and `cargo metadata --locked` exited 101 — the nightly Workers Gate was red for days). Refresh with `cd crates/codegraph/tests/fixtures/workers_gate && cargo update` (targeted `-p <pkg> --precise <ver>` keeps the diff small). PR CI pins the class node-free: `cargo test -p codegraph --test workers_gate_fixture_lock_tests` asserts every git package present in both locks resolves to the same commit and that `bumpalo` agrees, so the drift fails on the pin-moving PR instead of in the nightly.
+  - Rust toolchain: root `rust-toolchain.toml` pins the channel (currently `1.100.1` — issue #627). `dtolnay/rust-toolchain@stable` reads it, so local and CI compilers cannot drift (the PR #626 clippy-lint-drift class is structurally closed). The pin moves MONTHLY alongside the Tier-0 lockfile refresh, never silently: bump the channel AND the `PINNED_CHANNEL` literal in `crates/codegraph/tests/ci_toolchain_contract.rs` in the same commit (the contract test enforces the pairing and the file's presence/shape — components rustfmt+clippy, target wasm32-unknown-unknown for the #517/#550 gates).
+- **Committed fixture locks move with the pin**. Any PR that moves the `phero-*`/`xstate-core` rev MUST refresh the committed fixture lock in the same PR — a fixture is its own workspace with its own lock, and cargo does not repair a locked package that conflicts with a newly required one (not even without `--locked`), so a stale lock fails at resolution rather than re-resolving (issue #841: after the pherolang 0.4 pin the `crates/codegraph/tests/fixtures/workers_gate/Cargo.lock` still pinned `phero-* @ 4f497e1`/`bumpalo 3.20.3`, the new `oxc_allocator 0.77` demands `bumpalo =3.19.0`, and `cargo metadata --locked` exited 101 — the nightly Workers Gate was red for days). Refresh with `cd crates/codegraph/tests/fixtures/workers_gate && cargo update` (targeted `-p <pkg> --precise <ver>` keeps the diff small). PR CI pins the class node-free: `cargo test -p codegraph --test workers_gate_fixture_lock_tests` asserts every git package present in both locks (paired by name + repository URL, never by the rev-carrying source string — the original pairing silently skipped exactly the stale revs it existed to catch, fixed in the dependency sweep) resolves to the same commit and that `bumpalo` agrees, so the drift fails on the pin-moving PR instead of in the nightly.
 - **Emitted-contract majors** (sea-orm, utoipa, and friends pinned inside generated `Cargo.toml`s) ship with: review-fixture regeneration, re-blessed byte-identity baselines, an enumerated diff, and a consumer migration note in the PR (#424/#425 shape). Generated apps link `codegraph-workflow` — the workspace crate and the emitted app must stay on ONE sea-orm major.
+- **Generated apps need system CA certificates (reqwest 0.13)**: the emitted `reqwest = { version = "0.13", features = ["rustls"] }` verifies TLS against the platform roots — 0.13 dropped the bundled `webpki-roots` option — and the app's HTTP client refuses to build when the host has none (`No CA certificates were loaded from the system`, a boot failure). The generated `Dockerfile` installs `ca-certificates`; a consumer running the binary in a bare image must do the same. `case_mvp_compose_gate`'s `ubuntu:24.04` override mounts the host bundle for the same reason.
 - **Byte-identity discipline**: any template commit that changes generated output MUST re-bless the canaries (`ux_rules_pre_feature_tree.sha256`, `policy_rls` snapshot, review fixture) in the SAME PR with an enumerated diff. Master has shipped un-blessed template changes before (#433 catch-up) — don't repeat it.
-- **cargo-audit**: runs in CI on every PR (the `audit` job). Known accepted warnings (non-fatal, watch list — each tracked by an issue; delete the entry there when cleared): `RUSTSEC-2025-0141` (bincode unmaintained — transitive via grafeo, #534), `RUSTSEC-2026-0386` (tokio 1.53.1 unsound `AsyncFd` — rides the monthly lockfile refresh, #533), and `RUSTSEC-2026-0442` (arrow-data 60 unsound — transitive via grafeo; pre-dates the pherolang 194056b bump, rides the monthly lockfile refresh), `RUSTSEC-2026-0486` (rustix 1.1.5 unsound xattr zero-length buffer — transitive via the file-walking stack; a rustix patch bump rides the monthly lockfile refresh, #678). `RUSTSEC-2026-0308` (salsa 0.23) **cleared** with the pherolang 0.3 pin (salsa 0.28.5 in the tree) — #535 closed on that evidence.
+- **cargo-audit**: runs in CI on every PR (the `audit` job). `audit.toml` carries NO ignores (the `RUSTSEC-2026-0459` libsqlite3-sys ignore cleared with the dependency sweep — the lock carries libsqlite3-sys 0.40). Known accepted warnings (non-fatal, watch list — delete the entry when cleared): `RUSTSEC-2025-0141` (bincode unmaintained — transitive via grafeo, #534), `RUSTSEC-2026-0543` (chrono unmaintained) and `RUSTSEC-2026-0555` (chrono-tz unmaintained) — both new with the dependency sweep's lockfile refresh. **Cleared** by that refresh: `RUSTSEC-2026-0386` (tokio, #533), `RUSTSEC-2026-0442` (arrow-data), `RUSTSEC-2026-0486` (rustix, #678); `RUSTSEC-2026-0308` (salsa 0.23) cleared earlier with the pherolang 0.3 pin (#535).
 - **dependabot**: scoped to GitHub Actions only (`.github/dependabot.yml`); Cargo automation is consciously declined for the reasons above.
 
 ## Pherolang pin (machine-reference era, pherolang#387/#388)

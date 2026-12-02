@@ -5,6 +5,10 @@ on:
     branches: [master]
     paths-ignore: ['**.md', 'LICENSE', '.gitignore']
   pull_request:
+    # `ready_for_review` / `labeled` re-trigger the run so the ops lane
+    # (skipped on drafts, see `test-ops-integration`) starts the moment a
+    # PR leaves draft or gets the `run-ops` label.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths-ignore: ['**.md', 'LICENSE', '.gitignore']
 
 concurrency:
@@ -34,6 +38,11 @@ jobs:
       # build; CI doesn't consume backtraces. Halves disk usage and keeps
       # lld under the runner's disk ceiling (SIGBUS-on-link when ENOSPC).
       RUSTFLAGS: -C debuginfo=0
+      # sccache: compilation outputs shared across runs (GHA cache backend).
+      # Incremental is off because sccache cannot cache incremental crates.
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
       # ubuntu-latest ships ~25 GB of preinstalled tooling the build never
@@ -57,7 +66,11 @@ jobs:
           # plane on wasm32-unknown-unknown as well as native.
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - uses: mozilla-actions/sccache-action@v0.0.9
       - run: cargo test --workspace
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
 
   audit:
     runs-on: ubuntu-latest
@@ -69,12 +82,86 @@ jobs:
       - run: cargo audit
 
   test-ops-integration:
+    name: ops (${{ matrix.shard }})
+    # Ops gating: the lane is ~25 live/compile gates. It runs on every push
+    # to master, and on PRs only once they are out of draft (or carry the
+    # `run-ops` label) — iterate in a draft PR on lint/test/audit, flip to
+    # ready for the full lane. The `ops-integration` job below is the one
+    # required check; it passes when these shards are skipped for a draft.
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.draft == false
+      || contains(github.event.pull_request.labels.*.name, 'run-ops')
     # Pinned: ubuntu-latest moved to 26.04 (resolute), whose archive no
     # longer ships the `libxml2` the hurl .deb depends on ("not installable").
     # 24.04 (noble) installs it cleanly; everything else in this job is
     # runner-agnostic (supabase-postgres service, dtolnay toolchain,
     # rust-cache).
     runs-on: ubuntu-24.04
+    # The gates are independent (each owns its scratch DB, port and
+    # CARGO_TARGET_DIR), so they run as parallel shards of ~10–15 min
+    # instead of one ~90 min serial job. A new gate goes into the shard
+    # whose measured total is lowest. Within a shard every gate runs even
+    # after a failure, and the shard fails at the end naming them.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: ops-core
+            gates: |
+              cargo test -p codegraph-ops --test db_integration -- --ignored --nocapture
+              cargo test -p codegraph --test ops_generator_tests -- --ignored --nocapture
+              cargo test -p codegraph --test wrapper_compile_tests -- --ignored --nocapture
+              cargo test -p codegraph --test hooks_cornucopia_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test webhook_dispatch_pgmq_tests -- --ignored --nocapture
+          # service_ops_compile_gate (#551 — the depth-2 grandchild surface
+          # #629, design invariants #666, injected-scope when #663/#746, …)
+          # is ~23 min alone, so it splits by test name. Shard b runs the
+          # COMPLEMENT (`--skip`) of shard a, so a newly added test can never
+          # fall between the two.
+          - shard: svc-compile-a
+            gates: |
+              cargo test -p codegraph --test service_ops_compile_gate -- --ignored --nocapture --exact generated_app_with_service_ops_compiles generated_app_with_authored_transition_bindings_compiles generated_app_with_aggregate_child_operations_compiles generated_app_with_design_invariants_compiles generated_app_with_injected_guard_compiles
+          - shard: svc-compile-b
+            gates: |
+              cargo test -p codegraph --test service_ops_compile_gate -- --ignored --nocapture --exact --skip generated_app_with_service_ops_compiles --skip generated_app_with_authored_transition_bindings_compiles --skip generated_app_with_aggregate_child_operations_compiles --skip generated_app_with_design_invariants_compiles --skip generated_app_with_injected_guard_compiles
+          # Events-producer workers/cornucopia leg (#842), the media runtime
+          # gate over RustFS (#695/#795, r2 + s3), the cornucopia include
+          # runtime pin (#781 P1), SQLSTATE error mapping (#828/#810).
+          - shard: runtime
+            rustfs: true
+            gates: |
+              cargo test -p codegraph --test events_producer_workers_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test media_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test cornucopia_include_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test error_mapping_runtime_tests -- --ignored --nocapture
+          # The case plane: outbox RLS + SECURITY DEFINER (#875), lifecycle
+          # + events (#876), the timer worker (#878), case versioning + audit
+          # (#881/#879 — generation + psql only), and the epic #872 MVP
+          # docker-compose gate (needs the runner's Docker daemon).
+          - shard: cases
+            gates: |
+              cargo test -p codegraph --test case_outbox_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test case_events_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test case_versioning_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test case_mvp_compose_gate -- --ignored --nocapture
+          # The worker wasm gate (#550), the events-producer monolith leg
+          # (#820b — skips vacuously without hurl, hence `hurl: true`), and
+          # boot-migration tracking (#756).
+          - shard: live-a
+            hurl: true
+            gates: |
+              cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
+              cargo test -p codegraph --test events_producer_live_gate -- --ignored --nocapture
+              cargo test -p codegraph --test boot_migration_tests -- --ignored --nocapture
+          # The service-ops hurl gate (lifecycle hardening WS1) and the
+          # design-invariant live gate (#666 slices 4d+4e).
+          - shard: live-b
+            hurl: true
+            gates: |
+              cargo test -p codegraph --test service_ops_hurl_gate -- --ignored --nocapture
+              cargo test -p codegraph --test ddd_invariants_live_gate -- --ignored --nocapture
     # Issue #708: the job exists to exercise the full generated platform
     # band (basejump + pgmq + extensions), so the service must BE the
     # Supabase postgres image — the same image ifml-gate.yml /
@@ -108,16 +195,23 @@ jobs:
       # band tests. Local plain-Postgres runs keep today's skip behaviour
       # (the env stays unset there).
       CODEGRAPH_REQUIRE_SUPABASE: "1"
+      # sccache: every gate builds a generated app into its own isolated
+      # CARGO_TARGET_DIR, so without a shared compiler cache each one
+      # recompiles the same dependency stack (axum, sea-orm, tokio-postgres
+      # …). The harness spawns cargo with the inherited environment, so the
+      # wrapper reaches those builds too, across gates, shards and runs.
+      # `gate_reset::reclaim_build_cache_on_ci` still deletes the target
+      # dirs; the sccache store lives outside them.
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
-      # The gates in this job each build a generated app. The two
-      # events-producer legs (#820b + #842, ~3 GB of build output) landed
-      # on a job already running at the runner's ceiling, and the
-      # design-invariant gate behind them died with `No space left on
-      # device` on the runner's own diag log. Reclaim the preinstalled
-      # tooling the way the `test` job does — but keep the docker images:
-      # this job's Supabase service container is already running, and the
-      # media gate pulls RustFS mid-job.
+      # The gates build generated apps (~3 GB of output for the
+      # events-producer legs alone — #842 died of `No space left on
+      # device`). Reclaim the preinstalled tooling the way the `test` job
+      # does — but keep the docker images: the Supabase service container
+      # is already running, and the media/case gates pull images mid-job.
       - name: Free disk space
         uses: jlumbroso/free-disk-space@v2.0.0
         with:
@@ -135,84 +229,74 @@ jobs:
           # cornucopia-queries — no DB needed.
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          # One cache for every shard (they all compile the codegraph test
+          # dependency stack); only one shard saves it, so seven shards
+          # don't race to upload near-identical copies.
+          shared-key: ops
+          save-if: ${{ matrix.shard == 'ops-core' }}
+      - uses: mozilla-actions/sccache-action@v0.0.9
       - name: Install psql
         run: scripts/ci/apt-install.sh --if-missing psql postgresql-client
-      - name: Run ops DB integration tests
-        run: cargo test -p codegraph-ops --test db_integration -- --ignored --nocapture
-      - name: Run ops generator tests
-        run: cargo test -p codegraph --test ops_generator_tests -- --ignored --nocapture
-      - name: Wrapper compile gate (issue #348)
-        run: cargo test -p codegraph --test wrapper_compile_tests -- --ignored --nocapture
-      - name: Service-ops compile gate (#551 policy, incl. the depth-2 grandchild surface — issue #629, the design-invariant plane — issue #666, and the injected-scope when plane — issue #663/#746)
-        run: cargo test -p codegraph --test service_ops_compile_gate -- --ignored --nocapture
-      - name: Run cornucopia hooks runtime pins (issue #518)
-        run: cargo test -p codegraph --test hooks_cornucopia_runtime_tests -- --ignored --nocapture
-      # The events-producer publishing plane's workers/cornucopia leg
-      # (issue #842): drives the worker crate's own command path through a
-      # scratch workspace over real Postgres. Needs the Supabase image this
-      # job's service already is (#708 — real pgmq). The monolith (SeaORM)
-      # leg runs after the hurl install below — it skips without hurl.
-      - name: Events-producer live gate, workers/cornucopia leg (issue #842)
-        run: cargo test -p codegraph --test events_producer_workers_runtime_tests -- --ignored --nocapture
-      # Issue #795 (carried from #695's landing comment): the media plane's
-      # behavioural gate. It boots RustFS (a real S3-compatible server) in
-      # docker, generates + builds + boots the app for BOTH S3-backed provider
-      # rows (`r2` and the generic `s3`), and drives upload / display /
-      # overwrite / remove plus the cross-tenant denials. It needs the
-      # Supabase image this job's service already is (#708).
       - name: Pull RustFS (media runtime gate's S3 store)
+        if: matrix.rustfs
         run: docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
-      - name: Media runtime gate (#695 / #795 — RustFS, r2 + s3)
-        run: cargo test -p codegraph --test media_runtime_tests -- --ignored --nocapture
-      - name: Upload media runtime gate logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: media-runtime-logs
-          path: /tmp/opencode/ws695-media-runtime/logs/
-          if-no-files-found: ignore
-      - name: Cornucopia include runtime pin (issue #781 P1)
-        run: cargo test -p codegraph --test cornucopia_include_runtime_tests -- --ignored --nocapture
-      - name: SQLSTATE error mapping runtime pin (issue #828 / the #810 diagnosis)
-        run: cargo test -p codegraph --test error_mapping_runtime_tests -- --ignored --nocapture
-      - name: Disk usage before the case gates
-        run: df -h /
-      - name: Case task outbox runtime gate (issue #875 — RLS + SECURITY DEFINER boundary)
-        run: cargo test -p codegraph --test case_outbox_runtime_tests -- --ignored --nocapture
-      - name: Case lifecycle + events runtime gate (issue #876 — trigger → milestone → outbox, replay)
-        run: cargo test -p codegraph --test case_events_runtime_tests -- --ignored --nocapture
-      - name: Case timer worker runtime gate (issue #878 — due index, leased claim, fire once)
-        run: cargo test -p codegraph --test case_timers_runtime_tests -- --ignored --nocapture
-      # The epic #872 MVP (issue #878): the generated support app's
-      # docker-compose.yml (Supabase postgres + pgmq) runs the refund-desk
-      # case end to end over HTTP — ticket → start → worklist → review →
-      # raiseRefund → dsntk decision → RefundApproved in pgmq → an actor on
-      # every history row. Needs the runner's Docker daemon (fails closed
-      # under CI without it); reclaims its build cache afterwards.
-      - name: Case MVP docker-compose gate (issue #878, epic #872)
-        run: cargo test -p codegraph --test case_mvp_compose_gate -- --ignored --nocapture
-      - name: Disk usage after the case gates
-        run: df -h /
-      - name: Worker wasm gate (issue #550)
-        run: cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
       - name: Install hurl (service-ops live gates)
+        if: matrix.hurl
         run: |
           HURL_VERSION=8.1.0
           curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 3 --remote-name \
             "https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}/hurl_${HURL_VERSION}_amd64.deb"
           scripts/ci/apt-install.sh "./hurl_${HURL_VERSION}_amd64.deb"
           hurl --version
-      # The events-producer monolith (SeaORM) leg (issue #820 slice b): the
-      # action over real HTTP against the booted app. It landed with slice
-      # (b) but was never wired into this job; it runs AFTER the hurl
-      # install because it skips — vacuously green — without hurl.
-      - name: Events-producer live gate, monolith leg (issue #820 slice b)
-        run: cargo test -p codegraph --test events_producer_live_gate -- --ignored --nocapture
-      - name: Service-ops hurl gate (lifecycle hardening WS1)
-        run: cargo test -p codegraph --test service_ops_hurl_gate -- --ignored --nocapture
-      - name: Design-invariant live gate (issue #666 slices 4d+4e)
-        run: cargo test -p codegraph --test ddd_invariants_live_gate -- --ignored --nocapture
-      - name: Boot-migration tracking gate (issue #756)
-        run: cargo test -p codegraph --test boot_migration_tests -- --ignored --nocapture
-      - name: Webhook dispatch pgmq statements resolve under the workers binding (issue #825)
-        run: cargo test -p codegraph --test webhook_dispatch_pgmq_tests -- --ignored --nocapture
+      - name: Disk usage before the gates
+        run: df -h /
+      - name: Run gates (${{ matrix.shard }})
+        env:
+          GATES: ${{ matrix.gates }}
+        run: |
+          failed=()
+          while IFS= read -r gate; do
+            [ -z "$gate" ] && continue
+            echo "::group::$gate"
+            start=$SECONDS
+            if bash -c "$gate"; then status=ok; else status=FAILED; failed+=("$gate"); fi
+            echo "::endgroup::"
+            echo "$status in $(( SECONDS - start ))s: $gate"
+            [ "$status" = FAILED ] && echo "::error title=ops gate failed::$gate"
+          done <<< "$GATES"
+          if [ ${#failed[@]} -gt 0 ]; then
+            printf 'failed gate: %s\n' "${failed[@]}"
+            exit 1
+          fi
+      - name: Disk usage after the gates
+        if: always()
+        run: df -h /
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+      - name: Upload media runtime gate logs on failure
+        if: failure() && matrix.shard == 'runtime'
+        uses: actions/upload-artifact@v7
+        with:
+          name: media-runtime-logs
+          path: /tmp/opencode/ws695-media-runtime/logs/
+          if-no-files-found: ignore
+
+  # The single required status check for the ops lane. Green when every
+  # shard passed, or when the shards were skipped because the PR is a draft
+  # (see the `if:` on `test-ops-integration`). Red otherwise.
+  ops-integration:
+    needs: test-ops-integration
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check shard results
+        env:
+          RESULT: ${{ needs.test-ops-integration.result }}
+        run: |
+          echo "ops shards: $RESULT"
+          case "$RESULT" in
+            success|skipped) exit 0 ;;
+            *) exit 1 ;;
+          esac

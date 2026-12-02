@@ -3,11 +3,11 @@
 //! The [`crate::ingest::mox_ingest`] bridge pattern applied to `.rosetta`:
 //! parse → lower → resolve via the sigil crates (ALL user files in ONE
 //! resolve call, builtins automatic), then walk the resolved
-//! [`sigil_model::SemanticElement`]s into the same graph shapes the JSON
+//! [`phero_rune_model::SemanticElement`]s into the same graph shapes the JSON
 //! Schema path produces — the dispositions pinned by
 //! `docs/rosetta-gap-analysis.md` (issue #254):
 //!
-//! - `type`/`choice` ([`sigil_model::Data`]) → `SchemaNode` (+ properties,
+//! - `type`/`choice` ([`phero_rune_model::Data`]) → `SchemaNode` (+ properties,
 //!   `ExtendsSchema` for `extends` with the JSON path's ingest-time
 //!   attribute merge: ancestors first, each group name-sorted, first
 //!   occurrence wins; Rosetta `override` attributes REPLACE the inherited
@@ -19,7 +19,7 @@
 //!   (`ref_target` from the referenced titles); builtin
 //!   `int/number/string/date/dateTime/time/boolean` → the JSON path's
 //!   primitive mappings.
-//! - `enum` ([`sigil_model::Enumeration`]) → `CodeList` + `EnumValue`s
+//! - `enum` ([`phero_rune_model::Enumeration`]) → `CodeList` + `EnumValue`s
 //!   (value + display_name) + the codelist `SchemaNode` the DDL/FK/link
 //!   machinery keys on; `enum extends` merges the parent's values first.
 //! - `[metadata]`/labels/`[ruleReference]`/`[docReference]` →
@@ -29,7 +29,7 @@
 //!   SchemaNode (a serde-defaulted `PropertyNode.custom_annotations` field
 //!   is the flagged follow-up uplift — 60+ literal construction sites make
 //!   it more than a bridge-sized change).
-//! - conditions ([`sigil_model::Condition`]) → `ConditionNode`s (issue
+//! - conditions ([`phero_rune_model::Condition`]) → `ConditionNode`s (issue
 //!   #261): each named condition lands as `kind: Condition` carrying the
 //!   canonical `Expr::to_json()` payload (the embedding contract pinned by
 //!   WP1.6: deterministic, serialization-stable, write-once — `Expr` is
@@ -103,7 +103,9 @@ mod passes;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use sigil_resolve::Resolution;
+use std::sync::Arc;
+
+use phero_rune_resolve::Resolution;
 
 use codegraph_config::config::DomainConfig;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
@@ -238,18 +240,16 @@ pub async fn ingest_rosetta_files(
 
     // Deterministic: parse each file in input order (deduped by canonical
     // path), then resolve ALL user files in ONE call (builtins automatic).
-    let parsed = parse_rosetta_sources(rosetta_paths, &mut stats)?;
-    if parsed.is_empty() {
+    let Some(resolution) = compile_rosetta_workspace(rosetta_paths, &mut stats)? else {
         return Ok(RosettaIngestOutcome { stats });
-    }
-
-    let resolution = resolve_rosetta_workspace(parsed)?;
+    };
 
     // `Resolution.files` = builtin files first, then user files in
     // submission order. Builtins contribute to the name universes but are
-    // never bridged.
-    let builtin_count = sigil_resolve::builtin_files().len();
-    let user_files = resolution.files.get(builtin_count..).unwrap_or(&[]);
+    // never bridged. (`user_files()` slices them off without re-parsing the
+    // builtin models, which recurses deeply enough to overflow a 2 MiB
+    // async worker stack.)
+    let user_files = resolution.user_files();
 
     let mut state = RosettaBridgeState::new(stats);
     let universe = scan_elements(
@@ -284,13 +284,16 @@ pub async fn ingest_rosetta_files(
     Ok(RosettaIngestOutcome { stats: state.stats })
 }
 
-/// Read, dedupe (by canonical path), and parse every `.mox`… rosetta
-/// source in input order; any syntax error is a hard `RosettaModel` error.
-fn parse_rosetta_sources(
+/// Read and dedupe (by canonical path) every rosetta source in input order,
+/// then compile them as ONE Rune workspace through
+/// `phero_driver::rune::compile_rune` (parse → lower → resolve, builtins
+/// automatic). Any error-severity diagnostic is a hard `RosettaModel` error;
+/// `None` when no source remained.
+fn compile_rosetta_workspace(
     rosetta_paths: &[PathBuf],
     stats: &mut RosettaIngestStats,
-) -> Result<Vec<sigil_model::ModelFile>> {
-    let mut parsed: Vec<sigil_model::ModelFile> = Vec::new();
+) -> Result<Option<Arc<Resolution>>> {
+    let mut sources: Vec<(String, String)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for path in rosetta_paths {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -303,47 +306,37 @@ fn parse_rosetta_sources(
             file: display.clone(),
             reason: format!("could not be read: {e}"),
         })?;
-        let source = sigil_diag::SourceFile::new(display.clone(), text);
-        let (unit, diagnostics) = sigil_syntax::parse(&source);
-        let errors: Vec<String> = diagnostics
-            .iter()
-            .filter(|d| d.severity == sigil_diag::Severity::Error)
-            .map(|d| format!("[{}] {:?} {}", d.code, d.span, d.message))
-            .collect();
-        if !errors.is_empty() {
-            return Err(Error::RosettaModel {
-                file: display,
-                reason: format!("syntax errors: {}", errors.join("; ")),
-            });
-        }
-        let Some(unit) = unit else {
-            return Err(Error::RosettaModel {
-                file: display,
-                reason: "parsing produced no syntax tree".to_string(),
-            });
-        };
-        parsed.push(sigil_syntax::lower(&display, &unit));
+        sources.push((display, text));
     }
-    Ok(parsed)
-}
-
-/// Resolve ALL user files in ONE call (builtins automatic); any
-/// error-severity diagnostic is a hard `RosettaModel` error.
-fn resolve_rosetta_workspace(parsed: Vec<sigil_model::ModelFile>) -> Result<Resolution> {
-    let resolution: Resolution = sigil_resolve::resolve(parsed);
-    let resolve_errors: Vec<String> = resolution
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == sigil_diag::Severity::Error)
-        .map(|d| format!("[{}] {}", d.code, d.message))
-        .collect();
-    if !resolve_errors.is_empty() {
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    let workspace = crate::ingest::compiler_stack::compile_rune_workspace(&sources);
+    if !workspace.errors.is_empty() {
+        let file = if sources.len() == 1 {
+            sources[0].0.clone()
+        } else {
+            "rosetta workspace".to_string()
+        };
+        // A file that fails to parse blocks resolution, so an absent
+        // resolution means the errors are syntax errors.
+        let stage = if workspace.resolution.is_some() {
+            "resolution"
+        } else {
+            "syntax"
+        };
         return Err(Error::RosettaModel {
-            file: "rosetta workspace".to_string(),
-            reason: format!("resolution errors: {}", resolve_errors.join("; ")),
+            file,
+            reason: format!("{stage} errors: {}", workspace.errors.join("; ")),
         });
     }
-    Ok(resolution)
+    match workspace.resolution {
+        Some(resolution) => Ok(Some(resolution)),
+        None => Err(Error::RosettaModel {
+            file: "rosetta workspace".to_string(),
+            reason: "parsing produced no syntax tree".to_string(),
+        }),
+    }
 }
 
 /// Emit the `RegulatoryReference` edges for one `[docReference ...]`
@@ -352,7 +345,7 @@ fn resolve_rosetta_workspace(parsed: Vec<sigil_model::ModelFile>) -> Result<Reso
 pub(super) async fn emit_doc_reference_edges(
     ingestor: &dyn GraphIngestor,
     owner: &RegulatoryOwner,
-    doc: &sigil_model::DocReference,
+    doc: &phero_rune_model::DocReference,
     reg_known: &HashSet<(String, String)>,
     stats: &mut RosettaIngestStats,
 ) -> crate::error::Result<()> {

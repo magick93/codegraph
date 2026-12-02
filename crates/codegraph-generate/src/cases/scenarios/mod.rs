@@ -226,6 +226,17 @@ fn snake(name: &str) -> String {
 }
 
 fn drive(witness: &Witness, exclude: Option<&str>) -> ScenarioStep {
+    // A seed only the excluded (observed, not driven) task's input mappings
+    // required is left out with it.
+    let input_only = |seed: &ScenarioSeed| {
+        exclude.is_some_and(|excluded| {
+            seed.watchers == [excluded]
+                && witness
+                    .input_seeds
+                    .iter()
+                    .any(|(task, item)| task == excluded && *item == seed.item)
+        })
+    };
     ScenarioStep::Drive {
         only: witness
             .only
@@ -233,7 +244,12 @@ fn drive(witness: &Witness, exclude: Option<&str>) -> ScenarioStep {
             .filter(|item| Some(item.as_str()) != exclude)
             .cloned()
             .collect(),
-        seeds: witness.seeds.clone(),
+        seeds: witness
+            .seeds
+            .iter()
+            .filter(|seed| !input_only(seed))
+            .cloned()
+            .collect(),
     }
 }
 
@@ -332,6 +348,7 @@ fn with_collateral(definition: &Definition, step: &mut ScenarioStep) -> Result<(
         let drive = Witness {
             only: only.clone(),
             seeds: seeds.clone(),
+            input_seeds: Vec::new(),
         };
         let mut added = false;
         for (owner, node) in &definition.items {

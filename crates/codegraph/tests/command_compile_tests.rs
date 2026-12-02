@@ -412,15 +412,15 @@ async-trait = "0.1"
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 domain-types = { path = "../domain-types" }
-garde = { version = "0.22", features = ["derive", "regex"] }
+garde = { version = "0.23", features = ["derive", "regex"] }
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 my-hooks = { path = "../my-hooks" }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11.3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 tracing = "0.1"

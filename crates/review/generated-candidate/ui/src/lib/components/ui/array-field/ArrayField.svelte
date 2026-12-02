@@ -11,6 +11,8 @@
 		onvaluechange?: (v: string[]) => void;
 		required?: boolean;
 		disabled?: boolean;
+		/** The group's test id (the generated forms pass the field name). */
+		'data-testid'?: string;
 	}
 
 	let {
@@ -20,6 +22,7 @@
 		onvaluechange,
 		required = false,
 		disabled = false,
+		'data-testid': testid,
 	}: Props = $props();
 
 	// The POM contract: rows `{id}-row-{i}` (each holding one input),
@@ -49,7 +52,7 @@
 	}
 </script>
 
-<div class="space-y-2" role="group" aria-label={label}>
+<div class="space-y-2" role="group" aria-label={label} data-testid={testid}>
 	{#each rows as row, i (i)}
 		<div class="flex items-center gap-2" data-testid={`${id}-row-${i}`}>
 			<Input

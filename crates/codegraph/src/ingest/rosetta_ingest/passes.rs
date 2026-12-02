@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use sigil_model::SemanticElement;
-use sigil_resolve::Resolution;
+use phero_rune_model::SemanticElement;
+use phero_rune_resolve::Resolution;
 
 use codegraph_config::config::DomainConfig;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
@@ -40,26 +40,26 @@ use super::{ROSETTA_NAMESPACE_SOURCE, ROSETTA_ORIGIN, emit_doc_reference_edges, 
 /// resolved user models plus the name universes and existing-graph lookups
 /// the passes share. Borrowed from the `Resolution` owned by the caller.
 pub(super) struct RosettaUniverse<'a> {
-    pub(super) user_files: &'a [sigil_model::ModelFile],
+    pub(super) user_files: &'a [phero_rune_model::ModelFile],
     pub(super) known_titles: HashSet<String>,
     pub(super) json_schema_ids: HashMap<String, String>,
     pub(super) enum_titles: HashSet<String>,
     pub(super) type_titles: HashSet<String>,
-    pub(super) alias_types: HashMap<String, sigil_model::TypeRef>,
-    pub(super) data_index: Vec<(&'a sigil_model::Data, String, String, &'a str)>,
-    pub(super) enum_index: Vec<(&'a sigil_model::Enumeration, String, String)>,
-    pub(super) reg_bodies: Vec<(&'a sigil_model::Body, String)>,
-    pub(super) reg_corpora: Vec<(&'a sigil_model::Corpus, String)>,
-    pub(super) reg_segments: Vec<(&'a sigil_model::Segment, String)>,
-    pub(super) reg_rule_schemas: Vec<(&'a sigil_model::Schema, String)>,
-    pub(super) reg_meta_types: Vec<(&'a sigil_model::MetaType, String)>,
-    pub(super) reg_rule_sources: Vec<(&'a sigil_model::ExternalRuleSource, String)>,
+    pub(super) alias_types: HashMap<String, phero_rune_model::TypeRef>,
+    pub(super) data_index: Vec<(&'a phero_rune_model::Data, String, String, &'a str)>,
+    pub(super) enum_index: Vec<(&'a phero_rune_model::Enumeration, String, String)>,
+    pub(super) reg_bodies: Vec<(&'a phero_rune_model::Body, String)>,
+    pub(super) reg_corpora: Vec<(&'a phero_rune_model::Corpus, String)>,
+    pub(super) reg_segments: Vec<(&'a phero_rune_model::Segment, String)>,
+    pub(super) reg_rule_schemas: Vec<(&'a phero_rune_model::Schema, String)>,
+    pub(super) reg_meta_types: Vec<(&'a phero_rune_model::MetaType, String)>,
+    pub(super) reg_rule_sources: Vec<(&'a phero_rune_model::ExternalRuleSource, String)>,
     /// (report, domain, synthesized name).
-    pub(super) reg_reports: Vec<(&'a sigil_model::Report, String, String)>,
+    pub(super) reg_reports: Vec<(&'a phero_rune_model::Report, String, String)>,
     /// (function, domain).
-    pub(super) func_index: Vec<(&'a sigil_model::Function, String)>,
+    pub(super) func_index: Vec<(&'a phero_rune_model::Function, String)>,
     /// (rule, domain).
-    pub(super) rule_index: Vec<(&'a sigil_model::Rule, String)>,
+    pub(super) rule_index: Vec<(&'a phero_rune_model::Rule, String)>,
     /// Function `[transform]` annotations awaiting their target rule-schema
     /// node: (bare reference, function name, transform kind).
     pub(super) function_transforms: Vec<(String, String, &'static str)>,
@@ -100,7 +100,7 @@ impl RosettaBridgeState {
 /// identical to the former in-pass sorts.
 pub(super) async fn scan_elements<'a>(
     resolution: &'a Resolution,
-    user_files: &'a [sigil_model::ModelFile],
+    user_files: &'a [phero_rune_model::ModelFile],
     domain_config: &DomainConfig,
     querier: &dyn GraphQuerier,
     stats: &mut super::RosettaIngestStats,
@@ -120,7 +120,7 @@ pub(super) async fn scan_elements<'a>(
     // plane "TypeAlias → bridge-side alias lowering"). Chain-safe up to a
     // small depth; aliases landing on data types fall through to the
     // entity-reference arm instead.
-    let mut alias_types: HashMap<String, sigil_model::TypeRef> = HashMap::new();
+    let mut alias_types: HashMap<String, phero_rune_model::TypeRef> = HashMap::new();
     for model in &resolution.files {
         for element in &model.elements {
             if let SemanticElement::TypeAlias(alias) = element {
@@ -141,20 +141,20 @@ pub(super) async fn scan_elements<'a>(
     // ── Element universe (user files only): data types + enums to bridge;
     // regulatory reference elements for the #265 plane; everything else is
     // out-of-data-plane and recorded for review.
-    let mut data_index: Vec<(&sigil_model::Data, String, String, &str)> = Vec::new();
-    let mut enum_index: Vec<(&sigil_model::Enumeration, String, String)> = Vec::new();
-    let mut reg_bodies: Vec<(&sigil_model::Body, String)> = Vec::new();
-    let mut reg_corpora: Vec<(&sigil_model::Corpus, String)> = Vec::new();
-    let mut reg_segments: Vec<(&sigil_model::Segment, String)> = Vec::new();
-    let mut reg_rule_schemas: Vec<(&sigil_model::Schema, String)> = Vec::new();
-    let mut reg_meta_types: Vec<(&sigil_model::MetaType, String)> = Vec::new();
-    let mut reg_rule_sources: Vec<(&sigil_model::ExternalRuleSource, String)> = Vec::new();
+    let mut data_index: Vec<(&phero_rune_model::Data, String, String, &str)> = Vec::new();
+    let mut enum_index: Vec<(&phero_rune_model::Enumeration, String, String)> = Vec::new();
+    let mut reg_bodies: Vec<(&phero_rune_model::Body, String)> = Vec::new();
+    let mut reg_corpora: Vec<(&phero_rune_model::Corpus, String)> = Vec::new();
+    let mut reg_segments: Vec<(&phero_rune_model::Segment, String)> = Vec::new();
+    let mut reg_rule_schemas: Vec<(&phero_rune_model::Schema, String)> = Vec::new();
+    let mut reg_meta_types: Vec<(&phero_rune_model::MetaType, String)> = Vec::new();
+    let mut reg_rule_sources: Vec<(&phero_rune_model::ExternalRuleSource, String)> = Vec::new();
     // (report, domain, synthesized name).
-    let mut reg_reports: Vec<(&sigil_model::Report, String, String)> = Vec::new();
+    let mut reg_reports: Vec<(&phero_rune_model::Report, String, String)> = Vec::new();
     // (function, domain).
-    let mut func_index: Vec<(&sigil_model::Function, String)> = Vec::new();
+    let mut func_index: Vec<(&phero_rune_model::Function, String)> = Vec::new();
     // (rule, domain).
-    let mut rule_index: Vec<(&sigil_model::Rule, String)> = Vec::new();
+    let mut rule_index: Vec<(&phero_rune_model::Rule, String)> = Vec::new();
     // Function `[transform]` annotations awaiting their target rule-schema
     // node: (bare reference, function name, transform kind).
     let mut function_transforms: Vec<(String, String, &'static str)> = Vec::new();
@@ -631,7 +631,7 @@ pub(super) async fn bridge_codelist_schemas(
     type_suffix: &str,
     state: &mut RosettaBridgeState,
 ) -> Result<()> {
-    let enum_by_name: HashMap<&str, &sigil_model::Enumeration> = universe
+    let enum_by_name: HashMap<&str, &phero_rune_model::Enumeration> = universe
         .enum_index
         .iter()
         .map(|(e, _, _)| (e.name.as_str(), *e))
@@ -875,7 +875,7 @@ pub(super) async fn bridge_properties(
     universe: &RosettaUniverse<'_>,
     state: &mut RosettaBridgeState,
 ) -> Result<()> {
-    let data_by_name: HashMap<&str, &sigil_model::Data> = universe
+    let data_by_name: HashMap<&str, &phero_rune_model::Data> = universe
         .data_index
         .iter()
         .map(|(d, _, _, _)| (d.name.as_str(), *d))

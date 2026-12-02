@@ -17,7 +17,13 @@ application SupportDesk {
             inject TicketRepository;
             inject TicketSearch;
             Ticket raise(NewTicket draft) emits TicketRaised;
-            boolean raiseRefund(String ticketNo, int cents) capability RaiseRefund emits RefundRequested { refundCents = cents; };
+            /// Executed by the refund-desk case's `AssessRefund` service task,
+            /// so it carries a body: load the ticket, then ask the domain
+            /// whether the refund fits its limit (pherolang#465).
+            boolean raiseRefund(String ticketNo, int cents) capability RaiseRefund emits RefundRequested { ticketNo = ticketNo; refundCents = cents; } throws NotFound => TicketRepository {
+                let ticket = self.findById(ticketNo) else error NotFound("Ticket", ticketNo);
+                return ticket.raiseRefund(cents);
+            }
             boolean approveRefund(String ticketNo, int cents, User approver) capability ApproveRefund emits RefundApproved { refundCents = cents; };
             Ticket[] listTickets();
             Ticket getTicket(String ticketNo);

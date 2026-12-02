@@ -87,6 +87,44 @@ pub struct HistoryRow {
     pub detail: serde_json::Value,
 }
 
+/// One audit row (issue #879): a decision or task outcome, or a dispatcher
+/// error — what the engine history does not carry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditRow {
+    /// When it was recorded.
+    pub recorded_at: DateTime<Utc>,
+    /// `decision_outcome` | `task_outcome` | `error`.
+    pub kind: String,
+    /// The plan item it is about.
+    pub plan_item: Option<String>,
+    /// The principal it is attributed to.
+    pub actor: Option<String>,
+    /// The payload.
+    pub detail: serde_json::Value,
+}
+
+/// One stuck case (issue #879): an `Active` instance idle past the
+/// threshold, or carrying a faulted task dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StuckRow {
+    /// The instance.
+    pub instance_id: Uuid,
+    /// The case name.
+    pub case_name: String,
+    /// The case state.
+    pub state: String,
+    /// The definition version the instance is pinned to.
+    pub definition_version: String,
+    /// The last save.
+    pub updated_at: DateTime<Utc>,
+    /// Seconds since the last save.
+    pub idle_secs: i64,
+    /// Faulted task dispatches.
+    pub faulted_dispatches: i64,
+    /// Pending / running / committed task dispatches.
+    pub open_dispatches: i64,
+}
+
 /// The case routes' store.
 pub trait CaseStore: Send + Sync {
     /// The engine repository for one organization, stamping appended
@@ -151,6 +189,41 @@ pub trait CaseStore: Send + Sync {
     ) -> Result<BTreeMap<Uuid, Uuid>, RepoError> {
         let _ = (organization_id, keys);
         Ok(BTreeMap::new())
+    }
+
+    /// The definition version (content hash) an instance is pinned to
+    /// (issue #881); the engine acting on it is that version's. The default
+    /// pins nothing (`None` = the case's latest — stores that keep one
+    /// version, e.g. in-memory test stores).
+    fn pinned_version(
+        &self,
+        organization_id: Uuid,
+        instance_id: Uuid,
+    ) -> Result<Option<String>, RepoError> {
+        let _ = (organization_id, instance_id);
+        Ok(None)
+    }
+
+    /// Record the definition version a NEW instance is pinned to (issue
+    /// #881) — called by the start route after the create save. The
+    /// Postgres store pins at insert, so its implementation does nothing;
+    /// an in-memory store records it here for [`Self::pinned_version`].
+    fn record_pin(&self, organization_id: Uuid, instance_id: Uuid, version: &str) -> Result<(), RepoError> {
+        let _ = (organization_id, instance_id, version);
+        Ok(())
+    }
+
+    /// One instance's audit rows (issue #879). The default has none.
+    fn audit(&self, organization_id: Uuid, instance_id: Uuid) -> Result<Vec<AuditRow>, RepoError> {
+        let _ = (organization_id, instance_id);
+        Ok(Vec::new())
+    }
+
+    /// The organization's stuck cases (issue #879, the admin endpoint). The
+    /// default has none.
+    fn stuck_cases(&self, organization_id: Uuid, idle_secs: i64) -> Result<Vec<StuckRow>, RepoError> {
+        let _ = (organization_id, idle_secs);
+        Ok(Vec::new())
     }
 }
 
@@ -231,5 +304,22 @@ impl CaseStore for super::CaseRuntime {
         keys: &[Uuid],
     ) -> Result<BTreeMap<Uuid, Uuid>, RepoError> {
         super::CaseRuntime::repository(self, organization_id).key_owners(keys)
+    }
+
+    fn pinned_version(
+        &self,
+        organization_id: Uuid,
+        instance_id: Uuid,
+    ) -> Result<Option<String>, RepoError> {
+        super::CaseRuntime::repository(self, organization_id)
+            .pinned_version(&cmmn_core::ids::CaseId::new(instance_id.to_string()))
+    }
+
+    fn audit(&self, organization_id: Uuid, instance_id: Uuid) -> Result<Vec<AuditRow>, RepoError> {
+        super::CaseRuntime::repository(self, organization_id).audit(instance_id)
+    }
+
+    fn stuck_cases(&self, organization_id: Uuid, idle_secs: i64) -> Result<Vec<StuckRow>, RepoError> {
+        super::CaseRuntime::repository(self, organization_id).stuck_cases(idle_secs)
     }
 }

@@ -17,7 +17,7 @@ use std::path::Path;
 
 /// The pinned channel. When CI's stable moves and the team opts into the
 /// monthly bump, update `rust-toolchain.toml` and this literal together.
-const PINNED_CHANNEL: &str = "1.100.0";
+const PINNED_CHANNEL: &str = "1.100.1";
 
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -226,7 +226,11 @@ fn tree_hash(
         hasher.update(normalize(bytes, rev, output_dir, repo).as_bytes());
         hasher.update(b"\n");
     }
-    format!("{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
 }
 
 fn snapshot_path() -> PathBuf {

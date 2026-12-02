@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use sigil_model::SemanticElement;
+use phero_rune_model::SemanticElement;
 
 /// A trades corpus covering one transpilable condition per family plus the
 /// unsupported kinds. Tabs are significant (rosetta fixtures use them);
@@ -92,17 +92,16 @@ type Trade:
 /// Parse the corpus and return `(condition name, Expr::to_json payload)`
 /// for every condition on `Trade` — the exact bytes the bridge stores.
 fn trade_conditions() -> Vec<(String, serde_json::Value)> {
-    let source = sigil_diag::SourceFile::new("cond/tx.rosetta".to_string(), CORPUS.to_string());
-    let (unit, diagnostics) = sigil_syntax::parse(&source);
-    let errors: Vec<String> = diagnostics
-        .iter()
-        .filter(|d| d.severity == sigil_diag::Severity::Error)
-        .map(|d| format!("{:?} at {:?} msg={}", d.code, d.span, d.message))
-        .collect();
-    assert!(errors.is_empty(), "corpus must parse cleanly: {errors:?}");
-    let unit = unit.expect("syntax tree");
-    let file = sigil_syntax::lower("cond/tx.rosetta", &unit);
-    let resolution = sigil_resolve::resolve(vec![file]);
+    let workspace = codegraph::ingest::compiler_stack::compile_rune_workspace(&[(
+        "cond/tx.rosetta".to_string(),
+        CORPUS.to_string(),
+    )]);
+    assert!(
+        workspace.errors.is_empty(),
+        "corpus must parse cleanly: {:?}",
+        workspace.errors
+    );
+    let resolution = workspace.resolution.expect("syntax tree");
 
     let mut out = Vec::new();
     for f in &resolution.files {

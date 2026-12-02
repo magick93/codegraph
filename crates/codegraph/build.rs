@@ -1,26 +1,27 @@
 use std::path::Path;
 use std::process::Command;
 
-/// Extract the pinned git rev of the `sigil-model` dependency from
-/// Cargo.lock (the `rev=` query parameter of its git source). Empty when
-/// the lock file is absent or carries no pinned sigil-model package.
-fn extract_sigil_rev() -> String {
+/// Extract the pinned git rev of the `phero-rune-model` dependency (the
+/// pherolang Rune toolchain) from Cargo.lock (the `rev=` query parameter of
+/// its git source). Empty when the lock file is absent or carries no pinned
+/// phero-rune-model package.
+fn extract_rune_rev() -> String {
     let lock_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
     let Ok(text) = std::fs::read_to_string(&lock_path) else {
         return String::new();
     };
-    let mut in_sigil_package = false;
+    let mut in_rune_package = false;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("[[") {
-            in_sigil_package = false;
+            in_rune_package = false;
             continue;
         }
         if let Some(name) = trimmed.strip_prefix("name = ") {
-            in_sigil_package = name.trim_matches('"') == "sigil-model";
+            in_rune_package = name.trim_matches('"') == "phero-rune-model";
             continue;
         }
-        if !in_sigil_package {
+        if !in_rune_package {
             continue;
         }
         if let Some(source) = trimmed.strip_prefix("source = ") {
@@ -51,7 +52,7 @@ fn main() {
         .unwrap_or_default();
     println!("cargo:rustc-env=CODEGRAPH_GIT_REV={rev}");
 
-    let sigil_rev = extract_sigil_rev();
-    println!("cargo:rustc-env=SIGIL_REV={sigil_rev}");
+    let rune_rev = extract_rune_rev();
+    println!("cargo:rustc-env=RUNE_REV={rune_rev}");
     println!("cargo:rerun-if-changed=../../Cargo.lock");
 }

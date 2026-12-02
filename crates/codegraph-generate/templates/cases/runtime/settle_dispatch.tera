@@ -1,0 +1,206 @@
+    /// Settle a launched task over ANY repository (issue #875, see
+    /// [`executor::settle_retrying`]): tasks the completion launches go to
+    /// `buffer`; a compare-and-swap conflict reloads and re-applies `outcome`.
+    pub fn settle_with(
+        &self,
+        case: &str,
+        repository: &dyn CaseRepository,
+        buffer: Arc<executor::DispatchBuffer>,
+        case_id: &CaseId,
+        instance: &cmmn_core::ids::PlanItemInstanceId,
+        outcome: impl Fn(&CaseInstance) -> executor::TaskOutcome,
+    ) -> Result<executor::Settlement, CaseRuntimeError> {
+        // An in-memory store records no pin: the case's only deployed
+        // version (several deployed versions = `Unpinned`, never the latest).
+        let definition = pinned_definition(case, None)?;
+        let engine = self.executing_engine_at(case, Some(definition.version), Arc::clone(&buffer))?;
+        executor::settle_retrying(
+            &engine,
+            repository,
+            &buffer,
+            case_id,
+            instance,
+            outcome,
+            Utc::now(),
+        )
+        .map_err(CaseRuntimeError::Service)
+    }
+
+    /// Settle a launched task over ANY [`store::CaseStore`], stamping the
+    /// save with the task's LAUNCHER ([`dispatch::settle_stamp`]): a task the
+    /// completion activates records the same launcher, so a chained task runs
+    /// as the principal of the chain (the system session only when no
+    /// launcher exists anywhere in it, #877). The dispatcher's
+    /// [`Self::settle_task`] is this over the Postgres store.
+    pub fn settle_on_store(
+        &self,
+        store: &dyn store::CaseStore,
+        organization_id: uuid::Uuid,
+        case: &str,
+        case_id: &CaseId,
+        instance: &cmmn_core::ids::PlanItemInstanceId,
+        launcher: Option<&executor::TaskLauncher>,
+        outcome: impl Fn(&CaseInstance) -> executor::TaskOutcome,
+    ) -> Result<executor::Settlement, CaseRuntimeError> {
+        let buffer: Arc<executor::DispatchBuffer> = Arc::default();
+        let pinned = uuid::Uuid::parse_str(&case_id.0)
+            .ok()
+            .map(|id| store.pinned_version(organization_id, id))
+            .transpose()
+            .map_err(|error| CaseRuntimeError::Store(error.to_string()))?
+            .flatten();
+        let definition = pinned_definition(case, pinned.as_deref())?;
+        let engine = self.executing_engine_at(case, Some(definition.version), Arc::clone(&buffer))?;
+        let repository = store.executing_repository(
+            organization_id,
+            Some(dispatch::settle_stamp(launcher)),
+            Arc::clone(&buffer),
+        );
+        executor::settle_retrying(
+            &engine,
+            repository.as_ref(),
+            &buffer,
+            case_id,
+            instance,
+            outcome,
+            Utc::now(),
+        )
+        .map_err(CaseRuntimeError::Service)
+    }
+
+    /// Settle a launched task against the org-scoped Postgres store, in its
+    /// own transaction (the dispatcher's settle step).
+    pub async fn settle_task(
+        &self,
+        organization_id: uuid::Uuid,
+        case: &str,
+        case_id: CaseId,
+        instance: cmmn_core::ids::PlanItemInstanceId,
+        launcher: Option<executor::TaskLauncher>,
+        outcome: impl Fn(&CaseInstance) -> executor::TaskOutcome + Send + 'static,
+    ) -> Result<executor::Settlement, CaseRuntimeError> {
+        let buffer: Arc<executor::DispatchBuffer> = Arc::default();
+        // The instance's pinned definition (issue #881).
+        let pinned = self.pinned_version(organization_id, &case_id).await?;
+        let definition = pinned_definition(case, pinned.as_deref())?;
+        let engine = self.executing_engine_at(case, Some(definition.version), Arc::clone(&buffer))?;
+        // Stamped with the task's launcher (#875 review H2): tasks this
+        // settle activates inherit it.
+        let repository = store::CaseStore::executing_repository(
+            self,
+            organization_id,
+            Some(dispatch::settle_stamp(launcher.as_ref())),
+            Arc::clone(&buffer),
+        );
+        // The settle's plan-item transition spans are children of the
+        // calling op/decision span (issue #879).
+        let span = tracing::Span::current();
+        tokio::task::spawn_blocking(move || {
+            let _entered = span.enter();
+            executor::settle_retrying(
+                &engine,
+                repository.as_ref(),
+                &buffer,
+                &case_id,
+                &instance,
+                outcome,
+                Utc::now(),
+            )
+        })
+        .await
+        .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+        .map_err(|error| match error {
+            cmmn_engine::ServiceError::Repository(repo) => {
+                CaseRuntimeError::Store(repo.to_string())
+            }
+            other => CaseRuntimeError::Service(other),
+        })
+    }
+
+    /// Claim pending task dispatches (the dispatcher's outbox read).
+    pub async fn claim_dispatches(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<dispatch::DispatchRow>, CaseRuntimeError> {
+        let pool = Arc::clone(&self.pool);
+        tokio::task::spawn_blocking(move || outbox::claim(&pool, limit))
+            .await
+            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| CaseRuntimeError::Store(format!("claim dispatches: {error}")))
+    }
+
+    /// Refresh the claim fence and mark the operation invoked, right before
+    /// invoking it (`None` = the claim was lost: never invoke).
+    pub async fn touch_dispatch(
+        &self,
+        row: &dispatch::DispatchRow,
+    ) -> Result<Option<chrono::DateTime<Utc>>, CaseRuntimeError> {
+        let pool = Arc::clone(&self.pool);
+        let row = row.clone();
+        tokio::task::spawn_blocking(move || outbox::touch(&pool, &row))
+            .await
+            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| CaseRuntimeError::Store(format!("touch dispatch: {error}")))
+    }
+
+    /// Re-verify a task's launcher at dispatch time ([`outbox::verify_launcher`]).
+    pub async fn verify_launcher(
+        &self,
+        tenant_id: uuid::Uuid,
+        launcher: &executor::TaskLauncher,
+    ) -> Result<Option<executor::TaskLauncher>, CaseRuntimeError> {
+        let pool = Arc::clone(&self.pool);
+        let launcher = launcher.clone();
+        tokio::task::spawn_blocking(move || outbox::verify_launcher(&pool, tenant_id, &launcher))
+            .await
+            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| CaseRuntimeError::Store(format!("verify launcher: {error}")))
+    }
+
+    /// Store a committed operation's outcome on its (still claimed) outbox
+    /// row, BEFORE the settle: a failed settle or a crash then settles from
+    /// it instead of re-running the operation. `false` = the claim was lost.
+    pub async fn record_outcome(
+        &self,
+        row: &dispatch::DispatchRow,
+        outcome: &executor::TaskOutcome,
+    ) -> Result<bool, CaseRuntimeError> {
+        let pool = Arc::clone(&self.pool);
+        let row = row.clone();
+        let outcome = outcome.clone();
+        tokio::task::spawn_blocking(move || outbox::record_outcome(&pool, &row, &outcome))
+            .await
+            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| CaseRuntimeError::Store(format!("record outcome: {error}")))
+    }
+
+    /// Record how a claimed dispatch ended, fenced on the claim
+    /// (`claimed_at` + `attempts`); `false` = another claim owns the row.
+    pub async fn finish_dispatch(
+        &self,
+        row: &dispatch::DispatchRow,
+        status: &dispatch::DispatchStatus,
+    ) -> Result<bool, CaseRuntimeError> {
+        let pool = Arc::clone(&self.pool);
+        let row = row.clone();
+        let status = status.clone();
+        tokio::task::spawn_blocking(move || outbox::finish(&pool, &row, &status))
+            .await
+            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| CaseRuntimeError::Store(format!("finish dispatch: {error}")))
+    }
+
+    /// Record one audit row (issue #879, `platform.case_audit`): a decision
+    /// or task outcome, or a dispatcher error the engine history does not
+    /// carry. Read back through the case history route's `audit` array.
+    pub async fn record_audit(
+        &self,
+        entry: outbox::AuditEntry,
+    ) -> Result<(), CaseRuntimeError> {
+        let pool = Arc::clone(&self.pool);
+        tokio::task::spawn_blocking(move || outbox::record_audit(&pool, &entry))
+            .await
+            .map_err(|error| CaseRuntimeError::Store(format!("case worker join: {error}")))?
+            .map_err(|error| CaseRuntimeError::Store(format!("record audit: {error}")))
+    }
+

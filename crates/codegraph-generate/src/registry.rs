@@ -494,13 +494,17 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
     // Embedded CMMN case runtime (issue #873, epic #872 C1): the compiled
     // `.cmmn` artifacts' engine definitions embedded in the app + the
     // Postgres case store. Presence-gated inside (no case models ⇒ zero
-    // files), so it registers unconditionally. Monolith-only until the
-    // deployment projection (C6) routes the engine per target — the
-    // generator warns and emits nothing under the workers topology.
-    global_gens.push(Box::new(crate::cases::CaseRuntimeGenerator::new_with_base(
-        output_dir.to_path_buf(),
-        ctx.workers_topology,
-    )) as Box<dyn GlobalGenerator>);
+    // files), so it registers unconditionally. The deployment projection
+    // (issue #878, C6) runs the engine in-host; the workers topology (the
+    // edge) is a named pre-generation REFUSAL. The committed cases lock
+    // (issue #881) lives in the domains.toml directory.
+    global_gens.push(Box::new(
+        crate::cases::CaseRuntimeGenerator::new_with_base(
+            output_dir.to_path_buf(),
+            ctx.workers_topology,
+        )
+        .with_lock_dir(ctx.domain_config_dir),
+    ) as Box<dyn GlobalGenerator>);
     // Demo-data seed module + CLI (opt-in via the `seed_provision` capability).
     if ctx.capabilities.has(Capability::Seed) {
         global_gens.push(

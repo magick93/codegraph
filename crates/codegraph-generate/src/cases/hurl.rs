@@ -317,9 +317,76 @@ pub fn case_hurl_contract(
         format!("{instance}/history"),
         200,
     );
-    history.asserts = vec!["jsonpath \"$.data\" count > 0".to_string()];
+    history.asserts = vec![
+        "jsonpath \"$.data\" count > 0".to_string(),
+        "jsonpath \"$.audit\" isCollection".to_string(),
+    ];
     legs.push(history);
+    admin_legs(&base, &instance, &definition, authz, &mut notes, &mut legs);
     render(tera, case, notes, legs)
+}
+
+/// The admin endpoints' legs (issue #879): the `CaseAdmin` capability is
+/// decided by the Cedar gate — admitted (bypass, or an actor-policy grant to
+/// agent sessions) pins 200, a DETERMINISTIC denial pins 403, anything else
+/// omits the legs with a note (never a guessed status).
+fn admin_legs(
+    base: &str,
+    instance: &str,
+    definition: &Value,
+    authz: &CaseAuthzPlan,
+    notes: &mut Vec<String>,
+    legs: &mut Vec<Leg>,
+) {
+    let capability = super::cedar::ADMIN_CAPABILITY;
+    let leg = |comment: String, url: String, expect: u16| Leg {
+        comment,
+        method: "GET",
+        url,
+        body: None,
+        expect,
+        capture: None,
+        asserts: Vec::new(),
+    };
+    let sentry = definition
+        .pointer("/plan_model/sentries")
+        .and_then(Value::as_object)
+        .and_then(|sentries| sentries.keys().next().cloned());
+    if authz.api_key_admits(Some(capability)) {
+        let mut stuck = leg(
+            format!("ADMIN — stuck cases (the `{capability}` capability)"),
+            format!("{base}/admin/stuck"),
+            200,
+        );
+        stuck.asserts = vec!["jsonpath \"$.data\" isCollection".to_string()];
+        legs.push(stuck);
+        if let Some(sentry) = sentry {
+            let admin_instance = instance.replacen(base, &format!("{base}/admin"), 1);
+            let mut inspect = leg(
+                format!("ADMIN — inspect sentry `{sentry}` of the pinned definition"),
+                format!("{admin_instance}/sentries/{sentry}"),
+                200,
+            );
+            inspect.asserts = vec![format!("jsonpath \"$.data.sentry\" == \"{sentry}\"")];
+            legs.push(inspect);
+            legs.push(leg(
+                "ADMIN — an unknown sentry is a 404".to_string(),
+                format!("{admin_instance}/sentries/no_such_sentry"),
+                404,
+            ));
+        }
+    } else if authz.api_key_denied(capability) {
+        legs.push(leg(
+            format!("ADMIN — agent sessions do not hold `{capability}` (Cedar gate, 403)"),
+            format!("{base}/admin/stuck"),
+            403,
+        ));
+    } else {
+        notes.push(format!(
+            "Admin legs omitted: API-key sessions hold `{capability}` only through a conditional \
+             grant — no deterministic status."
+        ));
+    }
 }
 
 fn render(
@@ -415,5 +482,39 @@ mod tests {
         };
         let contract = case_hurl_contract(&tera, "v1", &spec, &definition, &bypass).unwrap();
         assert!(!contract.contains("HTTP 403"), "{contract}");
+    }
+
+    #[test]
+    fn the_admin_legs_follow_the_case_admin_capability() {
+        use crate::cases::spec::CaseSpec;
+        let spec = CaseSpec {
+            name: "Desk".into(),
+            module: "desk".into(),
+            requires: None,
+            roles: vec![],
+            case_file: vec![],
+            items: vec![],
+        };
+        let definition = json!({"plan_model": {"id": "Root", "plan_items": {
+            "Root": {"kind": {"Stage": {"children": []}}},
+        }, "sentries": {"sentry_X_entry_0": {"on_parts": [], "if_part": null}}}})
+        .to_string();
+        let tera = crate::template_engine::create_tera_with_overrides(&[]).unwrap();
+        let bypass = CaseAuthzPlan {
+            bypass: true,
+            ..Default::default()
+        };
+        let contract = case_hurl_contract(&tera, "v1", &spec, &definition, &bypass).unwrap();
+        assert!(contract.contains("cases/admin/stuck"), "{contract}");
+        assert!(
+            contract.contains("cases/admin/Desk/{{case_id}}/sentries/sentry_X_entry_0"),
+            "{contract}"
+        );
+        assert!(contract.contains("sentries/no_such_sentry"), "{contract}");
+        // Agent mode with no `CaseAdmin` grant: the deterministic 403.
+        let agent = CaseAuthzPlan::default();
+        let contract = case_hurl_contract(&tera, "v1", &spec, &definition, &agent).unwrap();
+        assert!(contract.contains("cases/admin/stuck"), "{contract}");
+        assert!(!contract.contains("/sentries/"), "{contract}");
     }
 }

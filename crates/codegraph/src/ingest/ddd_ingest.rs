@@ -374,21 +374,15 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
         schemas: schema_imports,
         sigil,
     };
-    // Machine references (pherolang#388, issue #815): every
+    // Companions (pherolang#388/#459, issue #815 + CM1): every
     // `machine <field>: <Enum> from "<path>";` declaration's TypeScript
-    // source, resolved relative to the declaring file (the CLI's own
-    // gather; the driver is filesystem-free and refuses a declared
-    // reference whose content was not provided). Without this gather the
-    // compile hard-errors `referenced machine file '<path>' was not
-    // provided`.
-    let machine_sources =
-        phero_driver::project::gather_ddd_machines(&ddd_path, &source, &mut |resolved| {
-            std::fs::read_to_string(resolved).ok()
-        });
-    let inputs = gathered.with_owned_cases(
-        CompileInputs::from_domains(&domain_pairs)
-            .with_imports(imports)
-            .with_machines(machine_sources),
+    // source — the root's AND every fragment's, resolved relative to the
+    // declaring file — plus the owned cases and their compiled import
+    // buckets. The driver is filesystem-free and refuses a declared machine
+    // reference whose content was not provided.
+    let inputs = gathered.with_companions(
+        CompileInputs::from_domains(&domain_pairs).with_imports(imports),
+        &mut |resolved| std::fs::read_to_string(resolved).ok(),
     );
     let compilation = compile_ddd_str(&ddd_path, &source, &inputs);
     Ok(DddCompiled {

@@ -24,11 +24,11 @@ use std::path::{Path, PathBuf};
 use codegraph_core::traits::GraphIngestor;
 use codegraph_core::types::{
     CASE_PLAN_ITEM_MILESTONE, CASE_PLAN_ITEM_SERVICE, CASE_PLAN_ITEM_STAGE, CASE_PLAN_ITEM_TASK,
-    CaseActorRefNode, CaseCapabilityRefNode, CaseCedarPolicyNode, CaseCriterionNode,
-    CaseDecisionModelNode, CaseDecisionRefNode, CaseDecisionTableNode, CaseDesignImportNode,
-    CaseEventRefNode, CaseFileDesignNode, CaseFileItemNode, CaseModelGraph, CaseNode,
-    CaseOnPartNode, CaseOperationRefNode, CasePlanItemNode, CaseRoleNode, CaseSubscriptionNode,
-    fnv1a64_hex,
+    CASE_PLAN_ITEM_TIMER, CaseActorRefNode, CaseCapabilityRefNode, CaseCedarPolicyNode,
+    CaseCriterionNode, CaseDecisionModelNode, CaseDecisionRefNode, CaseDecisionTableNode,
+    CaseDesignImportNode, CaseEventRefNode, CaseFileDesignNode, CaseFileItemNode, CaseModelGraph,
+    CaseNode, CaseOnPartNode, CaseOperationRefNode, CasePlanItemNode, CaseRoleNode,
+    CaseSubscriptionNode, fnv1a64_hex,
 };
 use phero_ir::cmmn::{CaseDef, Criterion, OnPart, PlanItemKind};
 use phero_ir::ddd::DddModel;
@@ -496,6 +496,7 @@ fn case_node(
                     Vec::new(),
                 ),
                 PlanItemKind::Milestone => (CASE_PLAN_ITEM_MILESTONE, None, None, None, Vec::new()),
+                PlanItemKind::Timer(_) => (CASE_PLAN_ITEM_TIMER, None, None, None, Vec::new()),
                 PlanItemKind::Stage(stage) => (
                     CASE_PLAN_ITEM_STAGE,
                     None,
@@ -574,6 +575,7 @@ fn case_node(
         subscriptions,
         definition_json,
         definition_hash,
+        case_def_json: to_json(case)?,
         roles,
         case_file,
         plan_items,
