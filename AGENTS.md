@@ -3235,7 +3235,8 @@ its owning design.
     supplies); an item-addressed op with zero, several, or a multi-valued
     case-file item holding its record; an unresolvable `throws` entry; a
     decision model not gathered or an input/output naming no case-file
-    item. Skipped under workers (the plane is not emitted).
+    item. Checked under workers too: the Cloudflare Workflows backend binds
+    the same task table (#932).
   - **Fixtures**: the verbatim `raiseRefund` (pherolang#465) carries a
     statement body that lowers since #912/#915 and binds `Ticket` through
     its `RaiseRefund` capability, so the System principal never invokes it
@@ -4053,8 +4054,7 @@ The edge target for cases. It replaces the Durable Objects plan.
     `apply` mirrors the in-host routes: the item-instance choice, another session's claim
     → 409, `complete`/`terminate` of an automated task → 409, the `EngineError` status
     table. Automated tasks are recorded as `launchTask` effects (the Workflow runs them —
-    W4 #932; `settle` is a named error until then); case/milestone `emits` become `emit`
-    effects. `fireTimers`/`nextDue` fire only timers the System principal may fire,
+    W4 below); case/milestone `emits` become `emit` effects. `fireTimers`/`nextDue` fire only timers the System principal may fire,
     stamped `system:timer`.
   - **The Cedar gate is the in-host one.** `src/cases/authz.rs` is the SAME
     `cases/authz.tera` render (`case_authz_module_for(…, edge = true)`, which leaves out
@@ -4068,6 +4068,51 @@ The edge target for cases. It replaces the Durable Objects plan.
     (`fixtures/case_runtime/cases_core_kat.rs` — claim/start/complete over snapshots, the
     replay-identical snapshot, the 409s, the Cedar 403s for a role-less session and an
     over-ceiling refund seed, timers, the size cap) + `cargo check` for wasm32.
+- **W4 (#932), automated tasks run on the edge.** The in-host C3 contract
+  (`executor.tera`, the dispatcher), with the Workflow's persisted steps in place of the
+  outbox.
+  - **One binding table.** The edge gate plans `plan_case_executors_for` (refusals are
+    named; the validation pass's `case_executor` check now runs under workers too). The
+    crate renders the SAME `cases/executor.tera` (`src/cases/executor.rs`) and, when a
+    decision task exists, `cases/decisions.tera` with `edge` (its `evaluate` takes the
+    caller's `now`; the in-host render is byte-identical) + `phero-ir`/
+    `phero-backend-dmn` at `PHERO_REV` (held equal to the in-host pin by a unit test).
+    `OperationBinding` gains `path_segment` (the router's own resolution) and `snake`;
+    the engine's `ROUTES` table spells each route under the domain worker
+    (`/{segment}[/{id}]/actions/{snake}` — the gateway strips `/api/{v}/{domain}`).
+  - **The launcher.** The snapshot records `launchers` (task instance → the stamped
+    session whose action launched it; a system stamp records none), the `launchTask`
+    effect carries it, and a settle is stamped with it, so chained launches inherit it.
+  - **Engine surface** (`engine/tasks.tera`): `prepareTask` (a task no longer `Active` →
+    `settled`; unbound → `UNBOUND_TASK`; no launcher → the System principal's `invoke`
+    permit, else `SYSTEM_FORBIDDEN`; an operation launched by an API key or the System
+    principal → `EDGE_PRINCIPAL_UNSUPPORTED` — the edge holds no credential for them;
+    else the path, the body from `operation_call`, the user, and the idempotency key
+    `{instance}:{plan item instance}`), `taskVerdict` (`operation_verdict`: a declared
+    `throws` code → its DECLARED name, another 4xx → its code, an undeclared 5xx →
+    `retry`), `evaluateDecision` (dsntk in the engine; a failure → `DecisionFailed`), and
+    `settle` (outputs then `Complete`, or `Fault`; a no-longer-`Active` task is a no-op;
+    a launcher-less completion must pass the System `settle` permit, else
+    `SYSTEM_FORBIDDEN`; stamped `settle` / `fault:<name>`).
+  - **The run loop** (`runtime/tasks.ts`): after the start and after every command (or
+    timer fire), every launch — and every launch its settle makes — runs to settlement
+    before the next wait. Steps are keyed by the task instance: `prepare:` → `invoke:{pii}:
+    {attempt}` (retries 0, 2-minute timeout) or `decide:` → `settle:` → the projection.
+    The call POSTs over the per-domain service binding `{DOMAIN}_WORKER` (wrangler
+    `services` + `Env`, from `workflows::operation_workers`) with a 5-minute HS256 session
+    for the launching user (`runtime/jwt.ts`, minted inside the step, never persisted) —
+    the domain worker's middleware re-resolves their CURRENT role. A thrown call step is
+    an unknown outcome → `OutcomeLost`, never re-run; a definite 5xx retries after
+    `step.sleep` (5 s doubling, 300 s cap) up to 5 attempts → `RetriesExhausted`. The
+    command still answers with its own outcome.
+  - **Gate**: the same compile pin — `cases_core_kat.rs` adds the operation plan
+    (path/body/user/key), 5xx → retry, settle-complete, the replayed settle no-op, the
+    decision's "approved at the desk" outcome written to `assessment`, the declared
+    `NotFound` fault, and the System/API-key refusals; plus the in-crate
+    `automated_tasks_call_the_domain_worker_once_as_the_launcher` pin and the `tsc`
+    typecheck. Recorded: API-key and System-launched operations on the edge (a scoped
+    service credential), `case_audit` rows for edge outcomes, a domain-side
+    `Idempotency-Key` honouring.
 
 **Gates.**
 - `cargo test -p codegraph-generate --lib -- cases::deploy`

@@ -325,15 +325,16 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         // so the case plane is the TypeScript cases worker plus the shared
         // projection band — none of the in-host Rust runtime below.
         if let Some(hosting) = projection.workflows.first() {
+            let gate = self.edge_gate(tera, db, config, project, &entries).await?;
             let mut files = workflows::render_workflows_plane(
                 tera,
                 project,
                 &entries,
                 &hosting.case_store,
+                &workflows::operation_workers(project, config, &gate.executors),
                 &self.root_dir,
                 &self.migrations_dir,
             )?;
-            let gate = self.edge_gate(tera, db, config, project, &entries).await?;
             files.extend(workflows_core::render_cases_core(
                 tera,
                 project,
@@ -557,12 +558,25 @@ impl CaseRuntimeGenerator {
         let authz_plan =
             authz::case_authz_plan(db, project.api_key_authz(), config.rbac.as_ref(), &specs)
                 .await?;
+        // The task bindings (issue #932): the Workflow calls each bound
+        // operation over the domain worker's service binding and evaluates
+        // each decision in the engine — the in-host binding table verbatim.
+        let executors = executor::plan_case_executors_for(
+            db,
+            config,
+            &crate::ddd::service_ops::BodyRenderContext::from_project(project),
+            &models,
+        )
+        .await?;
+        if let Some(refusal) = executors.refusals.first() {
+            return Err(Error::Config(format!("case executor: {refusal}")));
+        }
         let mut cedar_plan = cedar::case_cedar_plan_for(
             db,
             project.api_key_authz(),
             config.rbac.as_ref(),
             &specs,
-            &executor::CaseExecutorPlan::default(),
+            &executors,
             &models,
         )
         .await?;
@@ -580,6 +594,7 @@ impl CaseRuntimeGenerator {
             authz: authz::case_authz_module_for(tera, &authz_plan, &cedar_plan, &specs, true)?,
             actor_policies: cedar::actor_policy_file(&cedar_plan),
             case_policies: cedar::case_policy_file(&cedar_plan, &specs),
+            executors,
         })
     }
 

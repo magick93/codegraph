@@ -222,3 +222,43 @@ size. Whether the production entry points need the same treatment is unverified.
 - Versioning ledger, events and doctor parity (W7).
 - ES256 JWTs in the cases worker (it refuses them by name).
 - Continue-as-new beyond the step budget.
+
+## W4 (#932): automated tasks on the edge
+
+**Red first.** The run loop threw `AutomatedTaskUnsupported` on every launch, and
+`settle` was a named error, so support's `AssessRefund` stopped the instance. The KATs
+below failed against that core (no `prepare_task`/`task_verdict`/`evaluate_decision`,
+`settle` taking only the case name).
+
+**Decisions.**
+
+- **One binding table.** The edge renders the in-host `executor.tera` verbatim and the
+  in-host `decisions.tera` with `edge` (the caller's clock), so the edge and the
+  in-host dispatcher cannot disagree on what a task runs, how its body is read, or how
+  an answer maps to a fault.
+- **The Workflow is the outbox.** The call's answer is a persisted step result: a replay
+  never calls again. The call step never retries; a thrown step (crash, 2-minute
+  timeout) is an unknown outcome → `OutcomeLost`, the in-host rule. Only a definite
+  undeclared 5xx retries, with the in-host backoff, up to 5 attempts.
+- **The principal.** Operations run as the launching USER: the cases worker mints a
+  5-minute HS256 session (`sub`, `aud = authenticated`) with the project's JWT secret,
+  inside the call step; the domain worker re-resolves the user's current role, which is
+  the in-host launcher re-verification. API-key launchers and the System principal hold
+  no credential the edge can present: their operations fault
+  `EDGE_PRINCIPAL_UNSUPPORTED` instead of borrowing a wider authority. The System
+  principal's Cedar permits still gate (`invoke`, `settle`), as in-host.
+- **Routes.** The gateway strips `/api/{v}/{domain}`, so the Workflow calls
+  `/{segment}[/{id}]/actions/{snake}` directly on the domain worker over a per-domain
+  service binding (`{DOMAIN}_WORKER`, the worker name the gateway binds).
+
+**Residuals (recorded).** An isolate that dies after the domain worker committed but
+before the step persisted re-runs the call on resumption (Workflows re-executes an
+unfinished step): the call carries `Idempotency-Key: {instance}:{plan item instance}`,
+which the generated op routes do not honour yet. A user with several organizations is
+resolved to `resolve_user_org`'s choice by the domain worker. Edge outcomes write no
+`case_audit` rows.
+
+**Gates.** `case_workflows_tests -- --ignored generated_cases_core_compiles_and_runs`
+(native KATs + wasm32 check, the `live-a` shard), the in-crate
+`cases::workflows::tests::automated_tasks_call_the_domain_worker_once_as_the_launcher`,
+and the `tsc --strict` typecheck of the D1 run and the Postgres renderer.

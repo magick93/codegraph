@@ -103,6 +103,54 @@ impl WorkflowCase {
     }
 }
 
+/// A domain worker the cases worker calls bound operations on (issue #932):
+/// one service binding per domain hosting a bound operation's route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OperationWorker {
+    /// The domain.
+    pub domain: String,
+    /// The service binding (`{DOMAIN}_WORKER`).
+    pub binding: String,
+    /// The deployed domain worker (the gateway's own resolution).
+    pub service: String,
+}
+
+/// The domain workers hosting the bound operations' routes, in domain order.
+pub fn operation_workers(
+    project: &ProjectConfig,
+    config: &codegraph_config::config::DomainConfig,
+    executors: &super::executor::CaseExecutorPlan,
+) -> Vec<OperationWorker> {
+    let domains: std::collections::BTreeSet<&str> = executors
+        .bindings
+        .iter()
+        .filter_map(|binding| match &binding.target {
+            super::executor::TaskTarget::Operation(op) => Some(op.domain.as_str()),
+            super::executor::TaskTarget::Decision(_) => None,
+        })
+        .collect();
+    domains
+        .into_iter()
+        .map(|domain| OperationWorker {
+            domain: domain.to_string(),
+            binding: worker_binding(domain),
+            service: crate::scaffold::worker::resolved_worker_name(
+                &project.identity.app_name,
+                config,
+                domain,
+            ),
+        })
+        .collect()
+}
+
+/// The cases worker's service binding to `domain`'s worker.
+pub fn worker_binding(domain: &str) -> String {
+    format!(
+        "{}_WORKER",
+        crate::scaffold::worker::worker_binding_name(domain)
+    )
+}
+
 /// The emitted file set for the Workflows plane: the cases worker plus the
 /// projection schema of its store — the Postgres bands (`024000` shared
 /// projection tables + `024500` command outcomes) or the worker's own D1
@@ -112,6 +160,7 @@ pub fn render_workflows_plane(
     project: &ProjectConfig,
     entries: &[CaseEntry],
     store: &str,
+    workers: &[OperationWorker],
     root_dir: &Path,
     migrations_dir: &Path,
 ) -> Result<Vec<GeneratedFile>, Error> {
@@ -132,6 +181,7 @@ pub fn render_workflows_plane(
         "store": store,
         "worker_name": cases_worker_name(app_name),
         "api_version": project.identity.api_version,
+        "workers": workers,
     });
     let worker = root_dir.join(CASES_WORKER_DIR);
     let src = worker.join("src");
@@ -163,6 +213,8 @@ pub fn render_workflows_plane(
             render("wasm_module_dts")?,
         ),
         file(src.join("runtime/loop.ts"), render("loop")?),
+        file(src.join("runtime/tasks.ts"), render("tasks")?),
+        file(src.join("runtime/jwt.ts"), render("jwt")?),
         file(src.join("projection/index.ts"), render("projection_index")?),
         file(
             src.join(format!("projection/{store}.ts")),
@@ -251,6 +303,11 @@ mod tests {
             &project(),
             &entries(),
             store,
+            &[OperationWorker {
+                domain: "desk".into(),
+                binding: "DESK_WORKER".into(),
+                service: "app-desk".into(),
+            }],
             Path::new("out"),
             Path::new("out/migrations"),
         )
@@ -398,8 +455,51 @@ mod tests {
         let authorize = run_loop[apply..].find("core.authorize").unwrap();
         let applied = run_loop[apply..].find("core.apply").unwrap();
         assert!(authorize < applied);
-        // Automated tasks are a named failure until W4.
-        assert!(run_loop.contains("\"AutomatedTaskUnsupported\""));
+        // Automated tasks run to their settlement (issue #932): after the
+        // start, and after every command, before the next wait.
+        assert!(!run_loop.contains("AutomatedTaskUnsupported"));
+        assert_eq!(run_loop.matches("await runTasks(tasks, result)").count(), 2);
+        let settled = run_loop.rfind("await runTasks(tasks, result)").unwrap();
+        let projected = run_loop.rfind("`project:${sequence}:${attempt}`").unwrap();
+        assert!(settled < projected);
+    }
+
+    /// Issue #932: a launched operation runs once as its launching user over
+    /// the domain worker's service binding; an unknown outcome is never
+    /// re-run; only a definite 5xx retries, with the in-host backoff.
+    #[test]
+    fn automated_tasks_call_the_domain_worker_once_as_the_launcher() {
+        let files = render();
+        let tasks = content(&files, "out/workers/cases/src/runtime/tasks.ts");
+        for needle in [
+            "`invoke:${pii}:${attempt}`",
+            "retries: { limit: 0, delay: 1000 }",
+            "\"OutcomeLost\"",
+            "\"RetriesExhausted\"",
+            "\"idempotency-key\": plan.idempotencyKey",
+            "core.taskVerdict(",
+            "core.evaluateDecision(",
+            "`settle:${pii}`",
+            "step.sleep(`backoff:${pii}:${attempt}`",
+            "export const MAX_TASK_ATTEMPTS = 5;",
+            "Math.min(300, 5 * 2 ** Math.max(0, attempt - 1))",
+        ] {
+            assert!(tasks.contains(needle), "{needle} missing");
+        }
+        // The session is minted inside the call step and never returned.
+        let invoke = tasks.find("`invoke:${pii}:${attempt}`").unwrap();
+        let mint = tasks[invoke..].find("mintSession(").unwrap();
+        let returned = tasks[invoke..]
+            .find("return JSON.stringify(await responseOf(response))")
+            .unwrap();
+        assert!(mint < returned);
+        let jwt = content(&files, "out/workers/cases/src/runtime/jwt.ts");
+        assert!(jwt.contains("aud: \"authenticated\""));
+        assert!(jwt.contains("export const SESSION_TTL_SECONDS = 300;"));
+        let wrangler = content(&files, "out/workers/cases/wrangler.jsonc");
+        assert!(wrangler.contains(r#"{ "binding": "DESK_WORKER", "service": "app-desk" }"#));
+        let env = content(&files, "out/workers/cases/src/env.ts");
+        assert!(env.contains("DESK_WORKER: Fetcher;"));
     }
 
     #[test]
@@ -479,6 +579,7 @@ mod tests {
             &project(),
             &entries(),
             "durableObjects",
+            &[],
             Path::new("out"),
             Path::new("out/migrations"),
         )

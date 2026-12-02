@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cases::authz::{self, CaseFacts, CaseVerb, SystemAction};
+use crate::cases::executor;
 use crate::cases::store::HistoryRow;
 use crate::error::AppError;
 use crate::middleware::ApiKeyInfo;
@@ -85,9 +86,12 @@ pub fn validate() -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Launch {
-    plan_item_instance: String,
-    plan_item: String,
-    process_ref: String,
+    /// The launched task instance.
+    pub plan_item_instance: String,
+    /// The task.
+    pub plan_item: String,
+    /// The task's executor reference.
+    pub process_ref: String,
 }
 
 /// Records automated-task launches instead of running them: the engine
@@ -152,6 +156,12 @@ pub struct Snapshot {
     /// Plan item instance → the session that claimed it.
     #[serde(default)]
     pub claims: BTreeMap<String, String>,
+    /// Automated task instance → the session whose action launched it
+    /// (issue #932): the operation runs as this launcher, and its settle is
+    /// stamped with it so the tasks it activates inherit it. Absent = the
+    /// System principal (a timer, a launcher-less settle).
+    #[serde(default)]
+    pub launchers: BTreeMap<String, String>,
 }
 
 impl Snapshot {
@@ -342,3 +352,4 @@ fn engine_refusal(error: &EngineError) -> Outcome {
 {% include "cases/workflows/core/engine/view.tera" -%}
 {% include "cases/workflows/core/engine/commands.tera" -%}
 {% include "cases/workflows/core/engine/timers_authz.tera" -%}
+{% include "cases/workflows/core/engine/tasks.tera" -%}

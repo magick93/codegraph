@@ -320,9 +320,8 @@ impl ValidationPass {
         config: &DomainConfig,
         options: &ValidationOptions,
     ) -> Vec<ValidationIssue> {
-        if options.workers_topology {
-            return Vec::new();
-        }
+        // Both topologies: under workers the cases run on Cloudflare
+        // Workflows, which binds the same task table (issue #932).
         let body = codegraph_generate::ddd::service_ops::BodyRenderContext {
             workers_topology: options.workers_topology,
             api_key_authz: options.api_key_authz,

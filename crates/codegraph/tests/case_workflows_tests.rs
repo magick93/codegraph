@@ -205,6 +205,8 @@ fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
         "src/core/types.ts",
         "src/core/index.ts",
         "src/runtime/loop.ts",
+        "src/runtime/tasks.ts",
+        "src/runtime/jwt.ts",
         "src/projection/index.ts",
     ] {
         assert!(worker.join(file).is_file(), "{file} not emitted");
@@ -219,9 +221,22 @@ fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
         "src/cases/authz.rs",
         "src/cases/actor_policies.cedar",
         "src/cases/case_policies.cedar",
+        // The task bindings + the embedded decision models (#932).
+        "src/cases/executor.rs",
+        "src/cases/decisions.rs",
     ] {
         assert!(core.join(file).is_file(), "cases-core {file} not emitted");
     }
+    // The bound operation's domain worker is a service binding (#932), and
+    // the decision evaluator rides the pinned pherolang revision.
+    let services = read(&worker, "wrangler.jsonc");
+    assert!(services.contains("\"services\": ["), "{services}");
+    assert!(
+        services.contains("_WORKER\", \"service\": \"case-runtime-"),
+        "{services}"
+    );
+    let cargo = read(&core, "Cargo.toml");
+    assert!(cargo.contains("phero-backend-dmn"), "{cargo}");
     assert!(wrangler_build(&worker).contains("wasm32-unknown-unknown"));
     // One Workflow class per case version, its definition embedded verbatim.
     let workflows: Vec<String> = std::fs::read_dir(worker.join("src/workflows"))
@@ -309,6 +324,7 @@ fn generated_postgres_projection_worker_typechecks() {
         &project,
         &entries,
         "postgres",
+        &[],
         root.path(),
         &root.path().join("migrations"),
     )

@@ -265,7 +265,7 @@ fn a_claim_held_by_another_session_is_a_conflict() {
 }
 
 #[test]
-fn nothing_is_due_without_an_armed_timer_and_settling_is_named() {
+fn nothing_is_due_without_an_armed_timer() {
     let result = started();
     let snapshot = result["snapshot"].as_str().unwrap();
     let due = json::next_due(CASE, snapshot).unwrap();
@@ -273,8 +273,167 @@ fn nothing_is_due_without_an_armed_timer_and_settling_is_named() {
     assert_eq!(due, "", "unexpected deadline {due}");
     let fired = parse(&json::fire_timers(CASE, snapshot, "2027-01-01T00:00:00Z").unwrap());
     assert_eq!(fired["snapshot"], result["snapshot"]);
-    let settle = json::settle(CASE).expect_err("settling is W4");
-    assert!(settle.contains("#932"), "{settle}");
+}
+
+fn apply(snapshot: &str, id: &str, principal: Value, item: &str, verb: &str) -> Value {
+    let next = parse(&json::apply(CASE, snapshot, &command(id, principal, item, verb), NOW).unwrap());
+    assert_eq!(next["outcome"]["status"], 200, "{item} {verb}: {next}");
+    next
+}
+
+fn snapshot_of(result: &Value) -> &str {
+    result["snapshot"].as_str().unwrap()
+}
+
+fn launch(result: &Value, item: &str) -> Value {
+    result["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|effect| effect["kind"] == "launchTask" && effect["planItem"] == item)
+        .unwrap_or_else(|| panic!("{item} was not launched: {result}"))
+        .clone()
+}
+
+/// The service task `AssessRefund` launched by the agent's activation, over
+/// a case file the decision layer can assess (issue #932).
+fn assess_refund_launched() -> Value {
+    let started = parse(
+        &json::start(
+            CASE,
+            &version(),
+            "33333333-3333-4333-8333-333333333333",
+            &agent().to_string(),
+            &json!({
+                "ticket": {
+                    "id": "00000000-0000-4000-8000-0000000000c1",
+                    "ticketNo": "00000000-0000-4000-8000-0000000000c2",
+                    "refundCents": 0,
+                    "internal": false,
+                    "needsRefund": true,
+                },
+                "helper": { "active": true },
+                "requested_cents": 2500,
+            })
+            .to_string(),
+            NOW,
+        )
+        .unwrap(),
+    );
+    let mut result = apply(snapshot_of(&started), "s", agent(), "Assessment", "activate");
+    for verb in ["claim", "start", "complete"] {
+        result = apply(snapshot_of(&result), verb, agent(), "ReviewTicket", verb);
+    }
+    apply(snapshot_of(&result), "assess", agent(), "AssessRefund", "activate")
+}
+
+fn task_plan(result: &Value, pii: &str) -> Value {
+    parse(&json::prepare_task(CASE, snapshot_of(result), pii).unwrap())
+}
+
+fn verdict(result: &Value, pii: &str, status: u16, code: &str) -> Value {
+    let response = json!({ "status": status, "code": code, "message": "m" }).to_string();
+    parse(&json::task_verdict(CASE, snapshot_of(result), pii, &response).unwrap())
+}
+
+fn settle(result: &Value, settlement: &Value) -> Value {
+    parse(&json::settle(CASE, snapshot_of(result), &settlement.to_string(), NOW).unwrap())
+}
+
+/// Issue #932: the launched operation runs as its launching user over the
+/// domain worker's route; its success completes the task, and the settle's
+/// launch (the decision) inherits the launcher.
+#[test]
+fn a_launched_operation_runs_as_its_launcher_and_settles() {
+    let launched = assess_refund_launched();
+    let effect = launch(&launched, "AssessRefund");
+    assert_eq!(effect["launcher"], agent()["actor"], "{effect}");
+    let pii = effect["planItemInstance"].as_str().unwrap();
+    let plan = task_plan(&launched, pii);
+    assert_eq!(plan["kind"], "operation", "{plan}");
+    assert_eq!(plan["userId"], agent()["userId"]);
+    let path = plan["path"].as_str().unwrap();
+    assert!(path.ends_with("/actions/raise_refund"), "{path}");
+    assert!(path.contains("/00000000-0000-4000-8000-0000000000c1/"), "{path}");
+    assert!(plan["binding"].as_str().unwrap().ends_with("_WORKER"), "{plan}");
+    assert_eq!(plan["body"]["cents"], 2500, "{plan}");
+    assert_eq!(
+        plan["idempotencyKey"],
+        format!("33333333-3333-4333-8333-333333333333:{pii}")
+    );
+    // A definite undeclared 5xx is transient: the Workflow retries the call.
+    assert_eq!(verdict(&launched, pii, 503, "INTERNAL_ERROR")["kind"], "retry");
+    let done = verdict(&launched, pii, 200, "");
+    assert_eq!(done["kind"], "complete", "{done}");
+    let settled = settle(&launched, &done);
+    assert_eq!(item_state(&settled["view"], "AssessRefund"), "Completed");
+    // A replayed settle of a task no longer `Active` changes nothing.
+    let again = settle(&settled, &done);
+    assert_eq!(again["snapshot"], settled["snapshot"]);
+    assert_eq!(task_plan(&settled, pii)["kind"], "settled");
+    // The completion enables the decision task; activating it launches it.
+    let decided = apply(snapshot_of(&settled), "authority", agent(), "AssessAuthority", "activate");
+    let decision = launch(&decided, "AssessAuthority");
+    let decision_pii = decision["planItemInstance"].as_str().unwrap();
+    assert_eq!(task_plan(&decided, decision_pii)["kind"], "decision");
+    let outcome = parse(
+        &json::evaluate_decision(CASE, snapshot_of(&decided), decision_pii, NOW).unwrap(),
+    );
+    assert_eq!(outcome["kind"], "complete", "{outcome}");
+    let assessed = settle(&decided, &outcome);
+    assert_eq!(item_state(&assessed["view"], "AssessAuthority"), "Completed");
+    let assessment = assessed["view"]["caseFile"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["definitionId"] == "assessment")
+        .unwrap_or_else(|| panic!("no assessment on file: {assessed}"));
+    assert_eq!(assessment["value"], "approved at the desk");
+}
+
+/// A code the operation declares in `throws` faults the task with the
+/// DECLARED name; another 4xx faults with its code.
+#[test]
+fn a_declared_throw_faults_the_task_with_its_declared_name() {
+    let launched = assess_refund_launched();
+    let pii = launch(&launched, "AssessRefund")["planItemInstance"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let declared = verdict(&launched, &pii, 404, "NOT_FOUND");
+    assert_eq!(declared["kind"], "fault", "{declared}");
+    assert_eq!(declared["errorName"], "NotFound", "{declared}");
+    let forbidden = verdict(&launched, &pii, 403, "FORBIDDEN");
+    assert_eq!(forbidden["errorName"], "FORBIDDEN", "{forbidden}");
+    let faulted = settle(&launched, &declared);
+    assert_eq!(item_state(&faulted["view"], "AssessRefund"), "Failed");
+    let stamp = faulted["view"]["history"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(stamp["action"], "fault:NotFound", "{stamp}");
+}
+
+/// A task no session launched is the System principal's: a capability-gated
+/// operation is never its to invoke.
+#[test]
+fn the_system_principal_never_invokes_a_capability_gated_operation() {
+    let launched = assess_refund_launched();
+    let pii = launch(&launched, "AssessRefund")["planItemInstance"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut snapshot: Value = serde_json::from_str(snapshot_of(&launched)).unwrap();
+    snapshot["launchers"] = json!({});
+    let plan = parse(&json::prepare_task(CASE, &snapshot.to_string(), &pii).unwrap());
+    assert_eq!(plan["kind"], "fault", "{plan}");
+    assert_eq!(plan["errorName"], "SYSTEM_FORBIDDEN", "{plan}");
+    // An API-key launcher holds no credential the edge can present.
+    snapshot["launchers"] = json!({ pii.clone(): "api_key:00000000-0000-4000-8000-0000000000d1" });
+    let plan = parse(&json::prepare_task(CASE, &snapshot.to_string(), &pii).unwrap());
+    assert_eq!(plan["errorName"], "EDGE_PRINCIPAL_UNSUPPORTED", "{plan}");
 }
 
 #[test]

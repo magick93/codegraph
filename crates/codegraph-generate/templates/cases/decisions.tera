@@ -62,10 +62,11 @@ pub fn evaluate(
     index: usize,
     service: &str,
     inputs: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+{% if edge %}    now: &str,
+{% endif %}) -> Result<serde_json::Value, String> {
     let engine = engine(index)?;
     engine
-        .evaluate(service, inputs, || chrono::Utc::now().to_rfc3339())
+        .evaluate(service, inputs, || {% if edge %}now.to_string(){% else %}chrono::Utc::now().to_rfc3339(){% endif %})
         .map(|evaluation| evaluation.value)
         .map_err(|error| format!("decision service `{service}` failed: {error}"))
 }

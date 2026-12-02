@@ -28,6 +28,7 @@ import {
 } from "../core/types";
 import type { Env } from "../env";
 import { projectionFor } from "../projection/index";
+import { runTasks, type TaskContext } from "./tasks";
 
 /** What `create({ params })` hands the Workflow. */
 export interface CaseParams {
@@ -115,21 +116,39 @@ export async function runCase(
     return "ok";
   });
 
+  // Automated tasks (issue #932): every launch runs to its settlement
+  // before the instance waits for the next command.
+  const tasks: TaskContext = {
+    env,
+    definition,
+    step,
+    budget,
+    engineStep: async (name, operation) =>
+      JSON.parse(await step.do(name, ENGINE_STEP, async () => engine(operation))) as CoreResult,
+    readStep: async (name, operation) =>
+      JSON.parse(
+        await step.do(name, ENGINE_STEP, async () => {
+          try {
+            return JSON.stringify(operation());
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            throw new NonRetryableError(`case engine: ${message}`, "CaseEngineError");
+          }
+        }),
+      ),
+    project: async (name, settled) => {
+      budget();
+      await step.do(name, PROJECTION_STEP, async () => {
+        await projection.record(settled.view, null);
+        return "ok";
+      });
+    },
+  };
+  result = await runTasks(tasks, result);
+
   let wait = 0;
   let waitedAt = result.view.sequence;
   while (!isTerminal(result.view)) {
-    // Automated tasks (service/decision) are the W4 slice (#932): a launch
-    // is a named, non-retryable failure until then, never a silent hang.
-    for (const effect of result.effects) {
-      if (effect.kind === "launchTask") {
-        throw new NonRetryableError(
-          `case ${definition.name}: plan item ${effect.planItem} launched ${effect.processRef}, ` +
-            "and automated tasks are not wired on Cloudflare Workflows yet (#932)",
-          "AutomatedTaskUnsupported",
-        );
-      }
-    }
-
     const sequence = result.view.sequence;
     if (sequence !== waitedAt) {
       wait = 0;
@@ -202,8 +221,13 @@ export async function runCase(
       ) as CoreResult;
     }
 
+    // The command's (or the timers') launches settle before the next wait;
+    // the command still answers with its own outcome.
+    const answered = result.outcome;
+    result = await runTasks(tasks, result);
+
     budget();
-    const recorded = result;
+    const recorded = { ...result, outcome: answered };
     const commandId = command?.commandId ?? null;
     await step.do(`project:${sequence}:${attempt}`, PROJECTION_STEP, async () => {
       await projection.record(

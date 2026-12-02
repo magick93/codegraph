@@ -14,7 +14,10 @@ export function start(
   now: string,
 ): string;
 export function apply(caseName: string, snapshot: string, command: string, now: string): string;
-export function settle(caseName: string): string;
+export function prepareTask(caseName: string, snapshot: string, planItemInstance: string): string;
+export function taskVerdict(caseName: string, snapshot: string, planItemInstance: string, response: string): string;
+export function evaluateDecision(caseName: string, snapshot: string, planItemInstance: string, now: string): string;
+export function settle(caseName: string, snapshot: string, settlement: string, now: string): string;
 export function fireTimers(caseName: string, snapshot: string, now: string): string;
 export function nextDue(caseName: string, snapshot: string): string;
 export function authorize(

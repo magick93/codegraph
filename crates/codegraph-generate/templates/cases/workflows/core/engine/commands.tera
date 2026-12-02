@@ -33,6 +33,7 @@ pub fn start(
             action: CaseVerb::StartCase.as_str().to_string(),
         }],
         claims: BTreeMap::new(),
+        launchers: BTreeMap::new(),
     };
     finish(case, snapshot, 0, &launches, Outcome::ok())
 }

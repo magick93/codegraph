@@ -1005,6 +1005,8 @@ mod tests {
             domain: "desk".into(),
             module: "ticket".into(),
             fn_name: "service_op_raise_refund".into(),
+            path_segment: "ticket".into(),
+            snake: "raise_refund".into(),
             addressing: OperationAddressing::Collection,
             params: vec![],
             declared_errors: vec![],

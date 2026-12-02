@@ -1,0 +1,384 @@
+/// Every bound operation's HTTP route on its domain worker (issue #932):
+/// (case, task reference, service binding, route base, operation segment,
+/// item-addressed). The gateway strips `/api/{v}/{domain}`, so a route is
+/// addressed under the domain worker's own root.
+pub const ROUTES: &[(&str, &str, &str, &str, &str, bool)] = &[
+{% for route in routes %}    ("{{ route.case }}", "{{ route.reference }}", "{{ route.binding }}", "{{ route.base }}", "{{ route.snake }}", {{ route.item }}),
+{% endfor %}];
+
+/// What the Workflow does with a launched task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TaskPlan {
+    /// The task is no longer `Active` (a replayed launch, or the case moved
+    /// on): nothing to run.
+    Settled,
+    /// POST the bound operation as the launching user.
+    Operation {
+        /// The cases worker's service binding to the domain worker.
+        binding: String,
+        /// The route under the domain worker.
+        path: String,
+        /// The action body (the parameters the case file supplies).
+        body: Option<Value>,
+        /// The launching user (the call runs as them).
+        user_id: String,
+        /// The call's idempotency key (`{instance}:{plan item instance}`).
+        idempotency_key: String,
+    },
+    /// Evaluate the bound decision service in the engine.
+    Decision,
+    /// The task cannot run: settle it as this fault.
+    Fault {
+        /// The recorded error name.
+        error_name: String,
+        /// Why.
+        message: String,
+    },
+}
+
+impl TaskPlan {
+    fn fault(error_name: &str, message: impl Into<String>) -> Self {
+        Self::Fault {
+            error_name: error_name.to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+/// How an automated task ended — what [`settle`] applies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TaskSettlement {
+    /// Write `outputs` to the case file, then complete the task.
+    Complete {
+        /// The task instance.
+        plan_item_instance: String,
+        /// `(case-file item, value)` writes.
+        #[serde(default)]
+        outputs: Vec<(String, Value)>,
+    },
+    /// Fault the task (`Active` → `Failed`).
+    Fault {
+        /// The task instance.
+        plan_item_instance: String,
+        /// The recorded error name (the DECLARED name for a `throws` entry).
+        error_name: String,
+        /// The failure message.
+        message: String,
+    },
+    /// A transient failure (an undeclared 5xx): the Workflow retries the
+    /// call with backoff. Never applied by [`settle`].
+    Retry {
+        /// The task instance.
+        plan_item_instance: String,
+        /// The failure.
+        message: String,
+    },
+}
+
+/// The answer of one operation call, as the Workflow saw it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OperationResponse {
+    /// The HTTP status.
+    pub status: u16,
+    /// The generated error envelope's `code` (empty on success).
+    #[serde(default)]
+    pub code: String,
+    /// The envelope's `message`.
+    #[serde(default)]
+    pub message: String,
+}
+
+/// The task instance and its binding, when the instance is still `Active`.
+fn active_task(
+    case: &str,
+    snapshot: &Snapshot,
+    plan_item_instance: &str,
+) -> Result<Option<(String, Option<&'static executor::TaskBinding>)>, String> {
+    let id = PlanItemInstanceId::new(plan_item_instance.to_string());
+    let plan_item = snapshot.instance.plan_items.get(&id).ok_or_else(|| {
+        format!("case `{case}`: plan item instance `{plan_item_instance}` does not exist")
+    })?;
+    if plan_item.state() != PlanItemState::Active {
+        return Ok(None);
+    }
+    let item = plan_item.definition_id.0.clone();
+    let binding = executor::TASK_BINDINGS
+        .iter()
+        .find(|binding| binding.case == case && binding.item == item);
+    Ok(Some((item, binding)))
+}
+
+/// Plan a launched task: the operation call (path, body, the user it runs
+/// as), a decision evaluation, or the fault it settles with — the in-host
+/// dispatcher's checks, in its order.
+///
+/// On the edge an operation runs as its launching USER only: the cases
+/// worker mints that user a short-lived session (`runtime/jwt.ts`) and the
+/// domain worker re-resolves their CURRENT role. An API-key launcher, and
+/// a task no session launched (the System principal), have no credential
+/// the edge can present — they fault `EDGE_PRINCIPAL_UNSUPPORTED`, never a
+/// widened authority.
+pub fn prepare_task(
+    case: &str,
+    snapshot: &str,
+    plan_item_instance: &str,
+) -> Result<TaskPlan, String> {
+    let snapshot = parse_snapshot(snapshot)?;
+    let Some((item, binding)) = active_task(case, &snapshot, plan_item_instance)? else {
+        return Ok(TaskPlan::Settled);
+    };
+    let Some(binding) = binding else {
+        return Ok(TaskPlan::fault(
+            "UNBOUND_TASK",
+            format!("case `{case}`: task `{item}` is bound to no generated executor"),
+        ));
+    };
+    let launcher = snapshot.launchers.get(plan_item_instance);
+    if launcher.is_none()
+        && let Err(reason) = authz::authorize_system(SystemAction::Invoke, case, binding.item)
+    {
+        return Ok(TaskPlan::fault("SYSTEM_FORBIDDEN", reason));
+    }
+    let target = match binding.target {
+        executor::TaskTarget::Decision(_) => return Ok(TaskPlan::Decision),
+        executor::TaskTarget::Operation(target) => target,
+    };
+    let Some(user_id) = launcher.and_then(|actor| actor.strip_prefix("user:")) else {
+        let who = launcher.map_or("the case plane's System principal", String::as_str);
+        return Ok(TaskPlan::fault(
+            "EDGE_PRINCIPAL_UNSUPPORTED",
+            format!(
+                "`{}.{}` was launched by {who}, which holds no credential the Cloudflare \
+                 Workflows case backend can present to the domain worker — only a user's \
+                 session runs an operation on the edge",
+                target.service, target.operation
+            ),
+        ));
+    };
+    let call = match executor::operation_call(&snapshot.instance, &target) {
+        Ok(call) => call,
+        Err(message) => return Ok(TaskPlan::fault("CASE_FILE_UNAVAILABLE", message)),
+    };
+    let Some((_, _, service, base, snake, item_addressed)) = ROUTES
+        .iter()
+        .find(|route| route.0 == case && route.1 == binding.reference)
+    else {
+        return Ok(TaskPlan::fault(
+            "UNBOUND_OPERATION",
+            format!(
+                "`{}.{}` has no route on the edge",
+                target.service, target.operation
+            ),
+        ));
+    };
+    let path = match (item_addressed, call.record_id) {
+        (true, Some(id)) => format!("{base}/{id}/actions/{snake}"),
+        (true, None) => {
+            return Ok(TaskPlan::fault(
+                "CASE_FILE_UNAVAILABLE",
+                format!(
+                    "`{}.{}` needs a record id the case file does not hold",
+                    target.service, target.operation
+                ),
+            ));
+        }
+        (false, _) => format!("{base}/actions/{snake}"),
+    };
+    Ok(TaskPlan::Operation {
+        binding: (*service).to_string(),
+        path,
+        body: call.body,
+        user_id: user_id.to_string(),
+        idempotency_key: format!("{}:{plan_item_instance}", snapshot.instance.id.0),
+    })
+}
+
+/// Map an operation call's answer onto the task — the in-host
+/// `operation_verdict`: success completes, a declared `throws` code faults
+/// with its DECLARED name, another 4xx faults with its code, an undeclared
+/// 5xx is transient ([`TaskSettlement::Retry`]).
+pub fn task_verdict(
+    case: &str,
+    snapshot: &str,
+    plan_item_instance: &str,
+    response: &OperationResponse,
+) -> Result<TaskSettlement, String> {
+    let snapshot = parse_snapshot(snapshot)?;
+    let pii = plan_item_instance.to_string();
+    let target = match active_task(case, &snapshot, plan_item_instance)? {
+        Some((_, Some(binding))) => match binding.target {
+            executor::TaskTarget::Operation(target) => target,
+            executor::TaskTarget::Decision(_) => {
+                return Err(format!("case `{case}`: `{pii}` is a decision task, not an operation"));
+            }
+        },
+        _ => {
+            return Err(format!("case `{case}`: `{pii}` is not an active bound operation task"));
+        }
+    };
+    let result = if response.status < 300 {
+        Ok(())
+    } else {
+        Err(executor::OperationFailure {
+            status: response.status,
+            code: response.code.clone(),
+            message: response.message.clone(),
+        })
+    };
+    Ok(match executor::operation_verdict(&target, result) {
+        executor::OperationVerdict::Settle(executor::TaskOutcome::Completed { outputs }) => {
+            TaskSettlement::Complete {
+                plan_item_instance: pii,
+                outputs,
+            }
+        }
+        executor::OperationVerdict::Settle(executor::TaskOutcome::Faulted { error, message, .. }) => {
+            TaskSettlement::Fault {
+                plan_item_instance: pii,
+                error_name: error,
+                message,
+            }
+        }
+        executor::OperationVerdict::Retry(message) => TaskSettlement::Retry {
+            plan_item_instance: pii,
+            message,
+        },
+    })
+}
+
+/// Evaluate a decision task's service against the case file (the in-host
+/// dispatcher's decision arm): its outputs complete the task, a failure
+/// faults it `DecisionFailed`.
+pub fn evaluate_decision(
+    case: &str,
+    snapshot: &str,
+    plan_item_instance: &str,
+    now: &str,
+) -> Result<TaskSettlement, String> {
+    let snapshot = parse_snapshot(snapshot)?;
+    let pii = plan_item_instance.to_string();
+    let target = match active_task(case, &snapshot, plan_item_instance)? {
+        Some((_, Some(binding))) => match binding.target {
+            executor::TaskTarget::Decision(target) => target,
+            executor::TaskTarget::Operation(_) => {
+                return Err(format!("case `{case}`: `{pii}` is an operation task, not a decision"));
+            }
+        },
+        _ => return Err(format!("case `{case}`: `{pii}` is not an active bound decision task")),
+    };
+{% if has_decisions %}    let inputs = executor::decision_inputs(&snapshot.instance, &target);
+    Ok(
+        match crate::cases::decisions::evaluate(target.model, target.service, &inputs, now) {
+            Ok(result) => TaskSettlement::Complete {
+                plan_item_instance: pii,
+                outputs: executor::decision_outputs(&target, &result),
+            },
+            Err(message) => TaskSettlement::Fault {
+                plan_item_instance: pii,
+                error_name: "DecisionFailed".to_string(),
+                message,
+            },
+        },
+    )
+{% else %}    let _ = now;
+    Ok(TaskSettlement::Fault {
+        plan_item_instance: pii,
+        error_name: "DecisionUnavailable".to_string(),
+        message: format!("decision service `{}` is not embedded", target.service),
+    })
+{% endif %}}
+
+/// The actor a settle without a launcher is stamped with.
+pub const SYSTEM_SETTLE_ACTOR: &str = "system:settle";
+
+/// Settle a launched task with `settlement` — the in-host `settle`: a task
+/// no longer `Active` is a no-op (a replayed settle), a launcher-less
+/// completion must be admitted to the System principal's `settle` (else it
+/// faults `SYSTEM_FORBIDDEN`), the outputs are written before `Complete`,
+/// and the save is stamped with the task's launcher so tasks it activates
+/// inherit it.
+pub fn settle(
+    case: &str,
+    snapshot: &str,
+    settlement: &TaskSettlement,
+    now: &str,
+) -> Result<CoreResult, String> {
+    let at = parse_time(now)?;
+    let mut snapshot = parse_snapshot(snapshot)?;
+    let (engine, launches) = engine_for(case, &snapshot.version)?;
+    let from = snapshot.instance.history().len();
+    let pii = match settlement {
+        TaskSettlement::Complete { plan_item_instance, .. }
+        | TaskSettlement::Fault { plan_item_instance, .. } => plan_item_instance.clone(),
+        TaskSettlement::Retry { plan_item_instance, .. } => {
+            return Err(format!(
+                "case `{case}`: `{plan_item_instance}` asked for a retry, which is not a settlement"
+            ));
+        }
+    };
+    let Some((item, _)) = active_task(case, &snapshot, &pii)? else {
+        return finish(case, snapshot, from, &launches, Outcome::ok());
+    };
+    let launcher = snapshot.launchers.get(&pii).cloned();
+    let mut settlement = settlement.clone();
+    if launcher.is_none()
+        && matches!(settlement, TaskSettlement::Complete { .. })
+        && let Err(reason) = authz::authorize_system(SystemAction::Settle, case, &item)
+    {
+        settlement = TaskSettlement::Fault {
+            plan_item_instance: pii.clone(),
+            error_name: "SYSTEM_FORBIDDEN".to_string(),
+            message: reason,
+        };
+    }
+    let id = PlanItemInstanceId::new(pii.clone());
+    let mut instance = snapshot.instance.clone();
+    let mut ids = allocator(&instance);
+    let applied = match &settlement {
+        TaskSettlement::Complete { outputs, .. } => {
+            let mut result = Ok(());
+            for (item, value) in outputs {
+                let file = CaseFileItemId::new(item.clone());
+                let exists = instance
+                    .case_file
+                    .item(&file)
+                    .is_some_and(|existing| existing.state().is_some());
+                let action = if exists {
+                    CaseAction::CaseFileUpdate(file, Some(value.clone()))
+                } else {
+                    CaseAction::CaseFileCreate(file, Some(value.clone()))
+                };
+                result = engine.apply_with_allocator(&mut instance, action, at, &mut ids).map(|_| ());
+                if result.is_err() {
+                    break;
+                }
+            }
+            result.and_then(|()| {
+                engine
+                    .apply_with_allocator(&mut instance, CaseAction::Complete(id), at, &mut ids)
+                    .map(|_| ())
+            })
+        }
+        _ => engine
+            .apply_with_allocator(&mut instance, CaseAction::Fault(id), at, &mut ids)
+            .map(|_| ()),
+    };
+    if let Err(error) = applied {
+        return Err(format!("case `{case}`: settling `{pii}`: {error}"));
+    }
+    snapshot.instance = instance;
+    if snapshot.instance.history().len() > from {
+        let action = match &settlement {
+            TaskSettlement::Fault { error_name, .. } => format!("fault:{error_name}"),
+            _ => "settle".to_string(),
+        };
+        snapshot.stamps.push(Stamp {
+            from: from as u64,
+            actor: launcher.unwrap_or_else(|| SYSTEM_SETTLE_ACTOR.to_string()),
+            action,
+        });
+    }
+    finish(case, snapshot, from, &launches, Outcome::ok())
+}

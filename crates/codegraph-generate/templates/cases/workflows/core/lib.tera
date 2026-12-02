@@ -10,8 +10,11 @@
 pub mod cases {
     //! The case plane's static surface, shared with the in-host runtime.
     pub mod authz;
+    #[allow(dead_code)]
+    pub mod executor;
     pub mod store;
-}
+{% if has_decisions %}    pub mod decisions;
+{% endif %}}
 pub mod engine;
 pub mod error;
 pub mod middleware;
@@ -52,9 +55,39 @@ pub mod json {
         encode(&engine::apply(case, snapshot, &command, now)?)
     }
 
+    /// `CaseCore.prepareTask` (issue #932).
+    pub fn prepare_task(case: &str, snapshot: &str, plan_item_instance: &str) -> Result<String, String> {
+        serde_json::to_string(&engine::prepare_task(case, snapshot, plan_item_instance)?)
+            .map_err(|error| error.to_string())
+    }
+
+    /// `CaseCore.taskVerdict` (issue #932).
+    pub fn task_verdict(
+        case: &str,
+        snapshot: &str,
+        plan_item_instance: &str,
+        response: &str,
+    ) -> Result<String, String> {
+        let response: engine::OperationResponse = parse("response", response)?;
+        serde_json::to_string(&engine::task_verdict(case, snapshot, plan_item_instance, &response)?)
+            .map_err(|error| error.to_string())
+    }
+
+    /// `CaseCore.evaluateDecision` (issue #932).
+    pub fn evaluate_decision(
+        case: &str,
+        snapshot: &str,
+        plan_item_instance: &str,
+        now: &str,
+    ) -> Result<String, String> {
+        serde_json::to_string(&engine::evaluate_decision(case, snapshot, plan_item_instance, now)?)
+            .map_err(|error| error.to_string())
+    }
+
     /// `CaseCore.settle` (issue #932).
-    pub fn settle(case: &str) -> Result<String, String> {
-        encode(&engine::settle(case)?)
+    pub fn settle(case: &str, snapshot: &str, settlement: &str, now: &str) -> Result<String, String> {
+        let settlement: engine::TaskSettlement = parse("settlement", settlement)?;
+        encode(&engine::settle(case, snapshot, &settlement, now)?)
     }
 
     /// `CaseCore.fireTimers`.
@@ -125,9 +158,34 @@ mod exports {
         js(crate::json::apply(case, snapshot, command, now))
     }
 
+    #[wasm_bindgen(js_name = prepareTask)]
+    pub fn prepare_task(case: &str, snapshot: &str, plan_item_instance: &str) -> Result<String, JsError> {
+        js(crate::json::prepare_task(case, snapshot, plan_item_instance))
+    }
+
+    #[wasm_bindgen(js_name = taskVerdict)]
+    pub fn task_verdict(
+        case: &str,
+        snapshot: &str,
+        plan_item_instance: &str,
+        response: &str,
+    ) -> Result<String, JsError> {
+        js(crate::json::task_verdict(case, snapshot, plan_item_instance, response))
+    }
+
+    #[wasm_bindgen(js_name = evaluateDecision)]
+    pub fn evaluate_decision(
+        case: &str,
+        snapshot: &str,
+        plan_item_instance: &str,
+        now: &str,
+    ) -> Result<String, JsError> {
+        js(crate::json::evaluate_decision(case, snapshot, plan_item_instance, now))
+    }
+
     #[wasm_bindgen]
-    pub fn settle(case: &str) -> Result<String, JsError> {
-        js(crate::json::settle(case))
+    pub fn settle(case: &str, snapshot: &str, settlement: &str, now: &str) -> Result<String, JsError> {
+        js(crate::json::settle(case, snapshot, settlement, now))
     }
 
     #[wasm_bindgen(js_name = fireTimers)]
