@@ -66,7 +66,7 @@ fn find(output: &Path, suffix: &str) -> PathBuf {
 
 /// Generate the support fixture TWICE (issue #881, PR #927 review): the
 /// first run locks `RefundDesk` 1.0.0; the lock then gains an OLDER deployed
-/// `0.9.0` whose definition carries a `PT3S` timer `OldReminder` the latest
+/// `0.9.0` whose definition carries a `PT12S` timer `OldReminder` the latest
 /// lacks ([`add_old_timer_version`]); the second run embeds both versions,
 /// keying the old timer by its surface. Returns the app dir and `cases/`.
 fn generate(root: &Path) -> (PathBuf, PathBuf) {
@@ -100,9 +100,9 @@ fn generate(root: &Path) -> (PathBuf, PathBuf) {
 }
 
 /// Prepend an older deployed `RefundDesk` 0.9.0 to the lock whose definition
-/// carries a `PT3S` timer `OldReminder` (+ the `OldReminded` milestone it
+/// carries a `PT12S` timer `OldReminder` (+ the `OldReminded` milestone it
 /// completes). An instance pinned to it must index and fire THAT timer —
-/// the latest's synthesized `PT1S` timers must never apply to it.
+/// the latest's synthesized `PT5S` timers must never apply to it.
 fn add_old_timer_version(root: &Path) {
     let path = root.join("cases.lock.json");
     let mut lock: serde_json::Value =
@@ -122,7 +122,7 @@ fn add_old_timer_version(root: &Path) {
     let plan = &mut definition["plan_model"];
     plan["plan_items"]["OldReminder"] = serde_json::json!({
         "id": "OldReminder", "name": "OldReminder",
-        "kind": {"EventListener": {"Timer": {"duration_iso": "PT3S"}}},
+        "kind": {"EventListener": {"Timer": {"duration_iso": "PT12S"}}},
         "entry_criteria": [], "exit_criteria": [], "control": null
     });
     plan["plan_items"]["OldReminded"] = serde_json::json!({
@@ -262,7 +262,7 @@ fn scratch_crate(cases_dir: &Path) -> tempfile::TempDir {
             .unwrap();
         }
     }
-    case_runtime_support::synthesize_timers(&src.join("cases"), "PT1S");
+    case_runtime_support::synthesize_timers(&src.join("cases"), "PT5S");
     std::fs::write(
         src.join("cases/operations.rs"),
         "use super::executor::{InvocationPrincipal, OperationCall, OperationFailure, OperationTarget};\n\

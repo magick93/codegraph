@@ -2,8 +2,8 @@
 //! `case_timers_runtime_tests` scratch crate; `CASE_TIMERS_DB_URL` is a
 //! per-run database carrying the generated band plus `024300`).
 //!
-//! `RefundDesk` is synthesized with `FollowUpTimer` + `SecondTimer` (PT1S,
-//! System-permitted) and `UnpermittedTimer` (PT1S, no permit). Two tenants
+//! `RefundDesk` is synthesized with `FollowUpTimer` + `SecondTimer` (PT5S,
+//! System-permitted) and `UnpermittedTimer` (PT5S, no permit). Two tenants
 //! start one case each; the start save indexes the instance; once the
 //! deadline passes, ONE `fire_once` fires both permitted timers of both
 //! tenants (cross-tenant), a second `fire_once` fires nothing (exactly
@@ -11,14 +11,14 @@
 //! history rows carry `system:timer`.
 //!
 //! Issue #881 (PR #927 review): the lock also deploys an OLDER `RefundDesk`
-//! 0.9.0 whose only timer is `OldReminder` (PT3S). An instance pinned to it
+//! 0.9.0 whose only timer is `OldReminder` (PT12S). An instance pinned to it
 //! is indexed by the in-save refresh at ITS deadline (read from the pin in
-//! the save transaction — not the latest's PT1S), is NOT fired by the first
+//! the save transaction — not the latest's PT5S), is NOT fired by the first
 //! poll, and fires `OldReminder` on its own engine once that deadline
 //! passes.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use case_events_plane::app_state::AppState;
 use case_events_plane::cases::timers::{SYSTEM_TIMER_ACTOR, fire_once};
@@ -38,6 +38,11 @@ fn query_one(sql: &str, params: &[&(dyn postgres::types::ToSql + Sync)]) -> post
     })
 }
 
+/// Sleep until `deadline` (no-op once it has passed).
+async fn sleep_until(deadline: Instant) {
+    tokio::time::sleep(deadline.saturating_duration_since(Instant::now())).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fire_once_fires_due_timers_exactly_once_across_tenants() {
     let runtime = Arc::new(CaseRuntime::new(db_url()).expect("the runtime boots"));
@@ -54,6 +59,10 @@ async fn fire_once_fires_due_timers_exactly_once_across_tenants() {
             .expect("the case starts");
         cases.push((tenant, case_id));
     }
+    // Every latest-version deadline is at most PT5S from here (the starts
+    // above are done), so sleeping until this point + PT5S is past them; the
+    // "not yet due" poll keeps the whole PT5S of margin on a slow runner.
+    let latest_started_by = Instant::now();
     // An instance pinned to the OLD 0.9.0 definition (as a pre-upgrade
     // instance would be): started on that version's engine through a store
     // that pins its insert to it.
@@ -82,9 +91,11 @@ async fn fire_once_fires_due_timers_exactly_once_across_tenants() {
         .await
         .expect("join");
     }
+    // The pinned instance's PT12S deadline is at most PT12S from here.
+    let pinned_started_by = Instant::now();
     let row = query_one(
         "SELECT i.definition_version, \
-                d.next_due > i.created_at + interval '2 seconds' \
+                d.next_due > i.created_at + interval '8 seconds' \
            FROM platform.case_instance i \
            JOIN platform.case_timer_due d ON d.instance_id = i.id \
           WHERE i.id = $1",
@@ -93,7 +104,7 @@ async fn fire_once_fires_due_timers_exactly_once_across_tenants() {
     assert_eq!(row.get::<_, String>(0), old.version, "pinned to 0.9.0");
     assert!(
         row.get::<_, bool>(1),
-        "the refresh indexes the PINNED version's PT3S deadline, not the latest's PT1S"
+        "the refresh indexes the PINNED version's PT12S deadline, not the latest's PT5S"
     );
     // The start save indexed each instance at its earliest permitted deadline.
     for (_, case_id) in &cases {
@@ -106,7 +117,7 @@ async fn fire_once_fires_due_timers_exactly_once_across_tenants() {
     }
     // Not yet due: nothing is leased or fired.
     assert_eq!(fire_once(&state).await.expect("poll"), 0);
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    sleep_until(latest_started_by + Duration::from_millis(5500)).await;
 
     let fired = fire_once(&state).await.expect("poll");
     assert_eq!(
@@ -114,7 +125,7 @@ async fn fire_once_fires_due_timers_exactly_once_across_tenants() {
         "both permitted timers of both tenants fire in one poll; the 0.9.0-pinned instance is not due yet"
     );
     assert_eq!(fire_once(&state).await.expect("poll"), 0, "exactly once");
-    tokio::time::sleep(Duration::from_millis(2000)).await;
+    sleep_until(pinned_started_by + Duration::from_millis(12500)).await;
     assert_eq!(
         fire_once(&state).await.expect("poll"),
         1,
