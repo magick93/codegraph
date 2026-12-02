@@ -3853,9 +3853,13 @@ the `.deploy` source):
   `POST /cases/RefundDesk` seeding the ticket as the case file — the case
   starts through the C2 start route because **no IR wires an entity create
   to a case start** (upstream gap; `entry on ticket.create` is a CASE-FILE
-  create); (2) the Agent persona's worklist carries `ReviewTicket` (the
-  persona is an API key — bypass mode performs every role; JWT personas
-  need GoTrue); (3) claim/start/complete `ReviewTicket` → activate
+  create); (2) the Agent persona's worklist carries `ReviewTicket`, and
+  the Customer persona's `complete` answers 403 (issue #922: both are JWT
+  sessions — HS256 over `SUPABASE_JWT_SECRET`, `aud = authenticated`, the
+  token GoTrue issues — for `auth.users` rows with BaseJump memberships;
+  `[rbac.role_actors]` maps `owner` → `Agent`, `member` → `Customer`; on
+  plain Postgres a minimal `auth.users` + BaseJump stand-in is installed
+  before the band); (3) claim/start/complete `ReviewTicket` → activate
   `AssessRefund` (the dispatcher runs `raiseRefund`) → activate
   `AssessAuthority` (dsntk: "approved at the desk" on file); (4) exactly
   one `RefundApproved` for the case on `pgmq.q_events_refunds`; (5) every
