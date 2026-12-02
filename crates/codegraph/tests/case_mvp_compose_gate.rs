@@ -98,15 +98,9 @@ member = [\"Customer\"]
 
 /// `auth.users` + BaseJump, the minimum the JWT identity resolution reads —
 /// only where the database cannot install the real BaseJump (no `pg_tle`:
-/// plain Postgres).
-/// Applied BEFORE the band, so its `resolve_user_org` binds to real tables.
+/// plain Postgres). Applied AFTER the band (see [`prepare_database`]).
 const PERSONA_STAND_IN: &str = r"
 DO $outer$ BEGIN
-  -- The Supabase image installs the real BaseJump through pg_tle during the
-  -- band; a stand-in there would shadow it.
-  IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_tle') THEN
-    RETURN;
-  END IF;
   CREATE SCHEMA IF NOT EXISTS auth;
   CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text);
   CREATE SCHEMA IF NOT EXISTS basejump;
@@ -216,10 +210,45 @@ fn mint_jwt(user: &str) -> String {
     format!("{signing_input}.{signature}")
 }
 
-/// The stand-in, the band, then the personas.
+/// The band, then — on plain Postgres only — the stand-in and a re-apply of
+/// the band files that read BaseJump, then the personas.
+///
+/// The ORDER matters: `0001_basejump_install.sql` drops the `basejump`
+/// schema before installing the real one through `pg_tle`, so a stand-in
+/// installed first would be dropped; and `0002`/`0004` create their BaseJump
+/// readers (`resolve_user_org`, the role functions) only when the tables
+/// exist, so they are re-applied over the stand-in.
 async fn prepare_database(db: &GateDb, scratch: &PgTarget, app: &Path) -> Result<(), String> {
-    db.exec_as_admin(PERSONA_STAND_IN).await?;
     apply_pgmq_band(db, scratch, app).await?;
+    let has_pg_tle = scalar(
+        scratch,
+        "SELECT count(*) FROM pg_available_extensions WHERE name = 'pg_tle';",
+    )
+    .await?;
+    if has_pg_tle == "0" {
+        db.exec_as_admin(PERSONA_STAND_IN).await?;
+        let mut readers: Vec<PathBuf> = fs::read_dir(app.join("migrations"))
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
+                name.ends_with(".sql")
+                    && !name.contains("basejump_install")
+                    && fs::read_to_string(path).is_ok_and(|sql| sql.contains("basejump."))
+            })
+            .collect();
+        readers.sort();
+        for path in readers {
+            let sql = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            codegraph_ops::db::psql_exec(scratch, &sql)
+                .await
+                .map_err(|e| format!("re-applying {}: {e}", path.display()))?;
+        }
+    }
     db.exec_as_admin(&persona_sql()).await
 }
 
