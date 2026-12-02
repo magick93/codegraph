@@ -104,6 +104,28 @@ async fn fire_once_fires_due_timers_exactly_once_across_tenants() {
         );
         assert_eq!(row.get::<_, i64>(0), 1, "the start save indexes {case_id}");
     }
+    // Issue #920: an instance with NO due row (started before its
+    // definition gained a timer — simulated by deleting the row) is indexed
+    // by the worker's startup backfill, without any save.
+    let (_, unindexed) = cases[0];
+    tokio::task::block_in_place(|| {
+        let mut client = postgres::Client::connect(&db_url(), postgres::NoTls).expect("connect");
+        client
+            .execute("DELETE FROM platform.case_timer_due WHERE instance_id = $1", &[&unindexed])
+            .expect("drop the due row");
+    });
+    let inspected = runtime.backfill_timer_index().await.expect("backfill");
+    assert!(inspected >= 1, "the unindexed instance is a backfill candidate");
+    let row = query_one(
+        "SELECT count(*) FROM platform.case_timer_due WHERE instance_id = $1",
+        &[&unindexed],
+    );
+    assert_eq!(row.get::<_, i64>(0), 1, "the backfill re-indexes the instance");
+    assert_eq!(
+        runtime.backfill_timer_index().await.expect("backfill"),
+        0,
+        "an indexed instance is no candidate"
+    );
     // Not yet due: nothing is leased or fired.
     assert_eq!(fire_once(&state).await.expect("poll"), 0);
     tokio::time::sleep(Duration::from_millis(1500)).await;

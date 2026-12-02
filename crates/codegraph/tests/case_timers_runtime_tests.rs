@@ -120,6 +120,26 @@ fn add_old_timer_version(root: &Path) {
     let mut definition: serde_json::Value =
         serde_json::from_str(entry["definition"].as_str().unwrap()).unwrap();
     let plan = &mut definition["plan_model"];
+    // The old version predates the latest's AUTHORED timers (issue #911):
+    // its only timer is `OldReminder`.
+    const LATEST_ONLY: [&str; 4] = [
+        "FollowUpTimer",
+        "UnpermittedTimer",
+        "SecondTimer",
+        "FollowedUp",
+    ];
+    for item in LATEST_ONLY {
+        plan["plan_items"].as_object_mut().unwrap().remove(item);
+    }
+    plan["sentries"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, sentry| !sentry.to_string().contains("FollowUpTimer"));
+    let root_id = plan["id"].as_str().unwrap().to_string();
+    plan["plan_items"][root_id.as_str()]["kind"]["Stage"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|child| !LATEST_ONLY.contains(&child.as_str().unwrap_or_default()));
     plan["plan_items"]["OldReminder"] = serde_json::json!({
         "id": "OldReminder", "name": "OldReminder",
         "kind": {"EventListener": {"Timer": {"duration_iso": "PT3S"}}},

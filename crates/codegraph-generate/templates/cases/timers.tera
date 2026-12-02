@@ -67,6 +67,9 @@ pub const SYSTEM_TIMER_ACTOR: &str = "system:timer";
 /// Instances leased per poll.
 const BATCH: i64 = 200;
 
+/// Instances inspected per backfill page (issue #920).
+const BACKFILL_PAGE: i64 = 500;
+
 /// How long a leased instance is hidden from other polls and replicas; a
 /// successful fire's save releases it at once.
 pub const LEASE_SECS: f64 = 60.0;
@@ -346,6 +349,90 @@ impl super::CaseRuntime {
     }
 }
 
+impl super::CaseRuntime {
+    /// Index the instances that have NO due row (issue #920): an instance
+    /// started before its pinned definition gained a timer is otherwise
+    /// indexed only by its next save — and its timer would never fire.
+    /// `platform.case_timer_backfill_candidates` lists them across tenants
+    /// (keyset pages, ids only); each is loaded and refreshed under ITS
+    /// tenant's scoped session, the due time computed on its PINNED engine
+    /// ([`TimerIndex::refresh`] — a non-Active case, an unresolvable pin or
+    /// no armed permitted timer indexes nothing). Returns how many instances
+    /// were inspected.
+    pub async fn backfill_timer_index(&self) -> Result<usize, super::CaseRuntimeError> {
+        let mut cases: Vec<String> = TIMERS
+            .iter()
+            .map(|(surface, _)| surface.split(':').next().unwrap_or(surface).to_string())
+            .collect();
+        cases.sort();
+        cases.dedup();
+        if cases.is_empty() {
+            return Ok(0);
+        }
+        let pool = Arc::clone(&self.pool);
+        let index = Arc::clone(&self.timer_index);
+        tokio::task::spawn_blocking(move || {
+            pool.with_client(|client| {
+                let backend = |what: &str, error: postgres::Error| RepoError::Backend {
+                    message: format!("{what}: {error}"),
+                };
+                let mut inspected = 0usize;
+                let mut after = Uuid::nil();
+                loop {
+                    let rows = client
+                        .query(
+                            "SELECT instance_id, tenant_id \
+                               FROM platform.case_timer_backfill_candidates($1, $2, $3)",
+                            &[&cases, &after, &BACKFILL_PAGE],
+                        )
+                        .map_err(|error| backend("backfill candidates", error))?;
+                    if rows.is_empty() {
+                        return Ok(inspected);
+                    }
+                    for row in &rows {
+                        let instance_id: Uuid = row.get(0);
+                        let tenant_id: Uuid = row.get(1);
+                        after = instance_id;
+                        inspected += 1;
+                        let mut tx = client
+                            .transaction()
+                            .map_err(|error| backend("transaction", error))?;
+                        tx.batch_execute(&format!(
+                            "SET LOCAL ROLE app_user; \
+                             SELECT set_config('app.organization_id', '{tenant_id}', true);"
+                        ))
+                        .map_err(|error| backend("tenant session", error))?;
+                        let body: Option<serde_json::Value> = tx
+                            .query_opt(
+                                "SELECT body FROM platform.case_instance WHERE id = $1",
+                                &[&instance_id],
+                            )
+                            .map_err(|error| backend("load", error))?
+                            .map(|row| row.get(0));
+                        let Some(body) = body else {
+                            continue;
+                        };
+                        let case: CaseInstance = match serde_json::from_value(body) {
+                            Ok(case) => case,
+                            Err(error) => {
+                                tracing::warn!(instance = %instance_id, "case timer backfill: unreadable instance: {error}");
+                                continue;
+                            }
+                        };
+                        index
+                            .refresh(&mut tx, instance_id, tenant_id, &case)
+                            .map_err(|error| backend("refresh", error))?;
+                        tx.commit().map_err(|error| backend("commit", error))?;
+                    }
+                }
+            })
+        })
+        .await
+        .map_err(|error| super::CaseRuntimeError::Store(format!("case worker join: {error}")))?
+        .map_err(|error| super::CaseRuntimeError::Store(error.to_string()))
+    }
+}
+
 /// Whether the `key`-th repeating warning should be logged: the first
 /// occurrence, then every [`WARN_EVERY`]th.
 fn should_warn(key: String) -> bool {
@@ -366,6 +453,17 @@ pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
         return None;
     }
     Some(tokio::spawn(async move {
+        // Issue #920: index the instances that predate their definition's
+        // timers before the first poll.
+        if let Some(runtime) = state.case_runtime.as_ref() {
+            match runtime.backfill_timer_index().await {
+                Ok(inspected) if inspected > 0 => {
+                    tracing::info!("case timers: backfill inspected {inspected} unindexed instance(s)");
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!("case timers: backfill failed: {error}"),
+            }
+        }
         let mut interval = tokio::time::interval(poll_interval());
         loop {
             interval.tick().await;

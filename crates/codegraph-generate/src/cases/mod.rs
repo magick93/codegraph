@@ -496,6 +496,14 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 content: sql,
             });
         }
+        if let Some(sql) = timers::case_timer_backfill_migration(tera, &case_timers)? {
+            files.push(GeneratedFile {
+                path: self
+                    .migrations_dir
+                    .join(timers::CASE_TIMER_BACKFILL_MIGRATION_FILE),
+                content: sql,
+            });
+        }
         // The dockerCompose projection: emitted only for a `dockerCompose`
         // deployment of the hosting component.
         if let Some(deployment) = projection.compose() {
