@@ -681,6 +681,75 @@ fn walkdir_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Issue #916: the verbatim `support.mox` op bodies read their parameter
+/// (`refundCents + cents <= 5000`) and lower into the domain-types mox plane;
+/// the generation copy no longer drops them.
+#[tokio::test]
+async fn verbatim_support_mox_ops_read_their_parameters() {
+    let fixture = write_fixture();
+    let profiles = std::fs::read_to_string(&fixture.profiles).unwrap();
+    std::fs::write(
+        &fixture.profiles,
+        profiles.replace(
+            "\"domain_types_scaffold\",",
+            "\"domain_types_scaffold\", \"mox_ops\",",
+        ),
+    )
+    .unwrap();
+    let output = generate(&fixture, true).await;
+    let plane = walkdir_files(&output)
+        .into_iter()
+        .filter(|p| p.ends_with("mox_types.rs"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .find(|text| text.contains("pub fn raise_refund"))
+        .expect("the support mox plane is emitted");
+    for needle in [
+        "pub fn raise_refund(&self, res: &Resource, cents: i32) -> bool {",
+        "(self.refund_cents + cents) <= 5000i32",
+        "pub fn approve_refund(&self, res: &Resource, cents: i32) -> bool {",
+    ] {
+        assert!(plane.contains(needle), "missing `{needle}`:\n{plane}");
+    }
+}
+
+/// Issue #916: a mox op body outside the emitted subset fails the run
+/// pre-tree (the `mox_ops` validation check) — the domain-types scaffold can
+/// no longer declare a `mox_types` module the generator refused to write.
+#[tokio::test]
+async fn an_unlowerable_mox_op_fails_before_any_tree() {
+    let fixture = write_fixture();
+    let profiles = std::fs::read_to_string(&fixture.profiles).unwrap();
+    std::fs::write(
+        &fixture.profiles,
+        profiles.replace(
+            "\"domain_types_scaffold\",",
+            "\"domain_types_scaffold\", \"mox_ops\",",
+        ),
+    )
+    .unwrap();
+    let mox = std::fs::read_to_string(&fixture.support_mox).unwrap();
+    let broken = mox.replace(
+        "refundCents + cents <= 5000",
+        "noSuchFeature + cents <= 5000",
+    );
+    assert_ne!(broken, mox);
+    std::fs::write(&fixture.support_mox, broken).unwrap();
+    patch_support_for_generation(fixture.root.path());
+    let output = fixture.root.path().join("out");
+    let mox_files = vec![fixture.lending_mox.clone(), fixture.support_mox.clone()];
+    let ddd_files = vec![fixture.lending_ddd.clone(), fixture.support_ddd.clone()];
+    let error = codegraph::driver::run(run_args(&fixture, &output, &mox_files, &ddd_files, &[]))
+        .await
+        .expect_err("the unlowerable op refuses");
+    assert!(format!("{error}").contains("Validation"), "{error}");
+    assert!(
+        !walkdir_files(&output)
+            .iter()
+            .any(|p| p.ends_with("mox_types.rs") || p.ends_with("lib.rs")),
+        "no tree is written"
+    );
+}
+
 /// Restore the verbatim `raise(NewTicket)` (the generation copy drops it)
 /// with `new_ticket` as the boundary body; returns the run's outcome.
 async fn generate_with_raise(new_ticket: &str) -> (Fixture, Result<PathBuf, String>) {

@@ -168,6 +168,7 @@ impl ValidationPass {
         issues.extend(r23);
         issues.extend(r24);
         issues.extend(r25);
+        issues.extend(Self::check_mox_ops(db, config).await);
         issues.extend(Self::check_case_executors(db, config, &options).await);
         issues.extend(Self::check_case_events(db, config, &options).await);
         issues.extend(Self::check_case_authorization(db, &options).await);
@@ -605,6 +606,25 @@ impl ValidationPass {
                 severity: Severity::Error,
                 entity: "(projection boundary)".to_string(),
                 check: "projection_boundary",
+                message,
+            })
+            .collect()
+    }
+
+    /// The mox behavior plane (issue #916): an op or derived feature outside
+    /// the emitted subset fails the run BEFORE any tree, so the domain-types
+    /// scaffold never declares a `mox_types` module that is not written.
+    async fn check_mox_ops(db: &dyn GraphQuerier, config: &DomainConfig) -> Vec<ValidationIssue> {
+        let Ok(refusals) = codegraph_generate::ddd::mox_ops::mox_op_refusals(db, config).await
+        else {
+            return Vec::new();
+        };
+        refusals
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(mox ops)".to_string(),
+                check: "mox_ops",
                 message,
             })
             .collect()

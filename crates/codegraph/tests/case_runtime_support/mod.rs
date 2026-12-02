@@ -140,25 +140,6 @@ pub fn patch_support_for_events(root: &Path) {
     std::fs::write(&path, patched).unwrap();
 }
 
-/// The verbatim `support.mox` `Ticket` ops read their parameter (`cents`) in
-/// an `expr` body, outside the #517 mox-op subset: the domain-types crate
-/// would declare a `mox_types` module the generator refused to write. Whole-
-/// app builds (the compile gate, the MVP gate) drop the two ops from their
-/// copy — a pre-existing gap unrelated to the case plane.
-#[allow(dead_code)]
-pub fn drop_unlowerable_mox_ops(root: &Path) {
-    let mox = root.join("support.mox");
-    let source = std::fs::read_to_string(&mox).unwrap();
-    let start = source
-        .find("    op boolean raiseRefund(")
-        .expect("support.mox declares raiseRefund");
-    let end = source[start..]
-        .find("\n}\n")
-        .map(|offset| start + offset + 1)
-        .expect("the Ticket class closes");
-    std::fs::write(&mox, format!("{}{}", &source[..start], &source[end..])).unwrap();
-}
-
 /// Synthesize a timer-bearing `RefundDesk` in the scratch copy (issue
 /// #878): `.cmmn` has no timer syntax upstream, so the fixture carries no
 /// timer listener. Adds `FollowUpTimer` + `UnpermittedTimer` (`duration`, children

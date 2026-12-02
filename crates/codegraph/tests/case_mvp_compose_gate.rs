@@ -214,7 +214,6 @@ async fn generate() -> PathBuf {
     )
     .unwrap();
     case_runtime_support::patch_support_only_for_generation(root);
-    case_runtime_support::drop_unlowerable_mox_ops(root);
     let profiles = write_profiles(root);
     let output = gate_app_dir();
     gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
