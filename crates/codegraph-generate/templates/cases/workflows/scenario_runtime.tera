@@ -17,6 +17,9 @@
 //   steps are mocked, as the in-host drive completes the task by fiat. The
 //   real operation call and decision evaluation are the live gate's
 //   (`case_workflows_live_gate`).
+// - A milestone or case emission is not published: its `emit:` step is
+//   mocked (the outbox is Postgres I/O, not case logic), so the specs need
+//   no database. The live gate publishes them for real.
 {% raw %}
 import { introspectWorkflowInstance } from "cloudflare:test";
 import { expect } from "vitest";
@@ -121,7 +124,9 @@ export class Scenario {
         const settlement: TaskSettlement = { kind: "complete", planItemInstance: item.id, outputs: [] };
         await modifier.mockStepResult({ name: `prepare:${item.id}` }, JSON.stringify(plan));
         await modifier.mockStepResult({ name: `decide:${item.id}` }, JSON.stringify(settlement));
+        await modifier.mockStepResult({ name: `emit:project:settle:${item.id}` }, "0");
       }
+      await modifier.mockStepResult({ name: "emit:start" }, "0");
     });
     scenario.instance = await workflow.create({
       id,
@@ -166,6 +171,10 @@ export class Scenario {
     this.commands += 1;
     const commandId = `scenario-${this.commands}`;
     const sequence = this.result.view.sequence;
+    // The command lands in the first wait after `sequence` (attempt 0).
+    await this.introspector.modify(async (modifier) => {
+      await modifier.mockStepResult({ name: `emit:${sequence}:0` }, "0");
+    });
     await this.instance.sendEvent({
       type: COMMAND_EVENT,
       payload: JSON.stringify({ commandId, principal: SCENARIO_PRINCIPAL, action }),

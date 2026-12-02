@@ -22,7 +22,7 @@ import type { Env } from "./env";
 import { projectionFor } from "./projection/index";
 import { CASES, caseVersion } from "./registry";
 import { COMMAND_EVENT, type CaseParams } from "./runtime/loop";
-{% endraw %}{% if has_triggers %}import { drainCaseEvents } from "./runtime/events";
+{% endraw %}{% if has_triggers %}import { drainCaseEvents } from "./runtime/drain";
 {% endif %}{% raw %}
 
 /** How long an action waits for the Workflow's answer before a 202. */

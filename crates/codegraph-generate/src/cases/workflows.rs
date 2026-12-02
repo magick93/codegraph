@@ -304,6 +304,7 @@ pub fn render_workflows_plane(
         file(src.join("runtime/tasks.ts"), render("tasks")?),
         file(src.join("runtime/jwt.ts"), render("jwt")?),
         file(src.join("runtime/events.ts"), render("events")?),
+        file(src.join("runtime/drain.ts"), render("drain")?),
         file(src.join("projection/index.ts"), render("projection_index")?),
         file(
             src.join(format!("projection/{store}.ts")),

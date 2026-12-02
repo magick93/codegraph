@@ -383,6 +383,7 @@ fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
         commands[0]
     );
     assert!(worker.join("src/runtime/events.ts").is_file());
+    assert!(worker.join("src/runtime/drain.ts").is_file());
     assert!(
         wrangler.contains("\"crons\": [\"* * * * *\"]"),
         "{wrangler}"
@@ -772,7 +773,7 @@ fn http_ok(url: &str) -> bool {
 /// `@cloudflare/vitest-plugin`, over the wasm the dry run just built. Every
 /// emitted scenario must run and pass — the JSON report is held to the
 /// spec's own `it(...)` count, so a scenario silently skipped fails too.
-fn run_scenario_specs(worker: &Path, scratch: &Path, database_url: &str) {
+fn run_scenario_specs(worker: &Path, scratch: &Path) {
     let spec = read(worker, "test/scenarios.spec.ts");
     let declared = spec.matches("\n  it(\"").count();
     assert!(declared > 0, "the scenario spec declares no scenario");
@@ -781,17 +782,13 @@ fn run_scenario_specs(worker: &Path, scratch: &Path, database_url: &str) {
         .args(["run", "--reporter=json", "--outputFile"])
         .arg(&report)
         .current_dir(worker)
-        // The emission steps publish over Hyperdrive (issue #934).
-        .env(
-            "CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE",
-            database_url,
-        )
         .output()
         .expect("vitest runs");
     let report = std::fs::read_to_string(&report).unwrap_or_default();
     assert!(
         run.status.success(),
-        "the case scenario specs failed:\n{}{}\n{report}",
+        "the case scenario specs failed ({}):\n{}{}\n{report}",
+        run.status,
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
@@ -827,13 +824,13 @@ fn run_live_gate(worker: &Path, scratch: &Path, database_url: &str, secret: &str
         String::from_utf8_lossy(&dry_run.stdout),
         String::from_utf8_lossy(&dry_run.stderr)
     );
-    // The case events band (issue #934): the queues the emission steps
-    // publish to.
+    // The case events band (issue #934): the queues the drive's emission
+    // steps publish to.
     let band = worker.join("../../migrations/024600_case_workflows_events.sql");
     let band = std::fs::read_to_string(&band)
         .unwrap_or_else(|e| panic!("the edge events band {}: {e}", band.display()));
     psql(database_url, &band);
-    run_scenario_specs(worker, scratch, database_url);
+    run_scenario_specs(worker, scratch);
     let migrate = Command::new(worker.join("node_modules/.bin/wrangler"))
         .args(["d1", "migrations", "apply", "CASES_DB", "--local"])
         .current_dir(worker)

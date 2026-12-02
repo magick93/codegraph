@@ -4285,9 +4285,11 @@ The edge target for cases. It replaces the Durable Objects plan.
     - The drain's live leg is not covered (the live gate does not run the
       cron). Emissions ARE live-gated: `case_workflows_live_gate` applies
       the 024600 band (pgmq: the real extension, else the shared stand-in)
-      to its scratch Postgres, points Hyperdrive at it for both the
-      scenario specs and the `wrangler dev` drive, and asserts the
-      `RefundApproved` outbox envelope in `pgmq.q_case_emissions`.
+      to its scratch Postgres, points the `wrangler dev` drive's Hyperdrive
+      at it, and asserts the `RefundApproved` outbox envelope in
+      `pgmq.q_case_emissions`. The scenario specs mock the `emit:` steps
+      (`emit:start`, `emit:project:settle:{pii}`, `emit:{sequence}:0`) the
+      way they mock automated tasks, so `npm test` needs no database.
     - CF-Queues transport for emissions is not implemented.
 
 **Gates.**
