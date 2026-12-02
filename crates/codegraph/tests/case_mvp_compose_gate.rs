@@ -701,9 +701,13 @@ async fn run_compose(app: &Path, bin: &Path) -> Result<(), String> {
             format!(
                 "# Gate override (case_mvp_compose_gate): the app service runs the\n\
                  # host-built binary over the scratch database the gate prepared.\n\
+                 # The host CA bundle stands in for the Dockerfile's ca-certificates:\n\
+                 # reqwest 0.13 verifies against the system roots and refuses to\n\
+                 # build its client without any.\n\
                  services:\n  api:\n    build: !reset null\n    image: {GATE_APP_IMAGE}\n    \
                  command: [\"/app/app\"]\n    volumes:\n      - \"{}:/app/app:ro\"\n      \
-                 - \"{}:/app/migrations:ro\"\n    environment:\n      \
+                 - \"{}:/app/migrations:ro\"\n      \
+                 - \"/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro\"\n    environment:\n      \
                  DATABASE_URL: postgres://postgres:postgres@db:5432/{db}\n      \
                  APP_DATABASE_URL: postgres://app_user:{APP_USER_PASSWORD}@db:5432/{db}\n",
                 bin.display(),

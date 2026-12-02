@@ -26,7 +26,11 @@ use crate::error::Result;
 /// Run the full pipeline: ingest + classify + generate.
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub async fn run(args: RunArgs<'_>) -> Result<()> {
-    run_with_graph_cache(args, None).await.map(|_| ())
+    // Boxed: the run's state machine is large in debug builds, and a caller
+    // that awaits it inline (a `#[tokio::test]` pins its whole future on the
+    // 2 MiB test-thread stack) carries it on the stack under every later
+    // stage. `boot_migration_tests` overflowed on exactly that.
+    Box::pin(run_with_graph_cache(args, None)).await.map(|_| ())
 }
 
 /// [`run`] with an optional persisted-graph cache directory (issue #275).
