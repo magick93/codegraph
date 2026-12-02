@@ -1,0 +1,142 @@
+/// The queryable view of a snapshot.
+pub fn view(case: &str, snapshot: &Snapshot) -> Value {
+    let instance = &snapshot.instance;
+    let plan_items: Vec<Value> = instance
+        .plan_items
+        .values()
+        .map(|plan_item| {
+            let spec = authz::item_spec(case, &plan_item.definition_id.0);
+            json!({
+                "id": plan_item.id.0,
+                "definitionId": plan_item.definition_id.0,
+                "parentId": plan_item.parent.as_ref().map(|parent| parent.0.clone()),
+                "name": plan_item.definition_id.0,
+                "kind": spec.map_or("plan", |spec| spec.kind),
+                "state": format!("{:?}", plan_item.state()),
+                "performer": spec.and_then(|spec| spec.performer),
+                "claimedBy": snapshot.claims.get(&plan_item.id.0),
+            })
+        })
+        .collect();
+    let case_file: Vec<Value> = instance
+        .case_file
+        .items
+        .iter()
+        .map(|(id, item)| {
+            json!({
+                "id": item.id.0,
+                "definitionId": id.0,
+                "value": item.value,
+                "state": item.state().map(|state| format!("{state:?}")),
+            })
+        })
+        .collect();
+    let history: Vec<Value> = snapshot
+        .history_rows()
+        .into_iter()
+        .map(|row| {
+            json!({
+                "sequence": row.sequence,
+                "eventType": row.event_type,
+                "occurredAt": row.occurred_at.to_rfc3339(),
+                "actor": row.actor,
+                "action": row.action,
+                "detail": row.detail,
+            })
+        })
+        .collect();
+    json!({
+        "id": instance.id.0,
+        "caseName": case,
+        "definitionVersion": snapshot.version,
+        "organizationId": snapshot.organization_id,
+        "state": format!("{:?}", instance.state()),
+        "sequence": instance.history().len(),
+        "createdAt": instance.created_at.to_rfc3339(),
+        "planItems": plan_items,
+        "caseFile": case_file,
+        "history": history,
+    })
+}
+
+/// The emissions the history appended from `from` triggers.
+fn emissions(case: &str, instance: &CaseInstance, from: usize) -> Vec<Value> {
+    let mut effects = Vec::new();
+    for record in instance.history().iter().skip(from) {
+        let detail = serde_json::to_value(&record.event).unwrap_or(Value::Null);
+        let milestone = match event_type(&detail).as_str() {
+            "PlanItemOccurred" => detail
+                .pointer("/PlanItemOccurred/definition")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            "CaseCompleted" => None,
+            _ => continue,
+        };
+        for (_, _, event) in EMISSIONS
+            .iter()
+            .filter(|(emitting, item, _)| *emitting == case && item.map(str::to_string) == milestone)
+        {
+            effects.push(json!({
+                "kind": "emit",
+                "event": event,
+                "payload": {
+                    "case": case,
+                    "caseId": instance.id.0,
+                    "sequence": record.sequence,
+                    "milestone": milestone,
+                    "caseFile": case_file_values(instance),
+                },
+            }));
+        }
+    }
+    effects
+}
+
+fn case_file_values(instance: &CaseInstance) -> BTreeMap<String, Value> {
+    instance
+        .case_file
+        .items
+        .iter()
+        .filter_map(|(id, item)| item.value.clone().map(|value| (id.0.clone(), value)))
+        .collect()
+}
+
+fn finish(
+    case: &str,
+    snapshot: Snapshot,
+    from: usize,
+    launches: &Launches,
+    outcome: Outcome,
+) -> Result<CoreResult, String> {
+    let mut effects: Vec<Value> = launches
+        .0
+        .lock()
+        .map_err(|_| "the launch buffer is poisoned".to_string())?
+        .iter()
+        .map(|launch| {
+            json!({
+                "kind": "launchTask",
+                "planItemInstance": launch.plan_item_instance,
+                "planItem": launch.plan_item,
+                "processRef": launch.process_ref,
+            })
+        })
+        .collect();
+    effects.extend(emissions(case, &snapshot.instance, from));
+    let serialized = serde_json::to_string(&snapshot).map_err(|error| error.to_string())?;
+    if serialized.len() > MAX_SNAPSHOT_BYTES {
+        return Err(format!(
+            "case `{case}` instance {}: the snapshot is {} bytes, over the {MAX_SNAPSHOT_BYTES}-byte \
+             Workflows step budget",
+            snapshot.instance.id.0,
+            serialized.len()
+        ));
+    }
+    Ok(CoreResult {
+        view: view(case, &snapshot),
+        snapshot: serialized,
+        effects,
+        outcome,
+    })
+}
+

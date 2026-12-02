@@ -154,8 +154,14 @@ pub fn render_workflows_plane(
         file(src.join("db.ts"), render("db")?),
         file(src.join("core/types.ts"), render("core_types")?),
         file(src.join("core/index.ts"), render("core_index")?),
-        file(src.join("core/wasm/cases_core.d.ts"), render("core_wasm_dts")?),
-        file(src.join("core/wasm-module.d.ts"), render("wasm_module_dts")?),
+        file(
+            src.join("core/wasm/cases_core.d.ts"),
+            render("core_wasm_dts")?,
+        ),
+        file(
+            src.join("core/wasm-module.d.ts"),
+            render("wasm_module_dts")?,
+        ),
         file(src.join("runtime/loop.ts"), render("loop")?),
         file(src.join("projection/index.ts"), render("projection_index")?),
         file(
@@ -338,8 +344,18 @@ mod tests {
         assert!(core.contains("class WasmCore implements CaseCore"));
         assert!(!core.contains("StubCore"));
         let declared = content(&files, "out/workers/cases/src/core/wasm/cases_core.d.ts");
-        for export in ["start(", "apply(", "settle(", "fireTimers(", "nextDue(", "authorize("] {
-            assert!(declared.contains(export), "the wasm declarations miss {export}");
+        for export in [
+            "start(",
+            "apply(",
+            "settle(",
+            "fireTimers(",
+            "nextDue(",
+            "authorize(",
+        ] {
+            assert!(
+                declared.contains(export),
+                "the wasm declarations miss {export}"
+            );
         }
         content(&files, "out/workers/cases/src/core/wasm-module.d.ts");
         let wrangler = content(&files, "out/workers/cases/wrangler.jsonc");
@@ -350,7 +366,9 @@ mod tests {
         assert!(index.contains("failure(501, \"NOT_IMPLEMENTED\""));
         // The start gate reads the seeded case file.
         let seed = index.find("const seed =").unwrap();
-        let gate = index.find("\"start_case\", null, principal, null, seed").unwrap();
+        let gate = index
+            .find("\"start_case\", null, principal, null, seed")
+            .unwrap();
         assert!(seed < gate);
         let run_loop = content(&files, "out/workers/cases/src/runtime/loop.ts");
         assert!(run_loop.contains("new NonRetryableError(error.message, \"CoreUnavailable\")"));

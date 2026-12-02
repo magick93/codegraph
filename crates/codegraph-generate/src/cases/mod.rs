@@ -569,11 +569,9 @@ impl CaseRuntimeGenerator {
         for entry in entries {
             let listeners = timers::timer_listeners(&entry.definition_json)
                 .map_err(|error| Error::Config(format!("case `{}`: {error}", entry.name)))?;
-            cedar_plan.system_timers.extend(
-                listeners
-                    .into_iter()
-                    .map(|item| (entry.name.clone(), item)),
-            );
+            cedar_plan
+                .system_timers
+                .extend(listeners.into_iter().map(|item| (entry.name.clone(), item)));
         }
         if let Some(refusal) = &cedar_plan.refusal {
             return Err(Error::Config(format!("case authorization: {refusal}")));

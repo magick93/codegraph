@@ -91,6 +91,20 @@ fn started() -> Value {
     )
 }
 
+/// A started case with its manual `Assessment` stage activated.
+fn activated() -> Value {
+    let started = started();
+    parse(
+        &json::apply(
+            CASE,
+            started["snapshot"].as_str().unwrap(),
+            &command("c-stage", agent(), "Assessment", "activate"),
+            NOW,
+        )
+        .unwrap(),
+    )
+}
+
 #[test]
 fn every_embedded_definition_builds() {
     validate().expect("the embedded engines build");
@@ -98,7 +112,21 @@ fn every_embedded_definition_builds() {
 
 #[test]
 fn a_human_task_runs_claim_start_complete_over_snapshots() {
-    let result = started();
+    let started = started();
+    assert_eq!(started["outcome"]["status"], 200, "{started}");
+    // `Assessment` is a manual-activation stage: it waits `Enabled` until
+    // a participant activates it, and then its human task waits `Enabled`.
+    assert_eq!(item_state(&started["view"], "Assessment"), "Enabled");
+    assert_eq!(item_state(&started["view"], "ReviewTicket"), "Available");
+    let result = parse(
+        &json::apply(
+            CASE,
+            started["snapshot"].as_str().unwrap(),
+            &command("c-stage", agent(), "Assessment", "activate"),
+            NOW,
+        )
+        .unwrap(),
+    );
     assert_eq!(result["outcome"]["status"], 200, "{result}");
     assert_eq!(item_state(&result["view"], "ReviewTicket"), "Enabled");
     let mut snapshot = result["snapshot"].as_str().unwrap().to_string();
@@ -128,22 +156,48 @@ fn a_human_task_runs_claim_start_complete_over_snapshots() {
         snapshot = next["snapshot"].as_str().unwrap().to_string();
         if verb == "complete" {
             assert_eq!(item_state(&next["view"], "ReviewTicket"), "Completed");
-            // The service task the review enables is launched, not run.
-            let effects = next["effects"].as_array().unwrap();
+            // The review enables the service task; a non-`auto` task waits
+            // for its activation, which launches it (the Workflow runs it).
+            assert_eq!(item_state(&next["view"], "AssessRefund"), "Enabled");
+            let launched = parse(
+                &json::apply(
+                    CASE,
+                    &snapshot,
+                    &command("c-assess", agent(), "AssessRefund", "activate"),
+                    NOW,
+                )
+                .unwrap(),
+            );
+            assert_eq!(launched["outcome"]["status"], 200, "{launched}");
+            assert_eq!(item_state(&launched["view"], "AssessRefund"), "Active");
+            let effects = launched["effects"].as_array().unwrap();
             assert!(
-                effects
-                    .iter()
-                    .any(|effect| effect["kind"] == "launchTask" && effect["planItem"] == "AssessRefund"),
+                effects.iter().any(|effect| effect["kind"] == "launchTask"
+                    && effect["planItem"] == "AssessRefund"
+                    && effect["processRef"]
+                        .as_str()
+                        .is_some_and(|reference| reference.ends_with("raiseRefund"))),
                 "{effects:?}"
             );
+            // An automated task is the Workflow's: no session completes it.
+            let manual = parse(
+                &json::apply(
+                    CASE,
+                    launched["snapshot"].as_str().unwrap(),
+                    &command("c-manual", agent(), "AssessRefund", "complete"),
+                    NOW,
+                )
+                .unwrap(),
+            );
+            assert_eq!(manual["outcome"]["status"], 409, "{manual}");
             // Every appended row carries the acting session.
             let history = next["view"]["history"].as_array().unwrap();
             assert!(history.iter().all(|row| row["actor"].is_string()), "{history:?}");
         }
     }
     // A Workflow replay of the same step reproduces the same snapshot.
-    let replay = started();
-    assert_eq!(replay["snapshot"], result["snapshot"]);
+    let replay = self::started();
+    assert_eq!(replay["snapshot"], started["snapshot"]);
     // Repeating the completion is the engine's conflict.
     let repeat = parse(
         &json::apply(CASE, &snapshot, &command("c9", agent(), "ReviewTicket", "complete"), NOW)
@@ -185,12 +239,13 @@ fn the_cedar_gate_refuses_what_the_policy_does_not_grant() {
 
 #[test]
 fn a_claim_held_by_another_session_is_a_conflict() {
-    let result = started();
+    let result = activated();
     let snapshot = result["snapshot"].as_str().unwrap();
     let claimed = parse(
         &json::apply(CASE, snapshot, &command("c1", agent(), "ReviewTicket", "claim"), NOW)
             .unwrap(),
     );
+    assert_eq!(claimed["outcome"]["status"], 200, "{claimed}");
     let other = json!({
         "actor": "user:00000000-0000-4000-8000-00000000000c",
         "userId": "00000000-0000-4000-8000-00000000000c",

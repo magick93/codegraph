@@ -1,0 +1,139 @@
+/// The earliest armed timer deadline the System principal may fire.
+pub fn next_due(case: &str, snapshot: &str) -> Result<Option<String>, String> {
+    let snapshot = parse_snapshot(snapshot)?;
+    let (engine, _) = engine_for(case, &snapshot.version)?;
+    Ok(engine
+        .timer_deadlines(&snapshot.instance)
+        .into_iter()
+        .filter(|(id, _)| timer_permitted(case, &snapshot.instance, id))
+        .map(|(_, due)| due)
+        .min()
+        .map(|due| due.to_rfc3339()))
+}
+
+fn timer_permitted(case: &str, instance: &CaseInstance, id: &PlanItemInstanceId) -> bool {
+    instance.plan_items.get(id).is_some_and(|plan_item| {
+        authz::authorize_system(SystemAction::TimerFired, case, &plan_item.definition_id.0).is_ok()
+    })
+}
+
+/// Fire every due timer the System principal may fire.
+pub fn fire_timers(case: &str, snapshot: &str, now: &str) -> Result<CoreResult, String> {
+    let at = parse_time(now)?;
+    let mut snapshot = parse_snapshot(snapshot)?;
+    let (engine, launches) = engine_for(case, &snapshot.version)?;
+    let from = snapshot.instance.history().len();
+    let mut fired = 0;
+    while fired < MAX_FIRES_PER_CALL {
+        let Some((id, _)) = engine
+            .due_timers(&snapshot.instance, at)
+            .into_iter()
+            .find(|(id, _)| timer_permitted(case, &snapshot.instance, id))
+        else {
+            break;
+        };
+        let mut instance = snapshot.instance.clone();
+        let mut ids = allocator(&instance);
+        let before = instance.history().len();
+        if let Err(error) =
+            engine.apply_with_allocator(&mut instance, CaseAction::TimerFired(id), at, &mut ids)
+        {
+            return finish(case, snapshot, from, &launches, engine_refusal(&error));
+        }
+        snapshot.instance = instance;
+        snapshot.stamps.push(Stamp {
+            from: before as u64,
+            actor: SYSTEM_TIMER_ACTOR.to_string(),
+            action: "timer_fired".to_string(),
+        });
+        fired += 1;
+    }
+    finish(case, snapshot, from, &launches, Outcome::ok())
+}
+
+/// Settles an automated task — the W4 slice (issue #932).
+pub fn settle(case: &str) -> Result<CoreResult, String> {
+    Err(format!(
+        "case `{case}`: settling automated tasks on Cloudflare Workflows is not wired yet (#932)"
+    ))
+}
+
+fn case_verb(verb: &str) -> Option<CaseVerb> {
+    Some(match verb {
+        "start_case" => CaseVerb::StartCase,
+        "read" => CaseVerb::ReadCase,
+        "history" => CaseVerb::ReadHistory,
+        "plan" => CaseVerb::Plan,
+        other => return verb_of(other),
+    })
+}
+
+/// The case facts of a view the cases worker holds (the Workflow's last
+/// result or the projection): its case file, and every capability `actor`
+/// exercised in the instance — the in-host `CaseFacts::of_instance` rule
+/// over the view's stamped history.
+fn facts_of_view(case: &str, view: &Value, actor: &str) -> CaseFacts {
+    let case_file = view
+        .get("caseFile")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let id = item.get("definitionId")?.as_str()?;
+            let value = item.get("value").filter(|value| !value.is_null())?;
+            Some((id.to_string(), value.clone()))
+        })
+        .collect();
+    let mut completed = std::collections::BTreeSet::new();
+    let rows = view.get("history").and_then(Value::as_array).into_iter().flatten();
+    for row in rows.filter(|row| row.get("actor").and_then(Value::as_str) == Some(actor)) {
+        let detail = row.get("detail").unwrap_or(&Value::Null);
+        if detail.get("CaseStarted").is_some() {
+            if let Some(requires) = authz::case_spec(case).and_then(|spec| spec.requires) {
+                completed.insert(requires.to_string());
+            }
+            continue;
+        }
+        let definition = detail
+            .pointer("/PlanItemCompleted/definition")
+            .and_then(Value::as_str);
+        if let Some(spec) = definition.and_then(|item| authz::item_spec(case, item)) {
+            completed.extend(spec.acts_with.iter().map(|capability| capability.to_string()));
+        }
+    }
+    CaseFacts {
+        case_file,
+        completed,
+    }
+}
+
+/// The Cedar case gate. `view` is the instance the verb acts on; a start
+/// has none, and its facts are the seed it carries.
+///
+/// On the edge an API key is its own principal (there is no key-owner
+/// lookup): separation of duties compares stamped actors.
+pub fn authorize(
+    case: &str,
+    verb: &str,
+    item: Option<&str>,
+    principal: &Principal,
+    view: Option<&Value>,
+    seed: Option<&BTreeMap<String, Value>>,
+) -> Outcome {
+    let Some(mut verb) = case_verb(verb) else {
+        return Outcome::error(404, "NOT_FOUND", format!("unknown case verb `{verb}`"));
+    };
+    // A case-file write carries no plan item: the in-host case-file route is
+    // gated by the case's start authorization over the instance.
+    if verb == CaseVerb::Plan && item.is_none() {
+        verb = CaseVerb::StartCase;
+    }
+    let facts = match view {
+        Some(view) => facts_of_view(case, view, &principal.actor),
+        None => CaseFacts::of_case_file(seed.cloned().unwrap_or_default()),
+    };
+    match authz::authorize(verb, case, item, &principal.session(), &facts) {
+        Ok(()) => Outcome::ok(),
+        Err(error) => Outcome::app(error),
+    }
+}

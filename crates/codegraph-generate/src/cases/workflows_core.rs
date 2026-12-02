@@ -66,7 +66,11 @@ pub fn emissions(entries: &[CaseEntry]) -> Result<Vec<Emission>, Error> {
                 event: event.name.clone(),
             });
         }
-        for item in node.plan_items.iter().filter(|item| item.kind == "milestone") {
+        for item in node
+            .plan_items
+            .iter()
+            .filter(|item| item.kind == "milestone")
+        {
             for event in &item.emits {
                 emissions.push(Emission {
                     case: entry.name.clone(),
