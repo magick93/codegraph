@@ -1,0 +1,30 @@
+package catalog
+
+/// A product colour.
+enum Color {
+    Red as "red" = 0
+    Green as "green" = 1
+    Blue as "blue" = 2
+}
+
+/// A product size (never a set element).
+enum Size {
+    Small as "small" = 0
+    Large as "large" = 1
+}
+
+/// A stock-keeping category.
+class CategoryType {
+    String label
+}
+
+/// A catalog product carrying each collection kind.
+class ProductType {
+    String name
+    String[] tags { set }
+    String[] aliases { unique }
+    String[] notes
+    Color[] palette { set }
+    Size[] sizes
+    refers CategoryType[] categories { set }
+}
