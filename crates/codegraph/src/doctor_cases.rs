@@ -14,6 +14,13 @@
 //! text cannot drift. The `doctor_events` pattern: a scoped worker thread
 //! with its own current-thread runtime keeps `cmd_doctor` synchronous.
 //!
+//! The decision-task bindings ride the same pass (issue #934, the edge's
+//! "decision-task support"): a decision binds from the case models alone —
+//! its gathered `.dmn` model and case-file inputs/outputs — so doctor runs
+//! the run path's own `case_decision_refusals` and prints its text as
+//! `FAIL case executor — …`. Service tasks bind to generated routes, which
+//! need the schema graph doctor does not hold: they stay run-path-only.
+//!
 //! Presence-gated: silent unless a `.ddd` design owns a case.
 
 use std::path::PathBuf;
@@ -48,7 +55,7 @@ pub fn case_deployment_diagnostics(
         ) {
             Ok(refusals) => refusals
                 .into_iter()
-                .map(|message| format!("FAIL case deployment — {message}"))
+                .map(|(check, message)| format!("FAIL {check} — {message}"))
                 .collect(),
             Err(reason) => vec![format!(
                 "INFO case deployment — analysis skipped ({reason})"
@@ -98,7 +105,7 @@ fn analyze(
     workers_topology: bool,
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
     workflows_preview: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<(&'static str, String)>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -121,14 +128,29 @@ fn analyze(
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        codegraph_generate::cases::case_deployment_refusals(
-            backend.querier(),
-            workers_topology,
-            database_target,
-            workflows_preview,
-        )
-        .await
-        .map_err(|e| e.to_string())
+        let mut refusals: Vec<(&'static str, String)> =
+            codegraph_generate::cases::case_deployment_refusals(
+                backend.querier(),
+                workers_topology,
+                database_target,
+                workflows_preview,
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|message| ("case deployment", message))
+            .collect();
+        let models = backend
+            .querier()
+            .get_case_models()
+            .await
+            .map_err(|e| e.to_string())?;
+        refusals.extend(
+            codegraph_generate::cases::executor::case_decision_refusals(&models)
+                .into_iter()
+                .map(|message| ("case executor", message)),
+        );
+        Ok(refusals)
     })
 }
 

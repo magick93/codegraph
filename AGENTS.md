@@ -4295,6 +4295,22 @@ The edge target for cases. It replaces the Durable Objects plan.
       way they mock automated tasks, so `npm test` needs no database.
     - CF-Queues transport for emissions is not implemented.
 
+- **W7c (#934): doctor parity for the Workflows predicates.**
+  - **Mapping and case store.** #921 already covered both: doctor runs the
+    run path's `case_deployment_refusals`, whose projection carries the
+    Workflows mapping refusal, the superseded Durable Objects one and the
+    `caseStore ∈ {postgres, d1}` refusal.
+  - **Decision-task support** joins it. A decision binds from the case
+    models alone: its gathered `.dmn` model and its case-file
+    inputs/outputs. So `executor::case_decision_refusals` runs the SAME
+    `plan_decision` over the scratch doctor graph, and doctor prints the
+    run path's own text as `FAIL case executor — …`.
+  - **Service-task bindings stay run-path-only.** They resolve generated
+    routes, which need the schema graph doctor does not hold.
+  - **Gate.** `cases::executor::tests::decision_refusals_match_the_run_path`
+    holds that the doctor list equals the run path's refusals, text
+    included.
+
 **Gates.**
 - `cargo test -p codegraph-generate --lib -- cases::deploy`
 - `cargo test -p codegraph-generate --lib -- cases::workflows`
