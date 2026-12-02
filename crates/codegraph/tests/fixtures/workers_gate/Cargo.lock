@@ -16,6 +16,7 @@ checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
  "const-random",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "version_check",
@@ -697,6 +698,7 @@ dependencies = [
  "futures",
  "heck",
  "pathdiff",
+ "phero-backend-cmmn",
  "phero-expr",
  "phero-ifml",
  "phero-ir",
@@ -1018,20 +1020,19 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 [[package]]
 name = "dsntk-common"
 version = "0.3.0-dev"
-source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=b926458c089085fb59e9178d549f27a8119e45ff#b926458c089085fb59e9178d549f27a8119e45ff"
+source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=a7352b92aa3002f60d0feffe68d5814998c23b54#a7352b92aa3002f60d0feffe68d5814998c23b54"
 dependencies = [
  "dsntk-macros",
  "serde",
  "uriparse",
  "url",
  "urlencoding",
- "uuid",
 ]
 
 [[package]]
 name = "dsntk-feel"
 version = "0.3.0-dev"
-source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=b926458c089085fb59e9178d549f27a8119e45ff#b926458c089085fb59e9178d549f27a8119e45ff"
+source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=a7352b92aa3002f60d0feffe68d5814998c23b54#a7352b92aa3002f60d0feffe68d5814998c23b54"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1047,7 +1048,7 @@ dependencies = [
 [[package]]
 name = "dsntk-feel-grammar"
 version = "0.3.0-dev"
-source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=b926458c089085fb59e9178d549f27a8119e45ff#b926458c089085fb59e9178d549f27a8119e45ff"
+source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=a7352b92aa3002f60d0feffe68d5814998c23b54#a7352b92aa3002f60d0feffe68d5814998c23b54"
 dependencies = [
  "convert_case",
  "regex",
@@ -1056,17 +1057,19 @@ dependencies = [
 [[package]]
 name = "dsntk-feel-number"
 version = "0.3.0-dev"
-source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=b926458c089085fb59e9178d549f27a8119e45ff#b926458c089085fb59e9178d549f27a8119e45ff"
+source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=a7352b92aa3002f60d0feffe68d5814998c23b54#a7352b92aa3002f60d0feffe68d5814998c23b54"
 dependencies = [
  "dfp-number-sys",
  "dsntk-common",
  "dsntk-macros",
+ "num-bigint 0.4.8",
+ "num-traits",
 ]
 
 [[package]]
 name = "dsntk-feel-parser"
 version = "0.3.0-dev"
-source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=b926458c089085fb59e9178d549f27a8119e45ff#b926458c089085fb59e9178d549f27a8119e45ff"
+source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=a7352b92aa3002f60d0feffe68d5814998c23b54#a7352b92aa3002f60d0feffe68d5814998c23b54"
 dependencies = [
  "antex",
  "dsntk-common",
@@ -1078,7 +1081,7 @@ dependencies = [
 [[package]]
 name = "dsntk-feel-temporal"
 version = "0.3.0-dev"
-source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=b926458c089085fb59e9178d549f27a8119e45ff#b926458c089085fb59e9178d549f27a8119e45ff"
+source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=a7352b92aa3002f60d0feffe68d5814998c23b54#a7352b92aa3002f60d0feffe68d5814998c23b54"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1091,7 +1094,7 @@ dependencies = [
 [[package]]
 name = "dsntk-macros"
 version = "0.3.0-dev"
-source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=b926458c089085fb59e9178d549f27a8119e45ff#b926458c089085fb59e9178d549f27a8119e45ff"
+source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=a7352b92aa3002f60d0feffe68d5814998c23b54#a7352b92aa3002f60d0feffe68d5814998c23b54"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1101,7 +1104,7 @@ dependencies = [
 [[package]]
 name = "dsntk-recognizer"
 version = "0.3.0-dev"
-source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=b926458c089085fb59e9178d549f27a8119e45ff#b926458c089085fb59e9178d549f27a8119e45ff"
+source = "git+https://github.com/yestechgroup/dsntk-rs.git?rev=a7352b92aa3002f60d0feffe68d5814998c23b54#a7352b92aa3002f60d0feffe68d5814998c23b54"
 dependencies = [
  "dsntk-common",
  "dsntk-macros",
@@ -2336,7 +2339,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "phero-backend-cedar"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "anyhow",
  "phero-backend-common",
@@ -2348,7 +2351,7 @@ dependencies = [
 [[package]]
 name = "phero-backend-cmmn"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "phero-expr",
  "phero-ir",
@@ -2360,7 +2363,7 @@ dependencies = [
 [[package]]
 name = "phero-backend-common"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -2369,12 +2372,12 @@ dependencies = [
 [[package]]
 name = "phero-dates"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 
 [[package]]
 name = "phero-diagnostics"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "phero-parser",
  "serde",
@@ -2383,7 +2386,7 @@ dependencies = [
 [[package]]
 name = "phero-driver"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "anyhow",
  "ariadne 0.6.0",
@@ -2414,7 +2417,7 @@ dependencies = [
 [[package]]
 name = "phero-evidence"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "serde",
  "serde_json",
@@ -2424,7 +2427,7 @@ dependencies = [
 [[package]]
 name = "phero-expr"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "chumsky",
  "logos",
@@ -2440,7 +2443,7 @@ dependencies = [
 [[package]]
 name = "phero-ifml"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "chumsky",
  "logos",
@@ -2455,7 +2458,7 @@ dependencies = [
 [[package]]
 name = "phero-ir"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "serde",
  "serde_json",
@@ -2465,7 +2468,7 @@ dependencies = [
 [[package]]
 name = "phero-parser"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "chumsky",
  "serde",
@@ -2475,7 +2478,7 @@ dependencies = [
 [[package]]
 name = "phero-rune-model"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "serde",
  "serde_json",
@@ -2485,7 +2488,7 @@ dependencies = [
 [[package]]
 name = "phero-rune-resolve"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "phero-diagnostics",
  "phero-rune-model",
@@ -2498,12 +2501,12 @@ dependencies = [
 [[package]]
 name = "phero-strings"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 
 [[package]]
 name = "phero-syntax"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "chumsky",
  "logos",
@@ -2515,7 +2518,7 @@ dependencies = [
 [[package]]
 name = "phero-verify"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "creusot-std",
 ]
@@ -2523,7 +2526,7 @@ dependencies = [
 [[package]]
 name = "phero-vocab"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "anyhow",
  "phero-ir",
@@ -3201,7 +3204,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "sigil-diag"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "phero-diagnostics",
  "phero-parser",
@@ -3211,7 +3214,7 @@ dependencies = [
 [[package]]
 name = "sigil-syntax"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=04dad982e767f42519e7c53648cd6f829994c583#04dad982e767f42519e7c53648cd6f829994c583"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
 dependencies = [
  "phero-diagnostics",
  "phero-rune-model",
@@ -3381,7 +3384,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

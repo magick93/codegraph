@@ -46,11 +46,11 @@ use std::process::Command;
 use test_framework::postgres::{GateDb, resolve_base_target};
 
 /// Lockstep with `templates/scaffold/cargo_toml.tera` (and the compile pin).
-const CMMN_REV: &str = "1abaa95e97797bfbb85ccf5dc0f284e78447009b";
+const CMMN_REV: &str = "30245e085bfbf21959272fe696d2f7fe7e445846";
 /// Lockstep with the emitted `cedar-policy` pin (issue #877; the compile
 /// pin's `the_emitted_cedar_pin_is_the_tested_one` holds the template).
 const CEDAR_REQ: &str = "~4.15";
-const PHERO_REV: &str = "04dad982e767f42519e7c53648cd6f829994c583";
+const PHERO_REV: &str = "b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f";
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")
