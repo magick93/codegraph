@@ -195,6 +195,18 @@ pub fn render_workflows_plane(
     };
     let mut files = vec![
         file(worker.join("package.json"), render("package_json")?),
+        file(worker.join(".npmrc"), render("npmrc")?),
+        file(worker.join("vitest.config.ts"), render("vitest_config")?),
+        file(worker.join("test/tsconfig.json"), render("test_tsconfig")?),
+        file(worker.join("test/setup.ts"), render("test_setup")?),
+        file(
+            worker.join("test/scenario_runtime.ts"),
+            render("scenario_runtime")?,
+        ),
+        file(
+            worker.join(SCENARIOS_SPEC_FILE),
+            scenarios_spec(tera, project, &cases, entries)?,
+        ),
         file(worker.join("tsconfig.json"), render("tsconfig")?),
         file(worker.join("wrangler.jsonc"), render("wrangler")?),
         file(src.join("index.ts"), render("index")?),
@@ -255,6 +267,65 @@ pub fn render_workflows_plane(
     Ok(files)
 }
 
+/// The scenario specs, relative to the cases worker (issue #933).
+pub const SCENARIOS_SPEC_FILE: &str = "test/scenarios.spec.ts";
+
+/// Render the cases worker's scenario specs: the C8 witnesses
+/// (`cases::scenarios`) of every case version, as data the generated
+/// `test/scenario_runtime.ts` drives against the version's Workflow.
+pub fn scenarios_spec(
+    tera: &tera::Tera,
+    project: &ProjectConfig,
+    cases: &[WorkflowCase],
+    entries: &[CaseEntry],
+) -> Result<String, Error> {
+    let mut derived = Vec::new();
+    for entry in entries {
+        let scenarios = super::scenarios::case_scenarios(&entry.name, &entry.definition_json)?;
+        for reason in &scenarios.skipped {
+            eprintln!(
+                "Warning: case scenarios — `{}`: {reason}; the scenario is not emitted",
+                entry.name
+            );
+        }
+        derived.push(scenarios);
+    }
+    let derived = super::scenarios::finalize(&derived);
+    // Serialized straight from the witness types: the step JSON keeps the
+    // in-host field order.
+    fn encode(value: &impl serde::Serialize) -> Result<String, Error> {
+        serde_json::to_string(value)
+            .map_err(|error| Error::Config(format!("case scenarios: {error}")))
+    }
+    let mut specs = Vec::new();
+    for (case, scenarios) in cases.iter().zip(&derived) {
+        let mut tests = Vec::new();
+        for test in &scenarios.tests {
+            tests.push(serde_json::json!({
+                "name": test.name,
+                "doc": test.doc,
+                "steps_json": encode(&test.steps)?,
+            }));
+        }
+        specs.push(serde_json::json!({
+            "name": case.name,
+            "binding": case.binding,
+            "const_name": case.const_name,
+            "file_stem": case.file_stem,
+            "stages_const": scenarios.stages_const,
+            "stages_json": encode(&scenarios.stages)?,
+            "skipped": scenarios.skipped,
+            "tests": tests,
+        }));
+    }
+    render_template_with_project(
+        tera,
+        "cases/workflows/scenarios_spec.tera",
+        &serde_json::json!({ "cases": specs }),
+        project,
+    )
+}
+
 fn file(path: PathBuf, content: String) -> GeneratedFile {
     GeneratedFile { path, content }
 }
@@ -267,12 +338,17 @@ mod tests {
         crate::template_engine::create_tera_with_overrides(&[]).unwrap()
     }
 
+    const SUPPORT_CASE: &str =
+        include_str!("../../../codegraph/tests/fixtures/case_runtime/support.case.json");
+    const LENDING_CASE: &str =
+        include_str!("../../../codegraph/tests/fixtures/case_runtime/lending.case.json");
+
     fn entries() -> Vec<CaseEntry> {
         vec![
             CaseEntry {
                 domain: "support".into(),
                 name: "RefundDesk".into(),
-                definition_json: "{\"id\":\"RefundDesk\"}".into(),
+                definition_json: SUPPORT_CASE.trim().into(),
                 version: "0123abcd89ef4567".into(),
                 release: None,
                 case_def_json: String::new(),
@@ -281,7 +357,7 @@ mod tests {
             CaseEntry {
                 domain: "lending".into(),
                 name: "CommercialLoan".into(),
-                definition_json: "{\"id\":\"CommercialLoan\"}".into(),
+                definition_json: LENDING_CASE.trim().into(),
                 version: "fedcba9876543210".into(),
                 release: None,
                 case_def_json: String::new(),
@@ -388,8 +464,87 @@ mod tests {
                 &files,
                 "out/workers/cases/src/definitions/refund_desk_0123abcd.json"
             ),
-            "{\"id\":\"RefundDesk\"}\n"
+            format!("{}\n", SUPPORT_CASE.trim())
         );
+    }
+
+    /// Issue #933 slice 2: the C8 witnesses re-emitted as vitest specs, one
+    /// `describe` per case version, each test's steps verbatim.
+    #[test]
+    fn scenario_specs_carry_the_c8_witnesses_verbatim() {
+        let files = render();
+        let spec = content(&files, "out/workers/cases/test/scenarios.spec.ts");
+        let derived = crate::cases::scenarios::finalize(&[
+            crate::cases::scenarios::case_scenarios("RefundDesk", SUPPORT_CASE).unwrap(),
+            crate::cases::scenarios::case_scenarios("CommercialLoan", LENDING_CASE).unwrap(),
+        ]);
+        let mut declared = 0;
+        for (scenarios, binding) in derived
+            .iter()
+            .zip(["CASE_REFUND_DESK_0123ABCD", "CASE_COMMERCIAL_LOAN_FEDCBA98"])
+        {
+            assert!(spec.contains(&format!("describe(\"{}\"", scenarios.case)));
+            for test in &scenarios.tests {
+                declared += 1;
+                let steps = serde_json::to_string(&test.steps).unwrap();
+                assert!(
+                    spec.contains(&format!("it(\"{}\"", test.name)),
+                    "missing scenario {}",
+                    test.name
+                );
+                assert!(spec.contains(&format!("await run(\"{binding}\", ")));
+                assert!(spec.contains(&steps), "{} steps not verbatim", test.name);
+            }
+        }
+        assert!(declared > 0);
+        assert_eq!(spec.matches("\n  it(\"").count(), declared);
+        assert!(spec.contains(
+            "import { REFUND_DESK_0123ABCD } from \"../src/workflows/refund_desk_0123abcd\";"
+        ));
+        for reason in derived.iter().flat_map(|case| &case.skipped) {
+            assert!(spec.contains(&format!("// - {reason}")));
+        }
+    }
+
+    #[test]
+    fn the_scenario_runner_is_the_pinned_vitest_plugin_over_the_worker() {
+        let files = render_with(D1_PROJECTION);
+        let package: serde_json::Value =
+            serde_json::from_str(content(&files, "out/workers/cases/package.json")).unwrap();
+        let dev = &package["devDependencies"];
+        assert_eq!(dev["@cloudflare/vitest-plugin"], "1.8.2");
+        assert_eq!(dev["vitest"], "5.1.0");
+        assert_eq!(dev["vite"], "8.3.8");
+        assert_eq!(package["scripts"]["test"], "vitest run");
+        assert!(content(&files, "out/workers/cases/.npmrc").contains("legacy-peer-deps=true"));
+        let config = content(&files, "out/workers/cases/vitest.config.ts");
+        assert!(config.contains("configPath: \"./wrangler.jsonc\""));
+        assert!(
+            config.contains("CASE_SCENARIO_MIGRATIONS: await readD1Migrations(\"./migrations\")")
+        );
+        assert!(config.contains("setupFiles: [\"./test/setup.ts\"]"));
+        let setup = content(&files, "out/workers/cases/test/setup.ts");
+        assert!(setup.contains("await applyD1Migrations(bindings.CASES_DB"));
+        let runtime = content(&files, "out/workers/cases/test/scenario_runtime.ts");
+        assert!(runtime.contains("waitForStepResult({ name: `apply:${sequence}:${commandId}` })"));
+        assert!(runtime.contains("mockStepResult({ name: `decide:${item.id}` }"));
+        assert!(runtime.contains("role: \"api_key\""));
+        // The postgres store points the runner at the app's own band.
+        let postgres = render_with(POSTGRES_PROJECTION);
+        assert!(
+            !content(&postgres, "out/workers/cases/vitest.config.ts")
+                .contains("readD1Migrations(\"./migrations\")")
+        );
+        assert!(content(&postgres, "out/workers/cases/test/setup.ts").contains("export {};"));
+    }
+
+    /// Every automated task's stubbed domain worker is a binding the
+    /// worker declares (issue #933): the runner stubs exactly them.
+    #[test]
+    fn the_runner_stubs_every_domain_worker_binding() {
+        let files = render();
+        let config = content(&files, "out/workers/cases/vitest.config.ts");
+        assert!(config.contains("DESK_WORKER: () => new Response(null, { status: 503 }),"));
     }
 
     #[test]

@@ -1,0 +1,50 @@
+
+/// The plan items `CompleteCase` names as blockers right now (issue #933):
+/// the in-host scenario probe — `CompleteCase` is applied to a copy, never
+/// to the snapshot.
+pub fn blockers(case: &str, snapshot: &str) -> Result<Vec<String>, String> {
+    let snapshot = parse_snapshot(snapshot)?;
+    let (engine, _) = engine_for(case, &snapshot.version)?;
+    let mut probe = snapshot.instance.clone();
+    let mut ids = allocator(&probe);
+    let names: BTreeMap<String, String> = probe
+        .plan_items
+        .values()
+        .map(|plan_item| (plan_item.id.0.clone(), plan_item.definition_id.0.clone()))
+        .collect();
+    let at: DateTime<Utc> = probe.history().last().map(|event| event.timestamp).unwrap_or_default();
+    Ok(
+        match engine.apply_with_allocator(&mut probe, CaseAction::CompleteCase, at, &mut ids) {
+            Ok(_) => Vec::new(),
+            Err(error) => {
+                let text = format!("{error:?}");
+                names
+                    .iter()
+                    .filter(|(id, _)| text.contains(id.as_str()))
+                    .map(|(_, name)| name.clone())
+                    .collect()
+            }
+        },
+    )
+}
+
+/// The discretionary items offered for planning now (issue #933): the
+/// discretionary id, the plan item definition it instantiates, and the
+/// context it plans into.
+pub fn planning_options(case: &str, snapshot: &str) -> Result<Vec<Value>, String> {
+    let snapshot = parse_snapshot(snapshot)?;
+    let (engine, _) = engine_for(case, &snapshot.version)?;
+    let options = engine
+        .planning_options(&snapshot.instance)
+        .map_err(|error| error.to_string())?;
+    Ok(options
+        .into_iter()
+        .map(|option| {
+            json!({
+                "item": option.item.0,
+                "definition": option.definition.0,
+                "context": option.context.0,
+            })
+        })
+        .collect())
+}

@@ -100,6 +100,16 @@ pub mod json {
         Ok(engine::next_due(case, snapshot)?.unwrap_or_default())
     }
 
+    /// `CaseCore.blockers` (issue #933): the plan items `CompleteCase` names.
+    pub fn blockers(case: &str, snapshot: &str) -> Result<String, String> {
+        serde_json::to_string(&engine::blockers(case, snapshot)?).map_err(|error| error.to_string())
+    }
+
+    /// `CaseCore.planningOptions` (issue #933).
+    pub fn planning_options(case: &str, snapshot: &str) -> Result<String, String> {
+        serde_json::to_string(&engine::planning_options(case, snapshot)?).map_err(|error| error.to_string())
+    }
+
     /// `CaseCore.authorize`: `item`, `view` and `seed` are empty for none.
     pub fn authorize(
         case: &str,
@@ -196,6 +206,16 @@ mod exports {
     #[wasm_bindgen(js_name = nextDue)]
     pub fn next_due(case: &str, snapshot: &str) -> Result<String, JsError> {
         js(crate::json::next_due(case, snapshot))
+    }
+
+    #[wasm_bindgen]
+    pub fn blockers(case: &str, snapshot: &str) -> Result<String, JsError> {
+        js(crate::json::blockers(case, snapshot))
+    }
+
+    #[wasm_bindgen(js_name = planningOptions)]
+    pub fn planning_options(case: &str, snapshot: &str) -> Result<String, JsError> {
+        js(crate::json::planning_options(case, snapshot))
     }
 
     #[wasm_bindgen]

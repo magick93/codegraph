@@ -169,6 +169,10 @@ export interface CaseCore {
   fireTimers(definition: CaseDefinitionRef, snapshot: string, now: string): CoreResult;
   /** The earliest armed timer deadline (ISO 8601), or `null`. */
   nextDue(definition: CaseDefinitionRef, snapshot: string): string | null;
+  /** The plan items `CompleteCase` names as blockers now (a probe; issue #933). */
+  blockers(definition: CaseDefinitionRef, snapshot: string): string[];
+  /** The discretionary items offered for planning now (a probe; issue #933). */
+  planningOptions(definition: CaseDefinitionRef, snapshot: string): PlanningOption[];
   /**
    * Cedar: may `principal` perform `verb` (on `item`) over `view`? A start
    * has no view; its facts are the case file it seeds (`seed`).
@@ -181,6 +185,16 @@ export interface CaseCore {
     view: CaseView | null,
     seed?: Record<string, unknown>,
   ): Decision;
+}
+
+/** One discretionary item offered for planning. */
+export interface PlanningOption {
+  /** The discretionary item id. */
+  item: string;
+  /** The plan item definition planning instantiates (the `plan` command's item). */
+  definition: string;
+  /** The plan item instance it plans into. */
+  context: string;
 }
 
 /** The states after which an instance accepts no further commands. */

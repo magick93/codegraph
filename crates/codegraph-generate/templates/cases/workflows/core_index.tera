@@ -16,6 +16,7 @@ import type {
   CoreResult,
   Decision,
   OperationResponse,
+  PlanningOption,
   Principal,
   TaskPlan,
   TaskSettlement,
@@ -105,6 +106,16 @@ class WasmCore implements CaseCore {
     ready("nextDue");
     const due = wasm.nextDue(definition.name, snapshot);
     return due === "" ? null : due;
+  }
+
+  blockers(definition: CaseDefinitionRef, snapshot: string): string[] {
+    ready("blockers");
+    return JSON.parse(wasm.blockers(definition.name, snapshot)) as string[];
+  }
+
+  planningOptions(definition: CaseDefinitionRef, snapshot: string): PlanningOption[] {
+    ready("planningOptions");
+    return JSON.parse(wasm.planningOptions(definition.name, snapshot)) as PlanningOption[];
   }
 
   authorize(

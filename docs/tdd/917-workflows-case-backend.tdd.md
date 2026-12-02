@@ -285,3 +285,40 @@ and the `tsc --strict` typecheck of the D1 run and the Postgres renderer.
 **Teeth.** Removing the call's `idempotency-key` header fails the drive ("the call carries
 the task's idempotency key"). The apply-step authorize cannot be reached past the API's
 fast-fail gate over HTTP, so it stays unit-pinned by the run-loop pin.
+
+## W6 (#933), slice 2: generated scenario specs
+
+**Red.** No edge app shipped scenario tests: the C8 witnesses ran only
+in-host, so a case-logic divergence between the in-host runtime and the
+Workflow loop (snapshots, step keys, the apply-step gate) had no test.
+
+**Feasibility (recorded).**
+- `@cloudflare/vitest-pool-workers` is deprecated; its successor is
+  `@cloudflare/vitest-plugin` (a Vite plugin: `cloudflareTest({ wrangler, miniflare })`).
+- Pins at least two weeks old: plugin `1.8.2`, `vitest 5.1.0`, `vite 8.3.8`.
+- npm 10.9 crashes resolving vitest's optional peers ("Cannot read
+  properties of null (reading 'edgesOut')"), even in an empty project.
+  `legacy-peer-deps=true` installs cleanly, and `vite` is then a direct
+  pin, because the peer is skipped.
+- The Workflows binding, the `CompiledWasm` import of the wasm-bindgen
+  output, D1 (`applyD1Migrations`) and `introspectWorkflowInstance` all work
+  in the pool without config changes. The Hyperdrive binding needs
+  `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` set to load at
+  all; the scenarios never use it.
+
+**Design.**
+- **Commands.** Sent with `instance.sendEvent`, the API's path rather than
+  `mockEvent`, so the apply-step authorize and `apply` run for every
+  scenario command.
+- **State.** The authoritative snapshot is read from step results,
+  following the run loop's own step names. The D1 projection holds no
+  snapshot, and the `blockers`/`planningOptions` probes need one.
+- **Principal and automated tasks.** Bypass API key; automated tasks settle
+  by fiat via `mockStepResult` on `prepare:`/`decide:`. Both mirror the
+  in-host drive, which bypasses the gate and completes tasks itself. The
+  real calls are slice 1's.
+
+**Green.** RefundDesk, 12/12 in about 5 s. The live gate runs the specs and
+holds the vitest JSON report to the spec's declared count.
+
+**Teeth.** Making the interpreter's `start` a no-op fails 9/12.

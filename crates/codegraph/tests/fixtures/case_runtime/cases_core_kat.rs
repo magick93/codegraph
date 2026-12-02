@@ -451,3 +451,34 @@ fn an_oversized_snapshot_is_refused_by_name() {
     let error = result.expect_err("an oversized snapshot is refused");
     assert!(error.contains("Workflows step budget"), "{error}");
 }
+
+/// The scenario probes (issue #933): the required items `CompleteCase`
+/// names, and the discretionary items offered — read off a snapshot, never
+/// changing it.
+#[test]
+fn the_probes_name_blockers_and_planning_options_without_changing_the_snapshot() {
+    let result = activated();
+    let snapshot = snapshot_of(&result).to_string();
+    let blockers: Vec<String> =
+        serde_json::from_str(&json::blockers(CASE, &snapshot).expect("blockers")).unwrap();
+    assert!(blockers.contains(&"AssessRefund".to_string()), "{blockers:?}");
+    assert!(!blockers.contains(&"RefundSettled".to_string()), "{blockers:?}");
+    let options: Vec<Value> =
+        serde_json::from_str(&json::planning_options(CASE, &snapshot).expect("options")).unwrap();
+    let approve = options
+        .iter()
+        .find(|option| option["item"] == "disc_ApproveRefund")
+        .expect("ApproveRefund is offered once Assessment is active");
+    assert_eq!(approve["definition"], "ApproveRefund");
+    assert_eq!(item_state(&result["view"], "Assessment"), "Active");
+    // Probing never moves the case.
+    let again: Vec<String> =
+        serde_json::from_str(&json::blockers(CASE, &snapshot).expect("blockers")).unwrap();
+    assert_eq!(blockers, again);
+    // Before Assessment is active nothing is offered.
+    let options: Vec<Value> = serde_json::from_str(
+        &json::planning_options(CASE, snapshot_of(&started())).expect("options"),
+    )
+    .unwrap();
+    assert!(options.is_empty(), "{options:?}");
+}
