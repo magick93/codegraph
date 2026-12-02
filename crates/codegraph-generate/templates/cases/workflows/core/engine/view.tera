@@ -84,6 +84,7 @@ fn emissions(case: &str, surface: &str, instance: &CaseInstance, from: usize) ->
                     "caseId": instance.id.0,
                     "sequence": record.sequence,
                     "milestone": milestone,
+                    "occurredAt": record.timestamp.to_rfc3339(),
                     "caseFile": case_file_values(instance),
                 },
             }));

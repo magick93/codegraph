@@ -38,6 +38,10 @@ pub const MAX_SNAPSHOT_BYTES: usize = 768 * 1024;
 /// The most timers one `fire_timers` call fires (repetition is the engine's).
 pub const MAX_FIRES_PER_CALL: usize = 16;
 
+/// The actor prefix of the events drain's System principal (issue #934):
+/// `system:event:<Aggregate>`, the in-host consumer's stamp.
+pub const SYSTEM_EVENT_ACTOR: &str = "system:event:";
+
 /// The actor a timer fire is stamped with.
 pub const SYSTEM_TIMER_ACTOR: &str = "system:timer";
 

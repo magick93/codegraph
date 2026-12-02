@@ -56,7 +56,7 @@ dependency_strategy = "path"
 case_workflows_preview = {preview}
 
 [profiles.edge.api]
-generators = ["ddl", "cornucopia_queries", "dto", "errors", "worker_scaffold"]
+generators = ["ddl", "cornucopia_queries", "dto", "errors", "command", "worker_scaffold"]
 output = "generated/"
 scripts.post_gen = []
 "#
@@ -259,6 +259,19 @@ fn every_locked_version_stays_a_workflow_class() {
     assert!(authz.contains("\"RefundDesk:"), "{authz}");
 }
 
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
 fn wrangler_build(worker: &Path) -> String {
     read(worker, "wrangler.jsonc")
 }
@@ -343,6 +356,46 @@ fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
     assert!(!output.join("migrations/024500_case_workflows.sql").exists());
     // No in-host Rust runtime.
     assert!(!output.join("src/cases/mod.rs").exists());
+    // Lifecycle + events on the edge (issue #934): the support worker's
+    // ticket saves and creates enqueue on the shared outbox, the cases
+    // worker drains it on its cron, and the queues ride their own band.
+    let commands: Vec<String> = walk(&output)
+        .into_iter()
+        .filter(|path| path.ends_with("command.rs"))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .filter(|source| source.contains("pgmq.send('case_runtime_events'"))
+        .collect();
+    assert_eq!(
+        commands.len(),
+        1,
+        "exactly the ticket command plane enqueues: {:?}",
+        walk(&output)
+            .into_iter()
+            .filter(|path| path.ends_with("command.rs"))
+            .collect::<Vec<_>>()
+    );
+    assert!(commands[0].contains("'created', true"), "{}", commands[0]);
+    assert!(
+        commands[0].contains("GenericClient::execute(\n            &tx,"),
+        "the enqueue rides the command transaction: {}",
+        commands[0]
+    );
+    assert!(worker.join("src/runtime/events.ts").is_file());
+    assert!(
+        wrangler.contains("\"crons\": [\"* * * * *\"]"),
+        "{wrangler}"
+    );
+    assert!(read(&worker, "src/index.ts").contains("async scheduled("));
+    let band = read(&output, "migrations/024600_case_workflows_events.sql");
+    assert!(
+        band.contains("SELECT pgmq.create('case_runtime_events');"),
+        "{band}"
+    );
+    // No `.evt` rides this run: the emission publishes to the fallback queue.
+    assert!(
+        band.contains("SELECT pgmq.create('case_emissions');"),
+        "{band}"
+    );
     // The gateway forwards `/api/v1/cases/*` to the cases worker.
     let gateway = read(&output, "workers/gateway/wrangler.toml");
     assert!(gateway.contains("binding = \"CASES\""), "{gateway}");
@@ -405,6 +458,34 @@ fn generated_postgres_projection_worker_typechecks() {
         &entries,
         "postgres",
         &[],
+        // An observed aggregate, a create start and an emission (issue
+        // #934): the events module typechecks over real tables.
+        &codegraph_generate::cases::events::CaseEventPlan {
+            triggers: vec![codegraph_generate::cases::events::AggregateTrigger {
+                aggregate: "TicketType".into(),
+                domain: "support".into(),
+                schema: "support".into(),
+                table: "ticket".into(),
+                features: vec![("refund_cents".into(), "refundCents".into())],
+                items: vec![codegraph_generate::cases::events::TriggerItem {
+                    case: "RefundDesk".into(),
+                    item: "ticket".into(),
+                }],
+            }],
+            starts: vec![codegraph_generate::cases::events::CaseStartTrigger {
+                case: "RefundDesk".into(),
+                item: "ticket".into(),
+                aggregate: "TicketType".into(),
+            }],
+            emissions: vec![codegraph_generate::cases::events::CaseEmission {
+                case: "RefundDesk".into(),
+                milestone: None,
+                event: "TicketResolved".into(),
+                version: None,
+                queues: vec![(Some("refunds".into()), "events_refunds".into())],
+            }],
+            ..Default::default()
+        },
         root.path(),
         &root.path().join("migrations"),
     )

@@ -333,12 +333,23 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             let gate = self
                 .edge_gate(tera, db, config, project, &versions, &edge_entries)
                 .await?;
+            // Lifecycle + events (issue #934, the edge leg of #876): the
+            // union over the deployed versions, the in-host rule.
+            let union = versions::versioned_models(&db.get_case_models().await?, &versions, false);
+            let events = events::plan_case_events_for(db, config, &union).await?;
+            if let Some(refusal) = events.refusals.first() {
+                return Err(Error::Config(format!("case events: {refusal}")));
+            }
+            for warning in &events.warnings {
+                eprintln!("warning: case events: {warning}");
+            }
             let mut files = workflows::render_workflows_plane(
                 tera,
                 project,
                 &edge_entries,
                 &hosting.case_store,
                 &workflows::operation_workers(project, config, &gate.executors),
+                &events,
                 &self.root_dir,
                 &self.migrations_dir,
             )?;

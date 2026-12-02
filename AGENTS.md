@@ -4222,6 +4222,70 @@ The edge target for cases. It replaces the Durable Objects plan.
       route has no edge twin yet.
     - Retiring a version, which is pruning its lock entry, stays manual.
 
+- **W7b (#934): lifecycle and events on the edge (the Workflows leg of
+  #876).** Transport: the pgmq outbox, drained by a cron. A Cloudflare
+  Queue send cannot join the command's transaction (the #543 R12 reason),
+  so the outbox stays in pgmq.
+  - **Producer: the domain workers.** Under the workers topology the
+    cornucopia command plane enqueues the same `case_runtime_events`
+    message as in-host, inside the write transaction:
+    - on update, for an aggregate a case holds by identity;
+    - on create (with `created: true`), for an aggregate a case
+      `start on`s.
+
+    The statement is `events::render_worker_trigger_block`. Its parameters
+    are bound, and it needs no `crate::cases` module in the worker.
+  - **Drain: the cases worker** (`src/runtime/events.ts`, the `scheduled`
+    handler, a `* * * * *` cron emitted only when an aggregate is observed).
+    It reads the queue over Hyperdrive and handles each message:
+    - **Create:** start every case that starts on the aggregate, as the
+      System principal (`system:event:<Aggregate>`). The seed is re-read
+      under the tenant's RLS bundle. The instance id is deterministic
+      (`startInstanceId`, the in-host FNV rule), so a re-delivery finds the
+      instance already there.
+    - **Update:** find the ACTIVE instances holding the aggregate through
+      the projection (`CaseProjection.holding`, both stores), and send each
+      a `caseFileRefresh` command.
+    - **Failure:** a message that can never succeed (unreadable, unobserved,
+      nil tenant, a pin no deployed version carries) is dead-lettered to
+      `case_runtime_events_dlq` at once. A transient failure is
+      dead-lettered once `read_ct` reaches `MAX_ATTEMPTS` (5).
+  - **Apply: inside the instance.** A `caseFileRefresh` re-reads the row in
+    its own step (`refresh:{seq}:{commandId}`) and applies it as a
+    `caseFileUpdate`.
+    - The core admits the System principal only through the generated
+      permits: `case_file_update` on by-identity items, `start_case` on the
+      start item. Every other verb is refused (403).
+    - An unchanged value is skipped. The row is the truth, so there is no
+      ledger or version marker: a stale or re-delivered message converges
+      on the current row.
+  - **Emissions.** A milestone's or the case's `emits` publish inside a
+    step (`emit:{name}`), after every projected engine result: the start,
+    each command or timer, and each settle. They go to the `.evt` channel
+    queues or `case_emissions`, in the in-host envelope (native or
+    CloudEvents). The core's emit payload gained `occurredAt`.
+  - **Schema.** `024600_case_workflows_events.sql`, emitted whatever the
+    projection store: the queues and `app_user` grants on the app's
+    Postgres.
+  - **Gates.**
+    - Unit: `cases::events::worker_trigger_tests`, plus the loop pin (the
+      `refresh:`/`emit:` steps, and the re-read before the apply).
+    - Node-free: `case_workflows_tests::a_workflows_hosting_emits_…`. The
+      ticket command plane carries both enqueues on `&tx`; the drain module,
+      the cron, the `scheduled` handler and the 024600 band are emitted.
+    - Ignored: the TS typecheck pins, where the Postgres pin renders a real
+      trigger, start and emission.
+    - The compile pin's KAT
+      `the_events_drain_writes_only_observed_items_and_skips_an_unchanged_row`.
+      Removing the skip fails it.
+  - **Recorded.**
+    - No compile pin covers the worker crate's cornucopia enqueue: the
+      worker gate's fixture carries no case. It is pinned by string only,
+      and mirrors the existing cornucopia `execute` calls.
+    - The drain's live leg is not covered (the live gate does not run the
+      cron).
+    - CF-Queues transport for emissions is not implemented.
+
 **Gates.**
 - `cargo test -p codegraph-generate --lib -- cases::deploy`
 - `cargo test -p codegraph-generate --lib -- cases::workflows`

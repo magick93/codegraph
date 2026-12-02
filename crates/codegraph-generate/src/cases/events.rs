@@ -620,6 +620,42 @@ pub fn render_trigger_block(aggregate: &str) -> String {
     )
 }
 
+/// The pre-rendered domain-worker enqueue (issue #934): the workers
+/// topology hosts cases on Cloudflare Workflows, whose cases worker drains
+/// the same `case_runtime_events` outbox. The worker's cornucopia
+/// transaction sends the aggregate's identity and tenant — bound
+/// parameters, never interpolated — and, for a create, the `created` flag
+/// (the start trigger). The worker crate carries no `crate::cases` module,
+/// so the statement is spelled here.
+pub fn render_worker_trigger_block(aggregate: &str, domain: &str, created: bool) -> String {
+    let literal = aggregate.replace('\\', "\\\\").replace('"', "\\\"");
+    let error = format!("{}Error", codegraph_naming::to_pascal_case(domain));
+    let (what, flag) = if created {
+        (
+            "start trigger (a case starts on this aggregate's creation)",
+            ", 'created', true",
+        )
+    } else {
+        (
+            "aggregate trigger (a case-file item holds this aggregate by identity)",
+            "",
+        )
+    };
+    format!(
+        "        // Case {what}, issue #934:\n\
+         \x20       // enqueued in THIS transaction (the outbox) for the cases worker's\n\
+         \x20       // drain, which re-reads the record inside the case's Workflow.\n\
+         \x20       cornucopia_queries::client::GenericClient::execute(\n\
+         \x20           &tx,\n\
+         \x20           \"SELECT pgmq.send('{CASE_EVENTS_QUEUE}', jsonb_build_object('aggregate', $1::text, \\\n\
+         \x20            'id', $2::uuid, 'tenant_id', $3::uuid{flag}))\",\n\
+         \x20           &[&\"{literal}\", &id, &organization_id],\n\
+         \x20       )\n\
+         \x20       .await\n\
+         \x20       .map_err(|e| {error}::from_repo_err(e))?;\n"
+    )
+}
+
 /// The pre-rendered CREATE-transaction start block (issue #910): before the
 /// create's commit, the new aggregate's identity is enqueued with the
 /// `created` flag — the consumer starts every case that starts on it.
@@ -921,6 +957,29 @@ mod tests {
                 ("status_code", "statusCode"),
                 ("vendor_id", "vendor"),
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod worker_trigger_tests {
+    #[test]
+    fn the_worker_enqueue_binds_the_identity_and_flags_a_create() {
+        let update = super::render_worker_trigger_block("TicketType", "support", false);
+        assert!(
+            update
+                .contains("cornucopia_queries::client::GenericClient::execute(\n            &tx,")
+        );
+        assert!(update.contains(
+            "\"SELECT pgmq.send('case_runtime_events', jsonb_build_object('aggregate', $1::text, \\\n             'id', $2::uuid, 'tenant_id', $3::uuid))\""
+        ));
+        assert!(update.contains("&[&\"TicketType\", &id, &organization_id],"));
+        assert!(update.contains(".map_err(|e| SupportError::from_repo_err(e))?;"));
+        assert!(!update.contains("'created'"));
+        let create = super::render_worker_trigger_block("TicketType", "support", true);
+        assert!(
+            create.contains("'tenant_id', $3::uuid, 'created', true))\""),
+            "{create}"
         );
     }
 }

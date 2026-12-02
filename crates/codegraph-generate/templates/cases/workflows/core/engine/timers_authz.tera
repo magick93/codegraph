@@ -113,6 +113,41 @@ pub fn authorize(
     view: Option<&Value>,
     seed: Option<&BTreeMap<String, Value>>,
 ) -> Outcome {
+    // The case plane's own System principal (issue #934): an aggregate
+    // change applied, or a case started, by the events drain. Only the
+    // generated `case_file_update` / `start_case` permits admit it — never a
+    // session verb.
+    if principal.actor.starts_with(SYSTEM_EVENT_ACTOR) {
+        let key = match view
+            .and_then(|view| view.get("definitionVersion"))
+            .and_then(Value::as_str)
+        {
+            Some(version) => surface(case, version),
+            None => case,
+        };
+        let action = match verb {
+            "case_file_update" => SystemAction::CaseFileUpdate,
+            "start_case" => SystemAction::StartCase,
+            other => {
+                return Outcome::error(
+                    403,
+                    "FORBIDDEN",
+                    format!("the case plane's System principal does not `{other}`"),
+                );
+            }
+        };
+        let Some(item) = item else {
+            return Outcome::error(403, "FORBIDDEN", "a System case-file write names its item");
+        };
+        return match authz::authorize_system(action, key, item) {
+            Ok(()) => Outcome::ok(),
+            Err(reason) => Outcome::error(403, "SYSTEM_FORBIDDEN", reason),
+        };
+    }
+    // A session's case-file write carries its item; the gate is the case's
+    // start authorization over the instance (below).
+    let item = if verb == "case_file_update" { None } else { item };
+    let verb = if verb == "case_file_update" { "plan" } else { verb };
     let Some(mut verb) = case_verb(verb) else {
         return Outcome::error(404, "NOT_FOUND", format!("unknown case verb `{verb}`"));
     };

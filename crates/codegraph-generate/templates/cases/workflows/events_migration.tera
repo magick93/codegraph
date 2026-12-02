@@ -1,0 +1,32 @@
+-- Case lifecycle + events on Cloudflare Workflows (issue #934, the edge
+-- leg of #876): the queues the domain workers and the cases worker share on
+-- the app's Postgres. Emitted only when a case observes an aggregate or
+-- publishes an emission. Idempotent.
+--
+-- The edge keeps no ledger or version marker: the Workflow instance is the
+-- single writer of its case, and each delivery is a "re-read this row"
+-- request applied inside the instance — the row is the truth.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'pgmq') THEN
+        RAISE EXCEPTION 'case events (issue #934): pgmq is not installed — the domain workers'' aggregate triggers and the case emissions need it (install the pgmq extension; the generated 0003_pgmq_setup.sql does)';
+    END IF;
+END $$;
+
+SELECT pgmq.create('{{ events_queue }}');
+SELECT pgmq.create('{{ dlq }}');
+{% for queue in emission_queues %}SELECT pgmq.create('{{ queue }}');
+{% endfor %}
+-- The domain workers enqueue inside their command transaction, and the
+-- cases worker drains, dead-letters and publishes — all as `app_user`:
+-- every DML right on these queues, never TRUNCATE, REFERENCES or TRIGGER.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
+        GRANT USAGE ON SCHEMA pgmq TO app_user;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE pgmq.q_{{ events_queue }} TO app_user;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE pgmq.q_{{ dlq }} TO app_user;
+{% for queue in emission_queues %}        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE pgmq.q_{{ queue }} TO app_user;
+{% endfor %}        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA pgmq TO app_user;
+    END IF;
+END $$;
