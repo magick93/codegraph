@@ -935,7 +935,8 @@ fn run_live_gate(worker: &Path, scratch: &Path, database_url: &str, secret: &str
          WHERE message->>'event' = 'RefundApproved' AND message->>'emission' = 'outbox'",
     );
     assert_ne!(
-        published, "0",
+        published,
+        "0",
         "the drive's RefundSettled milestone published no RefundApproved envelope\n{}",
         logs()
     );
