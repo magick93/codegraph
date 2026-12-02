@@ -4235,8 +4235,11 @@ The edge target for cases. It replaces the Durable Objects plan.
 
     The statement is `events::render_worker_trigger_block`. Its parameters
     are bound, and it needs no `crate::cases` module in the worker.
-  - **Drain: the cases worker** (`src/runtime/events.ts`, the `scheduled`
+  - **Drain: the cases worker** (`src/runtime/drain.ts`, the `scheduled`
     handler, a `* * * * *` cron emitted only when an aggregate is observed).
+    The run loop's half (the row re-read, the emission publisher) stays in
+    `src/runtime/events.ts`: the drain imports the registry and the loop,
+    so one module would close an import cycle.
     It reads the queue over Hyperdrive and handles each message:
     - **Create:** start every case that starts on the aggregate, as the
       System principal (`system:event:<Aggregate>`). The seed is re-read
