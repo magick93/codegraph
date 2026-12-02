@@ -399,6 +399,32 @@ pub async fn routes_for_entity(
         crate::ddd::body_lower::RaiseTable::default()
     };
 
+    // Issues #912/#915: the body plane's identity key and the entity's
+    // routable mox operations (read only when a bodied op exists).
+    let any_body = models.iter().any(|model| {
+        model
+            .services
+            .iter()
+            .any(|s| s.operations.iter().any(|op| !op.bodies.is_empty()))
+    });
+    let identity = crate::db::ddl::sole_identity_column(&props).and_then(|column| {
+        props
+            .iter()
+            .find(|p| p.is_id && (p.pg_column_name == column || to_snake_case(&p.name) == column))
+            .map(|p| crate::ddd::body_lower::IdentityKey {
+                rust_name: if p.rust_field_name.is_empty() {
+                    column.clone()
+                } else {
+                    p.rust_field_name.clone()
+                },
+                uuid: p.rust_field_type.contains("Uuid"),
+            })
+    });
+    let mox_ops = if any_body {
+        crate::api::handler::routable_mox_ops(db, entity_title, &schema.rust_type_name).await
+    } else {
+        Vec::new()
+    };
     let mut routes: Vec<ServiceOpRoute> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for model in &models {
@@ -518,6 +544,8 @@ pub async fn routes_for_entity(
                     domain_types_crate: &body.domain_types_crate,
                     dto_casing: body.dto_casing,
                     fields: &fields,
+                    identity: identity.as_ref(),
+                    mox_ops: &mox_ops,
                     surface_ops: &surface_ops,
                     record_load,
                     machine: machine.as_ref(),
@@ -1203,6 +1231,7 @@ async fn create_execution(
             extraction: plan.extraction,
             construct: plan.construct,
             defaulted: plan.defaulted,
+            server_defaults: plan.server_defaults,
             request_body: param.request_body.clone(),
             sample: param.sample.clone(),
             required_class_refs: plan.required_class_refs,
@@ -1362,6 +1391,7 @@ async fn child_execution(
                 extraction: plan.extraction,
                 construct: plan.construct,
                 defaulted: plan.defaulted,
+                server_defaults: plan.server_defaults,
                 request_body: param.request_body.clone(),
                 sample: param.sample.clone(),
                 required_class_refs: plan.required_class_refs,

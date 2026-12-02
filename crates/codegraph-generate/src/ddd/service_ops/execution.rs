@@ -37,6 +37,10 @@ pub struct RouteShape<'a> {
     pub dto_casing: DtoKeyCasing,
     /// The entity's properties.
     pub fields: &'a HashMap<String, FieldInfo>,
+    /// The entity's sole `id` business identity (issue #915).
+    pub identity: Option<&'a crate::ddd::body_lower::IdentityKey>,
+    /// The entity's routable mox operations (issue #912).
+    pub mox_ops: &'a [crate::api::handler::MoxOpRoute],
     /// The design-mapped operation set (create/read/update/delete/list).
     pub surface_ops: &'a [String],
     /// Whether the route performs the record load.
@@ -365,6 +369,8 @@ fn body_execution(
         receiver: Some(receiver),
         has_update: shape.surface_ops.iter().any(|o| o == "update"),
         record_load: shape.record_load,
+        identity: shape.identity,
+        mox_ops: shape.mox_ops,
     };
     let plan = crate::ddd::body_lower::lower_body(&scope, &body).map_err(|refusal| refusal.0)?;
     Ok(ExecutionKind::Body {

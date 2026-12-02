@@ -176,6 +176,10 @@ pub struct BoundaryPayloadPlan {
     /// documented in the emitted operation, never silent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defaulted: Vec<String>,
+    /// REQUIRED request fields the boundary omits that are set server-side
+    /// (issue #913: the machine's initial state, a generated sole identity).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_defaults: Vec<String>,
     /// The modeled boundary's Rust path — the utoipa `request_body` type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_body: Option<String>,

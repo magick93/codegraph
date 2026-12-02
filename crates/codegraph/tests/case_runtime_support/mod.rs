@@ -3,44 +3,24 @@
 
 use std::path::Path;
 
-/// The codegraph-side refusals the verbatim upstream `support.ddd` trips
-/// when the WHOLE design generates (the case plane itself is unaffected —
-/// the case lowering reads no DTO boundary or statement body):
+/// The codegraph-side gaps the verbatim upstream fixtures still trip when
+/// the WHOLE design generates:
 ///
-/// - the create-shaped `raise(NewTicket)` cannot map the standalone boundary
-///   onto `CreateTicketRequest` (it omits the required `refundCents`/`state`
-///   columns and the `ticketNo` business id, which the sole `id` feature
-///   forces to `Uuid` — #767 + #522), so the copy drops `raise`;
-/// - the `TicketSummary` projection selects `ticketNo` (a `Uuid` column,
-///   #522) as a `String` and derives the boolean `refundable` (projection
-///   derives are numeric-only, #768), so the copy drops both members;
-/// - `updateTicket`'s statement body loads by a parameter
-///   (`self.findById(ticketNo)`) and reads `TicketState.Resolved`, both
-///   outside the #662 lowering subset, so the copy drops the op.
-///
-/// - the case service tasks' operations must lower to an executable route
-///   for the case executor (issue #875 — a 501 seam is a named refusal): the
-///   verbatim `raiseRefund` binds `Ticket` through its `RaiseRefund`
-///   capability (the case's own `.actor` policy reaches the graph since
-///   #874) but its body (pherolang#465) loads by a parameter, outside the
-///   #662 subset, so the copy makes it a `save` delegation on
-///   `TicketRepository` declaring `throws NotFound` (the declared-error
-///   fault mapping's real binding); the lending `assess` is abstract too, so
+/// - support: the create-shaped `raise(NewTicket)` cannot map the standalone
+///   boundary onto `CreateTicketRequest` — it omits the required
+///   `refundCents` (issue #913: the machine state and the sole business
+///   identity now default server-side, `refundCents` has no server value; the
+///   example fix is upstream), so the copy drops `raise`;
+/// - lending: `assess` is abstract (a 501 seam the case executor refuses), so
 ///   the copy designs `Borrower` with a repository and makes `assess` its
 ///   `findById` delegation.
 ///
-/// Generation runs over a copy with those resolved; the golden, ingest and
-/// hosting tests read the file verbatim. Recorded as follow-up gaps for the
-/// epic #872 MVP (B6), which must run `examples/support` as written.
-/// The verbatim `raiseRefund` declaration (capability-bound; since
-/// pherolang#465 it carries a statement body that loads by a parameter —
-/// `self.findById(ticketNo)` — which is outside the #662 lowering subset).
+/// Everything else in `support.ddd` generates verbatim since #912/#914/#915.
+/// The verbatim `raiseRefund` declaration (pherolang#465: a statement body
+/// that loads by the business identity and calls the domain op — lowered
+/// since #912/#915). Tests that need a different shape replace it.
+#[allow(dead_code)]
 pub const RAISE_REFUND_VERBATIM: &str = "            /// Executed by the refund-desk case's `AssessRefund` service task,\n            /// so it carries a body: load the ticket, then ask the domain\n            /// whether the refund fits its limit (pherolang#465).\n            boolean raiseRefund(String ticketNo, int cents) capability RaiseRefund emits RefundRequested { ticketNo = ticketNo; refundCents = cents; } throws NotFound => TicketRepository {\n                let ticket = self.findById(ticketNo) else error NotFound(\"Ticket\", ticketNo);\n                return ticket.raiseRefund(cents);\n            }\n";
-
-/// The verbatim `AssessRefund` input bindings (support.cmmn, pherolang#467):
-/// they name `raiseRefund`'s parameters, which the generation copy's
-/// parameterless delegation does not declare.
-pub const ASSESS_REFUND_INPUTS: &str = "            // The ticket number reads off the ticket; the amount is the\n            // requested one (pherolang#467).\n            inputs { ticket cents = requested_cents }\n";
 
 /// The verbatim `ScoreApplication` input bindings (lending.cmmn): they name
 /// `assess`'s parameters, which the generation copy's `findById` delegation
@@ -59,10 +39,6 @@ fn strip_from(path: &Path, needle: &str) {
     );
     std::fs::write(path, source.replace(needle, "")).unwrap();
 }
-
-/// The generation copy's `raiseRefund`: an executable `save` delegation.
-pub const RAISE_REFUND_DELEGATION: &str =
-    "            raiseRefund => TicketRepository.save throws NotFound;\n";
 
 #[allow(dead_code)]
 pub fn patch_support_for_generation(root: &Path) {
@@ -95,35 +71,12 @@ fn patch_lending_for_generation(root: &Path) {
 pub fn patch_support_only_for_generation(root: &Path) {
     let path = root.join("support.ddd");
     let source = std::fs::read_to_string(&path).unwrap();
-    let patched = source
-        .replace(
-            "            Ticket raise(NewTicket draft) emits TicketRaised;\n",
-            "",
-        )
-        .replace(
-            "            ticketNo;\n            title;\n            state;",
-            "            title;\n            state;",
-        )
-        .replace("            refundable = refundCents > 0;\n", "")
-        .replace(RAISE_REFUND_VERBATIM, RAISE_REFUND_DELEGATION);
-    // `updateTicket`'s statement body (`self.findById(ticketNo)` and the
-    // `TicketState.Resolved` enum read) is outside the #662 lowering subset.
-    let start = patched
-        .find("            boolean updateTicket(")
-        .expect("support.ddd declares updateTicket");
-    let end = start
-        + patched[start..]
-            .find("            }\n")
-            .expect("updateTicket's body closes")
-        + "            }\n".len();
-    let patched = format!("{}{}", &patched[..start], &patched[end..]);
-    assert!(
-        !patched.contains("self.findById(ticketNo)"),
-        "the support.ddd generation patch replaces the bodied raiseRefund"
+    let patched = source.replace(
+        "            Ticket raise(NewTicket draft) emits TicketRaised;\n",
+        "",
     );
     assert_ne!(patched, source, "the support.ddd generation patch applies");
     std::fs::write(&path, patched).unwrap();
-    strip_from(&root.join("support.cmmn"), ASSESS_REFUND_INPUTS);
 }
 
 /// The verbatim `TicketSettled` milestone (support.cmmn): reached through
@@ -148,102 +101,59 @@ pub fn patch_support_for_events(root: &Path) {
     std::fs::write(&path, patched).unwrap();
 }
 
-/// The verbatim `support.mox` `Ticket` ops read their parameter (`cents`) in
-/// an `expr` body, outside the #517 mox-op subset: the domain-types crate
-/// would declare a `mox_types` module the generator refused to write. Whole-
-/// app builds (the compile gate, the MVP gate) drop the two ops from their
-/// copy — a pre-existing gap unrelated to the case plane.
-#[allow(dead_code)]
-pub fn drop_unlowerable_mox_ops(root: &Path) {
-    let mox = root.join("support.mox");
-    let source = std::fs::read_to_string(&mox).unwrap();
-    let start = source
-        .find("    op boolean raiseRefund(")
-        .expect("support.mox declares raiseRefund");
-    let end = source[start..]
-        .find("\n}\n")
-        .map(|offset| start + offset + 1)
-        .expect("the Ticket class closes");
-    std::fs::write(&mox, format!("{}{}", &source[..start], &source[end..])).unwrap();
-}
+/// The verbatim anchor `author_support_timers` inserts before (the case-level
+/// `TicketSettled` milestone).
+const TICKET_SETTLED_DOC: &str =
+    "    /// The ticket's own resolution, watched through its machine: `resolve`\n";
 
-/// Synthesize a timer-bearing `RefundDesk` in the scratch copy (issue
-/// #878): `.cmmn` has no timer syntax upstream, so the fixture carries no
-/// timer listener. Adds `FollowUpTimer` + `UnpermittedTimer` (`duration`, children
-/// of the case plan, plus a permitted `SecondTimer`) and the `FollowedUp` milestone on
-/// `FollowUpTimer.occur` to the lowered definition, the two listeners to the
-/// emitted `TIMERS` table, and — exactly as the generator emits it for a
-/// collected timer (`cases::cedar`, pinned in-crate) — the System
-/// principal's `timer_fired` permit for `FollowUpTimer` ONLY.
+/// Author a timer-bearing `RefundDesk` in the scratch `support.cmmn` (issue
+/// #911): `.cmmn` timer syntax (pherolang#464) — `FollowUpTimer`,
+/// `UnpermittedTimer` and `SecondTimer` (`after "<duration>"`, children of
+/// the case plan) plus the `FollowedUp` milestone on `FollowUpTimer.occur` —
+/// so the REAL compiler, the reference lowering, the timer collector and the
+/// Cedar planner produce the definition, the `TIMERS` table and the System
+/// principal's `timer_fired` permits. The generator permits every collected
+/// timer; [`revoke_timer_permit`] removes one to exercise the denied leg.
 #[allow(dead_code)]
-pub fn synthesize_timers(cases: &Path, duration: &str) {
-    let path = cases.join("definitions/refund_desk.json");
-    let mut definition: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let plan = &mut definition["plan_model"];
-    let timer = |id: &str| {
-        serde_json::json!({
-            "id": id, "name": id,
-            "kind": {"EventListener": {"Timer": {"duration_iso": duration}}},
-            "entry_criteria": [], "exit_criteria": [], "control": null
-        })
-    };
-    plan["plan_items"]["FollowUpTimer"] = timer("FollowUpTimer");
-    plan["plan_items"]["UnpermittedTimer"] = timer("UnpermittedTimer");
-    plan["plan_items"]["SecondTimer"] = timer("SecondTimer");
-    plan["plan_items"]["FollowedUp"] = serde_json::json!({
-        "id": "FollowedUp", "name": "FollowedUp", "kind": {"Milestone": {}},
-        "entry_criteria": [{"id": "crit_FollowedUp_entry_0", "sentry_ref": "sentry_FollowedUp_entry_0"}],
-        "exit_criteria": [], "control": null
-    });
-    plan["sentries"]["sentry_FollowedUp_entry_0"] = serde_json::json!({
-        "id": "sentry_FollowedUp_entry_0",
-        "on_parts": [{"PlanItem": {"source": "FollowUpTimer", "event": "Occur"}}],
-        "if_part": null
-    });
-    let children = plan["plan_items"]["RefundDesk_plan"]["kind"]["Stage"]["children"]
-        .as_array_mut()
-        .expect("the case plan stage lists its children");
-    for child in [
-        "FollowUpTimer",
-        "UnpermittedTimer",
-        "SecondTimer",
-        "FollowedUp",
-    ] {
-        children.push(serde_json::Value::String(child.to_string()));
-    }
-    std::fs::write(&path, serde_json::to_string(&definition).unwrap()).unwrap();
-
-    let timers = cases.join("timers.rs");
-    let text = std::fs::read_to_string(&timers).unwrap();
-    // The table may already list generated timers (the lending case's
-    // `AssessmentSla` since the pherolang 04dad98 fixtures, the compile pin's
-    // v1 `CommercialLoan`, issue #881); RefundDesk carries none, so the
-    // synthesized rows are prepended.
-    let header = "pub const TIMERS: &[(&str, &str)] = &[\n";
-    assert!(text.contains(header), "the fixture emits the timer table");
+pub fn author_support_timers(root: &Path, duration: &str) {
+    let path = root.join("support.cmmn");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let timers = format!(
+        "    /// A follow-up reminder (issue #911 gate).\n    timer FollowUpTimer {{\n        after \"{duration}\";\n    }}\n\
+         \x20   /// A timer whose System permit the gate revokes.\n    timer UnpermittedTimer {{\n        after \"{duration}\";\n    }}\n\
+         \x20   /// A second permitted timer.\n    timer SecondTimer {{\n        after \"{duration}\";\n    }}\n\
+         \x20   /// Reached when the follow-up fires.\n    milestone FollowedUp {{\n        entry on FollowUpTimer.occur;\n    }}\n"
+    );
     assert!(
-        !text.contains("(\"RefundDesk\","),
-        "the fixture's RefundDesk carries no generated timer"
+        source.contains(TICKET_SETTLED_DOC),
+        "the support case carries TicketSettled"
     );
     std::fs::write(
-        &timers,
-        text.replacen(
-            header,
-            "pub const TIMERS: &[(&str, &str)] = &[\n    (\"RefundDesk\", \"FollowUpTimer\"),\n    \
-             (\"RefundDesk\", \"UnpermittedTimer\"),\n    (\"RefundDesk\", \"SecondTimer\"),\n",
+        &path,
+        source.replacen(
+            TICKET_SETTLED_DOC,
+            &format!("{timers}{TICKET_SETTLED_DOC}"),
             1,
         ),
     )
     .unwrap();
+}
 
-    let policies = cases.join("case_policies.cedar");
-    let mut text = std::fs::read_to_string(&policies).unwrap();
-    text.push_str(
-        "\npermit(principal == Cases::System::\"case-runtime\", action == \
-         Cases::Action::\"timer_fired\", resource == Cases::Task::\"RefundDesk/FollowUpTimer\");\n\
-         permit(principal == Cases::System::\"case-runtime\", action == \
-         Cases::Action::\"timer_fired\", resource == Cases::Task::\"RefundDesk/SecondTimer\");\n",
+/// Drop the System principal's generated `timer_fired` permit for
+/// `RefundDesk/<listener>` from an emitted `case_policies.cedar` (a stale or
+/// narrowed policy — the denied-timer leg).
+#[allow(dead_code)]
+pub fn revoke_timer_permit(cases: &Path, listener: &str) {
+    let path = cases.join("case_policies.cedar");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let needle = format!("Cases::Task::\"RefundDesk/{listener}\");");
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !(line.contains("\"timer_fired\"") && line.contains(&needle)))
+        .collect();
+    assert!(
+        kept.len() < text.lines().count(),
+        "the generated permit for {listener} exists"
     );
-    std::fs::write(&policies, text).unwrap();
+    std::fs::write(&path, format!("{}\n", kept.join("\n"))).unwrap();
 }

@@ -290,6 +290,55 @@ async fn an_edge_only_deployment_is_a_named_rejection() {
     );
 }
 
+/// Issue #921: `codegraph doctor` reports the SAME refusal text as the run
+/// path's `case_deployment` validation, over the same `.ddd` + `.deploy`
+/// sources (doctor builds a scratch graph and runs the one predicate).
+#[tokio::test]
+async fn doctor_reports_the_run_paths_case_deployment_refusals() {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture(root.path());
+    let edge_only = UPSTREAM_SHAPE.replace(
+        "deployment production for SupportDesk {\n    use production_k8s\n}\n",
+        "",
+    );
+    std::fs::write(root.path().join("support.deploy"), edge_only).unwrap();
+    let postgres = codegraph_generate::db::dialect::DatabaseTarget::Postgres;
+    let run_path = deployment_refusals(root.path(), true, postgres).await;
+    assert!(!run_path.is_empty(), "the edge-only deployment refuses");
+    let config =
+        codegraph_config::config::parse_domain_config(&root.path().join("domains.toml")).unwrap();
+    let doctor = codegraph::doctor_cases::case_deployment_diagnostics(
+        &[root.path().join("support.ddd")],
+        &[root.path().join("support.deploy")],
+        &config,
+        false,
+        postgres,
+        false,
+    );
+    let expected: Vec<String> = run_path
+        .iter()
+        .map(|message| format!("FAIL case deployment — {message}"))
+        .collect();
+    assert_eq!(doctor, expected);
+
+    // An in-host deployment refuses nothing on either path.
+    std::fs::write(root.path().join("support.deploy"), UPSTREAM_SHAPE).unwrap();
+    assert!(
+        deployment_refusals(root.path(), true, postgres)
+            .await
+            .is_empty()
+    );
+    let doctor = codegraph::doctor_cases::case_deployment_diagnostics(
+        &[root.path().join("support.ddd")],
+        &[root.path().join("support.deploy")],
+        &config,
+        false,
+        postgres,
+        false,
+    );
+    assert!(doctor.is_empty(), "{doctor:?}");
+}
+
 /// Issue #917 (W1, #929): a `cloudflareWorkers` profile mapping the hosting
 /// component to `cloudflare.workflows` resolves the case to a Workflows
 /// hosting whose projection store follows the connected database's engine

@@ -67,6 +67,9 @@ pub const SYSTEM_TIMER_ACTOR: &str = "system:timer";
 /// Instances leased per poll.
 const BATCH: i64 = 200;
 
+/// Instances inspected per backfill page (issue #920).
+const BACKFILL_PAGE: i64 = 500;
+
 /// How long a leased instance is hidden from other polls and replicas; a
 /// successful fire's save releases it at once.
 pub const LEASE_SECS: f64 = 60.0;
@@ -346,7 +349,7 @@ impl super::CaseRuntime {
     }
 }
 
-/// Whether the `key`-th repeating warning should be logged: the first
+{% include "cases/timers/backfill.tera" %}/// Whether the `key`-th repeating warning should be logged: the first
 /// occurrence, then every [`WARN_EVERY`]th.
 fn should_warn(key: String) -> bool {
     static SEEN: OnceLock<Mutex<BTreeMap<String, u64>>> = OnceLock::new();
@@ -366,6 +369,17 @@ pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
         return None;
     }
     Some(tokio::spawn(async move {
+        // Issue #920: index the instances that predate their definition's
+        // timers before the first poll.
+        if let Some(runtime) = state.case_runtime.as_ref() {
+            match runtime.backfill_timer_index().await {
+                Ok(inspected) if inspected > 0 => {
+                    tracing::info!("case timers: backfill inspected {inspected} unindexed instance(s)");
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!("case timers: backfill failed: {error}"),
+            }
+        }
         let mut interval = tokio::time::interval(poll_interval());
         loop {
             interval.tick().await;

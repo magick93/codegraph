@@ -234,12 +234,13 @@ pub async fn plan_projection_from_row(
                         Entity = ctx.entity_name,
                     ));
                 };
-                let copy = select_copy(&shape.name, member, &member_type, member_optional, field)?;
+                let (expr, copy) =
+                    select_assign(&shape.name, member, &member_type, member_optional, field)?;
                 if !copy {
                     all_copy = false;
                 }
                 reads.push(field.name.clone());
-                lines.push(format!("            {}: {},", name, copy_expr(field)));
+                lines.push(format!("            {name}: {expr},"));
             }
             "derive" => {
                 let Some(expression) = member.expression.as_deref() else {
@@ -249,14 +250,6 @@ pub async fn plan_projection_from_row(
                         member.name
                     ));
                 };
-                let member_numeric = NumericTy::of_rust(&member_type).ok_or_else(|| {
-                    format!(
-                        "derive member `{}` types `{member_type}` — derived members must be \
-                         numeric (`int`/`long`/`float`/`double`); the read path computes \
-                         arithmetic only",
-                        member.name
-                    )
-                })?;
                 if member_optional {
                     return Err(format!(
                         "derive member `{}` is optional (`0..1`) — a computed member is \
@@ -264,7 +257,19 @@ pub async fn plan_projection_from_row(
                         member.name
                     ));
                 }
-                let expr = lower_derive(&member.name, expression, member_numeric, &fields)?;
+                let expr = if member_type == "bool" {
+                    lower_bool_derive(&member.name, expression, &fields)?
+                } else {
+                    let member_numeric = NumericTy::of_rust(&member_type).ok_or_else(|| {
+                        format!(
+                            "derive member `{}` types `{member_type}` — derived members must be \
+                             numeric (`int`/`long`/`float`/`double`) or `boolean`; the read path \
+                             computes arithmetic, comparisons and logic only",
+                            member.name
+                        )
+                    })?;
+                    lower_derive(&member.name, expression, member_numeric, &fields)?
+                };
                 for field in fields_used(expression, &fields) {
                     reads.push(field);
                 }
@@ -347,6 +352,40 @@ fn copy_expr(field: &ProjectionField) -> String {
     } else {
         format!("r.{}.clone()", field.name)
     }
+}
+
+/// The assignment of one select member: the explicit `Uuid → String`
+/// adaptation (a sole `id` business identity is forced to `Uuid` on every
+/// plane, issue #522, while a projection may declare it `String` — issue
+/// #914), else the plain unified copy. Returns the expression and whether it
+/// is a plain `Copy` move.
+fn select_assign(
+    boundary: &str,
+    member: &codegraph_core::types::DddDtoMember,
+    member_type: &str,
+    member_optional: bool,
+    field: &ProjectionField,
+) -> Result<(String, bool), String> {
+    let member_inner = strip_option(member_type);
+    let field_inner = strip_option(&field.inner_type);
+    if member_inner == "String" && field_inner == "uuid::Uuid" {
+        if !member_optional && field.optional {
+            return Err(format!(
+                "select member `{}` types `{member_type}`, but `{boundary}Response.{}` types \
+                 `{}` — a required member cannot copy an optional column; declare the member \
+                 optional (`0..1`) or the feature required",
+                member.name, field.name, field.rendered_type,
+            ));
+        }
+        let expr = match (member_optional, field.optional) {
+            (true, true) => format!("r.{}.map(|v| v.to_string())", field.name),
+            (true, false) => format!("Some(r.{}.to_string())", field.name),
+            _ => format!("r.{}.to_string()", field.name),
+        };
+        return Ok((expr, false));
+    }
+    let copy = select_copy(boundary, member, member_type, member_optional, field)?;
+    Ok((copy_expr(field), copy))
 }
 
 /// Unify one select member with its response field, returning whether the
@@ -598,6 +637,124 @@ fn lower_arith(
             refuse("a control-flow construct (if/let/lambda)")
         }
         ExprKind::ListLiteral(_) => refuse("a list literal"),
+    }
+}
+
+/// Lower a BOOLEAN derive member (issue #914): comparisons over the numeric
+/// arithmetic subset, required `bool` fields, boolean literals, and
+/// `&& || !` / `==`/`!=` over booleans. Every other construct is a named
+/// refusal (strings, dates, codelists, Option columns, navigation, calls).
+fn lower_bool_derive(
+    member: &str,
+    source: &str,
+    fields: &BTreeMap<String, ProjectionField>,
+) -> Result<String, String> {
+    let parsed = phero_expr::parse(source);
+    if let Some(error) = parsed.errors.first() {
+        return Err(format!(
+            "derive member `{member}`: the expression `{source}` does not parse ({error})"
+        ));
+    }
+    let Some(ast) = parsed.ast else {
+        return Err(format!(
+            "derive member `{member}`: the expression `{source}` parses to no expression"
+        ));
+    };
+    lower_bool(member, &ast, fields)
+}
+
+fn lower_bool(
+    member: &str,
+    ast: &phero_expr::Expr,
+    fields: &BTreeMap<String, ProjectionField>,
+) -> Result<String, String> {
+    use phero_expr::{BinOp, ExprKind, UnOp};
+    let refuse = |construct: &str| -> Result<String, String> {
+        Err(format!(
+            "derive member `{member}`: the expression uses {construct}, which the \
+             read-path boolean derive subset does not support (subset: comparisons over \
+             numeric arithmetic, required boolean fields, boolean literals, `&& || !`)"
+        ))
+    };
+    match &ast.kind {
+        ExprKind::Bool(value) => Ok(value.to_string()),
+        ExprKind::Name(name) => {
+            let snake = codegraph_naming::to_snake_case(name);
+            match fields.get(&snake) {
+                Some(field) if field.inner_type == "bool" && !field.optional => {
+                    Ok(format!("r.{snake}"))
+                }
+                Some(field) => Err(format!(
+                    "derive member `{member}`: `{name}` types `{}` — a boolean derive reads \
+                     required `boolean` fields directly; compare a numeric field instead",
+                    field.rendered_type
+                )),
+                None => {
+                    let accepted: Vec<&str> = fields.keys().map(String::as_str).collect();
+                    Err(format!(
+                        "derive member `{member}`: `{name}` names no field of the response \
+                         (accepted: {})",
+                        accepted.join(", ")
+                    ))
+                }
+            }
+        }
+        ExprKind::Unary {
+            op: UnOp::Not,
+            expr,
+        } => Ok(format!("!({})", lower_bool(member, expr, fields)?)),
+        ExprKind::Binary { op, lhs, rhs } => match op {
+            BinOp::And | BinOp::Or => {
+                let op = if *op == BinOp::And { "&&" } else { "||" };
+                Ok(format!(
+                    "({} {op} {})",
+                    lower_bool(member, lhs, fields)?,
+                    lower_bool(member, rhs, fields)?
+                ))
+            }
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let rust_op = match op {
+                    BinOp::Eq => "==",
+                    BinOp::Ne => "!=",
+                    BinOp::Lt => "<",
+                    BinOp::Le => "<=",
+                    BinOp::Gt => ">",
+                    _ => ">=",
+                };
+                // Boolean equality: both sides lower as booleans.
+                if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && let (Ok(l), Ok(r)) = (
+                        lower_bool(member, lhs, fields),
+                        lower_bool(member, rhs, fields),
+                    )
+                {
+                    return Ok(format!("({l} {rust_op} {r})"));
+                }
+                // Numeric comparison: the narrowest numeric type both sides
+                // widen into losslessly (the arithmetic subset's own rules).
+                let mut last = String::new();
+                for ty in [
+                    NumericTy::I32,
+                    NumericTy::I64,
+                    NumericTy::F32,
+                    NumericTy::F64,
+                ] {
+                    match (
+                        lower_arith(member, lhs, ty, fields),
+                        lower_arith(member, rhs, ty, fields),
+                    ) {
+                        (Ok(l), Ok(r)) => return Ok(format!("({l} {rust_op} {r})")),
+                        (Err(e), _) | (_, Err(e)) => last = e,
+                    }
+                }
+                Err(last)
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                refuse("arithmetic in a boolean position")
+            }
+        },
+        ExprKind::Unary { .. } => refuse("a numeric negation in a boolean position"),
+        _ => refuse("a construct outside the boolean subset"),
     }
 }
 
@@ -1080,5 +1237,93 @@ mod tests {
         let error = select_copy("B", &m, "i32", false, &f["title"]).unwrap_err();
         assert!(error.contains("i32"), "{error}");
         assert!(error.contains("String"), "{error}");
+    }
+
+    // ── issue #914: Uuid → String selects + boolean derives ────────────
+
+    fn bool_fields() -> BTreeMap<String, ProjectionField> {
+        let mut f = fields();
+        f.insert(
+            "ticket_no".to_string(),
+            field("ticket_no", "uuid::Uuid", true),
+        );
+        f.insert("opt_ref".to_string(), field("opt_ref", "uuid::Uuid", false));
+        f.insert("internal".to_string(), field("internal", "bool", true));
+        f.insert(
+            "refund_cents".to_string(),
+            field("refund_cents", "i32", true),
+        );
+        f.insert("big".to_string(), field("big", "i64", true));
+        f
+    }
+
+    fn select_member(name: &str) -> codegraph_core::types::DddDtoMember {
+        codegraph_core::types::DddDtoMember {
+            name: name.to_string(),
+            kind: "select".to_string(),
+            type_json: serde_json::json!({ "type": "primitive", "value": "String" }),
+            multiplicity_json: None,
+            path: Vec::new(),
+            expression: None,
+        }
+    }
+
+    #[test]
+    fn uuid_column_adapts_into_a_string_select_explicitly() {
+        let f = bool_fields();
+        let m = select_member("ticketNo");
+        let (expr, copy) = select_assign("T", &m, "String", false, &f["ticket_no"]).unwrap();
+        assert_eq!(expr, "r.ticket_no.to_string()");
+        assert!(!copy);
+        let (expr, _) = select_assign("T", &m, "Option<String>", true, &f["opt_ref"]).unwrap();
+        assert_eq!(expr, "r.opt_ref.map(|v| v.to_string())");
+        let (expr, _) = select_assign("T", &m, "Option<String>", true, &f["ticket_no"]).unwrap();
+        assert_eq!(expr, "Some(r.ticket_no.to_string())");
+        let error = select_assign("T", &m, "String", false, &f["opt_ref"]).unwrap_err();
+        assert!(error.contains("optional column"), "{error}");
+        // The reverse direction stays a unification refusal.
+        let error = select_assign("T", &m, "uuid::Uuid", false, &f["title"]).unwrap_err();
+        assert!(error.contains("unify exactly"), "{error}");
+    }
+
+    #[test]
+    fn boolean_derives_lower_comparisons_and_logic() {
+        let f = bool_fields();
+        let cases = [
+            ("refundCents > 0", "(r.refund_cents > 0)"),
+            ("refundCents >= big", "(i64::from(r.refund_cents) >= r.big)"),
+            ("price < 1.5", "(r.price < 1.5f32)"),
+            ("internal", "r.internal"),
+            (
+                "!internal && refundCents != 0",
+                "(!(r.internal) && (r.refund_cents != 0))",
+            ),
+            (
+                "internal == false || true",
+                "((r.internal == false) || true)",
+            ),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(
+                lower_bool_derive("refundable", source, &f).unwrap(),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn boolean_derives_refuse_by_name() {
+        let f = bool_fields();
+        for (source, needle) in [
+            ("title == \"x\"", "numeric stored fields only"),
+            ("rating > 0", "OPTIONAL"),
+            ("refundCents + 1", "arithmetic in a boolean position"),
+            ("title", "boolean derive reads"),
+            ("nope > 1", "names no field"),
+        ] {
+            let error = lower_bool_derive("m", source, &f).unwrap_err();
+            assert!(error.contains(needle), "{source}: {error}");
+        }
     }
 }

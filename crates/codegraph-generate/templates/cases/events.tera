@@ -133,6 +133,26 @@ pub const TRIGGERS: &[AggregateTrigger] = &[
     },
 {% endfor %}];
 
+/// A case started by its aggregate's creation (issue #910).
+#[derive(Debug, Clone, Copy)]
+pub struct CaseStart {
+    /// The case name.
+    pub case: &'static str,
+    /// The case-file item the started instance holds the aggregate under.
+    pub item: &'static str,
+    /// The aggregate's schema title.
+    pub aggregate: &'static str,
+}
+
+/// Every case started by an aggregate's creation.
+pub const STARTS: &[CaseStart] = &[
+{% for start in starts %}    CaseStart {
+        case: "{{ start.case }}",
+        item: "{{ start.item }}",
+        aggregate: "{{ start.aggregate }}",
+    },
+{% endfor %}];
+
 /// One declared case or milestone emission.
 #[derive(Debug, Clone, Copy)]
 pub struct Emission {
@@ -184,6 +204,38 @@ pub fn aggregate_change_sql(aggregate: &str, id: Uuid, tenant_id: Uuid) -> Strin
     )
 }
 
+/// The statement the command plane runs inside its CREATE transaction
+/// (issue #910): [`aggregate_change_sql`]'s message with the `created` flag
+/// — the consumer starts every case that starts on the aggregate.
+pub fn aggregate_created_sql(aggregate: &str, id: Uuid, tenant_id: Uuid) -> String {
+    let change = aggregate_change_sql(aggregate, id, tenant_id);
+    match change.strip_suffix("))") {
+        Some(head) => format!("{head}, 'created', true))"),
+        None => change,
+    }
+}
+
+/// The deterministic instance id of the case `case` started by aggregate
+/// `aggregate_id` (issue #910): a repeated or concurrent delivery starts the
+/// SAME instance, which the create-style save refuses — exactly one start.
+pub fn start_instance_id(case: &str, aggregate_id: Uuid) -> Uuid {
+    fn fnv(bytes: &[u8]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+    let key = format!("case-start:{case}:{aggregate_id}");
+    let high = fnv(key.as_bytes());
+    let low = fnv(format!("{key}:low").as_bytes());
+    uuid::Builder::from_u128((u128::from(high) << 64) | u128::from(low))
+        .with_version(uuid::Version::Custom)
+        .with_variant(uuid::Variant::RFC4122)
+        .into_uuid()
+}
+
 /// One aggregate save, as enqueued by [`aggregate_change_sql`].
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct AggregateChange {
@@ -196,6 +248,10 @@ pub struct AggregateChange {
     /// The aggregate's `updated_at` at the save (`None` when it has none).
     #[serde(default)]
     pub version: Option<DateTime<Utc>>,
+    /// Set by the CREATE transaction (issue #910): the consumer starts
+    /// every case whose `start on <item>.create` names this aggregate.
+    #[serde(default)]
+    pub created: bool,
 }
 
 /// The delivery a case save applies: written in its transaction by

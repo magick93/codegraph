@@ -4,10 +4,12 @@
 //! read. Rendered from `templates/cases/timers{,_migration}.tera`.
 //!
 //! The timers are read from the LOWERED definitions — the engine's
-//! `EventListener.Timer` plan items — because the `.cmmn` surface has no
-//! timer syntax upstream yet; a definition that carries one (a hand-built or
-//! future lowering) gets a worker, a definition that carries none gets the
-//! inert module (`TIMERS` empty, nothing spawned).
+//! `EventListener.Timer` plan items, which `.cmmn` `timer X { after "…"; }`
+//! lowers to (pherolang#464); a definition that carries one gets a worker, a
+//! definition that carries none gets the inert module (`TIMERS` empty,
+//! nothing spawned). A timer-bearing run also emits
+//! `024310_case_timer_backfill.sql` (issue #920): the worker's startup sweep
+//! indexes instances that predate their definition's timers.
 
 use serde::Serialize;
 
@@ -23,6 +25,13 @@ pub const TIMERS_MIGRATION_TEMPLATE: &str = "cases/timers_migration.tera";
 
 /// The timer migration file (after `024200_case_authz.sql`).
 pub const CASE_TIMERS_MIGRATION_FILE: &str = "024300_case_timers.sql";
+
+/// The backfill migration's template (issue #920).
+pub const TIMER_BACKFILL_MIGRATION_TEMPLATE: &str = "cases/timer_backfill_migration.tera";
+
+/// The backfill migration file (after `024300_case_timers.sql`; its own
+/// file so an applied 024300 never changes checksum).
+pub const CASE_TIMER_BACKFILL_MIGRATION_FILE: &str = "024310_case_timer_backfill.sql";
 
 /// One embedded timer event listener.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -144,6 +153,23 @@ pub fn case_timers_migration(
         .map(Some)
 }
 
+/// Render the timer backfill migration (`None` when no case carries a
+/// timer) — issue #920.
+pub fn case_timer_backfill_migration(
+    tera: &tera::Tera,
+    timers: &[CaseTimer],
+) -> Result<Option<String>, Error> {
+    if timers.is_empty() {
+        return Ok(None);
+    }
+    crate::output::render_template(
+        tera,
+        TIMER_BACKFILL_MIGRATION_TEMPLATE,
+        &serde_json::json!({}),
+    )
+    .map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +212,15 @@ mod tests {
         assert!(migration.contains("SECURITY DEFINER"));
         assert!(migration.contains("FROM PUBLIC"));
         assert!(case_timers_migration(&tera, &[]).unwrap().is_none());
+        // Issue #920: the backfill function rides its own file.
+        let backfill = case_timer_backfill_migration(&tera, &timers)
+            .unwrap()
+            .unwrap();
+        assert!(backfill.contains("platform.case_timer_backfill_candidates"));
+        assert!(backfill.contains("SECURITY DEFINER"));
+        assert!(backfill.contains("NOT EXISTS"));
+        assert!(backfill.contains("FROM PUBLIC"));
+        assert!(case_timer_backfill_migration(&tera, &[]).unwrap().is_none());
     }
 
     /// Issue #881: an OLDER deployed version's timer is collected under its

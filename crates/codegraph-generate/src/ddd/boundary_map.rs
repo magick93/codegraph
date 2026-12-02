@@ -23,7 +23,11 @@
 //! - a member whose Rust type does not unify with the field's names BOTH
 //!   spellings and the multiplicity/primitive alignment rule;
 //! - a REQUIRED request field the boundary does not carry names the field —
-//!   the mapping never guesses a value for a non-defaultable column.
+//!   the mapping never guesses a value for a non-defaultable column. Two
+//!   required fields are NOT guesses and default server-side (issue #913):
+//!   the entity machine's status field starts at the machine's declared
+//!   initial state, and a sole `id` business identity (forced to `Uuid`,
+//!   #522) is generated.
 //!
 //! Optional request fields the boundary omits are defaulted (`None`), which is
 //! the same wire meaning an omitted key has (the DTOs are
@@ -85,6 +89,10 @@ pub struct BoundaryRequestPlan {
     /// Request fields the boundary does not carry and the plan defaults to
     /// `None` (documented in the emitted op, never silent).
     pub defaulted: Vec<String>,
+    /// REQUIRED request fields the boundary omits that carry a server-side
+    /// value (issue #913): the machine's status field (its declared initial
+    /// state) and a sole `id` business identity (a fresh `Uuid`).
+    pub server_defaults: Vec<String>,
     /// Required ENTITY-reference members (a stored FK the boundary carries as
     /// a `uuid::Uuid`). A generated contract cannot seed an arbitrary target
     /// row, so the hurl planner omits the leg for such a payload instead of
@@ -241,12 +249,27 @@ pub async fn plan_boundary_request(
 
     // Every request field the boundary does not carry: refuse a required one
     // (the create command has no value for it), default an optional one.
+    // Two required fields have a server-side value of their own (issue #913):
+    // the bound machine's status field starts at the machine's declared
+    // initial state, and a sole `id` business identity (forced to `Uuid`,
+    // #522) is generated.
     let mut defaulted = Vec::new();
+    let mut server_defaults = Vec::new();
+    let server_values = if kind == RequestDtoKind::Create {
+        ServerValues::resolve(target).await
+    } else {
+        ServerValues::default()
+    };
     for (name, field) in &fields {
         if covered.contains(name) {
             continue;
         }
         let required = kind == RequestDtoKind::Create && !field.optional;
+        if required && let Some(value) = server_values.value_for(name, &field.inner_type) {
+            lines.push(format!("        {name}: {value},"));
+            server_defaults.push(name.clone());
+            continue;
+        }
         if required {
             return Err(format!(
                 "boundary `{}` does not carry the REQUIRED `{}{}Request` field `{name}` \
@@ -263,6 +286,7 @@ pub async fn plan_boundary_request(
         lines.push(format!("        {name}: None,"));
     }
     defaulted.sort();
+    server_defaults.sort();
 
     Ok(BoundaryRequestPlan {
         extraction: param_extraction_validation(param, BOUNDARY_BINDING),
@@ -272,8 +296,99 @@ pub async fn plan_boundary_request(
             format!("{}\n", lines.join("\n"))
         },
         defaulted,
+        server_defaults,
         required_class_refs,
     })
+}
+
+/// The server-side values a create boundary may omit (issue #913).
+#[derive(Debug, Default)]
+struct ServerValues {
+    /// `(status field snake_case, initial state)` of the entity's machine.
+    machine: Option<(String, String)>,
+    /// The sole `id` business identity column.
+    identity: Option<String>,
+}
+
+impl ServerValues {
+    async fn resolve(target: BoundaryTarget<'_>) -> Self {
+        let workflow_field = target
+            .config
+            .domains
+            .get(target.domain)
+            .and_then(|d| d.get_entity_config(target.entity_title))
+            .and_then(|ec| ec.workflow.as_ref())
+            .map(|wf| wf.status_field.clone());
+        let surface = crate::machines::machine_surface_for_entity(
+            target.db,
+            target.entity_title,
+            workflow_field.as_deref(),
+        )
+        .await
+        .filter(|surface| !surface.initial_state.is_empty());
+        let mut machine = None;
+        if let Some(surface) = surface {
+            // The wire value of the initial state: the bound codelist's own
+            // value whose variant IS the state (`Open as "open"` decodes from
+            // `"open"`). A state the codelist does not carry has no value.
+            let wire = match surface.enum_name.as_deref() {
+                Some(enum_name) => {
+                    let wanted =
+                        crate::codelist::rust_enum::sanitize_variant_name(&surface.initial_state);
+                    target
+                        .db
+                        .get_enum_values(enum_name)
+                        .await
+                        .ok()
+                        .and_then(|values| {
+                            values.into_iter().find(|v| {
+                                v.value == surface.initial_state
+                                    || crate::codelist::rust_enum::sanitize_variant_name(&v.value)
+                                        == wanted
+                            })
+                        })
+                        .map(|v| v.value)
+                }
+                None => Some(surface.initial_state.clone()),
+            };
+            if let Some(wire) = wire {
+                machine = Some((codegraph_naming::to_snake_case(&surface.status_field), wire));
+            }
+        }
+        let identity = target
+            .db
+            .get_properties(target.entity_title)
+            .await
+            .ok()
+            .and_then(|props| crate::db::ddl::sole_identity_column(&props));
+        Self { machine, identity }
+    }
+
+    /// The rendered server-side value of an omitted required field, if it
+    /// has one.
+    fn value_for(&self, name: &str, inner_type: &str) -> Option<String> {
+        if let Some((field, initial)) = &self.machine
+            && field == name
+        {
+            let literal = serde_json::to_string(initial).ok()?;
+            return Some(if inner_type == "String" {
+                format!("{literal}.to_string()")
+            } else {
+                // The codelist enum, whatever path the handler would spell it
+                // by: serde decodes the declared initial state into the
+                // field's own type (the value is a member of the bound enum —
+                // the machine kernel validates the correspondence).
+                format!(
+                    "serde_json::from_value(serde_json::Value::String({literal}.to_string()))\n            \
+                     .map_err(|e| AppError::internal(format!(\"machine initial state {initial}: {{e}}\")))?"
+                )
+            });
+        }
+        if self.identity.as_deref() == Some(name) && inner_type == "uuid::Uuid" {
+            return Some("uuid::Uuid::new_v4()".to_string());
+        }
+        None
+    }
 }
 
 /// `true` for an entity-reference member the caller cannot omit (a required

@@ -1,12 +1,11 @@
 //! Issue #878 (epic #872 C6): the emitted timer worker over the real engine
 //! and the real Cedar gate.
 //!
-//! The scratch crate's `RefundDesk` definition is SYNTHESIZED with two timer
-//! event listeners (`.cmmn` has no timer syntax upstream yet): `FollowUpTimer`
-//! (PT1H, the System principal is permitted to fire it — the generator's
-//! `timer_fired` permit, injected the way `collect_versioned_timers` would emit it) and
-//! `UnpermittedTimer` (PT1H, NO permit). `FollowedUp` is a milestone on
-//! `FollowUpTimer.occur`.
+//! The scratch crate's `RefundDesk` is AUTHORED with timer event listeners
+//! in `.cmmn` (issue #911, pherolang#464): `FollowUpTimer` and `SecondTimer`
+//! (PT1H, the System principal's generated `timer_fired` permit) and
+//! `UnpermittedTimer` (PT1H, its generated permit revoked by the gate).
+//! `FollowedUp` is a milestone on `FollowUpTimer.occur`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -125,7 +124,7 @@ fn started() -> (CaseRuntime, Store, Uuid, CaseId, chrono::DateTime<Utc>) {
 }
 
 #[test]
-fn the_synthesized_timers_are_the_embedded_timer_table() {
+fn the_authored_timers_are_the_embedded_timer_table() {
     assert!(TIMERS.contains(&("RefundDesk", "FollowUpTimer")));
     assert!(TIMERS.contains(&("RefundDesk", "UnpermittedTimer")));
     assert!(TIMERS.contains(&("RefundDesk", "SecondTimer")));

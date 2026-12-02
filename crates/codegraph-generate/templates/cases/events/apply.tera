@@ -80,6 +80,60 @@ fn apply_update(
     Ok(true)
 }
 
+/// Start `start.case` for a newly created aggregate (issue #910), as the
+/// System principal: the Cedar case gate admits `start_case` on the start
+/// item FIRST, then the case starts on its LATEST definition and its start
+/// item is seeded with the re-read row IN MEMORY, and ONE create-style save
+/// persists it under the deterministic [`start_instance_id`] — a repeated
+/// delivery finds the instance stored (`Ok(false)`): exactly one start.
+fn start_as_system(
+    pool: &Arc<super::pool::CasePool>,
+    engines: &BTreeMap<(&'static str, &'static str), CaseEngine>,
+    buffer: &Arc<super::executor::DispatchBuffer>,
+    change: &AggregateChange,
+    start: &CaseStart,
+    value: &serde_json::Value,
+) -> Result<bool, ApplyError> {
+    super::authz::authorize_system(super::authz::SystemAction::StartCase, start.case, start.item)
+        .map_err(ApplyError::Denied)?;
+    let definition = super::DEFINITIONS
+        .iter()
+        .find(|definition| definition.name == start.case && definition.latest)
+        .ok_or_else(|| ApplyError::Denied(format!("case `{}` is not embedded", start.case)))?;
+    let engine = engines
+        .get(&(definition.name, definition.version))
+        .ok_or_else(|| ApplyError::Failed(format!("case `{}` is not embedded", start.case)))?;
+    let repository = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id)
+        .with_dispatch_buffer(Arc::clone(buffer))
+        .with_definition_version(definition.version)
+        .with_stamp(super::store::CaseStamp {
+            actor: format!("system:event:{}", change.aggregate),
+            action: "start_case".to_string(),
+            claim_guard: None,
+            launcher: None,
+        });
+    repository
+        .upsert_definition(definition.name, definition.version, definition.definition_json)
+        .map_err(|error| ApplyError::Failed(error.to_string()))?;
+    let id = start_instance_id(start.case, change.id);
+    let now = Utc::now();
+    let (mut instance, _) = engine
+        .start(CaseId::new(id.to_string()), now)
+        .map_err(|error| ApplyError::Failed(error.to_string()))?;
+    engine
+        .apply(
+            &mut instance,
+            CaseAction::CaseFileCreate(CaseFileItemId::new(start.item.to_string()), Some(value.clone())),
+            now,
+        )
+        .map_err(|error| ApplyError::Failed(error.to_string()))?;
+    match cmmn_engine::CaseRepository::save(&repository, &instance, None) {
+        Ok(()) => Ok(true),
+        Err(RepoError::AlreadyExists { .. }) => Ok(false),
+        Err(error) => Err(ApplyError::Failed(error.to_string())),
+    }
+}
+
 /// Why [`apply_as_system`] did not apply.
 enum ApplyError {
     /// The Cedar case gate denied the System principal: permanent.

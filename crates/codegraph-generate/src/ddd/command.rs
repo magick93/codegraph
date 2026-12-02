@@ -45,6 +45,9 @@ pub struct CommandContext {
     /// holds this aggregate by identity — byte-identical.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_trigger: Option<String>,
+    /// The create transaction's case start block (issue #910): `Some` when a
+    /// case starts on this aggregate's creation.
+    pub case_start: Option<String>,
 }
 
 /// The pre-rendered publishing snippet set for one entity's command module.
@@ -201,6 +204,7 @@ impl EntityGenerator for CommandGenerator {
         let has_update = operations.contains(&"update".to_string());
         let case_trigger =
             case_trigger_block(db, config, project, schema_title, has_update).await?;
+        let case_start = case_start_block(db, config, project, schema_title).await?;
 
         let ctx = CommandContext {
             has_create: operations.contains(&"create".to_string()),
@@ -218,6 +222,7 @@ impl EntityGenerator for CommandGenerator {
             operations,
             producer,
             case_trigger,
+            case_start,
         };
 
         let content = render_template_with_project(tera, "ddd/command.tera", &ctx, project)?;
@@ -271,6 +276,23 @@ async fn case_trigger_block(
     Ok(Some(crate::cases::events::render_trigger_block(
         &trigger.aggregate,
     )))
+}
+
+/// The create transaction's case start block (issue #910) — same gating as
+/// the update trigger: monolith, SeaORM.
+async fn case_start_block(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    project: &ProjectConfig,
+    schema_title: &str,
+) -> Result<Option<String>> {
+    if project.deployment.deployment_topology == crate::profile::DeploymentTopology::Workers
+        || project.database.persistence_provider == crate::profile::PersistenceProvider::Cornucopia
+        || !crate::cases::starts_on_create(db, config, schema_title).await?
+    {
+        return Ok(None);
+    }
+    Ok(Some(crate::cases::events::render_start_block(schema_title)))
 }
 
 /// Whether the crate carrying this entity's command module also carries the
