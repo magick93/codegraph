@@ -175,6 +175,7 @@ async fn build_child_table_info(
                         child_tables: vec![],
                         is_back_ref: false,
                         is_media: false,
+                        collection: Default::default(),
                     });
                 } else {
                     child_columns.push(ChildColumn {
@@ -329,6 +330,7 @@ async fn build_child_table_info(
         // The top-level caller knows whether this property is a media field
         // (the plan is per entity/domain); nested children are never media.
         is_media: false,
+        collection: Default::default(),
     })
 }
 
@@ -389,6 +391,7 @@ pub(crate) async fn build_columns_and_children(
             is_composite_range: true,
             is_structured_wrapper: false,
             is_media: false,
+            collection: Default::default(),
         });
     }
     let mut child_tables = Vec::new();
@@ -433,6 +436,7 @@ pub(crate) async fn build_columns_and_children(
                         is_composite_range: false,
                         is_structured_wrapper: false,
                         is_media,
+                        collection: Default::default(),
                     });
                 }
             }
@@ -462,6 +466,11 @@ pub(crate) async fn build_columns_and_children(
                 is_composite_range: false,
                 is_structured_wrapper: false,
                 is_media: false,
+                collection: if prop.is_array {
+                    prop.collection
+                } else {
+                    codegraph_core::types::CollectionKind::List
+                },
             });
         } else if matches!(
             prop.effective_kind(),
@@ -496,6 +505,7 @@ pub(crate) async fn build_columns_and_children(
                         child_tables: vec![],
                         is_back_ref: false,
                         is_media: false,
+                        collection: prop.collection,
                     });
                 }
             } else {
@@ -514,6 +524,7 @@ pub(crate) async fn build_columns_and_children(
                     is_composite_range: false,
                     is_structured_wrapper: false,
                     is_media: false,
+                    collection: Default::default(),
                 });
             }
         } else if prop.effective_kind() == Some(RefClassificationKind::StructuredWrapper) {
@@ -531,6 +542,7 @@ pub(crate) async fn build_columns_and_children(
                 is_composite_range: false,
                 is_structured_wrapper: true,
                 is_media: false,
+                collection: Default::default(),
             });
         } else if prop.effective_kind() == Some(RefClassificationKind::EntityReference) {
             // Array entity refs: junction table (no back-ref on target) or
@@ -569,6 +581,7 @@ pub(crate) async fn build_columns_and_children(
                         parent_fk_column: codegraph_naming::child_parent_fk_column(module_name),
                         child_fk_column: codegraph_naming::child_parent_fk_column(&t.pg_table_name),
                         is_required: prop.is_required,
+                        collection: prop.collection,
                     });
                 }
                 continue;
@@ -591,6 +604,7 @@ pub(crate) async fn build_columns_and_children(
                 is_composite_range: false,
                 is_structured_wrapper: false,
                 is_media: false,
+                collection: Default::default(),
             });
         } else if prop.effective_kind() == Some(RefClassificationKind::ValueObject) {
             let is_entity_fk = if !prop.is_array {
@@ -618,6 +632,7 @@ pub(crate) async fn build_columns_and_children(
                     is_composite_range: false,
                     is_structured_wrapper: false,
                     is_media: false,
+                    collection: Default::default(),
                 });
             } else if prop.is_array
                 && let Some(target) = db

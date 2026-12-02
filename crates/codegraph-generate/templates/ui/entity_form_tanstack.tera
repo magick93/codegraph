@@ -138,7 +138,7 @@
 					<button
 						type="button"
 						class="inline-flex h-9 items-center rounded-md border border-input bg-transparent px-3 text-sm"
-						onclick={() => field.pushValue('')}
+						onclick={() => {% endraw %}{% if field.is_distinct %}{% raw %}{ if (!field.state.value.includes('')) field.pushValue(''); }{% endraw %}{% else %}{% raw %}field.pushValue(''){% endraw %}{% endif %}{% raw %}}
 						data-testid="{% endraw %}{{ field.name }}{% raw %}-add-btn"
 					>
 						Add item
@@ -200,7 +200,7 @@
 					<ArrayField
 						id="{% endraw %}{{ field.name }}{% raw %}"
 						value={field.state.value}
-						onvaluechange={(v: string[]) => field.handleChange(v)}
+						onvaluechange={(v: string[]) => {% endraw %}{% if field.is_distinct %}{% raw %}field.handleChange([...new Set(v)]){% endraw %}{% else %}{% raw %}field.handleChange(v){% endraw %}{% endif %}{% raw %}}
 						label={% endraw %}{{ field.label_ts }}{% raw %}
 						{% endraw %}{% if field.required %}required{% endif %}{% raw %}
 						data-testid="{% endraw %}{{ field.name }}{% raw %}"

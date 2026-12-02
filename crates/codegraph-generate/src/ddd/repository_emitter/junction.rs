@@ -5,13 +5,24 @@ use super::helpers::q;
 
 /// Build the junction INSERT statement text (shared by insert and replace paths).
 fn junction_insert_sql(j: &JunctionTableInfo) -> String {
-    format!(
+    let insert = format!(
         "INSERT INTO {}.{} ({}, {}) VALUES ($1, $2)",
         j.sql_schema_name,
         q(&j.sql_table_name),
         q(&j.parent_fk_column),
         q(&j.child_fk_column),
-    )
+    );
+    if j.collection.is_distinct() {
+        // Issue #664: a set / unique-list link is set-aware — a repeated id
+        // is a no-op against the `uq_{table}_{parent}_{child}` index.
+        format!(
+            "{insert} ON CONFLICT ({}, {}) DO NOTHING",
+            q(&j.parent_fk_column),
+            q(&j.child_fk_column),
+        )
+    } else {
+        insert
+    }
 }
 
 /// Emit junction (many-to-many) INSERT statements for array-of-entity-ref
@@ -175,7 +186,22 @@ pub(crate) fn emit_junction_field_population(
     pad: &str,
 ) {
     for j in junctions {
-        if j.is_required {
+        if j.collection.is_set() {
+            // Issue #664: a set junction is the DTO's `BTreeSet<Uuid>`.
+            if j.is_required {
+                wln!(
+                    code,
+                    "{pad}{field}: {field}_rows.into_iter().collect(),",
+                    field = j.field_name
+                );
+            } else {
+                wln!(
+                    code,
+                    "{pad}{field}: Some({field}_rows.into_iter().collect()),",
+                    field = j.field_name
+                );
+            }
+        } else if j.is_required {
             wln!(code, "{pad}{field}: {field}_rows,", field = j.field_name);
         } else {
             wln!(

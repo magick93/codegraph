@@ -61,7 +61,22 @@ DELETE FROM {{ schema_name }}.{{ table_name | quote_pg }} AS older
  WHERE older.{{ unique_parent_fk | quote_pg }} = newer.{{ unique_parent_fk | quote_pg }}
    AND (older.created_at, older.id) < (newer.created_at, newer.id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS {{ single_uq | truncate_pg }} ON {{ schema_name }}.{{ table_name | quote_pg }}({{ unique_parent_fk | quote_pg }});{% endif %}
+CREATE UNIQUE INDEX IF NOT EXISTS {{ single_uq | truncate_pg }} ON {{ schema_name }}.{{ table_name | quote_pg }}({{ unique_parent_fk | quote_pg }});{% endif %}{% if unique_value_index %}
+{% set value_uq = "uq_" ~ (table_name | strip_pg_quotes) ~ "_" ~ (unique_value_index.parent_fk_column | strip_pg_quotes) ~ "_" ~ (unique_value_index.value_column | strip_pg_quotes) %}
+-- Distinct collection (issue #664 — `{ unique }` / `{ set }`): each value
+-- appears at most once per parent. The repository links with
+-- `ON CONFLICT … DO NOTHING` against this UNIQUE index. An existing
+-- deployment can already hold duplicates (the feature was a plain list), so
+-- collapse them to the OLDEST row per (parent, value) — the first occurrence
+-- — or the index build fails. Both statements are idempotent and ride the
+-- NO FORCE window above.
+DELETE FROM {{ schema_name }}.{{ table_name | quote_pg }} AS newer
+ USING {{ schema_name }}.{{ table_name | quote_pg }} AS older
+ WHERE newer.{{ unique_value_index.parent_fk_column | quote_pg }} = older.{{ unique_value_index.parent_fk_column | quote_pg }}
+   AND newer.{{ unique_value_index.value_column | quote_pg }} = older.{{ unique_value_index.value_column | quote_pg }}
+   AND (older.created_at, older.id) < (newer.created_at, newer.id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS {{ value_uq | truncate_pg }} ON {{ schema_name }}.{{ table_name | quote_pg }}({{ unique_value_index.parent_fk_column | quote_pg }}, {{ unique_value_index.value_column | quote_pg }});{% endif %}
 {% endif %}
 ALTER TABLE {{ schema_name }}.{{ table_name | quote_pg }} FORCE ROW LEVEL SECURITY;
 

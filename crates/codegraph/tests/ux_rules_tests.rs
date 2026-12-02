@@ -1166,6 +1166,7 @@ fn ux_field(
         ref_api_path: None,
         structured_sub_fields: vec![],
         nested_type_name: None,
+        collection: Default::default(),
     }
 }
 

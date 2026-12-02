@@ -780,6 +780,7 @@ fn ux_column_checks_pin_dimensions_and_alignment() {
         ref_api_path: None,
         structured_sub_fields: Vec::new(),
         nested_type_name: None,
+        collection: Default::default(),
     };
     let input = UxPlanInput {
         entity_title: "RefundRequest",

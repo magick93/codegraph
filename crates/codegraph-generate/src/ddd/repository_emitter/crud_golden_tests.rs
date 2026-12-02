@@ -414,6 +414,7 @@ fn col(field: &str, rust_type: &str) -> TreeColumn {
         is_composite_range: false,
         is_structured_wrapper: false,
         is_media: false,
+        collection: Default::default(),
     }
 }
 
@@ -500,6 +501,7 @@ fn child(field: &str, is_array: bool, columns: Vec<ChildColumn>) -> ChildTableIn
         child_tables: Vec::new(),
         is_back_ref: false,
         is_media: false,
+        collection: Default::default(),
     }
 }
 
@@ -526,6 +528,7 @@ fn junction(field: &str, required: bool) -> JunctionTableInfo {
         parent_fk_column: "doc_id".to_string(),
         child_fk_column: "party_id".to_string(),
         is_required: required,
+        collection: Default::default(),
     }
 }
 

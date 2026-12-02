@@ -976,6 +976,7 @@ impl RepositoryImplEmitter {
                 is_composite_range: false,
                 is_structured_wrapper: false,
                 is_media: false,
+                collection: Default::default(),
             });
         }
 

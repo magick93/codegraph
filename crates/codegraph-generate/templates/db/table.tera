@@ -26,7 +26,22 @@ CREATE TABLE IF NOT EXISTS {{ schema_name }}.{{ table_name | quote_pg }} (
 {% endif %}
 );
 
--- App role DML (RLS policies gate rows; this grants base table access)
+{% if distinct_array_columns %}
+-- Distinct array columns (issue #664 — `T[] { unique }` / `{ set }`): each
+-- element appears at most once. A CHECK cannot hold a subquery, so it calls
+-- this IMMUTABLE helper. `NOT VALID`: rows written before the column became
+-- distinct are not re-checked (the repository dedupes every write).
+CREATE OR REPLACE FUNCTION {{ schema_name }}.cg_array_is_distinct(anyarray)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS
+$$ SELECT $1 IS NULL OR cardinality($1) = (SELECT count(DISTINCT x) FROM unnest($1) AS x) $$;
+{% for col in distinct_array_columns %}
+DO $$ BEGIN
+  ALTER TABLE {{ schema_name }}.{{ table_name | quote_pg }} ADD CONSTRAINT {{ ("chk_" ~ table_name ~ "_" ~ col ~ "_distinct") | truncate_pg }} CHECK ({{ schema_name }}.cg_array_is_distinct({{ col }})) NOT VALID;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
+{% endfor %}
+{% endif %}-- App role DML (RLS policies gate rows; this grants base table access)
 {% if append_only %}
 GRANT SELECT, INSERT ON TABLE {{ schema_name }}.{{ table_name | quote_pg }} TO app_user;
 {% else %}
@@ -93,7 +108,18 @@ DELETE FROM {{ child.schema_name }}.{{ child.table_name | quote_pg }} AS older
  WHERE older.{{ child.parent_fk_column }} = newer.{{ child.parent_fk_column }}
    AND (older.created_at, older.id) < (newer.created_at, newer.id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS {{ ("uq_" ~ child.table_name ~ "_" ~ child.parent_fk_column) | truncate_pg }} ON {{ child.schema_name }}.{{ child.table_name | quote_pg }}({{ child.parent_fk_column }});{% endif %}
+CREATE UNIQUE INDEX IF NOT EXISTS {{ ("uq_" ~ child.table_name ~ "_" ~ child.parent_fk_column) | truncate_pg }} ON {{ child.schema_name }}.{{ child.table_name | quote_pg }}({{ child.parent_fk_column }});{% endif %}{% if child.unique_value_column and not is_tenant_scoped %}
+
+-- Distinct collection (issue #664), GLOBAL parent (no RLS migration):
+-- collapse duplicate (parent, value) rows to the oldest, then the UNIQUE
+-- index the repository's `ON CONFLICT … DO NOTHING` link targets.
+DELETE FROM {{ child.schema_name }}.{{ child.table_name | quote_pg }} AS newer
+ USING {{ child.schema_name }}.{{ child.table_name | quote_pg }} AS older
+ WHERE newer.{{ child.parent_fk_column }} = older.{{ child.parent_fk_column }}
+   AND newer.{{ child.unique_value_column }} = older.{{ child.unique_value_column }}
+   AND (older.created_at, older.id) < (newer.created_at, newer.id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS {{ ("uq_" ~ child.table_name ~ "_" ~ child.parent_fk_column ~ "_" ~ child.unique_value_column) | truncate_pg }} ON {{ child.schema_name }}.{{ child.table_name | quote_pg }}({{ child.parent_fk_column }}, {{ child.unique_value_column }});{% endif %}
 {% for fk in child.foreign_keys %}
 {% set child_fk_constraint_name = ("fk_" ~ child.table_name ~ "_" ~ fk.column_name) | truncate_pg %}
 DO $$ BEGIN

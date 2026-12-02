@@ -162,6 +162,11 @@ pub struct UiField {
     /// The `ts_type` holds the nested interface name (e.g. "WorkerPersonLegalResponse").
     #[serde(default)]
     pub nested_type_name: Option<String>,
+    /// The collection kind of an array field (issue #664): a distinct kind
+    /// (`{ unique }` / `{ set }`) renders a uniqueness check and a set-aware
+    /// add. `List` for every other field — byte-identical.
+    #[serde(default)]
+    pub collection: codegraph_core::types::CollectionKind,
 }
 
 /// ux-rules resolved column slot for the list template (issue #297).

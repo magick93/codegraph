@@ -1615,10 +1615,19 @@ fn write_child_queries(
         "--! insert_{entity_name}_{child} ({})\n\
          --- Insert a child row for {entity_name}.\n\
          INSERT INTO {table} ({})\n\
-         VALUES ({});\n\n",
+         VALUES ({}){on_conflict};\n\n",
         param_defs.join(", "),
         insert_cols.join(", "),
         insert_vals.join(", "),
+        // Issue #664: a distinct codelist collection dedupes on write.
+        on_conflict = if child.collection.is_distinct() {
+            format!(
+                "\nON CONFLICT (\"{fk}\", {}) DO NOTHING",
+                insert_cols[2..].join(", ")
+            )
+        } else {
+            String::new()
+        },
         child = child.sql_table_name,
         table = child_table,
     ));
@@ -1659,7 +1668,7 @@ fn write_junction_queries(sql: &mut String, tree: &EntityTree, j: &JunctionTable
          --! link_{entity}_{junction} ({pfk}, {cfk})\n\
          --- Link one {cfk} to a {entity} row.\n\
          INSERT INTO {table} (\"{pfk}\", \"{cfk}\")\n\
-         VALUES (:{pfk}, :{cfk});\n\n\
+         VALUES (:{pfk}, :{cfk}){on_conflict};\n\n\
          --! unlink_{entity}_{junction} ({pfk})\n\
          --- Unlink all ids from a {entity} row (update-replace).\n\
          DELETE FROM {table}\n\
@@ -1670,6 +1679,12 @@ fn write_junction_queries(sql: &mut String, tree: &EntityTree, j: &JunctionTable
         table = table,
         pfk = pfk,
         cfk = cfk,
+        // Issue #664: a set / unique-list link is set-aware (dedupe on write).
+        on_conflict = if j.collection.is_distinct() {
+            format!("\nON CONFLICT (\"{pfk}\", \"{cfk}\") DO NOTHING")
+        } else {
+            String::new()
+        },
     ));
 }
 

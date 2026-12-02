@@ -7,7 +7,7 @@ use utoipa::ToSchema;
 {% if description %}/// {{ description | rust_doc(prefix="/// ") }}
 {% else %}/// {{ enum_name }} codelist values.
 {% endif -%}
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq,{% if ordered %} PartialOrd, Ord,{% endif %} Serialize, Deserialize, ToSchema)]
 #[allow(clippy::enum_variant_names)]
 pub enum {{ enum_name }} {
 {% for variant in variants %}

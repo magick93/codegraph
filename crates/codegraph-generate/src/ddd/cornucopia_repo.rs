@@ -521,6 +521,8 @@ fn create_bind_expr(col: &crate::ddd::repository_emitter::TreeColumn) -> String 
             } else {
                 format!("&cmd.{field}.iter().map(|x| x.to_string()).collect::<Vec<String>>()")
             }
+        } else if let Some(bind) = distinct_array_bind(col, col.is_nullable) {
+            bind
         } else {
             format!("&cmd.{field}")
         }
@@ -534,6 +536,33 @@ fn create_bind_expr(col: &crate::ddd::repository_emitter::TreeColumn) -> String 
         format!("&cmd.{field}.as_ref().map(|v| v.to_string())")
     } else {
         format!("&cmd.{field}.to_string()")
+    }
+}
+
+/// The bind for a distinct array column (issue #664): a set (`BTreeSet` in
+/// the DTO) binds as the sorted `Vec` the column stores; a unique list binds
+/// deduplicated in order (first occurrence wins). `None` for a plain list —
+/// its bind is unchanged.
+fn distinct_array_bind(
+    col: &crate::ddd::repository_emitter::TreeColumn,
+    nullable: bool,
+) -> Option<String> {
+    use crate::ddd::repository_emitter::DEDUPE_ORDERED;
+    let field = &col.field_name;
+    if col.collection.is_set() {
+        Some(if nullable {
+            format!("&cmd.{field}.as_ref().map(|v| v.iter().cloned().collect::<Vec<_>>())")
+        } else {
+            format!("&cmd.{field}.iter().cloned().collect::<Vec<_>>()")
+        })
+    } else if col.collection.is_distinct() {
+        Some(if nullable {
+            format!("&cmd.{field}.clone().map(|v| {DEDUPE_ORDERED})")
+        } else {
+            format!("&{{ let v = cmd.{field}.clone(); {DEDUPE_ORDERED} }}")
+        })
+    } else {
+        None
     }
 }
 
@@ -1914,6 +1943,8 @@ fn update_bind_args(tree: &EntityTree) -> Vec<String> {
                 args.push(format!(
                     "&cmd.{field}.as_ref().map(|v| v.iter().map(|x| x.to_string()).collect::<Vec<String>>())"
                 ));
+            } else if let Some(bind) = distinct_array_bind(col, true) {
+                args.push(bind);
             } else {
                 args.push(format!("&cmd.{field}"));
             }

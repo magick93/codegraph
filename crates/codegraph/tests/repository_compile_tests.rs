@@ -622,6 +622,72 @@ async fn seaorm_repository_impl_with_junction_compiles() {
     cargo_check(&ws);
 }
 
+/// Collection-set fixture (issue #664): every distinct collection shape the
+/// repository writes — a primitive set (`BTreeSet` DTO ↔ `Vec` column), a
+/// unique list (ordered dedupe on write), a codelist set (a `BTreeSet` of
+/// ordered child rows) and a refers set (junction, `ON CONFLICT DO NOTHING`)
+/// — beside plain lists of each.
+const SETS_MOX: &str = r#"
+package catalog
+
+enum Color {
+    Red as "red" = 0
+    Green as "green" = 1
+}
+
+class CategoryType {
+    String label
+}
+
+class ProductType {
+    String name
+    String[] tags { set }
+    String[] aliases { unique }
+    String[] notes
+    int[1..*] ratings { set }
+    Color[] palette { set }
+    refers CategoryType[] categories { set }
+    refers CategoryType[] related
+}
+"#;
+
+const SETS_DOMAINS_TOML: &str = r#"
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.catalog]
+label = "Catalog"
+schema_dir = "catalog"
+postgres_schema = "catalog"
+"#;
+
+/// Collection-set variant (issue #664): the set-aware create/update/read
+/// emission — collect into and out of `BTreeSet`, the ordered dedupe, the
+/// `ON CONFLICT` links — `cargo check`s against the emitted DTOs.
+#[tokio::test]
+async fn collection_set_repository_plane_compiles() {
+    let mox_root = std::env::temp_dir().join(format!("repository-pin-sets-{}", std::process::id()));
+    write_file(&mox_root.join("model.mox"), SETS_MOX);
+    let (app_dir, domain_types_dir) = generate_tree(
+        "sets",
+        Some(SETS_DOMAINS_TOML),
+        false,
+        Some(&[mox_root.join("model.mox")]),
+        None,
+    )
+    .await;
+    let impl_src =
+        fs::read_to_string(app_dir.join("src/domain/catalog/product/repository_impl.rs")).unwrap();
+    assert!(
+        impl_src.contains("ON CONFLICT (product_id, category_id) DO NOTHING")
+            && impl_src.contains("v.into_iter().collect()"),
+        "the set-aware branches must appear in the emitted impl:\n{impl_src}"
+    );
+    let ws = tree_root("sets").join("ws");
+    assemble_workspace(&app_dir, &domain_types_dir, &ws);
+    cargo_check(&ws);
+}
+
 /// Mixed-shape variant (issue #459): the TRIO's recruiting plane AND the
 /// unformatted-datatype `staff` plane (TEXT datatype field beside a scalar
 /// refers FK and a refers[] junction) materialize together and the

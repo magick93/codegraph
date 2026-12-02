@@ -347,18 +347,23 @@ async fn validation_warns_on_deep_composition_tree() {
                             children: vec![],
                             composite_range: None,
                             consumed_fields: vec![],
+                            distinct: false,
                         }],
                         composite_range: None,
                         consumed_fields: vec![],
+                        distinct: false,
                     }],
                     composite_range: None,
                     consumed_fields: vec![],
+                    distinct: false,
                 }],
                 composite_range: None,
                 consumed_fields: vec![],
+                distinct: false,
             }],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
 
@@ -456,9 +461,11 @@ async fn validation_passes_for_shallow_composition_tree() {
                 children: vec![],
                 composite_range: None,
                 consumed_fields: vec![],
+                distinct: false,
             }],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
 
@@ -513,11 +520,13 @@ async fn validation_detects_phantom_fk_for_array_entity_ref() {
                     on_delete: "SET NULL".into(),
                 }),
                 check_values: vec![],
+                distinct: false,
             }],
             jsonb_columns: vec![],
             children: vec![],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
 
@@ -576,11 +585,13 @@ async fn validation_allows_non_array_entity_ref_fk() {
                     on_delete: "SET NULL".into(),
                 }),
                 check_values: vec![],
+                distinct: false,
             }],
             jsonb_columns: vec![],
             children: vec![],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
 

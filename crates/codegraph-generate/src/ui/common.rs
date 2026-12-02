@@ -152,6 +152,7 @@ pub async fn collect_ui_fields(
                     ref_api_path: None,
                     structured_sub_fields: sub_fields,
                     nested_type_name: Some(schema_title_for_ref),
+                    collection: Default::default(),
                 });
             }
             continue;
@@ -210,6 +211,7 @@ pub async fn collect_ui_fields(
                         ref_api_path: None,
                         structured_sub_fields: vec![],
                         nested_type_name: None,
+                        collection: Default::default(),
                     });
                 }
             }
@@ -405,6 +407,7 @@ pub async fn collect_ui_fields(
                 ref_api_path: None,
                 structured_sub_fields: vec![],
                 nested_type_name: None,
+                collection: Default::default(),
             });
         };
         inject("code", "Code", "code", true);
@@ -633,6 +636,7 @@ mod display_field_tests {
             ref_api_path: None,
             structured_sub_fields: vec![],
             nested_type_name: None,
+            collection: Default::default(),
         }
     }
 

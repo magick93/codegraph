@@ -86,6 +86,27 @@ pub struct DdlContext {
     /// [`Self::media_unique_parent_fk`]).
     #[serde(default)]
     pub unique_parent_fk: Option<String>,
+    /// For a DISTINCT collection child (issue #664 — a junction or codelist
+    /// array declared `{ unique }` / `{ set }`): the parent-FK and value
+    /// columns. The child's RLS migration collapses pre-existing duplicate
+    /// (parent, value) rows to the oldest and makes the pair UNIQUE — the
+    /// index the repository's `ON CONFLICT … DO NOTHING` write targets.
+    #[serde(default)]
+    pub unique_value_index: Option<UniqueValueIndex>,
+    /// Array columns declared distinct (issue #664 — `T[] { unique }` /
+    /// `{ set }`): the table migration adds an element-distinctness CHECK
+    /// (`NOT VALID` — rows written before it are not re-checked). Empty for
+    /// every list-only table, which renders byte-identically.
+    #[serde(default)]
+    pub distinct_array_columns: Vec<String>,
+}
+
+/// The `(parent_fk, value)` pair a distinct collection child keys on (issue
+/// #664).
+#[derive(Debug, Clone, Serialize)]
+pub struct UniqueValueIndex {
+    pub parent_fk_column: String,
+    pub value_column: String,
 }
 
 /// A child table's backfill source (issue #700). Every writer of a child row
@@ -207,6 +228,9 @@ pub struct ChildTableDef {
     /// a projection whose table is also emitted as a standalone entity table
     /// (that table may legitimately carry other rows).
     pub single_row: bool,
+    /// The value column of a DISTINCT collection child (issue #664): the
+    /// `(parent_fk_column, value)` pair is UNIQUE. `None` for every list.
+    pub unique_value_column: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

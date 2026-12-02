@@ -108,6 +108,7 @@ async fn test_ddl_generator_defaults_workflow_status_column_to_initial_state() {
                     on_delete: "RESTRICT".to_string(),
                 }),
                 check_values: vec![],
+                distinct: false,
             }];
             tree
         })

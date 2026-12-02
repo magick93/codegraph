@@ -57,6 +57,10 @@ pub struct ColumnInfo {
     /// Enum values for CHECK constraints (CodelistCheck / InlineEnum).
     #[serde(default)]
     pub check_values: Vec<String>,
+    /// A distinct array column (issue #664 — `T[] { unique }` / `{ set }`):
+    /// the DDL adds an element-distinctness CHECK. `false` for every list.
+    #[serde(default)]
+    pub distinct: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,6 +80,11 @@ pub struct CompositionNode {
     /// Property names consumed by the composite range (should be excluded from columns).
     #[serde(default)]
     pub consumed_fields: Vec<String>,
+    /// A distinct collection child (issue #664 — a junction or codelist
+    /// array declared `{ unique }` / `{ set }`): the DDL makes
+    /// `(parent_fk, value)` UNIQUE. `false` for every list.
+    #[serde(default)]
+    pub distinct: bool,
 }
 
 impl CompositionTree {
@@ -192,6 +201,7 @@ mod tests {
             classification: Some(RefClassificationKind::PrimitiveWrapper),
             fk_target: None,
             check_values: vec![],
+            distinct: false,
         }
     }
 
@@ -208,6 +218,7 @@ mod tests {
             children: vec![],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         }
     }
 

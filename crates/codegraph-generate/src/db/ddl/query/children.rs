@@ -107,6 +107,14 @@ pub(in crate::db::ddl) fn composition_node_to_child_table(
         })
         .collect();
 
+    // Issue #664: a distinct collection (junction / codelist array declared
+    // `{ unique }` / `{ set }`) carries exactly one value column — the
+    // `(parent_fk, value)` pair is UNIQUE.
+    let unique_value_column = match columns.as_slice() {
+        [value] if node.distinct => Some(value.name.clone()),
+        _ => None,
+    };
+
     ChildTableDef {
         schema_name: parent_schema_name.to_string(),
         table_name: child_table_name,
@@ -122,6 +130,7 @@ pub(in crate::db::ddl) fn composition_node_to_child_table(
         // Set by the DDL generator from the media plan (issue #701).
         media_reference: false,
         single_row,
+        unique_value_column,
     }
 }
 

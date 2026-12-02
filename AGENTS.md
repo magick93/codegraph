@@ -136,6 +136,62 @@ datatype_without_format_maps_by_its_wrapped_base`, the in-crate
 `platform_spellings_parse_into_primitives` + `evt_ingest ::
 payload_datatypes_lower_by_their_wrapped_base`.
 
+**Collection kinds (`{ unique }` / `{ set }`, issue #664)**: upstream DD6
+lowers `T[] { set }` to `Feature.collection = set` + `constraints.unique`,
+and `T[] { unique }` to `constraints.unique` only. The bridge maps them onto
+ONE field, `PropertyNode.collection: CollectionKind { List (default),
+UniqueList, Set }` (serde-defaulted, omitted for a list; Grafeo writes the
+`collection` prop only for a non-list kind — `GRAPH_FORMAT_VERSION` 23 →
+24), and every plane asks it:
+
+- **List** (`T[]`): unchanged everywhere — pinned by
+  `collection_set_tests :: list_only_model_is_byte_identical`, a per-file
+  sha256 oracle (`fixtures/collection_list_only_tree.sha256`) blessed on the
+  PRE-#664 generator over a model carrying every list shape (re-bless only
+  for a deliberate, enumerated change: `COLLECTION_BLESS=1`).
+- **Set** (`T[] { set }`): the DTOs (`domain_types/dto_*.tera`, via
+  `DtoField.collection` / `ChildDtoContext.is_set`) render
+  `std::collections::BTreeSet<T>` — sorted, deduplicated,
+  order-insensitive `==`; utoipa projects `uniqueItems: true` for a
+  `BTreeSet` for free. Covered element shapes: primitive arrays, `refers`
+  junctions (`BTreeSet<uuid::Uuid>`) and codelist arrays (a `BTreeSet` of
+  the child-row DTO, which derives `PartialEq, Eq, PartialOrd, Ord`; the
+  element codelist enum gains `PartialOrd, Ord` — declaration order — ONLY
+  when some set targets it, `codelist::rust_enum::set_element_codelists`).
+  The entity column stays `Vec<T>`: the repository collects into and out of
+  the set (`DtoValueKind::Collection`, both providers).
+- **Unique list** (`T[] { unique }`): stays an ordered `Vec<T>` — NOT a set
+  (the distinction is asserted) — and dedupes on write, first occurrence
+  wins (`repository_emitter::DEDUPE_ORDERED`, `PartialEq` only, so the
+  `double[] { unique }` fallback works).
+- **Persistence** (set + unique): a distinct array column gets
+  `CHECK ({schema}.cg_array_is_distinct(col)) NOT VALID` (an IMMUTABLE
+  helper emitted in that table's migration only — a CHECK cannot hold a
+  subquery; `NOT VALID` never re-validates pre-existing rows); a distinct
+  junction / codelist child table gets `uq_{child}_{parent_fk}_{value}`
+  after a dedupe that keeps the oldest row, in the child's RLS migration
+  (the #852 NO FORCE window) or the table migration for a global parent.
+  Writers link with `ON CONFLICT ({parent_fk}, {value}) DO NOTHING`
+  (SeaORM `junction_insert_sql` / `child_insert_sql`, cornucopia
+  `link_…` / `insert_…`). A CHECK violation is 23514 → 422 (#828).
+- **UI**: the entity TanStack form gives a distinct array zod
+  `.refine((a) => new Set(a).size === a.length, "Values must be unique")`
+  (`ZodCheck::Distinct`); a junction's add pushes a new row only when no blank row is
+  pending, a primitive array's change handler dedupes (`new Set(v)`).
+- **Refusals**: a `float`/`double` set (or a datatype wrapping one) is a
+  hard `Error::MoxModel` naming the feature and the documented fallback
+  `double[] x { unique }` (`unordered_set_element_refusal`) — no tree is
+  written.
+- **Deferred (recorded)**: contained-VO sets (`contains VO[] { set }`) WARN
+  and stay ordered lists (a child row DTO has no element order to key on);
+  `uniqueItems` on a unique-list `Vec` (utoipa 6 has no field attribute for
+  it); the IFML plane (renders no array mode); events payload schemas; a
+  live Postgres round-trip of the set links (compile pin + serde KAT cover
+  the emitted shape). Gates: `cargo test -p codegraph --test
+  collection_set_tests` (6, incl. the serde KAT compiling the emitted DTOs)
+  + `--test mox_ingest_tests -- collection float_set` + `--test
+  repository_compile_tests -- collection_set` (the #551 pin).
+
 **Explicit table names (the `table` annotation, issue #668)**: `class X
 table "pay_run_rows"` (upstream pherolang#177 `ClassDef::table_name`) is the
 effective storage table on EVERY plane — the mox bridge writes the declared
@@ -7257,8 +7313,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `23` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v23.md`.
+  `24` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v24.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -7272,7 +7328,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 24` while the constant is 23), NOT derived from
+  (`formatVersion 25` while the constant is 24), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -7281,7 +7337,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896 and #881 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881 and #664 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -7307,7 +7363,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   (`cedar_policies` + `cedar_refusal` on the `CaseModelGraph`, #877),
   21→22 datatypes mapping by their wrapped base (#896),
   22→23 each case's verbatim phero-ir `CaseDef` (`case_def_json`, the
-  case-versioning classification input, #881) —
+  case-versioning classification input, #881),
+  23→24 the collection kind on a many-valued property (`collection`,
+  issue #664) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -7316,7 +7374,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v23 / storage gen 3)` when the
+  (inputs hash …, N nodes; graph format v24 / storage gen 3)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.

@@ -938,6 +938,7 @@ async fn cli_files_produced_by_full_pipeline() {
                             classification: Some(RefClassificationKind::PrimitiveWrapper),
                             fk_target: None,
                             check_values: vec![],
+                            distinct: false,
                         },
                         ColumnInfo {
                             name: "family_name".to_string(),
@@ -951,12 +952,14 @@ async fn cli_files_produced_by_full_pipeline() {
                             classification: Some(RefClassificationKind::PrimitiveWrapper),
                             fk_target: None,
                             check_values: vec![],
+                            distinct: false,
                         },
                     ],
                     jsonb_columns: vec![],
                     children: vec![],
                     composite_range: None,
                     consumed_fields: vec![],
+                    distinct: false,
                 },
             },
         )

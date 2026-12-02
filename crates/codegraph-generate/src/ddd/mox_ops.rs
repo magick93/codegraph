@@ -1002,6 +1002,7 @@ mod tests {
             maximum: None,
             pattern: None,
             format: None,
+            collection: Default::default(),
         };
         assert_eq!(mirror_field_type(&required), "String");
         let optional = DtoField {

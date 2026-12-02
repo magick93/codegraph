@@ -87,6 +87,11 @@ pub enum ZodCheck {
         value: usize,
         message: Option<String>,
     },
+    /// Pairwise-distinct array elements (issue #664 — a `{ unique }` /
+    /// `{ set }` collection): `.refine((a) => new Set(a).size === a.length)`.
+    Distinct {
+        message: Option<String>,
+    },
 }
 
 /// Escape a Rust string into a double-quoted TS string literal. Escapes
@@ -150,6 +155,13 @@ impl ZodField {
 
 impl ZodCheck {
     fn render(&self) -> String {
+        if let ZodCheck::Distinct { message } = self {
+            let message = message.as_deref().unwrap_or("Values must be unique");
+            return format!(
+                ".refine((a) => new Set(a).size === a.length, {})",
+                ts_string_literal(message)
+            );
+        }
         let (call, message) = match self {
             ZodCheck::MinLength { value, message } => (format!(".min({value}"), message),
             ZodCheck::MaxLength { value, message } => (format!(".max({value}"), message),
@@ -157,6 +169,7 @@ impl ZodCheck {
             ZodCheck::Max { value, message } => (format!(".max({value}"), message),
             ZodCheck::MinItems { value, message } => (format!(".min({value}"), message),
             ZodCheck::MaxItems { value, message } => (format!(".max({value}"), message),
+            ZodCheck::Distinct { .. } => unreachable!("rendered above"),
         };
         match message {
             Some(m) => format!("{call}, {})", ts_string_literal(m)),

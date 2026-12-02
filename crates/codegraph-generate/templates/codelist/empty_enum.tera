@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 {% if description %}/// {{ description | rust_doc(prefix="/// ") }}
 {% else %}/// {{ enum_name }} codelist values (empty — no values defined in BIAN data).
 {% endif -%}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq,{% if ordered %} PartialOrd, Ord,{% endif %} Serialize, Deserialize, ToSchema)]
 pub enum {{ enum_name }} {}
 
 impl Default for {{ enum_name }} {

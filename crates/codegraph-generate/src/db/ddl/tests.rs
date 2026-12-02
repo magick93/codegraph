@@ -28,6 +28,7 @@ fn child(columns: Vec<ColumnDef>) -> ChildTableDef {
         child_tables: vec![],
         media_reference: false,
         single_row: false,
+        unique_value_column: None,
     }
 }
 
@@ -101,6 +102,7 @@ fn info_col(name: &str, pg_type: &str) -> ColumnInfo {
         classification: None,
         fk_target: None,
         check_values: vec![],
+        distinct: false,
     }
 }
 
@@ -117,6 +119,7 @@ fn node_with_columns(columns: Vec<ColumnInfo>) -> CompositionNode {
         children: vec![],
         composite_range: None,
         consumed_fields: vec![],
+        distinct: false,
     }
 }
 
@@ -213,6 +216,8 @@ fn trust_parent_context() -> DdlContext {
         tenant_backfill: None,
         media_unique_parent_fk: None,
         unique_parent_fk: None,
+        unique_value_index: None,
+        distinct_array_columns: Vec::new(),
     }
 }
 
@@ -248,6 +253,7 @@ fn trust_junction_child() -> ChildTableDef {
         child_tables: vec![],
         media_reference: false,
         single_row: false,
+        unique_value_column: None,
     }
 }
 
@@ -473,6 +479,8 @@ fn rls_role_enforced_policies_use_configured_minima() {
         tenant_backfill: None,
         media_unique_parent_fk: None,
         unique_parent_fk: None,
+        unique_value_index: None,
+        distinct_array_columns: Vec::new(),
     };
     let sql = render_template_with_project(&tera, "db/rls.tera", &ctx, &project).unwrap();
 
@@ -599,6 +607,8 @@ fn test_context() -> DdlContext {
         tenant_backfill: None,
         media_unique_parent_fk: None,
         unique_parent_fk: None,
+        unique_value_index: None,
+        distinct_array_columns: Vec::new(),
     }
 }
 
@@ -759,6 +769,7 @@ fn dto_field(name: &str, is_array: bool, is_entity_ref: bool) -> crate::ddd::dto
         maximum: None,
         pattern: None,
         format: None,
+        collection: Default::default(),
     }
 }
 

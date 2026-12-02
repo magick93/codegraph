@@ -79,6 +79,7 @@ async fn builder_creates_engine_with_preloaded_data() {
             children: vec![],
             composite_range: None,
             consumed_fields: vec![],
+            distinct: false,
         },
     };
 
