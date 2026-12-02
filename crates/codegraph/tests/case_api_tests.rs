@@ -245,11 +245,17 @@ async fn the_gate_resolves_capabilities_and_performer_roles_through_the_actor_po
          context.held.contains(\"ApproveRefund\") };"
     ));
     assert!(policies.contains("context.completed.containsAny([\"RaiseRefund\"])"));
-    // The System principal: the generation copy's `raiseRefund` declares
-    // no capability, so it may invoke `AssessRefund`; never a human task.
-    assert!(policies.contains(
+    // The System principal: the verbatim `raiseRefund` declares
+    // `capability RaiseRefund`, so the System may NOT invoke `AssessRefund`
+    // (#877 — a capability-gated operation is the launcher's, never the
+    // System's); it may still `settle` it, and never acts on a human task.
+    assert!(!policies.contains(
         "permit(principal == Cases::System::\"case-runtime\", action == \
          Cases::Action::\"invoke\", resource == Cases::Task::\"RefundDesk/AssessRefund\");"
+    ));
+    assert!(policies.contains(
+        "permit(principal == Cases::System::\"case-runtime\", action == \
+         Cases::Action::\"settle\", resource == Cases::Task::\"RefundDesk/AssessRefund\");"
     ));
     assert!(!policies.contains("Cases::Task::\"RefundDesk/ReviewTicket\""));
     // The emitted Cargo carries the engine.

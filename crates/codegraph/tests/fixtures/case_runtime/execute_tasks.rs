@@ -114,7 +114,7 @@ fn launch_assessment(
     let now = chrono::Utc::now();
     service.start_case(case_id.clone(), now).expect("the case starts");
     for (item, value) in [
-        ("ticket", serde_json::json!({"id": TICKET, "needsRefund": true})),
+        ("ticket", serde_json::json!({"id": TICKET, "ticketNo": TICKET, "needsRefund": true})),
         ("helper", serde_json::json!({"active": true})),
         ("requested_cents", serde_json::json!(2500)),
     ] {

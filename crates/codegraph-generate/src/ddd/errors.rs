@@ -180,11 +180,39 @@ pub async fn declared_error_defs(db: &dyn GraphQuerier, domain: &str) -> Result<
         // application: this domain carries them only when it hosts one of
         // the model's modules. Module-scope errors are private to their
         // module (domain).
-        let application_errors: &[codegraph_core::types::DddErrorDecl] = if module.is_some() {
-            &model.application.errors
+        // pherolang#473 (DDD.md rule 21, "Attachment"): errors belong to the
+        // design APPLICATION, never to a domain package — so this domain also
+        // carries them when it hosts an entity the application designs (a
+        // `desk` module over a `support` package: the entity lives in the
+        // `support` domain, and its raises must resolve there).
+        let hosts_designed_entity = if module.is_none() && !model.application.errors.is_empty() {
+            let mut hosts = false;
+            for title in model
+                .designs
+                .iter()
+                .filter_map(|d| d.resolved_title.as_deref())
+            {
+                if db
+                    .get_schema(title)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|schema| schema.domain.as_deref() == Some(domain))
+                {
+                    hosts = true;
+                    break;
+                }
+            }
+            hosts
         } else {
-            &[]
+            false
         };
+        let application_errors: &[codegraph_core::types::DddErrorDecl] =
+            if module.is_some() || hosts_designed_entity {
+                &model.application.errors
+            } else {
+                &[]
+            };
         let module_errors: &[codegraph_core::types::DddErrorDecl] =
             module.map(|m| m.errors.as_slice()).unwrap_or(&[]);
         for decl in application_errors.iter().chain(module_errors) {

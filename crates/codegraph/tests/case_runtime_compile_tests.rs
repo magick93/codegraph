@@ -112,6 +112,9 @@ fn emitted(output: &Path, suffix: &str) -> PathBuf {
 /// `cases/` directory.
 async fn emit_cases(root: &Path) -> PathBuf {
     case_runtime_support::patch_support_for_generation(root);
+    // The timer-bearing RefundDesk is AUTHORED in `.cmmn` (issue #911) and
+    // generated through the real compiler, lowering and Cedar planner.
+    case_runtime_support::author_support_timers(root, "PT1H");
     let output = root.join("out");
     let lending = root.join("lending.cmmn");
     let source = std::fs::read_to_string(&lending).unwrap();
@@ -324,7 +327,9 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
             .unwrap();
         }
     }
-    case_runtime_support::synthesize_timers(&src.join("cases"), "PT1H");
+    // The generator permits every collected timer; revoking one exercises the
+    // denied leg (a stale or narrowed policy).
+    case_runtime_support::revoke_timer_permit(&src.join("cases"), "UnpermittedTimer");
     std::fs::write(
         src.join("cases/operations.rs"),
         r#"//! Scratch stub of the app-side operation seam (the emitted module calls
@@ -652,7 +657,7 @@ async fn emitted_case_plane_compiles_and_the_cases_start() {
         "a_pinned_v1_instance_keeps_its_removed_items ... ok",
         "a_pinned_v1_instance_fires_its_timer_on_v1 ... ok",
         // The timer worker (issue #878).
-        "the_synthesized_timers_are_the_embedded_timer_table ... ok",
+        "the_authored_timers_are_the_embedded_timer_table ... ok",
         "a_timer_is_not_fired_before_its_deadline ... ok",
         "a_due_timer_fires_as_the_system_principal_and_cascades ... ok",
         "a_timer_without_a_system_permit_is_denied_and_stays_armed ... ok",

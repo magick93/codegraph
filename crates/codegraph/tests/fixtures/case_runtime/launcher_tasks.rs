@@ -104,7 +104,7 @@ fn a_launched_task_records_the_launching_session() {
         info: &info,
     };
     let body = format!(
-        r#"{{"case_file": {{"ticket": {{"id": "{}", "needsRefund": true}}}}}}"#,
+        r#"{{"case_file": {{"ticket": {{"id": "{0}", "ticketNo": "{0}", "needsRefund": true}}, "requested_cents": 100}}}}"#,
         Uuid::new_v4()
     );
     let started = start_case_on(&ctx, "RefundDesk", body.as_bytes()).expect("start");
@@ -153,7 +153,7 @@ fn a_launched_task_records_the_launching_session() {
 /// launched `AssessRefund` task; returns the case id and the task instance.
 fn launch_through_routes(ctx: &CaseContext<'_>, store: &Store) -> (Uuid, String) {
     let body = format!(
-        r#"{{"case_file": {{"ticket": {{"id": "{}", "needsRefund": true}}}}}}"#,
+        r#"{{"case_file": {{"ticket": {{"id": "{0}", "ticketNo": "{0}", "needsRefund": true}}, "requested_cents": 100}}}}"#,
         Uuid::new_v4()
     );
     let started = start_case_on(ctx, "RefundDesk", body.as_bytes()).expect("start");

@@ -712,6 +712,40 @@ async fn verbatim_support_mox_ops_read_their_parameters() {
     }
 }
 
+/// Issues #912 + #915: the VERBATIM support bodies lower (no generation
+/// patch): `findById(ticketNo)` is an identity check on the route's loaded
+/// record, `ticket.state != TicketState.Resolved` compares by variant, and
+/// `ticket.raiseRefund(cents)` runs the mox mirror's op.
+#[tokio::test]
+async fn the_verbatim_support_bodies_lower() {
+    let fixture = write_fixture();
+    let profiles = std::fs::read_to_string(&fixture.profiles).unwrap();
+    std::fs::write(
+        &fixture.profiles,
+        profiles.replace(
+            "\"domain_types_scaffold\",",
+            "\"domain_types_scaffold\", \"mox_ops\",",
+        ),
+    )
+    .unwrap();
+    let output = generate(&fixture, true).await;
+    let handler = walkdir_files(&output)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .find(|text| text.contains("pub async fn service_op_update_ticket_exec"))
+        .expect("the ticket handler carries updateTicket");
+    for needle in [
+        "if response.ticket_no.to_string() != ticketNo {",
+        r#"(format!("{:?}", ticket.state.clone()) != "Resolved")"#,
+        "::mox_types::Ticket::from_response(&ticket);",
+        "__mox_mirror.raise_refund(&__mox_res, cents)",
+        "code: \"TICKET_ALREADY_RESOLVED\"",
+    ] {
+        assert!(handler.contains(needle), "missing `{needle}`");
+    }
+}
+
 /// Issue #916: a mox op body outside the emitted subset fails the run
 /// pre-tree (the `mox_ops` validation check) — the domain-types scaffold can
 /// no longer declare a `mox_types` module the generator refused to write.

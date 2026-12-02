@@ -5,8 +5,8 @@
 //! no timer syntax, so the timer migration is rendered by the generator's
 //! own `case_timers_migration` (exactly what a timer-bearing run emits) and
 //! staged beside the band; the case plane is assembled verbatim into a
-//! scratch crate with a SYNTHESIZED timer-bearing `RefundDesk`
-//! (`case_runtime_support::synthesize_timers`).
+//! scratch crate with a timer-bearing `RefundDesk` AUTHORED in `.cmmn`
+//! (`case_runtime_support::author_support_timers`, issue #911).
 //!
 //! 1. `024300_case_timers.sql` applies with the band and RE-applies twice
 //!    (idempotent);
@@ -102,7 +102,7 @@ fn generate(root: &Path) -> (PathBuf, PathBuf) {
 /// Prepend an older deployed `RefundDesk` 0.9.0 to the lock whose definition
 /// carries a `PT3S` timer `OldReminder` (+ the `OldReminded` milestone it
 /// completes). An instance pinned to it must index and fire THAT timer —
-/// the latest's synthesized `PT1S` timers must never apply to it.
+/// the latest's authored `PT1S` timers must never apply to it.
 fn add_old_timer_version(root: &Path) {
     let path = root.join("cases.lock.json");
     let mut lock: serde_json::Value =
@@ -179,6 +179,8 @@ fn stage(root: &Path) {
     )
     .unwrap();
     case_runtime_support::patch_support_only_for_generation(root);
+    // The timers are AUTHORED in `.cmmn` (issue #911).
+    case_runtime_support::author_support_timers(root, "PT1S");
 }
 
 async fn run_driver(root: &Path) {
@@ -262,7 +264,7 @@ fn scratch_crate(cases_dir: &Path) -> tempfile::TempDir {
             .unwrap();
         }
     }
-    case_runtime_support::synthesize_timers(&src.join("cases"), "PT1S");
+    case_runtime_support::revoke_timer_permit(&src.join("cases"), "UnpermittedTimer");
     std::fs::write(
         src.join("cases/operations.rs"),
         "use super::executor::{InvocationPrincipal, OperationCall, OperationFailure, OperationTarget};\n\

@@ -43,6 +43,11 @@ struct Builder {
     visiting: BTreeSet<String>,
     /// `(task, case-file item)`: the `Input` mappings of a reached task.
     inputs: Vec<(String, String)>,
+    /// `(case-file item, field)`: fields ANY task's `Input` mapping
+    /// transformation reads — every seed of the item carries them (an item is
+    /// created once, so a seed written before the reading task is reached
+    /// must already carry the field).
+    input_fields: Vec<(String, String)>,
 }
 
 /// The drive activating `item`'s containing stages (not `item` itself).
@@ -79,6 +84,15 @@ impl Builder {
         item: &str,
         criterion: Option<usize>,
     ) -> Result<(), String> {
+        if self.input_fields.is_empty() {
+            for definition_item in definition.items.values() {
+                for pair in &definition_item.input_fields {
+                    if !self.input_fields.contains(pair) {
+                        self.input_fields.push(pair.clone());
+                    }
+                }
+            }
+        }
         if item == definition.root || self.only.iter().any(|done| done == item) {
             return Ok(());
         }
@@ -318,6 +332,15 @@ impl Builder {
                 fields.insert(field.clone(), Value::String(format!("{literal}-violated")));
             }
             _ => {}
+        }
+        // A field an input mapping reads must be present on an object seed
+        // (the engine evaluates `value.<field>` when the task starts).
+        if list.is_none() {
+            for (object, field) in &self.input_fields {
+                if object == item && !fields.contains_key(field) {
+                    fields.insert(field.clone(), Value::String("scenario".to_string()));
+                }
+            }
         }
         let value = match list {
             Some(_) if !fields.is_empty() => {

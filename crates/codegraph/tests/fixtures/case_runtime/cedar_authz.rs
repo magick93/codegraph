@@ -219,9 +219,10 @@ fn the_system_principal_has_only_its_enumerated_permits() {
         .expect("a decision task is invoked by the System principal");
     authorize_system(SystemAction::Settle, "RefundDesk", "AssessRefund")
         .expect("a bound task is settled");
-    // The generation copy's `raiseRefund` delegation declares no capability.
-    authorize_system(SystemAction::Invoke, "RefundDesk", "AssessRefund")
-        .expect("a capability-free operation is invoked by the System principal");
+    // The verbatim `raiseRefund` declares `capability RaiseRefund`: a
+    // capability-gated operation is never the System principal's (#877).
+    let refused = authorize_system(SystemAction::Invoke, "RefundDesk", "AssessRefund").unwrap_err();
+    assert!(refused.contains("requires `RaiseRefund`"), "{refused}");
     // A human task is no task the System principal acts on.
     let refused = authorize_system(SystemAction::Invoke, "RefundDesk", "ReviewTicket").unwrap_err();
     assert!(refused.contains("not permitted to invoke"), "{refused}");

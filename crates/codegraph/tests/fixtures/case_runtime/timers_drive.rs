@@ -2,7 +2,7 @@
 //! `case_timers_runtime_tests` scratch crate; `CASE_TIMERS_DB_URL` is a
 //! per-run database carrying the generated band plus `024300`).
 //!
-//! `RefundDesk` is synthesized with `FollowUpTimer` + `SecondTimer` (PT1S,
+//! `RefundDesk` is authored (issue #911) with `FollowUpTimer` + `SecondTimer` (PT1S,
 //! System-permitted) and `UnpermittedTimer` (PT1S, no permit). Two tenants
 //! start one case each; the start save indexes the instance; once the
 //! deadline passes, ONE `fire_once` fires both permitted timers of both

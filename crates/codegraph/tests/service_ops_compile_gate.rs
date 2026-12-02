@@ -991,21 +991,6 @@ async fn generated_app_with_case_executors_compiles() {
     )
     .unwrap();
     case_runtime_support::patch_support_for_generation(root);
-    // The verbatim `support.mox` ops read their parameter (`cents`) in an
-    // `expr` body, outside the #517 mox-op subset — the domain-types crate
-    // would declare a `mox_types` module the generator refused to write
-    // (a pre-existing gap unrelated to the case plane). This leg drops the
-    // two ops from its copy.
-    let mox = root.join("support.mox");
-    let source = fs::read_to_string(&mox).unwrap();
-    let start = source
-        .find("    op boolean raiseRefund(")
-        .expect("support.mox declares raiseRefund");
-    let end = source[start..]
-        .find("\n}\n")
-        .map(|offset| start + offset + 1)
-        .expect("the Ticket class closes");
-    fs::write(&mox, format!("{}{}", &source[..start], &source[end..])).unwrap();
     // The gate's path-dep workspace profile (the other legs' shape: the
     // app root at the output, domain-types under `crates/`), over the case
     // fixture's own domains.
