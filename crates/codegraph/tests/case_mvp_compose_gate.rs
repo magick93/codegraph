@@ -97,8 +97,11 @@ member = [\"Customer\"]
 ";
 
 /// `auth.users` + BaseJump, the minimum the JWT identity resolution reads —
-/// only where the database cannot install the real BaseJump (no `pg_tle`:
-/// plain Postgres). Applied AFTER the band (see [`prepare_database`]).
+/// only where the band left no BaseJump. That is plain Postgres (no `pg_tle`),
+/// and also a scratch database inside the Supabase container: the image
+/// builds `auth` only in its `postgres` database, so BaseJump's install has
+/// no `auth.users` to reference. Applied AFTER the band (see
+/// [`prepare_database`]).
 const PERSONA_STAND_IN: &str = r"
 DO $outer$ BEGIN
   CREATE SCHEMA IF NOT EXISTS auth;
@@ -122,6 +125,14 @@ DO $outer$ BEGIN
     PRIMARY KEY (account_id, user_id)
   );
 END $outer$;
+-- The band's own role reads these (`0002`'s SECURITY DEFINER readers and its
+-- grants to app_user); on the Supabase image that role is not a superuser.
+ALTER SCHEMA auth OWNER TO {owner};
+ALTER TABLE auth.users OWNER TO {owner};
+ALTER SCHEMA basejump OWNER TO {owner};
+ALTER TYPE basejump.account_role OWNER TO {owner};
+ALTER TABLE basejump.accounts OWNER TO {owner};
+ALTER TABLE basejump.account_user OWNER TO {owner};
 ";
 
 /// The persona users, the team account, and their memberships (idempotent).
@@ -210,7 +221,7 @@ fn mint_jwt(user: &str) -> String {
     format!("{signing_input}.{signature}")
 }
 
-/// The band, then — on plain Postgres only — the stand-in and a re-apply of
+/// The band, then — when it left no BaseJump — the stand-in and a re-apply of
 /// the band files that read BaseJump, then the personas.
 ///
 /// The ORDER matters: `0001_basejump_install.sql` drops the `basejump`
@@ -220,13 +231,14 @@ fn mint_jwt(user: &str) -> String {
 /// exist, so they are re-applied over the stand-in.
 async fn prepare_database(db: &GateDb, scratch: &PgTarget, app: &Path) -> Result<(), String> {
     apply_pgmq_band(db, scratch, app).await?;
-    let has_pg_tle = scalar(
+    let basejump = scalar(
         scratch,
-        "SELECT count(*) FROM pg_available_extensions WHERE name = 'pg_tle';",
+        "SELECT coalesce(to_regclass('basejump.account_user')::text, '');",
     )
     .await?;
-    if has_pg_tle == "0" {
-        db.exec_as_admin(PERSONA_STAND_IN).await?;
+    if basejump.is_empty() {
+        db.exec_as_admin(&PERSONA_STAND_IN.replace("{owner}", &format!("\"{}\"", scratch.user)))
+            .await?;
         let mut readers: Vec<PathBuf> = fs::read_dir(app.join("migrations"))
             .map_err(|e| e.to_string())?
             .flatten()
