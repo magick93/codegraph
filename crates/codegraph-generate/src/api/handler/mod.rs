@@ -47,6 +47,8 @@ pub struct MoxOpRoute {
     pub snake: String,
     /// Parameters: (snake name, Rust type).
     pub params: Vec<MoxOpParam>,
+    /// The Rust return type (a primitive — only all-primitive ops route).
+    pub return_type: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -74,6 +76,9 @@ pub async fn routable_mox_ops(
             Some(MoxOpRoute {
                 name: op.name.clone(),
                 snake: codegraph_naming::to_snake_case(&op.name),
+                return_type: crate::mox_expr::mox_primitive_rust_type(&op.return_type)
+                    .unwrap_or("String")
+                    .to_string(),
                 params: op
                     .params
                     .iter()

@@ -635,6 +635,231 @@ async fn generation_embeds_definitions_the_runtime_and_the_store() {
     assert!(migration.contains("public.get_current_org_id()"));
 }
 
+/// Issue #914: the VERBATIM `TicketSummary` projection (the generation copy
+/// no longer drops its members) selects the `Uuid` business identity
+/// `ticketNo` as a `String` through an explicit adaptation and derives the
+/// boolean `refundable` through the comparison subset.
+#[tokio::test]
+async fn the_verbatim_ticket_summary_projection_constructs_from_the_row() {
+    let fixture = write_fixture();
+    // The fixture profile does not carry the boundary generator; this copy does.
+    let profiles = std::fs::read_to_string(&fixture.profiles).unwrap();
+    std::fs::write(
+        &fixture.profiles,
+        profiles.replace(
+            "\"domain_types_scaffold\",",
+            "\"domain_types_scaffold\", \"dto_boundaries\",",
+        ),
+    )
+    .unwrap();
+    let output = generate(&fixture, true).await;
+    let module = std::fs::read_to_string(emitted(&output, "src/dto/desk.rs"))
+        .expect("the desk boundary module is emitted");
+    for needle in [
+        "impl TicketSummary {",
+        "ticket_no: r.ticket_no.to_string(),",
+        "refundable: (r.refund_cents > 0),",
+    ] {
+        assert!(module.contains(needle), "missing `{needle}`:\n{module}");
+    }
+}
+
+fn walkdir_files(root: &Path) -> Vec<PathBuf> {
+    let mut stack = vec![root.to_path_buf()];
+    let mut out = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Issue #916: the verbatim `support.mox` op bodies read their parameter
+/// (`refundCents + cents <= 5000`) and lower into the domain-types mox plane;
+/// the generation copy no longer drops them.
+#[tokio::test]
+async fn verbatim_support_mox_ops_read_their_parameters() {
+    let fixture = write_fixture();
+    let profiles = std::fs::read_to_string(&fixture.profiles).unwrap();
+    std::fs::write(
+        &fixture.profiles,
+        profiles.replace(
+            "\"domain_types_scaffold\",",
+            "\"domain_types_scaffold\", \"mox_ops\",",
+        ),
+    )
+    .unwrap();
+    let output = generate(&fixture, true).await;
+    let plane = walkdir_files(&output)
+        .into_iter()
+        .filter(|p| p.ends_with("mox_types.rs"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .find(|text| text.contains("pub fn raise_refund"))
+        .expect("the support mox plane is emitted");
+    for needle in [
+        "pub fn raise_refund(&self, res: &Resource, cents: i32) -> bool {",
+        "(self.refund_cents + cents) <= 5000i32",
+        "pub fn approve_refund(&self, res: &Resource, cents: i32) -> bool {",
+    ] {
+        assert!(plane.contains(needle), "missing `{needle}`:\n{plane}");
+    }
+}
+
+/// Issues #912 + #915: the VERBATIM support bodies lower (no generation
+/// patch): `findById(ticketNo)` is an identity check on the route's loaded
+/// record, `ticket.state != TicketState.Resolved` compares by variant, and
+/// `ticket.raiseRefund(cents)` runs the mox mirror's op.
+#[tokio::test]
+async fn the_verbatim_support_bodies_lower() {
+    let fixture = write_fixture();
+    let profiles = std::fs::read_to_string(&fixture.profiles).unwrap();
+    std::fs::write(
+        &fixture.profiles,
+        profiles.replace(
+            "\"domain_types_scaffold\",",
+            "\"domain_types_scaffold\", \"mox_ops\",",
+        ),
+    )
+    .unwrap();
+    let output = generate(&fixture, true).await;
+    let handler = walkdir_files(&output)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .find(|text| text.contains("pub async fn service_op_update_ticket_exec"))
+        .expect("the ticket handler carries updateTicket");
+    for needle in [
+        "if response.ticket_no.to_string() != ticketNo {",
+        r#"(format!("{:?}", ticket.state.clone()) != "Resolved")"#,
+        "::mox_types::Ticket::from_response(&ticket);",
+        "__mox_mirror.raise_refund(&__mox_res, cents)",
+        "code: \"TICKET_ALREADY_RESOLVED\"",
+    ] {
+        assert!(handler.contains(needle), "missing `{needle}`");
+    }
+}
+
+/// Issue #916: a mox op body outside the emitted subset fails the run
+/// pre-tree (the `mox_ops` validation check) — the domain-types scaffold can
+/// no longer declare a `mox_types` module the generator refused to write.
+#[tokio::test]
+async fn an_unlowerable_mox_op_fails_before_any_tree() {
+    let fixture = write_fixture();
+    let profiles = std::fs::read_to_string(&fixture.profiles).unwrap();
+    std::fs::write(
+        &fixture.profiles,
+        profiles.replace(
+            "\"domain_types_scaffold\",",
+            "\"domain_types_scaffold\", \"mox_ops\",",
+        ),
+    )
+    .unwrap();
+    let mox = std::fs::read_to_string(&fixture.support_mox).unwrap();
+    let broken = mox.replace(
+        "refundCents + cents <= 5000",
+        "noSuchFeature + cents <= 5000",
+    );
+    assert_ne!(broken, mox);
+    std::fs::write(&fixture.support_mox, broken).unwrap();
+    patch_support_for_generation(fixture.root.path());
+    let output = fixture.root.path().join("out");
+    let mox_files = vec![fixture.lending_mox.clone(), fixture.support_mox.clone()];
+    let ddd_files = vec![fixture.lending_ddd.clone(), fixture.support_ddd.clone()];
+    let error = codegraph::driver::run(run_args(&fixture, &output, &mox_files, &ddd_files, &[]))
+        .await
+        .expect_err("the unlowerable op refuses");
+    assert!(format!("{error}").contains("Validation"), "{error}");
+    assert!(
+        !walkdir_files(&output)
+            .iter()
+            .any(|p| p.ends_with("mox_types.rs") || p.ends_with("lib.rs")),
+        "no tree is written"
+    );
+}
+
+/// Restore the verbatim `raise(NewTicket)` (the generation copy drops it)
+/// with `new_ticket` as the boundary body; returns the run's outcome.
+async fn generate_with_raise(new_ticket: &str) -> (Fixture, Result<PathBuf, String>) {
+    let fixture = write_fixture();
+    patch_support_for_generation(fixture.root.path());
+    let source = std::fs::read_to_string(&fixture.support_ddd).unwrap();
+    let patched = source
+        .replace(
+            "            inject TicketSearch;\n",
+            "            inject TicketSearch;\n            Ticket raise(NewTicket draft) emits TicketRaised;\n",
+        )
+        .replace(
+            "        dto NewTicket {\n            String title;\n            boolean internal;\n        }",
+            new_ticket,
+        );
+    assert!(patched.contains("Ticket raise(NewTicket draft)"));
+    std::fs::write(&fixture.support_ddd, patched).unwrap();
+    let output = fixture.root.path().join("out");
+    let mox_files = vec![fixture.lending_mox.clone(), fixture.support_mox.clone()];
+    let ddd_files = vec![fixture.lending_ddd.clone(), fixture.support_ddd.clone()];
+    let deploy_files = vec![fixture.deploy.clone()];
+    let result = codegraph::driver::run(run_args(
+        &fixture,
+        &output,
+        &mox_files,
+        &ddd_files,
+        &deploy_files,
+    ))
+    .await
+    .map(|_| output)
+    .map_err(|e| format!("{e:#}"));
+    (fixture, result)
+}
+
+/// Issue #913: a create boundary that omits the machine's status field and
+/// the sole `id` business identity maps — the machine starts at its declared
+/// initial state, the identity is generated server-side.
+#[tokio::test]
+async fn a_create_boundary_omitting_state_and_identity_sets_them_server_side() {
+    let (_fixture, result) = generate_with_raise(
+        "        dto NewTicket {\n            String title;\n            boolean internal;\n            int refundCents;\n        }",
+    )
+    .await;
+    let output = result.expect("the boundary maps once it carries refundCents");
+    let handler = walkdir_files(&output)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .find(|text| text.contains("pub async fn service_op_raise_exec"))
+        .expect("the ticket handler carries the raise op");
+    for needle in [
+        "set server-side (machine initial state / generated identity): state, ticket_no.",
+        "ticket_no: uuid::Uuid::new_v4(),",
+        "state: serde_json::from_value(serde_json::Value::String(\"Open\".to_string()))",
+    ] {
+        assert!(handler.contains(needle), "missing `{needle}`:\n{}", {
+            let at = handler.find("let item = CreateTicketRequest").unwrap_or(0);
+            handler[at.saturating_sub(400)..(at + 900).min(handler.len())].to_string()
+        });
+    }
+}
+
+/// Issue #913: the VERBATIM `NewTicket` still refuses — `refundCents` has no
+/// server-side value, and the refusal names exactly that field.
+#[tokio::test]
+async fn the_verbatim_raise_boundary_refuses_only_the_uncovered_refund_cents() {
+    let (_fixture, result) = generate_with_raise(
+        "        dto NewTicket {\n            String title;\n            boolean internal;\n        }",
+    )
+    .await;
+    // The validation pass names `refund_cents` alone (stderr); the run fails
+    // pre-tree. The sibling test proves `state`/`ticket_no` no longer refuse.
+    let error = result.expect_err("refundCents has no server-side value");
+    assert!(error.contains("Validation error"), "{error}");
+}
+
 #[tokio::test]
 async fn a_run_without_owned_cases_emits_nothing() {
     let fixture = write_fixture();

@@ -93,7 +93,9 @@ fn support_derives_every_scenario_kind() {
 #[test]
 fn the_if_part_pair_falsifies_only_the_condition() {
     let scenarios = case_scenarios("RefundDesk", SUPPORT).unwrap();
-    let ticket = seed(&["Assessment"], "ticket", "Create", r#"{"scenario":true}"#);
+    // `AssessRefund`'s input mapping reads `value.ticketNo` off the ticket
+    // (pherolang#467), so every ticket seed carries that field.
+    let ticket = ticket_with_input();
     assert_eq!(
         test(&scenarios, "refund_desk_entry_assess_refund_when_holds").steps,
         [
@@ -136,11 +138,14 @@ fn the_if_part_pair_falsifies_only_the_condition() {
                     &["TicketSettled"],
                     "ticket",
                     "Update",
-                    r#"{"state":"Resolved-violated"}"#
+                    r#"{"state":"Resolved-violated","ticketNo":"scenario"}"#
                 )]
             ),
             assertion("created", "ticket"),
-            value("ticket", r#"{"state":"Resolved-violated"}"#),
+            value(
+                "ticket",
+                r#"{"state":"Resolved-violated","ticketNo":"scenario"}"#
+            ),
             assertion("waiting", "TicketSettled"),
         ]
     );
@@ -166,6 +171,18 @@ fn requested_cents() -> ScenarioSeed {
     )
 }
 
+/// The ticket seed: `AssessRefund`'s input mapping reads `value.ticketNo`
+/// (pherolang#467), and the ticket is created once, so every seed of it
+/// carries the field.
+fn ticket_with_input() -> ScenarioSeed {
+    seed(
+        &["Assessment"],
+        "ticket",
+        "Create",
+        r#"{"ticketNo":"scenario"}"#,
+    )
+}
+
 fn blocks(item: &str, blocks: bool) -> ScenarioStep {
     ScenarioStep::AssertBlocks {
         item: item.into(),
@@ -180,7 +197,7 @@ fn blocks(item: &str, blocks: bool) -> ScenarioStep {
 #[test]
 fn a_required_item_is_contrasted_with_a_waiting_non_required_sibling() {
     let scenarios = case_scenarios("RefundDesk", SUPPORT).unwrap();
-    let ticket = seed(&["Assessment"], "ticket", "Create", r#"{"scenario":true}"#);
+    let ticket = ticket_with_input();
     assert_eq!(
         test(&scenarios, "refund_desk_required_close_ticket").steps,
         [
@@ -197,7 +214,7 @@ fn a_required_item_is_contrasted_with_a_waiting_non_required_sibling() {
                     "RefundSettled",
                     "CloseTicket"
                 ],
-                vec![ticket, requested_cents()]
+                vec![ticket_with_input(), requested_cents()]
             ),
             assertion("completed", "CloseTicket"),
             blocks("CloseTicket", false),
@@ -210,7 +227,7 @@ fn a_required_item_is_contrasted_with_a_waiting_non_required_sibling() {
 #[test]
 fn milestones_wait_and_discretionary_items_plan() {
     let scenarios = case_scenarios("RefundDesk", SUPPORT).unwrap();
-    let ticket = seed(&["Assessment"], "ticket", "Create", r#"{"scenario":true}"#);
+    let ticket = ticket_with_input();
     assert_eq!(
         test(&scenarios, "refund_desk_milestone_refund_settled_entry_0").steps,
         [
@@ -223,7 +240,7 @@ fn milestones_wait_and_discretionary_items_plan() {
                     "AssessRefund",
                     "RefundSettled"
                 ],
-                vec![ticket.clone(), requested_cents()]
+                vec![ticket_with_input(), requested_cents()]
             ),
             assertion("completed", "RefundSettled"),
         ]
@@ -252,7 +269,7 @@ fn milestones_wait_and_discretionary_items_plan() {
                     "AssessRefund",
                     "ApproveRefund"
                 ],
-                vec![ticket, requested_cents()]
+                vec![ticket_with_input(), requested_cents()]
             ),
             assertion("completed", "ApproveRefund"),
         ]
@@ -607,7 +624,7 @@ fn the_template_renders_every_scenario() {
             "const REFUND_DESK_STAGES: &[&str] = &[\"Assessment\", \"RefundDesk_plan\"];"
         )
     );
-    assert!(source.contains("value: r#\"{\"state\":\"Resolved\"}\"#,"));
+    assert!(source.contains("value: r#\"{\"state\":\"Resolved\",\"ticketNo\":\"scenario\"}\"#,"));
     assert!(source.contains("scenario.assert_blocks(\"CloseTicket\", true);"));
     assert!(source.contains("scenario.assert_value(\"decision\", r#\"{\"scenario\":true}\"#);"));
     assert!(source.contains("scenario.assert_uncreated(\"decision\");"));

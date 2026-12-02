@@ -208,6 +208,11 @@ fn handle(
     let Some(trigger) = TRIGGERS.iter().find(|trigger| trigger.aggregate == change.aggregate) else {
         return Outcome::Permanent(format!("no case observes aggregate `{}`", change.aggregate));
     };
+    // A created aggregate (issue #910): start every case that starts on it,
+    // seeded with the re-read row. A new aggregate is held by no case yet.
+    if change.created {
+        return start_cases(pool, engines, buffer, &change, trigger);
+    }
     let targets = match targets(pool, &change, trigger) {
         Ok(targets) => targets,
         Err(error) => return Outcome::Transient(format!("target lookup: {error}")),
@@ -278,6 +283,44 @@ fn handle(
     } else {
         Outcome::Handled(applied, unchanged)
     }
+}
+
+/// Start every case whose `start on <item>.create` names the created
+/// aggregate (issue #910).
+fn start_cases(
+    pool: &Arc<super::pool::CasePool>,
+    engines: &BTreeMap<(&'static str, &'static str), CaseEngine>,
+    buffer: &Arc<super::executor::DispatchBuffer>,
+    change: &AggregateChange,
+    trigger: &AggregateTrigger,
+) -> Outcome {
+    let starts: Vec<&CaseStart> = STARTS
+        .iter()
+        .filter(|start| start.aggregate == change.aggregate)
+        .collect();
+    if starts.is_empty() {
+        return Outcome::Handled(0, 0);
+    }
+    let row = match reread(pool, change, trigger) {
+        Ok(Some(row)) => row,
+        Ok(None) => return Outcome::Handled(0, starts.len()),
+        Err(error) => return Outcome::Transient(format!("re-read: {error}")),
+    };
+    let value = case_file_value(trigger, &row, change.id);
+    let (mut started, mut unchanged) = (0, 0);
+    for start in starts {
+        match start_as_system(pool, engines, buffer, change, start, &value) {
+            Ok(true) => started += 1,
+            Ok(false) => unchanged += 1,
+            Err(ApplyError::Denied(reason)) => {
+                return Outcome::Permanent(format!("start of `{}` denied: {reason}", start.case));
+            }
+            Err(ApplyError::Failed(error)) => {
+                return Outcome::Transient(format!("start of `{}`: {error}", start.case));
+            }
+        }
+    }
+    Outcome::Handled(started, unchanged)
 }
 
 /// The ACTIVE cases' case-file items holding the changed aggregate, read

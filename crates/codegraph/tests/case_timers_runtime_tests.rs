@@ -5,8 +5,8 @@
 //! no timer syntax, so the timer migration is rendered by the generator's
 //! own `case_timers_migration` (exactly what a timer-bearing run emits) and
 //! staged beside the band; the case plane is assembled verbatim into a
-//! scratch crate with a SYNTHESIZED timer-bearing `RefundDesk`
-//! (`case_runtime_support::synthesize_timers`).
+//! scratch crate with a timer-bearing `RefundDesk` AUTHORED in `.cmmn`
+//! (`case_runtime_support::author_support_timers`, issue #911).
 //!
 //! 1. `024300_case_timers.sql` applies with the band and RE-applies twice
 //!    (idempotent);
@@ -102,7 +102,7 @@ fn generate(root: &Path) -> (PathBuf, PathBuf) {
 /// Prepend an older deployed `RefundDesk` 0.9.0 to the lock whose definition
 /// carries a `PT12S` timer `OldReminder` (+ the `OldReminded` milestone it
 /// completes). An instance pinned to it must index and fire THAT timer —
-/// the latest's synthesized `PT5S` timers must never apply to it.
+/// the latest's authored `PT5S` timers must never apply to it.
 fn add_old_timer_version(root: &Path) {
     let path = root.join("cases.lock.json");
     let mut lock: serde_json::Value =
@@ -120,6 +120,26 @@ fn add_old_timer_version(root: &Path) {
     let mut definition: serde_json::Value =
         serde_json::from_str(entry["definition"].as_str().unwrap()).unwrap();
     let plan = &mut definition["plan_model"];
+    // The old version predates the latest's AUTHORED timers (issue #911):
+    // its only timer is `OldReminder`.
+    const LATEST_ONLY: [&str; 4] = [
+        "FollowUpTimer",
+        "UnpermittedTimer",
+        "SecondTimer",
+        "FollowedUp",
+    ];
+    for item in LATEST_ONLY {
+        plan["plan_items"].as_object_mut().unwrap().remove(item);
+    }
+    plan["sentries"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, sentry| !sentry.to_string().contains("FollowUpTimer"));
+    let root_id = plan["id"].as_str().unwrap().to_string();
+    plan["plan_items"][root_id.as_str()]["kind"]["Stage"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|child| !LATEST_ONLY.contains(&child.as_str().unwrap_or_default()));
     plan["plan_items"]["OldReminder"] = serde_json::json!({
         "id": "OldReminder", "name": "OldReminder",
         "kind": {"EventListener": {"Timer": {"duration_iso": "PT12S"}}},
@@ -179,6 +199,8 @@ fn stage(root: &Path) {
     )
     .unwrap();
     case_runtime_support::patch_support_only_for_generation(root);
+    // The timers are AUTHORED in `.cmmn` (issue #911).
+    case_runtime_support::author_support_timers(root, "PT5S");
 }
 
 async fn run_driver(root: &Path) {
@@ -262,7 +284,7 @@ fn scratch_crate(cases_dir: &Path) -> tempfile::TempDir {
             .unwrap();
         }
     }
-    case_runtime_support::synthesize_timers(&src.join("cases"), "PT5S");
+    case_runtime_support::revoke_timer_permit(&src.join("cases"), "UnpermittedTimer");
     std::fs::write(
         src.join("cases/operations.rs"),
         "use super::executor::{InvocationPrincipal, OperationCall, OperationFailure, OperationTarget};\n\

@@ -2257,6 +2257,11 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
     let config_ref = domain_config.as_ref().ok();
     soft_warnings += report_for_run(args, config_ref, &cross, build_plan.as_ref());
 
+    // Case deployment projection parity (issue #921): the run path's
+    // `check_case_deployment` refusals, over a scratch graph of the same
+    // `.ddd` + `.deploy` sources — identical text, hard failures.
+    hard_failures += crate::doctor_cases::report(args, config_ref, &cross, build_plan.as_ref());
+
     // The graph-analytics plane (issue #673): the upstream semantic graph
     // + the sweep analytics (separation-of-duty across merged policies,
     // monotonicity, dead capabilities) over the SERIALIZED artifact, plus

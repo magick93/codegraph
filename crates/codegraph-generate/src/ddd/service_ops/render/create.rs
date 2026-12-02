@@ -30,6 +30,12 @@ pub(super) fn create_block(op: &ServiceOpRoute, plan: &BoundaryPayloadPlan) -> S
             plan.defaulted.join(", ")
         ));
     }
+    if !plan.server_defaults.is_empty() {
+        block.push_str(&format!(
+            "    // Not carried by the boundary, set server-side (machine initial state / generated identity): {}.\n",
+            plan.server_defaults.join(", ")
+        ));
+    }
     block.push_str(&plan.extraction);
     block.push_str(&format!(
         "    let item = Create{}Request {{\n",
@@ -96,6 +102,7 @@ mod tests {
             extraction: "    let payload: domain_types::dto::intake::Intake = Json::<domain_types::dto::intake::Intake>::from_value(serde_json::json!({}))?;\n".to_string(),
             construct: "        title: payload.title,\n        status: None,\n".to_string(),
             defaulted: vec!["status".to_string(), "assignee_id".to_string()],
+            server_defaults: Vec::new(),
             request_body: Some("domain_types::dto::intake::Intake".to_string()),
             sample: serde_json::json!({ "title": "sample" }),
             required_class_refs: Vec::new(),

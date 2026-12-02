@@ -50,6 +50,11 @@ pub(super) struct Item {
     /// engine refuses to start the task while one is unavailable, so a drive
     /// seeds them (the lowering emits mappings since pherolang 04dad98).
     pub inputs: Vec<String>,
+    /// `(case-file item, field)`: the fields an `Input` mapping's FEEL
+    /// transformation reads off its item (`value.ticketNo` →
+    /// `("ticket", "ticketNo")`). A seed of that item must carry them, or the
+    /// engine fails the task start evaluating the mapping.
+    pub input_fields: Vec<(String, String)>,
 }
 
 /// One on-part of a sentry.
@@ -160,6 +165,7 @@ fn parse_item(value: &Value) -> Item {
         required,
         children,
         inputs: input_items(kind_value),
+        input_fields: input_fields(kind_value),
     }
 }
 
@@ -188,6 +194,46 @@ fn input_items(kind: Option<&Value>) -> Vec<String> {
         }
     }
     items
+}
+
+/// The `(item, field)` pairs the `Input` mappings' `value.<field>` FEEL
+/// transformations read, in declaration order, deduplicated.
+fn input_fields(kind: Option<&Value>) -> Vec<(String, String)> {
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let Some(compositions) = kind
+        .and_then(|kind| kind.get("Task"))
+        .and_then(|task| task.get("composition"))
+        .and_then(Value::as_object)
+    else {
+        return fields;
+    };
+    for composition in compositions.values() {
+        let mappings = composition.get("mappings").and_then(Value::as_array);
+        for mapping in mappings.into_iter().flatten() {
+            if mapping.get("direction").and_then(Value::as_str) != Some("Input") {
+                continue;
+            }
+            let (Some(item), Some(source)) = (
+                mapping.get("case_file_item").and_then(string),
+                mapping
+                    .get("transformation")
+                    .and_then(|t| t.get("source"))
+                    .and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let Some(field) = source.trim().strip_prefix("value.") else {
+                continue;
+            };
+            if !field.is_empty()
+                && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !fields.iter().any(|(i, f)| *i == item && f == field)
+            {
+                fields.push((item, field.to_string()));
+            }
+        }
+    }
+    fields
 }
 
 fn parse_on_part(value: &Value) -> OnPart {

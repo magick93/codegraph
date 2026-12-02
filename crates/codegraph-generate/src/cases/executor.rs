@@ -86,9 +86,11 @@ pub struct OperationBinding {
     pub fn_name: String,
     /// How the route is addressed.
     pub addressing: OperationAddressing,
-    /// `(body key, case-file item)` pairs: the operation's parameters a
-    /// case-file item of the same name supplies.
-    pub params: Vec<(String, String)>,
+    /// `(body key, case-file item, field)`: where each operation parameter
+    /// comes from — the task's lowered `Input` mappings first (a
+    /// `value.<field>` transformation reads that field of the item,
+    /// pherolang#467), else a case-file item of the parameter's name.
+    pub params: Vec<(String, String, Option<String>)>,
     /// `(envelope code, declared error name)` for every `throws` entry —
     /// the codes a failed call maps back to the task's `fault` with the
     /// declared name recorded.
@@ -354,15 +356,19 @@ async fn plan_operation(
             )));
         }
     };
+    let mapped = input_mappings(&case.definition_json, &item.name);
     let params = op
         .params
         .iter()
         .filter_map(|param| {
+            if let Some((_, file, field)) = mapped.iter().find(|(name, _, _)| *name == param.name) {
+                return Some((param.name.clone(), file.clone(), field.clone()));
+            }
             let snake = codegraph_naming::to_snake_case(&param.name);
             case.case_file
                 .iter()
                 .find(|file| file.name == param.name || file.name == snake)
-                .map(|file| (param.name.clone(), file.name.clone()))
+                .map(|file| (param.name.clone(), file.name.clone(), None))
         })
         .collect();
     let declared_errors = match declared_error_codes(db, &domain, &route.throws).await {
@@ -385,6 +391,59 @@ async fn plan_operation(
         declared_errors,
         capabilities: op.capabilities.clone(),
     }))
+}
+
+/// `(parameter, case-file item, field)` of a task's lowered `Input`
+/// mappings (pherolang#467 `inputs { … }`): a `value.<field>` FEEL
+/// transformation reads one field of the item; any other transformation is
+/// not representable here and the parameter falls back to name matching.
+fn input_mappings(definition_json: &str, item: &str) -> Vec<(String, String, Option<String>)> {
+    let Ok(definition) = serde_json::from_str::<serde_json::Value>(definition_json) else {
+        return Vec::new();
+    };
+    let compositions = definition
+        .pointer("/plan_model/plan_items")
+        .and_then(|items| items.get(item))
+        .and_then(|plan_item| plan_item.pointer("/kind/Task/composition"))
+        .and_then(serde_json::Value::as_object);
+    let mut out = Vec::new();
+    for composition in compositions.into_iter().flat_map(|map| map.values()) {
+        for mapping in composition
+            .get("mappings")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if mapping.get("direction").and_then(serde_json::Value::as_str) != Some("Input") {
+                continue;
+            }
+            let (Some(parameter), Some(file)) = (
+                mapping.get("parameter").and_then(serde_json::Value::as_str),
+                mapping
+                    .get("case_file_item")
+                    .and_then(serde_json::Value::as_str),
+            ) else {
+                continue;
+            };
+            let field = match mapping
+                .pointer("/transformation/source")
+                .and_then(serde_json::Value::as_str)
+            {
+                None => None,
+                Some(source) => match source.trim().strip_prefix("value.") {
+                    Some(field)
+                        if !field.is_empty()
+                            && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+                    {
+                        Some(field.to_string())
+                    }
+                    _ => continue,
+                },
+            };
+            out.push((parameter.to_string(), file.to_string(), field));
+        }
+    }
+    out
 }
 
 enum RouteAddressing {

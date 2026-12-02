@@ -2,11 +2,17 @@
 //! `case_events_runtime_tests`): the emitted case events plane over real
 //! Postgres + pgmq.
 
-use case_events_plane::cases::events::{aggregate_change_sql, DLQ, EVENTS_QUEUE};
+use case_events_plane::cases::events::{
+    aggregate_change_sql, aggregate_created_sql, start_instance_id, DLQ, EVENTS_QUEUE,
+};
 use case_events_plane::cases::{latest_definition, CaseRuntime};
 use cmmn_core::ids::{CaseFileItemId, CaseId};
 use cmmn_engine::CaseAction;
 use uuid::Uuid;
+
+/// The drives share ONE queue: they run one at a time (a drive asserts on
+/// the queue's exact contents).
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Run a synchronous `postgres` call from the async test (the sync client
 /// drives its own runtime, which must not nest inside tokio's).
@@ -94,6 +100,7 @@ async fn start_holding(runtime: &CaseRuntime, org: Uuid, ticket: Uuid) -> CaseId
 
 #[tokio::test(flavor = "multi_thread")]
 async fn transition_milestone_outbox_replay() {
+    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let url = std::env::var("CASE_EVENTS_DB_URL").expect("CASE_EVENTS_DB_URL");
     let runtime = CaseRuntime::new(url).expect("definitions validate");
     let org = Uuid::new_v4();
@@ -328,5 +335,68 @@ async fn transition_milestone_outbox_replay() {
     );
 
     // The pooled sync clients must not drop on a tokio worker.
+    tokio::task::block_in_place(move || drop(runtime));
+}
+
+/// Issue #910: creating a `Ticket` (the create transaction enqueues the
+/// `created` message beside the insert) STARTS exactly one `RefundDesk`
+/// (`start on ticket.create`), as the System principal, holding the ticket
+/// by identity; a redelivery starts nothing more.
+#[tokio::test(flavor = "multi_thread")]
+async fn creating_the_aggregate_starts_exactly_one_case() {
+    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let url = std::env::var("CASE_EVENTS_DB_URL").expect("CASE_EVENTS_DB_URL");
+    let runtime = CaseRuntime::new(url).expect("definitions validate");
+    let org = Uuid::new_v4();
+    let ticket = Uuid::new_v4();
+    let created = aggregate_created_sql("Ticket", ticket, org);
+    assert!(created.contains("'created', true"), "{created}");
+    as_tenant(
+        org,
+        &format!(
+            "INSERT INTO support.ticket \
+               (id, platform_organization_id, internal, refund_cents, state, ticket_no, title) \
+             VALUES ('{ticket}', '{org}', false, 100, 'Open', '{}', 'Broken'); {created};",
+            Uuid::new_v4()
+        ),
+    );
+    let instance = start_instance_id("RefundDesk", ticket);
+    let started = format!(
+        "SELECT count(*) FROM platform.case_instance \
+          WHERE case_name = 'RefundDesk' AND tenant_id = '{org}'"
+    );
+    // Drain until the start lands (other tests share the queue).
+    for _ in 0..10 {
+        runtime.drain_case_events(50).await.expect("drain");
+        if count(&started) > 0 {
+            break;
+        }
+    }
+    assert_eq!(count(&started), 1, "exactly one case starts");
+    let case = runtime
+        .load_case(org, CaseId::new(instance.to_string()))
+        .await
+        .expect("load")
+        .expect("the case is stored at its deterministic id");
+    let held = case
+        .case_file
+        .item(&CaseFileItemId::new("ticket"))
+        .and_then(|item| item.value.as_ref())
+        .and_then(|value| value["id"].as_str().map(str::to_string));
+    assert_eq!(held.as_deref(), Some(ticket.to_string().as_str()), "the ticket is held by identity");
+    let actor = count(&format!(
+        "SELECT count(*) FROM platform.case_sentry_history \
+          WHERE instance_id = '{instance}' AND actor = 'system:event:Ticket' AND action = 'start_case'"
+    ));
+    assert!(actor > 0, "the start is stamped as the System principal");
+
+    // A redelivery (the same message again) starts nothing more.
+    as_tenant(org, &format!("{created};"));
+    for _ in 0..3 {
+        runtime.drain_case_events(50).await.expect("drain");
+    }
+    assert_eq!(count(&started), 1, "a redelivery never starts a second case");
+    // The pooled sync clients run their own runtime: drop them off the
+    // async worker.
     tokio::task::block_in_place(move || drop(runtime));
 }

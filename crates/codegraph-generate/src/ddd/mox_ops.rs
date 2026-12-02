@@ -200,6 +200,47 @@ impl MoxOpsGenerator {
     }
 }
 
+/// The pre-generation walker (issue #916, the `body_refusals` posture): the
+/// mox behavior plane renders per domain over the generation order, and any
+/// op/derived feature outside the emitted subset is a NAMED refusal BEFORE
+/// any tree is written. The domain-generator phase collects the plane's own
+/// error non-fatally, and the domain-types scaffold would then declare a
+/// `mox_types` module the generator never wrote.
+///
+/// # Errors
+/// Graph errors and generation-order errors propagate; refusals are values.
+pub async fn mox_op_refusals(db: &dyn GraphQuerier, config: &DomainConfig) -> Result<Vec<String>> {
+    if db.get_mox_operations().await?.is_empty() && db.get_mox_derived_features().await?.is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let order = crate::ordering::compute_generation_order(db, config).await?;
+    let mut domains: Vec<(String, Vec<String>)> = Vec::new();
+    for entry in order {
+        match domains.iter_mut().find(|(d, _)| *d == entry.domain) {
+            Some((_, titles)) => titles.push(entry.schema_title),
+            None => domains.push((entry.domain, vec![entry.schema_title])),
+        }
+    }
+    let generator = MoxOpsGenerator::new(Path::new("."), PathBuf::from("."));
+    let tera = tera::Tera::default();
+    let project = ProjectConfig::default();
+    let mut refusals = Vec::new();
+    for (domain, titles) in domains {
+        match generator
+            .generate(db, &domain, &titles, config, &tera, &project)
+            .await
+        {
+            Ok(_) => {}
+            Err(Error::Validation(message)) => {
+                refusals.push(format!("domain `{domain}`: {message}"))
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(refusals)
+}
+
 #[async_trait]
 impl DomainGenerator for MoxOpsGenerator {
     fn kind(&self) -> DomainGeneratorKind {
@@ -790,7 +831,26 @@ fn emit_operation(
         // body text byte-identical, on its own line between the braces.
         code.push_line(body);
     } else if let Some(expr) = op.bodies.get("expr") {
-        match lower_expr_to_rust(expr, &surface.bindings, arena) {
+        // The op's parameters are in scope beside the class features
+        // (issue #916): each binds as a symbol read by its Rust name, and a
+        // parameter shadows a same-named feature.
+        let mut bindings = surface.bindings.clone();
+        for p in &op.params {
+            let Ok(ty) = sig_type(
+                &p.type_,
+                ctx.known_classes,
+                ctx.codelists,
+                &ctx.project.identity.domain_types_crate,
+                ctx.suffix,
+            ) else {
+                continue;
+            };
+            let snake = to_snake_case(&p.name);
+            let binding = FieldBinding::new(snake.clone(), !is_copy_rust_type(&ty), ty);
+            bindings.insert(p.name.clone(), binding.clone());
+            bindings.insert(snake, binding);
+        }
+        match lower_expr_to_rust(expr, &bindings, arena) {
             Ok(lowered) => wln!(code, "        {lowered}"),
             Err(e) => failures.push(format!(
                 "op `{}` on `{}`: {} ({})",

@@ -254,6 +254,67 @@ async fn aggregate_triggers_and_emissions_are_generated() {
 
 /// An entity no case-file item holds keeps its command plane byte-identical
 /// (no trigger block, no case reference).
+/// Issue #910: `RefundDesk` declares `start on ticket.create`, so the
+/// `Ticket` CREATE transaction enqueues the `created` message before its
+/// commit, the consumer carries the start table, and the System principal
+/// holds exactly the `start_case` permit on the start item. `CommercialLoan`
+/// declares no start: `Borrower`'s create carries no start message. The case
+/// API gains the case-file write the started case's host uses.
+#[tokio::test]
+async fn a_case_starts_on_its_aggregates_creation() {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture(root.path());
+    let output = run(root.path(), &[])
+        .await
+        .expect("the events fixture generates");
+
+    let ticket = read(&output, "domain/support/ticket/command.rs");
+    let start = ticket
+        .find("crate::cases::events::aggregate_created_sql(\"Ticket\", id, organization_id)")
+        .expect("the Ticket create enqueues the start message");
+    let insert = ticket
+        .find("self.repo.create(&tx, cmd)")
+        .expect("the create");
+    let commit = ticket[start..]
+        .find("tx.commit().await?;")
+        .map(|offset| start + offset)
+        .expect("a commit follows the start message");
+    assert!(
+        insert < start && start < commit,
+        "insert → start message → commit"
+    );
+    assert_eq!(ticket.matches("aggregate_created_sql(").count(), 1);
+    let borrower = read(&output, "domain/lending/borrower/command.rs");
+    assert!(
+        !borrower.contains("aggregate_created_sql("),
+        "no start on Borrower"
+    );
+
+    let events = read(&output, "src/cases/events.rs");
+    assert!(events.contains(
+        "CaseStart {\n        case: \"RefundDesk\",\n        item: \"ticket\",\n        aggregate: \"Ticket\",\n    },"
+    ));
+    assert!(events.contains("pub fn aggregate_created_sql("));
+    assert!(events.contains("fn start_as_system("));
+    assert!(events.contains("super::authz::SystemAction::StartCase"));
+    assert!(events.contains("Err(RepoError::AlreadyExists { .. }) => Ok(false),"));
+
+    let policies = read(&output, "src/cases/case_policies.cedar");
+    assert!(policies.contains(
+        "permit(principal == Cases::System::\"case-runtime\", action == \
+         Cases::Action::\"start_case\", resource == Cases::CaseFile::\"RefundDesk/ticket\");"
+    ));
+    assert_eq!(
+        policies
+            .matches("Cases::Action::\"start_case\", resource == Cases::CaseFile")
+            .count(),
+        1
+    );
+
+    let routes = read(&output, "src/cases/routes.rs");
+    assert!(routes.contains(".route(\"/{case}/{id}/case-file/{item}\", put(write_case_file))"));
+}
+
 #[tokio::test]
 async fn an_entity_no_case_holds_carries_no_trigger() {
     let root = tempfile::tempdir().unwrap();

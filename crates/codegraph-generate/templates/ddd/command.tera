@@ -273,7 +273,7 @@ impl {{ entity_name }}CommandHandler {
 
         {% endif %}
 
-        tx.commit().await?;
+{% if case_start %}{{ case_start }}{% endif %}        tx.commit().await?;
         tracing::info!(entity_id = %id, event = "created", "{{ entity_name }}");
 
         {% if project.hooks_api_crate %}

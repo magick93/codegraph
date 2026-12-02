@@ -607,6 +607,13 @@ every emitted type resolves within the generated tree:
 - **Doctor seam section**: `codegraph doctor --mox-files` prints every
   body-less op via `bodyless_op_seams()` (pub, in `init/commands.rs`) as
   `INFO mox — body-less op <pkg>::<Class>::<op>` — INFO only.
+- **Op parameters are in scope (issue #916)**: an `expr` body reads its
+  parameters beside the class features (a parameter shadows a same-named
+  feature), and the pre-generation check `mox_ops`
+  (`ddd::mox_ops::mox_op_refusals`) renders the plane per domain over the
+  generation order — a refused op fails the run BEFORE any tree, so the
+  domain-types scaffold never declares a `mox_types` module that was not
+  written.
 - **Presence gating**: no ops/derived features ⇒ no files, no routes,
   byte-identical output. Gates:
   `cargo test -p codegraph --test mox_ops_tests` (6) +
@@ -1256,6 +1263,18 @@ authorization modes (issue #635)").
   422 for validation), via `errors::declared_error_defs` — the SAME
   derivation the errors generator uses, so the two planes cannot drift.
   utoipa documents every status via `BodyPlan.responses`.
+  **Since #912/#915**: `let x = self.findById(<param>) else error …` keyed
+  on the entity's sole `id` business identity lowers as an IDENTITY CHECK on
+  the route's RLS-scoped loaded record (a parameter naming another record
+  is the declared raise — never a second load escaping the route's
+  authorization); a codelist field compared to an enum member
+  (`x.state != TicketState.Resolved`) compares by variant name (`Debug`,
+  equality only); a declared mox op called on the loaded aggregate
+  (`ticket.raiseRefund(cents)`) runs the domain-types mirror's method over a
+  `Resource` arena (`api::handler::routable_mox_ops`). A payload-bearing
+  declared raise renders its declared status/code as literals (the struct
+  variant cannot be named as a value — a latent #665 defect the compile
+  gate found).
   **Refusal class** (the DD9 `query_refusals` posture): arithmetic,
   collection algebra/literals/lambdas, non-builtin calls
   (`self.<op>` — a domain-op call needs the mox `Resource` arena,
@@ -1375,7 +1394,13 @@ never reached the graph. #667 makes the boundary a plane:
   an OPTIONAL (`0..1`) boundary parameter (a create body is always present),
   and a required boundary parameter whose minimal body is unrepresentable (a
   member codelist with ZERO values ⇒ a variantless enum).
-  Uncovered OPTIONAL fields default to `None` and are documented on the op.
+  Uncovered OPTIONAL fields default to `None` and are documented on the op. Two
+  uncovered REQUIRED fields have a server-side value (issue #913,
+  `boundary_map::ServerValues`): the entity machine's status field starts
+  at the machine's declared initial state (the codelist's own wire value,
+  decoded through the field's type), and a sole `id` business identity is
+  `Uuid::new_v4()` — both documented on the op; every other uncovered
+  required field stays the named refusal.
   The route runs the CRUD create's own gates (eligibility guards + design
   invariants, compensation included) and documents 201/403/422 (+409 when the
   entity carries enforceable invariants). A boundary payload extracts through
@@ -1496,6 +1521,14 @@ construction site, two read paths, named refusals:
 - **Deferred**: `Vec<Projection>` paging beyond the 1000-row cap; a
   collection-read POM surface (the IFML button is item-addressed); derive
   members over optional numeric columns.
+- **Issue #914**: a `select` member typed `String` over a `Uuid` column (a
+  sole `id` business identity, #522) copies through an EXPLICIT
+  `.to_string()` (Option-aware); a `boolean` derive member lowers
+  comparisons over the numeric arithmetic subset (the narrowest numeric
+  type both sides widen into), required `bool` fields, boolean literals and
+  `&& || !` — strings/dates/codelists/Option columns stay named refusals.
+  The hurl fold omits a boolean derive's assert (`fold_derive` is
+  arithmetic-only).
 - **Gates**: `cargo test -p codegraph --test ddd_dto_boundaries_tests` (mirror
   alias, projection/standalone shape, no-shape byte identity, collision +
   member refusals, body-param KATs, the #767 mapping refusals/defaults, and an
@@ -1528,7 +1561,10 @@ derivation so the enum and every consumer cannot drift:
   behavior), then the `.ddd` declarations fold in per domain —
   application-scope errors into every domain hosting a module of their
   model, module-scope errors into that module's domain (module name =
-  domain). A domains.toml override keyed by the declared name
+  domain). Application-scope errors ALSO fold into the domain hosting an entity
+  the application designs (pherolang#473: errors belong to the
+  application, never a package — a `desk` module over a `support` package
+  raises its errors in the `support` domain). A domains.toml override keyed by the declared name
   (`[domains.payroll.errors]` → `ErrorDefConfig`, seeded by the
   `ingest_api_model` walk) keeps its description/status and ADOPTS the
   model's payload fields; a declaration no config names generates as a
@@ -3009,16 +3045,15 @@ its owning design.
   under a codegraph-authored owning `lending.ddd` (the upstream conformance
   `lending.ddd` owns nothing — the copy adds `case "lending.cmmn";`);
   `tests/fixtures/ddd/owned/` + `owned-cases.ddd.json` are the upstream
-  CM1 conformance pair. **Known gap**: the verbatim `support.ddd` does not
-  generate whole under codegraph (`raise(NewTicket)` cannot map onto
-  `CreateTicketRequest` — #767/#522; the `TicketSummary` projection's
-  `ticketNo` String-vs-Uuid select and boolean derive — #522/#768;
-  `updateTicket`'s body is outside the #662 subset). Generation-path tests
-  run over a copy with those three resolved
-  (`tests/case_runtime_support::patch_support_for_generation`); the golden,
-  ingest and hosting tests read the file verbatim. The epic #872 MVP gate
-  (B6, `case_mvp_compose_gate`) still runs over this copy — the three gaps
-  are recorded there, not closed (see "Deployment projection").
+  CM1 conformance pair. **The one remaining gap** (#913): the verbatim
+  `raise(NewTicket)` cannot map onto `CreateTicketRequest` — the boundary
+  omits the required `refundCents`, which has no server-side value (the
+  machine `state` and the sole business identity `ticketNo` DO default
+  server-side since #913; the example fix is upstream). Generation-path
+  tests run over a copy that drops `raise` (plus lending's abstract `assess`
+  delegation, `tests/case_runtime_support::patch_support_for_generation`);
+  everything else in `support.ddd`/`support.mox`/`support.cmmn` generates
+  verbatim since #912/#914/#915/#916.
 - **Gates**: `cargo test -p codegraph --test case_runtime_tests` (13: the
   upstream-golden byte equality for both owned cases, the graph mirror incl.
   every B1 field, upsert, no case node for a case-less design, `.deploy`
@@ -3201,15 +3236,14 @@ its owning design.
     case-file item holding its record; an unresolvable `throws` entry; a
     decision model not gathered or an input/output naming no case-file
     item. Skipped under workers (the plane is not emitted).
-  - **Known gaps (fixtures)**: the verbatim support/lending service ops are
-    abstract (501 seams). Since #874 ingests a case's own `.actor` imports,
-    the verbatim `raiseRefund` BINDS `Ticket` through its `RaiseRefund`
-    capability — it is refused only as a seam (pinned) — so the generation
-    copies make `raiseRefund` a `TicketRepository.save` delegation (`throws
-    NotFound`) and design `Borrower` with a repository so `assess` delegates
-    to `findById` (`tests/case_runtime_support`). Non-`auto` process tasks
-    land `Enabled`: their activation (B2's `activate` route) is what
-    launches them.
+  - **Fixtures**: the verbatim `raiseRefund` (pherolang#465) carries a
+    statement body that lowers since #912/#915 and binds `Ticket` through
+    its `RaiseRefund` capability, so the System principal never invokes it
+    (a launcher must); lending's `assess` is abstract, so the generation
+    copy designs `Borrower` with a repository and makes `assess` its
+    `findById` delegation (`tests/case_runtime_support`). Non-`auto`
+    process tasks land `Enabled`: their activation (B2's `activate` route)
+    is what launches them.
   - **Gates**: `cargo test -p codegraph --test case_executor_tests` (node-
     free: the binding table, the `_exec` calls, the embedded model, the
     outbox + dispatcher wiring, and the planner's refusals over the fixture
@@ -3526,9 +3560,26 @@ with the case plane, its tables empty when nothing applies.
   lowering (hard `Error::DddModel`); `ValidationPass::check_case_events`
   (check `case_events`, Error) refuses them again for a stale or hand-built
   graph. NOT expressible upstream at all (no IR on-part, so nothing to
-  refuse): a repository-SAVE on-part distinct from a case-file update, and
-  an entity-create → case-start trigger ("raising a ticket starts the
-  case").
+  refuse): a repository-SAVE on-part distinct from a case-file update.
+- **Case start on the aggregate's creation (issue #910, pherolang#463
+  `start on <item>.create;`)**: read from each case's verbatim phero-ir
+  `CaseDef` (`case_def_json`, no format bump) by
+  `cases::events::create_start_item`. The aggregate's CREATE transaction
+  enqueues `aggregate_created_sql` (the change message plus `created:
+  true`, before the commit — `CommandContext.case_start`, same
+  monolith/SeaORM gating as the update trigger); the consumer's
+  `start_cases` re-reads the row, asks the Cedar gate
+  (`SystemAction::StartCase` — the System principal's one enumerated
+  `start_case` permit per start item), starts the case on its LATEST
+  definition with the start item seeded IN MEMORY, and persists it with
+  ONE create-style save under the deterministic
+  `start_instance_id(case, aggregate_id)` — a redelivery finds it stored
+  (`AlreadyExists` → unchanged): exactly one start. A start on a machine
+  transition or a domain event is a WARN (v1 starts on creation only).
+  The seed is the aggregate's STORED features; the host supplies the rest
+  of the case file through the case API's `PUT /cases/{case}/{id}/
+  case-file/{item}` (created when absent, updated otherwise; gated by the
+  case's start authorization over the instance; same CAS as every action).
 - **Gates**: `cargo test -p codegraph-generate --lib -- cases::events`
   (planner KATs: both refusals, the fallback queue, the `resolve_field`
   projection incl. `statusCode`/`vendor`) · `cargo test -p codegraph
@@ -3794,8 +3845,9 @@ the `.deploy` source):
   (`dependency_strategy = "path"`) are not in the build context.
 - **The timer worker** (`src/cases/timers.rs` ← `templates/cases/timers.tera`,
   `cases/timers.rs`): the timers are read from the LOWERED definitions
-  (`plan_items.*.kind.EventListener.Timer` — `.cmmn` has no timer syntax
-  upstream), `TIMERS` lists `(case, listener)`.
+  (`plan_items.*.kind.EventListener.Timer`, which `.cmmn` `timer X { after
+  "PT72H"; }` lowers to — pherolang#464), `TIMERS` lists `(case,
+  listener)`.
   - **The due index** (`024300_case_timers.sql`, emitted only when a timer
     exists): `platform.case_timer_due` — one row per ACTIVE instance with an
     armed timer the System principal may fire, holding its earliest such
@@ -3864,16 +3916,13 @@ the `.deploy` source):
   `AssessAuthority` (dsntk: "approved at the desk" on file); (4) exactly
   one `RefundApproved` for the case on `pgmq.q_events_refunds`; (5) every
   history row carries an actor. Reclaims its build cache on CI.
-- **Recorded gaps (the MVP runs over the generation copy, not
-  `examples/support` verbatim)**: no entity-create → case-start trigger
-  (upstream); `raise(NewTicket)` cannot map the boundary (it omits the
-  required `refundCents`/`ticketNo`/`state` — the #767 contract refuses it
-  correctly); the `TicketSummary` projection selects the `Uuid` business id
-  as `String` and derives a boolean (#522/#768); `updateTicket`'s body loads
-  by a parameter (#662 subset); `raiseRefund` is abstract upstream (the copy
-  delegates it to `TicketRepository.save`); the `support.mox` ops' `expr`
-  bodies read a parameter (#517 subset — dropped for whole-app builds,
-  `case_runtime_support::drop_unlowerable_mox_ops`).
+- **The MVP drive since #910**: step 1 creates the ticket and NO start
+  route is called — the create starts `RefundDesk` (found at its
+  deterministic id); the gate then supplies `helper`, `requested_cents`
+  and the ticket's derived `needsRefund` through the case-file route (the
+  consumer seeds stored features only). **Recorded gap**: `raise(NewTicket)`
+  omits the required `refundCents` (#913 — the state and identity default
+  server-side; the example fix is upstream), so the copy drops `raise`.
 - **Gates**: `cargo test -p codegraph-generate --lib -- cases::` (the
   projection KATs in `cases::deploy` — in-host targets, the connected
   database's engine, an explicit `caseStore`, the edge with and without the
@@ -3885,7 +3934,9 @@ the `.deploy` source):
   shape, the edge-only rejection writing no tree, the sqlite and `d1`
   store refusals) · `--test case_runtime_compile_tests` (the #551 pin,
   extended: the emitted `timers.rs` compiles and `tests/fire_timers.rs`
-  drives it over a SYNTHESIZED timer-bearing `RefundDesk` — not due before
+  drives it over a `RefundDesk` whose timers are AUTHORED in `.cmmn`
+  (`case_runtime_support::author_support_timers`, #911; one generated
+  permit revoked for the denied leg) — not due before
   the deadline, fired as `system:timer` and cascading to a milestone after
   it, a listener with no System permit denied and left armed, and one
   failing timer not blocking its sibling) · `--test case_timers_runtime_tests
@@ -3893,8 +3944,10 @@ the `.deploy` source):
   024300 applies and re-applies idempotently; `claim_case_timers` is
   cross-tenant, due-only, earliest first and leased; EXECUTE revoked from
   PUBLIC/anon/authenticated/api_key, granted to app_user; and — the scratch
-  drive `fixtures/case_runtime/timers_drive.rs` over a synthesized PT1S
-  `RefundDesk` — the start save indexes the instance, one `fire_once` fires
+  drive `fixtures/case_runtime/timers_drive.rs` over an authored PT1S
+  `RefundDesk` — the start save indexes the instance, the startup
+  backfill re-indexes an instance whose due row is missing (#920), one
+  `fire_once` fires
   both permitted timers of two tenants, a second fires nothing, the denied
   listener stays armed, the due rows are gone and the history is stamped
   `system:timer`) · `--test case_mvp_compose_gate -- --ignored` (live).
@@ -3906,9 +3959,20 @@ the `.deploy` source):
 - **Deferred**: the Cloudflare Workflows backend's generator (#917,
   replacing the Durable Objects plan); an in-host sqlite case store (#935);
   kubernetes manifests (the projection runs the engine in-host; no
-  manifest generator exists); indexing instances that predate a timer
-  (versioning, C9); doctor parity for the projection (doctor holds no
-  graph).
+  manifest generator exists).
+- **Timer backfill (issue #920)**: a timer-bearing run also emits
+  `024310_case_timer_backfill.sql` (024300 unchanged):
+  `platform.case_timer_backfill_candidates(cases, after, limit)` —
+  `SECURITY DEFINER`, ids only, keyset-paged, EXECUTE for app_user only —
+  lists the instances of timer-bearing cases with NO due row; the worker's
+  startup sweep (`CaseRuntime::backfill_timer_index`) refreshes each under
+  its tenant's session on its PINNED engine, so an instance started before
+  its definition gained a timer fires without a save.
+- **Doctor parity (issue #921)**: `codegraph doctor --ddd-files
+  --deploy-files` ingests the same sources into a scratch graph and runs the
+  run path's `cases::case_deployment_refusals` (`doctor_cases.rs`), printing
+  each refusal as `FAIL case deployment — <the same text>` (hard). Pinned by
+  `case_deployment_tests::doctor_reports_the_run_paths_case_deployment_refusals`.
 
 ### Cloudflare Workflows case backend (issue #917, slices #928–#934 + #918)
 

@@ -293,6 +293,10 @@ async fn aggregate_transition_reaches_the_milestone_and_the_outbox_and_replay_is
         stdout.contains("transition_milestone_outbox_replay ... ok"),
         "the drive ran, not just compiled:\n{stdout}"
     );
+    assert!(
+        stdout.contains("creating_the_aggregate_starts_exactly_one_case ... ok"),
+        "the start-on-create drive ran (issue #910):\n{stdout}"
+    );
 }
 
 /// The drive, compiled into the scratch crate

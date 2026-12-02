@@ -1,0 +1,82 @@
+/// `PUT /cases/{case}/{id}/case-file/{item}` (issue #910): write one
+/// case-file item of an existing instance — created when absent, updated
+/// otherwise — as a CMMN case-file transition the sentries observe. A case
+/// started by its aggregate's creation is seeded with that aggregate only;
+/// the host supplies the rest of the case file through here. Gated by the
+/// case's START authorization over the instance's case file (who may open
+/// the case may supply its case file), applied to the authorized snapshot
+/// with the same compare-and-swap as every action.
+pub fn write_case_file_on(
+    ctx: &CaseContext<'_>,
+    case: &str,
+    id: Uuid,
+    item: &str,
+    body: &[u8],
+) -> Result<CaseView, AppError> {
+    if authz::case_spec(case).is_none() {
+        return Err(AppError::not_found(format!("case `{case}` is not embedded")));
+    }
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|error| AppError::bad_request(format!("case-file value: {error}")))?;
+    let instance = load(ctx, case, id)?;
+    let key = ctx.surface(case, &instance)?;
+    let spec = authz::case_spec(key)
+        .ok_or_else(|| AppError::not_found(format!("case `{case}` is not embedded")))?;
+    if !spec.case_file.contains(&item) {
+        return Err(AppError::not_found(format!(
+            "case `{case}` has no case-file item `{item}` — one of: {}",
+            spec.case_file.join(", ")
+        )));
+    }
+    authz::targets(CaseVerb::StartCase, key, None)?;
+    let facts = instance_facts(ctx, key, id, &instance, false)?;
+    authz::authorize(CaseVerb::StartCase, key, None, ctx.info, &facts)?;
+    let file_item = CaseFileItemId::new(item.to_string());
+    let action = if instance
+        .case_file
+        .item(&file_item)
+        .and_then(|stored| stored.value.as_ref())
+        .is_some()
+    {
+        CaseAction::CaseFileUpdate(file_item, Some(value))
+    } else {
+        CaseAction::CaseFileCreate(file_item, Some(value))
+    };
+    let mut stamp = ctx.stamp(CaseVerb::StartCase);
+    stamp.action = "case_file_write".to_string();
+    let updated = apply(ctx, case, instance, stamp, action)?;
+    view(ctx, case, &updated)
+}
+
+/// Write one case-file item of a case instance (issue #910).
+#[utoipa::path(
+    put,
+    path = "/api/{{ api_version }}/cases/{case}/{id}/case-file/{item}",
+    tag = "cases",
+    params(
+        ("case" = String, Path, description = "The case name"),
+        ("id" = Uuid, Path, description = "The case instance id"),
+        ("item" = String, Path, description = "The case-file item name"),
+    ),
+    request_body(content = serde_json::Value, description = "The item's value"),
+    responses(
+        (status = 200, description = "The case after the write", body = CaseResponse),
+        (status = 400, description = "The body is not JSON", body = crate::error::ErrorResponse),
+        (status = 403, description = "The session may not open the case", body = crate::error::ErrorResponse),
+        (status = 404, description = "Unknown case, instance or case-file item", body = crate::error::ErrorResponse),
+        (status = 409, description = "The case moved since the session read it, or refuses the write", body = crate::error::ErrorResponse),
+    ),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn write_case_file(
+    State(state): State<AppState>,
+    Extension(api_key_info): Extension<ApiKeyInfo>,
+    Path((case, id, item)): Path<(String, Uuid, String)>,
+    body: Bytes,
+) -> Result<Json<CaseResponse>, AppError> {
+    let data = blocking(&state, api_key_info, move |ctx| {
+        write_case_file_on(ctx, &case, id, &item, &body)
+    })
+    .await?;
+    Ok(Json(CaseResponse { data }))
+}

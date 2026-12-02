@@ -282,6 +282,24 @@ pub struct BodyScope<'a> {
     pub has_update: bool,
     /// Whether the route performs the record load the body binds.
     pub record_load: bool,
+    /// The entity's sole `id` business identity (issue #915): a
+    /// `self.findById(<param>)` keyed on it lowers as an identity check on
+    /// the route's loaded record.
+    pub identity: Option<&'a IdentityKey>,
+    /// The entity's routable mox operations (issue #912): a domain-op call on
+    /// the loaded aggregate (`ticket.raiseRefund(cents)`) runs the mox
+    /// mirror's method.
+    pub mox_ops: &'a [crate::api::handler::MoxOpRoute],
+}
+
+/// The sole `id` business identity of the bound entity (issue #915).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityKey {
+    /// The Rust field name on `{Entity}Response` (`ticket_no`).
+    pub rust_name: String,
+    /// Whether the column is a `Uuid` (a sole `id` feature is forced to UUID,
+    /// #522) — a `String` parameter compares through its rendering.
+    pub uuid: bool,
 }
 
 /// A body-local binding.
@@ -700,7 +718,7 @@ impl<'a> Lowerer<'a> {
         if let Some(call) = call_parts(&parsed) {
             if call.op.eq_ignore_ascii_case("findById") {
                 self.require_record_load()?;
-                self.check_find_by_id_argument(call.args)?;
+                let key_check = self.check_find_by_id_argument(call.args)?;
                 // The raise still belongs to the declared vocabulary (the
                 // absent arm is the route's 404, but the mapping must be
                 // total and the docs/hurl planners need the status).
@@ -716,12 +734,28 @@ impl<'a> Lowerer<'a> {
                 let mutable = self.mutated.iter().any(|m| m == name);
                 let binding = self.binding_pattern(name);
                 self.bindings.insert(name.to_string(), Binding::Record);
-                return Ok(format!(
+                let mut text = String::new();
+                if let Some(mismatch) = key_check {
+                    // Issue #915: the load is keyed on the business identity.
+                    // The route already loaded the addressed record under the
+                    // session's RLS scope; a parameter that does not name THAT
+                    // record is the declared raise (never a second load that
+                    // could escape the route's authorization).
+                    let raise = self.lower_raise(error)?;
+                    self.may_refuse = true;
+                    text.push_str(&format!(
+                        "    // `self.findById(..)` keyed on the business identity: the route's\n    \
+                         // address-scoped load must BE the named record (issue #915).\n    \
+                         if {mismatch} {{\n        return Err({raise});\n    }}\n"
+                    ));
+                }
+                text.push_str(&format!(
                     "    // `self.findById(..)`: the route's address-scoped load — a missing\n    \
                      // row answered 404 before this body runs (the declared raise).\n    \
                      let {mut}{binding} = response.clone();\n",
                     mut = if mutable { "mut " } else { "" }
                 ));
+                return Ok(text);
             }
             return Err(self.refuse(&format!(
                 "the call `self.{}(..)` as a `let … else` initializer — only \
@@ -977,19 +1011,37 @@ impl<'a> Lowerer<'a> {
                         .zip(args.iter())
                         .map(|(field, value)| {
                             format!(
-                                "crate::error::FieldError {{ field: {field}, message: {value}.to_string() }}",
+                                "crate::error::FieldError {{ field: {field}.to_string(), message: {value}.to_string() }}",
                                 field = rust_string_literal(&field.name),
                             )
                         })
                         .collect();
                     format!("Some(vec![{}])", entries.join(", "))
                 };
+                // A payload-bearing variant is a STRUCT variant (it cannot be
+                // named as a value): its status and code are the declared
+                // error's own, rendered as literals (the values the variant's
+                // `http_status()`/`code()` answer — one derivation,
+                // `declared_error_defs`).
+                let (status, code) = if error.fields.is_empty() {
+                    (
+                        format!("{domain_error}::{}.http_status()", error.variant),
+                        format!("{domain_error}::{}.code()", error.variant),
+                    )
+                } else {
+                    (
+                        format!(
+                            "axum::http::StatusCode::from_u16({}).unwrap_or(axum::http::StatusCode::UNPROCESSABLE_ENTITY)",
+                            error.status
+                        ),
+                        rust_string_literal(&error.code),
+                    )
+                };
                 format!(
-                    "AppError {{\n            status: {domain_error}::{variant}.http_status(),\n            \
-                     code: {domain_error}::{variant}.code(),\n            \
+                    "AppError {{\n            status: {status},\n            \
+                     code: {code},\n            \
                      message: {render},\n            details: {details},\n            \
                      correlation_id: Some(correlation_id),\n        }}",
-                    variant = error.variant,
                 )
             }
         })
@@ -1187,9 +1239,11 @@ impl<'a> Lowerer<'a> {
                  body subset)",
             )),
             ExprKind::Coalesce { .. } => Err(self.refuse("`?:`")),
-            ExprKind::Call { .. } | ExprKind::FunctionCall { .. } => {
-                Err(self.refuse("a call in a value slot"))
-            }
+            ExprKind::Call { .. } => match self.lower_domain_op_call(expr) {
+                Some(result) => result,
+                None => Err(self.refuse("a call in a value slot")),
+            },
+            ExprKind::FunctionCall { .. } => Err(self.refuse("a call in a value slot")),
             ExprKind::Algebra { kind, .. } => {
                 Err(self.refuse(&format!("collection algebra `{kind}`")))
             }
@@ -1259,6 +1313,9 @@ impl<'a> Lowerer<'a> {
                 _ => Ok("true".to_string()),
             };
         }
+        if let Some(text) = self.enum_literal_comparison(op, lhs, rhs)? {
+            return Ok(text);
+        }
         let left = self.lower_value(lhs)?;
         let right = self.lower_value(rhs)?;
         let rust_op = match op {
@@ -1317,6 +1374,135 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// `x.state == TicketState.Resolved` (issue #915): a codelist field
+    /// against an enum-literal member compares by VARIANT (the generated
+    /// enum's `Debug` is the variant name, which is the member's sanitized
+    /// spelling whatever the wire code is). Equality only.
+    fn enum_literal_comparison(
+        &mut self,
+        op: &BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+    ) -> Result<Option<String>, Refusal> {
+        let literal = |expr: &Expr| -> Option<String> {
+            let ExprKind::FeatureAccess {
+                receiver,
+                name,
+                optional_safe: false,
+            } = &expr.kind
+            else {
+                return None;
+            };
+            let ExprKind::Name(root) = &receiver.kind else {
+                return None;
+            };
+            (!self.bindings.contains_key(root)
+                && root.starts_with(|c: char| c.is_ascii_uppercase()))
+            .then(|| crate::codelist::rust_enum::sanitize_variant_name(&name.value))
+        };
+        let (field_side, variant) = match (literal(lhs), literal(rhs)) {
+            (None, Some(variant)) => (lhs, variant),
+            (Some(variant), None) => (rhs, variant),
+            _ => return Ok(None),
+        };
+        let rust_op = match op {
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            _ => {
+                return Err(self.refuse(
+                    "an ordering comparison against an enum literal (codelists \
+                     compare by equality only)",
+                ));
+            }
+        };
+        let value = self.lower_value(field_side)?;
+        match value.kind {
+            ValKind::Owned(ref what) if what == "codelist" => Ok(Some(format!(
+                "(format!(\"{{:?}}\", {}) {rust_op} \"{variant}\")",
+                value.text
+            ))),
+            ValKind::OptOwned => Ok(Some(format!(
+                "({}.as_ref().map(|value| format!(\"{{value:?}}\")).as_deref() {rust_op} Some(\"{variant}\"))",
+                value.text
+            ))),
+            _ => Err(self.refuse(&format!(
+                "a comparison of `{}` against the enum literal `{variant}` — only a \
+                 codelist field compares to an enum member",
+                write_path(field_side)
+            ))),
+        }
+    }
+
+    /// `record.op(args)` (issue #912): a declared mox operation on the loaded
+    /// aggregate runs the domain-types mirror's method over a `Resource`
+    /// arena holding that row — the #508 R2 invocation contract, inline.
+    fn lower_domain_op_call(&mut self, expr: &Expr) -> Option<Result<Val, Refusal>> {
+        let ExprKind::Call {
+            receiver,
+            name,
+            args,
+            optional_safe,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        let ExprKind::Name(root) = &receiver.kind else {
+            return None;
+        };
+        if *optional_safe || !matches!(self.bindings.get(root), Some(Binding::Record)) {
+            return None;
+        }
+        let snake = codegraph_naming::to_snake_case(&name.value);
+        let Some(op) = self.scope.mox_ops.iter().find(|op| op.snake == snake) else {
+            return Some(Err(self.refuse(&format!(
+                "the call `{root}.{}(..)`, which names no routable mox operation of `{}` \
+                 (a declared op with a body and primitive signature slots)",
+                name.value, self.scope.entity_name
+            ))));
+        };
+        if op.params.len() != args.len() {
+            return Some(Err(self.refuse(&format!(
+                "the call `{root}.{}(..)` with {} argument(s) — the mox op declares {}",
+                name.value,
+                args.len(),
+                op.params.len()
+            ))));
+        }
+        let mut lowered = Vec::with_capacity(args.len());
+        for arg in args {
+            let value = match self.lower_value(arg) {
+                Ok(value) => value,
+                Err(refusal) => return Some(Err(refusal)),
+            };
+            if value.is_record() {
+                return Some(Err(self.refuse("an aggregate record as a mox op argument")));
+            }
+            lowered.push(match value.kind {
+                ValKind::Str => format!("{}.clone()", value.text),
+                _ => value.text,
+            });
+        }
+        let dt = self.scope.domain_types_crate;
+        let domain = self.scope.domain;
+        let module = self.scope.module_name;
+        let entity = self.scope.entity_name;
+        let call_args = std::iter::once("&__mox_res".to_string())
+            .chain(lowered)
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(Ok(Val {
+            text: format!(
+                "{{\n        let __mox_mirror = {dt}::{domain}::mox_types::{entity}::from_response(&{root});\n        \
+                 let mut __mox_res = {dt}::{domain}::mox_types::Resource::new(\n            \
+                 api_key_info.organization_id, correlation_id, Some(api_key_info.api_key_id),\n        );\n        \
+                 __mox_res.insert_{module}(__mox_mirror.clone());\n        \
+                 __mox_mirror.{snake}({call_args})\n    }}",
+                snake = op.snake,
+            ),
+            kind: ValKind::of_rust_type(&op.return_type),
+        }))
+    }
+
     // ── Emitted machinery ───────────────────────────────────────────────
 
     fn require_record_load(&self) -> Result<(), Refusal> {
@@ -1330,25 +1516,44 @@ impl<'a> Lowerer<'a> {
         )))
     }
 
-    fn check_find_by_id_argument(&self, args: &[Expr]) -> Result<(), Refusal> {
+    /// Accept the route's own address (`"current"` / the id parameter) —
+    /// `Ok(None)` — or a declared parameter naming the entity's sole business
+    /// identity (issue #915) — `Ok(Some(<mismatch condition>))`.
+    fn check_find_by_id_argument(&self, args: &[Expr]) -> Result<Option<String>, Refusal> {
         let Some(argument) = args.first() else {
             return Err(self.refuse("`self.findById(..)` with no argument"));
         };
-        let accepted = match &argument.kind {
-            ExprKind::String(text) => text == "current",
-            ExprKind::Name(name) => name == self.scope.id_param,
-            _ => false,
-        };
-        if accepted {
-            Ok(())
-        } else {
-            Err(self.refuse(&format!(
-                "`self.findById({})` — the action route is addressed by id, so the \
-                 body loads the addressed aggregate: pass `\"current\"` (or `{}`)",
-                write_path(argument),
-                self.scope.id_param
-            )))
+        match &argument.kind {
+            ExprKind::String(text) if text == "current" => return Ok(None),
+            ExprKind::Name(name) if name == self.scope.id_param => return Ok(None),
+            ExprKind::Name(name) => {
+                if let (Some(identity), Some(param)) = (
+                    self.scope.identity,
+                    self.scope.params.iter().find(|p| &p.name == name),
+                ) {
+                    let column = format!("response.{}", identity.rust_name);
+                    return match (param.kind(), identity.uuid) {
+                        (ValKind::Str, true) => Ok(Some(format!("{column}.to_string() != {name}"))),
+                        (ValKind::Str, false) | (ValKind::Copy, true) => {
+                            Ok(Some(format!("{column} != {name}")))
+                        }
+                        _ => Err(self.refuse(&format!(
+                            "`self.findById({name})` — the parameter's type does not \
+                             unify with the business identity `{}`",
+                            identity.rust_name
+                        ))),
+                    };
+                }
+            }
+            _ => {}
         }
+        Err(self.refuse(&format!(
+            "`self.findById({})` — the action route is addressed by id, so the \
+             body loads the addressed aggregate: pass `\"current\"` (or `{}`), or a \
+             parameter naming the entity's sole `id` business identity",
+            write_path(argument),
+            self.scope.id_param
+        )))
     }
 
     /// The Rust pattern one binding renders as: its own name when the body
@@ -1752,6 +1957,8 @@ mod tests {
             receiver: Some("PayRunRepository"),
             has_update: true,
             record_load: true,
+            identity: None,
+            mox_ops: &[],
         }
     }
 
@@ -2441,5 +2648,131 @@ mod tests {
         let plan = lower_body(&scope, &body(&json)).expect("lowering");
         assert_eq!(plan.write_sites, 2);
         assert!(plan.publishing_block.is_none());
+    }
+
+    // ── issues #912 / #915: the verbatim support bodies ────────────────
+
+    fn str_param(name: &str) -> BodyParam {
+        BodyParam {
+            name: name.to_string(),
+            rust_type: "String".to_string(),
+            optional: false,
+            direct_body: false,
+            sample: serde_json::json!("x"),
+            request_body: None,
+        }
+    }
+
+    fn cents_param() -> BodyParam {
+        BodyParam {
+            name: "cents".to_string(),
+            rust_type: "i32".to_string(),
+            optional: false,
+            direct_body: false,
+            sample: serde_json::json!(1),
+            request_body: None,
+        }
+    }
+
+    #[test]
+    fn find_by_id_keyed_on_the_business_identity_checks_the_loaded_record() {
+        let fields = fields();
+        let raises = raise_table();
+        let params = vec![str_param("ticketNo")];
+        let identity = IdentityKey {
+            rust_name: "ticket_no".to_string(),
+            uuid: true,
+        };
+        let mut scope = scopes(&fields, &raises, &params, None);
+        scope.identity = Some(&identity);
+        let json = r#"{"stmts":[
+            {"kind":"letElse","name":"run","expr":"self.findById(ticketNo)","error":{"variant":"NotFound","args":["\"PayRun\"","ticketNo"]}},
+            {"kind":"return","expr":"run.total"}]}"#;
+        let plan = lower_body(&scope, &body(json)).expect("lowering");
+        assert!(
+            plan.block
+                .contains("if response.ticket_no.to_string() != ticketNo {"),
+            "{}",
+            plan.block
+        );
+        assert!(
+            plan.block.contains("AppError::not_found("),
+            "{}",
+            plan.block
+        );
+        assert!(plan.may_refuse);
+
+        // Without an identity the parameter-keyed load stays refused.
+        scope.identity = None;
+        let refusal = lower_body(&scope, &body(json)).unwrap_err();
+        assert!(refusal.0.contains("business identity"), "{}", refusal.0);
+    }
+
+    #[test]
+    fn enum_literal_guards_compare_by_variant_name() {
+        let fields = fields();
+        let raises = raise_table();
+        let scope = scopes(&fields, &raises, &[], None);
+        let json = format!(
+            r#"{{"stmts":[{FIND},
+             {{"kind":"guard","expr":"run.payRunStatus != PayRunStatus.Approved","error":{{"variant":"Conflict","args":["\"approved\""]}}}},
+             {{"kind":"return","expr":"true"}}]}}"#
+        );
+        let plan = lower_body(&scope, &body(&json)).expect("lowering");
+        assert!(
+            plan.block
+                .contains(r#"if !((format!("{:?}", run.pay_run_status.clone()) != "Approved"))"#),
+            "{}",
+            plan.block
+        );
+        // Ordering against an enum member is refused by name.
+        let json = format!(
+            r#"{{"stmts":[{FIND},
+             {{"kind":"guard","expr":"run.payRunStatus < PayRunStatus.Approved","error":{{"variant":"Conflict","args":["\"x\""]}}}}]}}"#
+        );
+        let refusal = lower_body(&scope, &body(&json)).unwrap_err();
+        assert!(refusal.0.contains("enum literal"), "{}", refusal.0);
+    }
+
+    #[test]
+    fn a_domain_op_call_on_the_loaded_aggregate_runs_the_mox_mirror() {
+        let fields = fields();
+        let raises = raise_table();
+        let params = vec![cents_param()];
+        let ops = vec![crate::api::handler::MoxOpRoute {
+            name: "raiseRefund".to_string(),
+            snake: "raise_refund".to_string(),
+            params: vec![crate::api::handler::MoxOpParam {
+                name: "cents".to_string(),
+                rust_type: "i32".to_string(),
+            }],
+            return_type: "bool".to_string(),
+        }];
+        let mut scope = scopes(&fields, &raises, &params, None);
+        scope.mox_ops = &ops;
+        let json =
+            format!(r#"{{"stmts":[{FIND},{{"kind":"return","expr":"run.raiseRefund(cents)"}}]}}"#);
+        let plan = lower_body(&scope, &body(&json)).expect("lowering");
+        for needle in [
+            "domain_types::payroll::mox_types::PayRun::from_response(&run)",
+            "__mox_res.insert_pay_run(__mox_mirror.clone());",
+            "__mox_mirror.raise_refund(&__mox_res, cents)",
+        ] {
+            assert!(
+                plan.block.contains(needle),
+                "missing {needle}:\n{}",
+                plan.block
+            );
+        }
+        // An op the plane does not route is a named refusal.
+        let json = format!(
+            r#"{{"stmts":[{FIND},{{"kind":"return","expr":"run.approveRefund(cents)"}}]}}"#
+        );
+        let refusal = lower_body(&scope, &body(&json)).unwrap_err();
+        assert!(
+            refusal.0.contains("no routable mox operation"),
+            "{}",
+            refusal.0
+        );
     }
 }

@@ -72,7 +72,8 @@ use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 pub use deploy::{CaseDeployment, CaseProjection, project_cases};
 pub use events::{
     AggregateTrigger, CASE_EMISSIONS_QUEUE, CASE_EVENTS_QUEUE, CaseEmission, CaseEventPlan,
-    case_event_refusals, case_events_module, plan_case_events, trigger_for_entity,
+    case_event_refusals, case_events_module, plan_case_events, starts_on_create,
+    trigger_for_entity,
 };
 pub use executor::{
     CaseExecutorPlan, case_executor_refusals, plan_case_executors, render_executor_plane,
@@ -493,6 +494,14 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         if let Some(sql) = timers::case_timers_migration(tera, &case_timers)? {
             files.push(GeneratedFile {
                 path: self.migrations_dir.join(timers::CASE_TIMERS_MIGRATION_FILE),
+                content: sql,
+            });
+        }
+        if let Some(sql) = timers::case_timer_backfill_migration(tera, &case_timers)? {
+            files.push(GeneratedFile {
+                path: self
+                    .migrations_dir
+                    .join(timers::CASE_TIMER_BACKFILL_MIGRATION_FILE),
                 content: sql,
             });
         }
