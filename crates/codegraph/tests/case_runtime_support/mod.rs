@@ -16,6 +16,12 @@ use std::path::Path;
 ///   `findById` delegation.
 ///
 /// Everything else in `support.ddd` generates verbatim since #912/#914/#915.
+/// The verbatim `raiseRefund` declaration (pherolang#465: a statement body
+/// that loads by the business identity and calls the domain op — lowered
+/// since #912/#915). Tests that need a different shape replace it.
+#[allow(dead_code)]
+pub const RAISE_REFUND_VERBATIM: &str = "            /// Executed by the refund-desk case's `AssessRefund` service task,\n            /// so it carries a body: load the ticket, then ask the domain\n            /// whether the refund fits its limit (pherolang#465).\n            boolean raiseRefund(String ticketNo, int cents) capability RaiseRefund emits RefundRequested { ticketNo = ticketNo; refundCents = cents; } throws NotFound => TicketRepository {\n                let ticket = self.findById(ticketNo) else error NotFound(\"Ticket\", ticketNo);\n                return ticket.raiseRefund(cents);\n            }\n";
+
 /// The verbatim `ScoreApplication` input bindings (lending.cmmn): they name
 /// `assess`'s parameters, which the generation copy's `findById` delegation
 /// does not declare.

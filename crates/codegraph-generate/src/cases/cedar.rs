@@ -153,6 +153,10 @@ pub struct CaseCedarPlan {
     /// `(case, case-file item)` the System principal may update (the items
     /// a design references by identity — aggregate triggers).
     pub system_case_file: Vec<(String, String)>,
+    /// `(case, item)` the System principal may START the case on (issue
+    /// #910): the `start on <item>.create` item of a case started by its
+    /// aggregate's creation.
+    pub system_starts: Vec<(String, String)>,
     /// `(case, timer event listener)` the System principal may fire (issue
     /// #878 — the timer worker; read from the lowered definitions).
     pub system_timers: Vec<(String, String)>,
@@ -337,6 +341,13 @@ pub async fn case_cedar_plan_for(
                     plan.system_case_file
                         .push((case.name.clone(), item.name.clone()));
                 }
+            }
+            if let Ok(Some(item)) = crate::cases::events::create_start_item(case)
+                && case.case_file.iter().any(|file| {
+                    file.name == item && file.design.as_ref().is_some_and(|d| d.by_identity)
+                })
+            {
+                plan.system_starts.push((case.name.clone(), item));
             }
         }
     }
@@ -649,6 +660,13 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
         out.push(format!(
             "permit(principal == {system}, action == {}, resource == {});",
             uid("Cases::Action", "case_file_update"),
+            uid("Cases::CaseFile", &format!("{case}/{item}"))
+        ));
+    }
+    for (case, item) in &plan.system_starts {
+        out.push(format!(
+            "permit(principal == {system}, action == {}, resource == {});",
+            uid("Cases::Action", "start_case"),
             uid("Cases::CaseFile", &format!("{case}/{item}"))
         ));
     }

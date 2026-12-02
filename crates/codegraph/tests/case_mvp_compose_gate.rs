@@ -403,10 +403,58 @@ fn activate_enabled_stages(case_url: &str, key: &str, case: &Value) -> Result<()
     Ok(())
 }
 
+/// The generated `cases::events::start_instance_id` (issue #910), mirrored:
+/// the id the consumer starts `case` under for the aggregate `aggregate_id`.
+/// The live events gate pins the generated function itself.
+fn start_instance_id(case: &str, aggregate_id: &str) -> String {
+    fn fnv(bytes: &[u8]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+    let key = format!("case-start:{case}:{aggregate_id}");
+    let high = fnv(key.as_bytes());
+    let low = fnv(format!("{key}:low").as_bytes());
+    uuid::Builder::from_u128((u128::from(high) << 64) | u128::from(low))
+        .with_version(uuid::Version::Custom)
+        .with_variant(uuid::Variant::RFC4122)
+        .into_uuid()
+        .to_string()
+}
+
+/// Poll for the RefundDesk started by `ticket_id`'s creation (issue #910);
+/// returns its id and view.
+async fn wait_started_case(
+    api: &str,
+    key: &str,
+    ticket_id: &str,
+) -> Result<(String, Value), String> {
+    let id = start_instance_id("RefundDesk", ticket_id);
+    let url = format!("{api}/cases/RefundDesk/{id}");
+    for _ in 0..60 {
+        let (status, case) = http("GET", &url, key, None)?;
+        if status == 200 {
+            if case["data"]["case_file"]["ticket"]["id"] != ticket_id {
+                return Err(format!(
+                    "the started case does not hold the ticket: {case:#}"
+                ));
+            }
+            return Ok((id, case));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    Err(format!(
+        "no RefundDesk {id} started for ticket {ticket_id} within 30s"
+    ))
+}
+
 /// The five MVP steps over HTTP.
 async fn drive(base: &str, key: &str, db: &PgTarget) -> Result<(), String> {
     let api = format!("{base}/api/v1");
-    // ── 1. Raise a ticket, start its refund desk ─────────────────────────────
+    // ── 1. Raise a ticket — which starts its refund desk ─────────────────────
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
@@ -430,38 +478,42 @@ async fn drive(base: &str, key: &str, db: &PgTarget) -> Result<(), String> {
         .ok_or_else(|| format!("ticket create returned no id: {created}"))?
         .to_string();
     println!("gate: step 1 — raised ticket {ticket_id}");
-    // The case file carries the ticket under its MODEL feature names (the
-    // shape the B4 consumer writes and the decision/Cedar planes read).
-    let started = expect(
-        "POST",
-        &format!("{api}/cases/RefundDesk"),
-        key,
-        Some(&json!({
-            "case_file": {
-                "ticket": {
-                    "id": ticket_id,
-                    "ticketNo": ticket_no,
-                    "title": "Broken kettle",
-                    "internal": false,
-                    "refundCents": 1200,
-                    "state": "Open",
-                    "needsRefund": true,
-                },
-                "helper": { "userId": "agent-1", "name": "Ari", "active": true },
-                "requested_cents": 1200,
-            }
-        })),
-        201,
-    )?;
-    let case_id = started["data"]["id"]
-        .as_str()
-        .ok_or_else(|| format!("case start returned no id: {started}"))?
-        .to_string();
+    // `start on ticket.create` (issue #910): the ticket's create transaction
+    // enqueued the start; the case plane's consumer starts ONE RefundDesk
+    // holding the ticket by identity — no start route is called.
+    let (case_id, _) = wait_started_case(&api, key, &ticket_id).await?;
     let case_url = format!("{api}/cases/RefundDesk/{case_id}");
-    println!(
-        "gate: step 1 — RefundDesk {case_id} started through the C2 start route \
-         (no IR trigger wires ticket.create to a case start — upstream gap)"
-    );
+    println!("gate: step 1 — RefundDesk {case_id} started by the ticket's creation");
+    // The host supplies the rest of the case file (the consumer seeds the
+    // aggregate's STORED features only; `needsRefund` is derived).
+    for (item, value) in [
+        (
+            "ticket",
+            json!({
+                "id": ticket_id,
+                "ticketNo": ticket_no,
+                "title": "Broken kettle",
+                "internal": false,
+                "refundCents": 1200,
+                "state": "Open",
+                "needsRefund": true,
+            }),
+        ),
+        (
+            "helper",
+            json!({ "userId": "agent-1", "name": "Ari", "active": true }),
+        ),
+        ("requested_cents", json!(1200)),
+    ] {
+        expect(
+            "PUT",
+            &format!("{case_url}/case-file/{item}"),
+            key,
+            Some(&value),
+            200,
+        )?;
+    }
+    let started = expect("GET", &case_url, key, None, 200)?;
     activate_enabled_stages(&case_url, key, &started)?;
 
     // ── 2. The Agent persona's worklist ──────────────────────────────────────

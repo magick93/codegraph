@@ -247,7 +247,7 @@ async fn an_unbindable_service_task_is_a_named_pre_generation_refusal() {
     // entity, so it has no route a case task could call.
     let ddd = root.path().join("support.ddd");
     let source = read(&ddd).replace(
-        case_runtime_support::RAISE_REFUND_DELEGATION,
+        case_runtime_support::RAISE_REFUND_VERBATIM,
         "            boolean raiseRefund(String ticketNo, int cents) throws NotFound;\n",
     );
     std::fs::write(&ddd, source).unwrap();
@@ -343,7 +343,7 @@ async fn a_seam_operation_is_a_named_refusal() {
     // Abstract (no delegation, no body) but signature-bound to `Ticket`, so
     // the seam is the ONLY reason it cannot run.
     let source = read(&ddd).replace(
-        case_runtime_support::RAISE_REFUND_DELEGATION,
+        case_runtime_support::RAISE_REFUND_VERBATIM,
         "            boolean raiseRefund(Ticket ticket, int cents) throws NotFound;\n",
     );
     std::fs::write(&ddd, source).unwrap();
@@ -381,27 +381,25 @@ async fn a_nested_child_entity_operation_is_a_named_refusal() {
     assert!(run(root.path()).await.is_err());
 }
 
-/// The VERBATIM upstream `raiseRefund` binds `Ticket` through its
-/// `RaiseRefund` capability — the case's own `.actor` policy reaches the
-/// graph since #874 — but its statement body (pherolang#465) loads by a
-/// parameter (`self.findById(ticketNo)`), outside the #662 lowering subset:
-/// a named pre-generation refusal (why the generation copy makes it a
-/// `save` delegation).
+/// Issues #912/#915: the VERBATIM bodied `raiseRefund` (pherolang#465)
+/// lowers and binds `AssessRefund`: no refusal, and its parameters come
+/// from the task's `inputs { ticket cents = requested_cents }` mappings —
+/// `ticketNo` read off the ticket (`value.ticketNo`), `cents` from
+/// `requested_cents`.
 #[tokio::test]
-async fn the_verbatim_bodied_operation_is_a_named_refusal() {
+async fn the_verbatim_bodied_operation_binds_through_its_input_mappings() {
     let root = patched_fixture();
-    let ddd = root.path().join("support.ddd");
-    let source = read(&ddd).replace(
-        case_runtime_support::RAISE_REFUND_DELEGATION,
-        case_runtime_support::RAISE_REFUND_VERBATIM,
-    );
-    std::fs::write(&ddd, source).unwrap();
     let refusals = refusals(root.path()).await;
-    assert!(!refusals.is_empty(), "{refusals:?}");
+    assert!(refusals.is_empty(), "{refusals:?}");
+    let output = run(root.path())
+        .await
+        .expect("the verbatim operation generates");
+    let executor = read(&find(&output, "cases/executor.rs"));
     assert!(
-        refusals.iter().any(|refusal| refusal
-            .contains("service op `raiseRefund` of service `TicketService`: the statement body uses `self.findById(ticketNo)`")),
-        "{refusals:?}"
+        executor.contains(
+            "params: &[(\"ticketNo\", \"ticket\", Some(\"ticketNo\")), (\"cents\", \"requested_cents\", None)],"
+        ),
+        "{executor}"
     );
 }
 

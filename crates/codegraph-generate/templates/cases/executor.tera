@@ -56,9 +56,10 @@ pub struct OperationTarget {
     pub operation: &'static str,
     /// How its route is addressed.
     pub addressing: Addressing,
-    /// `(body key, case-file item)`: the operation parameters a case-file
-    /// item of the same name supplies.
-    pub params: &'static [(&'static str, &'static str)],
+    /// `(body key, case-file item, field)`: where each operation parameter
+    /// comes from — the task's `Input` mappings (a field read off the item)
+    /// or a case-file item of the parameter's name.
+    pub params: &'static [(&'static str, &'static str, Option<&'static str>)],
     /// `(envelope code, declared error name)` of every `throws` entry.
     pub declared_errors: &'static [(&'static str, &'static str)],
 }
@@ -111,7 +112,7 @@ pub const TASK_BINDINGS: &[TaskBinding] = &[
                 record_item: "{{ binding.target.addressing.record_item }}",
             },
 {% else %}            addressing: Addressing::Collection,
-{% endif %}            params: &[{% for pair in binding.target.params %}("{{ pair[0] }}", "{{ pair[1] }}"){% if not loop.last %}, {% endif %}{% endfor %}],
+{% endif %}            params: &[{% for pair in binding.target.params %}("{{ pair[0] }}", "{{ pair[1] }}", {% if pair[2] %}Some("{{ pair[2] }}"){% else %}None{% endif %}){% if not loop.last %}, {% endif %}{% endfor %}],
             declared_errors: &[{% for pair in binding.target.declared_errors %}("{{ pair[0] }}", "{{ pair[1] }}"){% if not loop.last %}, {% endif %}{% endfor %}],
         }),
 {% else %}        target: TaskTarget::Decision(DecisionTarget {
@@ -424,8 +425,13 @@ pub fn operation_call(case: &CaseInstance, target: &OperationTarget) -> Result<O
         Addressing::Collection => None,
     };
     let mut body = serde_json::Map::new();
-    for (key, item) in target.params {
-        if let Some(value) = case_file_value(case, item) {
+    for (key, item, field) in target.params {
+        let value = case_file_value(case, item)
+            .and_then(|value| match field {
+                Some(field) => value.get(*field),
+                None => Some(value),
+            });
+        if let Some(value) = value {
             body.insert((*key).to_string(), value.clone());
         }
     }

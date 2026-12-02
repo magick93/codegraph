@@ -53,6 +53,7 @@ use utoipa::OpenApi;
         crate::cases::routes::worklist,
         crate::cases::routes::item_action,
         crate::cases::routes::plan_discretionary,
+        crate::cases::routes::write_case_file,
         crate::cases::routes::stuck_cases,
         crate::cases::routes::inspect_sentry,
 {% endif %}    ),

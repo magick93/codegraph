@@ -9,6 +9,8 @@ pub enum SystemAction {
     CaseFileUpdate,
     /// Fire an armed timer event listener (issue #878, the timer worker).
     TimerFired,
+    /// Start a case on its aggregate's creation (issue #910).
+    StartCase,
 }
 
 impl SystemAction {
@@ -19,6 +21,7 @@ impl SystemAction {
             SystemAction::Settle => "settle",
             SystemAction::CaseFileUpdate => "case_file_update",
             SystemAction::TimerFired => "timer_fired",
+            SystemAction::StartCase => "start_case",
         }
     }
 }
@@ -34,7 +37,9 @@ pub fn authorize_system(action: SystemAction, case: &str, target: &str) -> Resul
     let policies = case_policy_set()?;
     let principal = entity_uid("Cases::System", SYSTEM_PRINCIPAL_ID)?;
     let resource = match action {
-        SystemAction::CaseFileUpdate => entity_uid("Cases::CaseFile", &format!("{case}/{target}"))?,
+        SystemAction::CaseFileUpdate | SystemAction::StartCase => {
+            entity_uid("Cases::CaseFile", &format!("{case}/{target}"))?
+        }
         _ => entity_uid("Cases::Task", &format!("{case}/{target}"))?,
     };
     let verdict = evaluate(

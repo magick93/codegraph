@@ -103,6 +103,49 @@ pub struct AggregateTrigger {
     pub items: Vec<TriggerItem>,
 }
 
+/// A case started by its aggregate's creation (issue #910, pherolang#463
+/// `start on <item>.create;`): the aggregate's create transaction enqueues
+/// a start message and the consumer starts one instance as the System
+/// principal, seeding `item` with the re-read row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaseStartTrigger {
+    /// The case name.
+    pub case: String,
+    /// The case-file item the started instance holds the aggregate under.
+    pub item: String,
+    /// The aggregate's schema title.
+    pub aggregate: String,
+}
+
+/// The case's `start on <item>.create` item (issue #910): `Ok(None)` for a
+/// case with no start trigger, `Err` naming a start the host does not
+/// lower (a machine transition or a domain event — v1 starts on the
+/// aggregate's creation only).
+pub fn create_start_item(case: &CaseNode) -> Result<Option<String>, String> {
+    if case.case_def_json.is_empty() {
+        return Ok(None);
+    }
+    let Ok(def) = serde_json::from_str::<serde_json::Value>(&case.case_def_json) else {
+        return Ok(None);
+    };
+    let Some(start) = def.get("start").filter(|start| !start.is_null()) else {
+        return Ok(None);
+    };
+    let start: phero_ir::cmmn::CaseStart = serde_json::from_value(start.clone())
+        .map_err(|error| format!("case `{}`: unreadable start trigger: {error}", case.name))?;
+    match &start.on {
+        phero_ir::cmmn::OnPart::CaseFile {
+            item,
+            transition: phero_ir::cmmn::CaseFileTransition::Create,
+        } => Ok(Some(item.clone())),
+        other => Err(format!(
+            "case `{}` starts on `{}` {other:?}: the host starts a case on its aggregate's \
+             creation only (`start on {}.create`) — no start is generated",
+            case.name, start.item, start.item
+        )),
+    }
+}
+
 /// One declared case or milestone emission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CaseEmission {
@@ -127,6 +170,8 @@ pub struct CaseEventPlan {
     pub triggers: Vec<AggregateTrigger>,
     /// The declared emissions, case then declaration order.
     pub emissions: Vec<CaseEmission>,
+    /// The cases started by an aggregate's creation (issue #910).
+    pub starts: Vec<CaseStartTrigger>,
     /// Named refusals (a non-empty list fails the run before any tree).
     pub refusals: Vec<String>,
     /// Advisory findings (printed, never fatal).
@@ -171,10 +216,51 @@ pub async fn plan_case_events_for(
         for case in &model.cases {
             refuse_unlowerable(case, &mut plan.refusals);
             plan_triggers(db, case, &type_suffix, &mut plan).await?;
+            plan_start(case, &mut plan);
             plan_emissions(case, &evt_models, &mut plan);
         }
     }
     Ok(plan)
+}
+
+/// The case's create start (issue #910): its item must be an observed
+/// by-identity case-file item (the upstream rule), so the aggregate is the
+/// one `plan_triggers` resolved for it.
+fn plan_start(case: &CaseNode, plan: &mut CaseEventPlan) {
+    let item = match create_start_item(case) {
+        Ok(Some(item)) => item,
+        Ok(None) => return,
+        Err(warning) => {
+            plan.warnings.push(warning);
+            return;
+        }
+    };
+    let Some(aggregate) = plan
+        .triggers
+        .iter()
+        .find(|trigger| {
+            trigger
+                .items
+                .iter()
+                .any(|held| held.case == case.name && held.item == item)
+        })
+        .map(|trigger| trigger.aggregate.clone())
+    else {
+        plan.warnings.push(format!(
+            "case `{}` starts on `{item}.create`, but `{item}` holds no generated entity by \
+             identity — no start is generated",
+            case.name
+        ));
+        return;
+    };
+    let start = CaseStartTrigger {
+        case: case.name.clone(),
+        item,
+        aggregate,
+    };
+    if !plan.starts.contains(&start) {
+        plan.starts.push(start);
+    }
 }
 
 /// The named refusals of [`plan_case_events`] (the
@@ -204,6 +290,27 @@ pub async fn trigger_for_entity(
         }
     }
     Ok(plan.trigger_for(title).cloned())
+}
+
+/// Whether `title`'s creation starts a case (issue #910) — the command
+/// generator's per-entity read for the create transaction's start message.
+pub async fn starts_on_create(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    title: &str,
+) -> Result<bool, GraphError> {
+    let models = db.get_case_models().await?;
+    if models.iter().all(|model| model.cases.is_empty()) {
+        return Ok(false);
+    }
+    let mut plan = CaseEventPlan::default();
+    for model in &models {
+        for case in &model.cases {
+            plan_triggers(db, case, &config.defaults.type_suffix, &mut plan).await?;
+            plan_start(case, &mut plan);
+        }
+    }
+    Ok(plan.starts.iter().any(|start| start.aggregate == title))
 }
 
 /// The upstream gaps, named: a bare `.evt` event on-part (a subscription)
@@ -423,6 +530,7 @@ pub fn case_events_module(
                     })
                 })
                 .collect::<Vec<_>>(),
+            "starts": plan.starts,
             "cloudevents": cloudevents,
             "events_queue": CASE_EVENTS_QUEUE,
             "dlq": CASE_EVENTS_DLQ,
@@ -506,6 +614,27 @@ pub fn render_trigger_block(aggregate: &str) -> String {
          \x20           sea_orm::Statement::from_string(\n\
          \x20               sea_orm::DatabaseBackend::Postgres,\n\
          \x20               crate::cases::events::aggregate_change_sql(\"{literal}\", id, organization_id),\n\
+         \x20           ),\n\
+         \x20       )\n\
+         \x20       .await?;\n"
+    )
+}
+
+/// The pre-rendered CREATE-transaction start block (issue #910): before the
+/// create's commit, the new aggregate's identity is enqueued with the
+/// `created` flag — the consumer starts every case that starts on it.
+pub fn render_start_block(aggregate: &str) -> String {
+    let literal = aggregate.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "        // Case start trigger (issue #910): a case starts on this aggregate's\n\
+         \x20       // creation (`start on <item>.create`), so the create is enqueued — in\n\
+         \x20       // THIS transaction (the outbox) — for the case plane's consumer, which\n\
+         \x20       // starts the case as the System principal.\n\
+         \x20       sea_orm::ConnectionTrait::execute_raw(\n\
+         \x20           &tx,\n\
+         \x20           sea_orm::Statement::from_string(\n\
+         \x20               sea_orm::DatabaseBackend::Postgres,\n\
+         \x20               crate::cases::events::aggregate_created_sql(\"{literal}\", id, organization_id),\n\
          \x20           ),\n\
          \x20       )\n\
          \x20       .await?;\n"

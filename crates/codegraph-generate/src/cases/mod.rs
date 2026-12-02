@@ -72,7 +72,8 @@ use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 pub use deploy::{CaseDeployment, CaseProjection, project_cases};
 pub use events::{
     AggregateTrigger, CASE_EMISSIONS_QUEUE, CASE_EVENTS_QUEUE, CaseEmission, CaseEventPlan,
-    case_event_refusals, case_events_module, plan_case_events, trigger_for_entity,
+    case_event_refusals, case_events_module, plan_case_events, starts_on_create,
+    trigger_for_entity,
 };
 pub use executor::{
     CaseExecutorPlan, case_executor_refusals, plan_case_executors, render_executor_plane,

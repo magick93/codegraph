@@ -167,8 +167,13 @@ fn a_service_task_completes_only_when_its_operation_succeeded() {
     };
     let call = executor::operation_call(&case, &target).expect("the case file supplies the call");
     assert_eq!(call.record_id.map(|id| id.to_string()).as_deref(), Some(TICKET));
-    // The `save` delegation declares no parameters: no body.
-    assert_eq!(call.body, None);
+    // The verbatim `raiseRefund(String ticketNo, int cents)` takes its
+    // parameters from the task's `inputs` mappings: `ticketNo` read off the
+    // ticket (`value.ticketNo`), `cents` from `requested_cents`.
+    assert_eq!(
+        call.body,
+        Some(serde_json::json!({ "ticketNo": TICKET, "cents": 2500 }))
+    );
 
     // The op committed → settle: the task completes, the decision launches.
     let OperationVerdict::Settle(outcome) = executor::operation_verdict(&target, Ok(())) else {
