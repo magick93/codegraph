@@ -18,6 +18,11 @@
   // `pg` needs the Node.js compatibility layer.
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true, "head_sampling_rate": 1 },
+{%- if has_triggers %}
+  // The aggregate-change drain (issue #934): every minute, the cases worker
+  // reads the `{{ events_queue }}` outbox the domain workers enqueue to.
+  "triggers": { "crons": ["* * * * *"] },
+{%- endif %}
   "workflows": [
 {%- for case in cases %}
     {

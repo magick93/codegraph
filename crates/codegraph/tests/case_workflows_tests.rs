@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod case_runtime_support;
+#[path = "test_framework/mod.rs"]
+mod test_framework;
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")
@@ -56,7 +58,7 @@ dependency_strategy = "path"
 case_workflows_preview = {preview}
 
 [profiles.edge.api]
-generators = ["ddl", "cornucopia_queries", "dto", "errors", "worker_scaffold"]
+generators = ["ddl", "cornucopia_queries", "dto", "errors", "command", "worker_scaffold"]
 output = "generated/"
 scripts.post_gen = []
 "#
@@ -259,6 +261,19 @@ fn every_locked_version_stays_a_workflow_class() {
     assert!(authz.contains("\"RefundDesk:"), "{authz}");
 }
 
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
 fn wrangler_build(worker: &Path) -> String {
     read(worker, "wrangler.jsonc")
 }
@@ -343,6 +358,47 @@ fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
     assert!(!output.join("migrations/024500_case_workflows.sql").exists());
     // No in-host Rust runtime.
     assert!(!output.join("src/cases/mod.rs").exists());
+    // Lifecycle + events on the edge (issue #934): the support worker's
+    // ticket saves and creates enqueue on the shared outbox, the cases
+    // worker drains it on its cron, and the queues ride their own band.
+    let commands: Vec<String> = walk(&output)
+        .into_iter()
+        .filter(|path| path.ends_with("command.rs"))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .filter(|source| source.contains("pgmq.send('case_runtime_events'"))
+        .collect();
+    assert_eq!(
+        commands.len(),
+        1,
+        "exactly the ticket command plane enqueues: {:?}",
+        walk(&output)
+            .into_iter()
+            .filter(|path| path.ends_with("command.rs"))
+            .collect::<Vec<_>>()
+    );
+    assert!(commands[0].contains("'created', true"), "{}", commands[0]);
+    assert!(
+        commands[0].contains("GenericClient::execute(\n            &tx,"),
+        "the enqueue rides the command transaction: {}",
+        commands[0]
+    );
+    assert!(worker.join("src/runtime/events.ts").is_file());
+    assert!(worker.join("src/runtime/drain.ts").is_file());
+    assert!(
+        wrangler.contains("\"crons\": [\"* * * * *\"]"),
+        "{wrangler}"
+    );
+    assert!(read(&worker, "src/index.ts").contains("async scheduled("));
+    let band = read(&output, "migrations/024600_case_workflows_events.sql");
+    assert!(
+        band.contains("SELECT pgmq.create('case_runtime_events');"),
+        "{band}"
+    );
+    // No `.evt` rides this run: the emission publishes to the fallback queue.
+    assert!(
+        band.contains("SELECT pgmq.create('case_emissions');"),
+        "{band}"
+    );
     // The gateway forwards `/api/v1/cases/*` to the cases worker.
     let gateway = read(&output, "workers/gateway/wrangler.toml");
     assert!(gateway.contains("binding = \"CASES\""), "{gateway}");
@@ -405,6 +461,34 @@ fn generated_postgres_projection_worker_typechecks() {
         &entries,
         "postgres",
         &[],
+        // An observed aggregate, a create start and an emission (issue
+        // #934): the events module typechecks over real tables.
+        &codegraph_generate::cases::events::CaseEventPlan {
+            triggers: vec![codegraph_generate::cases::events::AggregateTrigger {
+                aggregate: "TicketType".into(),
+                domain: "support".into(),
+                schema: "support".into(),
+                table: "ticket".into(),
+                features: vec![("refund_cents".into(), "refundCents".into())],
+                items: vec![codegraph_generate::cases::events::TriggerItem {
+                    case: "RefundDesk".into(),
+                    item: "ticket".into(),
+                }],
+            }],
+            starts: vec![codegraph_generate::cases::events::CaseStartTrigger {
+                case: "RefundDesk".into(),
+                item: "ticket".into(),
+                aggregate: "TicketType".into(),
+            }],
+            emissions: vec![codegraph_generate::cases::events::CaseEmission {
+                case: "RefundDesk".into(),
+                milestone: None,
+                event: "TicketResolved".into(),
+                version: None,
+                queues: vec![(Some("refunds".into()), "events_refunds".into())],
+            }],
+            ..Default::default()
+        },
         root.path(),
         &root.path().join("migrations"),
     )
@@ -574,6 +658,12 @@ impl LiveDatabase {
                ('00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-00000000000a', 'owner'),
                ('00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-00000000000b', 'nobody');",
         );
+        // The case events band (issue #934) needs pgmq: the real extension
+        // where the server ships it (the Supabase image on CI), else the
+        // shared functional stand-in.
+        if !psql_ok(&url, "CREATE EXTENSION IF NOT EXISTS pgmq") {
+            psql(&url, test_framework::pgmq::PGMQ_FUNCTIONAL_SHIM);
+        }
         Self { admin, name, url }
     }
 
@@ -583,6 +673,27 @@ impl LiveDatabase {
             &format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
         );
     }
+}
+
+fn psql_ok(url: &str, sql: &str) -> bool {
+    Command::new("psql")
+        .args([url, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql])
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+/// The first value `sql` selects.
+fn psql_scalar(url: &str, sql: &str) -> String {
+    let out = Command::new("psql")
+        .args([url, "-v", "ON_ERROR_STOP=1", "-qtA", "-c", sql])
+        .output()
+        .expect("psql runs");
+    assert!(
+        out.status.success(),
+        "psql failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 fn psql(url: &str, sql: &str) {
@@ -676,7 +787,8 @@ fn run_scenario_specs(worker: &Path, scratch: &Path) {
     let report = std::fs::read_to_string(&report).unwrap_or_default();
     assert!(
         run.status.success(),
-        "the case scenario specs failed:\n{}{}\n{report}",
+        "the case scenario specs failed ({}):\n{}{}\n{report}",
+        run.status,
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
@@ -712,6 +824,12 @@ fn run_live_gate(worker: &Path, scratch: &Path, database_url: &str, secret: &str
         String::from_utf8_lossy(&dry_run.stdout),
         String::from_utf8_lossy(&dry_run.stderr)
     );
+    // The case events band (issue #934): the queues the drive's emission
+    // steps publish to.
+    let band = worker.join("../../migrations/024600_case_workflows_events.sql");
+    let band = std::fs::read_to_string(&band)
+        .unwrap_or_else(|e| panic!("the edge events band {}: {e}", band.display()));
+    psql(database_url, &band);
     run_scenario_specs(worker, scratch);
     let migrate = Command::new(worker.join("node_modules/.bin/wrangler"))
         .args(["d1", "migrations", "apply", "CASES_DB", "--local"])
@@ -806,6 +924,19 @@ fn run_live_gate(worker: &Path, scratch: &Path, database_url: &str, secret: &str
         logs()
     );
     println!("{}", String::from_utf8_lossy(&drive.stdout));
+    // The milestone's emission landed in the outbox (issue #934): published
+    // inside a Workflow step, in the in-host envelope.
+    let published = psql_scalar(
+        database_url,
+        "SELECT count(*) FROM pgmq.q_case_emissions \
+         WHERE message->>'event' = 'RefundApproved' AND message->>'emission' = 'outbox'",
+    );
+    assert_ne!(
+        published,
+        "0",
+        "the drive's RefundSettled milestone published no RefundApproved envelope\n{}",
+        logs()
+    );
 }
 
 /// The CI install pins the crate's exact `wasm-bindgen` version: a mismatch

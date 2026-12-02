@@ -23,6 +23,18 @@ export interface CaseProjection {
   outcome(principal: Principal, instanceId: string, commandId: string): Promise<CoreOutcome | null>;
   /** Active instances of the organization with an open human task. */
   openInstances(principal: Principal, limit: number): Promise<CaseView[]>;
+  /**
+   * The ACTIVE instances of `caseName` whose case-file `item` holds the
+   * aggregate `aggregateId` by identity (the value itself, or its `id`) —
+   * the events drain's targets (issue #934).
+   */
+  holding(organizationId: string, caseName: string, item: string, aggregateId: string): Promise<CaseHolder[]>;
+}
+
+/** One instance holding an aggregate, and the version it runs on. */
+export interface CaseHolder {
+  id: string;
+  definitionVersion: string;
 }
 {% endraw %}
 export function projectionFor(env: Env): CaseProjection {

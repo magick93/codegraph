@@ -7,7 +7,7 @@
 {% raw %}
 import type { CaseView, CoreOutcome, Principal } from "../core/types";
 import type { Env } from "../env";
-import type { CaseProjection, RecordedOutcome } from "./index";
+import type { CaseHolder, CaseProjection, RecordedOutcome } from "./index";
 
 /** True while the stored view is exactly this sequence (the write moved it). */
 const AT_SEQUENCE = "(SELECT sequence FROM case_instance WHERE id = ?) = ?";
@@ -116,6 +116,20 @@ export class D1Projection implements CaseProjection {
       .bind(principal.organizationId, limit)
       .all<{ body: string }>();
     return rows.results.map((row) => JSON.parse(row.body) as CaseView);
+  }
+
+  async holding(organizationId: string, caseName: string, item: string, aggregateId: string): Promise<CaseHolder[]> {
+    const rows = await this.env.CASES_DB.prepare(
+      `SELECT DISTINCT i.id AS id, i.definition_version AS definitionVersion
+         FROM case_instance i
+         JOIN case_file_item f ON f.instance_id = i.id
+        WHERE i.organization_id = ? AND i.case_name = ? AND i.case_state = 'Active'
+          AND f.definition_id = ?
+          AND (json_extract(f.value, '$.id') = ? OR f.value = json_quote(?))`,
+    )
+      .bind(organizationId, caseName, item, aggregateId, aggregateId)
+      .all<CaseHolder>();
+    return rows.results;
   }
 }
 {% endraw %}

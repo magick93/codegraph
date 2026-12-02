@@ -22,6 +22,8 @@ import type { Env } from "./env";
 import { projectionFor } from "./projection/index";
 import { CASES, caseVersion } from "./registry";
 import { COMMAND_EVENT, type CaseParams } from "./runtime/loop";
+{% endraw %}{% if has_triggers %}import { drainCaseEvents } from "./runtime/drain";
+{% endif %}{% raw %}
 
 /** How long an action waits for the Workflow's answer before a 202. */
 const OUTCOME_WAIT_MS = 5000;
@@ -260,5 +262,19 @@ export default {
       return failure(500, "INTERNAL_ERROR", "internal error");
     }
   },
-} satisfies ExportedHandler<Env>;
+{% endraw %}{% if has_triggers %}{% raw %}
+  // The aggregate-change drain (issue #934): the domain workers' outbox.
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      drainCaseEvents(env).then(
+        ({ handled, deadLettered }) => {
+          if (handled > 0 || deadLettered > 0) {
+            console.log(`case events: ${handled} handled, ${deadLettered} dead-lettered`);
+          }
+        },
+        (error: unknown) => console.error(`case events: drain failed: ${String(error)}`),
+      ),
+    );
+  },
+{% endraw %}{% endif %}{% raw %}} satisfies ExportedHandler<Env>;
 {% endraw %}

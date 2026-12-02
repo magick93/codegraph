@@ -6,7 +6,7 @@
 import type { CaseView, CoreOutcome, Principal } from "../core/types";
 import { scoped, systemPrincipal, withClient } from "../db";
 import type { Env } from "../env";
-import type { CaseProjection, RecordedOutcome } from "./index";
+import type { CaseHolder, CaseProjection, RecordedOutcome } from "./index";
 
 export class PostgresProjection implements CaseProjection {
   constructor(private readonly env: Env) {}
@@ -129,6 +129,22 @@ export class PostgresProjection implements CaseProjection {
           [limit],
         );
         return rows.rows.map((row) => row.body);
+      }),
+    );
+  }
+
+  async holding(organizationId: string, caseName: string, item: string, aggregateId: string): Promise<CaseHolder[]> {
+    return withClient(this.env, (client) =>
+      scoped(client, systemPrincipal(organizationId), async () => {
+        const rows = await client.query<CaseHolder>(
+          `SELECT DISTINCT i.id::text AS id, i.definition_version AS "definitionVersion"
+             FROM platform.case_instance i
+             JOIN platform.case_file_item f ON f.instance_id = i.id
+            WHERE i.case_name = $1 AND i.case_state = 'Active' AND f.definition_id = $2
+              AND (f.value ->> 'id' = $3 OR f.value #>> '{}' = $3)`,
+          [caseName, item, aggregateId],
+        );
+        return rows.rows;
       }),
     );
   }

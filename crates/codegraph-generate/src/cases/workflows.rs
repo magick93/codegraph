@@ -54,6 +54,11 @@ pub const POSTGRES_PROJECTION: &str = "postgres";
 /// The D1 projection store (issue #918).
 pub const D1_PROJECTION: &str = "d1";
 
+/// The edge events band (issue #934): the aggregate-change queue, its dead
+/// letters and the emission queues the domain workers and the cases worker
+/// share on the app's Postgres — whatever the projection store.
+pub const CASE_WORKFLOWS_EVENTS_MIGRATION_FILE: &str = "024600_case_workflows_events.sql";
+
 /// The D1 projection schema, inside the cases worker (applied with
 /// `wrangler d1 migrations apply`).
 pub const D1_MIGRATION_FILE: &str = "migrations/0001_case_projection.sql";
@@ -212,12 +217,14 @@ pub fn worker_binding(domain: &str) -> String {
 /// projection schema of its store — the Postgres bands (`024000` shared
 /// projection tables + `024500` command outcomes) or the worker's own D1
 /// migration.
+#[allow(clippy::too_many_arguments)]
 pub fn render_workflows_plane(
     tera: &tera::Tera,
     project: &ProjectConfig,
     entries: &[CaseEntry],
     store: &str,
     workers: &[OperationWorker],
+    events: &super::events::CaseEventPlan,
     root_dir: &Path,
     migrations_dir: &Path,
 ) -> Result<Vec<GeneratedFile>, Error> {
@@ -233,6 +240,14 @@ pub fn render_workflows_plane(
     let ctx = serde_json::json!({
         "cases": cases,
         "registry": registry_cases(&cases),
+        "triggers": events.triggers,
+        "starts": events.starts,
+        "emissions": events.emissions,
+        "has_triggers": !events.triggers.is_empty(),
+        "events_queue": super::events::CASE_EVENTS_QUEUE,
+        "dlq": super::events::CASE_EVENTS_DLQ,
+        "emissions_queue": super::events::CASE_EMISSIONS_QUEUE,
+        "cloudevents": project.codegen.event_envelope == "cloudevents",
         "store": store,
         "worker_name": cases_worker_name(app_name),
         "api_version": project.identity.api_version,
@@ -288,6 +303,8 @@ pub fn render_workflows_plane(
         file(src.join("runtime/loop.ts"), render("loop")?),
         file(src.join("runtime/tasks.ts"), render("tasks")?),
         file(src.join("runtime/jwt.ts"), render("jwt")?),
+        file(src.join("runtime/events.ts"), render("events")?),
+        file(src.join("runtime/drain.ts"), render("drain")?),
         file(src.join("projection/index.ts"), render("projection_index")?),
         file(
             src.join(format!("projection/{store}.ts")),
@@ -308,6 +325,28 @@ pub fn render_workflows_plane(
         files.push(file(
             src.join(format!("definitions/{}.json", case.file_stem)),
             format!("{}\n", entry.definition_json),
+        ));
+    }
+    if !events.triggers.is_empty() || !events.emissions.is_empty() {
+        let mut queues: Vec<&str> = Vec::new();
+        for emission in &events.emissions {
+            for (_, queue) in &emission.queues {
+                if !queues.contains(&queue.as_str()) {
+                    queues.push(queue);
+                }
+            }
+        }
+        files.push(file(
+            migrations_dir.join(CASE_WORKFLOWS_EVENTS_MIGRATION_FILE),
+            crate::output::render_template(
+                tera,
+                "cases/workflows/events_migration.tera",
+                &serde_json::json!({
+                    "events_queue": super::events::CASE_EVENTS_QUEUE,
+                    "dlq": super::events::CASE_EVENTS_DLQ,
+                    "emission_queues": queues,
+                }),
+            )?,
         ));
     }
     if store == D1_PROJECTION {
@@ -445,6 +484,7 @@ mod tests {
                 binding: "DESK_WORKER".into(),
                 service: "app-desk".into(),
             }],
+            &super::super::events::CaseEventPlan::default(),
             Path::new("out"),
             Path::new("out/migrations"),
         )
@@ -477,6 +517,7 @@ mod tests {
             &deployed,
             D1_PROJECTION,
             &[],
+            &super::super::events::CaseEventPlan::default(),
             Path::new("out"),
             Path::new("out/migrations"),
         )
@@ -710,8 +751,12 @@ mod tests {
             "`deadline:${sequence}:${attempt}`",
             "`wait:${sequence}:${attempt}`",
             "`timers:${sequence}:${attempt}`",
-            "`apply:${sequence}:${issued.commandId}`",
+            "`apply:${sequence}:${applied.commandId}`",
             "`project:${sequence}:${attempt}`",
+            // Issue #934: an aggregate change re-reads the row in its own
+            // step, and emissions publish inside a step.
+            "`refresh:${sequence}:${issued.commandId}`",
+            "`emit:${name}`",
         ] {
             assert!(run_loop.contains(name), "{name} missing");
         }
@@ -725,6 +770,8 @@ mod tests {
         let authorize = run_loop[apply..].find("core.authorize").unwrap();
         let applied = run_loop[apply..].find("core.apply").unwrap();
         assert!(authorize < applied);
+        // The re-read precedes the apply it feeds.
+        assert!(run_loop.find("`refresh:").unwrap() < apply);
         // Automated tasks run to their settlement (issue #932): after the
         // start, and after every command, before the next wait.
         assert!(!run_loop.contains("AutomatedTaskUnsupported"));
@@ -850,6 +897,7 @@ mod tests {
             &entries(),
             "durableObjects",
             &[],
+            &super::super::events::CaseEventPlan::default(),
             Path::new("out"),
             Path::new("out/migrations"),
         )

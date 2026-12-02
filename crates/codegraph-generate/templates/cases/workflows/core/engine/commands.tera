@@ -90,12 +90,17 @@ pub fn apply(
     let (verb, engine_action) = match &command.action {
         Action::CaseFileUpdate { item, value } => {
             let id = CaseFileItemId::new(item.clone());
-            let created = snapshot
-                .instance
-                .case_file
-                .items
-                .get(&id)
-                .is_some_and(|instance| instance.state().is_some());
+            let held = snapshot.instance.case_file.items.get(&id);
+            let created = held.is_some_and(|instance| instance.state().is_some());
+            // An aggregate change re-delivered, or one that left the copied
+            // features as they were, changes nothing (issue #934): the
+            // drain is at-least-once and the row is the truth.
+            if actor.starts_with(SYSTEM_EVENT_ACTOR)
+                && created
+                && held.and_then(|instance| instance.value.as_ref()) == Some(value)
+            {
+                return finish(case, snapshot, from, &launches, Outcome::ok());
+            }
             let action = if created {
                 CaseAction::CaseFileUpdate(id, Some(value.clone()))
             } else {

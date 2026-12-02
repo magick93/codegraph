@@ -203,8 +203,8 @@ impl EntityGenerator for CommandGenerator {
 
         let has_update = operations.contains(&"update".to_string());
         let case_trigger =
-            case_trigger_block(db, config, project, schema_title, has_update).await?;
-        let case_start = case_start_block(db, config, project, schema_title).await?;
+            case_trigger_block(db, config, project, schema_title, &domain, has_update).await?;
+        let case_start = case_start_block(db, config, project, schema_title, &domain).await?;
 
         let ctx = CommandContext {
             has_create: operations.contains(&"create".to_string()),
@@ -240,24 +240,32 @@ impl EntityGenerator for CommandGenerator {
 }
 
 /// The case aggregate-trigger block of an entity a case-file item holds by
-/// identity (issue #876). The case plane is monolith-only (epic #872 C6) and
-/// its enqueue rides the SeaORM transaction; a cornucopia monolith gets a
-/// named warning instead of a silent gap.
+/// identity (issue #876). In-host, the enqueue rides the SeaORM
+/// transaction and a cornucopia monolith gets a named warning instead of a
+/// silent gap. Under the workers topology the cases run on Cloudflare
+/// Workflows (issue #934): the domain worker's cornucopia transaction
+/// enqueues the same message for the cases worker's drain.
 async fn case_trigger_block(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     project: &ProjectConfig,
     schema_title: &str,
+    domain: &str,
     has_update: bool,
 ) -> Result<Option<String>> {
-    if !has_update
-        || project.deployment.deployment_topology == crate::profile::DeploymentTopology::Workers
-    {
+    if !has_update {
         return Ok(None);
     }
     let Some(trigger) = crate::cases::trigger_for_entity(db, config, schema_title).await? else {
         return Ok(None);
     };
+    if project.deployment.deployment_topology == crate::profile::DeploymentTopology::Workers {
+        return Ok(Some(crate::cases::events::render_worker_trigger_block(
+            &trigger.aggregate,
+            domain,
+            false,
+        )));
+    }
     if project.database.persistence_provider == crate::profile::PersistenceProvider::Cornucopia {
         eprintln!(
             "warning: case events: `{}` is held by identity by case-file item(s) {}, but the \
@@ -279,17 +287,26 @@ async fn case_trigger_block(
 }
 
 /// The create transaction's case start block (issue #910) — same gating as
-/// the update trigger: monolith, SeaORM.
+/// the update trigger: a SeaORM monolith, or a workers domain worker
+/// enqueueing for the Cloudflare Workflows drain (issue #934).
 async fn case_start_block(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     project: &ProjectConfig,
     schema_title: &str,
+    domain: &str,
 ) -> Result<Option<String>> {
-    if project.deployment.deployment_topology == crate::profile::DeploymentTopology::Workers
-        || project.database.persistence_provider == crate::profile::PersistenceProvider::Cornucopia
-        || !crate::cases::starts_on_create(db, config, schema_title).await?
-    {
+    if !crate::cases::starts_on_create(db, config, schema_title).await? {
+        return Ok(None);
+    }
+    if project.deployment.deployment_topology == crate::profile::DeploymentTopology::Workers {
+        return Ok(Some(crate::cases::events::render_worker_trigger_block(
+            schema_title,
+            domain,
+            true,
+        )));
+    }
+    if project.database.persistence_provider == crate::profile::PersistenceProvider::Cornucopia {
         return Ok(None);
     }
     Ok(Some(crate::cases::events::render_start_block(schema_title)))

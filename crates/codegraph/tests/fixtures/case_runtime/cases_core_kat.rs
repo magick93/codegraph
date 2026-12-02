@@ -536,3 +536,49 @@ fn a_retired_version_runs_and_is_gated_by_its_own_definition() {
     let admitted = claim(&started()["view"]);
     assert_eq!(admitted["status"], 200, "{admitted}");
 }
+
+/// The events drain's System principal (issue #934).
+fn system_event() -> Value {
+    json!({
+        "actor": "system:event:TicketType",
+        "userId": null,
+        "apiKeyId": null,
+        "organizationId": ORG,
+        "role": "system",
+    })
+}
+
+#[test]
+fn the_events_drain_writes_only_observed_items_and_skips_an_unchanged_row() {
+    let result = started();
+    let view = result["view"].to_string();
+    let system = system_event().to_string();
+    let gate = |verb: &str, item: &str| {
+        parse(&json::authorize(CASE, verb, item, &system, &view, "").unwrap())
+    };
+    // The generated permit covers the case-file item holding the ticket by
+    // identity — and nothing a session does.
+    assert_eq!(gate("case_file_update", "ticket")["status"], 200);
+    let unobserved = gate("case_file_update", "decision");
+    assert_eq!(unobserved["status"], 403, "{unobserved}");
+    let verb = gate("complete", "ReviewTicket");
+    assert_eq!(verb["status"], 403, "{verb}");
+    // A re-delivered (or feature-neutral) change leaves the case as it was.
+    let update = |value: Value| {
+        json!({
+            "commandId": "event-1-ticket",
+            "principal": system_event(),
+            "action": { "kind": "caseFileUpdate", "item": "ticket", "value": value },
+        })
+        .to_string()
+    };
+    let snapshot = snapshot_of(&result);
+    let same = parse(&json::apply(CASE, snapshot, &update(seed(100)["ticket"].clone()), NOW).unwrap());
+    assert_eq!(same["outcome"]["status"], 200, "{same}");
+    assert_eq!(same["view"]["sequence"], result["view"]["sequence"], "{same}");
+    let mut changed = seed(100)["ticket"].clone();
+    changed["refundCents"] = json!(250);
+    let moved = parse(&json::apply(CASE, snapshot, &update(changed), NOW).unwrap());
+    assert_eq!(moved["outcome"]["status"], 200, "{moved}");
+    assert_ne!(moved["view"]["sequence"], result["view"]["sequence"], "{moved}");
+}

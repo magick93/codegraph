@@ -28,6 +28,7 @@ import {
 } from "../core/types";
 import type { Env } from "../env";
 import { projectionFor } from "../projection/index";
+import { emits, publishEmissions, rereadAggregate } from "./events";
 import { runTasks, type TaskContext } from "./tasks";
 
 /** What `create({ params })` hands the Workflow. */
@@ -115,6 +116,17 @@ export async function runCase(
     await projection.record(started, null);
     return "ok";
   });
+  // A milestone or case `emits` publishes inside a step (issue #934).
+  const publish = async (name: string, published: CoreResult): Promise<void> => {
+    if (emits(published.effects).length === 0) {
+      return;
+    }
+    budget();
+    await step.do(`emit:${name}`, PROJECTION_STEP, async () =>
+      String(await publishEmissions(env, published.view, published.effects)),
+    );
+  };
+  await publish("start", result);
 
   // Automated tasks (issue #932): every launch runs to its settlement
   // before the instance waits for the next command.
@@ -142,6 +154,7 @@ export async function runCase(
         await projection.record(settled.view, null);
         return "ok";
       });
+      await publish(name, settled);
     },
   };
   result = await runTasks(tasks, result);
@@ -198,15 +211,33 @@ export async function runCase(
         ),
       ) as CoreResult;
     } else {
-      const issued = command;
+      let issued = command;
       const view = result.view;
+      // An aggregate change (issue #934): the instance re-reads the row in
+      // its own step, and applies it as the drain's System principal.
+      if (issued.action.kind === "caseFileRefresh") {
+        const refresh = issued.action;
+        budget();
+        const reread = JSON.parse(
+          await step.do(`refresh:${sequence}:${issued.commandId}`, PROJECTION_STEP, async () =>
+            JSON.stringify(await rereadAggregate(env, view.organizationId, refresh.aggregate, refresh.id)),
+          ),
+        ) as Record<string, unknown> | null;
+        if (reread === null) {
+          // Gone, soft-deleted, or not the tenant's: nothing to apply.
+          continue;
+        }
+        issued = { ...issued, action: { kind: "caseFileUpdate", item: refresh.item, value: reread } };
+      }
+      const applied = issued;
       result = JSON.parse(
-        await step.do(`apply:${sequence}:${issued.commandId}`, ENGINE_STEP, async () =>
+        await step.do(`apply:${sequence}:${applied.commandId}`, ENGINE_STEP, async () =>
           engine(() => {
             // Authoritative gate: the snapshot the command applies to.
-            const verb = issued.action.kind === "item" ? issued.action.verb : "plan";
-            const item = issued.action.kind === "caseFileUpdate" ? null : issued.action.item;
-            const decision = core.authorize(definition, verb, item, issued.principal, view);
+            const action = applied.action;
+            const verb =
+              action.kind === "item" ? action.verb : action.kind === "plan" ? "plan" : "case_file_update";
+            const decision = core.authorize(definition, verb, action.item, applied.principal, view);
             if (!decision.ok) {
               return {
                 snapshot,
@@ -215,11 +246,13 @@ export async function runCase(
                 outcome: { status: decision.status, body: { error: { message: decision.message } } },
               };
             }
-            return core.apply(definition, snapshot, issued, new Date().toISOString());
+            return core.apply(definition, snapshot, applied, new Date().toISOString());
           }),
         ),
       ) as CoreResult;
     }
+
+    await publish(`${sequence}:${attempt}`, result);
 
     // The command's (or the timers') launches settle before the next wait;
     // the command still answers with its own outcome.
