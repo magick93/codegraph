@@ -49,41 +49,41 @@ sea-orm = { version = "2", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
 {% else %}
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls"] }
 {% endif %}
-tower-http = { version = "0.6", features = ["cors", "limit", "set-header"] }
+tower-http = { version = "0.7", features = ["cors", "limit", "set-header"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1"
-serde_qs = "0.13"
+serde_qs = "1"
 percent-encoding = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-metrics = "0.24"
-metrics-exporter-prometheus = "0.16"
+metrics = "0.25"
+metrics-exporter-prometheus = "0.19"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
-tracing-opentelemetry = "0.32"
-opentelemetry = "0.31"
-opentelemetry_sdk = { version = "0.31", features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.31", features = ["grpc-tonic"] }
+tracing-opentelemetry = "0.34"
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 utoipa = { version = "6", features = ["axum_extras", "chrono", "uuid", "decimal"] }
 utoipa-swagger-ui = { version = "10", features = ["axum"] }
 async-trait = "0.1"{% if has_events %}
 anyhow = "1"{% endif %}
-garde = { version = "0.22", features = ["derive", "regex"] }
+garde = { version = "0.23", features = ["derive", "regex"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
-jsonwebtoken = "9"
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+reqwest = { version = "0.13", features = ["json", "rustls"] }
 {% if project.dependency_strategy == "path" %}codegraph-workflow = { path = "{{ project.codegraph_path_root }}/crates/codegraph-workflow" }
 codegraph-type-contracts = { path = "{{ project.codegraph_path_root }}/crates/codegraph-type-contracts" }
 {% elif project.codegraph_rev %}codegraph-workflow = { git = "https://github.com/magick93/codegraph.git", rev = "{{ project.codegraph_rev }}" }
 codegraph-type-contracts = { git = "https://github.com/magick93/codegraph.git", rev = "{{ project.codegraph_rev }}" }{% endif %}
-shadow-rs = { version = "1", default-features = false }
-hmac = "0.12"
-sha2 = "0.10"
+shadow-rs = { version = "2", default-features = false }
+hmac = "0.13"
+sha2 = "0.11.3"
 hex = "0.4"
-rand = "0.8"
+rand = "0.10"
 fastrand = "2"
 {% if has_atproto %}
 rsky-common = { git = "https://github.com/blacksky-algorithms/rsky", rev = "6d5412b6924a4bd407ec22f7f68738922cd4c48f" }
@@ -100,12 +100,12 @@ rsky-crypto = { git = "https://github.com/blacksky-algorithms/rsky", rev = "6d54
 rsky-space = { git = "https://github.com/blacksky-algorithms/rsky", rev = "6d5412b6924a4bd407ec22f7f68738922cd4c48f" }
 rsky-space-host = { git = "https://github.com/blacksky-algorithms/rsky", rev = "6d5412b6924a4bd407ec22f7f68738922cd4c48f" }
 cosmos-extensions = { path = "{{ extensions_path }}" }
-base64 = "0.22"
+base64 = "0.23"
 multibase = "0.9"
-p256 = { version = "0.13", features = ["ecdsa"] }
-k256 = "0.13"
+p256 = { version = "0.14", features = ["ecdsa"] }
+k256 = "0.14"
 anyhow = "1"
-tokio-tungstenite = { version = "0.21", features = ["__rustls-tls"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures = "0.3"
 serde_cbor = "0.11"
 {% endif %}
@@ -118,13 +118,14 @@ hr-seed = { path = "{{ seed_crate_path }}" }
 {% endif %}{% endif %}
 {% if has_grpc %}
 tonic = { version = "0.14", optional = true }
-prost = { version = "0.13", optional = true }
-prost-types = { version = "0.13", optional = true }
+prost = { version = "0.14", optional = true }
+tonic-prost = { version = "0.14", optional = true }
+prost-types = { version = "0.14", optional = true }
 tokio-stream = { version = "0.1", optional = true }
 {% endif %}
 {% if project.extra_dependencies %}{{ project.extra_dependencies }}{% endif %}
 {% if has_admin_cli %}
-toml = "0.8"
+toml = "1"
 clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 {% endif %}
@@ -132,27 +133,27 @@ libc = "0.2"
 {% if has_grpc %}
 [features]
 default = []
-grpc = ["tonic", "prost", "prost-types", "tokio-stream"]
+grpc = ["tonic", "tonic-prost", "prost", "prost-types", "tokio-stream"]
 {% endif %}
 
 {% if has_test_gen %}
 [dev-dependencies]
 axum-test = "21"
 wiremock = "0.6"
-testcontainers = "0.23"
-rstest = "0.24"
+testcontainers = "0.28"
+rstest = "0.29"
 pretty_assertions = "1"
 tokio-test = "0.4"
 test-log = "0.2"
-sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres"] }
-mockall = "0.13"
-serial_test = "3"
+sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "postgres"] }
+mockall = "0.15"
+serial_test = "4"
 
 {% endif %}
 [build-dependencies]
-shadow-rs = "1"
+shadow-rs = "2"
 {% if has_grpc %}
-tonic-build = "0.14"
+tonic-prost-build = "0.14"
 {% endif %}
 {% if project.cargo_patch %}
 [patch.'https://github.com/magick93/codegraph.git']

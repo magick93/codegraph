@@ -218,7 +218,8 @@ async fn verify_jwt(
     validation.validate_exp = true;
 
     let decoding_key = match header.alg {
-        Algorithm::HS256 => DecodingKey::from_secret(state.jwt_secret.as_bytes()),
+        Algorithm::HS256 => DecodingKey::from_secret(state.jwt_secret.as_bytes())
+            .map_err(|e| reject_unauthorized(&format!("Invalid JWT secret: {e}")))?,
         Algorithm::ES256 => {
             let supabase_url = state.supabase_url.as_deref().ok_or_else(|| {
                 reject_unauthorized(

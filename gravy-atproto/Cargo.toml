@@ -18,7 +18,7 @@ chrono = { version = "0.4", features = ["serde"] }
 # Feature-gate behind a "rsky" feature flag.
 
 # Networking
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.13", features = ["json", "query"] }
 tokio = { version = "1", features = ["full"] }
 
 # Error handling

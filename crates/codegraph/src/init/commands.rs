@@ -748,18 +748,18 @@ fn check_rosetta_files(
     let mut hard = 0;
     let mut soft = 0;
 
-    // Sigil rev observability: the bridge's parse/lower/resolve behavior is
-    // pinned to the sigil git rev; surface it so doctor output is
-    // reproducible evidence.
-    let sigil = crate::rev::sigil_rev();
-    if sigil.is_empty() {
+    // Rune toolchain rev observability: the bridge's parse/lower/resolve
+    // behavior is pinned to the pherolang rev that carries `phero-rune-*`;
+    // surface it so doctor output is reproducible evidence.
+    let rune = crate::rev::rune_rev();
+    if rune.is_empty() {
         soft += 1;
         println!(
-            "WARN sigil — this binary carries no sigil rev pin (Cargo.lock has no sigil-model entry)"
+            "WARN rune — this binary carries no Rune toolchain rev pin (Cargo.lock has no phero-rune-model entry)"
         );
-        println!("     hint: rebuild so Cargo.lock pins the sigil git dependency");
+        println!("     hint: rebuild so Cargo.lock pins the pherolang git dependency");
     } else {
-        println!("INFO sigil — sigil-model rev {sigil}");
+        println!("INFO rune — phero-rune-model rev {rune}");
     }
 
     let mut sources = Vec::new();

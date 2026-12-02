@@ -33,11 +33,21 @@ case CommercialLoan {
         }
         service ScoreApplication {
             execute lending.CreditAssessmentService.assess;
+            inputs { statements = financials borrower }
             entry on financials.create, financials.update when (financials.size() > 0);
             required;
         }
         milestone AssessmentComplete {
             entry on CreditAssessment.complete, ScoreApplication.complete;
+        }
+        /// The assessment's service level: it breaches after 72 hours.
+        timer AssessmentSla {
+            after "PT72H";
+        }
+        /// A breached service level enables an escalation.
+        task EscalateAssessment {
+            performer: relationship_manager;
+            entry on AssessmentSla.occur;
         }
     }
 }

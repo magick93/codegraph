@@ -528,7 +528,12 @@ fn a_pinned_v1_instance_fires_its_timer_on_v1() {
         TIMERS.contains(&(old.surface, "Reminder")),
         "v1's timer is generated under its surface key: {TIMERS:?}"
     );
-    assert!(!TIMERS.iter().any(|(surface, _)| *surface == new.surface), "v2 has no timer");
+    // v2 (the latest lending case) carries its own `AssessmentSla` timer
+    // since the pherolang 04dad98 fixtures, but not v1's `Reminder`.
+    assert!(
+        !TIMERS.contains(&(new.surface, "Reminder")),
+        "v2 does not carry v1's timer"
+    );
     authorize_system(SystemAction::TimerFired, old.surface, "Reminder")
         .expect("the System principal may fire v1's timer");
     assert!(

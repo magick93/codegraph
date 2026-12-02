@@ -153,6 +153,19 @@ fn value(item: &str, value: &str) -> ScenarioStep {
     }
 }
 
+/// The seed a drive writes before completing `AssessRefund`: its
+/// composition maps the `requested_cents` case-file item as an input (the
+/// lowering emits parameter mappings since pherolang 04dad98), and the
+/// engine refuses to start a task whose mapped input is unavailable.
+fn requested_cents() -> ScenarioSeed {
+    seed(
+        &["AssessRefund"],
+        "requested_cents",
+        "Create",
+        r#"{"scenario":true}"#,
+    )
+}
+
 fn blocks(item: &str, blocks: bool) -> ScenarioStep {
     ScenarioStep::AssertBlocks {
         item: item.into(),
@@ -184,7 +197,7 @@ fn a_required_item_is_contrasted_with_a_waiting_non_required_sibling() {
                     "RefundSettled",
                     "CloseTicket"
                 ],
-                vec![ticket]
+                vec![ticket, requested_cents()]
             ),
             assertion("completed", "CloseTicket"),
             blocks("CloseTicket", false),
@@ -210,7 +223,7 @@ fn milestones_wait_and_discretionary_items_plan() {
                     "AssessRefund",
                     "RefundSettled"
                 ],
-                vec![ticket.clone()]
+                vec![ticket.clone(), requested_cents()]
             ),
             assertion("completed", "RefundSettled"),
         ]
@@ -239,7 +252,7 @@ fn milestones_wait_and_discretionary_items_plan() {
                     "AssessRefund",
                     "ApproveRefund"
                 ],
-                vec![ticket]
+                vec![ticket, requested_cents()]
             ),
             assertion("completed", "ApproveRefund"),
         ]

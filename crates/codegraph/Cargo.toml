@@ -23,10 +23,10 @@ codegraph-ext-points = { path = "../codegraph-ext-points" }
 codegraph-ops = { path = "../codegraph-ops" }
 # Direct engine access for the artifact export/import + graph cache (issue #275).
 codegraph-grafeo = { path = "../codegraph-grafeo" }
-sha2 = "0.10"
+sha2 = "0.11.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
+toml = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "signal"] }
 clap = { version = "4", features = ["derive"] }
 thiserror = "2"
@@ -46,7 +46,7 @@ tree-sitter-ifml = { path = "../tree-sitter-ifml" }
 tree-sitter-mox = { path = "../tree-sitter-mox" }
 tree-sitter-language = { workspace = true }
 auto-lsp = { version = "0.6", features = ["lsp_server"] }
-syn = "2"
+syn = "3"
 tree-sitter = { workspace = true }
 tree-sitter-svelte-next = "0.1.1"
 phero-ir = { workspace = true }
@@ -57,10 +57,8 @@ phero-expr = { workspace = true }
 # Sigil (Rune DSL) — issue #255: workspace rev-pins, codegraph-crate-only.
 # Provenance for rosetta-derived graph data rides custom_annotations under a
 # distinct `origin=rosetta` key (never the mox `source` key).
-sigil-model = { workspace = true }
-sigil-resolve = { workspace = true }
-sigil-syntax = { workspace = true }
-sigil-diag = { workspace = true }
+phero-rune-model = { workspace = true }
+phero-rune-resolve = { workspace = true }
 # The ONE reference lowering from the compiled `CmmnModel` (+ domain model) to
 # the cmmn-rs engine's `CaseDefinition` JSON (issue #873, epic #872 C1). The
 # ingest pass lowers once and the generated case runtime embeds the bytes.
@@ -70,7 +68,7 @@ phero-backend-cmmn = { workspace = true }
 phero-backend-cedar = { workspace = true }
 # hotpath-rs performance instrumentation (issues #469/#472): wall-clock timing,
 # alloc, and CPU-sampling signals behind the `hotpath*` features. No-op when off.
-hotpath = { version = "0.28", optional = true }
+hotpath = { version = "0.33", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -86,7 +84,7 @@ codegraph-grafeo = { path = "../codegraph-grafeo" }
 tempfile = "3"
 anyhow = "1"
 insta = { version = "1", features = ["glob", "yaml"] }
-syn = { version = "2", features = ["full", "parsing"] }
+syn = { version = "3", features = ["full", "parsing"] }
 proc-macro2 = "1"
 # The ONE structural-key corpus for the artifact snake_case-shadow detector
 # (issue #674) — see the workspace pin's comment for the closure.

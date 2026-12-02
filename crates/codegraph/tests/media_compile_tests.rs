@@ -466,7 +466,7 @@ fn run_cargo(
 }
 
 const CORE_DEPS: &str = "async-trait = \"0.1\"\nthiserror = \"2\"";
-const SIG_DEPS: &str = "hmac = \"0.12\"\nsha2 = \"0.10\"\nhex = \"0.4\"";
+const SIG_DEPS: &str = "hmac = \"0.13\"\nsha2 = \"0.11.3\"\nhex = \"0.4\"";
 const SUPABASE_DEPS: &str = "serde_json = \"1\"";
 /// Issue #690: `session.rs` (native-only, `#[cfg(not(target_arch = "wasm32"))]`)
 /// carries the #169 bundle + the bound parent lookup. Native plane legs need
@@ -480,7 +480,7 @@ async fn supabase_plane_compiles_native() {
     let config: DomainConfig = parse_domain_config_str(BASE_TOML).expect("domains.toml");
     let files = emit_media_plane(&config).await;
     let deps = format!(
-        "{CORE_DEPS}\n{SUPABASE_DEPS}\n{SEA_ORM_DEPS}\nreqwest = {{ version = \"0.12\", default-features = false, features = [\"rustls-tls\"] }}\n"
+        "{CORE_DEPS}\n{SUPABASE_DEPS}\n{SEA_ORM_DEPS}\nreqwest = {{ version = \"0.13\", default-features = false, features = [\"rustls\"] }}\n"
     );
     let (ok, stdout, stderr) = run_cargo(
         "media_supabase_pin",
@@ -502,7 +502,7 @@ async fn r2_plane_compiles_native() {
     let config: DomainConfig = parse_domain_config_str(&r2_toml()).expect("domains.toml");
     let files = emit_media_plane(&config).await;
     let deps = format!(
-        "{CORE_DEPS}\n{SIG_DEPS}\n{SEA_ORM_DEPS}\nreqwest = {{ version = \"0.12\", default-features = false, features = [\"rustls-tls\"] }}\n"
+        "{CORE_DEPS}\n{SIG_DEPS}\n{SEA_ORM_DEPS}\nreqwest = {{ version = \"0.13\", default-features = false, features = [\"rustls\"] }}\n"
     );
     let (ok, stdout, stderr) = run_cargo(
         "media_r2_pin",
@@ -526,7 +526,7 @@ async fn s3_plane_compiles_native() {
     assert!(files.contains_key("s3"), "the s3 adapter must emit");
     assert!(!files.contains_key("r2"), "an s3 app carries no r2 module");
     let deps = format!(
-        "{CORE_DEPS}\n{SIG_DEPS}\n{SEA_ORM_DEPS}\nreqwest = {{ version = \"0.12\", default-features = false, features = [\"rustls-tls\"] }}\n"
+        "{CORE_DEPS}\n{SIG_DEPS}\n{SEA_ORM_DEPS}\nreqwest = {{ version = \"0.13\", default-features = false, features = [\"rustls\"] }}\n"
     );
     let (ok, stdout, stderr) = run_cargo(
         "media_s3_pin",
@@ -1048,7 +1048,7 @@ async fn check_media_route_handler(
          tokio = {{ version = \"1\", features = [\"full\"] }}\n\
          tracing = \"0.1\"\n\
          utoipa = {{ version = \"6\", features = [\"axum_extras\", \"uuid\"] }}\n\
-         reqwest = {{ version = \"0.12\", default-features = false, features = [\"rustls-tls\"] }}\n"
+         reqwest = {{ version = \"0.13\", default-features = false, features = [\"rustls\"] }}\n"
     );
     let (ok, stdout, stderr) = run_cargo_tree(
         &format!("media_route_pin_{label}"),

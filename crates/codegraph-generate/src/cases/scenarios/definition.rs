@@ -46,6 +46,10 @@ pub(super) struct Item {
     pub required: Required,
     /// Stage children, in declaration order.
     pub children: Vec<String>,
+    /// The case-file items a task's `Input` parameter mappings read. The
+    /// engine refuses to start the task while one is unavailable, so a drive
+    /// seeds them (the lowering emits mappings since pherolang 04dad98).
+    pub inputs: Vec<String>,
 }
 
 /// One on-part of a sentry.
@@ -155,7 +159,35 @@ fn parse_item(value: &Value) -> Item {
         exit: criteria(value, "exit_criteria"),
         required,
         children,
+        inputs: input_items(kind_value),
     }
+}
+
+/// The case-file items a task composition's `Input` mappings read, in
+/// declaration order, deduplicated.
+fn input_items(kind: Option<&Value>) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    let Some(compositions) = kind
+        .and_then(|kind| kind.get("Task"))
+        .and_then(|task| task.get("composition"))
+        .and_then(Value::as_object)
+    else {
+        return items;
+    };
+    for composition in compositions.values() {
+        let mappings = composition.get("mappings").and_then(Value::as_array);
+        for mapping in mappings.into_iter().flatten() {
+            if mapping.get("direction").and_then(Value::as_str) != Some("Input") {
+                continue;
+            }
+            if let Some(item) = mapping.get("case_file_item").and_then(string)
+                && !items.contains(&item)
+            {
+                items.push(item);
+            }
+        }
+    }
+    items
 }
 
 fn parse_on_part(value: &Value) -> OnPart {

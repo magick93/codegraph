@@ -62,6 +62,53 @@ pub fn gather_ddd_app_imports(path: &str, source: &str) -> phero_driver::project
     })
 }
 
+/// [`phero_driver::rune::compile_rune`] on the compiler thread — the Rune
+/// (`.rosetta`) parse → lower → resolve front door that replaced the retired
+/// yestechgroup/sigil crates.
+pub fn compile_rune(
+    named: &[&str],
+    pool: &[(String, String)],
+    selection: phero_driver::rune::RuneSelection,
+) -> phero_driver::rune::RuneCompilation {
+    with_compiler_stack(|| phero_driver::rune::compile_rune(named, pool, selection))
+}
+
+/// The outcome of compiling a `.rosetta` workspace through
+/// [`compile_rune_workspace`]: the resolution (absent when any file failed
+/// to parse) plus the error and warning lines, each `"{file}: {message}"`
+/// (the message leads with the Rune registry code).
+pub struct RuneWorkspace {
+    pub resolution: Option<std::sync::Arc<phero_rune_resolve::Resolution>>,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Compile every `(name, text)` source as ONE Rune workspace, exactly as
+/// given (builtins automatic) — the shared path of the rosetta ingest,
+/// `codegraph init --rosetta` verification and doctor `--rosetta-files`.
+pub fn compile_rune_workspace(sources: &[(String, String)]) -> RuneWorkspace {
+    let named: Vec<&str> = sources.iter().map(|(name, _)| name.as_str()).collect();
+    let compilation = compile_rune(&named, sources, phero_driver::rune::RuneSelection::Exact);
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    for (file, diagnostic) in &compilation.diagnostics {
+        let line = format!("{file}: {}", diagnostic.message);
+        if diagnostic.is_error() {
+            errors.push(line);
+        } else {
+            warnings.push(line);
+        }
+    }
+    if compilation.resolution.is_none() && errors.is_empty() {
+        errors.push("rosetta workspace: parsing produced no syntax tree".to_string());
+    }
+    RuneWorkspace {
+        resolution: compilation.resolution,
+        errors,
+        warnings,
+    }
+}
+
 /// [`phero_driver::compile_files`] on the compiler thread.
 pub fn compile_files(
     sources: &[(String, String)],

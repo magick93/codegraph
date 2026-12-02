@@ -359,6 +359,10 @@ pub const CASE_PLAN_ITEM_SERVICE: &str = "service";
 pub const CASE_PLAN_ITEM_MILESTONE: &str = "milestone";
 /// A stage grouping child plan items.
 pub const CASE_PLAN_ITEM_STAGE: &str = "stage";
+/// A timer event listener (pherolang#464): occurs once its duration elapses.
+/// Its duration lives in the lowered engine definition (`definition_json`),
+/// which the timer worker reads.
+pub const CASE_PLAN_ITEM_TIMER: &str = "timer";
 
 /// One plan item: the kind keyword plus the bindings each kind carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

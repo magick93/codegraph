@@ -32,7 +32,7 @@ pub(super) fn builtin_mapping(name: &str) -> Option<(PgType, Option<&'static str
 /// the caller's enum/entity-reference arms take over.
 pub(super) fn alias_builtin_mapping(
     name: &str,
-    aliases: &HashMap<String, sigil_model::TypeRef>,
+    aliases: &HashMap<String, phero_rune_model::TypeRef>,
     depth: usize,
 ) -> Option<(PgType, Option<&'static str>, &'static str)> {
     if depth > 4 {
@@ -54,7 +54,7 @@ pub(super) fn alias_builtin_mapping(
                 return None;
             }
             match &a.argument_value {
-                sigil_model::ArgumentValue::Int(v) => i64::try_from(*v).ok(),
+                phero_rune_model::ArgumentValue::Int(v) => i64::try_from(*v).ok(),
                 _ => None,
             }
         })
@@ -65,7 +65,7 @@ pub(super) fn alias_builtin_mapping(
                 return None;
             }
             match &a.argument_value {
-                sigil_model::ArgumentValue::Str(s) => Some(s.clone()),
+                phero_rune_model::ArgumentValue::Str(s) => Some(s.clone()),
                 _ => None,
             }
         })

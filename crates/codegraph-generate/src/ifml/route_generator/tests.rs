@@ -4279,7 +4279,7 @@ fn integrated_guard_defers_when_roles_unknowable_server_side() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("import { browser } from '$app/environment';"),
+        rendered.contains("import { browser } from '$app/env';"),
         "the defer needs the browser gate: {rendered}"
     );
     // The ungated pre-#598 shapes must be gone — they redirected every
@@ -4414,7 +4414,7 @@ fn integrated_unguarded_auth_surface_does_not_import_browser() {
         "the #572 denial catch needs redirect: {rendered}"
     );
     assert!(
-        !rendered.contains("import { browser } from '$app/environment';"),
+        !rendered.contains("import { browser } from '$app/env';"),
         "no guard, no defer, no browser import: {rendered}"
     );
     assert!(!rendered.contains("rolesKnown"), "{rendered}");
@@ -5387,7 +5387,7 @@ fn live_workflow_badge_streams_via_query_live() {
     .expect("page ctx");
     let rendered = render_template(&tera, "ifml/svelte/page.tera", &ctx).expect("render");
     assert!(
-        rendered.contains("import { browser } from '$app/environment';"),
+        rendered.contains("import { browser } from '$app/env';"),
         "the live instance guard needs browser:\n{rendered}"
     );
     assert!(
@@ -5432,7 +5432,7 @@ fn live_off_keeps_the_static_workflow_badge() {
     .expect("page ctx");
     let rendered = render_template(&tera, "ifml/svelte/page.tera", &ctx).expect("render");
     assert!(!rendered.contains("query.live"), "{rendered}");
-    assert!(!rendered.contains("$app/environment"), "{rendered}");
+    assert!(!rendered.contains("$app/env"), "{rendered}");
     assert!(
         rendered.contains("data-workflow-state={editor_form_state.workflow_state?.current_state}"),
         "the badge keeps the raw form-state path:\n{rendered}"

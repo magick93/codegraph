@@ -5,14 +5,14 @@
 //! IS EMPTY, IS NOT EMPTY, AND, OR, IN, dot-notation field access.
 
 use nom::{
-    IResult,
+    IResult, Parser,
     branch::alt,
     bytes::complete::{tag, tag_no_case, take_while, take_while1},
     character::complete::{char, multispace0, multispace1},
     combinator::{map, value},
     multi::separated_list1,
     number::complete::double,
-    sequence::{delimited, preceded, tuple},
+    sequence::{delimited, preceded},
 };
 use serde_json::Value;
 
@@ -74,7 +74,8 @@ fn parse_or_expr(input: &str) -> IResult<&str, Expr> {
     let (input, rest) = nom::multi::many0(preceded(
         delimited(multispace0, tag_no_case("OR"), multispace1),
         parse_and_expr,
-    ))(input)?;
+    ))
+    .parse(input)?;
     Ok((
         input,
         rest.into_iter()
@@ -87,7 +88,8 @@ fn parse_and_expr(input: &str) -> IResult<&str, Expr> {
     let (input, rest) = nom::multi::many0(preceded(
         delimited(multispace0, tag_no_case("AND"), multispace1),
         parse_atom,
-    ))(input)?;
+    ))
+    .parse(input)?;
     Ok((
         input,
         rest.into_iter()
@@ -97,18 +99,19 @@ fn parse_and_expr(input: &str) -> IResult<&str, Expr> {
 
 fn parse_atom(input: &str) -> IResult<&str, Expr> {
     let (input, _) = multispace0(input)?;
-    alt((parse_is_expr, parse_in_expr, parse_comparison))(input)
+    alt((parse_is_expr, parse_in_expr, parse_comparison)).parse(input)
 }
 
 fn parse_field_name(input: &str) -> IResult<&str, String> {
-    let (input, name) = take_while1(|c: char| c.is_alphanumeric() || c == '_' || c == '.')(input)?;
+    let (input, name) =
+        take_while1(|c: char| c.is_alphanumeric() || c == '_' || c == '.').parse(input)?;
     Ok((input, name.to_string()))
 }
 
 fn parse_is_expr(input: &str) -> IResult<&str, Expr> {
     let (input, field) = parse_field_name(input)?;
     let (input, _) = multispace1(input)?;
-    let (input, _) = tag_no_case("IS")(input)?;
+    let (input, _) = tag_no_case("IS").parse(input)?;
     let (input, _) = multispace1(input)?;
     let f1 = field.clone();
     let f2 = field.clone();
@@ -116,35 +119,31 @@ fn parse_is_expr(input: &str) -> IResult<&str, Expr> {
     let f4 = field;
     alt((
         map(
-            preceded(
-                tuple((tag_no_case("NOT"), multispace1)),
-                tag_no_case("NULL"),
-            ),
+            preceded((tag_no_case("NOT"), multispace1), tag_no_case("NULL")),
             move |_| Expr::IsNotNull(f1.clone()),
         ),
         map(
-            preceded(
-                tuple((tag_no_case("NOT"), multispace1)),
-                tag_no_case("EMPTY"),
-            ),
+            preceded((tag_no_case("NOT"), multispace1), tag_no_case("EMPTY")),
             move |_| Expr::IsNotEmpty(f2.clone()),
         ),
         value(Expr::IsNull(f3), tag_no_case("NULL")),
         value(Expr::IsEmpty(f4), tag_no_case("EMPTY")),
-    ))(input)
+    ))
+    .parse(input)
 }
 
 fn parse_in_expr(input: &str) -> IResult<&str, Expr> {
     let (input, field) = parse_field_name(input)?;
-    let (input, _) = delimited(multispace0, tag_no_case("IN"), multispace0)(input)?;
-    let (input, _) = char('(')(input)?;
+    let (input, _) = delimited(multispace0, tag_no_case("IN"), multispace0).parse(input)?;
+    let (input, _) = char('(').parse(input)?;
     let (input, _) = multispace0(input)?;
     let (input, values) = separated_list1(
         delimited(multispace0, char(','), multispace0),
         parse_literal,
-    )(input)?;
+    )
+    .parse(input)?;
     let (input, _) = multispace0(input)?;
-    let (input, _) = char(')')(input)?;
+    let (input, _) = char(')').parse(input)?;
     Ok((input, Expr::In(field, values)))
 }
 
@@ -158,25 +157,26 @@ fn parse_comparison(input: &str) -> IResult<&str, Expr> {
         value(CmpOp::Lt, tag("<")),
         value(CmpOp::Neq, tag("!=")),
         value(CmpOp::Eq, tag("==")),
-    ))(input)?;
+    ))
+    .parse(input)?;
     let (input, _) = multispace0(input)?;
     let (input, lit) = parse_literal(input)?;
     Ok((input, Expr::Compare(field, op, lit)))
 }
 
 fn parse_literal(input: &str) -> IResult<&str, LitValue> {
-    alt((parse_string_literal, parse_num_literal))(input)
+    alt((parse_string_literal, parse_num_literal)).parse(input)
 }
 
 fn parse_string_literal(input: &str) -> IResult<&str, LitValue> {
-    let (input, _) = char('"')(input)?;
-    let (input, s) = take_while(|c: char| c != '"')(input)?;
-    let (input, _) = char('"')(input)?;
+    let (input, _) = char('"').parse(input)?;
+    let (input, s) = take_while(|c: char| c != '"').parse(input)?;
+    let (input, _) = char('"').parse(input)?;
     Ok((input, LitValue::Str(s.to_string())))
 }
 
 fn parse_num_literal(input: &str) -> IResult<&str, LitValue> {
-    map(double, LitValue::Num)(input)
+    map(double, LitValue::Num).parse(input)
 }
 
 // === Evaluator ===

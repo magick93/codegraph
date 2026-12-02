@@ -22,7 +22,8 @@ use std::path::Path;
 ///   for the case executor (issue #875 — a 501 seam is a named refusal): the
 ///   verbatim `raiseRefund` binds `Ticket` through its `RaiseRefund`
 ///   capability (the case's own `.actor` policy reaches the graph since
-///   #874) but is abstract, so the copy makes it a `save` delegation on
+///   #874) but its body (pherolang#465) loads by a parameter, outside the
+///   #662 subset, so the copy makes it a `save` delegation on
 ///   `TicketRepository` declaring `throws NotFound` (the declared-error
 ///   fault mapping's real binding); the lending `assess` is abstract too, so
 ///   the copy designs `Borrower` with a repository and makes `assess` its
@@ -31,8 +32,33 @@ use std::path::Path;
 /// Generation runs over a copy with those resolved; the golden, ingest and
 /// hosting tests read the file verbatim. Recorded as follow-up gaps for the
 /// epic #872 MVP (B6), which must run `examples/support` as written.
-/// The verbatim `raiseRefund` declaration (abstract, capability-bound).
-pub const RAISE_REFUND_VERBATIM: &str = "            boolean raiseRefund(String ticketNo, int cents) capability RaiseRefund emits RefundRequested { refundCents = cents; };\n";
+/// The verbatim `raiseRefund` declaration (capability-bound; since
+/// pherolang#465 it carries a statement body that loads by a parameter —
+/// `self.findById(ticketNo)` — which is outside the #662 lowering subset).
+pub const RAISE_REFUND_VERBATIM: &str = "            /// Executed by the refund-desk case's `AssessRefund` service task,\n            /// so it carries a body: load the ticket, then ask the domain\n            /// whether the refund fits its limit (pherolang#465).\n            boolean raiseRefund(String ticketNo, int cents) capability RaiseRefund emits RefundRequested { ticketNo = ticketNo; refundCents = cents; } throws NotFound => TicketRepository {\n                let ticket = self.findById(ticketNo) else error NotFound(\"Ticket\", ticketNo);\n                return ticket.raiseRefund(cents);\n            }\n";
+
+/// The verbatim `AssessRefund` input bindings (support.cmmn, pherolang#467):
+/// they name `raiseRefund`'s parameters, which the generation copy's
+/// parameterless delegation does not declare.
+pub const ASSESS_REFUND_INPUTS: &str = "            // The ticket number reads off the ticket; the amount is the\n            // requested one (pherolang#467).\n            inputs { ticket cents = requested_cents }\n";
+
+/// The verbatim `ScoreApplication` input bindings (lending.cmmn): they name
+/// `assess`'s parameters, which the generation copy's `findById` delegation
+/// does not declare.
+pub const SCORE_APPLICATION_INPUTS: &str =
+    "            inputs { statements = financials borrower }\n";
+
+/// Drop `needle` from the `.cmmn` file at `path` (a generation copy whose
+/// design no longer declares the bound parameters).
+fn strip_from(path: &Path, needle: &str) {
+    let source = std::fs::read_to_string(path).unwrap();
+    assert!(
+        source.contains(needle),
+        "{} carries the input bindings",
+        path.display()
+    );
+    std::fs::write(path, source.replace(needle, "")).unwrap();
+}
 
 /// The generation copy's `raiseRefund`: an executable `save` delegation.
 pub const RAISE_REFUND_DELEGATION: &str =
@@ -60,6 +86,7 @@ fn patch_lending_for_generation(root: &Path) {
         );
     assert_ne!(patched, source, "the lending.ddd generation patch applies");
     std::fs::write(&lending, patched).unwrap();
+    strip_from(&root.join("lending.cmmn"), SCORE_APPLICATION_INPUTS);
 }
 
 /// The support half of [`patch_support_for_generation`] — for runs over the
@@ -90,8 +117,13 @@ pub fn patch_support_only_for_generation(root: &Path) {
             .expect("updateTicket's body closes")
         + "            }\n".len();
     let patched = format!("{}{}", &patched[..start], &patched[end..]);
+    assert!(
+        !patched.contains("self.findById(ticketNo)"),
+        "the support.ddd generation patch replaces the bodied raiseRefund"
+    );
     assert_ne!(patched, source, "the support.ddd generation patch applies");
     std::fs::write(&path, patched).unwrap();
+    strip_from(&root.join("support.cmmn"), ASSESS_REFUND_INPUTS);
 }
 
 /// The verbatim `TicketSettled` milestone (support.cmmn): reached through
@@ -184,8 +216,10 @@ pub fn synthesize_timers(cases: &Path, duration: &str) {
 
     let timers = cases.join("timers.rs");
     let text = std::fs::read_to_string(&timers).unwrap();
-    // The table may already list generated timers (the compile pin's v1
-    // `CommercialLoan` carries one, issue #881); RefundDesk carries none.
+    // The table may already list generated timers (the lending case's
+    // `AssessmentSla` since the pherolang 04dad98 fixtures, the compile pin's
+    // v1 `CommercialLoan`, issue #881); RefundDesk carries none, so the
+    // synthesized rows are prepended.
     let header = "pub const TIMERS: &[(&str, &str)] = &[\n";
     assert!(text.contains(header), "the fixture emits the timer table");
     assert!(

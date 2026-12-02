@@ -136,9 +136,10 @@ const FIXTURE_UI_SCOPE: &str = "app";
 /// imports a name the package lacks, or passes a prop it does not declare,
 /// fails here.
 fn install_vendored_ui_packages() -> Result<(), String> {
-    // The entity scaffold pins kit 3.0.0-next.24 while adapter-auto@4
-    // declares a kit-^2 peer — consumer monorepos install with a lax
-    // resolver; npm needs the escape hatch (gate-owned .npmrc).
+    // Consumer monorepos install with a lax resolver (pnpm); the gate's npm
+    // keeps the escape hatch so a transient peer-range mismatch between the
+    // pinned kit 3 line and a third-party package does not mask a real
+    // generated-code diagnostic (gate-owned .npmrc).
     fs::write(ui_dir().join(".npmrc"), "legacy-peer-deps=true\n").map_err(|e| e.to_string())?;
 
     let stubs = ui_dir().join("stubs");
@@ -850,12 +851,10 @@ struct KnownDefect {
     reference: &'static str,
 }
 
-const KNOWN_DEFECTS: &[KnownDefect] = &[KnownDefect {
-    path: "src/lib/server/api.ts",
-    message: "'$env/dynamic/private'",
-    reference: "entity-kit-sweep gap G1 (shared server_api.rs helper: kit 2 ships \
-                    $env/dynamic/private, kit 3 moved it to $app/env/private)",
-}];
+/// Empty: gap G1 (the shared server_api.rs helper imported the kit-2
+/// `$env/dynamic/private`) closed with the SvelteKit 3 GA move — the helper
+/// reads the server's runtime env on both planes.
+const KNOWN_DEFECTS: &[KnownDefect] = &[];
 
 fn render_diagnostic(d: &Diagnostic, ui: &Path) -> String {
     let where_ = d

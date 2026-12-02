@@ -1,11 +1,11 @@
-//! Shared `.rosetta` starter model content + sigil verification.
+//! Shared `.rosetta` starter model content + Rune verification.
 //!
 //! `codegraph init --rosetta` renders one `model/<domain>.rosetta` per
 //! domain from the `project/rosetta_model.tera` template; `codegraph add
 //! domain` renders the same template when the project is rosetta-first.
 //! Every starter (and every doctor `--rosetta-files` input) is verified
-//! with the sigil pipeline BEFORE anything is written: parse → lower →
-//! resolve (all user files in ONE resolve call, builtins automatic) — the
+//! with the pherolang Rune pipeline (`phero_driver::rune::compile_rune`)
+//! BEFORE anything is written: parse → lower → resolve (all user files in ONE resolve call, builtins automatic) — the
 //! same bridge path `ingest_rosetta_files` uses. Severity-Error diagnostics
 //! are hard failures; warnings are surfaced but never fatal.
 
@@ -25,7 +25,7 @@ pub struct RosettaFileCheck {
 pub struct RosettaVerification {
     /// Parse/lower/resolve diagnostics with severity Error (hard failures).
     pub hard_errors: Vec<String>,
-    /// Non-error sigil diagnostics (advisory).
+    /// Non-error Rune diagnostics (advisory).
     pub warnings: Vec<String>,
     /// `(file, namespace)` per scanned file — first `namespace ` line wins.
     pub namespaces: Vec<(String, String)>,
@@ -33,15 +33,14 @@ pub struct RosettaVerification {
     pub imports: Vec<(String, String)>,
 }
 
-/// Verify `.rosetta` sources through the sigil pipeline: parse each file,
-/// hard-fail on severity-Error syntax diagnostics, lower the survivors, and
-/// resolve ALL lowered files in one call (hard-failing on resolution
-/// Errors). Also line-scans namespaces and imports so callers can reason
+/// Verify `.rosetta` sources through the pherolang Rune pipeline: parse,
+/// lower and resolve ALL files as one workspace (severity-Error diagnostics
+/// are hard failures; a file that fails to parse blocks resolution). Also line-scans namespaces and imports so callers can reason
 /// about files that failed to parse.
 pub fn verify_rosetta_sources(files: &[RosettaFileCheck]) -> RosettaVerification {
     let mut out = RosettaVerification::default();
-    let mut lowered: Vec<sigil_model::ModelFile> = Vec::new();
-
+    let mut sources: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for file in files {
         if let Some(ns) = scan_rosetta_namespace(&file.text) {
             out.namespaces.push((file.name.clone(), ns));
@@ -49,44 +48,16 @@ pub fn verify_rosetta_sources(files: &[RosettaFileCheck]) -> RosettaVerification
         for imported in scan_rosetta_imports(&file.text) {
             out.imports.push((file.name.clone(), imported));
         }
-        let source = sigil_diag::SourceFile::new(file.name.clone(), file.text.clone());
-        let (unit, diagnostics) = sigil_syntax::parse(&source);
-        for diagnostic in &diagnostics {
-            match diagnostic.severity {
-                sigil_diag::Severity::Error => out.hard_errors.push(format!(
-                    "{}: [{}] {}",
-                    file.name, diagnostic.code, diagnostic.message
-                )),
-                _ => out.warnings.push(format!(
-                    "{}: [{}] {}",
-                    file.name, diagnostic.code, diagnostic.message
-                )),
-            }
+        if seen.insert(file.name.as_str()) {
+            sources.push((file.name.clone(), file.text.clone()));
         }
-        let Some(unit) = unit else {
-            out.hard_errors
-                .push(format!("{}: parsing produced no syntax tree", file.name));
-            continue;
-        };
-        lowered.push(sigil_syntax::lower(&file.name, &unit));
     }
-
-    if lowered.is_empty() {
+    if sources.is_empty() {
         return out;
     }
-    let resolution = sigil_resolve::resolve(lowered);
-    for diagnostic in &resolution.diagnostics {
-        match diagnostic.severity {
-            sigil_diag::Severity::Error => out.hard_errors.push(format!(
-                "{}: [{}] {}",
-                diagnostic.file, diagnostic.code, diagnostic.message
-            )),
-            _ => out.warnings.push(format!(
-                "{}: [{}] {}",
-                diagnostic.file, diagnostic.code, diagnostic.message
-            )),
-        }
-    }
+    let workspace = crate::ingest::compiler_stack::compile_rune_workspace(&sources);
+    out.hard_errors = workspace.errors;
+    out.warnings = workspace.warnings;
     out
 }
 

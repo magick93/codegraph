@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sigil_model::CardinalityMax;
+use phero_rune_model::CardinalityMax;
 
 use codegraph_core::types::{PropertyNode, SchemaNode};
 use codegraph_naming::{escape_rust_keyword, strip_suffix, to_kebab_case, to_snake_case};
@@ -21,18 +21,18 @@ use crate::ingest::mox_ingest::{build_projection, strip_code_suffix};
 /// (override semantics beat first-wins), keeping the inherited slot's
 /// position so field order stays canonical.
 pub(super) fn ordered_bridge_attributes<'a>(
-    data: &'a sigil_model::Data,
-    data_by_name: &HashMap<&str, &'a sigil_model::Data>,
-) -> Vec<&'a sigil_model::Attribute> {
+    data: &'a phero_rune_model::Data,
+    data_by_name: &HashMap<&str, &'a phero_rune_model::Data>,
+) -> Vec<&'a phero_rune_model::Attribute> {
     let mut ordered = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
     collect_ancestor_attributes(data, data_by_name, &mut visited, &mut ordered);
-    let mut own: Vec<&sigil_model::Attribute> = data.attributes.iter().collect();
+    let mut own: Vec<&phero_rune_model::Attribute> = data.attributes.iter().collect();
     own.sort_by(|a, b| a.name.cmp(&b.name));
     ordered.extend(own);
 
     let mut positions: HashMap<String, usize> = HashMap::new();
-    let mut result: Vec<&'a sigil_model::Attribute> = Vec::with_capacity(ordered.len());
+    let mut result: Vec<&'a phero_rune_model::Attribute> = Vec::with_capacity(ordered.len());
     for attribute in ordered {
         match positions.get(&attribute.name) {
             Some(&index) => {
@@ -50,10 +50,10 @@ pub(super) fn ordered_bridge_attributes<'a>(
 }
 
 fn collect_ancestor_attributes<'a>(
-    data: &'a sigil_model::Data,
-    data_by_name: &HashMap<&str, &'a sigil_model::Data>,
+    data: &'a phero_rune_model::Data,
+    data_by_name: &HashMap<&str, &'a phero_rune_model::Data>,
     visited: &mut HashSet<String>,
-    ordered: &mut Vec<&'a sigil_model::Attribute>,
+    ordered: &mut Vec<&'a phero_rune_model::Attribute>,
 ) {
     if !visited.insert(data.name.clone()) {
         return;
@@ -64,7 +64,7 @@ fn collect_ancestor_attributes<'a>(
             collect_ancestor_attributes(parent_data, data_by_name, visited, ordered);
         }
     }
-    let mut group: Vec<&sigil_model::Attribute> = data.attributes.iter().collect();
+    let mut group: Vec<&phero_rune_model::Attribute> = data.attributes.iter().collect();
     group.sort_by(|a, b| a.name.cmp(&b.name));
     ordered.extend(group);
 }
@@ -78,7 +78,9 @@ fn rosetta_annotations() -> HashMap<String, serde_json::Value> {
 
 /// JSON payload for one attribute's annotation surface (labels, rule
 /// references, doc references, `[metadata]`-style annotation refs).
-fn attribute_annotations_json(attribute: &sigil_model::Attribute) -> Option<serde_json::Value> {
+fn attribute_annotations_json(
+    attribute: &phero_rune_model::Attribute,
+) -> Option<serde_json::Value> {
     let mut payload = serde_json::Map::new();
     if !attribute.annotations.is_empty() {
         payload.insert(
@@ -108,7 +110,7 @@ fn attribute_annotations_json(attribute: &sigil_model::Attribute) -> Option<serd
 }
 
 pub(super) fn data_schema_node(
-    data: &sigil_model::Data,
+    data: &phero_rune_model::Data,
     domain: &str,
     schema_id: &str,
     namespace: &str,
@@ -206,7 +208,7 @@ pub(super) fn data_schema_node(
 /// Module-level counter hop removed: condition counts are added to stats
 /// directly in the bridge pass that builds each schema node.
 pub(super) fn enum_schema_node(
-    enumeration: &sigil_model::Enumeration,
+    enumeration: &phero_rune_model::Enumeration,
     domain: &str,
     schema_id: &str,
     namespace: &str,
@@ -252,7 +254,7 @@ pub(super) fn enum_schema_node(
 /// unbounded or greater than one.
 ///
 /// Returns `(is_required, is_array)`.
-fn cardinality_flags(cardinality: &sigil_model::Cardinality) -> (bool, bool) {
+fn cardinality_flags(cardinality: &phero_rune_model::Cardinality) -> (bool, bool) {
     let is_required = cardinality.min >= 1;
     let is_array = match cardinality.max {
         CardinalityMax::Unbounded => true,
@@ -266,7 +268,7 @@ fn cardinality_flags(cardinality: &sigil_model::Cardinality) -> (bool, bool) {
 /// `min_items = 2 / max_items = 10`. Only arrays carry item counts — a
 /// scalar attribute's `min` is requiredness, not an item bound.
 fn cardinality_items(
-    cardinality: &sigil_model::Cardinality,
+    cardinality: &phero_rune_model::Cardinality,
     is_array: bool,
 ) -> (Option<u32>, Option<u32>) {
     if !is_array {
@@ -297,11 +299,11 @@ fn classification_str(kind: &RefClassificationKind) -> &'static str {
 }
 
 pub(super) fn attribute_property(
-    attribute: &sigil_model::Attribute,
+    attribute: &phero_rune_model::Attribute,
     schema_title: &str,
     enum_titles: &HashSet<String>,
     type_titles: &HashSet<String>,
-    alias_types: &HashMap<String, sigil_model::TypeRef>,
+    alias_types: &HashMap<String, phero_rune_model::TypeRef>,
     stats: &mut RosettaIngestStats,
 ) -> Option<PropertyNode> {
     let target_title = referenced_title(&attribute.type_ref);

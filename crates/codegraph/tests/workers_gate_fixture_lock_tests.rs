@@ -62,6 +62,19 @@ struct LockedPackage {
 }
 
 impl LockedPackage {
+    /// The git repository a git-sourced package comes from: its source with
+    /// the `?rev=…` query and `#<sha>` fragment stripped. Pairing by the FULL
+    /// source string would pair only identical revs — a stale fixture rev
+    /// (the exact drift this file pins) would then never pair and be skipped.
+    fn git_repository(&self) -> Option<&str> {
+        let source = self.source.as_deref()?;
+        if !source.starts_with("git+") {
+            return None;
+        }
+        let end = source.find(['?', '#']).unwrap_or(source.len());
+        Some(&source[..end])
+    }
+
     /// The resolved VCS commit of a git-sourced package (the `#<sha>`
     /// fragment cargo records), falling back to the declared `rev=` when the
     /// source carries no fragment. `None` for registry/path packages.
@@ -134,11 +147,11 @@ fn single_by_name<'a>(packages: &'a [LockedPackage], name: &str) -> &'a LockedPa
 /// Every git dependency the fixture shares with the workspace must resolve to
 /// the same commit. A mismatch means the fixture lock predates a pin move.
 ///
-/// "Shares" means the same NAME **from the same git repository**: since the
-/// a0498bf8 pherolang pin, upstream VENDORS a `sigil-diag`/`sigil-syntax`
-/// pair alongside the yestechgroup/sigil crates our rosetta ingest still pins,
-/// so two distinct packages named `sigil-syntax` (different sources) coexist
-/// legitimately. Comparing by name alone would fail on that pair forever.
+/// "Shares" means the same NAME **from the same git repository** (the rev is
+/// what is compared, so it is not part of the pairing key): two repositories
+/// can ship a crate of the same name — pherolang vendored `sigil-diag`/
+/// `sigil-syntax` while yestechgroup/sigil was still pinned — and those are
+/// distinct packages. Comparing by name alone would fail on such a pair.
 #[test]
 fn fixture_lock_git_revisions_match_the_workspace_pin() {
     let fixture = fixture_lock();
@@ -146,10 +159,7 @@ fn fixture_lock_git_revisions_match_the_workspace_pin() {
 
     let workspace_git: Vec<(&str, &str, &str)> = workspace
         .iter()
-        .filter_map(|p| {
-            p.git_commit()
-                .map(|commit| (p.name.as_str(), p.source.as_deref().unwrap_or(""), commit))
-        })
+        .filter_map(|p| Some((p.name.as_str(), p.git_repository()?, p.git_commit()?)))
         .collect();
     let mut compared = 0usize;
     let mut mismatches = Vec::new();
@@ -157,13 +167,13 @@ fn fixture_lock_git_revisions_match_the_workspace_pin() {
         let Some(fixture_commit) = package.git_commit() else {
             continue;
         };
-        // The source carries the git URL, so this pairs the same repository
-        // even when a crate name exists in two of them (the vendored sigil
-        // pair above).
-        let source = package.source.as_deref().unwrap_or("");
+        // Pair by name AND repository (never by the rev-carrying source), so
+        // the same crate name in two repositories stays two packages while a
+        // stale rev of the same repository is compared — and caught.
+        let repository = package.git_repository().unwrap_or("");
         let Some((_, _, workspace_commit)) = workspace_git
             .iter()
-            .find(|(name, ws_source, _)| *name == package.name && *ws_source == source)
+            .find(|(name, ws_repo, _)| *name == package.name && *ws_repo == repository)
         else {
             continue;
         };

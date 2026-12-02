@@ -22,7 +22,7 @@
 //! — errors are logged, never propagated. That is a deliberate v1
 //! decision; the queue-backed path (pgmq) is tracked in issue #340.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use uuid::Uuid;
 

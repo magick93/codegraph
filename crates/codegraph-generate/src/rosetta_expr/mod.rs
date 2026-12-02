@@ -1,7 +1,7 @@
 //! Rosetta `expr_json` → Rust transpiler (issue #262, slices 1–3).
 //!
 //! The rosetta bridge stores conditions as `ConditionNode.expr_json` — the
-//! canonical [`sigil_model::expr::Expr::to_json`] serialization (serde_json
+//! canonical [`phero_rune_model::expr::Expr::to_json`] serialization (serde_json
 //! `Value`, documented stable shape). This module turns those payloads into
 //! Rust expression fragments for the `condition_validations` generator.
 //!

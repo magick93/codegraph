@@ -29,10 +29,12 @@ fn compile_grpc_protos() {
     if let Some(wkt_include) = well_known_types_include() {
         includes.push(wkt_include);
     }
-    tonic_build::configure()
+    // tonic 0.14 moved prost code generation into tonic-prost-build; the
+    // generated services use the tonic-prost codec at runtime.
+    tonic_prost_build::configure()
         .build_server(true)
         .build_client(true)
-        .compile(&protos, &includes)
+        .compile_protos(&protos, &includes)
         .expect("protobuf compilation failed");
 }
 
