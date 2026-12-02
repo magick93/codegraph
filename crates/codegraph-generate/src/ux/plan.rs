@@ -1164,6 +1164,7 @@ mod tests {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
         };
         let mut prop_by_name = BTreeMap::new();
         prop_by_name.insert("status", &prop);

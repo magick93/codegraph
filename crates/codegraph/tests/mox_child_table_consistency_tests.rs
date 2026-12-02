@@ -438,6 +438,7 @@ async fn consistency_sweep_flags_repository_tables_ddl_never_creates() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
         }
     }
 
@@ -611,6 +612,7 @@ async fn consistency_sweep_flags_dto_ref_fields_with_no_repository_writer() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
         }
     }
 

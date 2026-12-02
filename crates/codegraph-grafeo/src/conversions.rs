@@ -190,6 +190,9 @@ pub fn row_to_property_node(
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: codegraph_core::types::CollectionKind::from_tag(
+            reader.get_opt_string(row, "p.collection")?.as_deref(),
+        ),
         type_expr: None,
     })
 }

@@ -309,6 +309,7 @@ async fn candidate_create_dto_renders_entity_ref_as_id_field() {
                     ui_override_list_cell: None,
                     ui_override_form: None,
                     ui_override_inline: None,
+                    collection: Default::default(),
                     type_expr: None,
                 },
                 PropertyNode {
@@ -341,6 +342,7 @@ async fn candidate_create_dto_renders_entity_ref_as_id_field() {
                     ui_override_list_cell: None,
                     ui_override_form: None,
                     ui_override_inline: None,
+                    collection: Default::default(),
                     type_expr: None,
                 },
             ],

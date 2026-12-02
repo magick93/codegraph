@@ -41,6 +41,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
 
@@ -74,6 +75,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
 
@@ -107,6 +109,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
 
@@ -367,6 +370,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
         PropertyNode {
@@ -399,6 +403,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
     ];
@@ -435,6 +440,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
         PropertyNode {
@@ -467,6 +473,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
     ];
@@ -503,6 +510,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
         PropertyNode {
@@ -535,6 +543,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
     ];

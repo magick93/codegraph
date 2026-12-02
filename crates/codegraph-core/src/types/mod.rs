@@ -110,7 +110,9 @@ pub use persistence::{
     AuditTimestampKind, AuditUserKind, PersistenceChildTable, PersistenceColumn,
     PersistenceColumnRole, PersistenceEntity, PersistenceEntityRelation,
 };
-pub use property::{PropertyNode, inject_codelist_properties, ref_target_candidate_title};
+pub use property::{
+    CollectionKind, PropertyNode, inject_codelist_properties, ref_target_candidate_title,
+};
 pub use regulatory::{
     RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode, RegulatoryOwner, RegulatoryRefRecord,
 };

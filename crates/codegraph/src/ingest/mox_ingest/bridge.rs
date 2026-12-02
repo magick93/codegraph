@@ -23,7 +23,9 @@ use crate::ingest::mox_ingest::{
     MoxSchemaImport, PendingAliasRef, class_schema_node, class_table_name, default_value_json,
     emit_schema_namespace_edge, enum_schema_node, feature_property, ingest_namespaces_deduped,
     non_empty_namespace, ordered_bridge_features, resolve_domain, type_ref_name,
+    unordered_set_element_refusal,
 };
+use codegraph_type_contracts::RefClassificationKind;
 
 pub(super) struct MoxBridge<'a> {
     model: &'a phero_ir::Model,
@@ -506,6 +508,25 @@ impl<'a> MoxBridge<'a> {
                 ) else {
                     continue;
                 };
+                // Issue #664: a set of IEEE floats has no total order — a
+                // named hard error (never a silently degraded list).
+                if let Some(reason) = unordered_set_element_refusal(&prop, &class.name) {
+                    return Err(Error::MoxModel { reason });
+                }
+                // A set of contained value objects is a recorded v1
+                // deferral: the child row DTO carries its own id, so there
+                // is no element order to key a set on. The persistence plane
+                // still enforces nothing beyond the list shape — warn.
+                if prop.collection.is_set()
+                    && prop.effective_kind() == Some(RefClassificationKind::ValueObject)
+                {
+                    eprintln!(
+                        "Warning: mox set feature '{}.{}' contains value objects — set \
+                         semantics are not generated for contained value objects (issue #664 \
+                         deferral); it is stored and served as an ordered list",
+                        class.name, feature.name
+                    );
+                }
                 self.ingestor
                     .ingest_property(&class.name, &entry.schema_id, &prop)
                     .await

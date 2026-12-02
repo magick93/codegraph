@@ -56,6 +56,7 @@ fn prop_split(
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     }
 }
@@ -235,6 +236,7 @@ async fn dto_include_dot_notation() {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
 
@@ -268,6 +270,7 @@ async fn dto_include_dot_notation() {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
 
@@ -303,6 +306,7 @@ async fn dto_include_dot_notation() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
         PropertyNode {
@@ -335,6 +339,7 @@ async fn dto_include_dot_notation() {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         },
     ];

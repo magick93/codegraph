@@ -157,6 +157,7 @@ async fn workers_codelist_test_setup() -> (
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
     let gender_prop = PropertyNode {
@@ -189,6 +190,7 @@ async fn workers_codelist_test_setup() -> (
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
     let pay_line_ref_prop = PropertyNode {
@@ -221,6 +223,7 @@ async fn workers_codelist_test_setup() -> (
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
     let code_ref_prop = PropertyNode {
@@ -253,6 +256,7 @@ async fn workers_codelist_test_setup() -> (
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
     let work_item_ref_prop = PropertyNode {
@@ -285,6 +289,7 @@ async fn workers_codelist_test_setup() -> (
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     };
 

@@ -232,6 +232,13 @@ impl GrafeoEngine {
             ),
             ("_schema_id".into(), grafeo::Value::String(schema_id.into())),
         ]);
+        let mut params = params;
+        // Issue #664: the collection kind is written only for a non-list
+        // property, so list-only graphs (and their artifact exports) carry
+        // exactly the pre-#664 property map.
+        if let Some(tag) = prop.collection.as_tag() {
+            params.insert("collection".into(), grafeo::Value::String(tag.into()));
+        }
         // Issue #482: direct node create (zero GQL). The denormalized
         // `_schema_title`/`_schema_id` ride the same property map the GQL
         // INSERT bound.

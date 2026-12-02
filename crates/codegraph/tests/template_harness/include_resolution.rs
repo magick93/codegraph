@@ -91,6 +91,7 @@ mod include_path_resolution_tests {
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         }
     }
@@ -352,6 +353,7 @@ entities = ["WorkerType"]
                     ui_override_list_cell: None,
                     ui_override_form: None,
                     ui_override_inline: None,
+                    collection: Default::default(),
                     type_expr: None,
                 }],
             )
@@ -471,6 +473,7 @@ operations = ["create", "read", "update", "list"]
                     ui_override_list_cell: None,
                     ui_override_form: None,
                     ui_override_inline: None,
+                    collection: Default::default(),
                     type_expr: None,
                 }],
             )
@@ -672,6 +675,7 @@ operations = ["create", "read", "update", "list"]
             ui_override_list_cell: None,
             ui_override_form: None,
             ui_override_inline: None,
+            collection: Default::default(),
             type_expr: None,
         }
     }

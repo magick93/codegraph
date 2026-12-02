@@ -600,6 +600,7 @@ fn ux_prop(name: &str, pg_type: &str, kind: Option<RefClassificationKind>) -> Pr
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
     }
 }
 

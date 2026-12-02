@@ -71,6 +71,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
         type_expr: None,
     }
 }

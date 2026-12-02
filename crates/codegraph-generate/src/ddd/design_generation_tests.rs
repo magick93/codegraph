@@ -55,6 +55,7 @@ fn string_prop(name: &str, required: bool) -> PropertyNode {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
     }
 }
 
@@ -569,6 +570,7 @@ fn vo_array_prop(name: &str, snake: &str, target: &str) -> PropertyNode {
         ui_override_list_cell: None,
         ui_override_form: None,
         ui_override_inline: None,
+        collection: Default::default(),
     }
 }
 
