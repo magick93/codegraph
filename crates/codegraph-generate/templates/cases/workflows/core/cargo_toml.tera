@@ -30,7 +30,8 @@ phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "{{ ph
 phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "{{ phero_rev }}" }
 {% endif %}
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
+# Exact: the build command's `wasm-bindgen-cli` must match this version.
+wasm-bindgen = "={{ wasm_bindgen_version }}"
 
 [profile.release]
 opt-level = "s"

@@ -396,3 +396,313 @@ fn generated_cases_core_compiles_and_runs() {
     cargo(&["test", "--quiet"]);
     cargo(&["check", "--lib", "--target", "wasm32-unknown-unknown"]);
 }
+
+/// The Workflows live gate (issue #933): the generated cases worker under
+/// `wrangler dev` — its own build command (the release wasm + wasm-bindgen),
+/// the local D1 projection, Hyperdrive to a scratch Postgres carrying the
+/// auth stand-in, and a stub domain worker behind `SUPPORT_WORKER` —
+/// driven over HTTP through the support MVP (`workflows_live/drive.mjs`).
+///
+/// Needs node + npm, the wasm32 target, `wasm-bindgen-cli` at
+/// `WASM_BINDGEN_VERSION` and a Postgres (`DATABASE_URL`). Locally a missing
+/// tool skips loudly; under `CI` it fails closed.
+#[test]
+#[ignore = "boots the cases worker under wrangler dev (node, wasm-bindgen-cli, Postgres)"]
+fn case_workflows_live_gate() {
+    let ci = std::env::var_os("CI").is_some();
+    let bindgen = codegraph_generate::cases::workflows_core::WASM_BINDGEN_VERSION;
+    let missing = live_gate_missing_tools(bindgen);
+    if let Some(reason) = missing {
+        assert!(
+            !ci,
+            "case_workflows_live_gate cannot run under CI: {reason}"
+        );
+        eprintln!("SKIPPING case_workflows_live_gate: {reason}");
+        return;
+    }
+    let (_root, result) = generate(true);
+    let output = result.expect("the preview run generates");
+    let worker = output.join("workers/cases");
+    let scratch = tempfile::tempdir().unwrap();
+    let database = LiveDatabase::create();
+    let secret = "workflows-live-gate-secret-workflows-live-gate";
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_live_gate(&worker, scratch.path(), &database.url, secret);
+    }));
+    database.drop();
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// The tool the gate lacks, if any.
+fn live_gate_missing_tools(bindgen: &str) -> Option<String> {
+    let version = |program: &str| {
+        Command::new(program)
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    for tool in ["node", "npm", "psql"] {
+        if version(tool).is_none() {
+            return Some(format!("`{tool}` is not installed"));
+        }
+    }
+    match version("wasm-bindgen") {
+        None => Some(format!(
+            "`wasm-bindgen` (wasm-bindgen-cli {bindgen}) is not installed"
+        )),
+        Some(found) if !found.ends_with(bindgen) => Some(format!(
+            "wasm-bindgen-cli is `{found}`, the generated crate pins {bindgen}"
+        )),
+        Some(_) => None,
+    }
+}
+
+/// A scratch Postgres database carrying the auth lookups the cases worker
+/// makes over Hyperdrive: `public.resolve_user_org` and the BaseJump
+/// membership the role is read from.
+struct LiveDatabase {
+    admin: String,
+    name: String,
+    url: String,
+}
+
+impl LiveDatabase {
+    fn create() -> Self {
+        let admin = std::env::var("DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/postgres".into());
+        let name = format!("workflows_live_{}", std::process::id());
+        psql(&admin, &format!("DROP DATABASE IF EXISTS {name}"));
+        psql(&admin, &format!("CREATE DATABASE {name}"));
+        let url = match admin.rsplit_once('/') {
+            Some((server, _)) => format!("{server}/{name}"),
+            None => panic!("DATABASE_URL `{admin}` names no database"),
+        };
+        psql(
+            &url,
+            "CREATE SCHEMA IF NOT EXISTS basejump;
+             CREATE TABLE basejump.account_user (account_id uuid, user_id uuid, account_role text);
+             CREATE OR REPLACE FUNCTION public.resolve_user_org(u uuid) RETURNS uuid
+               LANGUAGE sql AS $$ SELECT account_id FROM basejump.account_user WHERE user_id = u LIMIT 1 $$;
+             INSERT INTO basejump.account_user VALUES
+               ('00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-00000000000a', 'owner'),
+               ('00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-00000000000b', 'nobody');",
+        );
+        Self { admin, name, url }
+    }
+
+    fn drop(self) {
+        psql(
+            &self.admin,
+            &format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
+        );
+    }
+}
+
+fn psql(url: &str, sql: &str) {
+    let out = Command::new("psql")
+        .args([url, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql])
+        .output()
+        .expect("psql runs");
+    assert!(
+        out.status.success(),
+        "psql failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A `wrangler dev` process group, killed on drop. `wrangler` spawns its
+/// `workerd` runtimes as children: killing only the node process orphans
+/// them, and an orphaned stub keeps answering under the registry name.
+struct DevServer(std::process::Child);
+
+impl Drop for DevServer {
+    fn drop(&mut self) {
+        let group = format!("-{}", self.0.id());
+        let _ = Command::new("kill").args(["-TERM", "--", &group]).status();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let _ = Command::new("kill").args(["-KILL", "--", &group]).status();
+        let _ = self.0.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map(|address| address.port())
+        .expect("a free port")
+}
+
+fn wrangler_dev(
+    wrangler: &Path,
+    dir: &Path,
+    port: u16,
+    log: &Path,
+    env: &[(&str, &str)],
+) -> DevServer {
+    use std::os::unix::process::CommandExt;
+    let log = std::fs::File::create(log).unwrap();
+    let mut command = Command::new(wrangler);
+    command
+        .args(["dev", "--ip", "127.0.0.1", "--port", &port.to_string()])
+        .process_group(0)
+        .current_dir(dir)
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    DevServer(command.spawn().expect("wrangler dev starts"))
+}
+
+fn wait_for(label: &str, mut ready: impl FnMut() -> bool) {
+    for _ in 0..240 {
+        if ready() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    panic!("timed out waiting for {label}");
+}
+
+fn http_ok(url: &str) -> bool {
+    Command::new("curl")
+        .args(["-sf", "-o", "/dev/null", url])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn run_live_gate(worker: &Path, scratch: &Path, database_url: &str, secret: &str) {
+    let fixture = fixture_dir().join("workflows_live");
+    let npm = Command::new("npm")
+        .args(["install", "--no-audit", "--no-fund", "--loglevel=error"])
+        .current_dir(worker)
+        .status()
+        .expect("npm runs");
+    assert!(npm.success(), "npm install failed");
+    // The generated build command (the release wasm + wasm-bindgen) and the
+    // bundle a deploy would upload — `wrangler deploy --dry-run` (#936).
+    let dry_run = Command::new(worker.join("node_modules/.bin/wrangler"))
+        .args(["deploy", "--dry-run", "--outdir"])
+        .arg(scratch.join("dist"))
+        .current_dir(worker)
+        .output()
+        .expect("wrangler runs");
+    assert!(
+        dry_run.status.success(),
+        "wrangler deploy --dry-run failed:\n{}{}",
+        String::from_utf8_lossy(&dry_run.stdout),
+        String::from_utf8_lossy(&dry_run.stderr)
+    );
+    let migrate = Command::new(worker.join("node_modules/.bin/wrangler"))
+        .args(["d1", "migrations", "apply", "CASES_DB", "--local"])
+        .current_dir(worker)
+        .output()
+        .expect("wrangler runs");
+    assert!(
+        migrate.status.success(),
+        "the D1 projection migration failed:\n{}",
+        String::from_utf8_lossy(&migrate.stderr)
+    );
+    std::fs::write(
+        worker.join(".dev.vars"),
+        format!("SUPABASE_JWT_SECRET={secret}\n"),
+    )
+    .unwrap();
+
+    let stub = scratch.join("stub");
+    std::fs::create_dir_all(stub.join("src")).unwrap();
+    std::fs::copy(
+        fixture.join("stub_domain_worker.js"),
+        stub.join("src/index.js"),
+    )
+    .unwrap();
+    std::fs::write(
+        stub.join("wrangler.jsonc"),
+        r#"{ "name": "case-runtime-support", "main": "src/index.js", "compatibility_date": "2026-11-01" }"#,
+    )
+    .unwrap();
+
+    // One dev registry per run: the two workers find each other there, and
+    // no other run's `case-runtime-support` can answer the binding.
+    let registry = scratch.join("registry");
+    std::fs::create_dir_all(&registry).unwrap();
+    let registry = registry.to_string_lossy().into_owned();
+    let stub_port = free_port();
+    let stub_log = scratch.join("stub.log");
+    let wrangler = worker.join("node_modules/.bin/wrangler");
+    let _stub = wrangler_dev(
+        &wrangler,
+        &stub,
+        stub_port,
+        &stub_log,
+        &[("WRANGLER_REGISTRY_PATH", &registry)],
+    );
+    let stub_url = format!("http://127.0.0.1:{stub_port}");
+    wait_for("the stub domain worker", || {
+        http_ok(&format!("{stub_url}/__calls"))
+    });
+
+    let cases_port = free_port();
+    let cases_log = scratch.join("cases.log");
+    let _cases = wrangler_dev(
+        &wrangler,
+        worker,
+        cases_port,
+        &cases_log,
+        &[
+            (
+                "CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE",
+                database_url,
+            ),
+            ("WRANGLER_REGISTRY_PATH", &registry),
+        ],
+    );
+    let cases_url = format!("http://127.0.0.1:{cases_port}");
+    // The worker reloads once its service binding connects; wait for both.
+    wait_for("the cases worker with SUPPORT_WORKER connected", || {
+        std::fs::read_to_string(&cases_log)
+            .is_ok_and(|log| log.contains("SUPPORT_WORKER") && log.contains("[connected]"))
+            && http_ok(&format!("{cases_url}/health"))
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+
+    let drive = Command::new("node")
+        .arg(fixture.join("drive.mjs"))
+        .args([&cases_url, &stub_url, secret])
+        .output()
+        .expect("node runs");
+    let logs = || {
+        format!(
+            "--- cases worker ---\n{}\n--- stub ---\n{}",
+            std::fs::read_to_string(&cases_log).unwrap_or_default(),
+            std::fs::read_to_string(&stub_log).unwrap_or_default()
+        )
+    };
+    assert!(
+        drive.status.success(),
+        "the live drive failed:\n{}{}\n{}",
+        String::from_utf8_lossy(&drive.stdout),
+        String::from_utf8_lossy(&drive.stderr),
+        logs()
+    );
+    println!("{}", String::from_utf8_lossy(&drive.stdout));
+}
+
+/// The CI install pins the crate's exact `wasm-bindgen` version: a mismatch
+/// would fail the build command's bindgen step on the runner.
+#[test]
+fn the_ci_wasm_bindgen_install_matches_the_crate_pin() {
+    let ci = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml"),
+    )
+    .unwrap();
+    let pin = codegraph_generate::cases::workflows_core::WASM_BINDGEN_VERSION;
+    assert!(
+        ci.contains(&format!("tool: wasm-bindgen@{pin}")),
+        "ci.yml installs a wasm-bindgen-cli other than the crate's {pin}"
+    );
+}

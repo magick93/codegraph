@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-error-mapping ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-boot-migration ops-webhook-pgmq
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-error-mapping ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -219,6 +219,13 @@ ops-wasm-compile:
     cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
     cargo test -p codegraph --test case_core_wasm_compile_tests -- --ignored --nocapture
     cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture generated_cases_core_compiles_and_runs
+
+ops-case-workflows-live:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The Workflows live gate (#933): node + wasm-bindgen-cli + Postgres; it
+    # skips loudly locally when one is missing (and fails closed under CI).
+    cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture case_workflows_live_gate
 
 ops-service-ops-compile:
     #!/usr/bin/env bash

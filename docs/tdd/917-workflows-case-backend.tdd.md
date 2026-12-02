@@ -262,3 +262,26 @@ resolved to `resolve_user_org`'s choice by the domain worker. Edge outcomes writ
 (native KATs + wasm32 check, the `live-a` shard), the in-crate
 `cases::workflows::tests::automated_tasks_call_the_domain_worker_once_as_the_launcher`,
 and the `tsc --strict` typecheck of the D1 run and the Postgres renderer.
+
+## W6 (#933), slice 1: the live gate
+
+**Feasibility, measured here.**
+- wrangler 4.160 runs Workflows locally: steps, `waitForEvent` and `sendEvent`.
+- A Workflow module imports the wasm-bindgen `--target web` output through the CompiledWasm
+  import. Cedar and dsntk both evaluate inside workerd.
+- The release `cases_core.wasm` is 8.9 MB uncompressed.
+
+**Findings the gate made.**
+- `wrangler dev` children (`workerd`) outlive a killed node process. A leftover stub kept the
+  `case-runtime-support` dev-registry name and silently answered the next run's binding, so
+  the operation "ran" with zero calls recorded. Each dev server now runs in its own process
+  group, which the gate kills, and each run has its own `WRANGLER_REGISTRY_PATH`.
+- With no `[rbac.role_actors]` map, BaseJump `member` maps to the policy's last actor
+  (`Manager`, which extends Agent), so it performs triage. The stranger leg therefore uses a
+  role that maps to no actor.
+- The wasm-bindgen CLI must match the library version exactly. The crate now pins `=0.2.130`,
+  and CI installs the same literal.
+
+**Teeth.** Removing the call's `idempotency-key` header fails the drive ("the call carries
+the task's idempotency key"). The apply-step authorize cannot be reached past the API's
+fast-fail gate over HTTP, so it stays unit-pinned by the run-loop pin.

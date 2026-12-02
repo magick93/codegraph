@@ -27,6 +27,11 @@ pub const CASES_CORE_DIR: &str = "workers/cases-core";
 /// (`templates/scaffold/cargo_toml.tera`; a unit test holds the two equal).
 pub const CMMN_REV: &str = "30245e085bfbf21959272fe696d2f7fe7e445846";
 
+/// The `wasm-bindgen` version the crate pins exactly. The build command's
+/// `wasm-bindgen-cli` must be this version (the CI install pins the same
+/// literal — `case_workflows_tests` holds the two equal).
+pub const WASM_BINDGEN_VERSION: &str = "0.2.130";
+
 /// The pherolang revision the crate's decision evaluator pins — the one the
 /// in-host app pins (a unit test holds the two equal).
 pub const PHERO_REV: &str = "b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f";
@@ -144,6 +149,7 @@ pub fn render_cases_core(
         "emissions": emissions(entries)?,
         "cmmn_rev": CMMN_REV,
         "phero_rev": PHERO_REV,
+        "wasm_bindgen_version": WASM_BINDGEN_VERSION,
         "routes": operation_routes(&gate.executors),
         "has_decisions": gate.executors.has_decisions(),
     });
