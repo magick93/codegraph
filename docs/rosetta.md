@@ -11,11 +11,12 @@ linked, not duplicated, here.
 ## Overview
 
 codegraph does not parse Rune DSL itself. The parse → lower → resolve
-pipeline lives in the upstream **sigil** crates (`sigil-model`,
-`sigil-syntax`, `sigil-resolve`, `sigil-diag`), rev-pinned git
-dependencies consumed by `crates/codegraph` only — no sigil dependency
-leaks into `codegraph-generate` or `codegraph-core`. The bridge
-(`crates/codegraph/src/ingest/rosetta_ingest.rs`) resolves ALL user files
+pipeline lives in pherolang (`phero_driver::rune::compile_rune` over
+`phero-rune-model` + `phero-rune-resolve`; the yestechgroup/sigil crates are
+retired), rev-pinned git dependencies consumed by `crates/codegraph` only —
+`codegraph-generate` reads only the stored wire payloads, through
+`phero-ir`, and `codegraph-core` depends on no Rune crate. The bridge
+(`crates/codegraph/src/ingest/rosetta_ingest/`) resolves ALL user files
 in ONE resolve call (builtins automatic), then walks the resolved
 `SemanticElement`s into the same graph shapes the JSON Schema path
 produces: `SchemaNode`, `PropertyNode`, `CodeList`, plus the Rosetta-specific
@@ -81,7 +82,7 @@ the sigil pipeline and checks namespace/domain wiring:
 | `import <ns>.*` resolving to neither a `--rosetta-files` entry nor a domains.toml key | Warning |
 | Sigil rev pin missing from `Cargo.lock` | Warning |
 
-Doctor prints `INFO sigil — sigil-model rev <sha>` so verification
+Doctor prints `INFO rune — phero-rune-model rev <sha>` so verification
 results are reproducible evidence (see [Rev-pinning](#rev-pinning)).
 
 ## Model-source semantics
@@ -138,18 +139,22 @@ rule source StoreSource {
 | attributes | `PropertyNode` with `ReferencesSchema`/`ItemsOf` edges; builtins (`int`, `number`, `string`, `date`, `dateTime`, `time`, `boolean`) map onto the JSON path's primitive mappings |
 | `enum` (Enumeration) | `CodeList` + `EnumValue`s + the codelist `SchemaNode` the DDL/FK machinery keys on; `enum extends` merges the parent's values first |
 | `choice` | Option titles as `(0..1)` attributes + a `rosetta_choice` annotation, plus ONE bridge-derived `kind: OneOf` condition node whose options are the referenced titles |
-| conditions | `ConditionNode` (`kind: Condition`) carrying the canonical `Expr::to_json()` payload, linked to its schema via `HasCondition` |
+| conditions | `ConditionNode` (`kind: Condition`) carrying the wire `RuneExpr` payload, linked to its schema via `HasCondition` |
 | `func` (Function) | `FunctionNode`: dispatch head (`(attr: Enum->VALUE)`), typed inputs/output, aliases, `set`/`add` operations, post-conditions, `[transform]` annotations; `extends` resolves within the run (`FunctionExtends` edge; a cycle is a hard error naming the cycle) |
-| `rule` (reporting/eligibility) | `RuleNode` (`kind` from the `eligibility` flag, `input_type` from the `from TypeCall` clause, `Expr::to_json` body); a resolvable input type becomes a `RuleAppliesTo` edge |
+| `rule` (reporting/eligibility) | `RuleNode` (`kind` from the `eligibility` flag, `input_type` from the `from TypeCall` clause, wire `RuneExpr` body); a resolvable input type becomes a `RuleAppliesTo` edge |
 | `rule source` attributes carrying `[ruleReference R]` | Promoted to `RuleReference` edges (Schema → Rule) when R names a rule of this run; unresolvable references are documented skips, never silent drops |
 | `report`/`body`/`corpus`/`segment`/`rule source` (class form)/rule `schema`/`metaType` | `RegulatoryNode` — ONE parameterized, kind-tagged family; associations become edges (`RegulatoryReference` for doc references and report regulatory refs, `HasRuleSource` for `with source S`, `CorpusInBody`, `DerivesFrom` for rule-source `extends`) |
 | `[metadata]` / labels / `[docReference]` | `custom_annotations` payloads — schema-level on the `SchemaNode`, attribute-level under a property-keyed `rosetta_attribute_annotations` map on the owning SchemaNode |
 | TypeAlias / BasicType / annotation declarations / library functions | Bridge-side lowering or counted as `needs_review` — named in the run stats, never silently dropped |
 
 Every expression (conditions, function operations, rule bodies) is
-persisted as the canonical `Expr::to_json()` payload — deterministic,
-serialization-stable, write-once provenance. Sigil resolves names but
-never types expressions; typing is the transpiler's burden at generation
+persisted as the wire `phero_ir::rune::RuneExpr` (pherolang RN19 —
+adjacently tagged `{"type": …, "value": …}`, camelCase; rendered by
+`phero_rune_resolve::wire::expr`) — deterministic, serialization-stable,
+write-once provenance; `[metadata]`/labels/`[docReference]`/rule-reference
+payloads are the wire shapes of the compilation's `RuneModel` (graph format
+25; the pre-ff6dd74 `Expr::to_json` shape is retired and a stale cache
+re-ingests). The resolver resolves names but never types expressions; typing is the transpiler's burden at generation
 time (see [Codegen surface](#codegen-surface)).
 
 ## Namespaces
@@ -378,30 +383,25 @@ the gap doc's defects ledger for the current status of each.
 
 ## Rev-pinning
 
-The sigil crates are pinned in `[workspace.dependencies]` of the root
-`Cargo.toml`:
+The Rune toolchain is pinned with the other pherolang crates in
+`[workspace.dependencies]` of the root `Cargo.toml`:
 
 ```toml
-sigil-model = { git = "https://github.com/yestechgroup/sigil.git", rev = "49a6a27f..." }
+phero-rune-model = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f..." }
+phero-rune-resolve = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f..." }
 ```
 
 At build time, `crates/codegraph/build.rs` parses the pinned rev out of
-`Cargo.lock` and embeds it as `SIGIL_REV`, exposed by
-`codegraph::rev::sigil_rev()`. `doctor --rosetta-files` prints it
-(`INFO sigil — sigil-model rev <sha>`), so any parse/lower/resolve
-behavior is attributable to an exact upstream revision; a binary built
-without the pin WARNs with a hint.
+`Cargo.lock` and embeds it, exposed by `codegraph::rev::rune_rev()`.
+`doctor --rosetta-files` prints it (`INFO rune — phero-rune-model rev
+<sha>`), so any parse/lower/resolve behavior is attributable to an exact
+upstream revision; a binary built without the pin WARNs with a hint.
 
-Upgrading sigil:
-
-1. Bump the `rev = "..."` on the four `sigil-*` entries in the root
-   `Cargo.toml`.
-2. Refresh the lockfile (`cargo update`) and rebuild — `build.rs` re-parses
-   `Cargo.lock`, so the embedded `SIGIL_REV` follows the pin.
-3. Re-run `cargo test -p codegraph --test rosetta_bridge_tests` (and the
-   other `rosetta_*` suites) — the bridge contract tests pin observable
-   behavior across the bump.
-4. `codegraph doctor --rosetta-files ...` should report the new rev.
+Upgrading: move the `phero-*` pin (see the AGENTS.md dependency policy —
+the committed fixture lock moves with it), rebuild, and re-run
+`cargo test -p codegraph --test pherolang_fixture_sweep` plus the
+`rosetta_*` suites; `codegraph doctor --rosetta-files ...` reports the new
+rev.
 
 ## Editor story
 
