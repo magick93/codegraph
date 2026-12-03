@@ -2450,6 +2450,13 @@ OFF = zero diagnostics, byte-identical).
   (`GraphProducerSource` = production, `StaticProducerSource` = KATs / future
   compiled source). `ProducerPlan` (event identity + service/op + entity +
   arm + field bindings) is reused verbatim by the publishing slice.
+- **The domain is the entity's, never the module's** (crewbase#101): a
+  `.ddd` `module` is a grouping inside the application (`leave.ddd`'s
+  `module requests` over the `leave` package). Each site's `domain` comes
+  from the bound entity's schema via the shared `crate::entity_domain`
+  helper; the module name stands in only when no entity is bound. The DD7
+  error fold (`ddd/errors.rs`) follows the same rule: a module's errors
+  reach every domain hosting an entity it designs.
 - **One naming rule**: the `{Entity}Response` surface comes from
   `build_dto_context` (the DTO plane's own `resolve_dto_fields`). Matching is
   exact snake equality (camel payload vs snake DTO binds); a `_code`-stripped
@@ -5081,6 +5088,12 @@ hr_admin = ["Finance"]
   - A key outside the hierarchy, or an empty list, is a parse error.
   - An actor the policy does not declare is the run-path `rbac_role_actors`
     Error.
+  - A human actor no session role reaches (no role maps to it and no
+    reachable actor `extends` it) is the run-path `rbac_unreachable_actor`
+    Warning, and a `WARN actor policies` line in doctor over `--actor-files`.
+    Both print `authz::unreachable_actor_message` (crewbase#103: `actor
+    Advisor` with no `advisor` role). Note the convention's `member` → last
+    actor is the alphabetically LAST actor (Grafeo reads actors sorted).
 - **HTTP guard.** `src/middleware/permission.rs` no longer hard-codes the
   matrix. `role_allows(role, resource, action)` ranks the role in the emitted
   `ROLES_HIERARCHY` against the operation's minimum:

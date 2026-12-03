@@ -75,8 +75,10 @@ pub struct ProducerChannel {
 pub struct EmissionSite {
     pub service: String,
     pub op: String,
-    /// The `.ddd` module name — the op's bounded context (module = domain).
-    pub module_domain: String,
+    /// The domain of the bound entity (its schema's domain — never the
+    /// `.ddd` module name, which is a grouping inside the application,
+    /// crewbase#101). The module name only when no entity is bound.
+    pub domain: String,
     /// Event names, as authored, in declaration order.
     pub emits: Vec<String>,
     pub is_protected: bool,
@@ -388,7 +390,7 @@ pub fn plan(inputs: &ProducerInputs) -> ProducerReport {
             // R8 — cross-contract domain (the event's inferred contract
             // domain vs the op's module).
             if let Some(contract_domain) = event.domain.as_deref()
-                && contract_domain != site.module_domain
+                && contract_domain != site.domain
             {
                 report.refusals.push(diag(
                     site,
@@ -398,7 +400,7 @@ pub fn plan(inputs: &ProducerInputs) -> ProducerReport {
                         contract_domain,
                         &site.service,
                         &site.op,
-                        &site.module_domain,
+                        &site.domain,
                     ),
                 ));
                 continue;
@@ -477,7 +479,7 @@ pub fn plan(inputs: &ProducerInputs) -> ProducerReport {
                     event: event.clone(),
                     service: site.service.clone(),
                     op: site.op.clone(),
-                    domain: site.module_domain.clone(),
+                    domain: site.domain.clone(),
                     entity: surface.title.clone(),
                     arm,
                     bindings,
@@ -509,7 +511,7 @@ fn resolve_surface<'a>(
     let entity = site.entity.as_deref()?;
     inputs
         .entities
-        .get(&(site.module_domain.clone(), entity.to_string()))
+        .get(&(site.domain.clone(), entity.to_string()))
 }
 
 #[allow(clippy::too_many_arguments)]

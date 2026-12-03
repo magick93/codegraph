@@ -88,6 +88,56 @@ pub fn unknown_role_actors(
         .collect()
 }
 
+/// Human actors whose permits NO session can hold, in the given order.
+///
+/// A session acts as the actors its role maps to ([`role_actors`]) and holds
+/// everything those actors inherit through `extends`. An actor outside that
+/// closure is dead policy: no JWT session ever reaches its grants (crewbase
+/// #103 — `actor Advisor` with no `advisor` role in `[rbac]`). Actors
+/// inherited by a reachable actor are NOT reported (an `Owner extends Admin`
+/// ladder holds `Admin`'s permits). Agent actors are reached by API keys,
+/// never by a session role, so they are skipped.
+pub fn unreachable_actors(
+    rbac: Option<&RbacConfig>,
+    actors: &[codegraph_core::types::ActorNode],
+) -> Vec<String> {
+    let names: Vec<String> = actors.iter().map(|a| a.name.clone()).collect();
+    let mut held: Vec<String> = Vec::new();
+    for role in session_roles(rbac) {
+        for actor in role_actors(rbac, &role, &names) {
+            let mut next = Some(actor);
+            while let Some(name) = next {
+                if held.contains(&name) {
+                    break;
+                }
+                next = actors
+                    .iter()
+                    .find(|a| a.name == name)
+                    .and_then(|a| a.extends.clone());
+                held.push(name);
+            }
+        }
+    }
+    actors
+        .iter()
+        .filter(|a| a.kind.as_deref() != Some("agent"))
+        .filter(|a| !held.contains(&a.name))
+        .map(|a| a.name.clone())
+        .collect()
+}
+
+/// The one sentence for an [`unreachable_actors`] entry — the run-path
+/// validation warning and the doctor line print it verbatim.
+pub fn unreachable_actor_message(actor: &str) -> String {
+    let role = to_snake_case(actor);
+    format!(
+        "actor `{actor}` is reached by no session role, so no signed-in user holds its \
+         permits (no `[rbac]` role maps to it and no reachable actor extends it); add \
+         `{role}` to `[rbac] roles_hierarchy` (the snake_case name maps by convention) or \
+         map a role to it with `[rbac.role_actors]`"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +199,49 @@ mod tests {
         assert_eq!(
             session_roles(Some(&config)).last().map(String::as_str),
             Some("hr_admin")
+        );
+    }
+
+    fn actor(
+        name: &str,
+        extends: Option<&str>,
+        kind: Option<&str>,
+    ) -> codegraph_core::types::ActorNode {
+        codegraph_core::types::ActorNode {
+            name: name.to_string(),
+            kind: kind.map(str::to_string),
+            extends: extends.map(str::to_string),
+            block: None,
+            source: None,
+        }
+    }
+
+    #[test]
+    fn unreachable_actors_are_outside_every_roles_extends_closure() {
+        // The crewbase#103 shape: an `Owner` ladder plus an `Advisor`
+        // outside it, and one agent actor.
+        let actors = vec![
+            actor("Employee", None, None),
+            actor("Manager", Some("Employee"), None),
+            actor("Admin", Some("Manager"), None),
+            actor("Owner", Some("Admin"), None),
+            actor("Advisor", None, None),
+            actor("Bot", None, Some("agent")),
+        ];
+        // No [rbac]: `owner` reaches Owner (and the whole ladder through
+        // `extends`), `member` the last actor by declaration — nothing
+        // reaches Advisor.
+        assert_eq!(unreachable_actors(None, &actors), vec!["Advisor"]);
+
+        let mapped = RbacConfig {
+            roles_hierarchy: Some(names(&[
+                "owner", "manager", "member", "advisor", "employee",
+            ])),
+            role_actors: None,
+        };
+        assert!(
+            unreachable_actors(Some(&mapped), &actors).is_empty(),
+            "an `advisor` role reaches Advisor by the snake_case convention"
         );
     }
 }
