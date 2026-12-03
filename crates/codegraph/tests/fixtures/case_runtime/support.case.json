@@ -313,12 +313,29 @@
           "Stage": {
             "children": [
               "Assessment",
-              "TicketSettled"
+              "TicketSettled",
+              "RefundRaised",
+              "on_domain_event_ticket_RefundRequested"
             ],
             "auto_complete": true
           }
         },
         "entry_criteria": [],
+        "exit_criteria": [],
+        "control": null
+      },
+      "RefundRaised": {
+        "id": "RefundRaised",
+        "name": "RefundRaised",
+        "kind": {
+          "Milestone": {}
+        },
+        "entry_criteria": [
+          {
+            "id": "crit_RefundRaised_entry_0",
+            "sentry_ref": "sentry_RefundRaised_entry_0"
+          }
+        ],
         "exit_criteria": [],
         "control": null
       },
@@ -364,6 +381,16 @@
             "sentry_ref": "sentry_TicketSettled_entry_0"
           }
         ],
+        "exit_criteria": [],
+        "control": null
+      },
+      "on_domain_event_ticket_RefundRequested": {
+        "id": "on_domain_event_ticket_RefundRequested",
+        "name": "on_domain_event_ticket_RefundRequested",
+        "kind": {
+          "EventListener": "User"
+        },
+        "entry_criteria": [],
         "exit_criteria": [],
         "control": null
       }
@@ -442,6 +469,18 @@
             "CaseFileItem": {
               "source": "decision",
               "transition": "Create"
+            }
+          }
+        ],
+        "if_part": null
+      },
+      "sentry_RefundRaised_entry_0": {
+        "id": "sentry_RefundRaised_entry_0",
+        "on_parts": [
+          {
+            "PlanItem": {
+              "source": "on_domain_event_ticket_RefundRequested",
+              "event": "Occur"
             }
           }
         ],

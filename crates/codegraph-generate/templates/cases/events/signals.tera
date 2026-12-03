@@ -1,0 +1,133 @@
+/// What an [`AggregateChange`] signals, beyond the aggregate's save.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CaseSignal {
+    /// `operation` (`<Service>.<operation>`) emitted `event` on the
+    /// aggregate.
+    DomainEvent {
+        /// The domain event.
+        event: String,
+        /// The emitting operation.
+        operation: String,
+    },
+    /// The aggregate's machine field `field` moved from `from` to `to`
+    /// ([`aggregate_transition_sql`]).
+    Transition {
+        /// The machine's state feature.
+        field: String,
+        /// The value before the write (`None` = unset).
+        from: Option<String>,
+        /// The value after it.
+        to: String,
+    },
+}
+
+/// The column of `aggregate`'s stored feature `field`, quoted.
+fn feature_column(aggregate: &str, field: &str) -> Option<(String, String)> {
+    let trigger = TRIGGERS.iter().find(|trigger| trigger.aggregate == aggregate)?;
+    let (column, _) = trigger.features.iter().find(|(_, feature)| *feature == field)?;
+    Some((
+        trigger.qualified_table(),
+        format!("\"{}\"", column.replace('"', "\"\"")),
+    ))
+}
+
+/// The statement the update transaction runs BEFORE its write: the watched
+/// machine field's current value, as `value` text (pherolang#452). Every
+/// interpolated value is a uuid or a generator-known name.
+pub fn machine_state_sql(aggregate: &str, field: &str, id: Uuid) -> String {
+    match feature_column(aggregate, field) {
+        Some((table, column)) => {
+            format!("SELECT t.{column}::text AS value FROM {table} t WHERE t.id = '{id}'")
+        }
+        None => "SELECT NULL::text AS value".to_string(),
+    }
+}
+
+/// The statement the update transaction runs AFTER its write: a
+/// [`CaseSignal::Transition`] on [`EVENTS_QUEUE`] when the watched machine
+/// field moved off `from` — the statement itself sends nothing for an
+/// unchanged field. The source state is a stored value, quoted as a SQL
+/// literal (quotes doubled).
+pub fn aggregate_transition_sql(
+    aggregate: &str,
+    field: &str,
+    id: Uuid,
+    tenant_id: Uuid,
+    from: Option<&str>,
+) -> String {
+    let Some((table, column)) = feature_column(aggregate, field) else {
+        return "SELECT 1 WHERE false".to_string();
+    };
+    let from = from.map_or_else(
+        || "NULL::text".to_string(),
+        |value| format!("'{}'::text", value.replace('\'', "''")),
+    );
+    let aggregate = aggregate.replace('\'', "''");
+    let field = field.replace('\'', "''");
+    format!(
+        "SELECT pgmq.send('{EVENTS_QUEUE}', jsonb_build_object('aggregate', '{aggregate}', \
+         'id', '{id}', 'tenant_id', '{tenant_id}', 'signal', jsonb_build_object('kind', \
+         'transition', 'field', '{field}', 'from', {from}, 'to', t.{column}::text))) \
+         FROM {table} t WHERE t.id = '{id}' AND t.{column}::text IS DISTINCT FROM {from}"
+    )
+}
+
+/// The domain-event signal of a SUCCEEDED operation (pherolang#452): the
+/// operation's handler sends it after its own response is a success, so a
+/// denied, refused or failed call raises nothing. It is NOT part of the
+/// operation's transaction — a crash between the operation and this send
+/// loses the signal (recorded follow-up: an in-transaction enqueue for the
+/// writing arms). A failed send is logged, never answered: the operation
+/// already ran.
+pub async fn signal_domain_event(
+    state: &AppState,
+    aggregate: &'static str,
+    id: Uuid,
+    tenant_id: Uuid,
+    event: &'static str,
+    operation: &'static str,
+) {
+    let Some(runtime) = state.case_runtime.as_ref() else {
+        return;
+    };
+    let message = serde_json::json!({
+        "aggregate": aggregate,
+        "id": id,
+        "tenant_id": tenant_id,
+        "signal": CaseSignal::DomainEvent {
+            event: event.to_string(),
+            operation: operation.to_string(),
+        },
+    });
+    let pool = Arc::clone(&runtime.pool);
+    let sent = tokio::task::spawn_blocking(move || {
+        pool.with_client(|client| {
+            client
+                .execute("SELECT pgmq.send($1::text, $2::jsonb)", &[&EVENTS_QUEUE, &message])
+                .map(|_| ())
+                .map_err(|error| RepoError::Backend {
+                    message: format!("pgmq send: {error}"),
+                })
+        })
+    })
+    .await;
+    match sent {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::error!(
+            aggregate,
+            %id,
+            event,
+            operation,
+            "case events: the domain-event signal was not sent: {error}"
+        ),
+        Err(error) => tracing::error!(
+            aggregate,
+            %id,
+            event,
+            operation,
+            "case events: the domain-event signal was not sent: {error}"
+        ),
+    }
+}
+

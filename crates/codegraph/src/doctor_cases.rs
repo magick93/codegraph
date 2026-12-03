@@ -155,12 +155,17 @@ fn analyze(
                 .map(|message| ("case executor", message)),
         );
         // The host-raised listeners (pherolang#452): the run path's
-        // `case_events` check refuses each until the runtime raises it.
+        // graph-free refusals (a listener kind the runtime does not raise,
+        // every listener at the edge). The route checks of a domain-event
+        // listener need the entity schemas doctor does not hold — they stay
+        // run-path-only.
         refusals.extend(
-            codegraph_generate::cases::case_event_refusals(backend.querier(), &config)
-                .await
-                .map_err(|e| e.to_string())?
-                .into_iter()
+            models
+                .iter()
+                .flat_map(|model| &model.cases)
+                .flat_map(|case| {
+                    codegraph_generate::cases::events::listener_refusals(case, workers_topology)
+                })
                 .map(|message| ("case events", message)),
         );
         Ok(refusals)

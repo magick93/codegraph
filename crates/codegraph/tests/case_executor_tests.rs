@@ -248,7 +248,7 @@ async fn an_unbindable_service_task_is_a_named_pre_generation_refusal() {
     let ddd = root.path().join("support.ddd");
     let source = read(&ddd).replace(
         case_runtime_support::RAISE_REFUND_VERBATIM,
-        "            boolean raiseRefund(String ticketNo, int cents) throws NotFound;\n",
+        "            boolean raiseRefund(String ticketNo, int cents) emits RefundRequested { ticketNo = ticketNo; refundCents = cents; } throws NotFound;\n",
     );
     std::fs::write(&ddd, source).unwrap();
     let refusals = refusals(root.path()).await;
@@ -344,7 +344,7 @@ async fn a_seam_operation_is_a_named_refusal() {
     // the seam is the ONLY reason it cannot run.
     let source = read(&ddd).replace(
         case_runtime_support::RAISE_REFUND_VERBATIM,
-        "            boolean raiseRefund(Ticket ticket, int cents) throws NotFound;\n",
+        "            boolean raiseRefund(Ticket ticket, int cents) emits RefundRequested { refundCents = cents; } throws NotFound;\n",
     );
     std::fs::write(&ddd, source).unwrap();
     let refusals = refusals(root.path()).await;

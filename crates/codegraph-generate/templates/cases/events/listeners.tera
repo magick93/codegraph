@@ -1,0 +1,85 @@
+/// A host-raised listener the runtime raises (pherolang#452).
+#[derive(Debug, Clone, Copy)]
+pub struct Listener {
+    /// The case name.
+    pub case: &'static str,
+    /// The listener's plan-item id (`CaseAction::UserEvent` targets its
+    /// instance).
+    pub listener: &'static str,
+    /// The case-file item holding the aggregate.
+    pub item: &'static str,
+    /// The aggregate's schema title.
+    pub aggregate: &'static str,
+    /// What raises it.
+    pub signal: ListenerSignal,
+}
+
+/// The signal a [`Listener`] waits for.
+#[derive(Debug, Clone, Copy)]
+pub enum ListenerSignal {
+    /// A domain event one of `operations` (`<Service>.<operation>`) emits.
+    DomainEvent {
+        /// The domain event.
+        event: &'static str,
+        /// The emitting operations.
+        operations: &'static [&'static str],
+    },
+    /// A move of the aggregate's machine field `field` from one of `from`
+    /// (empty = any) to `to`.
+    Transition {
+        /// The machine's state feature.
+        field: &'static str,
+        /// The source states.
+        from: &'static [&'static str],
+        /// The target state.
+        to: &'static str,
+    },
+}
+
+impl Listener {
+    /// Whether `signal` raises this listener.
+    pub fn raised_by(&self, signal: &CaseSignal) -> bool {
+        match (self.signal, signal) {
+            (
+                ListenerSignal::DomainEvent { event, operations },
+                CaseSignal::DomainEvent {
+                    event: sent,
+                    operation,
+                },
+            ) => event == sent && operations.contains(&operation.as_str()),
+            (
+                ListenerSignal::Transition { field, from, to },
+                CaseSignal::Transition {
+                    field: moved,
+                    from: was,
+                    to: now,
+                },
+            ) => {
+                field == moved
+                    && to == now
+                    && (from.is_empty() || was.as_deref().is_some_and(|was| from.contains(&was)))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Every host-raised listener.
+pub const LISTENERS: &[Listener] = &[
+{% for listener in listeners %}    Listener {
+        case: "{{ listener.case }}",
+        listener: "{{ listener.listener }}",
+        item: "{{ listener.item }}",
+        aggregate: "{{ listener.aggregate }}",
+{% if listener.signal.kind == "domain_event" %}        signal: ListenerSignal::DomainEvent {
+            event: "{{ listener.signal.event }}",
+            operations: &[{% for operation in listener.signal.operations %}"{{ operation }}", {% endfor %}],
+        },
+{% else %}        signal: ListenerSignal::Transition {
+            field: "{{ listener.signal.field }}",
+            from: &[{% for state in listener.signal.from %}"{{ state }}", {% endfor %}],
+            to: "{{ listener.signal.to }}",
+        },
+{% endif %}    },
+{% endfor %}];
+

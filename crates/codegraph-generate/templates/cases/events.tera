@@ -153,7 +153,7 @@ pub const STARTS: &[CaseStart] = &[
     },
 {% endfor %}];
 
-/// One declared case or milestone emission.
+{% include "cases/events/listeners.tera" %}/// One declared case or milestone emission.
 #[derive(Debug, Clone, Copy)]
 pub struct Emission {
     /// The case name.
@@ -252,9 +252,13 @@ pub struct AggregateChange {
     /// every case whose `start on <item>.create` names this aggregate.
     #[serde(default)]
     pub created: bool,
+    /// A domain-event signal ([`signal_domain_event`]): the consumer raises
+    /// the matching [`LISTENERS`] instead of updating the case file.
+    #[serde(default)]
+    pub signal: Option<CaseSignal>,
 }
 
-/// The delivery a case save applies: written in its transaction by
+{% include "cases/events/signals.tera" %}/// The delivery a case save applies: written in its transaction by
 /// [`record_consumption`].
 #[derive(Debug, Clone)]
 pub struct CaseConsumption {

@@ -98,6 +98,13 @@ deployment edgeLive for SupportDesk {
 "#;
 
 fn prepare(root: &Path, preview: bool) {
+    prepare_with_listener(root, preview);
+    // The edge does not raise host-raised listeners yet (pherolang#452):
+    // the edge copy omits the one the verbatim case declares.
+    case_runtime_support::strip_refund_raised(root);
+}
+
+fn prepare_with_listener(root: &Path, preview: bool) {
     for file in [
         "support.mox",
         "support.ddd",
@@ -415,6 +422,29 @@ fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
 fn a_workflows_hosting_without_the_preview_is_refused_by_name() {
     let (root, result) = generate(false);
     let error = result.expect_err("the stub engine is not generated silently");
+    assert!(error.contains("Validation"), "{error}");
+    assert!(
+        !root.path().join("out/workers/cases").exists(),
+        "no tree written"
+    );
+}
+
+/// The verbatim support case watches a domain event (`RefundRaised`,
+/// pherolang#452): the Workflows edge does not raise host-raised listeners
+/// yet, so the run refuses — never a case that waits on it forever.
+#[test]
+fn a_host_raised_listener_is_refused_at_the_edge() {
+    let root = tempfile::tempdir().unwrap();
+    prepare_with_listener(root.path(), true);
+    let dir = root.path().to_path_buf();
+    let result = on_big_stack(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run(&dir))
+    });
+    let error = result.expect_err("an edge listener is refused");
     assert!(error.contains("Validation"), "{error}");
     assert!(
         !root.path().join("out/workers/cases").exists(),

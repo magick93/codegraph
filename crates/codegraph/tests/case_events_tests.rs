@@ -28,6 +28,12 @@ fn fixture_dir() -> PathBuf {
 }
 
 fn copy_fixture(root: &Path) {
+    copy_fixture_with(root, false);
+}
+
+/// The events fixture; `transition` adds the host-raised transition
+/// listener (`Claimed` on `ticket.claim`, pherolang#452).
+fn copy_fixture_with(root: &Path, transition: bool) {
     for file in [
         "lending.mox",
         "lending.ddd",
@@ -53,6 +59,9 @@ fn copy_fixture(root: &Path) {
     )
     .unwrap();
     case_runtime_support::patch_support_for_generation(root);
+    if transition {
+        case_runtime_support::patch_support_for_transition_listener(root);
+    }
     case_runtime_support::patch_support_for_events(root);
 }
 
@@ -232,6 +241,50 @@ async fn aggregate_triggers_and_emissions_are_generated() {
         refresh < publish && commit.is_some(),
         "publish inside the save tx"
     );
+    // The host-raised domain-event listener (pherolang#452, the verbatim
+    // `RefundRaised` milestone): the runtime lists it, the emitting
+    // operation's handler signals it once it succeeded, and the System
+    // principal may raise it — nothing else.
+    assert!(
+        events.contains("listener: \"on_domain_event_ticket_RefundRequested\",")
+            && events.contains("operations: &[\"TicketService.raiseRefund\", ],"),
+        "{events}"
+    );
+    let handler = read(&output, "api/support/ticket_handler.rs");
+    let exec = handler
+        .find("pub async fn service_op_raise_refund_exec(")
+        .expect("the raiseRefund callable");
+    let signal = handler[exec..]
+        .find("crate::cases::events::signal_domain_event(")
+        .map(|offset| exec + offset)
+        .expect("raiseRefund signals its domain event");
+    let success = handler[exec..signal]
+        .rfind("response.status().is_success()")
+        .expect("only a succeeded call signals");
+    assert!(success > 0);
+    assert!(
+        handler[signal..].starts_with(
+            "crate::cases::events::signal_domain_event(\n            &case_signal_state,\n            \"Ticket\",\n            case_signal_id,\n            case_signal_tenant,\n            \"RefundRequested\",\n            \"TicketService.raiseRefund\","
+        ),
+        "{}",
+        &handler[signal..]
+    );
+    assert_eq!(
+        handler.matches("signal_domain_event(").count(),
+        1,
+        "only the emitting operation signals"
+    );
+    let policies = read(&output, "src/cases/case_policies.cedar");
+    assert_eq!(
+        policies
+            .matches("Cases::Action::\"raise_listener\"")
+            .count(),
+        1,
+        "{policies}"
+    );
+    assert!(
+        policies.contains("Cases::Task::\"RefundDesk/on_domain_event_ticket_RefundRequested\"")
+    );
     assert!(read(&output, "src/cases/mod.rs").contains("pub mod events;"));
     assert!(read(&output, "src/server.rs").contains("crate::cases::events::spawn(state.clone())"));
     // The case runtime band stays byte-stable; B4's schema is its own file.
@@ -260,6 +313,74 @@ async fn aggregate_triggers_and_emissions_are_generated() {
 /// holds exactly the `start_case` permit on the start item. `CommercialLoan`
 /// declares no start: `Borrower`'s create carries no start message. The case
 /// API gains the case-file write the started case's host uses.
+/// A transition the case file cannot observe (`ticket.claim`, once a
+/// `reassign` self-loop also enters `InProgress`) lowers upstream to the
+/// host-raised listener `on_transition_ticket_claim` (pherolang#452): the
+/// ticket's update transaction captures the machine field BEFORE its write
+/// and signals a move AFTER it, before the commit; the runtime lists the
+/// listener with its source states and the System principal may raise it.
+#[tokio::test]
+async fn a_transition_listener_signals_from_the_update_transaction() {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture_with(root.path(), true);
+    let output = run(root.path(), &[])
+        .await
+        .expect("the transition-listener fixture generates");
+    let events = read(&output, "src/cases/events.rs");
+    assert!(
+        events.contains(
+            "listener: \"on_transition_ticket_claim\",\n        item: \"ticket\",\n        \
+             aggregate: \"Ticket\",\n        signal: ListenerSignal::Transition {\n            \
+             field: \"state\",\n            from: &[\"Open\", ],\n            to: \"InProgress\","
+        ),
+        "{events}"
+    );
+    let ticket = read(&output, "domain/support/ticket/command.rs");
+    let capture = ticket
+        .find("crate::cases::events::machine_state_sql(\"Ticket\", \"state\", id)")
+        .expect("the update captures the machine field");
+    let write = ticket.find("self.repo.update(&tx, id, cmd)").unwrap();
+    let signal = ticket
+        .find("crate::cases::events::aggregate_transition_sql(")
+        .expect("the update signals the move");
+    let commit = ticket[signal..]
+        .find("tx.commit().await?;")
+        .map(|offset| signal + offset)
+        .unwrap();
+    assert!(
+        capture < write && write < signal && signal < commit,
+        "capture → write → signal → commit"
+    );
+    assert!(ticket.contains("case_transition_from_0.as_deref()"));
+    let policies = read(&output, "src/cases/case_policies.cedar");
+    assert!(policies.contains("Cases::Task::\"RefundDesk/on_transition_ticket_claim\""));
+}
+
+/// A transition listener whose edge another trigger shares is refused: the
+/// signal names states, not triggers.
+#[tokio::test]
+async fn a_transition_sharing_its_edge_is_a_named_error() {
+    let root = tempfile::tempdir().unwrap();
+    copy_fixture_with(root.path(), true);
+    let path = root.path().join("support.ddd");
+    let source = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        source.replace(
+            case_runtime_support::CLAIM_EDGE,
+            &format!(
+                "{}                Open -> InProgress via escalate;\n",
+                case_runtime_support::CLAIM_EDGE
+            ),
+        ),
+    )
+    .unwrap();
+    let error = run(root.path(), &[])
+        .await
+        .expect_err("the shared edge is refused");
+    assert!(error.contains("Validation"), "{error}");
+}
+
 #[tokio::test]
 async fn a_case_starts_on_its_aggregates_creation() {
     let root = tempfile::tempdir().unwrap();
@@ -435,16 +556,21 @@ async fn refusal(edit: impl Fn(&str) -> String) -> String {
     )
     .await
     .unwrap();
-    codegraph_generate::cases::case_event_refusals(&engine, &config)
-        .await
-        .unwrap()
-        .join("\n")
+    codegraph_generate::cases::case_event_refusals(
+        &engine,
+        &config,
+        &codegraph_generate::ddd::service_ops::BodyRenderContext::default(),
+    )
+    .await
+    .unwrap()
+    .join("\n")
 }
 
 /// A domain-event on-part (`ticket.RefundApproved`, emitted by
 /// `approveRefund` on the ticket) lowers upstream to a host-raised listener
-/// (pherolang#452) the generated runtime does not raise yet: the run fails
-/// naming the listener.
+/// (pherolang#452). The runtime raises it only when every emitting operation
+/// routes on the ticket by record id; this graph carries no entity schemas,
+/// so the run fails naming the listener.
 #[tokio::test]
 async fn a_domain_event_on_part_is_a_named_error() {
     let error = refusal(|source| {

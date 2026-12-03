@@ -160,6 +160,10 @@ pub struct CaseCedarPlan {
     /// `(case, timer event listener)` the System principal may fire (issue
     /// #878 — the timer worker; read from the lowered definitions).
     pub system_timers: Vec<(String, String)>,
+    /// `(case, host-raised listener)` the System principal may raise
+    /// (pherolang#452 — the domain-event listeners the in-host runtime
+    /// raises; read from the events plan).
+    pub system_listeners: Vec<(String, String)>,
 }
 
 impl CaseCedarPlan {
@@ -677,6 +681,13 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
             uid("Cases::Task", &format!("{case}/{item}"))
         ));
     }
+    for (case, listener) in &plan.system_listeners {
+        out.push(format!(
+            "permit(principal == {system}, action == {}, resource == {});",
+            uid("Cases::Action", "raise_listener"),
+            uid("Cases::Task", &format!("{case}/{listener}"))
+        ));
+    }
     out.push(admin_policy());
     let mut text = out.join("\n\n");
     text.push('\n');
@@ -994,6 +1005,11 @@ mod tests {
              Cases::Task::\"Desk/Reminder\");"
         )));
         assert_eq!(text.matches("timer_fired").count(), 1);
+        let mut listening = plan();
+        listening.system_listeners = vec![("Desk".into(), "on_domain_event_ticket_Paid".into())];
+        let text = case_action_policies(&listening, &specs());
+        assert_eq!(text.matches("raise_listener").count(), 1, "{text}");
+        assert!(text.contains("Cases::Task::\"Desk/on_domain_event_ticket_Paid\""));
     }
 
     #[tokio::test]

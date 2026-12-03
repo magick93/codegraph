@@ -41,14 +41,22 @@
 //! machine transition the case file cannot observe and a domain event an
 //! operation emits lower upstream to host-raised `User` listeners
 //! (`phero_backend_cmmn::external_listeners`, mirrored as
-//! `CaseNode.listeners`). Until the runtime raises them, each listener is a
-//! NAMED refusal ([`plan_listeners`]).
+//! `CaseNode.listeners`). The in-host runtime raises the DOMAIN-EVENT and
+//! MACHINE-TRANSITION listeners ([`PlannedListener`]): the emitting
+//! operation's handler (a domain event, once the operation succeeded) or the
+//! aggregate's update transaction (a transition, when its machine field
+//! moved) sends a signal on [`CASE_EVENTS_QUEUE`], and the consumer raises
+//! the listener (`CaseAction::UserEvent`) on every ACTIVE instance holding
+//! the aggregate. A bare `.evt` event listener — and every listener under
+//! the workers topology — is a NAMED refusal ([`plan_listeners`]).
 
 use codegraph_config::DomainConfig;
 use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{CaseListenerTriggerNode, CaseNode, CaseOnPartNode};
 use serde::Serialize;
+
+use crate::ddd::service_ops::{BodyRenderContext, routes_for_entity};
 
 /// The internal queue the aggregate triggers enqueue on.
 pub const CASE_EVENTS_QUEUE: &str = "case_runtime_events";
@@ -162,6 +170,48 @@ pub struct CaseEmission {
     pub queues: Vec<(Option<String>, String)>,
 }
 
+/// A host-raised listener the in-host runtime raises (pherolang#452).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlannedListener {
+    /// The case name.
+    pub case: String,
+    /// The listener's plan-item id (upstream's, never recomputed).
+    pub listener: String,
+    /// The case-file item holding the aggregate the signal names.
+    pub item: String,
+    /// The aggregate's schema title (an observed [`AggregateTrigger`]).
+    pub aggregate: String,
+    /// What raises it.
+    pub signal: ListenerSignal,
+}
+
+/// The signal a [`PlannedListener`] waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ListenerSignal {
+    /// A domain event one of `operations` (`<Service>.<operation>`) emits
+    /// on the aggregate — sent by the operation's handler once it
+    /// succeeded.
+    DomainEvent {
+        /// The domain event.
+        event: String,
+        /// The emitting operations.
+        operations: Vec<String>,
+    },
+    /// A machine transition of the aggregate the case file cannot observe
+    /// — sent by the aggregate's update transaction when its machine field
+    /// moved from one of `from` to `to`.
+    Transition {
+        /// The machine's state feature (the model name).
+        field: String,
+        /// The transition's source states (the on-part's `from`; empty =
+        /// any).
+        from: Vec<String>,
+        /// The transition's target state.
+        to: String,
+    },
+}
+
 /// The whole events plan of the graph's cases.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaseEventPlan {
@@ -171,6 +221,8 @@ pub struct CaseEventPlan {
     pub emissions: Vec<CaseEmission>,
     /// The cases started by an aggregate's creation (issue #910).
     pub starts: Vec<CaseStartTrigger>,
+    /// The host-raised listeners the in-host runtime raises (pherolang#452).
+    pub listeners: Vec<PlannedListener>,
     /// Named refusals (a non-empty list fails the run before any tree).
     pub refusals: Vec<String>,
     /// Advisory findings (printed, never fatal).
@@ -190,9 +242,10 @@ impl CaseEventPlan {
 pub async fn plan_case_events(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
+    body: &BodyRenderContext,
 ) -> Result<CaseEventPlan, GraphError> {
     let models = db.get_case_models().await?;
-    plan_case_events_for(db, config, &models).await
+    plan_case_events_for(db, config, body, &models).await
 }
 
 /// [`plan_case_events`] over explicit case models — the generator passes
@@ -203,6 +256,7 @@ pub async fn plan_case_events(
 pub async fn plan_case_events_for(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
+    body: &BodyRenderContext,
     models: &[codegraph_core::types::CaseModelGraph],
 ) -> Result<CaseEventPlan, GraphError> {
     let mut plan = CaseEventPlan::default();
@@ -211,10 +265,11 @@ pub async fn plan_case_events_for(
     }
     let type_suffix = config.defaults.type_suffix.clone();
     let evt_models = db.get_evt_models().await?;
+    let ddd_models = db.get_ddd_models().await?;
     for model in models {
         for case in &model.cases {
-            plan_listeners(case, &mut plan.refusals);
             plan_triggers(db, case, &type_suffix, &mut plan).await?;
+            plan_listeners(db, config, body, &ddd_models, case, &mut plan).await?;
             plan_start(case, &mut plan);
             plan_emissions(case, &evt_models, &mut plan);
         }
@@ -267,8 +322,9 @@ fn plan_start(case: &CaseNode, plan: &mut CaseEventPlan) {
 pub async fn case_event_refusals(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
+    body: &BodyRenderContext,
 ) -> Result<Vec<String>, GraphError> {
-    Ok(plan_case_events(db, config).await?.refusals)
+    Ok(plan_case_events(db, config, body).await?.refusals)
 }
 
 /// The aggregate trigger of `title`, when a case holds it by identity
@@ -315,10 +371,194 @@ pub async fn starts_on_create(
 /// The host-raised listeners the reference lowering generated for the
 /// case's external triggers (pherolang#452), read from the mirrored wiring
 /// table (`CaseNode.listeners` — upstream's ids, never recomputed). The
-/// generated runtime does not raise them yet, so each is a named refusal:
-/// the case would otherwise wait forever on a signal nothing sends. A case
-/// whose graph carries external on-parts but no table predates the mirror.
-fn plan_listeners(case: &CaseNode, refusals: &mut Vec<String>) {
+/// in-host runtime raises a DOMAIN-EVENT listener (every emitting operation
+/// must route on the aggregate the listener's case-file item holds,
+/// addressed by its record id — the signal names it) and a
+/// MACHINE-TRANSITION listener (its machine field must be a stored column of
+/// that aggregate). A bare `.evt` event listener — and every listener under
+/// the workers topology (the Workflows edge does not raise them yet) — is a
+/// named refusal: the case would otherwise wait forever on a signal nothing
+/// sends. A case whose graph carries external on-parts but no table predates
+/// the mirror.
+async fn plan_listeners(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    body: &BodyRenderContext,
+    ddd_models: &[codegraph_core::types::DddModelGraph],
+    case: &CaseNode,
+    plan: &mut CaseEventPlan,
+) -> Result<(), GraphError> {
+    for refusal in listener_refusals(case, body.workers_topology) {
+        plan.refusals.push(refusal);
+    }
+    if body.workers_topology {
+        return Ok(());
+    }
+    for listener in &case.listeners {
+        let refuse = |why: &str| listener_refusal(case, listener, why);
+        let item = match &listener.trigger {
+            CaseListenerTriggerNode::DomainEvent { item, .. }
+            | CaseListenerTriggerNode::Transition { item, .. } => item,
+            // Refused by `listener_refusals`.
+            CaseListenerTriggerNode::Event { .. } => continue,
+        };
+        let Some(trigger) = plan.triggers.iter().find(|trigger| {
+            trigger
+                .items
+                .iter()
+                .any(|held| held.case == case.name && &held.item == item)
+        }) else {
+            plan.refusals.push(refuse(&format!(
+                "whose case-file item `{item}` holds no generated entity by identity — the \
+                 runtime cannot find the instances to raise it on"
+            )));
+            continue;
+        };
+        let aggregate = trigger.aggregate.clone();
+        let signal = match &listener.trigger {
+            CaseListenerTriggerNode::DomainEvent {
+                event, operations, ..
+            } => {
+                let mut reasons = Vec::new();
+                for operation in operations {
+                    if let Err(reason) =
+                        signalling_route(db, config, body, ddd_models, operation, &aggregate)
+                            .await?
+                    {
+                        reasons.push(reason);
+                    }
+                }
+                if !reasons.is_empty() {
+                    plan.refusals
+                        .push(refuse(&format!("cannot be raised: {}", reasons.join("; "))));
+                    continue;
+                }
+                ListenerSignal::DomainEvent {
+                    event: event.clone(),
+                    operations: operations.clone(),
+                }
+            }
+            CaseListenerTriggerNode::Transition {
+                trigger: name,
+                machine,
+                to,
+                ..
+            } => {
+                if !trigger
+                    .features
+                    .iter()
+                    .any(|(_, feature)| feature == machine)
+                {
+                    plan.refusals.push(refuse(&format!(
+                        "watches the machine field `{machine}`, which is not a stored column of \
+                         `{aggregate}`"
+                    )));
+                    continue;
+                }
+                let from = transition_sources(case, item, name);
+                if let Some(other) = shared_edge(ddd_models, &aggregate, machine, name, &from, to) {
+                    plan.refusals.push(refuse(&format!(
+                        "cannot be raised: the machine's `{other}` trigger moves `{machine}` \
+                         along the same edge, and a state change alone cannot tell the two \
+                         apart"
+                    )));
+                    continue;
+                }
+                ListenerSignal::Transition {
+                    field: machine.clone(),
+                    from,
+                    to: to.clone(),
+                }
+            }
+            CaseListenerTriggerNode::Event { .. } => continue,
+        };
+        let planned = PlannedListener {
+            case: case.name.clone(),
+            listener: listener.listener.clone(),
+            item: item.clone(),
+            aggregate,
+            signal,
+        };
+        if !plan.listeners.contains(&planned) {
+            plan.listeners.push(planned);
+        }
+    }
+    Ok(())
+}
+
+/// The source states of the case's `<item>.<trigger>` transition on-parts
+/// (union, declaration order) — the listener raises only on a move out of
+/// one of them.
+fn transition_sources(case: &CaseNode, item: &str, trigger: &str) -> Vec<String> {
+    let mut sources: Vec<String> = Vec::new();
+    for part in case
+        .plan_items
+        .iter()
+        .flat_map(|plan_item| plan_item.entry.iter().chain(&plan_item.exit))
+        .flat_map(|criterion| &criterion.on_parts)
+    {
+        if let CaseOnPartNode::Transition {
+            item: watched,
+            trigger: name,
+            from,
+            ..
+        } = part
+            && watched == item
+            && name == trigger
+        {
+            for state in from {
+                if !sources.contains(state) {
+                    sources.push(state.clone());
+                }
+            }
+        }
+    }
+    sources
+}
+
+/// Another trigger of the aggregate's `field` machine whose edge the
+/// listener's transition shares (a source in `from` — any when empty — and
+/// the same target): the transition signal names states, not triggers.
+fn shared_edge(
+    ddd_models: &[codegraph_core::types::DddModelGraph],
+    aggregate: &str,
+    field: &str,
+    trigger: &str,
+    from: &[String],
+    to: &str,
+) -> Option<String> {
+    ddd_models
+        .iter()
+        .flat_map(|model| &model.designs)
+        .filter(|design| design.resolved_title.as_deref() == Some(aggregate))
+        .filter_map(|design| design.machine_json.as_ref())
+        .filter(|machine| machine.get("field").and_then(serde_json::Value::as_str) == Some(field))
+        .flat_map(|machine| {
+            machine
+                .get("transitions")
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .find_map(|transition| {
+            let other = transition
+                .get("trigger")
+                .and_then(serde_json::Value::as_str)?;
+            let source = transition.get("from").and_then(serde_json::Value::as_str)?;
+            let target = transition.get("to").and_then(serde_json::Value::as_str)?;
+            (other != trigger
+                && target == to
+                && (from.is_empty() || from.iter().any(|state| state == source)))
+            .then(|| other.to_string())
+        })
+}
+
+/// The graph-free listener refusals — the run path's and doctor's (which
+/// holds no entity schemas, so the route checks are run-path-only): a stale
+/// graph with external on-parts and no listener table, every listener under
+/// the workers topology, and every listener kind the in-host runtime does
+/// not raise (a bare `.evt` event).
+pub fn listener_refusals(case: &CaseNode, workers_topology: bool) -> Vec<String> {
     let external = !case.subscriptions.is_empty()
         || case
             .plan_items
@@ -337,25 +577,189 @@ fn plan_listeners(case: &CaseNode, refusals: &mut Vec<String>) {
             });
     if case.listeners.is_empty() {
         if external {
-            refusals.push(format!(
+            return vec![format!(
                 "case `{}` watches external signals (a `.evt` subscription or a domain event), \
                  but its graph carries no host-raised listener table — the graph predates \
                  graph format 25; re-ingest it",
                 case.name
-            ));
+            )];
         }
-        return;
+        return Vec::new();
     }
-    for listener in &case.listeners {
-        refusals.push(format!(
-            "case `{}`: listener `{}` stands for {} — a host-raised listener \
-             (phero-backend-cmmn `external_listeners`) the generated case runtime does not \
-             raise yet, so the case would wait on it forever",
-            case.name,
-            listener.listener,
-            describe_trigger(&listener.trigger)
-        ));
+    case.listeners
+        .iter()
+        .filter_map(|listener| {
+            if workers_topology {
+                return Some(listener_refusal(
+                    case,
+                    listener,
+                    "the Cloudflare Workflows case backend does not raise yet",
+                ));
+            }
+            matches!(listener.trigger, CaseListenerTriggerNode::Event { .. }).then(|| {
+                listener_refusal(
+                    case,
+                    listener,
+                    "the generated case runtime does not raise yet: the in-host events plane \
+                     delivers `.evt` events only to the consumers its subscriptions declare \
+                     (it raises domain-event and machine-transition listeners only)",
+                )
+            })
+        })
+        .collect()
+}
+
+fn listener_refusal(
+    case: &CaseNode,
+    listener: &codegraph_core::types::CaseListenerNode,
+    why: &str,
+) -> String {
+    format!(
+        "case `{}`: listener `{}` stands for {} — a host-raised listener \
+         (phero-backend-cmmn `external_listeners`) {why}, so the case would wait on it forever",
+        case.name,
+        listener.listener,
+        describe_trigger(&listener.trigger)
+    )
+}
+
+/// Whether `operation` (`<Service>.<operation>`) routes on `aggregate`,
+/// addressed by its record id — the handler that sends the domain-event
+/// signal names the record it acted on.
+async fn signalling_route(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    body: &BodyRenderContext,
+    ddd_models: &[codegraph_core::types::DddModelGraph],
+    operation: &str,
+    aggregate: &str,
+) -> Result<Result<(), String>, GraphError> {
+    use super::executor::{RouteAddressing, find_operation, route_addressing};
+    let Some((service, op_name)) = operation.rsplit_once('.') else {
+        return Ok(Err(format!("`{operation}` names no service operation")));
+    };
+    let Some((model, service, op)) = find_operation(ddd_models, service, "", op_name) else {
+        return Ok(Err(format!(
+            "`{operation}` is not a service operation of the design (a child-scoped \
+             operation of the root is a recorded follow-up)"
+        )));
+    };
+    if op.is_protected {
+        return Ok(Err(format!(
+            "`{operation}` is `protected` — it emits no route"
+        )));
     }
+    let type_suffix = &config.defaults.type_suffix;
+    let Some(title) = crate::ddd::service_ops::bind_entity(model, op, db, type_suffix).await else {
+        return Ok(Err(format!("`{operation}` binds no entity")));
+    };
+    if title != aggregate {
+        return Ok(Err(format!(
+            "`{operation}` acts on `{title}`, not on `{aggregate}`"
+        )));
+    }
+    let Some(domain) = db
+        .get_schema(&title)
+        .await?
+        .and_then(|schema| schema.domain)
+    else {
+        return Ok(Err(format!(
+            "`{operation}` binds `{title}`, which belongs to no domain"
+        )));
+    };
+    let routes = match routes_for_entity(db, config, &domain, &title, body).await {
+        Ok(routes) => routes,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let Some(route) = routes
+        .iter()
+        .find(|route| route.service == service.name && route.op_name == op.name)
+    else {
+        return Ok(Err(format!(
+            "`{operation}` emits no action route on `{title}`"
+        )));
+    };
+    Ok(match route_addressing(route) {
+        RouteAddressing::Item if route.record_load => Ok(()),
+        RouteAddressing::Refused(reason) => Err(format!("`{operation}` {reason}")),
+        _ => Err(format!(
+            "`{operation}` is not addressed by a `{title}` record id, so its signal could not \
+             name the aggregate"
+        )),
+    })
+}
+
+/// `(machine feature, column)` of every machine field of `title` a
+/// host-raised transition listener watches (pherolang#452) — the command
+/// generator's read: the update transaction captures each before the write
+/// and signals a move after it.
+pub async fn transition_fields_for(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    title: &str,
+) -> Result<Vec<(String, String)>, GraphError> {
+    let models = db.get_case_models().await?;
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for model in &models {
+        for case in &model.cases {
+            let mut plan = CaseEventPlan::default();
+            plan_triggers(db, case, &config.defaults.type_suffix, &mut plan).await?;
+            for listener in &case.listeners {
+                let CaseListenerTriggerNode::Transition { item, machine, .. } = &listener.trigger
+                else {
+                    continue;
+                };
+                let Some(trigger) = plan.triggers.iter().find(|trigger| {
+                    trigger.aggregate == title
+                        && trigger
+                            .items
+                            .iter()
+                            .any(|held| held.case == case.name && &held.item == item)
+                }) else {
+                    continue;
+                };
+                if let Some((column, feature)) = trigger
+                    .features
+                    .iter()
+                    .find(|(_, feature)| feature == machine)
+                {
+                    let pair = (feature.clone(), column.clone());
+                    if !fields.contains(&pair) {
+                        fields.push(pair);
+                    }
+                }
+            }
+        }
+    }
+    Ok(fields)
+}
+
+/// The domain-event signals the handler of `Service.operation` sends
+/// after it succeeded: `(event)` per in-host listener whose emitting
+/// operations name it (the handler generator's read; the validation pass
+/// already refused every listener it cannot raise).
+pub async fn signalled_events(
+    db: &dyn GraphQuerier,
+    service: &str,
+    operation: &str,
+) -> Result<Vec<String>, GraphError> {
+    let key = format!("{service}.{operation}");
+    let mut events: Vec<String> = Vec::new();
+    for model in db.get_case_models().await? {
+        for case in &model.cases {
+            for listener in &case.listeners {
+                if let CaseListenerTriggerNode::DomainEvent {
+                    event, operations, ..
+                } = &listener.trigger
+                    && operations.contains(&key)
+                    && !events.contains(event)
+                {
+                    events.push(event.clone());
+                }
+            }
+        }
+    }
+    Ok(events)
 }
 
 /// One line naming what a listener watches.
@@ -544,6 +948,7 @@ pub fn case_events_module(
                 })
                 .collect::<Vec<_>>(),
             "starts": plan.starts,
+            "listeners": plan.listeners,
             "cloudevents": cloudevents,
             "events_queue": CASE_EVENTS_QUEUE,
             "dlq": CASE_EVENTS_DLQ,
@@ -608,6 +1013,112 @@ pub fn case_events_migration(
         }),
     )
     .map(Some)
+}
+
+/// Wrap a service op's pre-rendered execution block so a SUCCEEDED call
+/// sends the domain-event signal of every listened event (pherolang#452):
+/// the block runs inside an `async` block (its early `return`s and `?`s end
+/// the block, not the handler), and the signal is sent only when the
+/// response is a success.
+pub fn wrap_with_signals(
+    block: &str,
+    aggregate: &str,
+    id_param: &str,
+    operation: &str,
+    events: &[String],
+) -> String {
+    let literal = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut out = String::from(
+        "    // Host-raised case listeners (pherolang#452): a case listens for this\n\
+         \x20   // operation's domain event, so a SUCCEEDED call signals it.\n\
+         \x20   let case_signal_state = state.clone();\n\
+         \x20   let case_signal_tenant = api_key_info.organization_id;\n",
+    );
+    out.push_str(&format!("    let case_signal_id = {id_param};\n"));
+    out.push_str("    let outcome: Result<axum::response::Response, AppError> = async {\n");
+    out.push_str(block.trim_end());
+    out.push_str("\n    }\n    .await;\n");
+    out.push_str(
+        "    if outcome.as_ref().is_ok_and(|response| response.status().is_success()) {\n",
+    );
+    for event in events {
+        out.push_str(&format!(
+            "        crate::cases::events::signal_domain_event(\n\
+             \x20           &case_signal_state,\n\
+             \x20           \"{}\",\n\
+             \x20           case_signal_id,\n\
+             \x20           case_signal_tenant,\n\
+             \x20           \"{}\",\n\
+             \x20           \"{}\",\n\
+             \x20       )\n\
+             \x20       .await;\n",
+            literal(aggregate),
+            literal(event),
+            literal(operation)
+        ));
+    }
+    out.push_str("    }\n    outcome");
+    out
+}
+
+/// The pre-rendered pre-write capture of a watched machine field (SeaORM,
+/// pherolang#452): inside the update transaction, BEFORE the write, the
+/// field's current value — the transition signal's `from`.
+pub fn render_transition_capture(aggregate: &str, fields: &[(String, String)]) -> String {
+    let literal = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut out = String::from(
+        "        // Host-raised transition listeners (pherolang#452): the watched\n\
+         \x20       // machine field(s) BEFORE the write — a transition signal names its\n\
+         \x20       // source state.\n",
+    );
+    for (index, (feature, _)) in fields.iter().enumerate() {
+        out.push_str(&format!(
+            "        let case_transition_from_{index}: Option<String> = sea_orm::ConnectionTrait::query_one_raw(\n\
+             \x20           &tx,\n\
+             \x20           sea_orm::Statement::from_string(\n\
+             \x20               sea_orm::DatabaseBackend::Postgres,\n\
+             \x20               crate::cases::events::machine_state_sql(\"{}\", \"{}\", id),\n\
+             \x20           ),\n\
+             \x20       )\n\
+             \x20       .await?\n\
+             \x20       .and_then(|row| row.try_get::<Option<String>>(\"\", \"value\").ok().flatten());\n",
+            literal(aggregate),
+            literal(feature)
+        ));
+    }
+    out
+}
+
+/// The pre-rendered post-write transition signal (SeaORM, pherolang#452):
+/// inside the update transaction, AFTER the write, a signal for each watched
+/// machine field whose value moved — sent by the statement itself, so an
+/// unchanged field sends nothing.
+pub fn render_transition_signal(aggregate: &str, fields: &[(String, String)]) -> String {
+    let literal = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut out = String::new();
+    for (index, (feature, _)) in fields.iter().enumerate() {
+        out.push_str(&format!(
+            "        // Host-raised transition listener (pherolang#452): signal a move of\n\
+             \x20       // `{feature}` — in THIS transaction (the outbox).\n\
+             \x20       sea_orm::ConnectionTrait::execute_raw(\n\
+             \x20           &tx,\n\
+             \x20           sea_orm::Statement::from_string(\n\
+             \x20               sea_orm::DatabaseBackend::Postgres,\n\
+             \x20               crate::cases::events::aggregate_transition_sql(\n\
+             \x20                   \"{}\",\n\
+             \x20                   \"{}\",\n\
+             \x20                   id,\n\
+             \x20                   organization_id,\n\
+             \x20                   case_transition_from_{index}.as_deref(),\n\
+             \x20               ),\n\
+             \x20           ),\n\
+             \x20       )\n\
+             \x20       .await?;\n",
+            literal(aggregate),
+            literal(feature)
+        ));
+    }
+    out
 }
 
 /// The pre-rendered command-plane trigger block (SeaORM): inside the update
@@ -778,7 +1289,9 @@ mod tests {
             "[domains.desk]\nlabel = \"Desk\"\nschema_dir = \"desk\"\npostgres_schema = \"desk\"\n",
         )
         .unwrap();
-        plan_case_events(&engine, &config).await.unwrap()
+        plan_case_events(&engine, &config, &BodyRenderContext::default())
+            .await
+            .unwrap()
     }
 
     fn transition(sole_entry: bool) -> CaseOnPartNode {
@@ -858,7 +1371,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_mirrored_listener_is_a_named_refusal() {
+    async fn every_unraisable_listener_is_a_named_refusal() {
         let mut desk = case(
             Vec::new(),
             vec![CaseSubscriptionNode {
@@ -886,8 +1399,76 @@ mod tests {
         assert_eq!(plan.refusals.len(), 2, "{:?}", plan.refusals);
         assert!(plan.refusals[0].contains("listener `on_event_TicketRaised`"));
         assert!(plan.refusals[0].contains("the `.evt` event `TicketRaised`"));
+        assert!(plan.refusals[0].contains("machine-transition listeners only"));
+        // A domain-event listener whose item holds no generated entity by
+        // identity (this case file has no design): no instance to raise on.
         assert!(plan.refusals[1].contains("listener `on_domain_event_ticket_RefundRequested`"));
         assert!(plan.refusals[1].contains("TicketService.raiseRefund"));
+        assert!(plan.refusals[1].contains("holds no generated entity by identity"));
+        assert!(plan.listeners.is_empty());
+    }
+
+    /// The graph-free half (doctor's): in-host the runtime raises
+    /// domain-event and transition listeners and refuses a bare `.evt`
+    /// event; the Workflows edge refuses every listener.
+    #[test]
+    fn listener_refusals_follow_the_kind_and_the_topology() {
+        let mut desk = case(Vec::new(), Vec::new());
+        desk.listeners = vec![
+            CaseListenerNode {
+                listener: "on_transition_ticket_resolve".to_string(),
+                trigger: CaseListenerTriggerNode::Transition {
+                    item: "ticket".to_string(),
+                    trigger: "resolve".to_string(),
+                    machine: "state".to_string(),
+                    to: "Resolved".to_string(),
+                },
+            },
+            CaseListenerNode {
+                listener: "on_domain_event_ticket_RefundRequested".to_string(),
+                trigger: CaseListenerTriggerNode::DomainEvent {
+                    item: "ticket".to_string(),
+                    event: "RefundRequested".to_string(),
+                    operations: vec!["TicketService.raiseRefund".to_string()],
+                },
+            },
+        ];
+        desk.listeners.push(CaseListenerNode {
+            listener: "on_event_TicketRaised".to_string(),
+            trigger: CaseListenerTriggerNode::Event {
+                name: "TicketRaised".to_string(),
+            },
+        });
+        let in_host = listener_refusals(&desk, false);
+        assert_eq!(in_host.len(), 1, "{in_host:?}");
+        assert!(in_host[0].contains("listener `on_event_TicketRaised`"));
+        let edge = listener_refusals(&desk, true);
+        assert_eq!(edge.len(), 3, "{edge:?}");
+        assert!(
+            edge.iter()
+                .all(|refusal| refusal.contains("Cloudflare Workflows"))
+        );
+    }
+
+    #[test]
+    fn a_signal_wraps_the_block_and_fires_only_on_success() {
+        let wrapped = wrap_with_signals(
+            "    let x = 1;\n    Ok(x.into_response())\n",
+            "Ticket",
+            "id",
+            "TicketService.raiseRefund",
+            &["RefundRequested".to_string()],
+        );
+        let block = wrapped
+            .find("async {\n    let x = 1;")
+            .expect("the block runs in async");
+        let success = wrapped
+            .find("is_ok_and(|response| response.status().is_success())")
+            .unwrap();
+        let signal = wrapped.find("signal_domain_event(").unwrap();
+        assert!(block < success && success < signal, "{wrapped}");
+        assert!(wrapped.contains("let case_signal_id = id;"));
+        assert!(wrapped.ends_with("    }\n    outcome"));
     }
 
     #[test]

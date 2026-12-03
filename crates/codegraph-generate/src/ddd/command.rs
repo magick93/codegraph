@@ -45,6 +45,9 @@ pub struct CommandContext {
     /// holds this aggregate by identity — byte-identical.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_trigger: Option<String>,
+    /// The pre-write capture of the machine field(s) a host-raised
+    /// transition listener watches (pherolang#452), before `repo.update`.
+    pub case_transition_capture: Option<String>,
     /// The create transaction's case start block (issue #910): `Some` when a
     /// case starts on this aggregate's creation.
     pub case_start: Option<String>,
@@ -202,7 +205,7 @@ impl EntityGenerator for CommandGenerator {
         };
 
         let has_update = operations.contains(&"update".to_string());
-        let case_trigger =
+        let (case_trigger, case_transition_capture) =
             case_trigger_block(db, config, project, schema_title, &domain, has_update).await?;
         let case_start = case_start_block(db, config, project, schema_title, &domain).await?;
 
@@ -222,6 +225,7 @@ impl EntityGenerator for CommandGenerator {
             operations,
             producer,
             case_trigger,
+            case_transition_capture,
             case_start,
         };
 
@@ -252,19 +256,22 @@ async fn case_trigger_block(
     schema_title: &str,
     domain: &str,
     has_update: bool,
-) -> Result<Option<String>> {
+) -> Result<(Option<String>, Option<String>)> {
     if !has_update {
-        return Ok(None);
+        return Ok((None, None));
     }
     let Some(trigger) = crate::cases::trigger_for_entity(db, config, schema_title).await? else {
-        return Ok(None);
+        return Ok((None, None));
     };
     if project.deployment.deployment_topology == crate::profile::DeploymentTopology::Workers {
-        return Ok(Some(crate::cases::events::render_worker_trigger_block(
-            &trigger.aggregate,
-            domain,
-            false,
-        )));
+        return Ok((
+            Some(crate::cases::events::render_worker_trigger_block(
+                &trigger.aggregate,
+                domain,
+                false,
+            )),
+            None,
+        ));
     }
     if project.database.persistence_provider == crate::profile::PersistenceProvider::Cornucopia {
         eprintln!(
@@ -279,11 +286,27 @@ async fn case_trigger_block(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        return Ok(None);
+        return Ok((None, None));
     }
-    Ok(Some(crate::cases::events::render_trigger_block(
+    // Host-raised transition listeners (pherolang#452): capture the
+    // watched machine field(s) before the write, signal a move after it.
+    let fields =
+        crate::cases::events::transition_fields_for(db, config, &trigger.aggregate).await?;
+    let mut block = crate::cases::events::render_trigger_block(&trigger.aggregate);
+    if fields.is_empty() {
+        return Ok((Some(block), None));
+    }
+    block.push_str(&crate::cases::events::render_transition_signal(
         &trigger.aggregate,
-    )))
+        &fields,
+    ));
+    Ok((
+        Some(block),
+        Some(crate::cases::events::render_transition_capture(
+            &trigger.aggregate,
+            &fields,
+        )),
+    ))
 }
 
 /// The create transaction's case start block (issue #910) — same gating as

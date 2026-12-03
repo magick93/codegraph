@@ -134,6 +134,67 @@ fn start_as_system(
     }
 }
 
+/// Raise `listener` on the target instance as the System principal
+/// (pherolang#452): the instance's PINNED definition must carry the
+/// listener (an older version without it raises nothing), the Cedar case
+/// gate admits `raise_listener` on it FIRST, and the `UserEvent` applies in
+/// ONE save carrying the delivery's ledger row. `Ok(false)` = the listener
+/// is not waiting (already raised, or its stage not entered) — nothing
+/// changes.
+fn raise_as_system(
+    pool: &Arc<super::pool::CasePool>,
+    engines: &BTreeMap<(&'static str, &'static str), CaseEngine>,
+    buffer: &Arc<super::executor::DispatchBuffer>,
+    change: &AggregateChange,
+    target: &Target,
+    listener: &Listener,
+    consumption: CaseConsumption,
+) -> Result<bool, ApplyError> {
+    let pinned = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id)
+        .pinned_version(&CaseId::new(target.instance.to_string()))
+        .map_err(|error| ApplyError::Failed(error.to_string()))?;
+    let definition = super::pinned_definition(&target.case, pinned.as_deref())
+        .map_err(|error| ApplyError::Denied(error.to_string()))?;
+    let engine = engines
+        .get(&(definition.name, definition.version))
+        .ok_or_else(|| ApplyError::Failed(format!("case `{}` is not embedded", target.case)))?;
+    let repository = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id)
+        .with_dispatch_buffer(Arc::clone(buffer))
+        .with_consumption(consumption)
+        .with_stamp(super::store::CaseStamp {
+            actor: format!("system:event:{}", change.aggregate),
+            action: "raise_listener".to_string(),
+            claim_guard: None,
+            launcher: None,
+        });
+    let case_id = CaseId::new(target.instance.to_string());
+    let stored = cmmn_engine::CaseRepository::load(&repository, &case_id)
+        .map_err(|error| ApplyError::Failed(error.to_string()))?
+        .ok_or_else(|| ApplyError::Failed(format!("case instance {} vanished", target.instance)))?;
+    let Some(instance) = stored
+        .plan_items
+        .values()
+        .find(|item| {
+            item.definition_id.0 == listener.listener
+                && item.state() == cmmn_core::runtime::PlanItemState::Available
+        })
+        .map(|item| item.id.clone())
+    else {
+        return Ok(false);
+    };
+    super::authz::authorize_system(
+        super::authz::SystemAction::RaiseListener,
+        definition.surface,
+        listener.listener,
+    )
+    .map_err(ApplyError::Denied)?;
+    let service = CaseService::new(engine.clone(), Arc::new(repository));
+    service
+        .apply_case(&case_id, CaseAction::UserEvent(instance), Utc::now())
+        .map_err(|error| ApplyError::Failed(error.to_string()))?;
+    Ok(true)
+}
+
 /// Why [`apply_as_system`] did not apply.
 enum ApplyError {
     /// The Cedar case gate denied the System principal: permanent.

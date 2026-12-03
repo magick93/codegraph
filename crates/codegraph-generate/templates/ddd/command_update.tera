@@ -53,7 +53,7 @@
 
         {% endif %}
 
-{% if producer %}{{ producer.pre_read }}{% endif %}        self.repo.update(&tx, id, cmd).await
+{% if producer %}{{ producer.pre_read }}{% endif %}{% if case_transition_capture %}{{ case_transition_capture }}{% endif %}        self.repo.update(&tx, id, cmd).await
             .map_err(|e| {
                 let message = e.to_string();
                 if message == "Entity not found or already deleted" || message == "not found" {

@@ -11,6 +11,8 @@ pub enum SystemAction {
     TimerFired,
     /// Start a case on its aggregate's creation (issue #910).
     StartCase,
+    /// Raise a host-raised listener on its domain event (pherolang#452).
+    RaiseListener,
 }
 
 impl SystemAction {
@@ -22,13 +24,15 @@ impl SystemAction {
             SystemAction::CaseFileUpdate => "case_file_update",
             SystemAction::TimerFired => "timer_fired",
             SystemAction::StartCase => "start_case",
+            SystemAction::RaiseListener => "raise_listener",
         }
     }
 }
 
 /// May the case plane's System principal (no acting session) do `action`
 /// on `target` of `case` (a task for invoke/settle, a case-file item for
-/// case_file_update, a timer event listener for timer_fired)? Only the enumerated permits in `case_policies.cedar`
+/// case_file_update, a timer event listener for timer_fired, a host-raised
+/// listener for raise_listener)? Only the enumerated permits in `case_policies.cedar`
 /// admit; everything else is Cedar's default deny, named. Enforced today
 /// at the dispatcher (`invoke` before a launcher-less call, `settle` before
 /// a launcher-less completion); `CaseFileUpdate` is the seam the

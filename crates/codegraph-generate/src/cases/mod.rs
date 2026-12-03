@@ -336,7 +336,13 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             // Lifecycle + events (issue #934, the edge leg of #876): the
             // union over the deployed versions, the in-host rule.
             let union = versions::versioned_models(&db.get_case_models().await?, &versions, false);
-            let events = events::plan_case_events_for(db, config, &union).await?;
+            let events = events::plan_case_events_for(
+                db,
+                config,
+                &crate::ddd::service_ops::BodyRenderContext::from_project(project),
+                &union,
+            )
+            .await?;
             if let Some(refusal) = events.refusals.first() {
                 return Err(Error::Config(format!("case events: {refusal}")));
             }
@@ -388,7 +394,13 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         }
         // Lifecycle + events (issue #876): aggregate triggers and the
         // case/milestone emissions — the union over the deployed versions.
-        let events = events::plan_case_events_for(db, config, &union).await?;
+        let events = events::plan_case_events_for(
+            db,
+            config,
+            &crate::ddd::service_ops::BodyRenderContext::from_project(project),
+            &union,
+        )
+        .await?;
         if let Some(refusal) = events.refusals.first() {
             return Err(Error::Config(format!("case events: {refusal}")));
         }
@@ -451,6 +463,25 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         cedar_plan.system_timers = case_timers
             .iter()
             .map(|timer| (timer.case.clone(), timer.item.clone()))
+            .collect();
+        // The host-raised domain-event and transition listeners
+        // (pherolang#452): every
+        // deployed version's, under its surface key — the events plan
+        // refused every listener the runtime cannot raise.
+        cedar_plan.system_listeners = keyed
+            .iter()
+            .flat_map(|model| &model.cases)
+            .flat_map(|case| {
+                case.listeners
+                    .iter()
+                    .filter(|listener| {
+                        !matches!(
+                            listener.trigger,
+                            codegraph_core::types::CaseListenerTriggerNode::Event { .. }
+                        )
+                    })
+                    .map(|listener| (case.name.clone(), listener.listener.clone()))
+            })
             .collect();
         if let Some(refusal) = &cedar_plan.refusal {
             return Err(Error::Config(format!("case authorization: {refusal}")));

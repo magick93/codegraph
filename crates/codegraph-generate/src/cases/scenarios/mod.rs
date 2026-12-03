@@ -146,6 +146,10 @@ pub struct CaseScenarios {
     pub stages: Vec<String>,
     /// The emitted `&[&str]` constant naming them (unique per file).
     pub stages_const: String,
+    /// The case's host-raised `User` listeners (pherolang#452).
+    pub listeners: Vec<String>,
+    /// The emitted constant naming them (unique per file).
+    pub listeners_const: String,
     /// The derived tests.
     pub tests: Vec<ScenarioTest>,
     /// Scenarios the derivation could not build, with the reason.
@@ -167,6 +171,8 @@ pub fn case_scenarios(case: &str, definition_json: &str) -> Result<CaseScenarios
         case: case.to_string(),
         stages: definition.stages(),
         stages_const: format!("{}_STAGES", snake(case).to_uppercase()),
+        listeners: definition.user_listeners(),
+        listeners_const: format!("{}_LISTENERS", snake(case).to_uppercase()),
         tests: Vec::new(),
         skipped: Vec::new(),
     };
@@ -849,6 +855,7 @@ pub(crate) fn finalize(cases: &[CaseScenarios]) -> Vec<CaseScenarios> {
         .map(|case| {
             let mut case = case.clone();
             case.stages_const = unique(&case.stages_const, &mut consts);
+            case.listeners_const = unique(&case.listeners_const, &mut consts);
             case.skipped = case.skipped.iter().map(|reason| one_line(reason)).collect();
             for test in &mut case.tests {
                 test.name = unique(&test.name, &mut tests);

@@ -208,12 +208,16 @@ fn handle(
     let Some(trigger) = TRIGGERS.iter().find(|trigger| trigger.aggregate == change.aggregate) else {
         return Outcome::Permanent(format!("no case observes aggregate `{}`", change.aggregate));
     };
+    // A domain-event signal (pherolang#452): raise the listeners watching it.
+    if let Some(signal) = &change.signal {
+        return raise_listeners(pool, engines, buffer, delivery, &change, signal);
+    }
     // A created aggregate (issue #910): start every case that starts on it,
     // seeded with the re-read row. A new aggregate is held by no case yet.
     if change.created {
         return start_cases(pool, engines, buffer, &change, trigger);
     }
-    let targets = match targets(pool, &change, trigger) {
+    let targets = match targets(pool, &change, trigger.items) {
         Ok(targets) => targets,
         Err(error) => return Outcome::Transient(format!("target lookup: {error}")),
     };
@@ -285,7 +289,7 @@ fn handle(
     }
 }
 
-/// Start every case whose `start on <item>.create` names the created
+{% include "cases/events/raise.tera" %}/// Start every case whose `start on <item>.create` names the created
 /// aggregate (issue #910).
 fn start_cases(
     pool: &Arc<super::pool::CasePool>,
@@ -330,13 +334,13 @@ fn start_cases(
 fn targets(
     pool: &Arc<super::pool::CasePool>,
     change: &AggregateChange,
-    trigger: &AggregateTrigger,
+    items: &[TriggerItem],
 ) -> Result<Vec<Target>, RepoError> {
     let repository = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id);
     let id = change.id.to_string();
     repository.scoped(|tx| {
         let mut found = Vec::new();
-        for item in trigger.items {
+        for item in items {
             let rows = tx
                 .query(
                     "SELECT i.id FROM platform.case_file_item f \

@@ -3,7 +3,8 @@
 //! Postgres + pgmq.
 
 use case_events_plane::cases::events::{
-    aggregate_change_sql, aggregate_created_sql, start_instance_id, DLQ, EVENTS_QUEUE,
+    aggregate_change_sql, aggregate_created_sql, aggregate_transition_sql, machine_state_sql,
+    start_instance_id, CaseSignal, DLQ, EVENTS_QUEUE,
 };
 use case_events_plane::cases::{latest_definition, CaseRuntime};
 use cmmn_core::ids::{CaseFileItemId, CaseId};
@@ -181,6 +182,58 @@ async fn transition_milestone_outbox_replay() {
     let replayed = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
     assert_eq!(replayed.history().len(), history, "no history appended");
     assert_eq!(count(emissions), 1, "no second emission");
+
+    // (2b) The domain-event signal (pherolang#452): `raiseRefund`'s handler
+    // sends it once the operation succeeded (`signal_domain_event`); the
+    // consumer raises the host-raised listener and `RefundRaised` occurs.
+    // A redelivery raises nothing twice; the terminated case is untouched.
+    let signal = serde_json::json!({
+        "aggregate": "Ticket",
+        "id": ticket,
+        "tenant_id": org,
+        "signal": CaseSignal::DomainEvent {
+            event: "RefundRequested".to_string(),
+            operation: "TicketService.raiseRefund".to_string(),
+        },
+    });
+    let send_signal = || {
+        sync(|client| {
+            client
+                .execute("SELECT pgmq.send($1::text, $2::jsonb)", &[&EVENTS_QUEUE, &signal])
+                .expect("send the signal")
+        })
+    };
+    assert_ne!(milestone_state(&replayed, "RefundRaised").as_deref(), Some("Completed"));
+    send_signal();
+    let report = runtime.drain_case_events(32).await.expect("signal drain");
+    println!("signal drain: {report:?}");
+    assert_eq!((report.applied, report.deleted, report.failed), (1, 1, 0));
+    let raised = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
+    assert_eq!(milestone_state(&raised, "RefundRaised").as_deref(), Some("Completed"));
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM platform.event_consumption \
+              WHERE consumer = '{EVENTS_QUEUE}:{}:on_domain_event_ticket_RefundRequested'",
+            case_id.0
+        )),
+        1,
+        "the ledger row committed with the raise"
+    );
+    let raised_history = raised.history().len();
+    send_signal();
+    let report = runtime.drain_case_events(32).await.expect("signal replay drain");
+    println!("signal replay drain: {report:?}");
+    assert_eq!((report.applied, report.unchanged, report.deleted), (0, 1, 1));
+    assert_eq!(
+        runtime.load_case(org, case_id.clone()).await.unwrap().unwrap().history().len(),
+        raised_history,
+        "a raised listener is not raised again"
+    );
+    assert_eq!(
+        runtime.load_case(org, closed.clone()).await.unwrap().unwrap().history().len(),
+        closed_history,
+        "the terminated case is untouched"
+    );
 
     // (3) Out-of-order delivery: m1 (cents 200) is held back, m2 (cents
     // 300) applies, then m1 arrives late — its older version is skipped.
@@ -398,5 +451,65 @@ async fn creating_the_aggregate_starts_exactly_one_case() {
     assert_eq!(count(&started), 1, "a redelivery never starts a second case");
     // The pooled sync clients run their own runtime: drop them off the
     // async worker.
+    tokio::task::block_in_place(move || drop(runtime));
+}
+
+/// Pherolang#452: `ticket.claim` is a transition the case file cannot
+/// observe (a `reassign` self-loop also enters `InProgress`), so the case
+/// waits on the host-raised listener `on_transition_ticket_claim`. The
+/// update transaction captures the machine field before its write and runs
+/// the emitted transition statement after it: a real move raises the
+/// listener (`Claimed` occurs); a self-loop sends no signal at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transition_signal_raises_its_listener() {
+    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let url = std::env::var("CASE_EVENTS_DB_URL").expect("CASE_EVENTS_DB_URL");
+    let runtime = CaseRuntime::new(url).expect("definitions validate");
+    let org = Uuid::new_v4();
+    let ticket = Uuid::new_v4();
+    insert_ticket(org, ticket);
+    let case_id = start_holding(&runtime, org, ticket).await;
+    let signals = || {
+        count(&format!(
+            "SELECT count(*) FROM pgmq.q_{EVENTS_QUEUE} WHERE message ? 'signal'"
+        ))
+    };
+    // The command plane's update: capture, write, trigger, transition.
+    let transition = |set: &str| {
+        let from: Option<String> = sync(|client| {
+            client
+                .query_one(machine_state_sql("Ticket", "state", ticket).as_str(), &[])
+                .expect("capture")
+                .get(0)
+        });
+        as_tenant(
+            org,
+            &format!(
+                "UPDATE support.ticket SET {set}, updated_at = clock_timestamp() WHERE id = '{ticket}'; \
+                 {}; {};",
+                aggregate_change_sql("Ticket", ticket, org),
+                aggregate_transition_sql("Ticket", "state", ticket, org, from.as_deref())
+            ),
+        );
+    };
+    let before = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
+    assert_ne!(milestone_state(&before, "Claimed").as_deref(), Some("Completed"));
+
+    transition("state = 'InProgress'");
+    assert_eq!(signals(), 1, "the move is signalled");
+    let report = runtime.drain_case_events(32).await.expect("claim drain");
+    println!("claim drain: {report:?}");
+    assert_eq!((report.applied, report.deleted, report.failed), (2, 2, 0));
+    let claimed = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
+    assert_eq!(milestone_state(&claimed, "Claimed").as_deref(), Some("Completed"));
+
+    // The self-loop (`reassign`) leaves the field unchanged: no signal.
+    transition("state = 'InProgress', refund_cents = 7");
+    assert_eq!(signals(), 0, "an unchanged machine field sends no signal");
+    let report = runtime.drain_case_events(32).await.expect("reassign drain");
+    println!("reassign drain: {report:?}");
+    assert_eq!(report.deleted, 1);
+    assert_eq!(queued(), 0);
+    // The pool holds sync clients: drop them off the async worker.
     tokio::task::block_in_place(move || drop(runtime));
 }

@@ -280,7 +280,7 @@ pub fn case_decision_refusals(case_models: &[CaseModelGraph]) -> Vec<String> {
 
 /// The service a resolved `executeRef` names: the last segment of the
 /// qualified `<Application>.<module>.<Service>`, declared in `module`.
-fn find_operation<'a>(
+pub(crate) fn find_operation<'a>(
     models: &'a [DddModelGraph],
     service: &str,
     module: &str,
@@ -484,7 +484,7 @@ fn input_mappings(definition_json: &str, item: &str) -> Vec<(String, String, Opt
     out
 }
 
-enum RouteAddressing {
+pub(crate) enum RouteAddressing {
     Item,
     Collection,
     Refused(String),
@@ -496,7 +496,7 @@ enum RouteAddressing {
 /// id(s) the case file does not carry (the `{op}_exec` callable takes
 /// `parent_id` and, at depth 2, the grandparent id); a 501 seam would
 /// fault on every run, so it is refused rather than wired.
-fn route_addressing(route: &ServiceOpRoute) -> RouteAddressing {
+pub(crate) fn route_addressing(route: &ServiceOpRoute) -> RouteAddressing {
     if route.render_facts.nested_child {
         return RouteAddressing::Refused(
             "acts on an entity whose route nests under a parent — its callable needs the \

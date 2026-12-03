@@ -733,6 +733,25 @@ impl EntityGenerator for HandlerGenerator {
                 route.execution_block =
                     crate::ddd::service_ops::render::render_execution_block(route);
             }
+            // Host-raised case listeners (pherolang#452): an operation a
+            // case listens for signals its domain event once it succeeded.
+            if !project.is_workers_topology() {
+                for route in service_ops.iter_mut() {
+                    let events =
+                        crate::cases::events::signalled_events(db, &route.service, &route.op_name)
+                            .await
+                            .map_err(|e| crate::error::Error::Config(e.to_string()))?;
+                    if !events.is_empty() && route.record_load && !route.render_facts.nested_child {
+                        route.execution_block = crate::cases::events::wrap_with_signals(
+                            &route.execution_block,
+                            schema_title,
+                            &param_name,
+                            &format!("{}.{}", route.service, route.op_name),
+                            &events,
+                        );
+                    }
+                }
+            }
         }
 
         // Media deletion cleanup (issues #631 R7 + #884): monolith only
