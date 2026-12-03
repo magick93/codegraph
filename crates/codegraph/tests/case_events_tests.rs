@@ -472,6 +472,9 @@ async fn a_bare_event_on_part_is_a_named_error() {
         )
     })
     .await;
-    assert!(error.contains("listener `on_event_TicketRaised`"), "{error}");
+    assert!(
+        error.contains("listener `on_event_TicketRaised`"),
+        "{error}"
+    );
     assert!(error.contains("the `.evt` event `TicketRaised`"), "{error}");
 }
