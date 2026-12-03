@@ -3555,20 +3555,77 @@ with the case plane, its tables empty when nothing applies.
   events is a named run-path refusal (no pgmq). The internal queue names
   cannot collide with a domain or channel: the events plane only creates
   `events_*` queues.
-- **Host-raised listeners (pherolang#452), named until wired**: a bare
-  `.evt` event on-part, a machine-transition on-part the case file cannot
-  observe (not `soleEntry`) and a domain-event on-part now LOWER upstream to
-  generated `User` listeners (`on_event_<E>`, `on_transition_<item>_<t>`,
-  `on_domain_event_<item>_<E>`); `GenerateError::EventOnPart` /
-  `LifecycleOnPart` are gone. The ingest mirrors upstream's wiring table
+- **Host-raised listeners (pherolang#452)**: a bare `.evt` event on-part,
+  a machine-transition on-part the case file cannot observe (not
+  `soleEntry`) and a domain-event on-part LOWER upstream to generated `User`
+  listeners (`on_event_<E>`, `on_transition_<item>_<t>`,
+  `on_domain_event_<item>_<E>`). The ingest mirrors upstream's wiring table
   (`phero_backend_cmmn::external_listeners_owned`) verbatim onto
-  `CaseNode.listeners` (the one naming source). Until the generated runtime
-  raises them, `ValidationPass::check_case_events` (check `case_events`,
-  Error, BOTH topologies) refuses each listener by id and trigger
-  (`cases::events::plan_listeners`), and doctor prints the same text as
-  `FAIL case events — …`. A graph carrying external on-parts but no table
-  predates format 25 and is refused as stale. NOT expressible upstream at all (no IR on-part, so nothing to
-  refuse): a repository-SAVE on-part distinct from a case-file update.
+  `CaseNode.listeners`, the one naming source. A graph carrying external
+  on-parts but no table predates format 25 and is refused as stale.
+  - **What the in-host runtime raises.** Planned by
+    `cases::events::plan_listeners` into `PlannedListener`s and rendered as
+    `LISTENERS`. Every listener needs its case-file item to hold a generated
+    entity by identity (an observed `AggregateTrigger`).
+    - A **domain event**: every emitting operation (`<Service>.<op>`) must
+      route on that aggregate, addressed by its record id. The op's handler
+      wraps its execution block (`events::wrap_with_signals`, attached in the
+      handler post-pass) and, once the response is a success, sends
+      `CaseSignal::DomainEvent` on `case_runtime_events`
+      (`signal_domain_event`).
+    - A **machine transition**: its machine field must be a stored column of
+      the aggregate. The update transaction (`ddd/command_update.tera`)
+      captures the field BEFORE the write (`machine_state_sql`) and, after it,
+      sends `CaseSignal::Transition` only when the field moved
+      (`aggregate_transition_sql`).
+  - **The consumer** (`raise_listeners`) raises every listener the signal
+    matches. A transition matches on the field, its target and one of the
+    on-part's source states.
+    - It raises with `CaseAction::UserEvent` on every ACTIVE instance holding
+      the aggregate, as the System principal, behind an enumerated
+      `raise_listener` Cedar permit (`CaseCedarPlan.system_listeners`).
+    - The ledger row is keyed `(msg_id, case_runtime_events:<instance>:<listener>)`
+      and written in the same save, so a redelivery raises nothing twice.
+    - A listener not waiting (already raised, or its stage not entered)
+      changes nothing.
+  - **Still named refusals** (`ValidationPass::check_case_events`, check
+    `case_events`, Error; doctor prints the graph-free subset,
+    `events::listener_refusals`, as `FAIL case events — …`):
+    - A bare `.evt` event listener. The in-host events plane delivers `.evt`
+      events only to the consumers its subscriptions declare, and the
+      monolith drain does not spawn for `.evt`-only apps.
+    - Every listener under the workers topology (the Workflows edge).
+    - A domain event whose operation is protected, unbound, child-scoped,
+      collection-level or a 501 seam.
+    - A transition another trigger shares (same source, same target): the
+      signal names states, not triggers.
+  - **Recorded.**
+    - The domain-event signal is sent after the operation, outside its
+      transaction: a crash in between loses it. An in-transaction enqueue
+      for the writing arms is the follow-up.
+    - The transition capture is SeaORM-only, like the aggregate trigger; a
+      cornucopia monolith keeps the existing warning.
+  - NOT expressible upstream at all (no IR on-part, so nothing to refuse): a
+    repository-SAVE on-part distinct from a case-file update.
+  - **Fixtures.** `support.cmmn` / `support.case.json` are upstream's
+    verbatim again (the `RefundRaised` milestone). The Workflows edge tests
+    strip `RefundRaised` (`case_runtime_support::strip_refund_raised`).
+    `patch_support_for_transition_listener` adds a `reassign` self-loop and a
+    `Claimed` milestone on `ticket.claim`.
+  - **Gates.**
+    - `cargo test -p codegraph-generate --lib -- cases::`
+    - `--test case_events_tests` (domain-event and transition emission, the
+      shared-edge refusal)
+    - `--test case_workflows_tests` (the edge refusal)
+    - `--test case_runtime_compile_tests` (scenarios raise `User` listeners:
+      `ItemKind::UserListener`)
+    - `--test service_ops_compile_gate -- --ignored
+      generated_app_with_case_executors_compiles` (the handler wrapper and the
+      transition capture compile)
+    - `--test case_events_runtime_tests -- --ignored` (live: the signal
+      raises `RefundRaised` once; a real move raises `Claimed`; a self-loop
+      sends nothing)
+  - **Record.** `docs/tdd/452-case-listeners.tdd.md`.
 - **Case start on the aggregate's creation (issue #910, pherolang#463
   `start on <item>.create;`)**: read from each case's verbatim phero-ir
   `CaseDef` (`case_def_json`, no format bump) by

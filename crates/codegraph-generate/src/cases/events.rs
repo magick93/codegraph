@@ -600,8 +600,9 @@ pub fn listener_refusals(case: &CaseNode, workers_topology: bool) -> Vec<String>
                 listener_refusal(
                     case,
                     listener,
-                    "the generated case runtime does not raise yet (it raises domain-event \
-                     and machine-transition listeners only)",
+                    "the generated case runtime does not raise yet: the in-host events plane \
+                     delivers `.evt` events only to the consumers its subscriptions declare \
+                     (it raises domain-event and machine-transition listeners only)",
                 )
             })
         })
