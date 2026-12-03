@@ -1,6 +1,6 @@
 # Proposal 007: `cloudflare.workflows` hosts cases on `cloudflareWorkers`
 
-**Status:** draft, for yestechgroup/pherolang (Epic CM, CM5 #429).
+**Status:** **implemented upstream** — both asks shipped in pherolang fe7aa85 (#478: `cloudflare.workflows` alone supplies `durableState` + `timers`; #479: an external `postgres` database mapped to `cloudflare.hyperdrive` is admitted on `cloudflareWorkers`). codegraph consumes them at the ff6dd74 pin.
 
 **Consumer:** codegraph #917, which hosts `.cmmn` cases on Cloudflare Workflows.
 

@@ -26,9 +26,9 @@ use codegraph_core::types::{
     CASE_PLAN_ITEM_MILESTONE, CASE_PLAN_ITEM_SERVICE, CASE_PLAN_ITEM_STAGE, CASE_PLAN_ITEM_TASK,
     CASE_PLAN_ITEM_TIMER, CaseActorRefNode, CaseCapabilityRefNode, CaseCedarPolicyNode,
     CaseCriterionNode, CaseDecisionModelNode, CaseDecisionRefNode, CaseDecisionTableNode,
-    CaseDesignImportNode, CaseEventRefNode, CaseFileDesignNode, CaseFileItemNode, CaseModelGraph,
-    CaseNode, CaseOnPartNode, CaseOperationRefNode, CasePlanItemNode, CaseRoleNode,
-    CaseSubscriptionNode, fnv1a64_hex,
+    CaseDesignImportNode, CaseEventRefNode, CaseFileDesignNode, CaseFileItemNode, CaseListenerNode,
+    CaseListenerTriggerNode, CaseModelGraph, CaseNode, CaseOnPartNode, CaseOperationRefNode,
+    CasePlanItemNode, CaseRoleNode, CaseSubscriptionNode, fnv1a64_hex,
 };
 use phero_ir::cmmn::{CaseDef, Criterion, OnPart, PlanItemKind};
 use phero_ir::ddd::DddModel;
@@ -203,6 +203,10 @@ pub fn owned_case_graph(compiled: &DddCompiled) -> Result<Option<CaseModelGraph>
             reason: e.to_string(),
         })?;
     let mut graph = case_model_to_graph(compiled, model, &definitions)?;
+    attach_listeners(
+        &mut graph,
+        phero_backend_cmmn::external_listeners_owned(model),
+    );
     let (policies, refusal) = owned_case_cedar(compiled, domains);
     graph.cedar_policies = policies;
     graph.cedar_refusal = refusal;
@@ -421,6 +425,51 @@ fn decision_model_nodes(
     Ok(nodes)
 }
 
+/// Mirror the reference lowering's host wiring table (pherolang#452) onto
+/// each case — the listener ids are upstream's, never recomputed here.
+fn attach_listeners(
+    graph: &mut CaseModelGraph,
+    listeners: Vec<phero_backend_cmmn::ExternalListener>,
+) {
+    use phero_backend_cmmn::ExternalTrigger;
+    for listener in listeners {
+        let Some(case) = graph
+            .cases
+            .iter_mut()
+            .find(|case| case.name == listener.case)
+        else {
+            continue;
+        };
+        let trigger = match listener.trigger {
+            ExternalTrigger::Event { name } => CaseListenerTriggerNode::Event { name },
+            ExternalTrigger::Transition {
+                item,
+                trigger,
+                machine,
+                to,
+            } => CaseListenerTriggerNode::Transition {
+                item,
+                trigger,
+                machine,
+                to,
+            },
+            ExternalTrigger::DomainEvent {
+                item,
+                event,
+                operations,
+            } => CaseListenerTriggerNode::DomainEvent {
+                item,
+                event,
+                operations,
+            },
+        };
+        case.listeners.push(CaseListenerNode {
+            listener: listener.listener,
+            trigger,
+        });
+    }
+}
+
 fn case_node(
     case: &CaseDef,
     module: &str,
@@ -579,6 +628,7 @@ fn case_node(
         roles,
         case_file,
         plan_items,
+        listeners: Vec::new(),
         ordinal,
     })
 }

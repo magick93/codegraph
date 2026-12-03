@@ -51,12 +51,12 @@ pub const CLOUDFLARE_WORKERS: &str = "cloudflareWorkers";
 /// The deploy target keyword that emits `docker-compose.yml`.
 pub const DOCKER_COMPOSE: &str = "dockerCompose";
 
-/// The upstream CM5 edge mapping. The pinned pherolang compiler requires it
-/// for any case-owning module on `cloudflareWorkers` (its `durableState` and
-/// `timers` capability check). codegraph no longer hosts cases on Durable
-/// Objects (#917): the case backend is chosen by [`WORKFLOWS_MAPPING`], so a
-/// `.deploy` carries both until upstream accepts the Workflows mapping as
-/// providing those capabilities (`docs/proposals/007-cmmn-cloudflare-workflows.md`).
+/// The superseded CM5 edge mapping. codegraph no longer hosts cases on
+/// Durable Objects (#917): the case backend is chosen by
+/// [`WORKFLOWS_MAPPING`], which since pherolang fe7aa85 (#478) supplies the
+/// `durableState` + `timers` capabilities on its own — a `.deploy` no
+/// longer needs this mapping beside it. A profile that maps only this one is
+/// refused by name with a pointer to the Workflows mapping.
 pub const DURABLE_OBJECTS_MAPPING: &str = "cloudflare.durableObjects";
 
 /// The mapping resource that hosts cases at the edge on Cloudflare

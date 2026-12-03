@@ -911,6 +911,7 @@ mod tests {
                 roles: Vec::new(),
                 case_file: Vec::new(),
                 plan_items: vec![item],
+                listeners: vec![],
                 ordinal: 0,
             }],
             decision_models: Vec::new(),

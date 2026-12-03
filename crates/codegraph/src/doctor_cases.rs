@@ -21,6 +21,10 @@
 //! `FAIL case executor — …`. Service tasks bind to generated routes, which
 //! need the schema graph doctor does not hold: they stay run-path-only.
 //!
+//! The host-raised listeners a case's external triggers lower to
+//! (pherolang#452) ride it too: the run path's `case_event_refusals`, printed
+//! as `FAIL case events — …`.
+//!
 //! Presence-gated: silent unless a `.ddd` design owns a case.
 
 use std::path::PathBuf;
@@ -149,6 +153,15 @@ fn analyze(
             codegraph_generate::cases::executor::case_decision_refusals(&models)
                 .into_iter()
                 .map(|message| ("case executor", message)),
+        );
+        // The host-raised listeners (pherolang#452): the run path's
+        // `case_events` check refuses each until the runtime raises it.
+        refusals.extend(
+            codegraph_generate::cases::case_event_refusals(backend.querier(), &config)
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|message| ("case events", message)),
         );
         Ok(refusals)
     })

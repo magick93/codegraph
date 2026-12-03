@@ -275,20 +275,16 @@ impl ValidationPass {
         .collect()
     }
 
-    /// Case lifecycle + events (issue #876, epic #872 C4): the upstream gaps
-    /// the case plane refuses by NAME — a bare `.evt` event on-part (a case
-    /// subscription) and a lifecycle on-part beyond a state-observed machine
-    /// transition. The reference lowering already rejects both at ingest;
-    /// this covers a stale or hand-built graph. Monolith-only, like the
-    /// case plane.
+    /// Case lifecycle + events (issue #876, epic #872 C4; pherolang#452):
+    /// every host-raised listener the reference lowering generated for a
+    /// case's external triggers (a bare `.evt` on-part, an unobserved machine
+    /// transition, a domain event) is a named refusal until the runtime
+    /// raises it — on BOTH topologies (the edge does not raise them either).
     async fn check_case_events(
         db: &dyn GraphQuerier,
         config: &DomainConfig,
-        options: &ValidationOptions,
+        _options: &ValidationOptions,
     ) -> Vec<ValidationIssue> {
-        if options.workers_topology {
-            return Vec::new();
-        }
         let Ok(refusals) = codegraph_generate::cases::case_event_refusals(db, config).await else {
             return Vec::new();
         };

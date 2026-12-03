@@ -410,15 +410,40 @@ async fn workflows_mapping_case() {
         "{monolith}"
     );
 
-    // A Workflows-only edge: the pinned compiler's CM5 capability check
-    // refuses it (the upstream ask).
+    // A Workflows-only edge (pherolang#478): `cloudflare.workflows` alone
+    // supplies durable state + timers, so the compiler accepts it and the
+    // case is hosted on Workflows with no Durable Objects mapping at all.
     let only = workflows.replace("\n        api -> cloudflare.durableObjects", "");
     assert!(!only.contains("durableObjects"));
-    std::fs::write(root.path().join("support.deploy"), only).unwrap();
-    let error = run(root.path(), true)
+    std::fs::write(root.path().join("support.deploy"), &only).unwrap();
+    let preview = deployment_refusals_with(root.path(), true, postgres, true, true).await;
+    assert!(
+        preview.is_empty(),
+        "a Workflows-only edge hosts the case: {preview:?}"
+    );
+
+    // Postgres over Hyperdrive at the edge (pherolang#479): an external
+    // postgres database mapped to `cloudflare.hyperdrive` is admitted, and
+    // the projection store follows it.
+    let hyperdrive = only
+        .replace("        db.engine: d1\n", "        db.engine: postgres\n")
+        .replace(
+            "database -> cloudflare.d1",
+            "database -> cloudflare.hyperdrive",
+        );
+    std::fs::write(root.path().join("support.deploy"), &hyperdrive).unwrap();
+    let refusals = deployment_refusals_with(root.path(), true, postgres, true, false)
         .await
-        .expect_err("the pinned compiler refuses a Workflows-only edge");
-    assert!(error.contains("durableState"), "{error}");
+        .join("\n");
+    assert!(
+        refusals.contains("projection store `postgres`"),
+        "{refusals}"
+    );
+    let preview = deployment_refusals_with(root.path(), true, postgres, true, true).await;
+    assert!(
+        preview.is_empty(),
+        "postgres over Hyperdrive hosts the case: {preview:?}"
+    );
 }
 
 /// The case store follows the run's database setting when no `.deploy`
