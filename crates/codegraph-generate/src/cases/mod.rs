@@ -472,13 +472,15 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             .iter()
             .flat_map(|model| &model.cases)
             .flat_map(|case| {
-                case.listeners.iter().filter_map(|listener| {
-                    (!matches!(
-                        listener.trigger,
-                        codegraph_core::types::CaseListenerTriggerNode::Event { .. }
-                    ))
-                    .then(|| (case.name.clone(), listener.listener.clone()))
-                })
+                case.listeners
+                    .iter()
+                    .filter(|listener| {
+                        !matches!(
+                            listener.trigger,
+                            codegraph_core::types::CaseListenerTriggerNode::Event { .. }
+                        )
+                    })
+                    .map(|listener| (case.name.clone(), listener.listener.clone()))
             })
             .collect();
         if let Some(refusal) = &cedar_plan.refusal {
