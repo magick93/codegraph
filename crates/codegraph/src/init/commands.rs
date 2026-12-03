@@ -1504,8 +1504,9 @@ fn check_extension_points(
 /// role reaches warns with the run path's own sentence (crewbase#103).
 fn check_actor_files(
     actor_files: &[PathBuf],
-    rbac: Option<&codegraph_config::config::RbacConfig>,
+    config: Option<&codegraph_config::config::DomainConfig>,
 ) -> (usize, usize) {
+    let rbac = config.and_then(|config| config.rbac.as_ref());
     match crate::policy_sources::compile_actor_files(actor_files)
         .and_then(|sources| crate::policy_sources::merge_policy_sources(&sources))
     {
@@ -2210,11 +2211,7 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
     // Standalone actor policies (issue #236): an explicit file that does
     // not compile is a hard failure — the run path refuses it the same way.
     if !args.actor_files.is_empty() {
-        let rbac = domain_config
-            .as_ref()
-            .ok()
-            .and_then(|config| config.rbac.as_ref());
-        let (hard, soft) = check_actor_files(&args.actor_files, rbac);
+        let (hard, soft) = check_actor_files(&args.actor_files, domain_config.as_ref().ok());
         hard_failures += hard;
         soft_warnings += soft;
     }
