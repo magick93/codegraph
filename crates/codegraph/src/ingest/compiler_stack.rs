@@ -79,6 +79,9 @@ pub fn compile_rune(
 /// (the message leads with the Rune registry code).
 pub struct RuneWorkspace {
     pub resolution: Option<std::sync::Arc<phero_rune_resolve::Resolution>>,
+    /// The versioned wire artifact rendered from `resolution` (`Some`
+    /// exactly when it is) — the only serializable form of the model.
+    pub model: Option<phero_ir::rune::RuneModel>,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
 }
@@ -104,6 +107,7 @@ pub fn compile_rune_workspace(sources: &[(String, String)]) -> RuneWorkspace {
     }
     RuneWorkspace {
         resolution: compilation.resolution,
+        model: compilation.model,
         errors,
         warnings,
     }

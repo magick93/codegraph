@@ -77,33 +77,27 @@ fn rosetta_annotations() -> HashMap<String, serde_json::Value> {
 }
 
 /// JSON payload for one attribute's annotation surface (labels, rule
-/// references, doc references, `[metadata]`-style annotation refs).
-fn attribute_annotations_json(
-    attribute: &phero_rune_model::Attribute,
-) -> Option<serde_json::Value> {
+/// references, doc references, `[metadata]`-style annotation refs), in the
+/// Rune wire shape (`phero_ir::rune::Attribute`).
+fn attribute_annotations_json(attribute: &phero_ir::rune::Attribute) -> Option<serde_json::Value> {
+    use super::wire::to_value;
     let mut payload = serde_json::Map::new();
     if !attribute.annotations.is_empty() {
-        payload.insert(
-            "annotations".to_string(),
-            serde_json::to_value(&attribute.annotations).ok()?,
-        );
+        payload.insert("annotations".to_string(), to_value(&attribute.annotations));
     }
     if !attribute.labels.is_empty() {
-        payload.insert(
-            "labels".to_string(),
-            serde_json::to_value(&attribute.labels).ok()?,
-        );
+        payload.insert("labels".to_string(), to_value(&attribute.labels));
     }
     if !attribute.rule_references.is_empty() {
         payload.insert(
             "rule_references".to_string(),
-            serde_json::to_value(&attribute.rule_references).ok()?,
+            to_value(&attribute.rule_references),
         );
     }
     if !attribute.doc_references.is_empty() {
         payload.insert(
             "doc_references".to_string(),
-            serde_json::to_value(&attribute.doc_references).ok()?,
+            to_value(&attribute.doc_references),
         );
     }
     (!payload.is_empty()).then_some(serde_json::Value::Object(payload))
@@ -111,6 +105,7 @@ fn attribute_annotations_json(
 
 pub(super) fn data_schema_node(
     data: &phero_rune_model::Data,
+    wire: &phero_ir::rune::Data,
     domain: &str,
     schema_id: &str,
     namespace: &str,
@@ -134,17 +129,19 @@ pub(super) fn data_schema_node(
     if data.is_choice {
         custom_annotations.insert("rosetta_choice".to_string(), serde_json::Value::Bool(true));
     }
-    if !data.annotations.is_empty()
-        && let Ok(value) = serde_json::to_value(&data.annotations)
-    {
-        custom_annotations.insert("rosetta_annotations".to_string(), value);
+    if !wire.annotations.is_empty() {
+        custom_annotations.insert(
+            "rosetta_annotations".to_string(),
+            super::wire::to_value(&wire.annotations),
+        );
     }
-    if !data.doc_references.is_empty()
-        && let Ok(value) = serde_json::to_value(&data.doc_references)
-    {
-        custom_annotations.insert("rosetta_doc_references".to_string(), value);
+    if !wire.doc_references.is_empty() {
+        custom_annotations.insert(
+            "rosetta_doc_references".to_string(),
+            super::wire::to_value(&wire.doc_references),
+        );
     }
-    let attribute_annotations: serde_json::Map<String, serde_json::Value> = data
+    let attribute_annotations: serde_json::Map<String, serde_json::Value> = wire
         .attributes
         .iter()
         .filter_map(|attribute| {
@@ -164,7 +161,7 @@ pub(super) fn data_schema_node(
             .map(|condition| {
                 serde_json::json!({
                     "name": condition.name,
-                    "expression": condition.expression.to_json(),
+                    "expression": super::wire::expr_value(&condition.expression),
                 })
             })
             .collect();

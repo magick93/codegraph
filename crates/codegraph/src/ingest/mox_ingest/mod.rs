@@ -443,7 +443,7 @@ pub async fn ingest_mox_files(
         // their sibling pool, resolved relative to each `.mox` file. The
         // driver lowers the needed rosetta closure into the model as its own
         // packages, so the class bridge below carries them like any class.
-        sigil: crate::ingest::phero_imports::sigil_imports_for_mox(&scanned.sources)?,
+        rune: crate::ingest::phero_imports::rune_imports_for_mox(&scanned.sources)?,
     };
     let compilation = compile_files(&scanned.sources, &imports);
     for (path, diagnostic) in &compilation.diagnostics {
@@ -680,7 +680,7 @@ pub(crate) fn sigil_package_domains(
         .collect();
     let Some(importer) = sources
         .iter()
-        .find(|(_, text)| !crate::ingest::phero_imports::scan_sigil_imports(text).is_empty())
+        .find(|(_, text)| !crate::ingest::phero_imports::scan_rune_imports(text).is_empty())
         .and_then(|(_, text)| declared_package(text))
     else {
         return HashMap::new();

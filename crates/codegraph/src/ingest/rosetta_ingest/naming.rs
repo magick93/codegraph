@@ -69,10 +69,14 @@ fn attribute_to_function_input(attribute: &phero_rune_model::Attribute) -> Funct
 
 /// One sigil `Function` → a [`FunctionNode`]. Every expression (alias,
 /// operation, non-post condition, post-condition) persists as the
-/// canonical `Expr::to_json()` payload — the generation-time transpiler's
+/// wire `RuneExpr` JSON (`phero_ir::rune`, pherolang RN19) — the generation-time transpiler's
 /// input (issue #262/#263 embedding contract). `pub(crate)` so the
 /// doctor's function-lifecycle checks reuse the exact bridge conversion.
-pub(crate) fn function_node(function: &phero_rune_model::Function, domain: &str) -> FunctionNode {
+pub(crate) fn function_node(
+    function: &phero_rune_model::Function,
+    wire: &phero_ir::rune::Function,
+    domain: &str,
+) -> FunctionNode {
     let inputs: Vec<FunctionInput> = function
         .inputs
         .iter()
@@ -84,7 +88,7 @@ pub(crate) fn function_node(function: &phero_rune_model::Function, domain: &str)
         .iter()
         .map(|shortcut| FunctionAlias {
             name: shortcut.name.clone(),
-            expr_json: serde_json::to_string(&shortcut.expression.to_json()).unwrap_or_default(),
+            expr_json: super::wire::expr_json(&shortcut.expression),
         })
         .collect();
     let operations: Vec<FunctionOperation> = function
@@ -98,7 +102,7 @@ pub(crate) fn function_node(function: &phero_rune_model::Function, domain: &str)
                 .iter()
                 .map(|segment| segment.feature.clone())
                 .collect(),
-            expr_json: serde_json::to_string(&operation.expression.to_json()).unwrap_or_default(),
+            expr_json: super::wire::expr_json(&operation.expression),
         })
         .collect();
     let post_conditions: Vec<FunctionPostCondition> = function
@@ -111,7 +115,7 @@ pub(crate) fn function_node(function: &phero_rune_model::Function, domain: &str)
                 .clone()
                 .unwrap_or_else(|| format!("{}_post_{}", function.name, idx)),
             definition: condition.definition.clone(),
-            expr_json: serde_json::to_string(&condition.expression.to_json()).unwrap_or_default(),
+            expr_json: super::wire::expr_json(&condition.expression),
         })
         .collect();
     let transform_annotations: Vec<FunctionTransform> = function
@@ -145,10 +149,8 @@ pub(crate) fn function_node(function: &phero_rune_model::Function, domain: &str)
             })
         }).collect::<Vec<_>>(),
     });
-    if !function.annotations.is_empty()
-        && let Ok(annotations) = serde_json::to_value(&function.annotations)
-    {
-        properties["annotations"] = annotations;
+    if !wire.annotations.is_empty() {
+        properties["annotations"] = super::wire::to_value(&wire.annotations);
     }
     if !function.conditions.is_empty() {
         let conditions: Vec<serde_json::Value> = function
@@ -160,8 +162,7 @@ pub(crate) fn function_node(function: &phero_rune_model::Function, domain: &str)
                     "name": condition.name.clone()
                         .unwrap_or_else(|| format!("{}_cond_{}", function.name, idx)),
                     "definition": condition.definition,
-                    "expr_json": serde_json::to_string(&condition.expression.to_json())
-                        .unwrap_or_default(),
+                    "expr_json": super::wire::expr_json(&condition.expression),
                 })
             })
             .collect();
@@ -193,7 +194,7 @@ pub(crate) fn function_node(function: &phero_rune_model::Function, domain: &str)
 /// until #268 gives namespaces nodes).
 /// One sigil `Rule` → a [`RuleNode`] (issue #264). The `eligibility` bool
 /// picks the kind; the `from TypeCall` input persists as its bare title;
-/// the body persists as the canonical `Expr::to_json()` payload. Doc
+/// the body persists as the wire `RuneExpr` JSON (`phero_ir::rune`, pherolang RN19). Doc
 /// references ride the properties payload AND emit `RegulatoryReference`
 /// edges (owner `RegulatoryOwner::Rule`).
 pub(super) fn rule_node(rule: &phero_rune_model::Rule, domain: &str) -> RuleNode {
@@ -221,7 +222,7 @@ pub(super) fn rule_node(rule: &phero_rune_model::Rule, domain: &str) -> RuleNode
             RuleKind::Reporting
         },
         input_type: rule.input.as_ref().map(referenced_title),
-        expr_json: serde_json::to_string(&rule.expression.to_json()).unwrap_or_default(),
+        expr_json: super::wire::expr_json(&rule.expression),
         properties,
     }
 }

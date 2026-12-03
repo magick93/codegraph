@@ -266,7 +266,7 @@ Import scan is a line-scan (declaration must start its trimmed line with
 
 `import sigil "cdm/math.rosetta"` in a `.mox` model is satisfied by the
 mox ingest itself — not by `--rosetta-files`, which stays a separate model
-source. `ingest::phero_imports::sigil_imports_for_mox` keys the named file
+source. `ingest::phero_imports::rune_imports_for_mox` keys the named file
 `(mox path, import path as written)` resolved relative to the `.mox` file,
 plus the sibling `*.rosetta` pool (`discover_rosetta_files`, the CLI's
 workspace walk) so rosetta-internal namespace imports resolve; the `.ddd`/
@@ -275,7 +275,7 @@ lowers the needed rosetta closure into the model as its own packages, so the
 ordinary class/enum bridge carries them; a lowered package whose namespace
 matches no `domains.toml` key (`cdm.base.math`) lands in the domain of the
 `.mox` file that imports sigil (`mox_ingest::sigil_package_domains`). A
-missing NAMED import is a hard `Error::MoxSigilImport` naming both paths
+missing NAMED import is a hard `Error::MoxRuneImport` naming both paths
 (the `import schema` contract); an unreadable sibling only warns. Passing
 the same files via `--rosetta-files` is safe: the rosetta pass never
 overrides a title the mox pass bridged. Every `.mox` compile site uses the

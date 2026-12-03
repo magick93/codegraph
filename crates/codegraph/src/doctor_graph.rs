@@ -778,7 +778,7 @@ pub(crate) fn full_gather(mox: &MoxSources, cross: &UnionGather) -> UnionGather 
             &phero_driver::DomainImports {
                 schemas: mox.schema_imports.clone(),
                 // Issue #608; a missing import is check_mox_files' failure.
-                sigil: crate::ingest::phero_imports::sigil_imports_for_mox(&mox.sources)
+                rune: crate::ingest::phero_imports::rune_imports_for_mox(&mox.sources)
                     .unwrap_or_default(),
             },
         );

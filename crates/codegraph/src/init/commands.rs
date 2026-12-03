@@ -605,7 +605,7 @@ fn check_mox_files(
     // The run path's sigil gather (issue #608) — doctor and `run` must
     // compile the same workspace; a missing named import is the same hard
     // failure on both.
-    let sigil = match crate::ingest::phero_imports::sigil_imports_for_mox(&sources) {
+    let sigil = match crate::ingest::phero_imports::rune_imports_for_mox(&sources) {
         Ok(sigil) => sigil,
         Err(e) => {
             println!("FAIL mox — {e}");
@@ -617,7 +617,7 @@ fn check_mox_files(
         &sources,
         &phero_driver::DomainImports {
             schemas: schema_imports,
-            sigil,
+            rune: sigil,
         },
     );
     for (p, diagnostic) in &compilation.diagnostics {
@@ -1286,7 +1286,7 @@ fn check_extension_points(
                 &phero_driver::DomainImports {
                     schemas: phero_driver::SchemaImports::new(),
                     // A missing sigil import is reported by check_mox_files.
-                    sigil: crate::ingest::phero_imports::sigil_imports_for_mox(&sources)
+                    rune: crate::ingest::phero_imports::rune_imports_for_mox(&sources)
                         .unwrap_or_default(),
                 },
             );

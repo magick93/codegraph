@@ -47,7 +47,7 @@ fn the_emitted_cedar_pin_is_the_tested_one() {
 
 /// The pherolang rev the emitted `Cargo.toml` pins for the decision-task
 /// dependencies (issue #875; lockstep with `cargo_toml.tera`).
-const PHERO_REV: &str = "b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f";
+const PHERO_REV: &str = "ff6dd74f312107af523801e0122c7371e728360f";
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")

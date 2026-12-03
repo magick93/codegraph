@@ -9,7 +9,7 @@
 //! `reqwest::blocking`, and `uuid` had no wasm randomness source. Upstream
 //! fixed all four: `yestechgroup/dsntk-rs@a7352b9` (a pure-Rust decimal128
 //! backend on wasm32), `yestechgroup/cmmn-rs@30245e0` (the fork, plus
-//! `uuid/js` on wasm32) and `yestechgroup/pherolang@b5a14b1` (the same
+//! `uuid/js` on wasm32) and `yestechgroup/pherolang@ff6dd74` (the same
 //! dsntk rev for `phero-backend-dmn`).
 //!
 //! This gate keeps it that way. It builds a scratch crate on exactly the

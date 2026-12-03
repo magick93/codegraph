@@ -2339,7 +2339,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "phero-backend-cedar"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "anyhow",
  "phero-backend-common",
@@ -2351,7 +2351,7 @@ dependencies = [
 [[package]]
 name = "phero-backend-cmmn"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "phero-expr",
  "phero-ir",
@@ -2363,7 +2363,7 @@ dependencies = [
 [[package]]
 name = "phero-backend-common"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -2372,12 +2372,12 @@ dependencies = [
 [[package]]
 name = "phero-dates"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 
 [[package]]
 name = "phero-diagnostics"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "phero-parser",
  "serde",
@@ -2386,7 +2386,7 @@ dependencies = [
 [[package]]
 name = "phero-driver"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "anyhow",
  "ariadne 0.6.0",
@@ -2408,8 +2408,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "sigil-diag",
- "sigil-syntax",
  "xstate-ir",
  "xstate-parser",
 ]
@@ -2417,7 +2415,7 @@ dependencies = [
 [[package]]
 name = "phero-evidence"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "serde",
  "serde_json",
@@ -2427,7 +2425,7 @@ dependencies = [
 [[package]]
 name = "phero-expr"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "chumsky",
  "logos",
@@ -2443,7 +2441,7 @@ dependencies = [
 [[package]]
 name = "phero-ifml"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "chumsky",
  "logos",
@@ -2458,7 +2456,7 @@ dependencies = [
 [[package]]
 name = "phero-ir"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "serde",
  "serde_json",
@@ -2468,7 +2466,7 @@ dependencies = [
 [[package]]
 name = "phero-parser"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "chumsky",
  "serde",
@@ -2478,35 +2476,34 @@ dependencies = [
 [[package]]
 name = "phero-rune-model"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
- "serde",
- "serde_json",
- "sigil-diag",
+ "phero-diagnostics",
+ "phero-parser",
 ]
 
 [[package]]
 name = "phero-rune-resolve"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "phero-diagnostics",
+ "phero-ir",
  "phero-rune-model",
+ "phero-syntax",
  "serde",
  "serde_json",
- "sigil-diag",
- "sigil-syntax",
 ]
 
 [[package]]
 name = "phero-strings"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 
 [[package]]
 name = "phero-syntax"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "chumsky",
  "logos",
@@ -2518,7 +2515,7 @@ dependencies = [
 [[package]]
 name = "phero-verify"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "creusot-std",
 ]
@@ -2526,7 +2523,7 @@ dependencies = [
 [[package]]
 name = "phero-vocab"
 version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
 dependencies = [
  "anyhow",
  "phero-ir",
@@ -3200,27 +3197,6 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
-
-[[package]]
-name = "sigil-diag"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
-dependencies = [
- "phero-diagnostics",
- "phero-parser",
- "serde",
-]
-
-[[package]]
-name = "sigil-syntax"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f#b5a14b11d7a4fc096fe2a954f001b8a1a1c1fb0f"
-dependencies = [
- "phero-diagnostics",
- "phero-rune-model",
- "phero-syntax",
- "sigil-diag",
-]
 
 [[package]]
 name = "signal-hook-registry"

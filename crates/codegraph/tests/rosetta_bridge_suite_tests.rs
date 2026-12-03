@@ -393,8 +393,8 @@ async fn conditions_and_metadata_survive_the_fixture() {
     );
     let expression = conditions[0].get("expression").expect("expression payload");
     assert!(
-        expression.get("kind").is_some(),
-        "Expr::to_json is kind-tagged: {expression}"
+        expression.get("type").is_some() && expression.get("value").is_some(),
+        "the wire RuneExpr is adjacently tagged: {expression}"
     );
 
     let id_annotations = order

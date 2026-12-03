@@ -99,6 +99,7 @@ mod bridge;
 mod mapping;
 mod naming;
 mod passes;
+pub(crate) mod wire;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -240,7 +241,8 @@ pub async fn ingest_rosetta_files(
 
     // Deterministic: parse each file in input order (deduped by canonical
     // path), then resolve ALL user files in ONE call (builtins automatic).
-    let Some(resolution) = compile_rosetta_workspace(rosetta_paths, &mut stats)? else {
+    let Some((resolution, wire_model)) = compile_rosetta_workspace(rosetta_paths, &mut stats)?
+    else {
         return Ok(RosettaIngestOutcome { stats });
     };
 
@@ -250,11 +252,17 @@ pub async fn ingest_rosetta_files(
     // builtin models, which recurses deeply enough to overflow a 2 MiB
     // async worker stack.)
     let user_files = resolution.user_files();
+    let wire =
+        wire::WireIndex::new(user_files, &wire_model).map_err(|reason| Error::RosettaModel {
+            file: "rosetta workspace".to_string(),
+            reason,
+        })?;
 
     let mut state = RosettaBridgeState::new(stats);
     let universe = scan_elements(
         &resolution,
         user_files,
+        wire,
         domain_config,
         querier,
         &mut state.stats,
@@ -292,7 +300,7 @@ pub async fn ingest_rosetta_files(
 fn compile_rosetta_workspace(
     rosetta_paths: &[PathBuf],
     stats: &mut RosettaIngestStats,
-) -> Result<Option<Arc<Resolution>>> {
+) -> Result<Option<(Arc<Resolution>, phero_ir::rune::RuneModel)>> {
     let mut sources: Vec<(String, String)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for path in rosetta_paths {
@@ -330,9 +338,9 @@ fn compile_rosetta_workspace(
             reason: format!("{stage} errors: {}", workspace.errors.join("; ")),
         });
     }
-    match workspace.resolution {
-        Some(resolution) => Ok(Some(resolution)),
-        None => Err(Error::RosettaModel {
+    match (workspace.resolution, workspace.model) {
+        (Some(resolution), Some(model)) => Ok(Some((resolution, model))),
+        _ => Err(Error::RosettaModel {
             file: "rosetta workspace".to_string(),
             reason: "parsing produced no syntax tree".to_string(),
         }),

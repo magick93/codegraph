@@ -1,9 +1,13 @@
 //! Rosetta `expr_json` → Rust transpiler (issue #262, slices 1–3).
 //!
-//! The rosetta bridge stores conditions as `ConditionNode.expr_json` — the
-//! canonical [`phero_rune_model::expr::Expr::to_json`] serialization (serde_json
-//! `Value`, documented stable shape). This module turns those payloads into
-//! Rust expression fragments for the `condition_validations` generator.
+//! The rosetta bridge stores every expression (conditions, rules, function
+//! bodies) as `expr_json` — the Rune wire expression
+//! [`phero_ir::rune::RuneExpr`] (adjacently tagged `{"type","value"}`,
+//! pherolang RN19; graph format 25). [`parse`] reads a payload back into the
+//! typed expression; [`transpile`] / [`transpile_scoped`] turn it into Rust
+//! expression fragments for the `condition_validations`, `rules` and
+//! `functions` generators. Rejections name the expression family in its
+//! PascalCase spelling (`"Binary"`, `"Switch"`, …).
 //!
 //! # Strategy: untyped emission with minimal local inference
 //!
@@ -256,8 +260,8 @@
 //!   `&f64 > f64`, so such bodies are downstream compile rejections,
 //!   not silent rewrites.
 //!
-//! codegraph-generate must NOT depend on sigil (issue #255 rule) — this
-//! module operates purely on the stored `serde_json::Value`.
+//! codegraph-generate depends on no Rune front end (issue #255 rule) — this
+//! module operates purely on the stored wire payload, through `phero-ir`.
 
 use std::collections::HashSet;
 
@@ -268,7 +272,11 @@ mod helpers;
 use emitter::{Emitter, Frame};
 
 pub use error::TranspileError;
+pub use helpers::kind_name;
+pub use phero_ir::rune::RuneExpr;
 
+#[cfg(test)]
+pub(crate) mod test_wire;
 #[cfg(test)]
 mod tests;
 
@@ -291,15 +299,28 @@ pub struct ExprContext<'a> {
     pub enum_types: &'a HashSet<String>,
 }
 
-/// Transpile one `Expr::to_json` payload into a Rust expression fragment.
+/// Read one stored `expr_json` payload back into the typed wire expression.
+/// A payload in any other shape (a graph written before format 25, whose
+/// expressions carry the retired `{"kind": …}` JSON) is a `Payload`
+/// rejection naming the cause.
+pub fn parse(expr_json: &str) -> Result<RuneExpr, TranspileError> {
+    serde_json::from_str(expr_json).map_err(|e| {
+        TranspileError::new(
+            "Payload",
+            format!(
+                "expression payload is not a Rune wire expression ({e}); a graph cache \
+                 written before graph format 25 must be re-ingested"
+            ),
+        )
+    })
+}
+
+/// Transpile one wire expression into a Rust expression fragment.
 ///
 /// The payload ROOT is a BOOL position (issue #283): callers transpile
 /// boolean expressions (condition validations, eligibility rules), so the
 /// bool-position rules (module docs) apply from the root down.
-pub fn transpile(
-    payload: &serde_json::Value,
-    ctx: &ExprContext<'_>,
-) -> Result<String, TranspileError> {
+pub fn transpile(payload: &RuneExpr, ctx: &ExprContext<'_>) -> Result<String, TranspileError> {
     Emitter {
         ctx,
         frames: Vec::new(),
@@ -316,7 +337,7 @@ pub fn transpile(
 /// (aliases and operations compute values; the bool-position rules do
 /// not apply from here).
 pub fn transpile_scoped(
-    payload: &serde_json::Value,
+    payload: &RuneExpr,
     ctx: &ExprContext<'_>,
     locals: &[String],
 ) -> Result<String, TranspileError> {
@@ -333,4 +354,18 @@ pub fn transpile_scoped(
         });
     }
     emitter.emit(payload, false, false)
+}
+
+/// [`parse`] then [`transpile`]: the stored-payload entry point.
+pub fn transpile_json(expr_json: &str, ctx: &ExprContext<'_>) -> Result<String, TranspileError> {
+    transpile(&parse(expr_json)?, ctx)
+}
+
+/// [`parse`] then [`transpile_scoped`]: the stored-payload entry point.
+pub fn transpile_scoped_json(
+    expr_json: &str,
+    ctx: &ExprContext<'_>,
+    locals: &[String],
+) -> Result<String, TranspileError> {
+    transpile_scoped(&parse(expr_json)?, ctx, locals)
 }

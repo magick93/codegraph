@@ -3,8 +3,12 @@ use codegraph_naming::{escape_rust_keyword, to_pascal_case, to_snake_case};
 use super::ExprContext;
 use super::error::TranspileError;
 use super::helpers::{
-    chain_parts, date_time_gap, kind_for, optional_field_error, optional_receiver_error,
+    chain_parts, date_time_gap, kind_for, kind_name, optional_field_error, optional_receiver_error,
     reduce_gap, root_symbol, string_literal, wrap_operand, wraps_as_operand,
+};
+use phero_ir::rune::{
+    Binary, Conditional, Exists, FeatureCall, Functional, Join, RuneExpr, Switch, SwitchGuard,
+    SymbolReference,
 };
 
 /// One lambda binding frame (innermost frame last in the stack).
@@ -32,95 +36,37 @@ impl Emitter<'_> {
     /// behavior only at `Conditional`/`Switch`.
     pub(super) fn emit(
         &mut self,
-        payload: &serde_json::Value,
+        expr: &RuneExpr,
         allow_optional_root: bool,
         bool_position: bool,
     ) -> Result<String, TranspileError> {
-        let kind = payload.get("kind").and_then(|k| k.as_str());
-        match kind {
-            Some("Boolean") => {
-                let value = payload
-                    .get("value")
-                    .and_then(|v| v.as_bool())
-                    .ok_or_else(|| {
-                        TranspileError::new("Boolean", "malformed payload: missing 'value'")
-                    })?;
-                Ok(if value { "true" } else { "false" }.to_string())
-            }
-            Some("String") => {
-                let value = payload
-                    .get("value")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| {
-                        TranspileError::new("String", "malformed payload: missing 'value'")
-                    })?;
-                Ok(string_literal(value))
-            }
+        match expr {
+            RuneExpr::Boolean(value) => Ok(if *value { "true" } else { "false" }.to_string()),
+            RuneExpr::String(value) => Ok(string_literal(value)),
             // Rosetta keeps the source text of numeric literals — emit
             // verbatim. Trailing-dot BigDecimal text (`5.`) is valid Rosetta
             // but not valid Rust; see the module docs.
-            Some("Number") | Some("Int") => {
-                let text = payload
-                    .get("text")
-                    .and_then(|t| t.as_str())
-                    .ok_or_else(|| {
-                        TranspileError::new(
-                            kind.unwrap_or_default(),
-                            "malformed payload: missing 'text'",
-                        )
-                    })?;
-                Ok(text.to_string())
-            }
-            Some("List") => {
-                let elements = payload
-                    .get("elements")
-                    .and_then(|e| e.as_array())
-                    .ok_or_else(|| {
-                        TranspileError::new("List", "malformed payload: missing 'elements'")
-                    })?;
+            RuneExpr::Number(text) | RuneExpr::Int(text) => Ok(text.clone()),
+            RuneExpr::List(elements) => {
                 let mut parts = Vec::with_capacity(elements.len());
                 for element in elements {
                     parts.push(self.emit(element, false, false)?);
                 }
                 Ok(format!("vec![{}]", parts.join(", ")))
             }
-            Some("SymbolReference") => self.emit_symbol_reference(payload, allow_optional_root),
-            Some("ImplicitVariable") => self.implicit_binding(),
-            Some(call @ ("FeatureCall" | "DeepFeatureCall")) => {
-                let Some(feature) = payload.get("feature").and_then(|f| f.as_str()) else {
-                    return Err(TranspileError::new(
-                        call,
-                        "bare '->' projection (no feature) is unsupported",
-                    ));
-                };
-                // Enum-namespace receiver: `Enum -> Variant` →
-                // `Enum::Variant` (issue #283; resolution order in the
-                // module docs — fields win ties, so this only fires when
-                // the receiver is not a known field).
-                if let Some(literal) = self.enum_variant_literal(payload) {
-                    return Ok(literal);
-                }
-                let receiver = payload.get("receiver").ok_or_else(|| {
-                    TranspileError::new(call, "malformed payload: missing 'receiver'")
-                })?;
-                let recv = self
-                    .emit(receiver, false, false)
-                    .map_err(|e| optional_receiver_error(call, e))?;
-                Ok(format!(
-                    "{}.{}",
-                    recv,
-                    escape_rust_keyword(&to_snake_case(feature))
-                ))
+            RuneExpr::SymbolReference(symbol) => {
+                self.emit_symbol_reference(symbol, allow_optional_root)
+            }
+            RuneExpr::ImplicitVariable => self.implicit_binding(),
+            RuneExpr::FeatureCall(call) | RuneExpr::DeepFeatureCall(call) => {
+                self.emit_feature_call(kind_name(expr), call)
             }
             // A Binary node is position-transparent: comparisons and
             // arithmetic are already bool/value-shaped by construction.
             // Only the OPERAND position depends on the op (and/or).
-            Some("Binary") => self.emit_binary(payload),
-            Some("Exists") => self.emit_exists(payload),
-            Some("Absent") => {
-                let argument = payload.get("argument").ok_or_else(|| {
-                    TranspileError::new("Absent", "malformed payload: missing 'argument'")
-                })?;
+            RuneExpr::Binary(binary) => self.emit_binary(binary),
+            RuneExpr::Exists(exists) => self.emit_exists(exists),
+            RuneExpr::Absent(argument) => {
                 if let Some(frag) = self.emit_chain_exists(argument, true)? {
                     return Ok(frag);
                 }
@@ -128,16 +74,10 @@ impl Emitter<'_> {
             }
             // SEMANTIC GAP: `.first()` does not enforce Rosetta's uniqueness
             // contract (module docs).
-            Some("OnlyElement") => {
-                let argument = payload.get("argument").ok_or_else(|| {
-                    TranspileError::new("OnlyElement", "malformed payload: missing 'argument'")
-                })?;
+            RuneExpr::OnlyElement(argument) => {
                 Ok(format!("{}.first()", self.emit(argument, false, false)?))
             }
-            Some("Count") => {
-                let argument = payload.get("argument").ok_or_else(|| {
-                    TranspileError::new("Count", "malformed payload: missing 'argument'")
-                })?;
+            RuneExpr::Count(argument) => {
                 if !self.is_collection(argument) {
                     return Err(TranspileError::new(
                         "Count",
@@ -146,132 +86,112 @@ impl Emitter<'_> {
                 }
                 Ok(format!("{}.len()", self.emit(argument, false, false)?))
             }
-            Some("Flatten") => {
-                let argument = payload.get("argument").ok_or_else(|| {
-                    TranspileError::new("Flatten", "malformed payload: missing 'argument'")
-                })?;
-                Ok(format!(
-                    "{}.iter().flatten().collect::<Vec<_>>()",
-                    self.emit(argument, false, false)?
-                ))
-            }
-            Some("Distinct") => {
-                let argument = payload.get("argument").ok_or_else(|| {
-                    TranspileError::new("Distinct", "malformed payload: missing 'argument'")
-                })?;
-                Ok(format!(
-                    "{}.iter().collect::<std::collections::BTreeSet<_>>()",
-                    self.emit(argument, false, false)?
-                ))
-            }
-            Some("Reverse") => {
-                let argument = payload.get("argument").ok_or_else(|| {
-                    TranspileError::new("Reverse", "malformed payload: missing 'argument'")
-                })?;
-                Ok(format!(
-                    "{}.iter().rev().collect::<Vec<_>>()",
-                    self.emit(argument, false, false)?
-                ))
-            }
-            Some("First") => {
-                let argument = payload.get("argument").ok_or_else(|| {
-                    TranspileError::new("First", "malformed payload: missing 'argument'")
-                })?;
+            RuneExpr::Flatten(argument) => Ok(format!(
+                "{}.iter().flatten().collect::<Vec<_>>()",
+                self.emit(argument, false, false)?
+            )),
+            RuneExpr::Distinct(argument) => Ok(format!(
+                "{}.iter().collect::<std::collections::BTreeSet<_>>()",
+                self.emit(argument, false, false)?
+            )),
+            RuneExpr::Reverse(argument) => Ok(format!(
+                "{}.iter().rev().collect::<Vec<_>>()",
+                self.emit(argument, false, false)?
+            )),
+            RuneExpr::First(argument) => {
                 Ok(format!("{}.first()", self.emit(argument, false, false)?))
             }
-            Some("Last") => {
-                let argument = payload.get("argument").ok_or_else(|| {
-                    TranspileError::new("Last", "malformed payload: missing 'argument'")
-                })?;
+            RuneExpr::Last(argument) => {
                 Ok(format!("{}.last()", self.emit(argument, false, false)?))
             }
-            Some("Sum") => self.emit_aggregate(payload, "sum"),
-            Some("Min") => self.emit_aggregate(payload, "min"),
-            Some("Max") => self.emit_aggregate(payload, "max"),
-            Some("Join") => self.emit_join(payload),
-            Some("Switch") => self.emit_switch(payload, bool_position),
-            Some("Conditional") => self.emit_conditional(payload, bool_position),
-            Some("ToString") => self.emit_cast(payload, ".to_string()"),
-            Some("ToNumber") => self.emit_cast(payload, ".parse::<f64>().ok()"),
-            Some("ToInt") => self.emit_cast(payload, ".parse::<i64>().ok()"),
-            Some("ToDate" | "ToDateTime" | "ToZonedDateTime" | "ToTime") => {
-                Err(TranspileError::new(
-                    kind.unwrap_or_default(),
-                    date_time_gap(kind.unwrap_or_default()),
-                ))
+            RuneExpr::Sum(argument) => self.emit_aggregate(argument, false, "sum"),
+            RuneExpr::Min(functional) => {
+                self.emit_aggregate(&functional.argument, functional.function.is_some(), "min")
             }
-            Some("ToEnum") => {
-                if payload.get("argument").is_none() {
-                    return Err(TranspileError::new(
-                        "ToEnum",
-                        "malformed payload: missing 'argument'",
-                    ));
-                }
-                Err(TranspileError::new(
-                    "ToEnum",
-                    "to-enum needs codelist knowledge not carried by ExprContext (documented gap)",
-                ))
+            RuneExpr::Max(functional) => {
+                self.emit_aggregate(&functional.argument, functional.function.is_some(), "max")
             }
-            Some("Filter") => self.emit_functional(payload, "filter"),
-            Some("Map") => self.emit_functional(payload, "map"),
-            Some("Reduce") => {
-                if payload.get("argument").is_none() {
-                    return Err(TranspileError::new(
-                        "Reduce",
-                        "malformed payload: missing 'argument'",
-                    ));
-                }
-                Err(TranspileError::new("Reduce", reduce_gap()))
+            RuneExpr::Join(join) => self.emit_join(join),
+            RuneExpr::Switch(switch) => self.emit_switch(switch, bool_position),
+            RuneExpr::Conditional(conditional) => self.emit_conditional(conditional, bool_position),
+            RuneExpr::ToString(argument) => self.emit_cast(argument, ".to_string()"),
+            RuneExpr::ToNumber(argument) => self.emit_cast(argument, ".parse::<f64>().ok()"),
+            RuneExpr::ToInt(argument) => self.emit_cast(argument, ".parse::<i64>().ok()"),
+            RuneExpr::ToDate(_)
+            | RuneExpr::ToDateTime(_)
+            | RuneExpr::ToZonedDateTime(_)
+            | RuneExpr::ToTime(_) => {
+                let kind = kind_name(expr);
+                Err(TranspileError::new(kind, date_time_gap(kind)))
             }
-            Some("Sort") => {
-                if payload.get("argument").is_none() {
-                    return Err(TranspileError::new(
-                        "Sort",
-                        "malformed payload: missing 'argument'",
-                    ));
-                }
-                Err(TranspileError::new(
-                    "Sort",
-                    "sort has no std expression form (sort_by needs statement form; documented gap)",
-                ))
-            }
-            Some("Then") => self.emit_then(payload),
-            Some("WithMeta") => {
-                let argument = payload.get("argument").ok_or_else(|| {
-                    TranspileError::new("WithMeta", "malformed payload: missing 'argument'")
-                })?;
-                Ok(format!(
-                    "{} /* meta dropped */",
-                    self.emit(argument, false, false)?
-                ))
-            }
-            Some("OnlyExists") => self.emit_only_exists(payload),
-            Some("As") => Err(TranspileError::new(
+            RuneExpr::ToEnum(_) => Err(TranspileError::new(
+                "ToEnum",
+                "to-enum needs codelist knowledge not carried by ExprContext (documented gap)",
+            )),
+            RuneExpr::Filter(functional) => self.emit_functional(functional, "filter"),
+            RuneExpr::Map(functional) => self.emit_functional(functional, "map"),
+            RuneExpr::Reduce(_) => Err(TranspileError::new("Reduce", reduce_gap())),
+            RuneExpr::Sort(_) => Err(TranspileError::new(
+                "Sort",
+                "sort has no std expression form (sort_by needs statement form; documented gap)",
+            )),
+            RuneExpr::Then(functional) => self.emit_then(functional),
+            RuneExpr::WithMeta(with_meta) => Ok(format!(
+                "{} /* meta dropped */",
+                self.emit(&with_meta.argument, false, false)?
+            )),
+            RuneExpr::OnlyExists(only) => self.emit_only_exists(&only.args),
+            RuneExpr::As(_) => Err(TranspileError::new(
                 "As",
                 "type-system cast 'as' needs type knowledge (documented stub)",
             )),
-            Some("AsKey") => Err(TranspileError::new(
+            RuneExpr::AsKey(_) => Err(TranspileError::new(
                 "AsKey",
                 "map-key semantics are out of scope (documented stub)",
             )),
-            Some("OneOf") => Err(TranspileError::new(
+            RuneExpr::OneOf(_) => Err(TranspileError::new(
                 "OneOf",
                 "choice-variant membership needs enum/choice knowledge (variant representation deferred)",
             )),
-            Some("Choice") => Err(TranspileError::new(
+            RuneExpr::Choice(_) => Err(TranspileError::new(
                 "Choice",
                 "choice-variant representation is deferred (documented stub)",
             )),
-            Some("Constructor") => Err(TranspileError::new(
+            RuneExpr::Constructor(_) => Err(TranspileError::new(
                 "Constructor",
                 "constructor lowering needs DTO struct knowledge (documented stub)",
             )),
-            Some(other) => Err(TranspileError::new(
-                other,
-                "expression family is not part of the transpiler surface",
-            )),
-            None => Err(TranspileError::new("Unknown", "payload has no 'kind' tag")),
         }
+    }
+
+    /// `receiver -> feature`: an enum-namespace receiver lowers to the
+    /// qualified variant literal; otherwise a field access on the
+    /// transpiled receiver.
+    fn emit_feature_call(
+        &mut self,
+        call: &str,
+        payload: &FeatureCall,
+    ) -> Result<String, TranspileError> {
+        let Some(feature) = payload.feature.as_deref() else {
+            return Err(TranspileError::new(
+                call,
+                "bare '->' projection (no feature) is unsupported",
+            ));
+        };
+        // Enum-namespace receiver: `Enum -> Variant` → `Enum::Variant`
+        // (issue #283; resolution order in the module docs — fields win
+        // ties, so this only fires when the receiver is not a known field).
+        if let Some(literal) = self.enum_variant_literal(payload) {
+            return Ok(literal);
+        }
+        let recv = self
+            .emit(&payload.receiver, false, false)
+            .map_err(|e| optional_receiver_error(call, e))?;
+        Ok(format!(
+            "{}.{}",
+            recv,
+            escape_rust_keyword(&to_snake_case(feature))
+        ))
     }
 
     /// `SymbolReference` → field access on the receiver, resolved through
@@ -282,24 +202,11 @@ impl Emitter<'_> {
     /// sanctioned by exists/absent/default/only-exists.
     fn emit_symbol_reference(
         &mut self,
-        payload: &serde_json::Value,
+        reference: &SymbolReference,
         allow_optional_root: bool,
     ) -> Result<String, TranspileError> {
-        let symbol = payload
-            .get("symbol")
-            .and_then(|s| s.as_str())
-            .ok_or_else(|| {
-                TranspileError::new("SymbolReference", "malformed payload: missing 'symbol'")
-            })?;
-        let explicit = payload
-            .get("explicit")
-            .and_then(|e| e.as_bool())
-            .unwrap_or(false);
-        let has_args = payload
-            .get("args")
-            .and_then(|a| a.as_array())
-            .is_some_and(|a| !a.is_empty());
-        if explicit || has_args {
+        let symbol = reference.symbol.as_str();
+        if reference.explicit || !reference.args.is_empty() {
             return Err(TranspileError::new(
                 "SymbolReference",
                 format!("function-like reference '{symbol}(...)' is not a field access"),
@@ -346,22 +253,16 @@ impl Emitter<'_> {
 
     /// `exists`: modifier `none` → `.is_some()`; `single`/`multiple` →
     /// collection-length checks gated on a collection root.
-    fn emit_exists(&mut self, payload: &serde_json::Value) -> Result<String, TranspileError> {
-        let modifier = payload
-            .get("modifier")
-            .and_then(|m| m.as_str())
-            .unwrap_or("none");
-        let argument = payload.get("argument").ok_or_else(|| {
-            TranspileError::new("Exists", "malformed payload: missing 'argument'")
-        })?;
-        match modifier {
+    fn emit_exists(&mut self, exists: &Exists) -> Result<String, TranspileError> {
+        let argument = &exists.argument;
+        match exists.modifier.as_str() {
             "none" => {
                 if let Some(frag) = self.emit_chain_exists(argument, false)? {
                     return Ok(frag);
                 }
                 Ok(format!("{}.is_some()", self.emit(argument, true, true)?))
             }
-            "single" | "multiple" => {
+            modifier @ ("single" | "multiple") => {
                 if !self.is_collection(argument) {
                     return Err(TranspileError::new(
                         "Exists",
@@ -387,14 +288,12 @@ impl Emitter<'_> {
     /// refused (documented gap).
     fn emit_aggregate(
         &mut self,
-        payload: &serde_json::Value,
+        argument: &RuneExpr,
+        has_function: bool,
         op: &str,
     ) -> Result<String, TranspileError> {
         let capitalized = kind_for(op);
-        let argument = payload.get("argument").ok_or_else(|| {
-            TranspileError::new(capitalized, "malformed payload: missing 'argument'")
-        })?;
-        if payload.get("function").is_some_and(|f| !f.is_null()) {
+        if has_function {
             return Err(TranspileError::new(
                 capitalized,
                 format!(
@@ -430,26 +329,16 @@ impl Emitter<'_> {
 
     /// `join`: collection-gated; the separator is the transpiled right
     /// operand when explicit, else the literal `", "` (module docs).
-    fn emit_join(&mut self, payload: &serde_json::Value) -> Result<String, TranspileError> {
-        let left = payload
-            .get("left")
-            .ok_or_else(|| TranspileError::new("Join", "malformed payload: missing 'left'"))?;
-        let right = payload
-            .get("right")
-            .ok_or_else(|| TranspileError::new("Join", "malformed payload: missing 'right'"))?;
-        let explicit = payload
-            .get("explicitSeparator")
-            .and_then(|e| e.as_bool())
-            .unwrap_or(false);
-        if !self.is_collection(left) {
+    fn emit_join(&mut self, join: &Join) -> Result<String, TranspileError> {
+        if !self.is_collection(&join.left) {
             return Err(TranspileError::new(
                 "Join",
                 "join requires a collection field",
             ));
         }
-        let l = self.emit(left, false, false)?;
-        let sep = if explicit {
-            self.emit(right, false, false)?
+        let l = self.emit(&join.left, false, false)?;
+        let sep = if join.explicit_separator {
+            self.emit(&join.right, false, false)?
         } else {
             "\", \"".to_string()
         };
@@ -457,25 +346,20 @@ impl Emitter<'_> {
     }
 
     /// `switch` → if-else-chain expression. Requires exactly one default
-    /// case; reference guards are refused (module docs). In bool position
-    /// the default arm follows the issue #283 List rule (module docs) —
-    /// a `List` default lowers to `false`; case expressions thread the
-    /// switch's own position.
+    /// case (a case without a guard); reference guards are refused
+    /// (module docs). In bool position the default arm follows the issue
+    /// #283 List rule (module docs) — a `List` default lowers to `false`;
+    /// case expressions thread the switch's own position.
     fn emit_switch(
         &mut self,
-        payload: &serde_json::Value,
+        switch: &Switch,
         bool_position: bool,
     ) -> Result<String, TranspileError> {
-        let argument = payload.get("argument").ok_or_else(|| {
-            TranspileError::new("Switch", "malformed payload: missing 'argument'")
-        })?;
-        let cases = payload
-            .get("cases")
-            .and_then(|c| c.as_array())
-            .ok_or_else(|| TranspileError::new("Switch", "malformed payload: missing 'cases'"))?;
-        let defaults: Vec<&serde_json::Value> = cases
+        let defaults: Vec<&RuneExpr> = switch
+            .cases
             .iter()
-            .filter(|c| c.get("default").and_then(|d| d.as_bool()).unwrap_or(false))
+            .filter(|c| c.guard.is_none())
+            .map(|c| &c.expression)
             .collect();
         if defaults.len() != 1 {
             return Err(TranspileError::new(
@@ -483,43 +367,27 @@ impl Emitter<'_> {
                 "switch requires exactly one default case",
             ));
         }
-        let arg = self.emit(argument, false, false)?;
-        let arg = wrap_operand(argument, arg);
-        let default_expr = self.emit_switch_arm(&defaults[0]["expression"], bool_position)?;
+        let arg = self.emit(&switch.argument, false, false)?;
+        let arg = wrap_operand(&switch.argument, arg);
+        let default_expr = self.emit_switch_arm(defaults[0], bool_position)?;
         let mut out = String::new();
-        for case in cases {
-            if case.get("default").is_some() {
+        for case in &switch.cases {
+            let Some(guard) = &case.guard else {
                 continue;
-            }
-            let expr = self.emit_switch_arm(&case["expression"], bool_position)?;
-            let cond = match case.get("guard") {
-                Some(guard) if guard.get("kind").and_then(|k| k.as_str()) == Some("Literal") => {
-                    let value = guard.get("value").ok_or_else(|| {
-                        TranspileError::new(
-                            "Switch",
-                            "malformed payload: literal guard missing 'value'",
-                        )
-                    })?;
-                    // The guard-derived comparison is bool-typed by
-                    // construction; its operands stay value-position.
+            };
+            let expr = self.emit_switch_arm(&case.expression, bool_position)?;
+            let cond = match guard {
+                // The guard-derived comparison is bool-typed by
+                // construction; its operands stay value-position.
+                SwitchGuard::Literal(value) => {
                     format!("{arg} == {}", self.emit(value, false, false)?)
                 }
-                Some(guard) if guard.get("kind").and_then(|k| k.as_str()) == Some("Reference") => {
-                    let target = guard
-                        .get("target")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or_default();
+                SwitchGuard::Reference(target) => {
                     return Err(TranspileError::new(
                         "Switch",
                         format!(
                             "reference guard '{target}' needs enum/choice type knowledge (documented gap)"
                         ),
-                    ));
-                }
-                _ => {
-                    return Err(TranspileError::new(
-                        "Switch",
-                        "malformed payload: case missing 'guard'",
                     ));
                 }
             };
@@ -546,10 +414,10 @@ impl Emitter<'_> {
     /// position.)
     fn emit_switch_arm(
         &mut self,
-        expr: &serde_json::Value,
+        expr: &RuneExpr,
         bool_position: bool,
     ) -> Result<String, TranspileError> {
-        if bool_position && expr.get("kind").and_then(|k| k.as_str()) == Some("List") {
+        if bool_position && matches!(expr, RuneExpr::List(_)) {
             return Ok("false".to_string());
         }
         self.emit(expr, false, bool_position)
@@ -568,20 +436,12 @@ impl Emitter<'_> {
     /// (slice 2; module docs).
     fn emit_conditional(
         &mut self,
-        payload: &serde_json::Value,
+        conditional: &Conditional,
         bool_position: bool,
     ) -> Result<String, TranspileError> {
-        let cond = payload
-            .get("if")
-            .ok_or_else(|| TranspileError::new("Conditional", "malformed payload: missing 'if'"))?;
-        let then = payload.get("then").ok_or_else(|| {
-            TranspileError::new("Conditional", "malformed payload: missing 'then'")
-        })?;
-        let els = payload.get("else").ok_or_else(|| {
-            TranspileError::new("Conditional", "malformed payload: missing 'else'")
-        })?;
-        let else_frag = if bool_position && els.get("kind").and_then(|k| k.as_str()) == Some("List")
-        {
+        let cond = &conditional.r#if;
+        let els = &conditional.r#else;
+        let else_frag = if bool_position && matches!(**els, RuneExpr::List(_)) {
             // Issue #283: a List else in bool position is not bool.
             "false".to_string()
         } else {
@@ -590,26 +450,13 @@ impl Emitter<'_> {
         Ok(format!(
             "if {} {{ {} }} else {{ {} }}",
             wrap_operand(cond, self.emit(cond, false, true)?),
-            self.emit(then, false, bool_position)?,
+            self.emit(&conditional.then, false, bool_position)?,
             else_frag
         ))
     }
 
     /// Cast family: append the cast suffix to the argument fragment.
-    fn emit_cast(
-        &mut self,
-        payload: &serde_json::Value,
-        suffix: &str,
-    ) -> Result<String, TranspileError> {
-        let argument = payload.get("argument").ok_or_else(|| {
-            TranspileError::new(
-                payload
-                    .get("kind")
-                    .and_then(|k| k.as_str())
-                    .unwrap_or_default(),
-                "malformed payload: missing 'argument'",
-            )
-        })?;
+    fn emit_cast(&mut self, argument: &RuneExpr, suffix: &str) -> Result<String, TranspileError> {
         Ok(format!("{}{}", self.emit(argument, false, false)?, suffix))
     }
 
@@ -618,93 +465,54 @@ impl Emitter<'_> {
     /// fragment stays a composable collection (module docs).
     fn emit_functional(
         &mut self,
-        payload: &serde_json::Value,
+        functional: &Functional,
         op: &str,
     ) -> Result<String, TranspileError> {
         let kind = kind_for(op);
-        let argument = payload
-            .get("argument")
-            .ok_or_else(|| TranspileError::new(kind, "malformed payload: missing 'argument'"))?;
-        let function = payload
-            .get("function")
-            .ok_or_else(|| TranspileError::new(kind, "malformed payload: missing 'function'"))?;
-        if function.is_null() {
+        let Some(function) = &functional.function else {
             return Err(TranspileError::new(
                 kind,
                 format!("function-less '{op}' payloads carry no body (documented)"),
             ));
-        }
-        let params = function
-            .get("parameters")
-            .and_then(|p| p.as_array())
-            .ok_or_else(|| {
-                TranspileError::new(kind, "malformed payload: function missing 'parameters'")
-            })?;
-        let body = function.get("body").ok_or_else(|| {
-            TranspileError::new(kind, "malformed payload: function missing 'body'")
-        })?;
-        if params.len() > 1 {
+        };
+        if function.parameters.len() > 1 {
             return Err(TranspileError::new(
                 kind,
                 format!("multi-parameter '{op}' functions are unsupported (map-like bindings)"),
             ));
         }
-        let param = match params.first() {
+        let param = match function.parameters.first() {
             None => "item".to_string(),
-            Some(p) => p
-                .as_str()
-                .map(|p| escape_rust_keyword(&to_snake_case(p)))
-                .ok_or_else(|| {
-                    TranspileError::new(kind, "malformed payload: parameter is not a string")
-                })?,
+            Some(p) => escape_rust_keyword(&to_snake_case(p)),
         };
-        let arg = self.emit(argument, false, false)?;
+        let arg = self.emit(&functional.argument, false, false)?;
         self.frames.push(Frame {
             params: vec![param.clone()],
             // Implicit-parameter form: `item` IS the element binding.
             // Explicit parameters shadow the implicit variable.
-            implicit: if params.is_empty() {
+            implicit: if function.parameters.is_empty() {
                 Some("item".to_string())
             } else {
                 None
             },
         });
-        let body_frag = match self.emit(body, false, false) {
-            Ok(frag) => frag,
-            Err(e) => {
-                self.frames.pop();
-                return Err(e);
-            }
-        };
+        let body_frag = self.emit(&function.body, false, false);
         self.frames.pop();
+        let body_frag = body_frag?;
         Ok(format!(
             "{arg}.iter().{op}(|{param}| {body_frag}).collect::<Vec<_>>()"
         ))
     }
 
-    /// `a then b`: passthrough for `function: null`; call form for a
+    /// `a then b`: passthrough for a function-less `then`; call form for a
     /// named-ref function; otherwise the body is an implicit inline lambda
     /// whose implicit variable binds the argument fragment (module docs).
-    fn emit_then(&mut self, payload: &serde_json::Value) -> Result<String, TranspileError> {
-        let argument = payload
-            .get("argument")
-            .ok_or_else(|| TranspileError::new("Then", "malformed payload: missing 'argument'"))?;
-        let function = payload
-            .get("function")
-            .ok_or_else(|| TranspileError::new("Then", "malformed payload: missing 'function'"))?;
-        if function.is_null() {
+    fn emit_then(&mut self, functional: &Functional) -> Result<String, TranspileError> {
+        let argument = &functional.argument;
+        let Some(function) = &functional.function else {
             return self.emit(argument, false, false);
-        }
-        let params = function
-            .get("parameters")
-            .and_then(|p| p.as_array())
-            .ok_or_else(|| {
-                TranspileError::new("Then", "malformed payload: function missing 'parameters'")
-            })?;
-        let body = function.get("body").ok_or_else(|| {
-            TranspileError::new("Then", "malformed payload: function missing 'body'")
-        })?;
-        if !params.is_empty() {
+        };
+        if !function.parameters.is_empty() {
             return Err(TranspileError::new(
                 "Then",
                 "parameterized then-functions are unsupported (documented)",
@@ -712,21 +520,12 @@ impl Emitter<'_> {
         }
         // Named-ref form: the body is an explicit argument-less symbol
         // reference → plain call on the transpiled argument.
-        if body.get("kind").and_then(|k| k.as_str()) == Some("SymbolReference")
-            && body
-                .get("explicit")
-                .and_then(|e| e.as_bool())
-                .unwrap_or(false)
-            && body
-                .get("args")
-                .and_then(|a| a.as_array())
-                .is_some_and(|a| a.is_empty())
+        if let RuneExpr::SymbolReference(reference) = &*function.body
+            && reference.explicit
+            && reference.args.is_empty()
         {
-            let f = body.get("symbol").and_then(|s| s.as_str()).ok_or_else(|| {
-                TranspileError::new("Then", "malformed payload: function missing 'symbol'")
-            })?;
             let arg = self.emit(argument, false, false)?;
-            return Ok(format!("{f}({arg})"));
+            return Ok(format!("{}({arg})", reference.symbol));
         }
         let arg = self.emit(argument, false, false)?;
         let binding = if wraps_as_operand(argument) {
@@ -740,20 +539,14 @@ impl Emitter<'_> {
             params: Vec::new(),
             implicit: Some(binding),
         });
-        let out = self.emit(body, false, false);
+        let out = self.emit(&function.body, false, false);
         self.frames.pop();
         out
     }
 
     /// `only exists` → conjunction of per-argument `.is_some()`, each with
     /// the exists-sanction. Exclusivity is a documented gap (module docs).
-    fn emit_only_exists(&mut self, payload: &serde_json::Value) -> Result<String, TranspileError> {
-        let args = payload
-            .get("args")
-            .and_then(|a| a.as_array())
-            .ok_or_else(|| {
-                TranspileError::new("OnlyExists", "malformed payload: missing 'args'")
-            })?;
+    fn emit_only_exists(&mut self, args: &[RuneExpr]) -> Result<String, TranspileError> {
         if args.is_empty() {
             return Err(TranspileError::new(
                 "OnlyExists",
@@ -773,27 +566,16 @@ impl Emitter<'_> {
 
     /// Binary operations: arithmetic, logical, equality, comparison, plus
     /// the word-binaries `contains` / `disjoint` / `default`.
-    fn emit_binary(&mut self, payload: &serde_json::Value) -> Result<String, TranspileError> {
-        if payload
-            .get("cardMod")
-            .and_then(|c| c.as_str())
-            .is_some_and(|m| m != "none")
-        {
+    fn emit_binary(&mut self, binary: &Binary) -> Result<String, TranspileError> {
+        if binary.card_mod.as_deref().is_some_and(|m| m != "none") {
             return Err(TranspileError::new(
                 "Binary",
                 "cardinality comparison (any/all =) requires collection knowledge (documented gap)",
             ));
         }
-        let op = payload
-            .get("op")
-            .and_then(|o| o.as_str())
-            .ok_or_else(|| TranspileError::new("Binary", "malformed payload: missing 'op'"))?;
-        let left = payload
-            .get("left")
-            .ok_or_else(|| TranspileError::new("Binary", "malformed payload: missing 'left'"))?;
-        let right = payload
-            .get("right")
-            .ok_or_else(|| TranspileError::new("Binary", "malformed payload: missing 'right'"))?;
+        let op = binary.op.as_str();
+        let left = &*binary.left;
+        let right = &*binary.right;
         // Enum-literal equality (issue #283): exactly one side an enum
         // literal, the other a bare receiver field. Anything else falls
         // through to the generic operand path (a bare OPTIONAL field on
@@ -873,23 +655,23 @@ impl Emitter<'_> {
     /// composition.
     fn wrap_nested_binary(
         &mut self,
-        payload: &serde_json::Value,
+        expr: &RuneExpr,
         bool_position: bool,
     ) -> Result<String, TranspileError> {
-        let code = self.emit(payload, false, bool_position)?;
-        Ok(wrap_operand(payload, code))
+        let code = self.emit(expr, false, bool_position)?;
+        Ok(wrap_operand(expr, code))
     }
 
     /// Whether the root of a receiver/argument chain is a known collection
     /// field.
-    fn is_collection(&self, payload: &serde_json::Value) -> bool {
-        root_symbol(payload).is_some_and(|root| self.ctx.collection_fields.contains(&root))
+    fn is_collection(&self, expr: &RuneExpr) -> bool {
+        root_symbol(expr).is_some_and(|root| self.ctx.collection_fields.contains(&root))
     }
 
     /// The element type of a numeric-typed root (`i64` / `f64`), or `None`
     /// when the root is not a known numeric field.
-    fn numeric_elem_type(&self, payload: &serde_json::Value) -> Option<&'static str> {
-        let root = root_symbol(payload)?;
+    fn numeric_elem_type(&self, expr: &RuneExpr) -> Option<&'static str> {
+        let root = root_symbol(expr)?;
         if !self.ctx.numeric_fields.contains(&root) {
             return None;
         }
@@ -921,28 +703,36 @@ impl Emitter<'_> {
     /// `PositionStatusEnum::Closed`, variant Pascal-cased). `None` when
     /// the receiver is not an enum-namespace reference (the generic field
     /// path applies).
-    fn enum_variant_literal(&self, payload: &serde_json::Value) -> Option<String> {
-        let receiver = payload.get("receiver")?;
-        if receiver.get("kind").and_then(|k| k.as_str()) != Some("SymbolReference") {
+    fn enum_variant_literal(&self, call: &FeatureCall) -> Option<String> {
+        let RuneExpr::SymbolReference(receiver) = &*call.receiver else {
+            return None;
+        };
+        if !self.is_enum_namespace(&receiver.symbol) {
             return None;
         }
-        let symbol = receiver.get("symbol").and_then(|s| s.as_str())?;
-        if !self.is_enum_namespace(symbol) {
-            return None;
-        }
-        let feature = payload.get("feature").and_then(|f| f.as_str())?;
-        Some(format!("{}::{}", symbol, to_pascal_case(feature)))
+        let feature = call.feature.as_deref()?;
+        Some(format!("{}::{}", receiver.symbol, to_pascal_case(feature)))
     }
 
-    /// The bare receiver-field name a payload refers to, if it is a plain
-    /// `SymbolReference` resolving to a field (tier 2 — not a lambda
-    /// local, not an enum-namespace reference).
-    fn bare_receiver_field(&self, payload: &serde_json::Value) -> Option<String> {
-        if payload.get("kind").and_then(|k| k.as_str()) != Some("SymbolReference") {
-            return None;
+    /// The enum literal an expression denotes, when it is an
+    /// `Enum -> Variant` feature call.
+    fn enum_literal_of(&self, expr: &RuneExpr) -> Option<String> {
+        match expr {
+            RuneExpr::FeatureCall(call) | RuneExpr::DeepFeatureCall(call) => {
+                self.enum_variant_literal(call)
+            }
+            _ => None,
         }
-        let symbol = payload.get("symbol").and_then(|s| s.as_str())?;
-        let field = escape_rust_keyword(&to_snake_case(symbol));
+    }
+
+    /// The bare receiver-field name an expression refers to, if it is a
+    /// plain `SymbolReference` resolving to a field (tier 2 — not a lambda
+    /// local, not an enum-namespace reference).
+    fn bare_receiver_field(&self, expr: &RuneExpr) -> Option<String> {
+        let RuneExpr::SymbolReference(reference) = expr else {
+            return None;
+        };
+        let field = escape_rust_keyword(&to_snake_case(&reference.symbol));
         if self
             .frames
             .iter()
@@ -951,7 +741,7 @@ impl Emitter<'_> {
         {
             return None;
         }
-        if self.is_enum_namespace(symbol) {
+        if self.is_enum_namespace(&reference.symbol) {
             return None;
         }
         Some(field)
@@ -967,15 +757,15 @@ impl Emitter<'_> {
     fn emit_enum_equality(
         &mut self,
         op: &str,
-        left: &serde_json::Value,
-        right: &serde_json::Value,
+        left: &RuneExpr,
+        right: &RuneExpr,
     ) -> Result<Option<String>, TranspileError> {
         let rust_op = if op == "=" { "==" } else { "!=" };
-        for (literal_payload, field_payload) in [(left, right), (right, left)] {
-            let Some(literal) = self.enum_variant_literal(literal_payload) else {
+        for (literal_expr, field_expr) in [(left, right), (right, left)] {
+            let Some(literal) = self.enum_literal_of(literal_expr) else {
                 continue;
             };
-            let Some(field) = self.bare_receiver_field(field_payload) else {
+            let Some(field) = self.bare_receiver_field(field_expr) else {
                 continue;
             };
             if self.ctx.optional_fields.contains(&field) {
@@ -1006,26 +796,16 @@ impl Emitter<'_> {
     /// access (documented caveat class).
     fn emit_chain_exists(
         &mut self,
-        argument: &serde_json::Value,
+        argument: &RuneExpr,
         absent: bool,
     ) -> Result<Option<String>, TranspileError> {
         let Some((root, features)) = chain_parts(argument) else {
             return Ok(None);
         };
-        let symbol = root.get("symbol").and_then(|s| s.as_str()).ok_or_else(|| {
-            TranspileError::new("Exists", "malformed payload: chain root missing 'symbol'")
-        })?;
+        let symbol = root.symbol.as_str();
         // A function-like root is not a field chain — legacy path refuses
         // it with the precise error.
-        let explicit = root
-            .get("explicit")
-            .and_then(|e| e.as_bool())
-            .unwrap_or(false);
-        let has_args = root
-            .get("args")
-            .and_then(|a| a.as_array())
-            .is_some_and(|a| !a.is_empty());
-        if explicit || has_args {
+        if root.explicit || !root.args.is_empty() {
             return Ok(None);
         }
         let field = escape_rust_keyword(&to_snake_case(symbol));

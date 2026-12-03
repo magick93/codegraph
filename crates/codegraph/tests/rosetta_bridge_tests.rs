@@ -357,7 +357,7 @@ async fn metadata_and_conditions_recorded_as_custom_annotation_payloads() {
         .expect("annotation refs array");
     assert!(!annotations.is_empty());
 
-    // Conditions embed Expr::to_json() payloads.
+    // Conditions embed the wire RuneExpr payloads.
     let conditions = product
         .custom_annotations
         .get("rosetta_conditions")
@@ -370,8 +370,8 @@ async fn metadata_and_conditions_recorded_as_custom_annotation_payloads() {
     );
     let expression = conditions[0].get("expression").expect("expression payload");
     assert!(
-        expression.get("kind").is_some(),
-        "Expr::to_json is kind-tagged"
+        expression.get("type").is_some() && expression.get("value").is_some(),
+        "the wire RuneExpr is adjacently tagged"
     );
     assert_eq!(g.outcome.stats.conditions_recorded, 1);
 }
@@ -495,7 +495,11 @@ async fn out_of_plane_elements_counted_as_needs_review() {
     );
     assert_eq!(quote.aliases.len(), 1);
     assert_eq!(quote.aliases[0].name, "basePrice");
-    assert!(quote.aliases[0].expr_json.contains("FeatureCall"));
+    assert!(
+        quote.aliases[0]
+            .expr_json
+            .contains(r#""type":"featureCall""#)
+    );
     assert_eq!(quote.operations.len(), 1);
     assert_eq!(quote.operations[0].assign_root, "result");
     assert_eq!(

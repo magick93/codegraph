@@ -2,7 +2,7 @@
 //!
 //! A `.mox` file may import rosetta (Rune DSL) sources —
 //! `import sigil "cdm/math.rosetta"` — and refer to the types they define.
-//! Before #608 the mox pass compiled with an EMPTY `SigilImports`, so every
+//! Before #608 the mox pass compiled with an EMPTY `RuneImports`, so every
 //! lowered-type reference was an `unknown type` and the whole model failed
 //! (`--rosetta-files` is a separate model source, not import satisfaction).
 //! Now the mox ingest satisfies the imports from disk (relative to the

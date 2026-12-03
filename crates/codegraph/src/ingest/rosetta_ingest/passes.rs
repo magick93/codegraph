@@ -41,6 +41,8 @@ use super::{ROSETTA_NAMESPACE_SOURCE, ROSETTA_ORIGIN, emit_doc_reference_edges, 
 /// the passes share. Borrowed from the `Resolution` owned by the caller.
 pub(super) struct RosettaUniverse<'a> {
     pub(super) user_files: &'a [phero_rune_model::ModelFile],
+    /// The wire twin of every bridged element (the persisted payload shape).
+    pub(super) wire: super::wire::WireIndex<'a>,
     pub(super) known_titles: HashSet<String>,
     pub(super) json_schema_ids: HashMap<String, String>,
     pub(super) enum_titles: HashSet<String>,
@@ -101,6 +103,7 @@ impl RosettaBridgeState {
 pub(super) async fn scan_elements<'a>(
     resolution: &'a Resolution,
     user_files: &'a [phero_rune_model::ModelFile],
+    wire: super::wire::WireIndex<'a>,
     domain_config: &DomainConfig,
     querier: &dyn GraphQuerier,
     stats: &mut super::RosettaIngestStats,
@@ -120,6 +123,22 @@ pub(super) async fn scan_elements<'a>(
     // plane "TypeAlias → bridge-side alias lowering"). Chain-safe up to a
     // small depth; aliases landing on data types fall through to the
     // entity-reference arm instead.
+    // typeAlias conditions (pherolang RN20) are not lowered onto the
+    // attributes an alias types: warn by name, never drop them silently.
+    for model in user_files {
+        for element in &model.elements {
+            if let SemanticElement::TypeAlias(alias) = element
+                && !alias.conditions.is_empty()
+            {
+                eprintln!(
+                    "Warning: rosetta typeAlias '{}' declares {} condition(s); alias \
+                     conditions are not lowered onto the attributes it types",
+                    alias.name,
+                    alias.conditions.len()
+                );
+            }
+        }
+    }
     let mut alias_types: HashMap<String, phero_rune_model::TypeRef> = HashMap::new();
     for model in &resolution.files {
         for element in &model.elements {
@@ -279,6 +298,7 @@ pub(super) async fn scan_elements<'a>(
 
     RosettaUniverse {
         user_files,
+        wire,
         known_titles,
         json_schema_ids,
         enum_titles,
@@ -410,10 +430,12 @@ pub(super) async fn bridge_regulatory_nodes(
             "format": schema.format,
             "transform_annotations": transforms,
         });
-        if !schema.annotations.is_empty()
-            && let Ok(annotations) = serde_json::to_value(&schema.annotations)
-        {
-            properties["annotations"] = annotations;
+        let wire = universe
+            .wire
+            .schema(schema)
+            .ok_or_else(|| missing_wire("schema", &schema.name))?;
+        if !wire.annotations.is_empty() {
+            properties["annotations"] = super::wire::to_value(&wire.annotations);
         }
         let node = RegulatoryNode {
             name: schema.name.clone(),
@@ -558,7 +580,11 @@ pub(super) async fn bridge_functions(
         });
     }
     for (function, domain) in &universe.func_index {
-        let node = function_node(function, domain);
+        let wire = universe
+            .wire
+            .function(function)
+            .ok_or_else(|| missing_wire("function", &function.name))?;
+        let node = function_node(function, wire, domain);
         ingestor
             .ingest_function(&node)
             .await
@@ -705,7 +731,11 @@ pub(super) async fn bridge_data_schemas(
         if universe.known_titles.contains(&data.name) || state.bridged.contains(&data.name) {
             continue;
         }
-        let node = data_schema_node(data, domain, id, namespace, type_suffix);
+        let wire = universe
+            .wire
+            .data(data)
+            .ok_or_else(|| missing_wire("type", &data.name))?;
+        let node = data_schema_node(data, wire, domain, id, namespace, type_suffix);
         ingestor.ingest_schema(&node).await.map_err(Error::Graph)?;
         state.bridged.insert(data.name.clone());
         state
@@ -726,13 +756,7 @@ pub(super) async fn bridge_data_schemas(
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("{}_condition_{}", data.name, idx));
-            let expr_json =
-                serde_json::to_string(&condition.expression.to_json()).map_err(|e| {
-                    Error::RosettaModel {
-                        file: data.name.clone(),
-                        reason: format!("condition '{name}' expression serialization failed: {e}"),
-                    }
-                })?;
+            let expr_json = super::wire::expr_json(&condition.expression);
             let condition_node = ConditionNode {
                 name,
                 owner_title: data.name.clone(),
@@ -1076,4 +1100,13 @@ pub(super) async fn bridge_regulatory_edges(
         }
     }
     Ok(())
+}
+
+/// A bridged element with no wire twin: the positional pairing of
+/// [`super::wire::WireIndex`] broke, so its payloads would be wrong.
+fn missing_wire(kind: &str, name: &str) -> Error {
+    Error::RosettaModel {
+        file: "rosetta workspace".to_string(),
+        reason: format!("{kind} '{name}' has no element in the Rune wire model"),
+    }
 }

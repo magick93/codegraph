@@ -1,6 +1,22 @@
 use super::*;
 use serde_json::json;
 
+use super::test_wire::wire;
+
+/// The suite's `transpile` takes the compact test literal.
+fn transpile(payload: &serde_json::Value, ctx: &ExprContext<'_>) -> Result<String, TranspileError> {
+    super::transpile(&wire(payload.clone()), ctx)
+}
+
+/// The suite's `transpile_scoped` takes the compact test literal.
+fn transpile_scoped(
+    payload: &serde_json::Value,
+    ctx: &ExprContext<'_>,
+    locals: &[String],
+) -> Result<String, TranspileError> {
+    super::transpile_scoped(&wire(payload.clone()), ctx, locals)
+}
+
 /// Caller-derived field knowledge for tests, mirroring what the
 /// generator builds from PropertyNodes.
 struct Sets {
@@ -993,53 +1009,42 @@ fn type_system_stubs_carry_their_kind() {
     }
 }
 
-// ── malformed payloads carry their family kind ────────────────────────
+// ── stored payloads (the wire contract, graph format 25) ─────────────
 
 #[test]
-fn unsupported_families_carry_the_kind_string() {
-    let families = [
-        "Join",
-        "Conditional",
-        "Switch",
-        "WithMeta",
-        "As",
-        "Then",
-        "Filter",
-        "Map",
-        "Reduce",
-        "Sort",
-        "Min",
-        "Max",
-        "Flatten",
-        "Distinct",
-        "Reverse",
-        "First",
-        "Last",
-        "Sum",
-        "AsKey",
-        "OneOf",
-        "Choice",
-        "Constructor",
-        "OnlyExists",
-        "ToString",
-        "ToDate",
-    ];
-    for family in families {
-        let err = e(json!({"kind":family}));
-        assert_eq!(err.kind, family, "{family}");
+fn parse_reads_the_adjacently_tagged_wire_expression() {
+    let expr = super::parse(
+        r#"{"type":"binary","value":{"op":">","left":{"type":"symbolReference","value":{"symbol":"amount"}},"right":{"type":"number","value":"0.0"}}}"#,
+    )
+    .expect("a wire expression parses");
+    assert_eq!(super::kind_name(&expr), "Binary");
+    assert_eq!(
+        transpile_json(&serde_json::to_string(&expr).unwrap(), &Sets::empty().ctx()).unwrap(),
+        "dto.amount > 0.0"
+    );
+}
+
+#[test]
+fn a_pre_wire_payload_is_a_named_payload_rejection() {
+    let err = super::parse(r#"{"kind":"Binary","op":">"}"#).expect_err("legacy shape");
+    assert_eq!(err.kind, "Payload");
+    assert!(err.detail.contains("graph format 25"), "{err}");
+    let err = transpile_json("not json", &Sets::empty().ctx()).expect_err("not json");
+    assert_eq!(err.kind, "Payload");
+}
+
+#[test]
+fn kind_names_keep_the_historical_spelling() {
+    for (expr, kind) in [
+        (RuneExpr::ImplicitVariable, "ImplicitVariable"),
+        (RuneExpr::Int("1".into()), "Int"),
+        (
+            RuneExpr::ToDate(Box::new(RuneExpr::ImplicitVariable)),
+            "ToDate",
+        ),
+    ] {
+        assert_eq!(super::kind_name(&expr), kind);
     }
-}
-
-#[test]
-fn missing_kind_tag_is_reported() {
-    let err = e(json!({"nope":true}));
-    assert_eq!(err.kind, "Unknown");
-}
-
-#[test]
-fn unknown_kind_is_reported() {
-    let err = e(json!({"kind":"Mystery","argument":sym("a")}));
-    assert_eq!(err.kind, "Mystery");
 }
 
 #[test]

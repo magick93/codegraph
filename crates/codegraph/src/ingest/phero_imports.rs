@@ -1,5 +1,5 @@
 //! Shared pherolang source-import plumbing: `import "x.mox"` domain
-//! collection, `import schema` / `import sigil` line scans, and the
+//! collection, `import schema` / `import rune` (alias `import sigil`) line scans, and the
 //! rosetta candidate-pool directory walk. Used by both the `.actor`
 //! policy imports ([`crate::ifml_actor_import`]) and the `.ddd` design
 //! ingest ([`crate::ingest::ddd_ingest`]) so their import resolution
@@ -73,14 +73,20 @@ pub(crate) fn scan_imports(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// Scan `.mox` source text for `import sigil "<path>"` declarations (same
+/// Scan `.mox` source text for `import rune "<path>"` declarations (and the `import sigil` alias) (same
 /// line-scan contract as the `import schema` scanner in
 /// [`crate::ingest::mox_ingest`], which does not capture sigil imports).
-pub(crate) fn scan_sigil_imports(source: &str) -> Vec<String> {
+pub(crate) fn scan_rune_imports(source: &str) -> Vec<String> {
     source
         .lines()
         .filter_map(|line| {
-            let rest = line.trim().strip_prefix("import sigil ")?.trim();
+            // `import rune` is the spelling since pherolang ff6dd74; `import
+            // sigil` stays a parse alias until 1.0 (`pherolang fmt` rewrites it).
+            let line = line.trim();
+            let rest = line
+                .strip_prefix("import rune ")
+                .or_else(|| line.strip_prefix("import sigil "))?
+                .trim();
             let rest = rest.trim_end_matches(';').trim();
             let path = rest.strip_prefix('"')?.strip_suffix('"')?;
             (!path.is_empty()).then(|| path.to_string())
@@ -88,7 +94,7 @@ pub(crate) fn scan_sigil_imports(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// Satisfy the `import sigil "<path>"` declarations of a set of `.mox`
+/// Satisfy the `import rune "<path>"` (alias `import sigil`) declarations of a set of `.mox`
 /// sources (issue #608): for each `(mox path, source)`, the named rosetta file
 /// resolved relative to that `.mox` file is keyed `(mox path, import path as
 /// written)` — the compile contract — plus the candidate pool of every
@@ -96,46 +102,45 @@ pub(crate) fn scan_sigil_imports(source: &str) -> Vec<String> {
 /// the pherolang CLI's workspace walk), so rosetta-internal namespace imports
 /// resolve. The `.ddd`/`.evt` ingests apply the same rule to their imported
 /// domains. A named import that cannot be read is a HARD error naming both
-/// paths (the `import schema` contract, [`crate::error::Error::MoxSigilImport`]);
+/// paths (the `import schema` contract, [`crate::error::Error::MoxRuneImport`]);
 /// an unreadable sibling candidate only warns.
-pub(crate) fn sigil_imports_for_mox(
+pub(crate) fn rune_imports_for_mox(
     sources: &[(String, String)],
-) -> crate::error::Result<phero_driver::SigilImports> {
-    let mut sigil = phero_driver::SigilImports::new();
+) -> crate::error::Result<phero_driver::RuneImports> {
+    let mut sigil = phero_driver::RuneImports::new();
     for (mox_path, source) in sources {
         let dir = Path::new(mox_path)
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        insert_sigil_imports(&mut sigil, mox_path, source, dir)?;
+        insert_rune_imports(&mut sigil, mox_path, source, dir)?;
     }
     Ok(sigil)
 }
 
-/// [`sigil_imports_for_mox`] for ONE domain whose compile key (`mox_key`,
+/// [`rune_imports_for_mox`] for ONE domain whose compile key (`mox_key`,
 /// e.g. an `import "x.mox"` path as written) is not its filesystem path:
 /// the imports resolve against `dir`.
-pub(crate) fn insert_sigil_imports(
-    sigil: &mut phero_driver::SigilImports,
+pub(crate) fn insert_rune_imports(
+    sigil: &mut phero_driver::RuneImports,
     mox_key: &str,
     source: &str,
     dir: &Path,
 ) -> crate::error::Result<()> {
-    for import_path in scan_sigil_imports(source) {
+    for import_path in scan_rune_imports(source) {
         let resolved = dir.join(&import_path);
-        let text = std::fs::read_to_string(&resolved).map_err(|e| {
-            crate::error::Error::MoxSigilImport {
+        let text =
+            std::fs::read_to_string(&resolved).map_err(|e| crate::error::Error::MoxRuneImport {
                 mox_path: mox_key.to_string(),
                 import_path: import_path.clone(),
                 reason: format!("could not be read ({}): {e}", resolved.display()),
-            }
-        })?;
+            })?;
         sigil.insert(mox_key, &import_path, text);
         for candidate in discover_rosetta_files(&resolved) {
             match std::fs::read_to_string(&candidate) {
                 Ok(text) => sigil.insert(mox_key, candidate.display().to_string(), text),
                 Err(e) => eprintln!(
-                    "Warning: mox file '{mox_key}' discovered sigil '{}' \
+                    "Warning: mox file '{mox_key}' discovered rune '{}' \
                      could not be read: {e}",
                     candidate.display()
                 ),
@@ -213,15 +218,15 @@ mod tests {
     }
 
     #[test]
-    fn scan_sigil_imports_finds_only_sigil_declarations() {
+    fn scan_rune_imports_finds_rune_and_sigil_alias_declarations() {
         let source = concat!(
             "import schema \"schemas/todo_item.json\" as TodoItem\n",
-            "import sigil \"oracle/trade.rosetta\"\n",
+            "import rune \"oracle/trade.rosetta\"\n",
             "import sigil \"other.rosetta\";\n",
             "import \"lib.mox\"\n",
         );
         assert_eq!(
-            scan_sigil_imports(source),
+            scan_rune_imports(source),
             vec![
                 "oracle/trade.rosetta".to_string(),
                 "other.rosetta".to_string()
