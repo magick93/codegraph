@@ -73,6 +73,9 @@ struct Scenario {
     service: CaseService,
     case_id: CaseId,
     stages: &'static [&'static str],
+    /// The case's host-raised listeners (pherolang#452): a drive raises one
+    /// (`CaseAction::UserEvent`) once it waits — the host's signal.
+    listeners: &'static [&'static str],
     /// Definitions the drives already completed (a repetition successor is
     /// never driven again).
     completed: BTreeSet<String>,
@@ -93,8 +96,14 @@ impl Scenario {
             service,
             case_id,
             stages,
+            listeners: &[],
             completed: BTreeSet::new(),
         }
+    }
+
+    fn with_listeners(mut self, listeners: &'static [&'static str]) -> Self {
+        self.listeners = listeners;
+        self
     }
 
     fn case(&self) -> CaseInstance {
@@ -177,6 +186,10 @@ impl Scenario {
                 continue;
             }
             match item.state() {
+                PlanItemState::Available if self.listeners.contains(&name) => {
+                    self.completed.insert(name.to_string());
+                    return Some(CaseAction::UserEvent(item.id.clone()));
+                }
                 PlanItemState::Enabled => return Some(CaseAction::Start(item.id.clone())),
                 PlanItemState::Active if !self.stages.contains(&name) => {
                     self.completed.insert(name.to_string());
@@ -338,11 +351,12 @@ impl Scenario {
 }
 {% for case in cases %}
 const {{ case.stages_const }}: &[&str] = &[{% for stage in case.stages %}"{{ stage }}"{% if not loop.last %}, {% endif %}{% endfor %}];
-{% for test in case.tests %}
+{% if case.listeners | length > 0 %}const {{ case.listeners_const }}: &[&str] = &[{% for listener in case.listeners %}"{{ listener }}"{% if not loop.last %}, {% endif %}{% endfor %}];
+{% endif %}{% for test in case.tests %}
 {% for line in test.doc %}/// {{ line }}
 {% endfor %}#[test]
 fn {{ test.name }}() {
-    let mut scenario = Scenario::start("{{ case.case }}", {{ case.stages_const }});
+    let mut scenario = Scenario::start("{{ case.case }}", {{ case.stages_const }}){% if case.listeners | length > 0 %}.with_listeners({{ case.listeners_const }}){% endif %};
 {% for step in test.steps %}{% if step.op == "drive" %}    scenario.drive(
         &[{% for item in step.only %}"{{ item }}"{% if not loop.last %}, {% endif %}{% endfor %}],
         &[{% for seed in step.seeds %}

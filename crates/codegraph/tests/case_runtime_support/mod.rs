@@ -79,6 +79,35 @@ pub fn patch_support_only_for_generation(root: &Path) {
     std::fs::write(&path, patched).unwrap();
 }
 
+/// The verbatim `RefundRaised` milestone (support.cmmn, pherolang#452): a
+/// domain-event on-part the reference lowering bridges through the
+/// host-raised listener `on_domain_event_ticket_RefundRequested`.
+#[allow(dead_code)]
+pub const REFUND_RAISED_VERBATIM: &str =
+    "    /// The refund request the ticket's aggregate emits (`raiseRefund`'s
+    /// `RefundRequested`), watched as a domain event: the reference
+    /// lowering bridges it through a host-raised listener the host fires
+    /// when the outbox row lands (pherolang#452).
+    milestone RefundRaised {
+        entry on ticket.RefundRequested;
+    }
+";
+
+/// Drop `RefundRaised` (the Cloudflare Workflows edge does not raise
+/// host-raised listeners yet — its copy omits the listener the run would
+/// refuse).
+#[allow(dead_code)]
+pub fn strip_refund_raised(root: &Path) {
+    let path = root.join("support.cmmn");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let patched = source.replace(REFUND_RAISED_VERBATIM, "");
+    assert_ne!(
+        patched, source,
+        "the support.cmmn RefundRaised strip applies"
+    );
+    std::fs::write(&path, patched).unwrap();
+}
+
 /// The verbatim `TicketSettled` milestone (support.cmmn): reached through
 /// the ticket's `resolve` machine transition (state-observed, pherolang#452).
 #[allow(dead_code)]

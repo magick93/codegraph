@@ -3,7 +3,7 @@
 //! Postgres + pgmq.
 
 use case_events_plane::cases::events::{
-    aggregate_change_sql, aggregate_created_sql, start_instance_id, DLQ, EVENTS_QUEUE,
+    aggregate_change_sql, aggregate_created_sql, start_instance_id, CaseSignal, DLQ, EVENTS_QUEUE,
 };
 use case_events_plane::cases::{latest_definition, CaseRuntime};
 use cmmn_core::ids::{CaseFileItemId, CaseId};
@@ -181,6 +181,58 @@ async fn transition_milestone_outbox_replay() {
     let replayed = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
     assert_eq!(replayed.history().len(), history, "no history appended");
     assert_eq!(count(emissions), 1, "no second emission");
+
+    // (2b) The domain-event signal (pherolang#452): `raiseRefund`'s handler
+    // sends it once the operation succeeded (`signal_domain_event`); the
+    // consumer raises the host-raised listener and `RefundRaised` occurs.
+    // A redelivery raises nothing twice; the terminated case is untouched.
+    let signal = serde_json::json!({
+        "aggregate": "Ticket",
+        "id": ticket,
+        "tenant_id": org,
+        "signal": CaseSignal::DomainEvent {
+            event: "RefundRequested".to_string(),
+            operation: "TicketService.raiseRefund".to_string(),
+        },
+    });
+    let send_signal = || {
+        sync(|client| {
+            client
+                .execute("SELECT pgmq.send($1::text, $2::jsonb)", &[&EVENTS_QUEUE, &signal])
+                .expect("send the signal")
+        })
+    };
+    assert_ne!(milestone_state(&replayed, "RefundRaised").as_deref(), Some("Completed"));
+    send_signal();
+    let report = runtime.drain_case_events(32).await.expect("signal drain");
+    println!("signal drain: {report:?}");
+    assert_eq!((report.applied, report.deleted, report.failed), (1, 1, 0));
+    let raised = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
+    assert_eq!(milestone_state(&raised, "RefundRaised").as_deref(), Some("Completed"));
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM platform.event_consumption \
+              WHERE consumer = '{EVENTS_QUEUE}:{}:on_domain_event_ticket_RefundRequested'",
+            case_id.0
+        )),
+        1,
+        "the ledger row committed with the raise"
+    );
+    let raised_history = raised.history().len();
+    send_signal();
+    let report = runtime.drain_case_events(32).await.expect("signal replay drain");
+    println!("signal replay drain: {report:?}");
+    assert_eq!((report.applied, report.unchanged, report.deleted), (0, 1, 1));
+    assert_eq!(
+        runtime.load_case(org, case_id.clone()).await.unwrap().unwrap().history().len(),
+        raised_history,
+        "a raised listener is not raised again"
+    );
+    assert_eq!(
+        runtime.load_case(org, closed.clone()).await.unwrap().unwrap().history().len(),
+        closed_history,
+        "the terminated case is untouched"
+    );
 
     // (3) Out-of-order delivery: m1 (cents 200) is held back, m2 (cents
     // 300) applies, then m1 arrives late — its older version is skipped.

@@ -147,6 +147,15 @@ impl Builder {
                                 lower(event)
                             ));
                         }
+                        if definition.kind(source) == ItemKind::UserListener && event == "Occur" {
+                            // A host-raised listener (pherolang#452): the
+                            // drive raises it once it waits — the signal the
+                            // host sends. It needs no criterion of its own.
+                            if !self.only.iter().any(|done| done == source) {
+                                self.only.push(source.clone());
+                            }
+                            continue;
+                        }
                         let derived = matches!(
                             (definition.kind(source), event.as_str()),
                             (ItemKind::Task, "Complete") | (ItemKind::Milestone, "Occur")

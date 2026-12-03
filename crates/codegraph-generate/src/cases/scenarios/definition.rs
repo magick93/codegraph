@@ -21,6 +21,9 @@ pub(super) enum ItemKind {
     /// A timer event listener (issue #878): fires on the clock (the timer
     /// worker), never on a drive.
     Timer,
+    /// A host-raised `User` event listener (pherolang#452): a drive raises
+    /// it with `CaseAction::UserEvent` — the signal the host sends.
+    UserListener,
     /// Other event listeners and anything else (never a drive target).
     Other,
 }
@@ -145,6 +148,13 @@ fn parse_item(value: &Value) -> Item {
                 .is_some() =>
         {
             (ItemKind::Timer, Vec::new())
+        }
+        Some(kind)
+            if kind
+                .get("EventListener")
+                .is_some_and(|listener| listener.as_str() == Some("User")) =>
+        {
+            (ItemKind::UserListener, Vec::new())
         }
         _ => (ItemKind::Other, Vec::new()),
     };
@@ -408,6 +418,14 @@ impl Definition {
             current = parent;
         }
         chain
+    }
+
+    /// The host-raised `User` event listeners, in definition order.
+    pub fn user_listeners(&self) -> Vec<String> {
+        self.order()
+            .into_iter()
+            .filter(|item| self.kind(item) == ItemKind::UserListener)
+            .collect()
     }
 
     /// Entry criterion `index` of the item.

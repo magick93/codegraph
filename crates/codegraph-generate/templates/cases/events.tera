@@ -153,6 +153,37 @@ pub const STARTS: &[CaseStart] = &[
     },
 {% endfor %}];
 
+/// A host-raised listener the runtime raises (pherolang#452): a domain
+/// event an operation emits on the aggregate `item` holds.
+#[derive(Debug, Clone, Copy)]
+pub struct Listener {
+    /// The case name.
+    pub case: &'static str,
+    /// The listener's plan-item id (`CaseAction::UserEvent` targets its
+    /// instance).
+    pub listener: &'static str,
+    /// The case-file item holding the aggregate.
+    pub item: &'static str,
+    /// The aggregate's schema title.
+    pub aggregate: &'static str,
+    /// The domain event.
+    pub event: &'static str,
+    /// The emitting operations, `<Service>.<operation>`.
+    pub operations: &'static [&'static str],
+}
+
+/// Every host-raised listener.
+pub const LISTENERS: &[Listener] = &[
+{% for listener in listeners %}    Listener {
+        case: "{{ listener.case }}",
+        listener: "{{ listener.listener }}",
+        item: "{{ listener.item }}",
+        aggregate: "{{ listener.aggregate }}",
+        event: "{{ listener.event }}",
+        operations: &[{% for operation in listener.operations %}"{{ operation }}", {% endfor %}],
+    },
+{% endfor %}];
+
 /// One declared case or milestone emission.
 #[derive(Debug, Clone, Copy)]
 pub struct Emission {
@@ -252,6 +283,82 @@ pub struct AggregateChange {
     /// every case whose `start on <item>.create` names this aggregate.
     #[serde(default)]
     pub created: bool,
+    /// A domain-event signal ([`signal_domain_event`]): the consumer raises
+    /// the matching [`LISTENERS`] instead of updating the case file.
+    #[serde(default)]
+    pub signal: Option<CaseSignal>,
+}
+
+/// What an [`AggregateChange`] signals, beyond the aggregate's save.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CaseSignal {
+    /// `operation` (`<Service>.<operation>`) emitted `event` on the
+    /// aggregate.
+    DomainEvent {
+        /// The domain event.
+        event: String,
+        /// The emitting operation.
+        operation: String,
+    },
+}
+
+/// The domain-event signal of a SUCCEEDED operation (pherolang#452): the
+/// operation's handler sends it after its own response is a success, so a
+/// denied, refused or failed call raises nothing. It is NOT part of the
+/// operation's transaction — a crash between the operation and this send
+/// loses the signal (recorded follow-up: an in-transaction enqueue for the
+/// writing arms). A failed send is logged, never answered: the operation
+/// already ran.
+pub async fn signal_domain_event(
+    state: &AppState,
+    aggregate: &'static str,
+    id: Uuid,
+    tenant_id: Uuid,
+    event: &'static str,
+    operation: &'static str,
+) {
+    let Some(runtime) = state.case_runtime.as_ref() else {
+        return;
+    };
+    let message = serde_json::json!({
+        "aggregate": aggregate,
+        "id": id,
+        "tenant_id": tenant_id,
+        "signal": CaseSignal::DomainEvent {
+            event: event.to_string(),
+            operation: operation.to_string(),
+        },
+    });
+    let pool = Arc::clone(&runtime.pool);
+    let sent = tokio::task::spawn_blocking(move || {
+        pool.with_client(|client| {
+            client
+                .execute("SELECT pgmq.send($1::text, $2::jsonb)", &[&EVENTS_QUEUE, &message])
+                .map(|_| ())
+                .map_err(|error| RepoError::Backend {
+                    message: format!("pgmq send: {error}"),
+                })
+        })
+    })
+    .await;
+    match sent {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::error!(
+            aggregate,
+            %id,
+            event,
+            operation,
+            "case events: the domain-event signal was not sent: {error}"
+        ),
+        Err(error) => tracing::error!(
+            aggregate,
+            %id,
+            event,
+            operation,
+            "case events: the domain-event signal was not sent: {error}"
+        ),
+    }
 }
 
 /// The delivery a case save applies: written in its transaction by

@@ -232,6 +232,50 @@ async fn aggregate_triggers_and_emissions_are_generated() {
         refresh < publish && commit.is_some(),
         "publish inside the save tx"
     );
+    // The host-raised domain-event listener (pherolang#452, the verbatim
+    // `RefundRaised` milestone): the runtime lists it, the emitting
+    // operation's handler signals it once it succeeded, and the System
+    // principal may raise it — nothing else.
+    assert!(
+        events.contains("listener: \"on_domain_event_ticket_RefundRequested\",")
+            && events.contains("operations: &[\"TicketService.raiseRefund\", ],"),
+        "{events}"
+    );
+    let handler = read(&output, "api/support/ticket_handler.rs");
+    let exec = handler
+        .find("pub async fn service_op_raise_refund_exec(")
+        .expect("the raiseRefund callable");
+    let signal = handler[exec..]
+        .find("crate::cases::events::signal_domain_event(")
+        .map(|offset| exec + offset)
+        .expect("raiseRefund signals its domain event");
+    let success = handler[exec..signal]
+        .rfind("response.status().is_success()")
+        .expect("only a succeeded call signals");
+    assert!(success > 0);
+    assert!(
+        handler[signal..].starts_with(
+            "crate::cases::events::signal_domain_event(\n            &case_signal_state,\n            \"Ticket\",\n            case_signal_id,\n            case_signal_tenant,\n            \"RefundRequested\",\n            \"TicketService.raiseRefund\","
+        ),
+        "{}",
+        &handler[signal..]
+    );
+    assert_eq!(
+        handler.matches("signal_domain_event(").count(),
+        1,
+        "only the emitting operation signals"
+    );
+    let policies = read(&output, "src/cases/case_policies.cedar");
+    assert_eq!(
+        policies
+            .matches("Cases::Action::\"raise_listener\"")
+            .count(),
+        1,
+        "{policies}"
+    );
+    assert!(
+        policies.contains("Cases::Task::\"RefundDesk/on_domain_event_ticket_RefundRequested\"")
+    );
     assert!(read(&output, "src/cases/mod.rs").contains("pub mod events;"));
     assert!(read(&output, "src/server.rs").contains("crate::cases::events::spawn(state.clone())"));
     // The case runtime band stays byte-stable; B4's schema is its own file.
@@ -435,16 +479,21 @@ async fn refusal(edit: impl Fn(&str) -> String) -> String {
     )
     .await
     .unwrap();
-    codegraph_generate::cases::case_event_refusals(&engine, &config)
-        .await
-        .unwrap()
-        .join("\n")
+    codegraph_generate::cases::case_event_refusals(
+        &engine,
+        &config,
+        &codegraph_generate::ddd::service_ops::BodyRenderContext::default(),
+    )
+    .await
+    .unwrap()
+    .join("\n")
 }
 
 /// A domain-event on-part (`ticket.RefundApproved`, emitted by
 /// `approveRefund` on the ticket) lowers upstream to a host-raised listener
-/// (pherolang#452) the generated runtime does not raise yet: the run fails
-/// naming the listener.
+/// (pherolang#452). The runtime raises it only when every emitting operation
+/// routes on the ticket by record id; this graph carries no entity schemas,
+/// so the run fails naming the listener.
 #[tokio::test]
 async fn a_domain_event_on_part_is_a_named_error() {
     let error = refusal(|source| {

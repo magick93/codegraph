@@ -1050,6 +1050,13 @@ async fn generated_app_with_case_executors_compiles() {
         operations.contains("service_op_raise_refund_exec("),
         "the operation seam calls the extracted handler body before the build spend"
     );
+    // The host-raised listener (pherolang#452): `raiseRefund`'s handler
+    // signals `RefundRequested` once it succeeded — compiled below.
+    let ticket = fs::read_to_string(app.join("src/api/support/ticket_handler.rs")).unwrap();
+    assert!(
+        ticket.contains("crate::cases::events::signal_domain_event("),
+        "raiseRefund signals its domain event"
+    );
     // The fixture profile emits a standalone app manifest; the gate's scratch
     // tree sits under this repo's `target/`, so the app declares its own
     // workspace root (else cargo walks up into the repo's workspace).

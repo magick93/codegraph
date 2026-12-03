@@ -283,9 +283,15 @@ impl ValidationPass {
     async fn check_case_events(
         db: &dyn GraphQuerier,
         config: &DomainConfig,
-        _options: &ValidationOptions,
+        options: &ValidationOptions,
     ) -> Vec<ValidationIssue> {
-        let Ok(refusals) = codegraph_generate::cases::case_event_refusals(db, config).await else {
+        let body = codegraph_generate::ddd::service_ops::BodyRenderContext {
+            workers_topology: options.workers_topology,
+            api_key_authz: options.api_key_authz,
+            ..Default::default()
+        };
+        let Ok(refusals) = codegraph_generate::cases::case_event_refusals(db, config, &body).await
+        else {
             return Vec::new();
         };
         refusals

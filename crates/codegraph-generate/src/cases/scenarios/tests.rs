@@ -70,12 +70,32 @@ fn support_derives_every_scenario_kind() {
             "refund_desk_milestone_ticket_settled_entry_0",
             "refund_desk_entry_ticket_settled_when_holds",
             "refund_desk_entry_ticket_settled_when_fails",
+            "refund_desk_milestone_refund_raised_entry_0",
             "refund_desk_discretionary_approve_refund",
             "refund_desk_discretionary_escalate",
         ]
     );
     assert_eq!(scenarios.stages, ["Assessment", "RefundDesk_plan"]);
     assert_eq!(scenarios.stages_const, "REFUND_DESK_STAGES");
+    // The host-raised listener (pherolang#452): the drive raises it.
+    assert_eq!(
+        scenarios.listeners,
+        ["on_domain_event_ticket_RefundRequested"]
+    );
+    let raised = scenarios
+        .tests
+        .iter()
+        .find(|test| test.name == "refund_desk_milestone_refund_raised_entry_0")
+        .unwrap();
+    assert!(
+        raised.steps.iter().any(|step| matches!(
+            step,
+            ScenarioStep::Drive { only, .. }
+                if only.iter().any(|item| item == "on_domain_event_ticket_RefundRequested")
+        )),
+        "{:?}",
+        raised.steps
+    );
     // AssessRefund and AssessAuthority both require `decision == null`:
     // falsifying it for one would also block the other's witness.
     assert_eq!(
