@@ -1216,8 +1216,29 @@ fn check_deploy_files(
     if !compiled_models.is_empty() {
         hard += check_deploy_topology(compiled_models, build_plan);
         soft += check_deploy_component_coverage(compiled_models, domain_config);
+        report_deploy_transports(compiled_models);
     }
     (hard, soft)
+}
+
+/// One INFO line per `.deploy` channel transport binding (pherolang#462):
+/// the run path refuses a binding the generated app cannot honour
+/// (`event_transport_binding`); doctor shows where every channel is placed.
+fn report_deploy_transports(models: &[codegraph_core::types::DeployModelGraph]) {
+    for model in models {
+        for profile in &model.profiles {
+            for binding in &profile.transports {
+                println!(
+                    "INFO deploy transports — {} profile `{}` places channel `{}` ({}) on `{}`",
+                    model.source_path,
+                    profile.name,
+                    binding.channel,
+                    binding.contract,
+                    binding.transport
+                );
+            }
+        }
+    }
 }
 
 /// Validate `--extension-points` for doctor (issue #503): the run path

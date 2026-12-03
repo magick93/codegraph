@@ -576,3 +576,49 @@ fn evt_files_are_part_of_the_graph_cache_inputs() {
         "no evt entries without evt files"
     );
 }
+
+/// pherolang#462 `publish X as Y` integration mappings have no lowering in
+/// the events plane yet: a contract carrying one is refused by name, never
+/// ingested with the derivation silently dropped.
+#[tokio::test]
+async fn integration_mapping_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let evt = dir.path().join("mapped.evt");
+    std::fs::write(
+        &evt,
+        concat!(
+            "event OrderPlaced version \"1.0.0\" {\n",
+            "    total: int;\n",
+            "}\n",
+            "\n",
+            "event OrderPlacedV1 version \"1.0.0\" {\n",
+            "    total: int;\n",
+            "}\n",
+            "\n",
+            "publish OrderPlaced as OrderPlacedV1 {\n",
+            "    total = total;\n",
+            "}\n",
+            "\n",
+            "channel orders {\n",
+            "    publishes OrderPlacedV1;\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    let domains_path = dir.path().join("domains.toml");
+    std::fs::write(&domains_path, DOMAINS_TOML).unwrap();
+    let domain_config = codegraph_config::config::parse_domain_config(&domains_path).unwrap();
+
+    let mock = MockEngine::new();
+    let err = codegraph::ingest::evt_ingest::ingest_evt_files(&mock, &mock, &[evt], &domain_config)
+        .await
+        .unwrap_err();
+    match &err {
+        codegraph::error::Error::EvtModel { reason, .. } => assert!(
+            reason.contains("integration mapping `publish OrderPlaced as OrderPlacedV1`"),
+            "{reason}"
+        ),
+        other => panic!("expected Error::EvtModel, got {other:?}"),
+    }
+    assert!(mock.get_evt_models().await.unwrap().is_empty());
+}

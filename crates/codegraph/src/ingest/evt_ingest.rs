@@ -102,6 +102,19 @@ pub async fn ingest_evt_files(
                 reason: "compilation produced no event artifact".to_string(),
             });
         };
+        // `publish X as Y { … }` integration mappings (pherolang#462) have
+        // no lowering in the events plane yet: refused by NAME rather than
+        // silently dropping the published event's derivation.
+        if let Some(mapping) = model.mappings.first() {
+            return Err(Error::EvtModel {
+                file: compiled.path.clone(),
+                reason: format!(
+                    "integration mapping `publish {} as {}` is not lowered by codegraph's \
+                     events plane yet — publish `{}` directly until the mapping plane lands",
+                    mapping.from, mapping.to, mapping.to
+                ),
+            });
+        }
 
         // Field-type resolution warns and counts on miss; the field keeps
         // `resolved_title: None` for the generate plane to degrade on.

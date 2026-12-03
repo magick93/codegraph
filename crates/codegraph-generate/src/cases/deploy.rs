@@ -633,6 +633,7 @@ mod tests {
                     resource: (*resource).into(),
                 })
                 .collect(),
+            transports: vec![],
         }
     }
 

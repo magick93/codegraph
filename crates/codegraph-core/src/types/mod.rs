@@ -70,7 +70,7 @@ pub use ddd::{
 pub use deploy::{
     DeployApplicationNode, DeployBindingNode, DeployComponentNode, DeployConnectionNode,
     DeployDeploymentNode, DeployEnvNode, DeployMappingNode, DeployModelGraph, DeployPolicyNode,
-    DeployProfileNode, DeploySettingNode, DeployValueNode,
+    DeployProfileNode, DeploySettingNode, DeployTransportNode, DeployValueNode,
 };
 pub use discovery::{DetectionSource, Extension, ParentCandidate};
 pub use edge::{EdgeProperties, EdgeType};

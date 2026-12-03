@@ -158,6 +158,7 @@ fn deploy_model(components: Vec<DeployComponentNode>) -> DeployModelGraph {
             defaults: Vec::new(),
             policies: Vec::new(),
             mappings: Vec::new(),
+            transports: vec![],
         }],
         deployments: vec![DeployDeploymentNode {
             source_path: "fleet.deploy".to_string(),

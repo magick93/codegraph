@@ -2341,6 +2341,7 @@ entities = ["TimeEntryType"]
                 defaults: vec![],
                 policies: vec![],
                 mappings: vec![],
+                transports: vec![],
             }
         }
         fn application(name: &str, components: Vec<DeployComponentNode>) -> DeployApplicationNode {

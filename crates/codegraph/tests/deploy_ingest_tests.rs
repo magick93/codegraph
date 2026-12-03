@@ -295,3 +295,79 @@ fn deploy_files_are_part_of_the_graph_cache_inputs() {
         "no deploy entries without deploy files"
     );
 }
+
+// ── `.evt` imports + profile transports (pherolang#462) ────────────────
+
+const SHOP_EVT: &str = concat!(
+    "event ProductListed version \"1.0.0\" {\n",
+    "    title: String;\n",
+    "}\n",
+    "\n",
+    "channel catalogue {\n",
+    "    publishes ProductListed;\n",
+    "}\n",
+);
+
+/// `.deploy` now imports `.evt` contracts as a third bucket; a profile's
+/// `transports` block binds their channels and rides the graph mirror.
+#[tokio::test]
+async fn evt_import_and_profile_transports_ride_the_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    write_fixture(dir.path());
+    std::fs::write(dir.path().join("shop.evt"), SHOP_EVT).unwrap();
+    let deploy = dir.path().join("evented.deploy");
+    std::fs::write(
+        &deploy,
+        SVC_DEPLOY
+            .replace(
+                "import \"lib.ddd\"\n",
+                "import \"lib.ddd\"\nimport \"shop.evt\"\n",
+            )
+            .replace(
+                "    mappings { database -> cloudflare.d1 }\n",
+                "    mappings { database -> cloudflare.d1 }\n    transports { catalogue -> cloudflare.queues }\n",
+            ),
+    )
+    .unwrap();
+
+    let mock = MockEngine::new();
+    codegraph::ingest::deploy_ingest::ingest_deploy_files(&mock, &[deploy])
+        .await
+        .unwrap();
+    let models = mock.get_deploy_models().await.unwrap();
+    let transports = &models[0].profiles[0].transports;
+    assert_eq!(transports.len(), 1, "{transports:?}");
+    assert_eq!(transports[0].profile, "edge");
+    assert_eq!(transports[0].channel, "catalogue");
+    assert_eq!(transports[0].transport, "cloudflare.queues");
+}
+
+/// An imported `.evt` that does not compile is a hard error naming the
+/// contract — the deployment never compiles without it.
+#[tokio::test]
+async fn evt_import_that_does_not_compile_is_a_hard_error() {
+    let dir = tempfile::tempdir().unwrap();
+    write_fixture(dir.path());
+    std::fs::write(
+        dir.path().join("shop.evt"),
+        "event Broken {\n    x: Mystery;\n}\n",
+    )
+    .unwrap();
+    let deploy = dir.path().join("evented.deploy");
+    std::fs::write(
+        &deploy,
+        SVC_DEPLOY.replace(
+            "import \"lib.ddd\"\n",
+            "import \"lib.ddd\"\nimport \"shop.evt\"\n",
+        ),
+    )
+    .unwrap();
+    let err = codegraph::ingest::deploy_ingest::ingest_deploy_files(&MockEngine::new(), &[deploy])
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("imported event contract 'shop.evt'"),
+        "{err}"
+    );
+}
