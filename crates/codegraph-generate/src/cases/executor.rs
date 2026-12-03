@@ -249,6 +249,35 @@ pub async fn case_executor_refusals(
     Ok(plan_case_executors(db, config, body).await?.refusals)
 }
 
+/// The decision-task refusals alone (issue #934, doctor parity): a decision
+/// binds from the case models only — its gathered `.dmn` model and its
+/// case-file inputs/outputs — so doctor, which holds no schema graph, runs
+/// the SAME `plan_decision` and prints the run path's own text. Service
+/// tasks bind to generated routes, which need the schema graph: they stay
+/// run-path-only.
+pub fn case_decision_refusals(case_models: &[CaseModelGraph]) -> Vec<String> {
+    let mut models = Vec::new();
+    let mut keys = Vec::new();
+    let mut refusals = Vec::new();
+    for model in case_models {
+        for case in &model.cases {
+            for item in case
+                .plan_items
+                .iter()
+                .filter(|item| item.kind != CASE_PLAN_ITEM_SERVICE && item.invokes.is_some())
+            {
+                if let Err(reason) = plan_decision(model, case, item, &mut models, &mut keys) {
+                    refusals.push(format!(
+                        "case `{}` decision task `{}`: {reason}",
+                        case.name, item.name
+                    ));
+                }
+            }
+        }
+    }
+    refusals
+}
+
 /// The service a resolved `executeRef` names: the last segment of the
 /// qualified `<Application>.<module>.<Service>`, declared in `module`.
 fn find_operation<'a>(
@@ -836,5 +865,70 @@ mod tests {
         assert_eq!(file(&files, "decisions/model_0.dmn.json"), "{}\n");
         assert_eq!(file(&files, "decisions/model_0_table_0.md"), "| U |");
         assert!(file(&files, "executor.rs").contains(r#"outputs: &["verdict"],"#));
+    }
+
+    /// Doctor parity (issue #934): the graph-free decision refusals are the
+    /// run path's own, text included.
+    #[tokio::test]
+    async fn decision_refusals_match_the_run_path() {
+        use codegraph_core::traits::GraphIngestor;
+        let item = CasePlanItemNode {
+            name: "AssessAuthority".to_string(),
+            kind: "decision".to_string(),
+            performer: None,
+            execute: None,
+            execute_ref: None,
+            invokes: Some("RefundAuthority.Assess".to_string()),
+            invokes_ref: None,
+            decision_inputs: Vec::new(),
+            decision_outputs: Vec::new(),
+            decision_model: None,
+            requires: None,
+            requires_ref: None,
+            emits: Vec::new(),
+            entry: Vec::new(),
+            exit: Vec::new(),
+            children: Vec::new(),
+            required: false,
+        };
+        let model = CaseModelGraph {
+            source_path: "desk.ddd".to_string(),
+            cases: vec![CaseNode {
+                name: "Desk".to_string(),
+                module: "desk".to_string(),
+                source: "desk.cmmn".to_string(),
+                design_imports: Vec::new(),
+                description: None,
+                version: None,
+                requires: None,
+                requires_ref: None,
+                emits: Vec::new(),
+                emission_json: None,
+                subscriptions: Vec::new(),
+                definition_json: "{}".to_string(),
+                definition_hash: "0".to_string(),
+                case_def_json: String::new(),
+                roles: Vec::new(),
+                case_file: Vec::new(),
+                plan_items: vec![item],
+                ordinal: 0,
+            }],
+            decision_models: Vec::new(),
+            cedar_policies: Vec::new(),
+            cedar_refusal: None,
+        };
+        let doctor = case_decision_refusals(std::slice::from_ref(&model));
+        assert_eq!(doctor.len(), 1, "{doctor:?}");
+        assert!(doctor[0].starts_with("case `Desk` decision task `AssessAuthority`: "));
+        let engine = codegraph_core::mock::MockEngine::builder().build();
+        engine.ingest_case_model(&model).await.unwrap();
+        let config: DomainConfig = toml::from_str(
+            "[domains.desk]\nlabel = \"Desk\"\nschema_dir = \"desk\"\npostgres_schema = \"desk\"\n",
+        )
+        .unwrap();
+        let run = plan_case_executors(&engine, &config, &BodyRenderContext::default())
+            .await
+            .unwrap();
+        assert_eq!(run.refusals, doctor);
     }
 }
