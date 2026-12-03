@@ -3,7 +3,8 @@
 //! Postgres + pgmq.
 
 use case_events_plane::cases::events::{
-    aggregate_change_sql, aggregate_created_sql, start_instance_id, CaseSignal, DLQ, EVENTS_QUEUE,
+    aggregate_change_sql, aggregate_created_sql, aggregate_transition_sql, machine_state_sql,
+    start_instance_id, CaseSignal, DLQ, EVENTS_QUEUE,
 };
 use case_events_plane::cases::{latest_definition, CaseRuntime};
 use cmmn_core::ids::{CaseFileItemId, CaseId};
@@ -450,5 +451,65 @@ async fn creating_the_aggregate_starts_exactly_one_case() {
     assert_eq!(count(&started), 1, "a redelivery never starts a second case");
     // The pooled sync clients run their own runtime: drop them off the
     // async worker.
+    tokio::task::block_in_place(move || drop(runtime));
+}
+
+/// Pherolang#452: `ticket.claim` is a transition the case file cannot
+/// observe (a `reassign` self-loop also enters `InProgress`), so the case
+/// waits on the host-raised listener `on_transition_ticket_claim`. The
+/// update transaction captures the machine field before its write and runs
+/// the emitted transition statement after it: a real move raises the
+/// listener (`Claimed` occurs); a self-loop sends no signal at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transition_signal_raises_its_listener() {
+    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let url = std::env::var("CASE_EVENTS_DB_URL").expect("CASE_EVENTS_DB_URL");
+    let runtime = CaseRuntime::new(url).expect("definitions validate");
+    let org = Uuid::new_v4();
+    let ticket = Uuid::new_v4();
+    insert_ticket(org, ticket);
+    let case_id = start_holding(&runtime, org, ticket).await;
+    let signals = || {
+        count(&format!(
+            "SELECT count(*) FROM pgmq.q_{EVENTS_QUEUE} WHERE message ? 'signal'"
+        ))
+    };
+    // The command plane's update: capture, write, trigger, transition.
+    let transition = |set: &str| {
+        let from: Option<String> = sync(|client| {
+            client
+                .query_one(machine_state_sql("Ticket", "state", ticket).as_str(), &[])
+                .expect("capture")
+                .get(0)
+        });
+        as_tenant(
+            org,
+            &format!(
+                "UPDATE support.ticket SET {set}, updated_at = clock_timestamp() WHERE id = '{ticket}'; \
+                 {}; {};",
+                aggregate_change_sql("Ticket", ticket, org),
+                aggregate_transition_sql("Ticket", "state", ticket, org, from.as_deref())
+            ),
+        );
+    };
+    let before = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
+    assert_ne!(milestone_state(&before, "Claimed").as_deref(), Some("Completed"));
+
+    transition("state = 'InProgress'");
+    assert_eq!(signals(), 1, "the move is signalled");
+    let report = runtime.drain_case_events(32).await.expect("claim drain");
+    println!("claim drain: {report:?}");
+    assert_eq!((report.applied, report.deleted, report.failed), (2, 2, 0));
+    let claimed = runtime.load_case(org, case_id.clone()).await.unwrap().unwrap();
+    assert_eq!(milestone_state(&claimed, "Claimed").as_deref(), Some("Completed"));
+
+    // The self-loop (`reassign`) leaves the field unchanged: no signal.
+    transition("state = 'InProgress', refund_cents = 7");
+    assert_eq!(signals(), 0, "an unchanged machine field sends no signal");
+    let report = runtime.drain_case_events(32).await.expect("reassign drain");
+    println!("reassign drain: {report:?}");
+    assert_eq!(report.deleted, 1);
+    assert_eq!(queued(), 0);
+    // The pool holds sync clients: drop them off the async worker.
     tokio::task::block_in_place(move || drop(runtime));
 }

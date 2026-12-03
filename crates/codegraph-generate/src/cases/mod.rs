@@ -464,7 +464,8 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             .iter()
             .map(|timer| (timer.case.clone(), timer.item.clone()))
             .collect();
-        // The host-raised domain-event listeners (pherolang#452): every
+        // The host-raised domain-event and transition listeners
+        // (pherolang#452): every
         // deployed version's, under its surface key — the events plan
         // refused every listener the runtime cannot raise.
         cedar_plan.system_listeners = keyed
@@ -472,10 +473,10 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             .flat_map(|model| &model.cases)
             .flat_map(|case| {
                 case.listeners.iter().filter_map(|listener| {
-                    matches!(
+                    (!matches!(
                         listener.trigger,
-                        codegraph_core::types::CaseListenerTriggerNode::DomainEvent { .. }
-                    )
+                        codegraph_core::types::CaseListenerTriggerNode::Event { .. }
+                    ))
                     .then(|| (case.name.clone(), listener.listener.clone()))
                 })
             })

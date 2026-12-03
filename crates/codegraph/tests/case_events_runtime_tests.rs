@@ -99,6 +99,9 @@ async fn generate(root: &Path) -> (PathBuf, PathBuf) {
     )
     .unwrap();
     case_runtime_support::patch_support_for_generation(root);
+    // A host-raised transition listener (pherolang#452, the `Claimed`
+    // milestone on `ticket.claim`) — the drive's transition leg.
+    case_runtime_support::patch_support_for_transition_listener(root);
     case_runtime_support::patch_support_for_events(root);
     let output = root.join("out");
     let mox_files = vec![root.join("lending.mox"), root.join("support.mox")];
@@ -296,6 +299,10 @@ async fn aggregate_transition_reaches_the_milestone_and_the_outbox_and_replay_is
     assert!(
         stdout.contains("creating_the_aggregate_starts_exactly_one_case ... ok"),
         "the start-on-create drive ran (issue #910):\n{stdout}"
+    );
+    assert!(
+        stdout.contains("a_transition_signal_raises_its_listener ... ok"),
+        "the transition-listener drive ran (pherolang#452):\n{stdout}"
     );
 }
 

@@ -991,6 +991,9 @@ async fn generated_app_with_case_executors_compiles() {
     )
     .unwrap();
     case_runtime_support::patch_support_for_generation(root);
+    // A host-raised transition listener (pherolang#452): the ticket's update
+    // transaction captures the machine field and signals its move.
+    case_runtime_support::patch_support_for_transition_listener(root);
     // The gate's path-dep workspace profile (the other legs' shape: the
     // app root at the output, domain-types under `crates/`), over the case
     // fixture's own domains.
@@ -1056,6 +1059,11 @@ async fn generated_app_with_case_executors_compiles() {
     assert!(
         ticket.contains("crate::cases::events::signal_domain_event("),
         "raiseRefund signals its domain event"
+    );
+    let command = fs::read_to_string(app.join("src/domain/support/ticket/command.rs")).unwrap();
+    assert!(
+        command.contains("crate::cases::events::aggregate_transition_sql("),
+        "the ticket update signals its machine transition"
     );
     // The fixture profile emits a standalone app manifest; the gate's scratch
     // tree sits under this repo's `target/`, so the app declares its own

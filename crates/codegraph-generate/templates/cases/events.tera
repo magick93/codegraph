@@ -153,8 +153,7 @@ pub const STARTS: &[CaseStart] = &[
     },
 {% endfor %}];
 
-/// A host-raised listener the runtime raises (pherolang#452): a domain
-/// event an operation emits on the aggregate `item` holds.
+/// A host-raised listener the runtime raises (pherolang#452).
 #[derive(Debug, Clone, Copy)]
 pub struct Listener {
     /// The case name.
@@ -166,10 +165,58 @@ pub struct Listener {
     pub item: &'static str,
     /// The aggregate's schema title.
     pub aggregate: &'static str,
-    /// The domain event.
-    pub event: &'static str,
-    /// The emitting operations, `<Service>.<operation>`.
-    pub operations: &'static [&'static str],
+    /// What raises it.
+    pub signal: ListenerSignal,
+}
+
+/// The signal a [`Listener`] waits for.
+#[derive(Debug, Clone, Copy)]
+pub enum ListenerSignal {
+    /// A domain event one of `operations` (`<Service>.<operation>`) emits.
+    DomainEvent {
+        /// The domain event.
+        event: &'static str,
+        /// The emitting operations.
+        operations: &'static [&'static str],
+    },
+    /// A move of the aggregate's machine field `field` from one of `from`
+    /// (empty = any) to `to`.
+    Transition {
+        /// The machine's state feature.
+        field: &'static str,
+        /// The source states.
+        from: &'static [&'static str],
+        /// The target state.
+        to: &'static str,
+    },
+}
+
+impl Listener {
+    /// Whether `signal` raises this listener.
+    pub fn raised_by(&self, signal: &CaseSignal) -> bool {
+        match (self.signal, signal) {
+            (
+                ListenerSignal::DomainEvent { event, operations },
+                CaseSignal::DomainEvent {
+                    event: sent,
+                    operation,
+                },
+            ) => event == sent && operations.contains(&operation.as_str()),
+            (
+                ListenerSignal::Transition { field, from, to },
+                CaseSignal::Transition {
+                    field: moved,
+                    from: was,
+                    to: now,
+                },
+            ) => {
+                field == moved
+                    && to == now
+                    && (from.is_empty() || was.as_deref().is_some_and(|was| from.contains(&was)))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Every host-raised listener.
@@ -179,9 +226,16 @@ pub const LISTENERS: &[Listener] = &[
         listener: "{{ listener.listener }}",
         item: "{{ listener.item }}",
         aggregate: "{{ listener.aggregate }}",
-        event: "{{ listener.event }}",
-        operations: &[{% for operation in listener.operations %}"{{ operation }}", {% endfor %}],
-    },
+{% if listener.signal.kind == "domain_event" %}        signal: ListenerSignal::DomainEvent {
+            event: "{{ listener.signal.event }}",
+            operations: &[{% for operation in listener.signal.operations %}"{{ operation }}", {% endfor %}],
+        },
+{% else %}        signal: ListenerSignal::Transition {
+            field: "{{ listener.signal.field }}",
+            from: &[{% for state in listener.signal.from %}"{{ state }}", {% endfor %}],
+            to: "{{ listener.signal.to }}",
+        },
+{% endif %}    },
 {% endfor %}];
 
 /// One declared case or milestone emission.
@@ -301,6 +355,67 @@ pub enum CaseSignal {
         /// The emitting operation.
         operation: String,
     },
+    /// The aggregate's machine field `field` moved from `from` to `to`
+    /// ([`aggregate_transition_sql`]).
+    Transition {
+        /// The machine's state feature.
+        field: String,
+        /// The value before the write (`None` = unset).
+        from: Option<String>,
+        /// The value after it.
+        to: String,
+    },
+}
+
+/// The column of `aggregate`'s stored feature `field`, quoted.
+fn feature_column(aggregate: &str, field: &str) -> Option<(String, String)> {
+    let trigger = TRIGGERS.iter().find(|trigger| trigger.aggregate == aggregate)?;
+    let (column, _) = trigger.features.iter().find(|(_, feature)| *feature == field)?;
+    Some((
+        trigger.qualified_table(),
+        format!("\"{}\"", column.replace('"', "\"\"")),
+    ))
+}
+
+/// The statement the update transaction runs BEFORE its write: the watched
+/// machine field's current value, as `value` text (pherolang#452). Every
+/// interpolated value is a uuid or a generator-known name.
+pub fn machine_state_sql(aggregate: &str, field: &str, id: Uuid) -> String {
+    match feature_column(aggregate, field) {
+        Some((table, column)) => {
+            format!("SELECT t.{column}::text AS value FROM {table} t WHERE t.id = '{id}'")
+        }
+        None => "SELECT NULL::text AS value".to_string(),
+    }
+}
+
+/// The statement the update transaction runs AFTER its write: a
+/// [`CaseSignal::Transition`] on [`EVENTS_QUEUE`] when the watched machine
+/// field moved off `from` — the statement itself sends nothing for an
+/// unchanged field. The source state is a stored value, quoted as a SQL
+/// literal (quotes doubled).
+pub fn aggregate_transition_sql(
+    aggregate: &str,
+    field: &str,
+    id: Uuid,
+    tenant_id: Uuid,
+    from: Option<&str>,
+) -> String {
+    let Some((table, column)) = feature_column(aggregate, field) else {
+        return "SELECT 1 WHERE false".to_string();
+    };
+    let from = from.map_or_else(
+        || "NULL::text".to_string(),
+        |value| format!("'{}'::text", value.replace('\'', "''")),
+    );
+    let aggregate = aggregate.replace('\'', "''");
+    let field = field.replace('\'', "''");
+    format!(
+        "SELECT pgmq.send('{EVENTS_QUEUE}', jsonb_build_object('aggregate', '{aggregate}', \
+         'id', '{id}', 'tenant_id', '{tenant_id}', 'signal', jsonb_build_object('kind', \
+         'transition', 'field', '{field}', 'from', {from}, 'to', t.{column}::text))) \
+         FROM {table} t WHERE t.id = '{id}' AND t.{column}::text IS DISTINCT FROM {from}"
+    )
 }
 
 /// The domain-event signal of a SUCCEEDED operation (pherolang#452): the

@@ -108,6 +108,37 @@ pub fn strip_refund_raised(root: &Path) {
     std::fs::write(&path, patched).unwrap();
 }
 
+/// The ticket machine's `claim` edge (support.ddd).
+#[allow(dead_code)]
+pub const CLAIM_EDGE: &str = "                Open -> InProgress via claim;\n";
+
+/// Make `ticket.claim` a transition the case file cannot observe
+/// (pherolang#452): a `reassign` self-loop also enters `InProgress`, so the
+/// reference lowering bridges `entry on ticket.claim` through the
+/// host-raised listener `on_transition_ticket_claim` — watched by a new
+/// `Claimed` milestone.
+#[allow(dead_code)]
+pub fn patch_support_for_transition_listener(root: &Path) {
+    let path = root.join("support.ddd");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let patched = source.replace(
+        CLAIM_EDGE,
+        &format!("{CLAIM_EDGE}                InProgress -> InProgress via reassign;\n"),
+    );
+    assert_ne!(patched, source, "the support.ddd reassign patch applies");
+    std::fs::write(&path, patched).unwrap();
+    let path = root.join("support.cmmn");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let patched = source.replace(
+        TICKET_SETTLED_VERBATIM,
+        &format!(
+            "{TICKET_SETTLED_VERBATIM}    milestone Claimed {{\n        entry on ticket.claim;\n    }}\n"
+        ),
+    );
+    assert_ne!(patched, source, "the support.cmmn Claimed patch applies");
+    std::fs::write(&path, patched).unwrap();
+}
+
 /// The verbatim `TicketSettled` milestone (support.cmmn): reached through
 /// the ticket's `resolve` machine transition (state-observed, pherolang#452).
 #[allow(dead_code)]

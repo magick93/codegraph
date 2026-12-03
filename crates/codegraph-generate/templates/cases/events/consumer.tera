@@ -289,7 +289,7 @@ fn handle(
     }
 }
 
-/// Raise every host-raised listener the signal names (pherolang#452) on
+/// Raise every host-raised listener the signal raises (pherolang#452) on
 /// every ACTIVE instance holding the aggregate under the listener's item.
 /// The delivery's ledger row is keyed per (instance, listener) and written
 /// in the save that raises it — a redelivery raises nothing twice.
@@ -301,20 +301,14 @@ fn raise_listeners(
     change: &AggregateChange,
     signal: &CaseSignal,
 ) -> Outcome {
-    let CaseSignal::DomainEvent { event, operation } = signal;
     let listeners: Vec<&Listener> = LISTENERS
         .iter()
-        .filter(|listener| {
-            listener.aggregate == change.aggregate
-                && listener.event == event
-                && listener.operations.contains(&operation.as_str())
-        })
+        .filter(|listener| listener.aggregate == change.aggregate && listener.raised_by(signal))
         .collect();
     if listeners.is_empty() {
-        return Outcome::Permanent(format!(
-            "no case listens for `{operation}` emitting `{event}` on `{}`",
-            change.aggregate
-        ));
+        // A signal no listener matches is not a failure: a transition the
+        // case does not watch (another edge of the machine) signals too.
+        return Outcome::Handled(0, 0);
     }
     let mut items: Vec<TriggerItem> = Vec::new();
     for listener in &listeners {
