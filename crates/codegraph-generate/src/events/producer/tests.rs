@@ -110,7 +110,7 @@ fn site(emits: &[&str], arm: EmissionArm) -> EmissionSite {
     EmissionSite {
         service: "WorkerService".to_string(),
         op: "place".to_string(),
-        module_domain: "orders".to_string(),
+        domain: "orders".to_string(),
         emits: emits.iter().map(|e| (*e).to_string()).collect(),
         is_protected: false,
         child_bound: false,

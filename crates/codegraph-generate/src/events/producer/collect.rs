@@ -17,6 +17,7 @@ use crate::db::dialect::{DatabaseTarget, dialect_for_target};
 use crate::ddd::design::DddDesignSurface;
 use crate::ddd::dto::build_dto_context;
 use crate::ddd::service_ops::{BodyRenderContext, ExecutionKind, bind_entity, routes_for_entity};
+use crate::entity_domain::entity_domain;
 use crate::events::Transport;
 use crate::events::model::PublicationSource;
 use crate::events::naming::channel_enum_name;
@@ -101,7 +102,7 @@ impl ProducerSource for StaticProducerSource {
 struct RawSite {
     service: String,
     op: String,
-    module_domain: String,
+    domain: String,
     emits: Vec<String>,
     is_protected: bool,
     child_bound: bool,
@@ -180,7 +181,10 @@ impl ProducerSource for GraphProducerSource<'_> {
 
         for model in &models {
             for service in &model.services {
-                let domain = service.module.clone();
+                // The `.ddd` module is a grouping, not a domain: the bound
+                // entity's own domain keys every lookup below (crewbase#101).
+                // The module name stands in only when no entity is bound.
+                let module = service.module.clone();
                 for op in &service.operations {
                     if op.emits.is_empty() {
                         continue;
@@ -189,7 +193,7 @@ impl ProducerSource for GraphProducerSource<'_> {
                         raw_sites.push(RawSite {
                             service: service.name.clone(),
                             op: op.name.clone(),
-                            module_domain: domain.clone(),
+                            domain: module.clone(),
                             emits: op.emits.clone(),
                             is_protected: true,
                             child_bound: false,
@@ -200,6 +204,12 @@ impl ProducerSource for GraphProducerSource<'_> {
                         continue;
                     }
                     let entity = bind_entity(model, op, db, &type_suffix).await;
+                    let domain = match &entity {
+                        Some(title) => entity_domain(db, config, title)
+                            .await
+                            .unwrap_or_else(|| module.clone()),
+                        None => module.clone(),
+                    };
                     let mut own_writes: BTreeSet<String> = op
                         .params
                         .iter()
@@ -245,7 +255,7 @@ impl ProducerSource for GraphProducerSource<'_> {
                     raw_sites.push(RawSite {
                         service: service.name.clone(),
                         op: op.name.clone(),
-                        module_domain: domain.clone(),
+                        domain: domain.clone(),
                         emits: op.emits.clone(),
                         is_protected: false,
                         child_bound: false,
@@ -266,7 +276,12 @@ impl ProducerSource for GraphProducerSource<'_> {
                     raw_sites.push(RawSite {
                         service: design.class.clone(),
                         op: op.name.clone(),
-                        module_domain: design.module.clone(),
+                        domain: match design.resolved_title.as_deref() {
+                            Some(title) => entity_domain(db, config, title)
+                                .await
+                                .unwrap_or_else(|| design.module.clone()),
+                            None => design.module.clone(),
+                        },
                         emits: op.emits.clone(),
                         is_protected: op.is_protected,
                         child_bound: true,
@@ -285,27 +300,27 @@ impl ProducerSource for GraphProducerSource<'_> {
             let Some(title) = site.entity.as_deref() else {
                 continue;
             };
-            let key = (site.module_domain.clone(), title.to_string());
+            let key = (site.domain.clone(), title.to_string());
             if entities.contains_key(&key) {
                 continue;
             }
-            let context = match build_dto_context(db, title, &site.module_domain, config).await {
+            let context = match build_dto_context(db, title, &site.domain, config).await {
                 Ok(context) => context,
                 Err(error) => {
                     // The planner reports R9 for a missing surface; the cause
                     // must not vanish with it (issue #898).
                     crate::events::model::warn_once(
-                        &format!("producer-surface:{}:{title}", site.module_domain),
+                        &format!("producer-surface:{}:{title}", site.domain),
                         &format!(
                             "events producer: `{title}` (domain `{}`) has no `{{Entity}}Response` \
                              surface — building its DTO context failed: {error}",
-                            site.module_domain
+                            site.domain
                         ),
                     );
                     continue;
                 }
             };
-            let mut surface = surface_from_context(&context, title, &site.module_domain);
+            let mut surface = surface_from_context(&context, title, &site.domain);
             // The natural-key / surrogate-identity alternatives (#821): the
             // graph's `id`-marked features (the DTO's synthetic `id` is the
             // storage key; W1 names the declared column).
@@ -352,7 +367,7 @@ impl ProducerSource for GraphProducerSource<'_> {
             let key = raw
                 .entity
                 .as_ref()
-                .map(|title| (raw.module_domain.clone(), title.clone()));
+                .map(|title| (raw.domain.clone(), title.clone()));
             let mut own_writes = raw.own_writes;
             let mut writable_fields = BTreeSet::new();
             if let Some(key) = &key {
@@ -369,7 +384,7 @@ impl ProducerSource for GraphProducerSource<'_> {
             sites.push(EmissionSite {
                 service: raw.service,
                 op: raw.op,
-                module_domain: raw.module_domain,
+                domain: raw.domain,
                 emits: raw.emits,
                 is_protected: raw.is_protected,
                 child_bound: raw.child_bound,

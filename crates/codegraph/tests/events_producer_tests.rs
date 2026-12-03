@@ -495,9 +495,112 @@ async fn flag_on_generates_the_publishing_command_and_handler() {
     assert!(emit.contains("pub entity_table: Option<&'static str>"));
 }
 
+/// crewbase#101: a `.ddd` module that is NOT named after its domain
+/// (`module sales` over the `orders` package) must still bind the entity's
+/// `{Entity}Response` surface. Before the fix the producer looked the schema
+/// up in a `sales` domain, refused every payload field (R9), and the flag-on
+/// run failed pre-generation.
+#[tokio::test]
+async fn a_module_not_named_after_its_domain_still_publishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config_path, mox, evt, ddd) = write_clean_project_in_module(dir.path(), "sales");
+    let config = codegraph_config::config::parse_domain_config(&config_path).unwrap();
+    let backend = create_backend(&BackendConfig::default())
+        .await
+        .expect("in-memory backend");
+    codegraph::ingest::mox_ingest::ingest_mox_files(
+        backend.ingestor(),
+        backend.querier(),
+        std::slice::from_ref(&mox),
+        &config,
+        &config.defaults.type_suffix,
+    )
+    .await
+    .expect("mox ingest");
+    codegraph::ingest::ddd_ingest::ingest_ddd_files(
+        backend.ingestor(),
+        backend.querier(),
+        std::slice::from_ref(&ddd),
+        &config,
+    )
+    .await
+    .expect("ddd ingest");
+    codegraph::ingest::evt_ingest::ingest_evt_files(
+        backend.ingestor(),
+        backend.querier(),
+        std::slice::from_ref(&evt),
+        &config,
+    )
+    .await
+    .expect("evt ingest");
+
+    let report = codegraph_generate::events::producer::plan_for_graph(
+        backend.querier(),
+        &config,
+        false,
+        DatabaseTarget::Postgres,
+    )
+    .await
+    .expect("planner");
+    assert!(
+        report.refusals.is_empty(),
+        "a module not named after its domain must bind: {:?}",
+        refusal_bodies(&report)
+    );
+    assert_eq!(report.plans.len(), 1, "one planned emission");
+    assert_eq!(
+        report.plans[0].domain, "orders",
+        "the entity's domain, not the module"
+    );
+
+    let profiles = dir.path().join("profiles.toml");
+    fs::write(&profiles, PROFILE_TEMPLATE.replace("{flag}", "true")).unwrap();
+    let output = dir.path().join("out-sales");
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        schemas: None,
+        classifier: None,
+        config_path: &config_path,
+        output: &output,
+        extension_points_path: None,
+        integration_manifests: &[],
+        profile_name: "default",
+        variant: None,
+        profiles_config_path: Some(profiles),
+        no_post_gen: true,
+        template_dir: &[],
+        ifml_files: &[],
+        openapi_files: &[],
+        mox_files: std::slice::from_ref(&mox),
+        rosetta_files: &[],
+        ddd_files: std::slice::from_ref(&ddd),
+        evt_files: std::slice::from_ref(&evt),
+        deploy_files: &[],
+        actor_files: &[],
+        ifml_framework: &[],
+        ifml_components: None,
+        ifml_design_system: None,
+        codegraph_rev: None,
+        check: false,
+        ux_rules: None,
+    })
+    .await
+    .expect("flag-on generation with a module not named after its domain");
+    let handler = fs::read_to_string(output.join("src/api/orders/order_handler.rs")).unwrap();
+    assert!(
+        handler.contains("update_with_events("),
+        "the handler must call the publishing seam: {handler}"
+    );
+}
+
 /// A CLEAN model (only the matching `place` op emits) shared by the
 /// flag-inert and flag-on generation pins.
 fn write_clean_project(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    write_clean_project_in_module(dir, "orders")
+}
+
+/// The clean model with its `.ddd` module named `module` — a module is a
+/// grouping inside the application, not the domain (crewbase#101).
+fn write_clean_project_in_module(dir: &Path, module: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let config_path = write_config(dir);
     fs::copy(fixture("orders.mox"), dir.join("orders.mox")).unwrap();
     fs::copy(fixture("orders.evt"), dir.join("orders.evt")).unwrap();
@@ -508,7 +611,7 @@ fn write_clean_project(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
 application Orders {
     base nz.example.orders
 
-    module orders {
+    module {module} {
         entity OrderType scaffold repository OrderRepository {
             findById;
             findAll;
@@ -521,7 +624,8 @@ application Orders {
         }
     }
 }
-"#,
+"#
+        .replace("{module}", module),
     )
     .unwrap();
     (

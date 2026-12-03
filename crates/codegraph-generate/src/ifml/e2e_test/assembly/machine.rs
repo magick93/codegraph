@@ -322,26 +322,5 @@ pub(super) fn machine_condition_source_states(
     sources
 }
 
-/// The domain key one entity title belongs to (schema-declared domain
-/// first, then the config scan — the `resolve_schema_with_domain`
-/// convention, mirrored locally to keep the api-paths module untouched).
-pub(super) async fn entity_domain(
-    db: &dyn GraphQuerier,
-    config: &DomainConfig,
-    entity_title: &str,
-) -> Option<String> {
-    if let Ok(Some(schema)) = db.get_schema(entity_title).await
-        && let Some(domain) = schema.domain
-    {
-        return Some(domain);
-    }
-    config
-        .domains
-        .iter()
-        .find(|(_, entry)| {
-            [entity_title, &format!("{entity_title}Type")]
-                .iter()
-                .any(|candidate| entry.entities.iter().any(|e| e == candidate))
-        })
-        .map(|(name, _)| name.clone())
-}
+/// The domain key one entity title belongs to — the shared resolver.
+pub(super) use crate::entity_domain::entity_domain;
