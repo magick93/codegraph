@@ -343,3 +343,83 @@ fn doctor_checks_actor_files() {
             .expect_err("a divergent pair fails doctor");
     assert!(err.to_string().contains("hard check"), "{err}");
 }
+
+/// crewbase#103: an actor outside every session role's reach. Each BaseJump
+/// role snake-matches its own actor, so neither the `owner`→first nor the
+/// `member`→last fallback lands on `Reviewer`.
+const REVIEWER_ACTOR: &str = r#"
+import "support.mox"
+
+actors Desk {
+    actor Employee
+    actor Member extends Employee
+    actor Manager extends Member
+    actor Owner extends Manager
+    actor Reviewer
+
+    capability ReadTicket on Ticket
+
+    grant Reviewer {
+        permit ReadTicket
+    }
+}
+"#;
+
+/// A human actor no `[rbac]` role reaches warns on the run path AND in
+/// doctor with the same sentence; mapping a role to it silences both.
+#[tokio::test]
+async fn an_actor_no_session_role_reaches_warns_on_both_paths() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write(tmp.path(), "support.mox", SUPPORT_MOX);
+    let config_path = write(tmp.path(), "domains.toml", DOMAINS_TOML);
+    let actor = write(tmp.path(), "desk.actor", REVIEWER_ACTOR);
+
+    let engine = GrafeoEngine::in_memory().expect("engine");
+    codegraph::policy_sources::ingest_actor_files(&engine, &engine, std::slice::from_ref(&actor))
+        .await
+        .expect("ingest");
+    let config = codegraph_config::config::parse_domain_config(&config_path).expect("config");
+    let issues = codegraph::validate::ValidationPass::run(&engine, &config).await;
+    let unreachable: Vec<&str> = issues
+        .iter()
+        .filter(|issue| issue.check == "rbac_unreachable_actor")
+        .map(|issue| issue.message.as_str())
+        .collect();
+    let expected = codegraph_generate::authz::unreachable_actor_message("Reviewer");
+    assert_eq!(
+        unreachable,
+        [expected.as_str()],
+        "only Reviewer is unreachable"
+    );
+    assert!(
+        expected.contains("add `reviewer` to `[rbac] roles_hierarchy`"),
+        "{expected}"
+    );
+
+    let doctor =
+        codegraph::init::commands::cmd_doctor(&doctor_args(tmp.path(), vec![actor.clone()]))
+            .expect("doctor runs");
+    assert_eq!(doctor.hard_failures, 0, "advisory, never fatal");
+
+    // A `reviewer` role reaches Reviewer by the snake_case convention.
+    let mapped = format!(
+        "{DOMAINS_TOML}\n[rbac]\nroles_hierarchy = [\"owner\", \"manager\", \"member\", \"reviewer\", \"employee\"]\n"
+    );
+    write(tmp.path(), "domains.toml", &mapped);
+    let config = codegraph_config::config::parse_domain_config(&config_path).expect("config");
+    let issues = codegraph::validate::ValidationPass::run(&engine, &config).await;
+    assert!(
+        issues
+            .iter()
+            .all(|issue| issue.check != "rbac_unreachable_actor"),
+        "a mapped role silences the warning: {issues:?}"
+    );
+    let mapped_doctor =
+        codegraph::init::commands::cmd_doctor(&doctor_args(tmp.path(), vec![actor]))
+            .expect("doctor runs");
+    assert_eq!(
+        doctor.soft_warnings,
+        mapped_doctor.soft_warnings + 1,
+        "doctor counts the unreachable actor as one soft warning"
+    );
+}

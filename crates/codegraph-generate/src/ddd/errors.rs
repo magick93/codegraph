@@ -175,46 +175,52 @@ pub async fn declared_error_defs(db: &dyn GraphQuerier, domain: &str) -> Result<
         .await
         .map_err(|e| crate::error::Error::Config(format!("failed to query ddd models: {e}")))?;
     for model in &models {
-        let module = model.modules.iter().find(|m| m.name == domain);
-        // Application-scope errors are visible to every module of their
-        // application: this domain carries them only when it hosts one of
-        // the model's modules. Module-scope errors are private to their
-        // module (domain).
-        // pherolang#473 (DDD.md rule 21, "Attachment"): errors belong to the
-        // design APPLICATION, never to a domain package — so this domain also
-        // carries them when it hosts an entity the application designs (a
-        // `desk` module over a `support` package: the entity lives in the
-        // `support` domain, and its raises must resolve there).
-        let hosts_designed_entity = if module.is_none() && !model.application.errors.is_empty() {
-            let mut hosts = false;
-            for title in model
-                .designs
-                .iter()
-                .filter_map(|d| d.resolved_title.as_deref())
-            {
-                if db
-                    .get_schema(title)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some_and(|schema| schema.domain.as_deref() == Some(domain))
-                {
-                    hosts = true;
-                    break;
-                }
+        // The modules whose errors this domain carries. First the module
+        // NAMED like the domain (the historical arm — its order is kept, so
+        // existing output does not move), then every other module that
+        // designs an entity living in this domain. A `.ddd` module is a
+        // grouping inside the application, not a domain (crewbase#101): a
+        // `module requests` over the `leave` package raises its module-scope
+        // errors in the `leave` domain.
+        let mut hosting_modules: Vec<&codegraph_core::types::DddModuleNode> =
+            model.modules.iter().filter(|m| m.name == domain).collect();
+        // pherolang#473 (DDD.md rule 21, "Attachment"): application-scope
+        // errors belong to the design APPLICATION, never to a domain
+        // package — so this domain also carries them when it hosts an entity
+        // the application designs (a `desk` module over a `support` package:
+        // the entity lives in the `support` domain, and its raises must
+        // resolve there).
+        let mut hosts_designed_entity = false;
+        for design in &model.designs {
+            let Some(title) = design.resolved_title.as_deref() else {
+                continue;
+            };
+            let in_domain = db
+                .get_schema(title)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|schema| schema.domain.as_deref() == Some(domain));
+            if !in_domain {
+                continue;
             }
-            hosts
-        } else {
-            false
-        };
+            hosts_designed_entity = true;
+            if let Some(module) = model.modules.iter().find(|m| m.name == design.module)
+                && !hosting_modules.iter().any(|m| m.name == module.name)
+            {
+                hosting_modules.push(module);
+            }
+        }
         let application_errors: &[codegraph_core::types::DddErrorDecl] =
-            if module.is_some() || hosts_designed_entity {
+            if !hosting_modules.is_empty() || hosts_designed_entity {
                 &model.application.errors
             } else {
                 &[]
             };
-        let module_errors: &[codegraph_core::types::DddErrorDecl] =
-            module.map(|m| m.errors.as_slice()).unwrap_or(&[]);
+        let module_errors: Vec<&codegraph_core::types::DddErrorDecl> = hosting_modules
+            .iter()
+            .flat_map(|m| m.errors.iter())
+            .collect();
         for decl in application_errors.iter().chain(module_errors) {
             let variant_name = codegraph_naming::to_pascal_case(&decl.name);
             if TEMPLATE_BUILTIN_VARIANTS.contains(&variant_name.as_str()) {
@@ -368,5 +374,145 @@ impl DomainGenerator for ErrorGenerator {
                 .join("errors.rs"),
             content,
         }])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codegraph_core::mock::MockEngine;
+    use codegraph_core::traits::GraphIngestor;
+    use codegraph_core::types::{
+        DddApplicationNode, DddDesignFlags, DddDesignNode, DddErrorDecl, DddModelGraph,
+        DddModuleNode, SchemaNode,
+    };
+
+    fn schema(title: &str, domain: &str) -> SchemaNode {
+        SchemaNode {
+            schema_id: format!("{domain}/{title}"),
+            title: title.to_string(),
+            description: None,
+            schema_type: "object".to_string(),
+            classification: "entity".to_string(),
+            domain: Some(domain.to_string()),
+            namespace: None,
+            rel_path: format!("{domain}/{title}.json"),
+            pg_type: "TABLE".to_string(),
+            rust_type: title.to_string(),
+            sea_orm_type: "Entity".to_string(),
+            rust_type_name: title.to_string(),
+            pg_table_name: codegraph_naming::to_snake_case(title),
+            api_path_segment: codegraph_naming::to_snake_case(title),
+            parent_schema: None,
+            is_entity: true,
+            is_codelist: false,
+            is_primitive_wrapper: false,
+            has_all_of: false,
+            has_one_of: false,
+            has_any_of: false,
+            has_definitions: false,
+            custom_annotations: Default::default(),
+            access: None,
+            annotations: None,
+        }
+    }
+
+    fn error(name: &str) -> DddErrorDecl {
+        DddErrorDecl {
+            name: name.to_string(),
+            description: None,
+            fields: Vec::new(),
+        }
+    }
+
+    fn module(name: &str, errors: &[&str]) -> DddModuleNode {
+        DddModuleNode {
+            application: "Leave".to_string(),
+            name: name.to_string(),
+            ordinal: 0,
+            errors: errors.iter().map(|e| error(e)).collect(),
+        }
+    }
+
+    fn design(module: &str, title: &str) -> DddDesignNode {
+        DddDesignNode {
+            application: "Leave".to_string(),
+            module: module.to_string(),
+            class: title.to_string(),
+            resolved_title: Some(title.to_string()),
+            stereotype: "entity".to_string(),
+            is_abstract: false,
+            flags: DddDesignFlags::default(),
+            machine_json: None,
+            machine_ir_json: None,
+            machine_provenance_json: None,
+            child_operations: Vec::new(),
+            aggregate_boundary: None,
+            invariants: Vec::new(),
+            ordinal: 0,
+        }
+    }
+
+    /// `leave.ddd` declares `module requests` and `module balances` over the
+    /// `leave` package (crewbase#101): a `.ddd` module is a grouping, not a
+    /// domain. Module-scope errors must reach the domain hosting the
+    /// module's designed entities, and stay out of unrelated domains.
+    fn engine() -> MockEngine {
+        let db = MockEngine::builder()
+            .with_schema(schema("LeaveRequest", "leave"))
+            .with_schema(schema("Worker", "core"))
+            .build();
+        let graph = DddModelGraph {
+            source_path: "leave.ddd".to_string(),
+            application: DddApplicationNode {
+                name: "Leave".to_string(),
+                base: None,
+                source_path: "leave.ddd".to_string(),
+                errors: vec![error("LeaveClosed")],
+            },
+            modules: vec![
+                module("requests", &["InsufficientBalance"]),
+                module("people", &["WorkerInactive"]),
+            ],
+            designs: vec![
+                design("requests", "LeaveRequest"),
+                design("people", "Worker"),
+            ],
+            repositories: Vec::new(),
+            services: Vec::new(),
+            searches: Vec::new(),
+            dto_shapes: Vec::new(),
+        };
+        futures::executor::block_on(async {
+            db.ingest_ddd_model(&graph).await.unwrap();
+        });
+        db
+    }
+
+    fn variants(defs: &[ErrorDef]) -> Vec<&str> {
+        defs.iter().map(|d| d.variant_name.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn module_errors_fold_into_the_domain_hosting_the_modules_entities() {
+        let db = engine();
+        let leave = declared_error_defs(&db, "leave").await.unwrap();
+        assert_eq!(
+            variants(&leave),
+            vec!["InsufficientBalance", "LeaveClosed"],
+            "the `requests` module designs `LeaveRequest` (domain `leave`)"
+        );
+        let core = declared_error_defs(&db, "core").await.unwrap();
+        assert_eq!(
+            variants(&core),
+            vec!["LeaveClosed", "WorkerInactive"],
+            "the `people` module designs `Worker` (domain `core`)"
+        );
+        let payroll = declared_error_defs(&db, "payroll").await.unwrap();
+        assert!(
+            payroll.is_empty(),
+            "a domain hosting none of the application's entities carries none of its errors: {:?}",
+            variants(&payroll)
+        );
     }
 }

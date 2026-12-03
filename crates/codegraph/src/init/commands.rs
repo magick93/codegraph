@@ -1500,8 +1500,12 @@ fn check_extension_points(
 /// contributed.
 /// `--actor-files` (issue #236): compile each file through the run path's
 /// own front door and check the merge for divergent redeclarations
-/// (issue #238) — both hard failures.
-fn check_actor_files(actor_files: &[PathBuf]) -> (usize, usize) {
+/// (issue #238) — both hard failures. A human actor no `[rbac]` session
+/// role reaches warns with the run path's own sentence (crewbase#103).
+fn check_actor_files(
+    actor_files: &[PathBuf],
+    rbac: Option<&codegraph_config::config::RbacConfig>,
+) -> (usize, usize) {
     match crate::policy_sources::compile_actor_files(actor_files)
         .and_then(|sources| crate::policy_sources::merge_policy_sources(&sources))
     {
@@ -1513,7 +1517,14 @@ fn check_actor_files(actor_files: &[PathBuf]) -> (usize, usize) {
                 policy.capabilities.len(),
                 policy.grants.len()
             );
-            (0, 0)
+            let unreachable = codegraph_generate::authz::unreachable_actors(rbac, &policy.actors);
+            for actor in &unreachable {
+                println!(
+                    "WARN actor policies — {}",
+                    codegraph_generate::authz::unreachable_actor_message(actor)
+                );
+            }
+            (0, unreachable.len())
         }
         Err(e) => {
             println!("FAIL actor policies — {e}");
@@ -2199,7 +2210,11 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
     // Standalone actor policies (issue #236): an explicit file that does
     // not compile is a hard failure — the run path refuses it the same way.
     if !args.actor_files.is_empty() {
-        let (hard, soft) = check_actor_files(&args.actor_files);
+        let rbac = domain_config
+            .as_ref()
+            .ok()
+            .and_then(|config| config.rbac.as_ref());
+        let (hard, soft) = check_actor_files(&args.actor_files, rbac);
         hard_failures += hard;
         soft_warnings += soft;
     }

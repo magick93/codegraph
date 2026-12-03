@@ -173,6 +173,7 @@ impl ValidationPass {
         issues.extend(Self::check_case_events(db, config, &options).await);
         issues.extend(Self::check_case_authorization(db, &options).await);
         issues.extend(Self::check_rbac_role_actors(db, config).await);
+        issues.extend(Self::check_rbac_unreachable_actors(db, config).await);
         issues.extend(Self::check_case_deployment(db, &options).await);
         issues.extend(Self::check_event_transports(db, &options).await);
         issues
@@ -213,6 +214,28 @@ impl ValidationPass {
                      ingested actor policy declares (pass the policy with --actor-files, an \
                      inline .mox actors block or an .ifml import, or fix the name)"
                 ),
+            })
+            .collect()
+    }
+
+    /// `rbac_unreachable_actor` (Warning, crewbase#103): a human actor whose
+    /// permits no session role can hold. A session acts as the actors its
+    /// role maps to (`[rbac.role_actors]`, else the snake_case convention)
+    /// and inherits through `extends`; an actor outside that closure gets no
+    /// arm in any authorize fn, so its grants are dead for JWT sessions.
+    /// Silent without a policy.
+    async fn check_rbac_unreachable_actors(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+    ) -> Vec<ValidationIssue> {
+        let actors = db.get_actors().await.unwrap_or_default();
+        codegraph_generate::authz::unreachable_actors(config.rbac.as_ref(), &actors)
+            .into_iter()
+            .map(|actor| ValidationIssue {
+                severity: Severity::Warning,
+                entity: "(rbac)".to_string(),
+                check: "rbac_unreachable_actor",
+                message: codegraph_generate::authz::unreachable_actor_message(&actor),
             })
             .collect()
     }
