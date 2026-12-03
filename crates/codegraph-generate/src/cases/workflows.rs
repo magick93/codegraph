@@ -13,10 +13,11 @@
 //! - the read model as a projection store, written inside the Workflow's
 //!   steps: `postgres` over Hyperdrive (the C1/C2 projection tables + the
 //!   command-outcome band, tenant RLS) or `d1` (#918: a SQLite schema the
-//!   worker migrates itself, application-level tenancy). The pinned
-//!   pherolang admits only `d1` as a `cloudflareWorkers` case store
-//!   (`target_engines`), so `postgres` is reachable once upstream accepts it
-//!   (`docs/proposals/007-cmmn-cloudflare-workflows.md`).
+//!   worker migrates itself, application-level tenancy). Since pherolang
+//!   fe7aa85 (#479) `cloudflareWorkers` admits an external `postgres`
+//!   database mapped `database -> cloudflare.hyperdrive`, so both stores
+//!   are selectable (`docs/proposals/007-cmmn-cloudflare-workflows.md`,
+//!   ask 2 — shipped).
 //!
 //! The CMMN semantics run in `cases-core` — cmmn-rs compiled to wasm (#930),
 //! blocked on the dsntk wasm32 work (#936). Until it lands the worker embeds

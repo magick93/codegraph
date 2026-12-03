@@ -13,7 +13,7 @@
 //! - `.evt` channel resolution: with `support.evt` ingested, an emission
 //!   publishes to its channels' queues instead of the case fallback queue;
 //! - the upstream gaps: a domain-event on-part (`GenerateError::
-//!   LifecycleOnPart`) and a bare `.evt` event on-part (`EventOnPart`) are
+//!   lowered to host-raised listeners, pherolang#452) and a bare `.evt` event on-part are
 //!   hard, named errors — never a codegraph-side lowering.
 //!
 //! The runtime half (aggregate save → milestone → outbox message, replay
@@ -409,14 +409,42 @@ async fn refusal(edit: impl Fn(&str) -> String) -> String {
     let edited = edit(&source);
     assert_ne!(edited, source, "the edit applies");
     std::fs::write(&path, edited).unwrap();
-    run(root.path(), &[])
+    let error = run(root.path(), &[])
         .await
-        .expect_err("the run must refuse")
+        .expect_err("the run must refuse");
+    assert!(error.contains("validation errors found"), "{error}");
+    // The refusal text is the validation pass's `case_events` check: read
+    // it from the same planner over the same sources.
+    let config =
+        codegraph_config::config::parse_domain_config(&root.path().join("domains.toml")).unwrap();
+    let engine = codegraph_grafeo::GrafeoEngine::in_memory().unwrap();
+    codegraph::ingest::mox_ingest::ingest_mox_files(
+        &engine,
+        &engine,
+        &[root.path().join("support.mox")],
+        &config,
+        &config.defaults.type_suffix,
+    )
+    .await
+    .unwrap();
+    codegraph::ingest::ddd_ingest::ingest_ddd_files(
+        &engine,
+        &engine,
+        &[root.path().join("support.ddd")],
+        &config,
+    )
+    .await
+    .unwrap();
+    codegraph_generate::cases::case_event_refusals(&engine, &config)
+        .await
+        .unwrap()
+        .join("\n")
 }
 
 /// A domain-event on-part (`ticket.RefundApproved`, emitted by
-/// `approveRefund` on the ticket) has no engine lowering: the run fails
-/// naming `LifecycleOnPart`'s reason — upstream owns the lowering.
+/// `approveRefund` on the ticket) lowers upstream to a host-raised listener
+/// (pherolang#452) the generated runtime does not raise yet: the run fails
+/// naming the listener.
 #[tokio::test]
 async fn a_domain_event_on_part_is_a_named_error() {
     let error = refusal(|source| {
@@ -427,14 +455,14 @@ async fn a_domain_event_on_part_is_a_named_error() {
     })
     .await;
     assert!(
-        error.contains("watches the aggregate's lifecycle"),
-        "LifecycleOnPart named: {error}"
+        error.contains("listener `on_domain_event_ticket_RefundApproved`"),
+        "the listener is named: {error}"
     );
-    assert!(error.contains("TicketSettled"), "{error}");
+    assert!(error.contains("RefundDesk"), "{error}");
 }
 
-/// A bare `.evt` event on-part (a case subscription) has no engine lowering
-/// either (`EventOnPart`): the run fails naming it.
+/// A bare `.evt` event on-part (a case subscription) lowers to a
+/// host-raised listener too: the run fails naming it.
 #[tokio::test]
 async fn a_bare_event_on_part_is_a_named_error() {
     let error = refusal(|source| {
@@ -444,6 +472,9 @@ async fn a_bare_event_on_part_is_a_named_error() {
         )
     })
     .await;
-    assert!(error.contains("TicketRaised"), "{error}");
-    assert!(error.contains("TicketSettled"), "{error}");
+    assert!(
+        error.contains("listener `on_event_TicketRaised`"),
+        "{error}"
+    );
+    assert!(error.contains("the `.evt` event `TicketRaised`"), "{error}");
 }

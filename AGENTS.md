@@ -262,11 +262,13 @@ Import scan is a line-scan (declaration must start its trimmed line with
 `import schema `). Actor-policy domains carrying imports compile via
 `compile_actors_str_with_imports`.
 
-### `import sigil` (rosetta types from .mox, issue #608)
+### `import rune` (rosetta types from .mox, issues #608 + the ff6dd74 rename)
 
-`import sigil "cdm/math.rosetta"` in a `.mox` model is satisfied by the
+`import rune "cdm/math.rosetta"` (pherolang ff6dd74; `import sigil` stays a
+parse alias until 1.0 and `pherolang fmt` rewrites it — the codegraph line
+scan accepts both) in a `.mox` model is satisfied by the
 mox ingest itself — not by `--rosetta-files`, which stays a separate model
-source. `ingest::phero_imports::sigil_imports_for_mox` keys the named file
+source. `ingest::phero_imports::rune_imports_for_mox` keys the named file
 `(mox path, import path as written)` resolved relative to the `.mox` file,
 plus the sibling `*.rosetta` pool (`discover_rosetta_files`, the CLI's
 workspace walk) so rosetta-internal namespace imports resolve; the `.ddd`/
@@ -275,7 +277,7 @@ lowers the needed rosetta closure into the model as its own packages, so the
 ordinary class/enum bridge carries them; a lowered package whose namespace
 matches no `domains.toml` key (`cdm.base.math`) lands in the domain of the
 `.mox` file that imports sigil (`mox_ingest::sigil_package_domains`). A
-missing NAMED import is a hard `Error::MoxSigilImport` naming both paths
+missing NAMED import is a hard `Error::MoxRuneImport` naming both paths
 (the `import schema` contract); an unreadable sibling only warns. Passing
 the same files via `--rosetta-files` is safe: the rosetta pass never
 overrides a title the mox pass bridged. Every `.mox` compile site uses the
@@ -3553,14 +3555,19 @@ with the case plane, its tables empty when nothing applies.
   events is a named run-path refusal (no pgmq). The internal queue names
   cannot collide with a domain or channel: the events plane only creates
   `events_*` queues.
-- **Upstream gaps, named, never lowered here**: a bare `.evt` event
-  on-part (a `CaseDef.subscriptions` entry — phero-backend-cmmn
-  `GenerateError::EventOnPart`; the engine has no event on-part) and a
-  machine-transition / domain-event on-part that is not state-observed
-  (`GenerateError::LifecycleOnPart`). Both already fail the ingest's
-  lowering (hard `Error::DddModel`); `ValidationPass::check_case_events`
-  (check `case_events`, Error) refuses them again for a stale or hand-built
-  graph. NOT expressible upstream at all (no IR on-part, so nothing to
+- **Host-raised listeners (pherolang#452), named until wired**: a bare
+  `.evt` event on-part, a machine-transition on-part the case file cannot
+  observe (not `soleEntry`) and a domain-event on-part now LOWER upstream to
+  generated `User` listeners (`on_event_<E>`, `on_transition_<item>_<t>`,
+  `on_domain_event_<item>_<E>`); `GenerateError::EventOnPart` /
+  `LifecycleOnPart` are gone. The ingest mirrors upstream's wiring table
+  (`phero_backend_cmmn::external_listeners_owned`) verbatim onto
+  `CaseNode.listeners` (the one naming source). Until the generated runtime
+  raises them, `ValidationPass::check_case_events` (check `case_events`,
+  Error, BOTH topologies) refuses each listener by id and trigger
+  (`cases::events::plan_listeners`), and doctor prints the same text as
+  `FAIL case events — …`. A graph carrying external on-parts but no table
+  predates format 25 and is refused as stale. NOT expressible upstream at all (no IR on-part, so nothing to
   refuse): a repository-SAVE on-part distinct from a case-file update.
 - **Case start on the aggregate's creation (issue #910, pherolang#463
   `start on <item>.create;`)**: read from each case's verbatim phero-ir
@@ -4006,11 +4013,9 @@ The edge target for cases. It replaces the Durable Objects plan.
     `FeelNumber` backend), 64-bit-only conversions, an unconditional
     `reqwest::blocking` Java evaluator, and `uuid` needing its `js` feature.
   - With those patched, the stack type-checks for wasm32.
-  - The pinned pherolang accepts the `cloudflare.workflows` mapping only
-    BESIDE `cloudflare.durableObjects`, because CM5's `durableState`/`timers`
-    check requires the Durable Objects mapping. Until upstream accepts the
-    Workflows mapping, a `.deploy` declares both; the ask is drafted in
-    `docs/proposals/007-cmmn-cloudflare-workflows.md`.
+  - Since pherolang fe7aa85 (#478) `cloudflare.workflows` alone supplies CM5's
+    `durableState`/`timers`, so a `.deploy` maps only the Workflows resource (ask 1 of
+    `docs/proposals/007-cmmn-cloudflare-workflows.md` — shipped).
 
 - **W3 (#931) + W5 (#918), the cases worker against a stubbed engine.**
   - **Opt-in.** The worker is generated only with `case_workflows_preview = true`. That is a
@@ -4037,8 +4042,9 @@ The edge target for cases. It replaces the Durable Objects plan.
       and an atomic, sequence-guarded `batch`.
   - **Gateway.** It binds `CASES`; with the binding unset the gateway output is
     byte-identical.
-  - **Compiler limit.** The pinned pherolang admits only `d1` on `cloudflareWorkers`, so the
-    Postgres variant can't be selected yet. That is ask 2 in `docs/proposals/007`.
+  - **Postgres over Hyperdrive.** Since pherolang fe7aa85 (#479) `cloudflareWorkers`
+    admits an external `postgres` database mapped `database -> cloudflare.hyperdrive`, so
+    the Postgres projection is selectable (ask 2 of `docs/proposals/007` — shipped).
 - **W2 (#930), the `cases-core` wasm engine.** `cases/workflows_core.rs` renders
   `templates/cases/workflows/core/*.tera` into `workers/cases-core/`, its own cargo
   workspace (`cdylib` + `rlib`), built for wasm32 by `wrangler.jsonc`'s build command
@@ -7653,8 +7659,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `24` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v24.md`.
+  `25` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v25.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -7668,7 +7674,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 25` while the constant is 24), NOT derived from
+  (`formatVersion 26` while the constant is 25), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -7677,7 +7683,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881 and #664 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881, #664 and the pherolang ff6dd74 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -7705,7 +7711,11 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   22→23 each case's verbatim phero-ir `CaseDef` (`case_def_json`, the
   case-versioning classification input, #881),
   23→24 the collection kind on a many-valued property (`collection`,
-  issue #664) —
+  issue #664),
+  24→25 the pherolang ff6dd74 pin: every Rune `expr_json` is the wire
+  `RuneExpr` (adjacently tagged) instead of the retired `Expr::to_json`
+  shape, plus the case listener table (`CaseNode.listeners`) and profile
+  `transports` (`DeployProfileNode.transports`) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -7714,7 +7724,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v24 / storage gen 3)` when the
+  (inputs hash …, N nodes; graph format v25 / storage gen 3)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.
@@ -9629,7 +9639,8 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.11.4` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.2` (0.6.3 is BLOCKED: `grafeo-common` 0.6.3 requires `bumpalo ^3.20.4` while restingstate's `xstate-parser` — pulled in by `phero-driver` — pins `oxc_allocator 0.77`, which requires `bumpalo =3.19.0`; it moves once restingstate bumps oxc. 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ b5a14b1 (yestechgroup/pherolang; was 04dad98) — dsntk-rs moves to a7352b9 (pherolang#477): wasm32 support, a pure-Rust decimal128 `FeelNumber` backend on wasm32 (native keeps Intel's library), 32-bit-safe conversions, a pinnable clock for `now()`/`today()`, and no uuid/reqwest in dsntk. Also carried: #475 (site only). No IR, driver signature or FORMAT_VERSION moved. The workspace lock and the committed `workers_gate` fixture lock moved together. Gate: `case_core_wasm_compile_tests` (ignored; the `live-a` shard) + the case suites.
+  - `phero-*` @ ff6dd74 (yestechgroup/pherolang; was b5a14b1) — six commits: #452 external case on-parts lower to host-raised `User` listeners (`external_listeners_owned`; `GenerateError::EventOnPart`/`LifecycleOnPart` deleted — mirrored as `CaseNode.listeners`, each a named `case_events` refusal until the runtime raises it); #462 strict event versions (E0650), `publish X as Y` mappings (refused by name at evt ingest), `.deploy` imports `.evt` + profile `transports` (ingested; a binding the run's `events_transport` cannot honour is the `event_transport_binding` refusal); #478/#479 `cloudflare.workflows` hosts a case alone and postgres over Hyperdrive is admitted at the edge; Epic RN close-out — `import sigil` → `import rune` (alias kept), `SigilImports` → `RuneImports`, `DomainImports.sigil` → `.rune`, **`phero_rune_model` drops serde and `Expr::to_json`**: the rosetta ingest persists every expression as the wire `phero_ir::rune::RuneExpr` (`phero_rune_resolve::wire::expr`) and reads annotations/labels/rule and doc refs from the compilation's wire model (`rosetta_ingest/wire.rs::WireIndex`), and `rosetta_expr` (plus functions/functions_sql/rules/validations) consumes the typed `RuneExpr` with the historical PascalCase rejection kinds (no generated code moved). `sigil-diag`/`sigil-syntax` leave both locks. `GRAPH_FORMAT_VERSION` 24 → 25. Gates: `pherolang_fixture_sweep` + the rosetta/case/deploy/evt suites.
+  - Previous pin: `phero-*` @ b5a14b1 (yestechgroup/pherolang; was 04dad98) — dsntk-rs moves to a7352b9 (pherolang#477): wasm32 support, a pure-Rust decimal128 `FeelNumber` backend on wasm32 (native keeps Intel's library), 32-bit-safe conversions, a pinnable clock for `now()`/`today()`, and no uuid/reqwest in dsntk. Also carried: #475 (site only). No IR, driver signature or FORMAT_VERSION moved. The workspace lock and the committed `workers_gate` fixture lock moved together. Gate: `case_core_wasm_compile_tests` (ignored; the `live-a` shard) + the case suites.
   - `cmmn-rs` @ 30245e0 in the emitted `Cargo.toml` (was 1abaa95; yestechgroup/cmmn-rs#9): cmmn-core depends on the same dsntk-rs a7352b9 fork instead of crates.io `dsntk 0.3.0`, and enables `uuid/js` on wasm32 only, so the engine stack (`cmmn-core`/`cmmn-json`/`cmmn-engine` + `phero-backend-dmn`) builds for `wasm32-unknown-unknown` on ONE dsntk (issue #936, the edge case backend #917). `case_core_wasm_compile_tests` reads both pins from `cargo_toml.tera`, asserts one `dsntk-feel` in the resolved lock, checks native + wasm32, and REJECTS crates.io `dsntk-feel 0.3.0` on wasm32 (teeth).
   - Previous pin: `phero-*` @ 04dad98 (yestechgroup/pherolang) — case-runtime gaps from codegraph#872 (pherolang#463–#474): CMMN timers (`PlanItemKind::Timer`, mirrored as `CASE_PLAN_ITEM_TIMER`), `start on <item>.create`, service/decision-task `inputs { … }` bindings lowered to engine parameter mappings, Cedar session-kind grants (`context.sessionKind`) and `never_both` lowered as `context.performed` forbids in the actor policy (the generated capability-hold request now supplies both — without them the fail-closed gate denied every hold), machine references across `.ddd` fragments (`DddAppImports::with_owned_cases` became `with_companions`), the Rune registry renumbering (unknown symbol E0101 → E0520) and schema-format validation against the builtin `SerializationFormat` enum. **sigil is RETIRED**: yestechgroup/sigil is archived (the Rune toolchain lives in pherolang), so codegraph depends on `phero-rune-model` + `phero-rune-resolve` (same rev) and parses/lowers/resolves through `phero_driver::rune::compile_rune` (`compiler_stack::compile_rune_workspace`, the one helper the rosetta ingest, `init --rosetta` and doctor share); the only sigil-named crates left in the lock are pherolang's own staged `sigil-diag`/`sigil-syntax`, transitively. Gate: `pherolang_fixture_sweep` + the case/rosetta suites.
   - Previous pin: `phero-*` @ 4168a7a (yestechgroup/pherolang) — Epic CM lands whole (9 commits past a0498bf8): CM1a/b — a `.ddd` application OWNS its `.cmmn` cases (`case "<path>";`, ADR 0014; `DddModel.modules[].cases: Vec<OwnedCase>`, `gather_ddd_app_imports` returns `cases`/`case_buckets`/`case_errors`, `with_owned_cases` feeds them, an unprovided member is E0417); CM2+CM4 aggregate lifecycle on-parts (`OnPart::{Transition, DomainEvent}`, by-identity case-file items, case `emits`/`emission`/`subscriptions`); CM3 `requires`/`requiresRef` + `Role.actorRef`; CM5 deploy awareness (`durableState`/`timers`, `caseStore`); CM7 case versioning (`CaseDef.version`, `phero_backend_cmmn::compat`); CM8 the lowering validated against the real cmmn-rs engine; and `phero_backend_cmmn::generate_owned`. No driver signature and no FORMAT_VERSION moved (`library.ddd.json` needed no re-bless). codegraph's case plane now ingests cases only through the owning `.ddd` (the `--cmmn-files` input is retired — see "Case plane"); `GRAPH_FORMAT_VERSION` 17 → 18 rides the bump. `phero-backend-dmn` (the dsntk-backed `DecisionEngine`) and `phero-backend-cedar` join the workspace pin set for epic #872's later batches; no crate links them yet (cargo reports them as unused workspace deps). The committed `workers_gate` fixture lock moved in the same change. Gate: `pherolang_fixture_sweep` + `case_runtime_tests` + `ddd_golden_tests`.

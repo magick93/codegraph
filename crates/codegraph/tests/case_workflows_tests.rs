@@ -88,7 +88,6 @@ profile edge {
     mappings {
         api -> cloudflare.workers
         api -> cloudflare.workflows
-        api -> cloudflare.durableObjects
         database -> cloudflare.d1
     }
 }

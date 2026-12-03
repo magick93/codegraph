@@ -64,7 +64,7 @@ use crate::ProjectConfig;
 use crate::api::api_model::{normalized_resource_name, resolve_entity_operations};
 use crate::code_writer::{CodeWriter, wln};
 use crate::error::Result;
-use crate::rosetta_expr::{ExprContext, transpile};
+use crate::rosetta_expr::{ExprContext, RuneExpr, transpile_json};
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
@@ -132,35 +132,42 @@ fn numeric_class(prop_type: &str, rust_field_type: &str) -> (bool, bool) {
 
 /// Infer the Rust primitive return type from the expression root.
 /// `None` = unknown (the rule emits a marker instead of a signature).
-fn infer_return_type(payload: &serde_json::Value) -> Option<&'static str> {
-    let kind = payload.get("kind").and_then(|k| k.as_str())?;
-    match kind {
-        "Boolean" | "Exists" | "Absent" | "OnlyExists" => Some("bool"),
-        "Binary" => {
-            let op = payload.get("op").and_then(|o| o.as_str())?;
-            match op {
-                "and" | "or" | "<>" | "=" | ">=" | "<=" | ">" | "<" | "contains" | "disjoint" => {
-                    Some("bool")
-                }
-                "+" | "-" | "*" | "/" => Some("f64"),
-                _ => None,
+fn infer_return_type(expr: &RuneExpr) -> Option<&'static str> {
+    match expr {
+        RuneExpr::Boolean(_)
+        | RuneExpr::Exists(_)
+        | RuneExpr::Absent(_)
+        | RuneExpr::OnlyExists(_) => Some("bool"),
+        RuneExpr::Binary(binary) => match binary.op.as_str() {
+            "and" | "or" | "<>" | "=" | ">=" | "<=" | ">" | "<" | "contains" | "disjoint" => {
+                Some("bool")
             }
-        }
-        "Number" => Some("f64"),
-        "Int" => Some("i64"),
-        "Count" => Some("i64"),
-        "Sum" | "Min" | "Max" => Some("f64"),
-        "String" | "Join" | "ToString" => Some("String"),
-        // A conditional's type is its branches' type; a `default`
-        // operation's type is the default literal's when the receiver's is
-        // unknown.
-        "Conditional" => payload.get("then").and_then(infer_return_type),
-        "Default" => payload
-            .get("right")
-            .and_then(infer_return_type)
-            .or_else(|| payload.get("left").and_then(infer_return_type)),
+            "+" | "-" | "*" | "/" => Some("f64"),
+            // A `default` operation's type is the default literal's when
+            // the receiver's is unknown.
+            "default" => {
+                infer_return_type(&binary.right).or_else(|| infer_return_type(&binary.left))
+            }
+            _ => None,
+        },
+        RuneExpr::Number(_) => Some("f64"),
+        RuneExpr::Int(_) => Some("i64"),
+        RuneExpr::Count(_) => Some("i64"),
+        RuneExpr::Sum(_) | RuneExpr::Min(_) | RuneExpr::Max(_) => Some("f64"),
+        RuneExpr::String(_) | RuneExpr::Join(_) | RuneExpr::ToString(_) => Some("String"),
+        // A conditional's type is its branches' type.
+        RuneExpr::Conditional(conditional) => infer_return_type(&conditional.then),
         _ => None,
     }
+}
+
+/// The rule body's inferred return type; an unreadable payload infers
+/// nothing.
+fn infer_rule_return_type(node: &RuleNode) -> Option<&'static str> {
+    crate::rosetta_expr::parse(&node.expr_json)
+        .ok()
+        .as_ref()
+        .and_then(infer_return_type)
 }
 
 /// One rule's emission surface.
@@ -250,9 +257,7 @@ fn compile_rule_body(
         integer_fields: &fields.integer_fields,
         enum_types: &no_enums,
     };
-    let payload: serde_json::Value = serde_json::from_str(&node.expr_json)
-        .unwrap_or_else(|_| serde_json::Value::String(node.expr_json.clone()));
-    match transpile(&payload, &ctx) {
+    match transpile_json(&node.expr_json, &ctx) {
         Ok(code) => Ok(code),
         Err(e) => Err(TranspileFailure::Unsupported {
             kind: e.kind,
@@ -264,9 +269,7 @@ fn compile_rule_body(
 /// Whether the rule body transpiles AND infers `bool` — the callable-guard
 /// decision shared by the generator emission and the handler wiring.
 fn rule_compiles_to_bool(node: &RuleNode, fields: &FieldKnowledge) -> bool {
-    let payload: serde_json::Value = serde_json::from_str(&node.expr_json)
-        .unwrap_or_else(|_| serde_json::Value::String(node.expr_json.clone()));
-    if infer_return_type(&payload) != Some("bool") {
+    if infer_rule_return_type(node) != Some("bool") {
         return false;
     }
     compile_rule_body(node, fields).is_ok()
@@ -462,9 +465,7 @@ async fn build_surface(
         }
     };
 
-    let payload: serde_json::Value = serde_json::from_str(&node.expr_json)
-        .unwrap_or_else(|_| serde_json::Value::String(node.expr_json.clone()));
-    let inferred = infer_return_type(&payload);
+    let inferred = infer_rule_return_type(node);
     // Guards are boolean or nothing; reporting rules take any primitive.
     let eligible = match inferred {
         Some("bool") => true,
@@ -473,9 +474,8 @@ async fn build_surface(
     let body = match body {
         Ok(code) if eligible => Ok(code),
         Ok(_) => Err(TranspileFailure::UnknownReturnType {
-            kind: payload
-                .get("kind")
-                .and_then(|k| k.as_str())
+            kind: crate::rosetta_expr::parse(&node.expr_json)
+                .map(|expr| crate::rosetta_expr::kind_name(&expr))
                 .unwrap_or("unknown")
                 .to_string(),
         }),

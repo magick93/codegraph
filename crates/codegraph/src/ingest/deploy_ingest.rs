@@ -22,7 +22,7 @@ use codegraph_core::traits::GraphIngestor;
 use codegraph_core::types::{
     DeployApplicationNode, DeployBindingNode, DeployComponentNode, DeployConnectionNode,
     DeployDeploymentNode, DeployEnvNode, DeployMappingNode, DeployModelGraph, DeployPolicyNode,
-    DeployProfileNode, DeploySettingNode, DeployValueNode,
+    DeployProfileNode, DeploySettingNode, DeployTransportNode, DeployValueNode,
 };
 
 use crate::error::{Error, Result};
@@ -158,6 +158,16 @@ pub fn deploy_model_to_graph(
                     resource: mapping.resource.clone(),
                 })
                 .collect(),
+            transports: profile
+                .transports
+                .iter()
+                .map(|transport| DeployTransportNode {
+                    profile: profile.name.clone(),
+                    channel: transport.channel.clone(),
+                    contract: transport.contract.clone(),
+                    transport: transport.transport.clone(),
+                })
+                .collect(),
         })
         .collect();
     let deployments = model
@@ -215,6 +225,9 @@ pub struct DeployCompiled {
     pub design_sources: Vec<(String, String)>,
     /// The imported flow sources, keyed like [`Self::design_sources`].
     pub flow_sources: Vec<(String, String)>,
+    /// The imported `.evt` event-contract sources (pherolang#462), keyed
+    /// like [`Self::design_sources`].
+    pub event_sources: Vec<(String, String)>,
     /// The compile's diagnostics, verbatim from the pherolang driver (the raw
     /// material [`render_deploy_diagnostics`] groups and renders).
     pub diagnostics: Vec<(String, phero_driver::Diagnostic)>,
@@ -239,6 +252,7 @@ impl DeployCompiled {
         self.design_sources
             .iter()
             .chain(self.flow_sources.iter())
+            .chain(self.event_sources.iter())
             .find(|(name, _)| name == path)
             .map(|(_, source)| source.as_str())
     }
@@ -258,13 +272,15 @@ pub fn read_and_compile_deploy(
     source: &str,
     designs: &[(String, phero_ir::ddd::DddModel)],
     flows: &[(String, phero_ir::ifml::IfmlModel)],
+    events: &[(String, phero_ir::events::EventModel)],
 ) -> (
     Option<DeployModelGraph>,
     Vec<(String, phero_driver::Diagnostic)>,
 ) {
     let inputs = phero_driver::CompileInputs::new()
         .with_designs(designs.to_vec())
-        .with_flows(flows.to_vec());
+        .with_flows(flows.to_vec())
+        .with_events(events.to_vec());
     let compilation = crate::ingest::compiler_stack::compile_deploy_str(path, source, &inputs);
     let graph = compilation
         .model
@@ -273,7 +289,8 @@ pub fn read_and_compile_deploy(
     (graph, compilation.diagnostics)
 }
 
-/// Read a `.deploy` file, resolve its `import`ed designs/flows, compile
+/// Read a `.deploy` file, resolve its `import`ed designs/flows/event
+/// contracts, compile
 /// the deployment against them, and convert. An unreadable deployment
 /// file, a design import that fails to compile, or a flow import that
 /// fails to parse is a hard [`Error::DeployModel`] (the deployment cannot
@@ -298,6 +315,8 @@ pub fn read_and_resolve_deploy(path: &Path) -> Result<DeployCompiled> {
     let mut flows: Vec<(String, phero_ir::ifml::IfmlModel)> = Vec::new();
     let mut design_sources: Vec<(String, String)> = Vec::new();
     let mut flow_sources: Vec<(String, String)> = Vec::new();
+    let mut events: Vec<(String, phero_ir::events::EventModel)> = Vec::new();
+    let mut event_sources: Vec<(String, String)> = Vec::new();
     for import in crate::ingest::phero_imports::scan_imports(&source) {
         // The key the pherolang driver's import matcher resolves against: the
         // import as written joined onto the deployment file's directory
@@ -333,6 +352,23 @@ pub fn read_and_resolve_deploy(path: &Path) -> Result<DeployCompiled> {
                     });
                 }
             },
+            // `.evt` contracts are the third bucket (pherolang#462): a
+            // profile's `transports` block binds their channels.
+            Some("evt") => {
+                let compiled = crate::ingest::evt_ingest::read_and_compile_evt(&resolved)?;
+                let Some(model) = compiled.compilation.model.clone() else {
+                    return Err(Error::DeployModel {
+                        file: deploy_path.clone(),
+                        reason: format!(
+                            "imported event contract '{}' does not compile:\n{}",
+                            import,
+                            crate::ingest::evt_ingest::render_evt_diagnostics(&compiled),
+                        ),
+                    });
+                };
+                event_sources.push((key.clone(), compiled.source));
+                events.push((key, model));
+            }
             _ => {
                 // Unknown extension: skip — the compile reports the
                 // unsatisfied (or unsupported) import as a diagnostic.
@@ -340,10 +376,12 @@ pub fn read_and_resolve_deploy(path: &Path) -> Result<DeployCompiled> {
         }
     }
 
-    let (graph, diagnostics) = read_and_compile_deploy(&deploy_path, &source, &designs, &flows);
+    let (graph, diagnostics) =
+        read_and_compile_deploy(&deploy_path, &source, &designs, &flows, &events);
     let inputs = phero_driver::CompileInputs::new()
         .with_designs(designs.clone())
-        .with_flows(flows.clone());
+        .with_flows(flows.clone())
+        .with_events(events.clone());
     let model =
         crate::ingest::compiler_stack::compile_deploy_str(&deploy_path, &source, &inputs).model;
     Ok(DeployCompiled {
@@ -351,6 +389,7 @@ pub fn read_and_resolve_deploy(path: &Path) -> Result<DeployCompiled> {
         source,
         design_sources,
         flow_sources,
+        event_sources,
         diagnostics,
         graph,
         model,
@@ -563,7 +602,7 @@ mod tests {
     #[test]
     fn compile_diagnostics_and_dropped_model_flow_through() {
         let (graph, diagnostics) =
-            read_and_compile_deploy("bad.deploy", "application Broken {", &[], &[]);
+            read_and_compile_deploy("bad.deploy", "application Broken {", &[], &[], &[]);
         assert!(graph.is_none(), "a parse error drops the model");
         assert!(
             diagnostics.iter().any(|(_, d)| d.is_error()),

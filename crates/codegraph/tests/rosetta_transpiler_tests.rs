@@ -91,7 +91,7 @@ type Trade:
 
 /// Parse the corpus and return `(condition name, Expr::to_json payload)`
 /// for every condition on `Trade` — the exact bytes the bridge stores.
-fn trade_conditions() -> Vec<(String, serde_json::Value)> {
+fn trade_conditions() -> Vec<(String, phero_ir::rune::RuneExpr)> {
     let workspace = codegraph::ingest::compiler_stack::compile_rune_workspace(&[(
         "cond/tx.rosetta".to_string(),
         CORPUS.to_string(),
@@ -113,7 +113,7 @@ fn trade_conditions() -> Vec<(String, serde_json::Value)> {
                 for condition in &data.conditions {
                     out.push((
                         condition.name.clone().unwrap_or_default(),
-                        condition.expression.to_json(),
+                        phero_rune_resolve::wire::expr(&condition.expression),
                     ));
                 }
             }
@@ -123,7 +123,10 @@ fn trade_conditions() -> Vec<(String, serde_json::Value)> {
     out
 }
 
-fn payload_of(conditions: &[(String, serde_json::Value)], name: &str) -> serde_json::Value {
+fn payload_of(
+    conditions: &[(String, phero_ir::rune::RuneExpr)],
+    name: &str,
+) -> phero_ir::rune::RuneExpr {
     conditions
         .iter()
         .find(|(n, _)| n == name)
@@ -156,7 +159,7 @@ fn ctx<'a>(optional: &'a HashSet<String>) -> codegraph::generate::rosetta_expr::
 }
 
 fn transpile_named(
-    conditions: &[(String, serde_json::Value)],
+    conditions: &[(String, phero_ir::rune::RuneExpr)],
     name: &str,
     optional: &HashSet<String>,
 ) -> Result<String, codegraph::generate::rosetta_expr::TranspileError> {

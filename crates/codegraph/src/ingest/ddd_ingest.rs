@@ -21,11 +21,11 @@ use codegraph_core::types::{
     DddModuleNode, DddPagination, DddParam, DddRepositoryNode, DddRepositoryOperation,
     DddSearchField, DddSearchNode, DddServiceNode, DddServiceOperation, DddTransitionRef,
 };
-use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports};
+use phero_driver::{CompileInputs, DomainImports, RuneImports, SchemaImports};
 
 use crate::error::{Error, Result};
 use crate::ingest::phero_imports::{
-    DomainSource, collect_domains, discover_rosetta_files, scan_sigil_imports,
+    DomainSource, collect_domains, discover_rosetta_files, scan_rune_imports,
 };
 
 /// Counters for one [`ingest_ddd_files`] run.
@@ -303,7 +303,7 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
     }
 
     let mut schema_imports = SchemaImports::new();
-    let mut sigil = SigilImports::new();
+    let mut sigil = RuneImports::new();
     let mut sigil_sources: Vec<(String, String)> = Vec::new();
     for domain in &domains {
         // `import schema "<path>" as <Alias>`: JSON content keyed
@@ -333,7 +333,7 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
         // (mox path, import path as written), plus the candidate pool of
         // every `*.rosetta` next to it (rosetta-internal namespace imports
         // resolve transitively; the driver lowers only the needed closure).
-        for import_path in scan_sigil_imports(&domain.source) {
+        for import_path in scan_rune_imports(&domain.source) {
             let resolved = domain.dir.join(&import_path);
             let text = match std::fs::read_to_string(&resolved) {
                 Ok(text) => text,
@@ -361,7 +361,7 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
                         sigil_sources.push((candidate_path, text));
                     }
                     Err(e) => eprintln!(
-                        "Warning: ddd design '{ddd_path}' discovered sigil '{}' \
+                        "Warning: ddd design '{ddd_path}' discovered rune '{}' \
                          could not be read: {e}",
                         candidate.display()
                     ),
@@ -372,7 +372,7 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
 
     let imports = DomainImports {
         schemas: schema_imports,
-        sigil,
+        rune: sigil,
     };
     // Companions (pherolang#388/#459, issue #815 + CM1): every
     // `machine <field>: <Enum> from "<path>";` declaration's TypeScript

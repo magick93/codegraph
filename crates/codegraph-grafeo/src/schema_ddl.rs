@@ -161,7 +161,7 @@
 /// inputs hash covers the model files, not the codegraph rev, so a warm
 /// pre-#664 cache would serve every set as a plain list — cold re-ingest
 /// instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 24;
+pub const GRAPH_FORMAT_VERSION: u32 = 25;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

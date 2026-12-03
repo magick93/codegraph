@@ -139,8 +139,11 @@ async fn rule_nodes_read_back_with_structured_payloads() {
     );
     assert_eq!(high.input_type.as_deref(), Some("OrderType"));
     let payload: serde_json::Value = serde_json::from_str(&high.expr_json).unwrap();
-    assert_eq!(payload.get("kind").and_then(|k| k.as_str()), Some("Binary"));
-    assert_eq!(payload.get("op").and_then(|o| o.as_str()), Some(">"));
+    assert_eq!(payload.get("type").and_then(|k| k.as_str()), Some("binary"));
+    assert_eq!(
+        payload["value"].get("op").and_then(|o| o.as_str()),
+        Some(">")
+    );
     assert_eq!(
         high.properties.get("origin").and_then(|v| v.as_str()),
         Some("rosetta")
@@ -160,7 +163,7 @@ async fn rule_nodes_read_back_with_structured_payloads() {
     let tier = by_name("TierForTotal");
     assert_eq!(tier.kind, RuleKind::Reporting);
     let payload: serde_json::Value = serde_json::from_str(&tier.expr_json).unwrap();
-    assert_eq!(payload.get("kind").and_then(|k| k.as_str()), Some("Switch"));
+    assert_eq!(payload.get("type").and_then(|k| k.as_str()), Some("switch"));
 }
 
 #[tokio::test]

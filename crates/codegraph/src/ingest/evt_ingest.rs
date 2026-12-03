@@ -18,11 +18,11 @@ use codegraph_core::types::{
     EvtChannelNode, EvtCloudEventsNode, EvtDatatypeNode, EvtDeliveryModeNode,
     EvtDeliveryPolicyNode, EvtEventField, EvtEventNode, EvtModelGraph, EvtSubscriptionNode,
 };
-use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports};
+use phero_driver::{CompileInputs, DomainImports, RuneImports, SchemaImports};
 
 use crate::error::{Error, Result};
 use crate::ingest::ddd_ingest::{resolve_with_suffix, short_name};
-use crate::ingest::phero_imports::{collect_domains, discover_rosetta_files, scan_sigil_imports};
+use crate::ingest::phero_imports::{collect_domains, discover_rosetta_files, scan_rune_imports};
 
 /// Counters for one [`ingest_evt_files`] run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -102,6 +102,19 @@ pub async fn ingest_evt_files(
                 reason: "compilation produced no event artifact".to_string(),
             });
         };
+        // `publish X as Y { … }` integration mappings (pherolang#462) have
+        // no lowering in the events plane yet: refused by NAME rather than
+        // silently dropping the published event's derivation.
+        if let Some(mapping) = model.mappings.first() {
+            return Err(Error::EvtModel {
+                file: compiled.path.clone(),
+                reason: format!(
+                    "integration mapping `publish {} as {}` is not lowered by codegraph's \
+                     events plane yet — publish `{}` directly until the mapping plane lands",
+                    mapping.from, mapping.to, mapping.to
+                ),
+            });
+        }
 
         // Field-type resolution warns and counts on miss; the field keeps
         // `resolved_title: None` for the generate plane to degrade on.
@@ -212,7 +225,7 @@ pub fn read_and_compile_evt(path: &Path) -> Result<EvtCompiled> {
         .collect();
 
     let mut schema_imports = SchemaImports::new();
-    let mut sigil = SigilImports::new();
+    let mut sigil = RuneImports::new();
     let mut sigil_sources: Vec<(String, String)> = Vec::new();
     for domain in &domains {
         // `import schema "<path>" as <Alias>`: JSON content keyed
@@ -242,7 +255,7 @@ pub fn read_and_compile_evt(path: &Path) -> Result<EvtCompiled> {
         // (mox path, import path as written), plus the candidate pool of
         // every `*.rosetta` next to it (rosetta-internal namespace imports
         // resolve transitively; the driver lowers only the needed closure).
-        for import_path in scan_sigil_imports(&domain.source) {
+        for import_path in scan_rune_imports(&domain.source) {
             let resolved = domain.dir.join(&import_path);
             let text = match std::fs::read_to_string(&resolved) {
                 Ok(text) => text,
@@ -270,7 +283,7 @@ pub fn read_and_compile_evt(path: &Path) -> Result<EvtCompiled> {
                         sigil_sources.push((candidate_path, text));
                     }
                     Err(e) => eprintln!(
-                        "Warning: evt contract '{evt_path}' discovered sigil '{}' \
+                        "Warning: evt contract '{evt_path}' discovered rune '{}' \
                          could not be read: {e}",
                         candidate.display()
                     ),
@@ -281,7 +294,7 @@ pub fn read_and_compile_evt(path: &Path) -> Result<EvtCompiled> {
 
     let imports = DomainImports {
         schemas: schema_imports,
-        sigil,
+        rune: sigil,
     };
     let inputs = CompileInputs::from_domains(&domain_pairs).with_imports(imports);
     let compilation = compile_evt_str(&evt_path, &source, &inputs);

@@ -145,8 +145,10 @@ async fn function_nodes_read_back_with_structured_payloads() {
     assert_eq!(score.aliases.len(), 1);
     assert_eq!(score.aliases[0].name, "base");
     assert!(
-        score.aliases[0].expr_json.contains("FeatureCall"),
-        "alias payload is the Expr::to_json shape: {}",
+        score.aliases[0]
+            .expr_json
+            .contains(r#""type":"featureCall""#),
+        "alias payload is the wire RuneExpr shape: {}",
         score.aliases[0].expr_json
     );
     assert_eq!(score.operations.len(), 2);

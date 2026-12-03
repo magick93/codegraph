@@ -37,18 +37,17 @@
 //! - **Schema**: its own migration, [`CASE_EVENTS_MIGRATION_FILE`] — it
 //!   RAISEs, by name, when pgmq is missing.
 //!
-//! Upstream gaps are NAMED refusals, never a codegraph-side lowering:
-//! a bare `.evt` event on-part (`CaseDef.subscriptions`; the reference
-//! lowering rejects it as `GenerateError::EventOnPart` and the engine has no
-//! event on-part), and a machine-transition / domain-event on-part that is
-//! not state-observed (`GenerateError::LifecycleOnPart`). Both already fail
-//! the ingest's lowering; the refusals here cover a stale or hand-built
-//! graph.
+//! External triggers (pherolang#452): a bare `.evt` event on-part, a
+//! machine transition the case file cannot observe and a domain event an
+//! operation emits lower upstream to host-raised `User` listeners
+//! (`phero_backend_cmmn::external_listeners`, mirrored as
+//! `CaseNode.listeners`). Until the runtime raises them, each listener is a
+//! NAMED refusal ([`plan_listeners`]).
 
 use codegraph_config::DomainConfig;
 use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::{CaseCriterionNode, CaseNode, CaseOnPartNode};
+use codegraph_core::types::{CaseListenerTriggerNode, CaseNode, CaseOnPartNode};
 use serde::Serialize;
 
 /// The internal queue the aggregate triggers enqueue on.
@@ -214,7 +213,7 @@ pub async fn plan_case_events_for(
     let evt_models = db.get_evt_models().await?;
     for model in models {
         for case in &model.cases {
-            refuse_unlowerable(case, &mut plan.refusals);
+            plan_listeners(case, &mut plan.refusals);
             plan_triggers(db, case, &type_suffix, &mut plan).await?;
             plan_start(case, &mut plan);
             plan_emissions(case, &evt_models, &mut plan);
@@ -313,57 +312,71 @@ pub async fn starts_on_create(
     Ok(plan.starts.iter().any(|start| start.aggregate == title))
 }
 
-/// The upstream gaps, named: a bare `.evt` event on-part (a subscription)
-/// and a lifecycle on-part the case file cannot observe.
-fn refuse_unlowerable(case: &CaseNode, refusals: &mut Vec<String>) {
-    for subscription in &case.subscriptions {
+/// The host-raised listeners the reference lowering generated for the
+/// case's external triggers (pherolang#452), read from the mirrored wiring
+/// table (`CaseNode.listeners` — upstream's ids, never recomputed). The
+/// generated runtime does not raise them yet, so each is a named refusal:
+/// the case would otherwise wait forever on a signal nothing sends. A case
+/// whose graph carries external on-parts but no table predates the mirror.
+fn plan_listeners(case: &CaseNode, refusals: &mut Vec<String>) {
+    let external = !case.subscriptions.is_empty()
+        || case
+            .plan_items
+            .iter()
+            .flat_map(|item| item.entry.iter().chain(&item.exit))
+            .flat_map(|criterion| &criterion.on_parts)
+            .any(|part| {
+                matches!(
+                    part,
+                    CaseOnPartNode::DomainEvent { .. }
+                        | CaseOnPartNode::Transition {
+                            sole_entry: false,
+                            ..
+                        }
+                )
+            });
+    if case.listeners.is_empty() {
+        if external {
+            refusals.push(format!(
+                "case `{}` watches external signals (a `.evt` subscription or a domain event), \
+                 but its graph carries no host-raised listener table — the graph predates \
+                 graph format 25; re-ingest it",
+                case.name
+            ));
+        }
+        return;
+    }
+    for listener in &case.listeners {
         refusals.push(format!(
-            "case `{}` subscribes to `.evt` event `{}` (watched by {}): a bare event on-part has \
-             no engine lowering (phero-backend-cmmn `GenerateError::EventOnPart`; the engine's \
-             on-parts are plan-item and case-file transitions only) — the subscription consumer \
-             is not generated until upstream lowers event on-parts",
+            "case `{}`: listener `{}` stands for {} — a host-raised listener \
+             (phero-backend-cmmn `external_listeners`) the generated case runtime does not \
+             raise yet, so the case would wait on it forever",
             case.name,
-            subscription.event.name,
-            if subscription.items.is_empty() {
-                "no plan item".to_string()
-            } else {
-                subscription.items.join(", ")
-            }
+            listener.listener,
+            describe_trigger(&listener.trigger)
         ));
     }
-    let observable = |criterion: &CaseCriterionNode| {
-        // The reference lowering's `state_observed_transition`: exactly one
-        // on-part, a `soleEntry` transition over a single-valued item.
-        matches!(
-            criterion.on_parts.as_slice(),
-            [CaseOnPartNode::Transition { item, sole_entry: true, .. }]
-                if case.case_file.iter().any(|file| &file.name == item && file.upper == Some(1))
-        )
-    };
-    for item in &case.plan_items {
-        for criterion in item.entry.iter().chain(&item.exit) {
-            if observable(criterion) {
-                continue;
+}
+
+/// One line naming what a listener watches.
+pub fn describe_trigger(trigger: &CaseListenerTriggerNode) -> String {
+    match trigger {
+        CaseListenerTriggerNode::Event { name } => format!("the `.evt` event `{name}`"),
+        CaseListenerTriggerNode::Transition {
+            item, trigger, to, ..
+        } => format!("the `{item}.{trigger}` machine transition (to `{to}`)"),
+        CaseListenerTriggerNode::DomainEvent {
+            item,
+            event,
+            operations,
+        } => format!(
+            "the domain event `{item}.{event}` (emitted by {})",
+            if operations.is_empty() {
+                "no operation".to_string()
+            } else {
+                operations.join(", ")
             }
-            for part in &criterion.on_parts {
-                let on_part = match part {
-                    CaseOnPartNode::Transition { item, trigger, .. } => {
-                        format!("{item}.{trigger}")
-                    }
-                    CaseOnPartNode::DomainEvent { item, event, .. } => {
-                        format!("{item}.{}", event.name)
-                    }
-                    _ => continue,
-                };
-                refusals.push(format!(
-                    "case `{}` plan item `{}`: on-part `{on_part}` watches the aggregate's \
-                     lifecycle beyond a state-observed machine transition (phero-backend-cmmn \
-                     `GenerateError::LifecycleOnPart`) — no lowering exists upstream, so no \
-                     trigger is generated",
-                    case.name, item.name
-                ));
-            }
-        }
+        ),
     }
 }
 
@@ -682,7 +695,8 @@ mod tests {
     use super::*;
     use codegraph_core::traits::GraphIngestor;
     use codegraph_core::types::{
-        CaseEventRefNode, CaseFileItemNode, CaseModelGraph, CasePlanItemNode, CaseSubscriptionNode,
+        CaseCriterionNode, CaseEventRefNode, CaseFileItemNode, CaseListenerNode, CaseModelGraph,
+        CasePlanItemNode, CaseSubscriptionNode,
     };
 
     fn event(name: &str) -> CaseEventRefNode {
@@ -743,6 +757,7 @@ mod tests {
                 design: None,
             }],
             plan_items,
+            listeners: vec![],
             ordinal: 0,
         }
     }
@@ -813,7 +828,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lifecycle_on_part_is_a_named_refusal() {
+    async fn an_external_on_part_without_a_listener_table_is_a_stale_graph() {
         for part in [
             transition(false),
             CaseOnPartNode::DomainEvent {
@@ -834,24 +849,45 @@ mod tests {
             ))
             .await;
             assert_eq!(plan.refusals.len(), 1, "{:?}", plan.refusals);
-            assert!(plan.refusals[0].contains("GenerateError::LifecycleOnPart"));
-            assert!(plan.refusals[0].contains("plan item `Settled`"));
+            assert!(
+                plan.refusals[0].contains("predates"),
+                "{}",
+                plan.refusals[0]
+            );
         }
     }
 
     #[tokio::test]
-    async fn a_case_subscription_is_a_named_refusal() {
-        let plan = plan(case(
+    async fn every_mirrored_listener_is_a_named_refusal() {
+        let mut desk = case(
             Vec::new(),
             vec![CaseSubscriptionNode {
                 event: event("TicketRaised"),
                 items: vec!["Review".to_string()],
             }],
-        ))
-        .await;
-        assert_eq!(plan.refusals.len(), 1, "{:?}", plan.refusals);
-        assert!(plan.refusals[0].contains("subscribes to `.evt` event `TicketRaised`"));
-        assert!(plan.refusals[0].contains("GenerateError::EventOnPart"));
+        );
+        desk.listeners = vec![
+            CaseListenerNode {
+                listener: "on_event_TicketRaised".to_string(),
+                trigger: CaseListenerTriggerNode::Event {
+                    name: "TicketRaised".to_string(),
+                },
+            },
+            CaseListenerNode {
+                listener: "on_domain_event_ticket_RefundRequested".to_string(),
+                trigger: CaseListenerTriggerNode::DomainEvent {
+                    item: "ticket".to_string(),
+                    event: "RefundRequested".to_string(),
+                    operations: vec!["TicketService.raiseRefund".to_string()],
+                },
+            },
+        ];
+        let plan = plan(desk).await;
+        assert_eq!(plan.refusals.len(), 2, "{:?}", plan.refusals);
+        assert!(plan.refusals[0].contains("listener `on_event_TicketRaised`"));
+        assert!(plan.refusals[0].contains("the `.evt` event `TicketRaised`"));
+        assert!(plan.refusals[1].contains("listener `on_domain_event_ticket_RefundRequested`"));
+        assert!(plan.refusals[1].contains("TicketService.raiseRefund"));
     }
 
     #[test]

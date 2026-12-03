@@ -14,6 +14,7 @@ pub mod model;
 pub mod naming;
 pub mod placement;
 pub mod producer;
+pub mod transports;
 
 pub use model::{
     CfChannel, ChildTrigger, DeliveryGuarantee, DeliveryPolicy, DrainDelivery, EnvelopeVariant,

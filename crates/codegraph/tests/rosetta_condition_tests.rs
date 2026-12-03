@@ -108,8 +108,8 @@ async fn named_and_unnamed_conditions_land_as_condition_nodes() {
     )
     .expect("expr_json round-trips as JSON");
     assert!(
-        payload.get("kind").is_some(),
-        "Expr::to_json is kind-tagged: {payload}"
+        payload.get("type").is_some(),
+        "the wire RuneExpr is adjacently tagged: {payload}"
     );
 
     // The unnamed condition synthesizes `<Type>_condition_<idx>` (it is the

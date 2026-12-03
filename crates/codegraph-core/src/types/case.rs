@@ -168,8 +168,58 @@ pub struct CaseNode {
     /// Plan items, in declaration order, as a flat graph.
     #[serde(default)]
     pub plan_items: Vec<CasePlanItemNode>,
+    /// The host-raised `User` listeners the reference lowering generated for
+    /// the case's external triggers (pherolang#452): a bare `.evt` on-part,
+    /// a machine transition the case file cannot observe, a domain event an
+    /// operation emits. Mirrors `phero_backend_cmmn::external_listeners_owned`
+    /// verbatim — the one naming source — in case then first-use order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listeners: Vec<CaseListenerNode>,
     /// Declaration order within the artifact.
     pub ordinal: usize,
+}
+
+/// One host-raised listener: its plan-item id in the engine definition and
+/// the trigger the host watches before raising `CaseAction::UserEvent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseListenerNode {
+    /// The listener's plan-item id (`on_event_<E>`, `on_transition_<item>_<t>`,
+    /// `on_domain_event_<item>_<E>`, `_<n>`-suffixed on a clash).
+    pub listener: String,
+    /// What the host watches.
+    pub trigger: CaseListenerTriggerNode,
+}
+
+/// The external trigger a [`CaseListenerNode`] stands for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CaseListenerTriggerNode {
+    /// A bare `.evt` on-part: raised when the event is delivered to the case.
+    Event {
+        /// The `.evt` event name.
+        name: String,
+    },
+    /// A machine transition of the aggregate a case-file item references.
+    Transition {
+        /// The case-file item holding the aggregate.
+        item: String,
+        /// The transition trigger.
+        trigger: String,
+        /// The machine's state field on the item's class.
+        machine: String,
+        /// The transition's target state.
+        to: String,
+    },
+    /// A domain event an operation emits on the aggregate a case-file item
+    /// references.
+    DomainEvent {
+        /// The case-file item holding the aggregate.
+        item: String,
+        /// The emitted event's name.
+        event: String,
+        /// The emitting operations, as the artifact lists them.
+        operations: Vec<String>,
+    },
 }
 
 /// A case role with its optional `.actor` binding (authorization metadata).

@@ -7,7 +7,7 @@ use codegraph_core::types::{
     ActorNode, ActorPolicyModel, ActorPolicyNode, CapabilityNode, DelegationRecord, GrantEdge,
     NeverBothGroup,
 };
-use phero_driver::{CompileInputs, DomainImports, SchemaImports, SigilImports};
+use phero_driver::{CompileInputs, DomainImports, RuneImports, SchemaImports};
 use phero_ifml::IfmlModel;
 use phero_ir::ActorModel;
 
@@ -320,9 +320,9 @@ fn import_actor_source(
         .collect();
     // `import sigil` in the policy's domains (issue #608), resolved against
     // each domain's own directory.
-    let mut sigil = SigilImports::new();
+    let mut sigil = RuneImports::new();
     for domain in &domains {
-        if let Err(e) = crate::ingest::phero_imports::insert_sigil_imports(
+        if let Err(e) = crate::ingest::phero_imports::insert_rune_imports(
             &mut sigil,
             &domain.path,
             &domain.source,
@@ -333,7 +333,7 @@ fn import_actor_source(
     }
     let imports = DomainImports {
         schemas: schema_imports,
-        sigil,
+        rune: sigil,
     };
     let inputs = CompileInputs::from_domains(&domain_pairs).with_imports(imports);
     let compilation = compile_actors_str(raw, source, &inputs);

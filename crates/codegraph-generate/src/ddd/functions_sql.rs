@@ -48,8 +48,10 @@ use codegraph_naming::{escape_rust_keyword, to_snake_case};
 
 use crate::code_writer::{CodeWriter, wln};
 use crate::error::{Error, Result};
+use crate::rosetta_expr::{RuneExpr, kind_name};
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 use codegraph_config::{DomainConfig, FunctionImplementation};
+use phero_ir::rune::{Binary, Conditional};
 
 /// Migration sequence for the sql-function band — after the per-entity
 /// RLS band (010000+) and the policy bands (020000/021000), grouping the
@@ -154,93 +156,68 @@ fn string_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-/// Expand alias READS at the JSON level: every `SymbolReference` whose
-/// symbol names an alias is replaced by the alias's parsed payload. Pure
+/// Expand alias READS over the wire expression: every `SymbolReference`
+/// whose symbol names an alias is replaced by the alias's expression. Pure
 /// substitution — expressions are side-effect free, so multiple reads
 /// simply recompute. Aliases may reference earlier aliases (iterated to
 /// fixpoint with a depth cap; a cycle is a gap, mirroring the Rust
-/// transpiler's declaration-order semantics).
+/// transpiler's declaration-order semantics). Only the families the sql
+/// subset lowers are descended into: any other family is a gap anyway.
 fn expand_aliases(
-    payload: &serde_json::Value,
-    aliases: &BTreeMap<String, serde_json::Value>,
+    expr: &RuneExpr,
+    aliases: &BTreeMap<String, RuneExpr>,
     depth: usize,
     fn_name: &str,
-) -> std::result::Result<serde_json::Value, SqlGap> {
+) -> std::result::Result<RuneExpr, SqlGap> {
     if depth > 32 {
         return Err(SqlGap::new(
             "alias",
             format!("alias cycle or expansion overflow in '{fn_name}'"),
         ));
     }
-    match payload {
-        serde_json::Value::Object(map) => {
-            if map.get("kind").and_then(|k| k.as_str()) == Some("SymbolReference")
-                && let Some(symbol) = map.get("symbol").and_then(|s| s.as_str())
-                && let Some(alias) = aliases.get(symbol)
-            {
-                // Substitute the alias payload, expanding ITS references
-                // too (the alias may read an earlier alias).
-                return expand_aliases(alias, aliases, depth + 1, fn_name);
-            }
-            let mut out = serde_json::Map::with_capacity(map.len());
-            for (key, value) in map {
-                let expanded = match key.as_str() {
-                    "receiver" | "left" | "right" | "if" | "then" | "else" | "argument" => {
-                        expand_aliases(value, aliases, depth, fn_name)?
-                    }
-                    _ => value.clone(),
-                };
-                out.insert(key.clone(), expanded);
-            }
-            Ok(serde_json::Value::Object(out))
-        }
-        other => Ok(other.clone()),
-    }
+    let expand = |e: &RuneExpr| expand_aliases(e, aliases, depth, fn_name).map(Box::new);
+    Ok(match expr {
+        RuneExpr::SymbolReference(reference) => match aliases.get(&reference.symbol) {
+            // Substitute the alias expression, expanding ITS references
+            // too (the alias may read an earlier alias).
+            Some(alias) => expand_aliases(alias, aliases, depth + 1, fn_name)?,
+            None => expr.clone(),
+        },
+        RuneExpr::Binary(binary) => RuneExpr::Binary(Binary {
+            op: binary.op.clone(),
+            card_mod: binary.card_mod.clone(),
+            left: expand(&binary.left)?,
+            right: expand(&binary.right)?,
+        }),
+        RuneExpr::Conditional(conditional) => RuneExpr::Conditional(Conditional {
+            r#if: expand(&conditional.r#if)?,
+            then: expand(&conditional.then)?,
+            r#else: expand(&conditional.r#else)?,
+            full: conditional.full,
+        }),
+        other => other.clone(),
+    })
 }
 
 /// The closed-subset expression lowering. `scope` maps snake_case local
 /// names to their SQL spelling (`p_amount`, `v_result`).
 fn lower_expr(
-    payload: &serde_json::Value,
+    expr: &RuneExpr,
     scope: &HashMap<String, String>,
 ) -> std::result::Result<String, SqlGap> {
-    let kind = payload.get("kind").and_then(|k| k.as_str()).unwrap_or("");
     let reject = |kind: &str, what: &str| {
         SqlGap::new(
             kind,
             format!("{what} — outside the sql-function subset (issue #450)"),
         )
     };
-    match kind {
-        "Boolean" => {
-            let value = payload
-                .get("value")
-                .and_then(|v| v.as_bool())
-                .ok_or_else(|| SqlGap::new("Boolean", "malformed payload: missing 'value'"))?;
-            Ok(if value { "TRUE" } else { "FALSE" }.to_string())
-        }
-        "String" => {
-            let value = payload
-                .get("value")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| SqlGap::new("String", "malformed payload: missing 'value'"))?;
-            Ok(string_literal(value))
-        }
+    match expr {
+        RuneExpr::Boolean(value) => Ok(if *value { "TRUE" } else { "FALSE" }.to_string()),
+        RuneExpr::String(value) => Ok(string_literal(value)),
         // Numeric literals keep their source text (the emitter precedent).
-        "Number" | "Int" => {
-            let text = payload
-                .get("text")
-                .and_then(|t| t.as_str())
-                .ok_or_else(|| SqlGap::new(kind, "malformed payload: missing 'text'"))?;
-            Ok(text.to_string())
-        }
-        "SymbolReference" => {
-            let symbol = payload
-                .get("symbol")
-                .and_then(|s| s.as_str())
-                .ok_or_else(|| {
-                    SqlGap::new("SymbolReference", "malformed payload: missing 'symbol'")
-                })?;
+        RuneExpr::Number(text) | RuneExpr::Int(text) => Ok(text.clone()),
+        RuneExpr::SymbolReference(reference) => {
+            let symbol = reference.symbol.as_str();
             let snake = escape_rust_keyword(&to_snake_case(symbol));
             scope.get(&snake).cloned().ok_or_else(|| {
                 reject(
@@ -249,18 +226,11 @@ fn lower_expr(
                 )
             })
         }
-        "Binary" => {
-            if payload
-                .get("cardMod")
-                .and_then(|c| c.as_str())
-                .is_some_and(|m| m != "none")
-            {
+        RuneExpr::Binary(binary) => {
+            if binary.card_mod.as_deref().is_some_and(|m| m != "none") {
                 return Err(reject("Binary", "cardinality comparison (any/all =)"));
             }
-            let op = payload
-                .get("op")
-                .and_then(|o| o.as_str())
-                .ok_or_else(|| SqlGap::new("Binary", "malformed payload: missing 'op'"))?;
+            let op = binary.op.as_str();
             let sql_op = match op {
                 "+" | "-" | "*" | "/" => op,
                 "=" => "=",
@@ -273,74 +243,47 @@ fn lower_expr(
                 "or" => "OR",
                 other => return Err(reject("Binary", &format!("operator '{other}'"))),
             };
-            let left = payload
-                .get("left")
-                .ok_or_else(|| SqlGap::new("Binary", "malformed payload: missing 'left'"))?;
-            let right = payload
-                .get("right")
-                .ok_or_else(|| SqlGap::new("Binary", "malformed payload: missing 'right'"))?;
-            let l = lower_expr(left, scope)?;
-            let r = lower_expr(right, scope)?;
+            let l = lower_expr(&binary.left, scope)?;
+            let r = lower_expr(&binary.right, scope)?;
             Ok(format!(
                 "{} {} {}",
-                parenthesize(left, l),
+                parenthesize(&binary.left, l),
                 sql_op,
-                parenthesize(right, r)
+                parenthesize(&binary.right, r)
             ))
         }
-        "Conditional" => {
-            let cond = payload
-                .get("if")
-                .ok_or_else(|| SqlGap::new("Conditional", "malformed payload: missing 'if'"))?;
-            let then = payload
-                .get("then")
-                .ok_or_else(|| SqlGap::new("Conditional", "malformed payload: missing 'then'"))?;
-            let els = payload
-                .get("else")
-                .ok_or_else(|| SqlGap::new("Conditional", "malformed payload: missing 'else'"))?;
-            let c = lower_expr(cond, scope)?;
-            let t = lower_expr(then, scope)?;
-            let e = lower_expr(els, scope)?;
+        RuneExpr::Conditional(conditional) => {
+            let c = lower_expr(&conditional.r#if, scope)?;
+            let t = lower_expr(&conditional.then, scope)?;
+            let e = lower_expr(&conditional.r#else, scope)?;
             Ok(format!(
                 "CASE WHEN {} THEN {} ELSE {} END",
-                parenthesize(cond, c),
+                parenthesize(&conditional.r#if, c),
                 t,
                 e
             ))
         }
-        "Unary" => {
-            let op = payload
-                .get("op")
-                .and_then(|o| o.as_str())
-                .ok_or_else(|| SqlGap::new("Unary", "malformed payload: missing 'op'"))?;
-            let argument = payload
-                .get("argument")
-                .ok_or_else(|| SqlGap::new("Unary", "malformed payload: missing 'argument'"))?;
-            let inner = parenthesize(argument, lower_expr(argument, scope)?);
-            match op {
-                "not" => Ok(format!("NOT {inner}")),
-                "-" => Ok(format!("-{inner}")),
-                other => Err(reject("Unary", &format!("unary operator '{other}'"))),
-            }
-        }
-        other => Err(reject(other, "this expression family has no sql lowering")),
+        other => Err(reject(
+            kind_name(other),
+            "this expression family has no sql lowering",
+        )),
     }
 }
 
 /// Parenthesize nested composite operands so SQL precedence can never
 /// reinterpret the composition (the `wrap_nested_binary` precedent).
-fn parenthesize(payload: &serde_json::Value, sql: String) -> String {
-    let kind = payload.get("kind").and_then(|k| k.as_str()).unwrap_or("");
-    if matches!(kind, "Binary" | "Conditional") {
+fn parenthesize(expr: &RuneExpr, sql: String) -> String {
+    if matches!(expr, RuneExpr::Binary(_) | RuneExpr::Conditional(_)) {
         format!("({sql})")
     } else {
         sql
     }
 }
 
-fn parse_json(expr_json: &str) -> serde_json::Value {
-    serde_json::from_str(expr_json)
-        .unwrap_or_else(|_| serde_json::Value::String(expr_json.to_string()))
+/// A stored payload that is not a wire expression: a named gap (a graph
+/// written before format 25 must be re-ingested).
+fn parse_payload(expr_json: &str) -> std::result::Result<RuneExpr, SqlGap> {
+    crate::rosetta_expr::parse(expr_json).map_err(|e| SqlGap::new(&e.kind, e.detail))
 }
 
 /// Plan one sql-bound function: resolve the signature, expand aliases,
@@ -406,13 +349,20 @@ pub fn plan_sql_function(
 
     // Alias payloads for read-substitution; keys are the alias's RAW name
     // (symbol spellings in payloads match declarations).
-    let alias_map: BTreeMap<String, serde_json::Value> = node
-        .aliases
-        .iter()
-        .map(|alias| (alias.name.clone(), parse_json(&alias.expr_json)))
-        .collect();
-    let expand = |payload: &serde_json::Value| -> std::result::Result<serde_json::Value, SqlGap> {
-        expand_aliases(payload, &alias_map, 0, &node.name)
+    let mut alias_map: BTreeMap<String, RuneExpr> = BTreeMap::new();
+    let mut alias_gap = None;
+    for alias in &node.aliases {
+        match parse_payload(&alias.expr_json) {
+            Ok(expr) => {
+                alias_map.insert(alias.name.clone(), expr);
+            }
+            Err(gap) => {
+                alias_gap.get_or_insert(gap);
+            }
+        }
+    }
+    let expand = |expr: &RuneExpr| -> std::result::Result<RuneExpr, SqlGap> {
+        expand_aliases(expr, &alias_map, 0, &node.name)
     };
 
     // Scope: params + the output variable.
@@ -424,7 +374,7 @@ pub fn plan_sql_function(
         scope.insert(rust_name.clone(), format!("v_{rust_name}"));
     }
 
-    let body = if let Some(gap) = structural {
+    let body = if let Some(gap) = structural.or(alias_gap) {
         Err(gap)
     } else {
         lower_body(node, &expand, &returns, &scope)
@@ -443,7 +393,7 @@ pub fn plan_sql_function(
 
 fn lower_body(
     node: &FunctionNode,
-    expand: &dyn Fn(&serde_json::Value) -> std::result::Result<serde_json::Value, SqlGap>,
+    expand: &dyn Fn(&RuneExpr) -> std::result::Result<RuneExpr, SqlGap>,
     returns: &Option<(String, String, String)>,
     scope: &HashMap<String, String>,
 ) -> std::result::Result<Vec<String>, SqlGap> {
@@ -453,8 +403,8 @@ fn lower_body(
         .map(|(rust_name, _, _)| format!("v_{rust_name}"));
 
     let lower = |expr_json: &str| -> std::result::Result<String, SqlGap> {
-        let payload = expand(&parse_json(expr_json))?;
-        lower_expr(&payload, scope)
+        let expr = expand(&parse_payload(expr_json)?)?;
+        lower_expr(&expr, scope)
     };
 
     let mut statements = Vec::new();
@@ -938,50 +888,45 @@ mod tests {
 
     #[test]
     fn lowers_arithmetic_and_params() {
-        let payload: serde_json::Value = serde_json::from_str(
-            r#"{"kind":"Binary","op":"+","left":{"kind":"SymbolReference","symbol":"amount"},"right":{"kind":"Number","text":"1.0"}}"#,
-        )
-        .unwrap();
+        let payload = crate::rosetta_expr::test_wire::wire(serde_json::from_str(r#"{"kind":"Binary","op":"+","left":{"kind":"SymbolReference","symbol":"amount"},"right":{"kind":"Number","text":"1.0"}}"#).unwrap());
         let sql = lower_expr(&payload, &scope()).unwrap();
         assert_eq!(sql, "p_amount + 1.0");
     }
 
     #[test]
     fn lowers_conditional_to_case_when() {
-        let payload: serde_json::Value = serde_json::from_str(
-            r#"{"kind":"Conditional","if":{"kind":"Binary","op":">","left":{"kind":"SymbolReference","symbol":"amount"},"right":{"kind":"Number","text":"10.0"}},"then":{"kind":"Number","text":"2.0"},"else":{"kind":"Number","text":"1.0"}}"#,
-        )
-        .unwrap();
+        let payload = crate::rosetta_expr::test_wire::wire(serde_json::from_str(r#"{"kind":"Conditional","if":{"kind":"Binary","op":">","left":{"kind":"SymbolReference","symbol":"amount"},"right":{"kind":"Number","text":"10.0"}},"then":{"kind":"Number","text":"2.0"},"else":{"kind":"Number","text":"1.0"}}"#).unwrap());
         let sql = lower_expr(&payload, &scope()).unwrap();
         assert_eq!(sql, "CASE WHEN (p_amount > 10.0) THEN 2.0 ELSE 1.0 END");
     }
 
     #[test]
     fn refuses_count_and_names_the_construct() {
-        let payload: serde_json::Value = serde_json::from_str(
-            r#"{"kind":"Count","argument":{"kind":"SymbolReference","symbol":"amount"}}"#,
-        )
-        .unwrap();
+        let payload = crate::rosetta_expr::test_wire::wire(
+            serde_json::from_str(
+                r#"{"kind":"Count","argument":{"kind":"SymbolReference","symbol":"amount"}}"#,
+            )
+            .unwrap(),
+        );
         let gap = lower_expr(&payload, &scope()).unwrap_err();
         assert_eq!(gap.kind, "Count");
     }
 
     #[test]
     fn refuses_unknown_symbols() {
-        let payload: serde_json::Value =
-            serde_json::from_str(r#"{"kind":"SymbolReference","symbol":"mystery"}"#).unwrap();
+        let payload = crate::rosetta_expr::test_wire::wire(
+            serde_json::from_str(r#"{"kind":"SymbolReference","symbol":"mystery"}"#).unwrap(),
+        );
         assert!(lower_expr(&payload, &scope()).is_err());
     }
 
     #[test]
     fn alias_reads_expand_to_their_payloads() {
-        let alias: serde_json::Value =
-            serde_json::from_str(r#"{"kind":"SymbolReference","symbol":"amount"}"#).unwrap();
+        let alias = crate::rosetta_expr::test_wire::wire(
+            serde_json::from_str(r#"{"kind":"SymbolReference","symbol":"amount"}"#).unwrap(),
+        );
         let aliases = BTreeMap::from([("base".to_string(), alias)]);
-        let payload: serde_json::Value = serde_json::from_str(
-            r#"{"kind":"Binary","op":"+","left":{"kind":"SymbolReference","symbol":"base"},"right":{"kind":"Number","text":"2.0"}}"#,
-        )
-        .unwrap();
+        let payload = crate::rosetta_expr::test_wire::wire(serde_json::from_str(r#"{"kind":"Binary","op":"+","left":{"kind":"SymbolReference","symbol":"base"},"right":{"kind":"Number","text":"2.0"}}"#).unwrap());
         let expanded = expand_aliases(&payload, &aliases, 0, "F").unwrap();
         let sql = lower_expr(&expanded, &scope()).unwrap();
         assert_eq!(sql, "p_amount + 2.0");
@@ -1010,7 +955,9 @@ mod tests {
                 is_add: false,
                 assign_root: "result".to_string(),
                 path: vec![],
-                expr_json: r#"{"kind":"Binary","op":"+","left":{"kind":"SymbolReference","symbol":"amount"},"right":{"kind":"Number","text":"1.0"}}"#.to_string(),
+                expr_json: crate::rosetta_expr::test_wire::wire_str(
+                    r#"{"kind":"Binary","op":"+","left":{"kind":"SymbolReference","symbol":"amount"},"right":{"kind":"Number","text":"1.0"}}"#,
+                ),
             }],
             post_conditions: vec![],
             extends: None,

@@ -39,7 +39,7 @@ use crate::ProjectConfig;
 use crate::code_writer::{CodeWriter, wln};
 use crate::ddd::functions_api::{request_struct, resolve_api_type, response_struct};
 use crate::error::Result;
-use crate::rosetta_expr::{ExprContext, transpile_scoped};
+use crate::rosetta_expr::{ExprContext, RuneExpr, transpile_scoped_json};
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 use codegraph_config::{DomainConfig, FunctionExposure, FunctionImplementation};
 
@@ -502,7 +502,7 @@ fn build_surface(node: &FunctionNode, domain_functions: &HashSet<&str>) -> Funct
     let mut aliases: Vec<(String, Transpiled)> = Vec::with_capacity(node.aliases.len());
     for alias in &node.aliases {
         let name = escape_rust_keyword(&to_snake_case(&alias.name));
-        let t = match transpile_scoped(&parse_json(&alias.expr_json), &ctx, &locals) {
+        let t = match transpile_scoped_json(&alias.expr_json, &ctx, &locals) {
             Ok(code) => Transpiled::Ok(code),
             Err(e) => {
                 unresolved_aliases.insert(name.clone());
@@ -520,7 +520,7 @@ fn build_surface(node: &FunctionNode, domain_functions: &HashSet<&str>) -> Funct
         .iter()
         .map(|post| {
             let name = escape_rust_keyword(&to_snake_case(&post.name));
-            let t = match transpile_scoped(&parse_json(&post.expr_json), &ctx, &locals) {
+            let t = match transpile_scoped_json(&post.expr_json, &ctx, &locals) {
                 Ok(code) => Transpiled::Ok(code),
                 Err(e) => Transpiled::Unsupported {
                     kind: e.kind,
@@ -549,11 +549,6 @@ fn build_surface(node: &FunctionNode, domain_functions: &HashSet<&str>) -> Funct
         extends,
         extends_unresolved,
     }
-}
-
-fn parse_json(expr_json: &str) -> serde_json::Value {
-    serde_json::from_str(expr_json)
-        .unwrap_or_else(|_| serde_json::Value::String(expr_json.to_string()))
 }
 
 /// Append every line of `nested` into `code`, indented by `spaces` extra
@@ -1159,7 +1154,6 @@ fn emit_operation(code: &mut CodeWriter, function: &FunctionSurface, op: &Functi
         target.push('.');
         target.push_str(&escape_rust_keyword(&to_snake_case(segment)));
     }
-    let payload = parse_json(&op.expr_json);
     let empty = HashSet::new();
     let ctx = ExprContext {
         receiver: &root,
@@ -1169,7 +1163,7 @@ fn emit_operation(code: &mut CodeWriter, function: &FunctionSurface, op: &Functi
         integer_fields: &empty,
         enum_types: &empty,
     };
-    let expr = match transpile_scoped(&payload, &ctx, &function.locals) {
+    let expr = match transpile_scoped_json(&op.expr_json, &ctx, &function.locals) {
         Ok(expr) => expr,
         Err(e) => {
             wln!(
@@ -1253,12 +1247,11 @@ fn wholesale_copy_source(
     {
         return None;
     }
-    let payload: serde_json::Value = serde_json::from_str(&op.expr_json).ok()?;
-    if payload.get("kind").and_then(|k| k.as_str()) != Some("SymbolReference") {
+    let RuneExpr::SymbolReference(reference) = crate::rosetta_expr::parse(&op.expr_json).ok()?
+    else {
         return None;
-    }
-    let symbol = payload.get("symbol").and_then(|s| s.as_str())?;
-    let snake = codegraph_naming::to_snake_case(symbol);
+    };
+    let snake = codegraph_naming::to_snake_case(&reference.symbol);
     args.iter()
         .find(|(name, _)| *name == snake)
         .map(|(name, _)| name.clone())
@@ -1819,7 +1812,7 @@ mod tests {
             is_add: false,
             assign_root: root.to_string(),
             path: path.iter().map(|p| p.to_string()).collect(),
-            expr_json: expr_json.to_string(),
+            expr_json: crate::rosetta_expr::test_wire::wire_str(expr_json),
         }
     }
 
@@ -1904,7 +1897,9 @@ mod tests {
                 is_add: false,
                 assign_root: "result".to_string(),
                 path: vec![],
-                expr_json: r#"{"kind":"Binary","op":"+","left":{"kind":"SymbolReference","symbol":"amount"},"right":{"kind":"Number","text":"1.0"}}"#.to_string(),
+                expr_json: crate::rosetta_expr::test_wire::wire_str(
+                    r#"{"kind":"Binary","op":"+","left":{"kind":"SymbolReference","symbol":"amount"},"right":{"kind":"Number","text":"1.0"}}"#,
+                ),
             }],
             post_conditions: vec![],
             extends: None,

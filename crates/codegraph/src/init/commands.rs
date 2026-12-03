@@ -605,7 +605,7 @@ fn check_mox_files(
     // The run path's sigil gather (issue #608) — doctor and `run` must
     // compile the same workspace; a missing named import is the same hard
     // failure on both.
-    let sigil = match crate::ingest::phero_imports::sigil_imports_for_mox(&sources) {
+    let sigil = match crate::ingest::phero_imports::rune_imports_for_mox(&sources) {
         Ok(sigil) => sigil,
         Err(e) => {
             println!("FAIL mox — {e}");
@@ -617,7 +617,7 @@ fn check_mox_files(
         &sources,
         &phero_driver::DomainImports {
             schemas: schema_imports,
-            sigil,
+            rune: sigil,
         },
     );
     for (p, diagnostic) in &compilation.diagnostics {
@@ -1216,8 +1216,29 @@ fn check_deploy_files(
     if !compiled_models.is_empty() {
         hard += check_deploy_topology(compiled_models, build_plan);
         soft += check_deploy_component_coverage(compiled_models, domain_config);
+        report_deploy_transports(compiled_models);
     }
     (hard, soft)
+}
+
+/// One INFO line per `.deploy` channel transport binding (pherolang#462):
+/// the run path refuses a binding the generated app cannot honour
+/// (`event_transport_binding`); doctor shows where every channel is placed.
+fn report_deploy_transports(models: &[codegraph_core::types::DeployModelGraph]) {
+    for model in models {
+        for profile in &model.profiles {
+            for binding in &profile.transports {
+                println!(
+                    "INFO deploy transports — {} profile `{}` places channel `{}` ({}) on `{}`",
+                    model.source_path,
+                    profile.name,
+                    binding.channel,
+                    binding.contract,
+                    binding.transport
+                );
+            }
+        }
+    }
 }
 
 /// Validate `--extension-points` for doctor (issue #503): the run path
@@ -1286,7 +1307,7 @@ fn check_extension_points(
                 &phero_driver::DomainImports {
                     schemas: phero_driver::SchemaImports::new(),
                     // A missing sigil import is reported by check_mox_files.
-                    sigil: crate::ingest::phero_imports::sigil_imports_for_mox(&sources)
+                    rune: crate::ingest::phero_imports::rune_imports_for_mox(&sources)
                         .unwrap_or_default(),
                 },
             );

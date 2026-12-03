@@ -148,6 +148,26 @@ pub struct DeployProfileNode {
     /// `mappings { kind -> platform.resource }` lines in declaration
     /// order.
     pub mappings: Vec<DeployMappingNode>,
+    /// `transports { channel -> transport }` lines in declaration order
+    /// (pherolang#462): where the profile places each imported `.evt`
+    /// channel. Absent from a profile that binds none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transports: Vec<DeployTransportNode>,
+}
+
+/// One `transports { channel -> transport }` binding (phero-ir
+/// `DeployTransport`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeployTransportNode {
+    /// The owning profile name.
+    pub profile: String,
+    /// The channel name, as its contract declares it.
+    pub channel: String,
+    /// The declaring `.evt` contract, as the `.deploy` file imports it.
+    pub contract: String,
+    /// The transport keyword (`kafka`, `nats`, `rabbitmq`, `inProcess`,
+    /// `cloudflare.queues`).
+    pub transport: String,
 }
 
 /// A `require (...)`/`prohibit (...)` policy (phero-ir `DeployPolicy`). The

@@ -593,7 +593,7 @@ async fn mox_bodyless_op_doctor_names_the_seam() {
         &sources,
         &phero_driver::DomainImports {
             schemas: phero_driver::SchemaImports::new(),
-            sigil: phero_driver::SigilImports::new(),
+            rune: phero_driver::RuneImports::new(),
         },
     );
     let model = compilation.model.expect("fixture mox must compile");
@@ -611,7 +611,7 @@ async fn mox_bodyless_op_doctor_names_the_seam() {
         &sources,
         &phero_driver::DomainImports {
             schemas: phero_driver::SchemaImports::new(),
-            sigil: phero_driver::SigilImports::new(),
+            rune: phero_driver::RuneImports::new(),
         },
     );
     let model = compilation.model.expect("fixture mox must compile");

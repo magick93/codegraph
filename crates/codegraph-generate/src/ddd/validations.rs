@@ -31,7 +31,7 @@ use codegraph_type_contracts::RefClassificationKind;
 use crate::ProjectConfig;
 use crate::code_writer::{CodeWriter, wln};
 use crate::error::Result;
-use crate::rosetta_expr::{ExprContext, transpile};
+use crate::rosetta_expr::{ExprContext, transpile_json};
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
@@ -230,34 +230,28 @@ impl DomainGenerator for ConditionValidationsGenerator {
                 .map(|c| {
                     let expr = match c.expr_json.as_deref() {
                         None => ConditionExpr::Missing,
-                        Some(json) => match serde_json::from_str::<serde_json::Value>(json) {
-                            Ok(payload) => {
-                                let ctx = ExprContext {
-                                    receiver: "dto",
-                                    optional_fields: &optional_fields,
-                                    collection_fields: &collection_fields,
-                                    numeric_fields: &numeric_fields,
-                                    integer_fields: &integer_fields,
-                                    enum_types: &enum_types,
-                                };
-                                match transpile(&payload, &ctx) {
-                                    Ok(mut code) => {
-                                        for (base, full) in &entity_ref_fields {
-                                            code = rewrite_dto_ref(&code, base, full);
-                                        }
-                                        ConditionExpr::Transpiled(code)
+                        Some(json) => {
+                            let ctx = ExprContext {
+                                receiver: "dto",
+                                optional_fields: &optional_fields,
+                                collection_fields: &collection_fields,
+                                numeric_fields: &numeric_fields,
+                                integer_fields: &integer_fields,
+                                enum_types: &enum_types,
+                            };
+                            match transpile_json(json, &ctx) {
+                                Ok(mut code) => {
+                                    for (base, full) in &entity_ref_fields {
+                                        code = rewrite_dto_ref(&code, base, full);
                                     }
-                                    Err(e) => ConditionExpr::Unsupported {
-                                        kind: e.kind,
-                                        detail: e.detail,
-                                    },
+                                    ConditionExpr::Transpiled(code)
                                 }
+                                Err(e) => ConditionExpr::Unsupported {
+                                    kind: e.kind,
+                                    detail: e.detail,
+                                },
                             }
-                            Err(e) => ConditionExpr::Unsupported {
-                                kind: "expr_json".to_string(),
-                                detail: format!("payload does not parse as JSON: {e}"),
-                            },
-                        },
+                        }
                     };
                     ConditionEmission {
                         name: c.name,

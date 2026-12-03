@@ -26,7 +26,7 @@ fn eligibility_rule() -> RuleNode {
         definition: Some("candidates with a family name may proceed".to_string()),
         kind: RuleKind::Eligibility,
         input_type: Some("CandidateType".to_string()),
-        expr_json: r#"{"kind":"Exists","modifier":"none","argument":{"kind":"SymbolReference","symbol":"familyName","explicit":false,"args":[]}}"#.to_string(),
+        expr_json: r#"{"type":"exists","value":{"modifier":"none","argument":{"type":"symbolReference","value":{"symbol":"familyName"}}}}"#.to_string(),
         properties: serde_json::json!({ "origin": "rosetta" }),
     }
 }
@@ -40,7 +40,7 @@ fn reporting_rule() -> RuleNode {
         definition: None,
         kind: RuleKind::Reporting,
         input_type: Some("CandidateType".to_string()),
-        expr_json: r#"{"kind":"Exists","modifier":"none","argument":{"kind":"SymbolReference","symbol":"familyName","explicit":false,"args":[]}}"#.to_string(),
+        expr_json: r#"{"type":"exists","value":{"modifier":"none","argument":{"type":"symbolReference","value":{"symbol":"familyName"}}}}"#.to_string(),
         properties: serde_json::json!({ "origin": "rosetta" }),
     }
 }
