@@ -188,6 +188,13 @@ pub struct WorkerServiceBinding {
 #[derive(Debug, Serialize)]
 pub struct WorkerDomain {
     pub name: String,
+    /// `compatibility_date` (`[workers] compatibility_date`, crewbase#111).
+    pub compatibility_date: String,
+    /// `[observability] head_sampling_rate` (`[workers] head_sampling_rate`).
+    pub head_sampling_rate: f64,
+    /// The rendered `[env.*]` deploy sections (`[workers.environments]`,
+    /// crewbase#111); empty without environments.
+    pub env_sections: String,
     pub label: String,
     pub postgres_schema: String,
     pub entities: Vec<ScaffoldEntity>,
@@ -314,6 +321,12 @@ pub struct WorkerScaffoldContext {
     /// Cloudflare Workflows (issue #917): the gateway binds it as `CASES`, so
     /// `/api/{v}/cases/*` forwards there. `None` = no binding (byte-identical).
     pub cases_worker: Option<String>,
+    /// The gateway's `compatibility_date` (`[workers] compatibility_date`).
+    pub compatibility_date: String,
+    /// The gateway's `[observability] head_sampling_rate`.
+    pub head_sampling_rate: f64,
+    /// The gateway's rendered `[env.*]` deploy sections (crewbase#111).
+    pub gateway_env_sections: String,
 }
 
 /// One Cloudflare-Queues-bound event channel as a worker sees it (issue
@@ -495,6 +508,9 @@ pub fn build_worker_domains(
                 .unwrap_or_else(|| format!("{app_name}-{}-webhooks", d.name));
             WorkerDomain {
                 name: d.name.clone(),
+                compatibility_date: config.workers.compatibility_date().to_string(),
+                head_sampling_rate: config.workers.head_sampling_rate(),
+                env_sections: String::new(),
                 label: d.label.clone(),
                 postgres_schema: d.postgres_schema.clone(),
                 entities: d.entities,
@@ -730,7 +746,26 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             None
         };
 
+        // Deploy environments (crewbase#111): refused before anything is
+        // written when they could only render wrong.
+        super::worker_env::validate(config, &domains).map_err(crate::error::Error::Config)?;
+        for domain in &mut domains {
+            domain.env_sections = super::worker_env::worker_env_sections(config, domain);
+        }
+        let gateway_env_sections = super::worker_env::gateway_env_sections(
+            config,
+            &domains,
+            &super::worker_env::GatewayEnvFacts {
+                gateway_name: &gateway_name,
+                platform_db: project.integration.has_extension_points && project.is_cornucopia(),
+                cases_worker: cases_worker.as_deref(),
+            },
+        );
+
         let ctx = WorkerScaffoldContext {
+            compatibility_date: config.workers.compatibility_date().to_string(),
+            head_sampling_rate: config.workers.head_sampling_rate(),
+            gateway_env_sections,
             app_name,
             gateway_name,
             gateway_lib_name,
@@ -1789,8 +1824,8 @@ observability = true
         let parsed: toml::Value = toml::from_str(&rendered).expect("wrangler.toml must parse");
         assert_eq!(parsed["observability"]["enabled"].as_bool(), Some(true));
         assert_eq!(
-            parsed["observability"]["head_sampling_rate"].as_integer(),
-            Some(1)
+            parsed["observability"]["head_sampling_rate"].as_float(),
+            Some(1.0)
         );
         // Issue #960: traces on; no destinations unless configured.
         assert_eq!(
@@ -1903,6 +1938,9 @@ entities = ["CodeType"]
                 false,
             );
             let ctx = WorkerScaffoldContext {
+                compatibility_date: codegraph_config::DEFAULT_COMPATIBILITY_DATE.to_string(),
+                head_sampling_rate: 1.0,
+                gateway_env_sections: String::new(),
                 app_name: "hr".to_string(),
                 gateway_name: "hr-gateway".to_string(),
                 gateway_lib_name: "hr_gateway".to_string(),
@@ -1962,6 +2000,9 @@ entities = ["CodeType"]
         // pre-deploy behavior) and the rendered wrangler is unchanged.
         assert!(domains.iter().all(|d| d.in_gateway));
         let ctx = WorkerScaffoldContext {
+            compatibility_date: codegraph_config::DEFAULT_COMPATIBILITY_DATE.to_string(),
+            head_sampling_rate: 1.0,
+            gateway_env_sections: String::new(),
             app_name: "hr".to_string(),
             gateway_name: "hr-gateway".to_string(),
             gateway_lib_name: "hr_gateway".to_string(),
@@ -2432,6 +2473,9 @@ entities = ["TimeEntryType"]
         assert_eq!(in_gateway, vec![true, true, false]);
 
         let ctx = WorkerScaffoldContext {
+            compatibility_date: codegraph_config::DEFAULT_COMPATIBILITY_DATE.to_string(),
+            head_sampling_rate: 1.0,
+            gateway_env_sections: String::new(),
             app_name: "hr".to_string(),
             gateway_name: "hr-gateway".to_string(),
             gateway_lib_name: "hr_gateway".to_string(),
@@ -2455,6 +2499,12 @@ entities = ["TimeEntryType"]
             vec!["CORE", "PAYROLL"],
             "only the deploy-connected domains get a [[services]] entry"
         );
+        // `/version` and `/health/all` list only the gateway-bound domains
+        // (crewbase#116): `timecard` is not in UPSTREAMS.
+        let gateway =
+            render_template_with_project(&tera, "scaffold/gateway.tera", &ctx, &project).unwrap();
+        assert!(gateway.contains("(\"CORE\", \"hr-core\"),"), "{gateway}");
+        assert!(!gateway.contains("TIMECARD"), "{gateway}");
 
         // Incoming edges bind nothing: `core` receives gateway->core but its
         // own bindings come only from its outgoing core->payroll edge.

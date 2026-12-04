@@ -63,7 +63,10 @@ deadpool-postgres = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 axum = { workspace = true }
-{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}
+{% if gateway_observability %}
+# Workers native observability: panics and `tracing` events reach the console.
+console_error_panic_hook = { workspace = true }
+{% endif %}{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}
 # db_client.rs's HyperdriveStream (issue #958) implements tokio's
 # AsyncRead/AsyncWrite for tokio-postgres; tokio-postgres already depends on
 # tokio, so this adds no crate (no default features: no tokio/net).

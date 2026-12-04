@@ -11,6 +11,7 @@ mod entity;
 mod functions;
 mod media;
 mod namespace;
+mod workers;
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,7 @@ pub use media::{
     validate_media_config,
 };
 pub use namespace::NamespaceEntry;
+pub use workers::{DEFAULT_COMPATIBILITY_DATE, WORKER_SECRETS, WorkersConfig, WorkersEnvironment};
 
 /// Default operations for entities.
 fn default_operations() -> Vec<String> {
@@ -88,6 +90,12 @@ pub struct DomainConfig {
     /// migrations a breaking case-definition change requires.
     #[serde(default)]
     pub cases: CasesConfig,
+    /// Workers-topology deploy settings (crewbase#111): the compatibility
+    /// date, the observability sampling rate, and the deploy environments
+    /// rendered as `[env.<env>]` wrangler sections. Absent: local-dev-only
+    /// wrangler configs.
+    #[serde(default)]
+    pub workers: WorkersConfig,
 }
 
 /// `[cases]` — the embedded case runtime's versioning declarations.

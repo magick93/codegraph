@@ -152,6 +152,7 @@ mod tests {
             charts: Default::default(),
             events: Default::default(),
             cases: Default::default(),
+            workers: Default::default(),
             namespaces: std::collections::HashMap::new(),
             defaults: Default::default(),
             domains,

@@ -9035,7 +9035,7 @@ Cloudflare Workers Observability (decision #111) — no hand-rolled OTLP:
 
 - **wrangler**: `worker_wrangler.tera` (and `gateway_wrangler.tera`, when any
   domain enables it) emit a minimal `[observability]` block (`enabled = true`,
-  `head_sampling_rate = 1`). Off by default, so unconfigured domains stay
+  `head_sampling_rate`, from `[workers] head_sampling_rate`, default 1). Off by default, so unconfigured domains stay
   byte-identical to pre-observability output.
 - **console logging**: the wasm32 slice installs `console_error_panic_hook`
   (crates.io `0.1`, `[target.'cfg(target_arch = "wasm32")'.dependencies]`) and a
@@ -9049,6 +9049,64 @@ Cloudflare Workers Observability (decision #111) — no hand-rolled OTLP:
   console line per request (wasm32 only) when observability is enabled. The
    monolith's Prometheus `metrics` recorder (`metrics_middleware.tera`) is
    untouched. Analytics-Engine ingestion remains a future TODO.
+- **gateway**: when any domain enables observability, `gateway.tera` installs
+  the same subscriber and panic hook (the shared partial
+  `scaffold/wasm_observability.tera`) on every fetch, and
+  `gateway_cargo_toml.tera` adds `console_error_panic_hook`.
+
+### Deploy environments and the gateway footprint (crewbase#111, #116)
+
+The top level of each generated `wrangler.toml` is the local-development
+config (`wrangler dev`). `[workers]` in `domains.toml`
+(`crates/codegraph-config/src/config/workers.rs`) adds deploy settings:
+
+```toml
+[workers]
+compatibility_date = "2026-11-01"   # the default
+head_sampling_rate = 0.1            # [observability]; default 1
+
+[workers.environments.staging]
+domains = ["core", "payroll"]       # absent: every domain
+hyperdrive_id = "<id>"              # every worker + the gateway's PLATFORM_DB
+hyperdrive_ids = { payroll = "<id>", gateway = "<id>" }  # overrides
+gateway_custom_domain = "staging-api.example.com"
+custom_domains = { payroll = "staging-payroll.example.com" }
+crons = false                       # default true
+name_suffix = "-staging"            # the default; "" keeps the top-level names
+[workers.environments.staging.vars]
+SUPABASE_URL = "https://..."
+[workers.environments.staging.gateway_vars]
+CORS_ALLOWED_ORIGINS = "https://..."
+```
+
+Each environment renders an `[env.<env>]` section
+(`src/scaffold/worker_env.rs`) into every worker it deploys and into the
+gateway. `wrangler deploy --env <env>` deploys that section. Wrangler does not
+inherit bindings into an environment, so each section repeats them:
+- Hyperdrive;
+- service bindings, retargeted to the suffixed names;
+- queues and R2 buckets, under suffixed names;
+- vars.
+
+`routes` is always set, because a top-level route would otherwise be claimed
+by every environment. The gateway binds only the domains the environment
+deploys.
+
+Generation refuses the following, naming the environment and the fix:
+- an unknown domain;
+- a secret (`SUPABASE_JWT_SECRET`, `JWT_SECRET`, `DATABASE_URL`) set as a var;
+- a deployed worker with no Hyperdrive id;
+- a worker bound to a domain the environment does not deploy.
+
+**Secrets are never `[vars]`.** The templates list them in a comment only. An
+empty deployed var shadows the secret and defeats the `SUPABASE_JWT_SECRET` →
+`JWT_SECRET` fallback. Set secrets with `wrangler secret put <NAME> --env <env>`.
+
+**Gateway footprint:** `UPSTREAMS` lists only `in_gateway` domains. At runtime,
+`/version` and `/health/all` report only the bindings the deployment actually
+has: the `env.service()` binding on wasm, or `GATEWAY_UPSTREAM_*` natively.
+`/health/all` answers 503 `degraded` when any bound upstream is not 200. The
+`workers` ops suite asserts that the reported set equals the booted workers.
 
 ## DB-Level Authorization (#169 db-authz branch)
 

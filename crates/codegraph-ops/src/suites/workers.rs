@@ -208,9 +208,24 @@ pub fn worker_port(i: u16) -> u16 {
 /// Gateway upstream env var name for a domain, using the same `-` → `_` +
 /// uppercase mapping the generated gateway applies to route bindings.
 fn gateway_env_name(domain: &str) -> String {
-    format!(
-        "GATEWAY_UPSTREAM_{}",
-        domain.replace('-', "_").to_ascii_uppercase()
+    format!("GATEWAY_UPSTREAM_{}", gateway_binding(domain))
+}
+
+/// The gateway's service binding for `domain`.
+fn gateway_binding(domain: &str) -> String {
+    domain.replace('-', "_").to_ascii_uppercase()
+}
+
+/// The bindings a `/health/all` body reports under `services`.
+fn health_all_bindings(body: &str) -> Option<std::collections::BTreeSet<String>> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    Some(
+        value
+            .get("services")?
+            .as_object()?
+            .keys()
+            .cloned()
+            .collect(),
     )
 }
 
@@ -598,6 +613,22 @@ async fn run_boot_and_tests(
         Ok((status, body)) if status == "200" => {
             counters.pass("/health/all -> 200");
             output::info(format!("/health/all: {body}"));
+            // The gateway reports exactly the workers it binds (crewbase#116).
+            let expected: std::collections::BTreeSet<String> = upstreams
+                .iter()
+                .map(|(domain, _)| gateway_binding(domain))
+                .collect();
+            match health_all_bindings(&body) {
+                Some(reported) if reported == expected => {
+                    counters.pass("/health/all lists exactly the booted workers")
+                }
+                Some(reported) => counters.fail_test(format!(
+                    "/health/all lists {reported:?}, expected {expected:?}"
+                )),
+                None => {
+                    counters.fail_test(format!("/health/all body is not a services map: {body}"))
+                }
+            }
         }
         Ok((status, _)) => counters.fail_test(format!("/health/all -> {status}")),
         Err(e) => counters.fail_test(format!("/health/all: {e}")),
@@ -1121,6 +1152,18 @@ mod tests {
         assert_eq!(gateway_env_name("payroll"), "GATEWAY_UPSTREAM_PAYROLL");
         assert_eq!(gateway_env_name("timecard"), "GATEWAY_UPSTREAM_TIMECARD");
         assert_eq!(gateway_env_name("time-card"), "GATEWAY_UPSTREAM_TIME_CARD");
+    }
+
+    #[test]
+    fn health_all_bindings_reads_the_services_map() {
+        let body =
+            r#"{"status":"ok","services":{"CORE":{"health":"200"},"PAYROLL":{"health":"200"}}}"#;
+        let bindings = health_all_bindings(body).unwrap();
+        assert_eq!(
+            bindings.into_iter().collect::<Vec<_>>(),
+            vec!["CORE", "PAYROLL"]
+        );
+        assert!(health_all_bindings("not json").is_none());
     }
 
     #[test]

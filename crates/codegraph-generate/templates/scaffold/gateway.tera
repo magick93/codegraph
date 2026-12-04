@@ -7,15 +7,17 @@
 
 /// Static registry of domain → (service binding, deployed worker name).
 pub const UPSTREAMS: &[(&str, &str)] = &[
-{% for domain in domains %}
+{% for domain in domains %}{% if domain.in_gateway %}
     ("{{ domain.binding }}", "{{ domain.worker_name }}"),
-{% endfor %}
+{% endif %}{% endfor %}
 {% if cases_worker %}
     // Cases on Cloudflare Workflows (issue #917): `/api/v1/cases/*`.
     ("CASES", "{{ cases_worker }}"),
 {% endif -%}
 ];
 
+{% if gateway_observability %}
+{% include "scaffold/wasm_observability.tera" %}{% endif %}
 /// Wasm-only worker entrypoint — native builds never compile this module, so
 /// worker-rs stays behind the `cloudflare-worker` feature.
 #[cfg(target_arch = "wasm32")]
@@ -68,12 +70,24 @@ mod worker_impl {
         serde_json::json!({ "health": health })
     }
 
-    async fn version() -> Json<serde_json::Value> {
+    /// The upstreams this deployment binds. `UPSTREAMS` lists every domain
+    /// the gateway can route to; a deploy environment binds only the domains
+    /// it deploys (`[workers.environments.<env>] domains`), so the rest are
+    /// left out of `/version` and `/health/all` (crewbase#116).
+    fn bound_upstreams(env: &Env) -> Vec<(&'static str, &'static str)> {
+        UPSTREAMS
+            .iter()
+            .filter(|(binding, _)| env.service(binding).is_ok())
+            .copied()
+            .collect()
+    }
+
+    async fn version(State(state): State<GatewayState>) -> Json<serde_json::Value> {
         Json(serde_json::json!({
             "name": "{{ gateway_name }}",
             "version": "0.1.0",
-            "upstreams": UPSTREAMS
-                .iter()
+            "upstreams": bound_upstreams(&state.env)
+                .into_iter()
                 .map(|(binding, worker_name)| serde_json::json!({
                     "binding": binding,
                     "worker": worker_name,
@@ -89,15 +103,28 @@ mod worker_impl {
         }))
     }
 
-    /// Fan out `GET /health` to every upstream service binding.
-    async fn health_all(State(state): State<GatewayState>) -> Json<serde_json::Value> {
+    /// Fan out `GET /health` to every bound upstream. Any upstream that does
+    /// not answer 200 makes the whole answer `degraded` with a 503, so a
+    /// smoke test or uptime check sees a broken worker behind the gateway.
+    async fn health_all(State(state): State<GatewayState>) -> Response {
         let mut services = serde_json::Map::new();
-        for (binding, _worker_name) in UPSTREAMS {
+        let mut healthy = true;
+        for (binding, _worker_name) in bound_upstreams(&state.env) {
             let fragment =
                 upstream_health(binding.to_string(), state.env.clone()).await;
+            healthy &= fragment["health"] == "200";
             services.insert(binding.to_string(), fragment);
         }
-        Json(serde_json::json!({ "status": "ok", "services": services }))
+        let (status, label) = if healthy {
+            (StatusCode::OK, "ok")
+        } else {
+            (StatusCode::SERVICE_UNAVAILABLE, "degraded")
+        };
+        (
+            status,
+            Json(serde_json::json!({ "status": label, "services": services })),
+        )
+            .into_response()
     }
 
     /// Forward a request to a domain worker, stripping the
@@ -283,7 +310,8 @@ mod worker_impl {
         env: Env,
         _ctx: Context,
     ) -> Result<axum::http::Response<axum::body::Body>> {
-        let state = GatewayState { env };
+{% if gateway_observability %}        super::observability::init();
+{% endif %}        let state = GatewayState { env };
         let cors = crate::cors::Cors::resolve(
             state
                 .env
