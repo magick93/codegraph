@@ -310,7 +310,7 @@ mod worker_impl {
         env: Env,
         _ctx: Context,
     ) -> Result<axum::http::Response<axum::body::Body>> {
-{% if gateway_observability %}        super::observability::init();
+{% if gateway_observability %}        super::console_observability::init();
 {% endif %}        let state = GatewayState { env };
         let cors = crate::cors::Cors::resolve(
             state

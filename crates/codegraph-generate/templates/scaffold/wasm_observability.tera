@@ -11,7 +11,7 @@
 /// Minimal wasm tracing subscriber that formats each event (message + fields)
 /// into a single console line.
 #[cfg(target_arch = "wasm32")]
-mod observability {
+mod console_observability {
     use std::fmt;
 
     use tracing::{field::Visit, Event, Subscriber};

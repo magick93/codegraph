@@ -351,7 +351,10 @@ fn gateway_observability_installs_the_console_subscriber() {
         };
         let gateway =
             render_template_with_project(&tera, "scaffold/gateway.tera", &ctx, &project).unwrap();
-        assert_eq!(gateway.contains("super::observability::init();"), on);
+        assert_eq!(
+            gateway.contains("super::console_observability::init();"),
+            on
+        );
         assert_eq!(gateway.contains("struct WasmConsoleSubscriber"), on);
         let cargo =
             render_template_with_project(&tera, "scaffold/gateway_cargo_toml.tera", &ctx, &project)

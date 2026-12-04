@@ -193,7 +193,7 @@ mod worker_impl {
         _ctx: Context,
     ) -> Result<axum::http::Response<axum::body::Body>> {
 {% if observability %}
-        observability::init();
+        super::console_observability::init();
 {% endif %}
         let state = app_state_from_env(&env).await?;
         Ok(router(state).call(req).await?)
@@ -212,7 +212,7 @@ mod worker_impl {
         _ctx: ScheduleContext,
     ) -> Result<(), worker::Error> {
 {% if observability %}
-        observability::init();
+        super::console_observability::init();
 {% endif %}
         let state = app_state_from_env(&env).await?;
 {% if has_workflow_timers %}
@@ -273,7 +273,7 @@ mod worker_impl {
         _ctx: Context,
     ) -> Result<()> {
 {% if observability %}
-        observability::init();
+        super::console_observability::init();
 {% endif %}
         let state = app_state_from_env(&env).await?;
         let queue_name = message_batch.queue();
@@ -331,7 +331,7 @@ mod worker_impl {
         _ctx: Context,
     ) -> Result<()> {
 {% if observability %}
-        observability::init();
+        super::console_observability::init();
 {% endif %}
         let state = app_state_from_env(&env).await?;
         for message in message_batch.iter() {
