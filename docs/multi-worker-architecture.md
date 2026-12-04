@@ -122,9 +122,20 @@ for both backends:
 
 - native: `DeadpoolClientSource` (deadpool-postgres).
 - wasm: `HyperdriveClientSource` — opens a per-request
-  `worker::Socket` (`SecureTransport::StartTls`) + `connect_raw` with
-  `worker::postgres_tls::PassthroughTls`, driving the connection future via
-  `wasm_bindgen_futures::spawn_local`.
+  `worker::Socket` (`SecureTransport::StartTls`) + `connect_raw`, driving the
+  connection future via `wasm_bindgen_futures::spawn_local`. The socket is
+  wrapped in `HyperdriveStream` (with `HyperdriveTls`, the `PassthroughTls`
+  equivalent for it), which removes frontend statement `Close` messages from
+  the write stream (issue #958). tokio-postgres sends one whenever a prepared
+  statement drops (after nearly every cornucopia call and raw-SQL
+  `execute`/`query`), and Hyperdrive closes the client connection on it, so the
+  request's next statement failed with `Error { kind: Closed }`. The `Sync`
+  after each Close still goes out, so tokio-postgres gets the ReadyForQuery it
+  waits for. Statements stay open until the per-request connection ends, as
+  with node-postgres. `wrangler dev`'s local Hyperdrive is a plain TCP
+  pass-through and never showed the failure. Connection errors are also
+  written with `console_warn!`, because deployed Workers install no tracing
+  subscriber.
 
 Transactions are explicit `BEGIN`/`COMMIT`/`ROLLBACK`, which keeps RLS session
 vars (`set_config('app.organization_id'/'app.user_id'/'app.current_api_key',

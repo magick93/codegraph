@@ -63,3 +63,9 @@ deadpool-postgres = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 axum = { workspace = true }
+{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}
+# db_client.rs's HyperdriveStream (issue #958) implements tokio's
+# AsyncRead/AsyncWrite for tokio-postgres; tokio-postgres already depends on
+# tokio, so this adds no crate (no default features: no tokio/net).
+tokio = { workspace = true }
+{% endif %}

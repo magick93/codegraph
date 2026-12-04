@@ -1139,6 +1139,30 @@ service_bindings = ["timecard"]
         }
     }
 
+    /// Issue #958: Hyperdrive drops the client connection on a frontend
+    /// statement `Close`, which tokio-postgres sends whenever a prepared
+    /// statement drops. The wasm32 client must connect through the filtering
+    /// `HyperdriveStream`, never the bare socket + `PassthroughTls`.
+    #[test]
+    fn hyperdrive_client_filters_statement_close() {
+        let src = include_str!("../../templates/scaffold/db_client.tera");
+        assert!(
+            src.contains(".connect_raw(HyperdriveStream::new(socket), HyperdriveTls)"),
+            "the Hyperdrive client must connect through HyperdriveStream"
+        );
+        assert!(
+            !src.contains(".connect_raw(socket,"),
+            "a bare-socket connect_raw lets statement Close reach Hyperdrive"
+        );
+        assert!(src.contains("const MSG_CLOSE: u8 = b'C';"));
+        assert!(src.contains("const CLOSE_STATEMENT: u8 = b'S';"));
+        assert!(src.contains(
+            "self.dropping = self.header[0] == MSG_CLOSE && self.header[5] == CLOSE_STATEMENT;"
+        ));
+        // The upgraded stream keeps filtering.
+        assert!(src.contains("HyperdriveStream::new(stream.inner.start_tls())"));
+    }
+
     #[test]
     fn worker_name_defaults_to_app_domain() {
         let config = test_config();
