@@ -1145,7 +1145,11 @@ service_bindings = ["timecard"]
     /// `HyperdriveStream`, never the bare socket + `PassthroughTls`.
     #[test]
     fn hyperdrive_client_filters_statement_close() {
-        let src = include_str!("../../templates/scaffold/db_client.tera");
+        let src = concat!(
+            include_str!("../../templates/scaffold/db_client.tera"),
+            include_str!("../../templates/scaffold/db_client/hyperdrive_stream.tera"),
+        );
+        assert!(src.contains(r#"{% include "scaffold/db_client/hyperdrive_stream.tera" %}"#));
         assert!(
             src.contains(".connect_raw(HyperdriveStream::new(socket), HyperdriveTls)"),
             "the Hyperdrive client must connect through HyperdriveStream"
