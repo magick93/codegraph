@@ -1867,6 +1867,8 @@ label = "Compensation"
 schema_dir = "compensation"
 postgres_schema = "compensation"
 entities = ["PayRunType", "PayRunLineType", "CompensationType"]
+# The gateway compiles its console subscriber + panic hook (issue #960).
+observability = true
 
 # Issue #781 P1: `root` + NO explicit `allow_include` ⇒ auto-discovery
 # resolves both include shapes (the scalar `compensation` ref and the
@@ -1879,9 +1881,45 @@ role = "root"
 role = "child"
 parent = "PayRunType"
 parent_ref = "pay_run_id"
+
+# crewbase#111: a deploy environment renders `[env.staging]` sections.
+[workers.environments.staging]
+hyperdrive_id = "hd-staging"
+
+[workers.environments.staging.vars]
+SUPABASE_URL = "https://staging.example.com"
 "#,
     )
     .unwrap()
+}
+
+/// Every generated `wrangler.toml` parses and carries an `[env.staging]`
+/// section with the environment's Hyperdrive id (crewbase#111).
+fn assert_staging_wrangler(output_dir: &Path) {
+    let workers = output_dir.join("workers");
+    let mut seen = 0;
+    for entry in fs::read_dir(&workers).unwrap() {
+        let wrangler = entry.unwrap().path().join("wrangler.toml");
+        if !wrangler.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&wrangler).unwrap();
+        let parsed: toml::Value = toml::from_str(&text)
+            .unwrap_or_else(|e| panic!("{} must parse: {e}\n{text}", wrangler.display()));
+        let staging = &parsed["env"]["staging"];
+        assert!(
+            staging["name"].as_str().unwrap().ends_with("-staging"),
+            "{text}"
+        );
+        assert!(
+            parsed
+                .get("vars")
+                .is_none_or(|v| v.get("SUPABASE_JWT_SECRET").is_none()),
+            "{text}"
+        );
+        seen += 1;
+    }
+    assert!(seen >= 2, "a domain worker and the gateway wrangler.toml");
 }
 
 fn worker_extension_points() -> codegraph_ext_points::ExtensionPointsConfig {
@@ -2377,6 +2415,7 @@ async fn generated_worker_wasm_check_is_in_ci() {
     assert_generated_surface(&output_dir);
     assert_include_surface(&output_dir);
     assert_contained_child_read_crosses_the_find_by_id_load(&output_dir);
+    assert_staging_wrangler(&output_dir);
 
     let worker_src = output_dir.join("workers").join(DOMAIN).join("src");
 

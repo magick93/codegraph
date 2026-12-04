@@ -3,25 +3,22 @@
 
 name = "{{ gateway_name }}"
 main = "build/worker/shim.mjs"
-compatibility_date = "2024-12-01"
+compatibility_date = "{{ compatibility_date }}"
 
 [build]
 # Requires `cargo install worker-build` (prerequisite — installing per
 # build re-compiles the toolchain for every worker on every dev start).
 command = "worker-build --release --no-default-features --features cloudflare-worker"
 
-[vars]
-# Set in Cloudflare or in a local .dev.vars file.
+# Secrets are never vars: set them per environment with
+# `wrangler secret put <NAME> [--env <env>]`, or in a local .dev.vars file.
 {% if project.has_extension_points and project.persistence_provider == "cornucopia" %}
 # Auth for the integration catalog surface (issue #521) — monolith parity
 # naming; the shared worker auth middleware reads these. SUPABASE_JWT_SECRET
 # is the primary HS256 signing secret (JWT_SECRET is a fallback);
 # SUPABASE_URL (or PUBLIC_SUPABASE_URL) is required only for ES256 JWT
-# verification via the Supabase JWKS endpoint.
-SUPABASE_JWT_SECRET = ""
-JWT_SECRET = ""
-SUPABASE_URL = ""
-DATABASE_URL = ""
+# verification via the Supabase JWKS endpoint. DATABASE_URL is the
+# no-Hyperdrive fallback.
 
 # Platform database for the integration catalog/installations surface: the
 # gateway serves /api/v1/{version}/integrations/* directly (issue #521).
@@ -52,7 +49,7 @@ service = "{{ cases_worker }}"
 # them in `wrangler tail` / the dashboard / Workers Logs.
 [observability]
 enabled = true
-head_sampling_rate = 1
+head_sampling_rate = {{ head_sampling_rate }}
 {% if gateway_observability_destinations %}
 # OpenTelemetry export (issue #960): destinations are created in the Cloudflare
 # dashboard (Workers & Pages > Observability > Destinations).
@@ -67,3 +64,4 @@ destinations = [{% for d in gateway_observability_destinations %}"{{ d }}"{% if 
 enabled = true
 {% if gateway_observability_destinations %}destinations = [{% for d in gateway_observability_destinations %}"{{ d }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 {% endif %}{% endif %}
+{{ gateway_env_sections }}

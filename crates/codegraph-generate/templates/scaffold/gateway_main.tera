@@ -28,13 +28,26 @@ mod gateway_native {
         client: reqwest::Client,
     }
 
+    /// The upstreams this process binds: those with a
+    /// `GATEWAY_UPSTREAM_{BINDING}` base URL (crewbase#116).
+    fn bound_upstreams() -> Vec<(&'static str, &'static str, String)> {
+        UPSTREAMS
+            .iter()
+            .filter_map(|(binding, worker_name)| {
+                std::env::var(format!("GATEWAY_UPSTREAM_{binding}"))
+                    .ok()
+                    .map(|base| (*binding, *worker_name, base))
+            })
+            .collect()
+    }
+
     async fn version() -> Json<serde_json::Value> {
         Json(serde_json::json!({
             "name": "{{ gateway_name }}",
             "version": "0.1.0",
-            "upstreams": UPSTREAMS
-                .iter()
-                .map(|(binding, worker_name)| serde_json::json!({
+            "upstreams": bound_upstreams()
+                .into_iter()
+                .map(|(binding, worker_name, _base)| serde_json::json!({
                     "binding": binding,
                     "worker": worker_name,
                 }))
@@ -49,21 +62,29 @@ mod gateway_native {
         }))
     }
 
-    /// Fan out `GET /health` to every configured native upstream.
-    async fn health_all(State(state): State<GatewayState>) -> Json<serde_json::Value> {
+    /// Fan out `GET /health` to every configured native upstream. Any
+    /// upstream that does not answer 200 makes the answer `degraded` (503).
+    async fn health_all(State(state): State<GatewayState>) -> Response {
         let mut services = serde_json::Map::new();
-        for (binding, _worker_name) in UPSTREAMS {
-            let base = std::env::var(format!("GATEWAY_UPSTREAM_{binding}"));
-            let health = match base {
-                Ok(base) => match state.client.get(format!("{base}/health")).send().await {
-                    Ok(resp) => resp.status().as_u16().to_string(),
-                    Err(e) => format!("upstream error: {e}"),
-                },
-                Err(_) => "upstream not configured".to_string(),
+        let mut healthy = true;
+        for (binding, _worker_name, base) in bound_upstreams() {
+            let health = match state.client.get(format!("{base}/health")).send().await {
+                Ok(resp) => resp.status().as_u16().to_string(),
+                Err(e) => format!("upstream error: {e}"),
             };
+            healthy &= health == "200";
             services.insert(binding.to_string(), serde_json::json!({ "health": health }));
         }
-        Json(serde_json::json!({ "status": "ok", "services": services }))
+        let (status, label) = if healthy {
+            (StatusCode::OK, "ok")
+        } else {
+            (StatusCode::SERVICE_UNAVAILABLE, "degraded")
+        };
+        (
+            status,
+            Json(serde_json::json!({ "status": label, "services": services })),
+        )
+            .into_response()
     }
 
     /// Forward a request to a domain worker, stripping the `/api/v1/{domain}`
