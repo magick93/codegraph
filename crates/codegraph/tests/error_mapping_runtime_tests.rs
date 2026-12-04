@@ -241,7 +241,7 @@ tracing = "0.1"
 utoipa = { version = "6", features = ["axum_extras", "uuid"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls"] }
-tokio-postgres = { version = "0.7", default-features = false, features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
+tokio-postgres = { version = "0.7.18", default-features = false, features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
 deadpool-postgres = "0.14"
 
 [dev-dependencies]
