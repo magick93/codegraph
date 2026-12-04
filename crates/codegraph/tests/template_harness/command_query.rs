@@ -106,7 +106,8 @@ async fn ddd_session_context_is_one_round_trip() {
 }
 
 /// Issue #215: the cornucopia request-context bundle is ONE round trip.
-/// Cornucopia's `GenericClient` is extended-protocol only, so the role flip
+/// It runs as one unnamed typed statement (`TypedClient::execute_typed`,
+/// issue #964), which is extended-protocol only, so the role flip
 /// cannot be a second statement in the same payload — it rides the SAME
 /// parameterised SELECT as the `role` GUC (`set_config('role', 'app_user',
 /// true)` ≡ `SET LOCAL ROLE app_user`), in both pool modes.
@@ -160,7 +161,7 @@ async fn cornucopia_context_bundle_is_one_round_trip() {
         let helper = &content[start..end];
 
         assert_eq!(
-            helper.matches("tx.execute(").count(),
+            helper.matches("tx.execute_typed(").count(),
             1,
             "{label}: the context bundle must be exactly ONE execute (one round trip):\n{helper}"
         );
