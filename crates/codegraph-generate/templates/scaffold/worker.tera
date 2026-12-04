@@ -63,9 +63,9 @@ async fn db_ok(state: &AppState) -> bool {
         // The worker slice opens a fresh Hyperdrive-backed client per probe —
         // this also doubles as a runtime connectivity check for the
         // cornucopia transport.
-        use cornucopia_queries::client::GenericClient;
+        use crate::db_client::TypedClient;
         match state.client_source.client().await {
-            Ok(client) => GenericClient::query_one(&client, "SELECT 1", &[]).await.is_ok(),
+            Ok(client) => client.query_typed_one("SELECT 1", &[]).await.is_ok(),
             Err(e) => {
                 tracing::warn!(error = %e, "{{ worker_name }} health probe failed");
                 false

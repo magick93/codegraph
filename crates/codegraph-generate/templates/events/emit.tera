@@ -5,8 +5,7 @@
 //! unbound channels (database targets without a queue substrate) have no
 //! publish surface — the application must not publish onto them.
 
-{% if project.persistence_provider == "cornucopia" %}use cornucopia_queries::client::GenericClient;
-use uuid::Uuid;
+{% if project.persistence_provider == "cornucopia" %}use uuid::Uuid;
 
 use crate::db_client::DbClient;
 {% if contracts_use %}{{ contracts_use }}
@@ -217,7 +216,7 @@ pub async fn publish_{{ channel.name_snake }}(
 /// Transaction-capable publish (issue #820 slice b): the producer publishes
 /// inside the command's `DbTx` so a rolled-back write leaves no message.
 pub async fn publish_{{ channel.name_snake }}_in_tx(
-    client: &impl GenericClient,
+    client: &impl crate::db_client::TypedClient,
     event: {{ channel.enum_name }},
     ctx: &EventContext,
 ) -> Result<(), tokio_postgres::Error> {
@@ -264,11 +263,18 @@ pub async fn publish_{{ channel.name_snake }}_in_tx(
         "traceparent": ctx.traceparent.as_deref(),
     });
 {% endif %}    // Parameterized pgmq.send: tokio-postgres binds the JSONB payload
-    // directly (no sea_orm binding workaround, no escaping).
+    // directly (no sea_orm binding workaround, no escaping), through the
+    // unnamed typed protocol (issue #964).
     let queue = "{{ channel.queue }}";
-    client
-        .execute("SELECT pgmq.send($1, $2)", &[&queue, &envelope])
-        .await?;
+    crate::db_client::TypedClient::execute_typed(
+        client,
+        "SELECT pgmq.send($1, $2)",
+        &[
+            (&queue, tokio_postgres::types::Type::TEXT),
+            (&envelope, tokio_postgres::types::Type::JSONB),
+        ],
+    )
+    .await?;
     Ok(())
 }
 {% endif %}{% endfor %}{% else %}use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};

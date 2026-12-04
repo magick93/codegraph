@@ -900,7 +900,9 @@ async fn producer_flag_emits_the_in_tx_publish_pair_on_both_legs() {
     let files = generate_events(&db, &project).await;
     let emit = content_of(&files, "emit.rs");
     assert!(
-        emit.contains("pub async fn publish_orders_in_tx(\n    client: &impl GenericClient,"),
+        emit.contains(
+            "pub async fn publish_orders_in_tx(\n    client: &impl crate::db_client::TypedClient,"
+        ),
         "the cornucopia transaction seam: {emit}"
     );
     assert!(

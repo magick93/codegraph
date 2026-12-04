@@ -355,23 +355,28 @@ async fn generated_workers_producer_tree_is_assembly_ready() {
         "the generation must emit the domain-types crate the worker DTOs re-export"
     );
 
-    // 2. The cornucopia publish leg: `publish_*_in_tx` over the erased
-    //    `GenericClient`, binding the envelope as a JSONB parameter — never
+    // 2. The cornucopia publish leg: `publish_*_in_tx` over the
+    //    `TypedClient` (`DbClient`/`DbTx`), binding the envelope as a typed
+    //    JSONB parameter through the unnamed protocol (issue #964) — never
     //    the SeaORM `ConnectionTrait` leg.
     let emit = read("events/emit.rs");
     for channel in ["payroll", "audit"] {
         assert!(
             emit.contains(&format!(
-                "pub async fn publish_{channel}_in_tx(\n    client: &impl GenericClient,"
+                "pub async fn publish_{channel}_in_tx(\n    client: &impl crate::db_client::TypedClient,"
             )),
-            "the cornucopia `publish_{channel}_in_tx` must take the erased `GenericClient`:\n{emit}"
+            "the cornucopia `publish_{channel}_in_tx` must take the `TypedClient`:\n{emit}"
         );
     }
     assert_eq!(
-        emit.matches(r#".execute("SELECT pgmq.send($1, $2)", &[&queue, &envelope])"#)
-            .count(),
+        emit.matches(
+            "TypedClient::execute_typed(\n        client,\n        \"SELECT pgmq.send($1, $2)\",\n        &[\n            \
+             (&queue, tokio_postgres::types::Type::TEXT),\n            \
+             (&envelope, tokio_postgres::types::Type::JSONB),"
+        )
+        .count(),
         2,
-        "both channels bind the envelope as a JSONB parameter:\n{emit}"
+        "both channels bind the envelope as a typed JSONB parameter:\n{emit}"
     );
     assert!(
         !emit.contains("ConnectionTrait"),
@@ -659,7 +664,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-tokio-postgres = { version = "0.7", default-features = false, features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
+tokio-postgres = { version = "0.7.18", default-features = false, features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
 tracing = "0.1"
 utoipa = { version = "6", features = ["chrono", "uuid", "decimal"] }
 uuid = { version = "1", features = ["v4", "serde"] }

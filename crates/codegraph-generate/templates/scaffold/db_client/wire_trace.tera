@@ -3,7 +3,7 @@
 // tokio-postgres reports a reply it did not expect only as
 // `unexpected message from server`, without naming the message. `WireTrace`
 // keeps, per connection, the last `WIRE_TRACE_LEN` Postgres message tags that
-// `HyperdriveStream` wrote and read (tags and lengths only, never message
+// `HyperdriveStream` wrote, read and inserted (tags and lengths only, never message
 // bodies, so no SQL parameters or row data). The first time a client call or
 // the connection fails with an error that is not a server `DbError`, the
 // buffer goes to `console_error!`, which `wrangler tail` and Workers Logs
@@ -11,23 +11,12 @@
 //
 //   `>P(52)` sent Parse with length 52, `<Z(I)` received ReadyForQuery (idle),
 //   `xC(S)` statement Close dropped by the filter (issue #958),
+//   `+1` a ParseComplete the server left out, inserted by the stream (#964),
 //   `<D*37` 37 DataRows in a row, `<SSL(S)` the reply to SSLRequest.
 
 /// Wire events kept per connection.
 #[cfg(target_arch = "wasm32")]
 const WIRE_TRACE_LEN: usize = 64;
-
-/// How a traced message crossed `HyperdriveStream`.
-#[cfg(target_arch = "wasm32")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WireDir {
-    /// Written to Hyperdrive.
-    Sent,
-    /// Removed by the write-side filter.
-    Dropped,
-    /// Read from Hyperdrive.
-    Received,
-}
 
 /// One traced message (or run of identical messages).
 #[cfg(target_arch = "wasm32")]
@@ -54,6 +43,9 @@ struct WireTraceState {
     total: u64,
     /// Whether the trace was already written to the console.
     dumped: bool,
+    /// Calls that took the named-prepare path instead of the typed protocol
+    /// (issue #964).
+    fallbacks: u64,
 }
 
 /// Shared ring buffer of the Postgres messages on one Hyperdrive connection.
@@ -88,12 +80,16 @@ impl WireTrace {
             return "<trace unavailable>".to_string();
         };
         let mut out = format!("{} messages", state.total);
+        if state.fallbacks > 0 {
+            out.push_str(&format!(", {} named-prepare fallbacks", state.fallbacks));
+        }
         for ev in &state.events {
             out.push(' ');
             out.push(match ev.dir {
                 WireDir::Sent => '>',
                 WireDir::Dropped => 'x',
                 WireDir::Received => '<',
+                WireDir::Synthesized => '+',
             });
             match (ev.dir, ev.tag) {
                 (WireDir::Received, 0) => out.push_str("SSL"),
@@ -116,6 +112,17 @@ impl WireTrace {
             }
         }
         out
+    }
+
+    /// Count a call that took the named-prepare path instead of the typed
+    /// protocol (issue #964): its SQL is a prepared `Statement` (`sql` is
+    /// `None`) or is missing from the generated `param_types` table.
+    pub fn fallback(&self, op: &str, sql: Option<&str>) {
+        if let Ok(mut state) = self.0.lock() {
+            state.fallbacks += 1;
+        }
+        let sql: String = sql.unwrap_or("<prepared statement>").chars().take(200).collect();
+        tracing::debug!(op, sql = %sql, "{{ worker_name }} database call fell back to a named prepare");
     }
 
     /// Write the trace to the console the first time this connection fails
@@ -153,57 +160,9 @@ impl WireTrace {
     }
 }
 
-/// Splits the backend byte stream into messages for the `WireTrace`.
 #[cfg(target_arch = "wasm32")]
-#[derive(Debug, Default)]
-struct BackendParser {
-    /// Set when an SSLRequest went out: its reply is one untyped byte.
-    ssl_reply_pending: bool,
-    /// Header bytes of the message being read.
-    header: Vec<u8>,
-    /// Body bytes of the current message still to skip.
-    body_left: usize,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl BackendParser {
-    /// Header bytes needed before the current message can be recorded:
-    /// ReadyForQuery also keeps its status byte.
-    fn header_len(&self) -> usize {
-        if self.header.first() == Some(&b'Z') {
-            6
-        } else {
-            5
-        }
-    }
-
-    fn feed(&mut self, trace: &WireTrace, mut input: &[u8]) {
-        while !input.is_empty() {
-            if self.ssl_reply_pending {
-                trace.record(WireDir::Received, 0, 1, input[0]);
-                self.ssl_reply_pending = false;
-                input = &input[1..];
-                continue;
-            }
-            if self.body_left > 0 {
-                let n = self.body_left.min(input.len());
-                self.body_left -= n;
-                input = &input[n..];
-                continue;
-            }
-            while self.header.len() < self.header_len() {
-                let Some((&byte, rest)) = input.split_first() else {
-                    return;
-                };
-                self.header.push(byte);
-                input = rest;
-            }
-            let len = u32::from_be_bytes([self.header[1], self.header[2], self.header[3], self.header[4]]);
-            let detail = if self.header[0] == b'Z' { self.header[5] } else { 0 };
-            trace.record(WireDir::Received, self.header[0], len, detail);
-            self.body_left = (1 + len as usize).saturating_sub(self.header.len());
-            self.header.clear();
-        }
+impl WireObserver for WireTrace {
+    fn record(&self, dir: WireDir, tag: u8, len: u32, detail: u8) {
+        WireTrace::record(self, dir, tag, len, detail);
     }
 }
-

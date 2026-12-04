@@ -1,0 +1,442 @@
+// ── Postgres wire repair for Hyperdrive (issues #958, #964) ─────────────────
+//
+// Plain Rust without template syntax or `worker` types: the generated
+// `db_client.rs` includes it as the body of `mod pg_wire` (wasm32 only), and
+// codegraph's `hyperdrive_wire_tests` include the same file natively and run
+// it against a fake Postgres server.
+//
+// `PgWireStream` sits between tokio-postgres and the socket and fixes two
+// things Hyperdrive does differently from Postgres:
+//
+// - Write side (#958): tokio-postgres sends a `Close` of a named statement,
+//   then a `Sync`, whenever the last handle to a prepared `Statement` drops.
+//   Hyperdrive closes the client connection when it receives that Close, so
+//   the stream removes each statement `Close` from the outgoing bytes. The
+//   `Sync` still goes out, and the server still answers it with
+//   ReadyForQuery, which is the reply tokio-postgres waits for.
+// - Read side (#964): Hyperdrive sometimes answers a `Parse` without the
+//   `ParseComplete` that Postgres always sends first (the #961 wire trace
+//   shows `Parse + Describe(S) + Sync` answered with `t T Z`). tokio-postgres's
+//   named `prepare` requires that message and fails with `unexpected message
+//   from server`. The generated client sends its own SQL through the unnamed
+//   typed protocol (`query_typed`), which tolerates the gap; this repair
+//   covers the named prepares that remain, above all tokio-postgres's
+//   internal type lookup for a custom result column type. The stream counts
+//   the `Parse` messages of each `Sync` segment it writes. When the server
+//   answers a segment with any reply other than `ParseComplete` while one is
+//   still owed, the stream inserts the missing `ParseComplete` in front of
+//   it. An `ErrorResponse` ends the segment's owed messages (Postgres skips
+//   the rest of a failed segment), and the asynchronous messages (notices,
+//   notifications, parameter status) never trigger an insert.
+//
+// Every message tag that crosses the stream is reported to a `WireObserver`
+// (the connection's `WireTrace`, issue #960): tags and lengths only, never
+// message bodies.
+
+use std::collections::VecDeque;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+/// Frontend message type byte of `Close`.
+const MSG_CLOSE: u8 = b'C';
+/// `Close` target byte for a prepared statement (`P` is a portal).
+const CLOSE_STATEMENT: u8 = b'S';
+/// Frontend `Parse`.
+const MSG_PARSE: u8 = b'P';
+/// Frontend `Sync`.
+const MSG_SYNC: u8 = b'S';
+/// Frontend simple `Query`.
+const MSG_QUERY: u8 = b'Q';
+/// Backend `ParseComplete`.
+const MSG_PARSE_COMPLETE: u8 = b'1';
+/// Backend `ErrorResponse`.
+const MSG_ERROR: u8 = b'E';
+/// Backend `ReadyForQuery`.
+const MSG_READY: u8 = b'Z';
+/// Backend messages the server may send at any time, outside the reply
+/// order: NoticeResponse, NotificationResponse, ParameterStatus.
+const ASYNC_MESSAGES: [u8; 3] = *b"NAS";
+/// A complete `ParseComplete` message.
+pub const PARSE_COMPLETE: [u8; 5] = [MSG_PARSE_COMPLETE, 0, 0, 0, 4];
+/// Protocol 3.0 code that marks the (untyped) StartupMessage.
+const PROTOCOL_V3: [u8; 4] = 196_608u32.to_be_bytes();
+/// Request code of the (untyped) SSLRequest.
+const SSL_REQUEST: [u8; 4] = 80_877_103u32.to_be_bytes();
+/// Request code of the (untyped) CancelRequest.
+const CANCEL_REQUEST: [u8; 4] = 80_877_102u32.to_be_bytes();
+/// Accepted-but-unsent bytes above which writes wait for the socket.
+const MAX_QUEUED: usize = 64 * 1024;
+/// Bytes read from the socket per call.
+const READ_CHUNK: usize = 8 * 1024;
+
+/// How a traced message crossed the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireDir {
+    /// Written to the server.
+    Sent,
+    /// Removed by the write-side filter.
+    Dropped,
+    /// Read from the server.
+    Received,
+    /// Inserted on the read side: a `ParseComplete` the server left out.
+    Synthesized,
+}
+
+/// Receives every message tag that crosses a `PgWireStream`.
+pub trait WireObserver {
+    /// `tag` is the message type byte (`0` for untyped startup-phase
+    /// messages), `len` the length field, `detail` the `Close` target,
+    /// ReadyForQuery status, SSL reply or startup kind, else `0`.
+    fn record(&self, dir: WireDir, tag: u8, len: u32, detail: u8);
+}
+
+impl WireObserver for () {
+    fn record(&self, _dir: WireDir, _tag: u8, _len: u32, _detail: u8) {}
+}
+
+/// `ParseComplete` messages still owed, one entry per `Sync` segment, oldest
+/// first. The last entry is the segment still being written.
+#[derive(Debug)]
+struct Owed(VecDeque<u32>);
+
+impl Default for Owed {
+    fn default() -> Self {
+        Self(VecDeque::from([0]))
+    }
+}
+
+impl Owed {
+    /// A `Parse` went out in the open segment.
+    fn parse_sent(&mut self) {
+        if let Some(open) = self.0.back_mut() {
+            *open += 1;
+        }
+    }
+
+    /// A message that the server answers with ReadyForQuery went out
+    /// (`Sync`, simple `Query`, StartupMessage): open the next segment.
+    fn segment_closed(&mut self) {
+        self.0.push_back(0);
+    }
+
+    /// The oldest segment's owed count.
+    fn front(&mut self) -> &mut u32 {
+        if self.0.is_empty() {
+            self.0.push_back(0);
+        }
+        self.0.front_mut().expect("Owed always holds a segment")
+    }
+
+    /// ReadyForQuery: the oldest segment is answered.
+    fn ready(&mut self) {
+        self.0.pop_front();
+        if self.0.is_empty() {
+            self.0.push_back(0);
+        }
+    }
+}
+
+/// Splits the frontend (write) byte stream into messages.
+#[derive(Debug, Default)]
+struct FrontendFramer {
+    /// Set once the StartupMessage has gone out; every later frontend
+    /// message carries a type byte. Before it, messages (SSLRequest,
+    /// StartupMessage) are untyped.
+    startup_sent: bool,
+    /// Header bytes of the message being read from the write stream.
+    header: Vec<u8>,
+    /// Body bytes still to pass (or drop) for the current message.
+    body_left: usize,
+    /// Whether the current message is being dropped.
+    dropping: bool,
+}
+
+impl FrontendFramer {
+    /// Header bytes needed before the current message can be classified.
+    fn header_len(&self) -> usize {
+        if !self.startup_sent {
+            8 // length + protocol/request code
+        } else if self.header.first() == Some(&MSG_CLOSE) {
+            6 // type + length + Close target
+        } else {
+            5 // type + length
+        }
+    }
+}
+
+/// Splits the backend (read) byte stream into messages.
+#[derive(Debug, Default)]
+struct BackendFramer {
+    /// Set when an SSLRequest went out: its reply is one untyped byte.
+    ssl_reply_pending: bool,
+    /// Header bytes of the message being read.
+    header: Vec<u8>,
+    /// Body bytes of the current message still to pass.
+    body_left: usize,
+}
+
+impl BackendFramer {
+    /// Header bytes needed before the current message can be recorded:
+    /// ReadyForQuery also keeps its status byte.
+    fn header_len(&self) -> usize {
+        if self.header.first() == Some(&MSG_READY) {
+            6
+        } else {
+            5
+        }
+    }
+}
+
+/// Postgres byte stream over `S` with the Hyperdrive repairs described at
+/// the top of this file.
+pub struct PgWireStream<S, O> {
+    inner: S,
+    observer: O,
+    front: FrontendFramer,
+    back: BackendFramer,
+    owed: Owed,
+    /// Filtered bytes accepted from tokio-postgres, not yet on the socket.
+    queued: Vec<u8>,
+    /// Repaired bytes read from the socket, not yet handed to tokio-postgres.
+    ready: VecDeque<u8>,
+    /// `ParseComplete` messages inserted over the connection's life.
+    synthesized: u64,
+}
+
+impl<S, O: WireObserver> PgWireStream<S, O> {
+    pub fn new(inner: S, observer: O) -> Self {
+        Self {
+            inner,
+            observer,
+            front: FrontendFramer::default(),
+            back: BackendFramer::default(),
+            owed: Owed::default(),
+            queued: Vec::new(),
+            ready: VecDeque::new(),
+            synthesized: 0,
+        }
+    }
+
+    /// The socket and observer, for a TLS upgrade. The repair state starts
+    /// over on the new stream, as the StartupMessage comes next.
+    pub fn into_parts(self) -> (S, O) {
+        (self.inner, self.observer)
+    }
+
+    /// `ParseComplete` messages inserted so far.
+    pub fn synthesized(&self) -> u64 {
+        self.synthesized
+    }
+
+    /// Move `input` into `queued`, without statement `Close` messages, and
+    /// count the `Parse` messages of each segment.
+    fn filter(&mut self, mut input: &[u8]) {
+        while !input.is_empty() {
+            let f = &mut self.front;
+            if f.body_left > 0 {
+                let n = f.body_left.min(input.len());
+                if !f.dropping {
+                    self.queued.extend_from_slice(&input[..n]);
+                }
+                f.body_left -= n;
+                input = &input[n..];
+                continue;
+            }
+            while f.header.len() < f.header_len() {
+                let Some((&byte, rest)) = input.split_first() else {
+                    return;
+                };
+                f.header.push(byte);
+                input = rest;
+            }
+            let h = &f.header;
+            let total = if f.startup_sent {
+                let len = u32::from_be_bytes([h[1], h[2], h[3], h[4]]);
+                f.dropping = h[0] == MSG_CLOSE && h[5] == CLOSE_STATEMENT;
+                let dir = if f.dropping { WireDir::Dropped } else { WireDir::Sent };
+                let detail = if h[0] == MSG_CLOSE { h[5] } else { 0 };
+                self.observer.record(dir, h[0], len, detail);
+                match h[0] {
+                    MSG_PARSE => self.owed.parse_sent(),
+                    MSG_SYNC | MSG_QUERY => self.owed.segment_closed(),
+                    _ => {}
+                }
+                1 + len as usize
+            } else {
+                let len = u32::from_be_bytes([h[0], h[1], h[2], h[3]]);
+                let kind = if h[4..8] == PROTOCOL_V3 {
+                    f.startup_sent = true;
+                    // Authentication ends with ReadyForQuery.
+                    self.owed.segment_closed();
+                    0
+                } else if h[4..8] == SSL_REQUEST {
+                    self.back.ssl_reply_pending = true;
+                    b's'
+                } else if h[4..8] == CANCEL_REQUEST {
+                    b'c'
+                } else {
+                    0
+                };
+                self.observer.record(WireDir::Sent, 0, len, kind);
+                f.dropping = false;
+                len as usize
+            };
+            if !f.dropping {
+                self.queued.extend_from_slice(&f.header);
+            }
+            f.body_left = total.saturating_sub(f.header.len());
+            f.header.clear();
+        }
+    }
+
+    /// Move `input` read from the socket into `ready`, inserting each
+    /// `ParseComplete` the server left out.
+    fn repair(&mut self, mut input: &[u8]) {
+        while !input.is_empty() {
+            let b = &mut self.back;
+            if b.ssl_reply_pending {
+                self.observer.record(WireDir::Received, 0, 1, input[0]);
+                b.ssl_reply_pending = false;
+                self.ready.push_back(input[0]);
+                input = &input[1..];
+                continue;
+            }
+            if b.body_left > 0 {
+                let n = b.body_left.min(input.len());
+                self.ready.extend(&input[..n]);
+                b.body_left -= n;
+                input = &input[n..];
+                continue;
+            }
+            if b.header.is_empty() {
+                // A new message starts: settle what is owed before it.
+                let tag = input[0];
+                let owed = self.owed.front();
+                if tag == MSG_PARSE_COMPLETE {
+                    *owed = owed.saturating_sub(1);
+                } else if tag == MSG_ERROR {
+                    *owed = 0;
+                } else if *owed > 0 && !ASYNC_MESSAGES.contains(&tag) {
+                    *owed -= 1;
+                    self.synthesized += 1;
+                    self.ready.extend(PARSE_COMPLETE);
+                    self.observer.record(WireDir::Synthesized, MSG_PARSE_COMPLETE, 4, 0);
+                }
+            }
+            while b.header.len() < b.header_len() {
+                let Some((&byte, rest)) = input.split_first() else {
+                    break;
+                };
+                b.header.push(byte);
+                self.ready.push_back(byte);
+                input = rest;
+            }
+            if b.header.len() < b.header_len() {
+                return;
+            }
+            let h = &b.header;
+            let len = u32::from_be_bytes([h[1], h[2], h[3], h[4]]);
+            let detail = if h[0] == MSG_READY { h[5] } else { 0 };
+            self.observer.record(WireDir::Received, h[0], len, detail);
+            if h[0] == MSG_READY {
+                self.owed.ready();
+            }
+            b.body_left = (1 + len as usize).saturating_sub(h.len());
+            b.header.clear();
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin, O: WireObserver> PgWireStream<S, O> {
+    /// Write every queued byte to the socket.
+    fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        while !self.queued.is_empty() {
+            match Pin::new(&mut self.inner).poll_write(cx, &self.queued) {
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
+                }
+                Poll::Ready(Ok(n)) => {
+                    self.queued.drain(..n);
+                }
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncRead + Unpin, O: WireObserver + Unpin> AsyncRead for PgWireStream<S, O> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        loop {
+            if !this.ready.is_empty() {
+                let n = this.ready.len().min(buf.remaining());
+                let (a, b) = this.ready.as_slices();
+                let from_a = n.min(a.len());
+                buf.put_slice(&a[..from_a]);
+                buf.put_slice(&b[..n - from_a]);
+                this.ready.drain(..n);
+                return Poll::Ready(Ok(()));
+            }
+            let mut chunk = [0u8; READ_CHUNK];
+            let mut read = ReadBuf::new(&mut chunk);
+            match Pin::new(&mut this.inner).poll_read(cx, &mut read) {
+                Poll::Ready(Ok(())) => {
+                    if read.filled().is_empty() {
+                        return Poll::Ready(Ok(())); // end of stream
+                    }
+                    let filled = read.filled().to_vec();
+                    this.repair(&filled);
+                }
+                other => return other,
+            }
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin, O: WireObserver + Unpin> AsyncWrite for PgWireStream<S, O> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        if this.queued.len() >= MAX_QUEUED {
+            match this.poll_drain(cx) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        this.filter(buf);
+        // Start sending now; whatever the socket does not take yet goes out
+        // on the next write or flush.
+        if let Poll::Ready(Err(e)) = this.poll_drain(cx) {
+            return Poll::Ready(Err(e));
+        }
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        match this.poll_drain(cx) {
+            Poll::Ready(Ok(())) => Pin::new(&mut this.inner).poll_flush(cx),
+            other => other,
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        match this.poll_drain(cx) {
+            Poll::Ready(Ok(())) => Pin::new(&mut this.inner).poll_shutdown(cx),
+            other => other,
+        }
+    }
+}

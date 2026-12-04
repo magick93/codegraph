@@ -14,13 +14,13 @@ use axum::{
     response::Response,
     Json,
 };
-use cornucopia_queries::client::GenericClient;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
-use tokio_postgres::types::ToSql;
+use tokio_postgres::types::{ToSql, Type};
 use uuid::Uuid;
 
 use crate::app_state::AppState;
+use crate::db_client::TypedClient;
 
 /// Verified auth info stored in request extensions.
 /// Shape matches the monolith middleware so generated handlers can extract
@@ -122,14 +122,9 @@ pub async fn auth_middleware(
     Ok(response)
 }
 
-/// Bind owned tokio-postgres `ToSql` values into the `&[&(dyn ToSql + Sync)]`
-/// view cornucopia's `GenericClient` expects.
-fn bind(params: &[Box<dyn ToSql + Sync + Send>]) -> Vec<&(dyn ToSql + Sync)> {
-    params
-        .iter()
-        .map(|p| p.as_ref() as &(dyn ToSql + Sync))
-        .collect()
-}
+// The auth queries below go through the unnamed typed protocol with explicit
+// parameter types (`TypedClient`, issue #964): Hyperdrive can leave out the
+// `ParseComplete` a named prepare needs.
 
 async fn verify_api_key(
     state: &AppState,
@@ -141,10 +136,11 @@ async fn verify_api_key(
         .await
         .map_err(|e| reject_unauthorized(&format!("Auth check failed: {e}")))?;
 
-    let params: Vec<Box<dyn ToSql + Sync + Send>> = vec![Box::new(token.to_string())];
-    let refs = bind(&params);
     let row = client
-        .query_one("SELECT public.{% if project.api_key_mode == "delegated" or project.api_key_mode == "per_key" %}verify_api_key_context{% else %}verify_api_key{% endif %}($1)", &refs)
+        .query_typed_one(
+            "SELECT public.{% if project.api_key_mode == "delegated" or project.api_key_mode == "per_key" %}verify_api_key_context{% else %}verify_api_key{% endif %}($1)",
+            &[(&token, Type::TEXT)],
+        )
         .await
         .map_err(|e| reject_unauthorized(&format!("Auth check failed: {e}")))?;
 
@@ -276,10 +272,8 @@ async fn verify_jwt(
         .await
         .map_err(|e| reject_unauthorized(&format!("Org lookup failed: {e}")))?;
 
-    let org_params: Vec<Box<dyn ToSql + Sync + Send>> = vec![Box::new(user_id)];
-    let org_refs = bind(&org_params);
     let row = client
-        .query_opt("SELECT public.resolve_user_org($1)", &org_refs)
+        .query_typed_opt("SELECT public.resolve_user_org($1)", &[(&user_id, Type::UUID)])
         .await
         .map_err(|e| reject_unauthorized(&format!("Org lookup failed: {e}")))?
         .ok_or_else(|| reject_unauthorized("User has no organization membership"))?;
@@ -287,13 +281,10 @@ async fn verify_jwt(
         .try_get::<_, Uuid>(0)
         .map_err(|e| reject_unauthorized(&format!("Org parse error: {e}")))?;
 
-    let role_params: Vec<Box<dyn ToSql + Sync + Send>> =
-        vec![Box::new(organization_id), Box::new(user_id)];
-    let role_refs = bind(&role_params);
     let role = client
-        .query_opt(
+        .query_typed_opt(
             "SELECT account_role::text FROM basejump.account_user WHERE account_id = $1 AND user_id = $2",
-            &role_refs,
+            &[(&organization_id, Type::UUID), (&user_id, Type::UUID)],
         )
         .await
         .ok()
@@ -322,20 +313,16 @@ async fn log_api_key_usage(
     let Ok(client) = state.client_source.client().await else {
         return;
     };
-    let params: Vec<Box<dyn ToSql + Sync + Send>> = vec![
-        Box::new(api_key_id),
-        Box::new(endpoint.to_string()),
-        Box::new(method.to_string()),
-        Box::new(status_code),
-        Box::new(String::new()),
-        Box::new(String::new()),
+    let params: [(&(dyn ToSql + Sync), Type); 6] = [
+        (&api_key_id, Type::UUID),
+        (&endpoint, Type::TEXT),
+        (&method, Type::TEXT),
+        (&status_code, Type::INT4),
+        (&"", Type::TEXT),
+        (&"", Type::TEXT),
     ];
-    let refs = bind(&params);
     let _ = client
-        .execute(
-            "SELECT public.log_api_key_usage($1, $2, $3, $4, $5, $6)",
-            &refs,
-        )
+        .execute_typed("SELECT public.log_api_key_usage($1, $2, $3, $4, $5, $6)", &params)
         .await;
 }
 

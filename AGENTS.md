@@ -7799,6 +7799,33 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.
 
+## Hyperdrive wire protocol (issue #964)
+
+Hyperdrive sometimes answers `Parse` without `ParseComplete`, which breaks
+tokio-postgres's named prepare. Rules for worker templates (details in
+`docs/multi-worker-architecture.md`):
+
+- **No untyped string SQL.** Hand-written SQL calls the `TypedClient` methods
+  (`query_typed`, `query_typed_one`, `query_typed_opt`, `execute_typed`) with
+  an explicit `tokio_postgres::types::Type` per parameter; statements with
+  none pass `&[]` (not `simple_query`, which changes row and count shapes).
+  `worker_templates_send_hand_written_sql_typed` in `scaffold/worker.rs`
+  lints the templates.
+- **cornucopia SQL** goes typed through `generic_client.tera`
+  (`typed::plan` + `PARAM_TYPES`). The table comes from the
+  `cornucopia-queries` build script (`db/cornucopia_build/param_types.rs`);
+  calls it cannot type fall back to the named path and are counted in the
+  wire trace.
+- **`HyperdriveStream`** (`db_client/pg_wire.tera`) inserts a missing
+  `ParseComplete` and still drops statement `Close` (#958). `pg_wire.tera`
+  and `db_client/typed.tera` are plain Rust: no Tera syntax, because the
+  tests `include!` them.
+- Tests: `hyperdrive_wire_tests` (fake server that leaves `ParseComplete`
+  out; no DB), `cornucopia_param_types_runtime_tests` (real cornucopia and
+  Postgres, ops `runtime` shard), and `worker_wasm_compile_tests`.
+- The test stub `test_framework/cornucopia_queries_stub.rs` carries a
+  `param_types` module that returns `None`.
+
 ## Template Overrides
 
 ### The `--template-dir` flag

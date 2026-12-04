@@ -11,43 +11,48 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cornucopia_queries::client::GenericClient;
-use tokio_postgres::types::ToSql;
+use tokio_postgres::types::{ToSql, Type};
 use uuid::Uuid;
 
 use codegraph_workflow::{WfParam, WfRow, WorkflowClient, WorkflowError, WorkflowTx};
 
-use crate::db_client::{ClientSource, DbClient};
+use crate::db_client::{ClientSource, DbClient, TypedClient};
 
 fn internal<E: std::error::Error + Send + Sync + 'static>(e: E) -> WorkflowError {
     WorkflowError::Internal(Box::new(e))
 }
 
-/// Bind [`WfParam`]s to owned tokio-postgres `ToSql` values.
-fn bind_params(params: &[WfParam]) -> Vec<Box<dyn ToSql + Sync + Send>> {
-    let mut owned: Vec<Box<dyn ToSql + Sync + Send>> = Vec::with_capacity(params.len());
-    for p in params {
-        match p {
-            WfParam::Uuid(v) => owned.push(Box::new(*v)),
-            WfParam::Str(s) => owned.push(Box::new(s.clone())),
-            WfParam::Bool(b) => owned.push(Box::new(*b)),
-            WfParam::I32(i) => owned.push(Box::new(*i)),
-            WfParam::I64(i) => owned.push(Box::new(*i)),
-            WfParam::DateTime(d) => owned.push(Box::new(*d)),
-            WfParam::Null("uuid") => owned.push(Box::new(Option::<Uuid>::None)),
-            WfParam::Null("text") => owned.push(Box::new(Option::<String>::None)),
-            WfParam::Null("int4") => owned.push(Box::new(Option::<i32>::None)),
-            WfParam::Null(_) => owned.push(Box::new(Option::<String>::None)),
-        }
-    }
-    owned
+/// An owned bind value and its Postgres type.
+type Bound = (Box<dyn ToSql + Sync + Send>, Type);
+
+/// Bind [`WfParam`]s to owned tokio-postgres `ToSql` values with their
+/// Postgres types. Every engine statement runs through the unnamed typed
+/// protocol (issue #964): Hyperdrive can leave out the `ParseComplete` a
+/// named prepare waits for. The engine binds `Str` only to text columns.
+fn bind_params(params: &[WfParam]) -> Vec<Bound> {
+    params
+        .iter()
+        .map(|p| -> Bound {
+            match p {
+                WfParam::Uuid(v) => (Box::new(*v), Type::UUID),
+                WfParam::Str(s) => (Box::new(s.clone()), Type::TEXT),
+                WfParam::Bool(b) => (Box::new(*b), Type::BOOL),
+                WfParam::I32(i) => (Box::new(*i), Type::INT4),
+                WfParam::I64(i) => (Box::new(*i), Type::INT8),
+                WfParam::DateTime(d) => (Box::new(*d), Type::TIMESTAMPTZ),
+                WfParam::Null("uuid") => (Box::new(Option::<Uuid>::None), Type::UUID),
+                WfParam::Null("int4") => (Box::new(Option::<i32>::None), Type::INT4),
+                WfParam::Null(_) => (Box::new(Option::<String>::None), Type::TEXT),
+            }
+        })
+        .collect()
 }
 
-/// Deref a `&[&(dyn ToSql + Sync)]` view of the owned bind values.
-fn as_refs(owned: &[Box<dyn ToSql + Sync + Send>]) -> Vec<&(dyn ToSql + Sync)> {
+/// The `(&dyn ToSql, Type)` view of the owned bind values.
+fn as_refs(owned: &[Bound]) -> Vec<(&(dyn ToSql + Sync), Type)> {
     owned
         .iter()
-        .map(|b| b.as_ref() as &(dyn ToSql + Sync))
+        .map(|(b, t)| (b.as_ref() as &(dyn ToSql + Sync), t.clone()))
         .collect()
 }
 
@@ -69,7 +74,7 @@ impl CornucopiaWorkflowClient {
 impl WorkflowClient for CornucopiaWorkflowClient {
     async fn begin(&self) -> Result<Box<dyn WorkflowTx>, WorkflowError> {
         let client = self.source.client().await.map_err(internal)?;
-        GenericClient::execute(&client, "BEGIN", &[]).await.map_err(internal)?;
+        client.execute_typed("BEGIN", &[]).await.map_err(internal)?;
         Ok(Box::new(DbWorkflowTx {
             client: Some(client),
             finished: false,
@@ -96,7 +101,7 @@ impl WorkflowTx for DbWorkflowTx {
     async fn execute(&self, sql: &str, params: &[WfParam]) -> Result<u64, WorkflowError> {
         let owned = bind_params(params);
         let refs = as_refs(&owned);
-        GenericClient::execute(self.inner()?, sql, &refs).await.map_err(internal)
+        self.inner()?.execute_typed(sql, &refs).await.map_err(internal)
     }
 
     async fn query_one(
@@ -106,7 +111,7 @@ impl WorkflowTx for DbWorkflowTx {
     ) -> Result<Option<WfRow>, WorkflowError> {
         let owned = bind_params(params);
         let refs = as_refs(&owned);
-        let row = GenericClient::query_opt(self.inner()?, sql, &refs)
+        let row = self.inner()?.query_typed_opt(sql, &refs)
             .await
             .map_err(internal)?;
         Ok(row.map(WfRow::Postgres))
@@ -119,7 +124,7 @@ impl WorkflowTx for DbWorkflowTx {
     ) -> Result<Vec<WfRow>, WorkflowError> {
         let owned = bind_params(params);
         let refs = as_refs(&owned);
-        let rows = GenericClient::query(self.inner()?, sql, &refs)
+        let rows = self.inner()?.query_typed(sql, &refs)
             .await
             .map_err(internal)?;
         Ok(rows.into_iter().map(WfRow::Postgres).collect())
@@ -129,7 +134,7 @@ impl WorkflowTx for DbWorkflowTx {
         if self.finished {
             return Ok(());
         }
-        GenericClient::execute(self.inner()?, "COMMIT", &[])
+        self.inner()?.execute_typed("COMMIT", &[])
             .await
             .map_err(internal)?;
         self.finished = true;
@@ -140,7 +145,7 @@ impl WorkflowTx for DbWorkflowTx {
         if self.finished {
             return Ok(());
         }
-        let _ = GenericClient::execute(self.inner()?, "ROLLBACK", &[]).await;
+        let _ = self.inner()?.execute_typed("ROLLBACK", &[]).await;
         self.finished = true;
         Ok(())
     }

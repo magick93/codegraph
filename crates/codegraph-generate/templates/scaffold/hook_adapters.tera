@@ -13,9 +13,10 @@ use std::any::Any;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cornucopia_queries::client::GenericClient;
 
-use crate::db_client::{ClientSource, DbTx};
+// Hook SQL takes no parameters; it runs as one unnamed typed statement
+// (`TypedClient`, issue #964), like the rest of the worker's own SQL.
+use crate::db_client::{ClientSource, DbTx, TypedClient};
 
 /// Adapts the open cornucopia transaction (`DbTx`) to `HookTx`. Borrows
 /// the transaction — `Abort` rollback stays in the command layer's hands.
@@ -24,7 +25,8 @@ pub struct HookTxAdapter<'a, 'tx>(pub &'a DbTx<'tx>);
 #[async_trait]
 impl {{ project.hooks_api_crate }}::generated::types::HookTx for HookTxAdapter<'_, '_> {
     async fn execute(&self, sql: &str) -> Result<u64, String> {
-        GenericClient::execute(self.0, sql, &[])
+        self.0
+            .execute_typed(sql, &[])
             .await
             .map_err(|e| e.to_string())
     }
@@ -44,7 +46,8 @@ pub struct HookConnSourceAdapter(pub Arc<dyn ClientSource>);
 impl {{ project.hooks_api_crate }}::generated::types::HookConnSource for HookConnSourceAdapter {
     async fn execute(&self, sql: &str) -> Result<u64, String> {
         let client = self.0.client().await.map_err(|e| e.to_string())?;
-        GenericClient::execute(&client, sql, &[])
+        client
+            .execute_typed(sql, &[])
             .await
             .map_err(|e| e.to_string())
     }
