@@ -336,6 +336,12 @@ pub struct HandlerContext {
     pub create_invariant_block: String,
     #[serde(default)]
     pub update_invariant_block: String,
+    /// The machine-field update guard (crewbase#134), whitespace-exact
+    /// with no trailing newline: `Some` when the entity carries a machine
+    /// whose status field is in the Update DTO. An update may resend the
+    /// record's current state, never move it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_update_guard: Option<String>,
     /// The entity has a publishing service-op route (issue #820 slice b):
     /// the support fragment emits the traceparent helper.
     #[serde(default)]
@@ -829,6 +835,15 @@ impl EntityGenerator for HandlerGenerator {
         );
 
         let has_producer_events = service_ops.iter().any(|route| route.publish_arg.is_some());
+        let machine_update_guard = if operations.iter().any(|op| op == "update") {
+            crate::ddd::machine_field::MachineField::resolve(db, config, &domain, schema_title)
+                .await
+                .and_then(|machine| {
+                    machine.update_guard(&domain, &module_name, &entity_name, is_auditable)
+                })
+        } else {
+            None
+        };
         let ctx = HandlerContext {
             has_create: operations.contains(&"create".to_string()),
             has_producer_events,
@@ -905,6 +920,7 @@ impl EntityGenerator for HandlerGenerator {
             delete_guarded: guard_presence.delete,
             create_invariant_block: invariant_blocks.create_block,
             update_invariant_block: invariant_blocks.update_block,
+            machine_update_guard,
             media_key_read_block,
             media_cleanup_block,
         };

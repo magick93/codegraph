@@ -75,7 +75,9 @@ GET {{ item_url_base }}/{{ capture_ref }}
 HTTP 200
 {% if update_asserts %}[Asserts]
 {{ update_asserts }}
-{% endif %}{% endif %}{% endif %}{% if has_delete %}
+{% endif %}{% endif %}{% endif %}{% for section in machine_sections | default(value=[]) %}
+{{ section.body }}
+{% endfor %}{% if has_delete %}
 # DELETE — 204
 DELETE {{ item_url_base }}/{{ capture_ref }}
 {{ auth_header }}

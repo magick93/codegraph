@@ -56,7 +56,8 @@ pub async fn update(
         return Err(AppError::validation("Request validation failed", details)
             .with_correlation_id(correlation_id));
     }
-{{ update_invariant_block | default(value="") }}
+{% if machine_update_guard %}{{ machine_update_guard }}
+{% endif %}{{ update_invariant_block | default(value="") }}
     state.{{ domain }}_{{ module_name }}_commands.update(id, body, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
         .map_err(|e: {{ domain | pascal_case }}Error| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update {{ entity_name }}")

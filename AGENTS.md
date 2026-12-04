@@ -9929,6 +9929,42 @@ plane; nothing here interprets machines yet.
   hurl legs, doctor `--ddd-files` machine parity (the run path + the
   validation pass own the checks).
 
+### The machine owns its status field (crewbase#134)
+
+A `.ddd` machine's status field stays in the plain CRUD request DTOs: the
+service-op transition arms patch it through the update command, so it
+cannot simply leave the Update DTO. Before this, that let any caller with
+create or update rights skip every transition, its `when` guard and its
+capability (`POST` a Timecard straight into `Approved`). Two server-side
+guards close it, both resolved by `ddd::machine_field::MachineField`
+(the bound field, the initial state's wire value via
+`boundary_map::machine_initial_wire`, and whether each request DTO
+carries the field):
+
+- **Create** (`ddd/command.tera` `create_single_in_tx`, before the
+  transaction): the command accepts only the machine's declared initial
+  state. An optional field left out is filled with it, and any other value
+  is `{Domain}Error::Unprocessable` (422). The command is the write path
+  the CRUD create, the bulk create and the create-shaped service ops
+  share, so one guard covers all of them.
+- **Update** (`api/handler/update.tera`, after request validation): when
+  the PUT body names the field, the handler loads the record and refuses
+  any value other than its current state with `AppError::validation`
+  (422). Resending the current state (a form that posts the whole record)
+  is accepted. Transition ops call the command directly, so the machine
+  kernel still decides those moves.
+
+A field the DTOs already exclude (a `domains.toml` workflow
+`status_field`, or a configured immutable field on update) gets no guard:
+there is nothing to write. The hurl contract pins both refusals
+(`api/hurl_contract/machine.rs`): a create in a non-initial state and a
+PUT moving the state, each `HTTP 422`, rendered before the DELETE. The
+non-initial value is another member of the bound codelist (or, for a
+string field, another state name). Fixtures that need a row in a later
+state walk the machine through its transition ops, or seed it with SQL.
+Gates: `cargo test -p codegraph-generate --lib machine_field` and
+`cargo test -p codegraph --test hurl_contract_tests`.
+
 ### Machine read models exist only where they have a loader (issues #817 + #824)
 
 The #817 read model (`api/machine_read.tera`, monolith-only) makes the

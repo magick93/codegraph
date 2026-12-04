@@ -606,9 +606,87 @@ async fn machine_initial_seeds_the_create_body_not_the_first_enum_value() {
         body.contains(r#"jsonpath "$.data.status" == "Retired""#),
         "the echo must assert the declared initial:\n{body}"
     );
+    // The 201 create is the section up to its `HTTP 201`; the machine
+    // refusal legs below (crewbase#134) name `Active` on purpose.
+    let create_201 = body
+        .split("# CREATE — 201")
+        .nth(1)
+        .and_then(|rest| rest.split("HTTP 201").next())
+        .unwrap_or_else(|| panic!("expected a 201 create section:\n{body}"));
     assert!(
-        !body.contains(r#""status": "Active""#),
+        !create_201.contains(r#""status": "Active""#),
         "the codelist's first value must not be seeded:\n{body}"
+    );
+}
+
+/// crewbase#134: the machine owns its status field. The contract pins both
+/// client writes that would bypass a transition: a create in a non-initial
+/// state and a plain PUT moving the state, each 422.
+#[tokio::test]
+async fn machine_field_writes_outside_a_transition_are_refused() {
+    let fixture = write_machine_fixture();
+    let output = fixture.root.path().join("generated");
+    codegraph::driver::run(run_args(&fixture, &output))
+        .await
+        .expect("pipeline run with a .ddd machine must succeed");
+    let hurl_dir = output.join("hurl");
+    let widget_part = fs::read_dir(&hurl_dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .find(|n| n.ends_with("_widget_part.hurl"))
+        .expect("expected a widget_part contract");
+    let body = fs::read_to_string(hurl_dir.join(widget_part)).unwrap();
+
+    let create_leg = body
+        .split("# CREATE in a non-initial state — 422")
+        .nth(1)
+        .and_then(|rest| rest.split("\n# ").next())
+        .unwrap_or_else(|| panic!("expected the non-initial create leg:\n{body}"));
+    assert!(create_leg.contains("POST {{base_url}}/api/v1/inventory/widget-part\n"));
+    assert!(create_leg.contains(r#""status": "Active""#), "{create_leg}");
+    assert!(create_leg.contains("HTTP 422"), "{create_leg}");
+
+    let put_leg = body
+        .split("# PUT moving the state — 422")
+        .nth(1)
+        .and_then(|rest| rest.split("\n# ").next())
+        .unwrap_or_else(|| panic!("expected the state-moving PUT leg:\n{body}"));
+    assert!(put_leg.contains("PUT {{base_url}}/api/v1/inventory/widget-part/{{widget_part_id}}"));
+    assert!(put_leg.contains(r#""status": "Active""#), "{put_leg}");
+    assert!(put_leg.contains("HTTP 422"), "{put_leg}");
+
+    // Both refusals run before the DELETE, while the row is in its initial
+    // state.
+    let delete_at = body.find("# DELETE — 204").expect("a delete leg");
+    assert!(body.find("# PUT moving the state").unwrap() < delete_at);
+
+    // The generated server enforces what the contract pins.
+    let handler = fs::read_to_string(
+        output
+            .join("src")
+            .join("api")
+            .join("inventory")
+            .join("widget_part_handler.rs"),
+    )
+    .expect("the widget_part handler");
+    assert!(
+        handler.contains("if let Some(requested_state) = &body.status {"),
+        "the update handler must guard the machine field"
+    );
+    let command = fs::read_to_string(
+        output
+            .join("src")
+            .join("domain")
+            .join("inventory")
+            .join("widget_part")
+            .join("command.rs"),
+    )
+    .expect("the widget_part command");
+    assert!(
+        command
+            .contains(r#"let initial_state = serde_json::Value::String("Retired".to_string());"#),
+        "the create command must hold new rows to the machine's initial state"
     );
 }
 

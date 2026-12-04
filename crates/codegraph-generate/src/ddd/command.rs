@@ -51,6 +51,9 @@ pub struct CommandContext {
     /// The create transaction's case start block (issue #910): `Some` when a
     /// case starts on this aggregate's creation.
     pub case_start: Option<String>,
+    /// The machine-field create guard (crewbase#134): `Some` when the entity
+    /// carries a machine whose status field is in the Create DTO.
+    pub machine_create_guard: Option<String>,
 }
 
 /// The pre-rendered publishing snippet set for one entity's command module.
@@ -208,6 +211,15 @@ impl EntityGenerator for CommandGenerator {
         let (case_trigger, case_transition_capture) =
             case_trigger_block(db, config, project, schema_title, &domain, has_update).await?;
         let case_start = case_start_block(db, config, project, schema_title, &domain).await?;
+        let machine_create_guard =
+            crate::ddd::machine_field::MachineField::resolve(db, config, &domain, schema_title)
+                .await
+                .and_then(|machine| {
+                    machine.create_guard(
+                        &format!("{}Error", codegraph_naming::to_pascal_case(&domain)),
+                        &entity_name,
+                    )
+                });
 
         let ctx = CommandContext {
             has_create: operations.contains(&"create".to_string()),
@@ -227,6 +239,7 @@ impl EntityGenerator for CommandGenerator {
             case_trigger,
             case_transition_capture,
             case_start,
+            machine_create_guard,
         };
 
         let content = render_template_with_project(tera, "ddd/command.tera", &ctx, project)?;
