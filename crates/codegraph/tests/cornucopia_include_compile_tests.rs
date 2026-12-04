@@ -977,6 +977,27 @@ impl DbClient {
 pub trait ClientSource: Send + Sync {
     async fn client(&self) -> Result<DbClient, DbClientError>;
 }
+
+/// The unnamed typed protocol the session context runs on (issue #964;
+/// same signatures as the production trait, reduced to the method the
+/// include plane reaches).
+pub trait TypedClient: Send + Sync {
+    fn execute_typed(
+        &self,
+        sql: &str,
+        params: &[(&(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type)],
+    ) -> impl std::future::Future<Output = Result<u64, tokio_postgres::Error>> + Send;
+}
+
+impl TypedClient for tokio_postgres::Transaction<'_> {
+    fn execute_typed(
+        &self,
+        sql: &str,
+        params: &[(&(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type)],
+    ) -> impl std::future::Future<Output = Result<u64, tokio_postgres::Error>> + Send {
+        tokio_postgres::Transaction::execute_typed(self, sql, params)
+    }
+}
 "#;
 
 /// `src/api/meta.rs` stand-in (`templates/scaffold/meta.tera` verbatim shape).
@@ -1098,7 +1119,7 @@ domain-types = { path = "../domain-types" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio-postgres = { version = "0.7", default-features = false, features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
+tokio-postgres = { version = "0.7.18", default-features = false, features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
 utoipa = { version = "6", features = ["chrono", "uuid", "decimal"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 "#;
