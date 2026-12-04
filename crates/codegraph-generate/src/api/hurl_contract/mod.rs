@@ -43,6 +43,7 @@ mod derive_fold;
 mod include;
 mod include_deleted;
 mod invariants;
+mod machine;
 
 use invariants::{InvariantContractFacts, invariant_contract_facts};
 
@@ -163,6 +164,10 @@ struct EntityContractCtx {
     /// silence for non-auditable entities (the toggle is not served).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     include_deleted_sections: Vec<ContractSection>,
+    /// The machine-field refusal legs (crewbase#134): a create in a
+    /// non-initial state and a PUT moving the state, each 422.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    machine_sections: Vec<ContractSection>,
     /// `true` when the contract's update values PROVABLY violate an
     /// invariant: the PUT roundtrip then pins 409 + INVARIANT_VIOLATION
     /// (the write never starts) instead of the 200 roundtrip.
@@ -1254,6 +1259,22 @@ async fn build_entity_contract(
     )
     .await?;
 
+    let machine_sections = machine::machine_sections(
+        db,
+        config,
+        domain,
+        &schema.title,
+        &machine::MachineLegInputs {
+            entity_url: &entity_url,
+            capture_ref: &capture_ref,
+            create_body: &create_body,
+            update_body: &update_body,
+            has_create: has("create"),
+            has_update: has("update"),
+        },
+    )
+    .await;
+
     Ok(EntityContractCtx {
         domain: domain.to_string(),
         module: module.clone(),
@@ -1281,6 +1302,7 @@ async fn build_entity_contract(
         update_invariant_note: invariant_facts.update_note,
         include_sections,
         include_deleted_sections,
+        machine_sections,
     })
 }
 

@@ -312,49 +312,9 @@ struct ServerValues {
 
 impl ServerValues {
     async fn resolve(target: BoundaryTarget<'_>) -> Self {
-        let workflow_field = target
-            .config
-            .domains
-            .get(target.domain)
-            .and_then(|d| d.get_entity_config(target.entity_title))
-            .and_then(|ec| ec.workflow.as_ref())
-            .map(|wf| wf.status_field.clone());
-        let surface = crate::machines::machine_surface_for_entity(
-            target.db,
-            target.entity_title,
-            workflow_field.as_deref(),
-        )
-        .await
-        .filter(|surface| !surface.initial_state.is_empty());
-        let mut machine = None;
-        if let Some(surface) = surface {
-            // The wire value of the initial state: the bound codelist's own
-            // value whose variant IS the state (`Open as "open"` decodes from
-            // `"open"`). A state the codelist does not carry has no value.
-            let wire = match surface.enum_name.as_deref() {
-                Some(enum_name) => {
-                    let wanted =
-                        crate::codelist::rust_enum::sanitize_variant_name(&surface.initial_state);
-                    target
-                        .db
-                        .get_enum_values(enum_name)
-                        .await
-                        .ok()
-                        .and_then(|values| {
-                            values.into_iter().find(|v| {
-                                v.value == surface.initial_state
-                                    || crate::codelist::rust_enum::sanitize_variant_name(&v.value)
-                                        == wanted
-                            })
-                        })
-                        .map(|v| v.value)
-                }
-                None => Some(surface.initial_state.clone()),
-            };
-            if let Some(wire) = wire {
-                machine = Some((codegraph_naming::to_snake_case(&surface.status_field), wire));
-            }
-        }
+        let machine =
+            machine_initial_wire(target.db, target.config, target.domain, target.entity_title)
+                .await;
         let identity = target
             .db
             .get_properties(target.entity_title)
@@ -389,6 +349,48 @@ impl ServerValues {
         }
         None
     }
+}
+
+/// The machine-bound status field of `entity_title` (snake_case) and the
+/// WIRE value of the machine's declared initial state (issue #913).
+///
+/// The wire value is the bound codelist's own value whose variant IS the
+/// state (`Open as "open"` decodes from `"open"`); a string field takes the
+/// state name verbatim. `None` when the entity has no machine, the machine
+/// names no initial state, or the codelist carries no value for it.
+pub(crate) async fn machine_initial_wire(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+    entity_title: &str,
+) -> Option<(String, String)> {
+    let workflow_field = config
+        .domains
+        .get(domain)
+        .and_then(|d| d.get_entity_config(entity_title))
+        .and_then(|ec| ec.workflow.as_ref())
+        .map(|wf| wf.status_field.clone());
+    let surface =
+        crate::machines::machine_surface_for_entity(db, entity_title, workflow_field.as_deref())
+            .await
+            .filter(|surface| !surface.initial_state.is_empty())?;
+    let wire = match surface.enum_name.as_deref() {
+        Some(enum_name) => {
+            let wanted = crate::codelist::rust_enum::sanitize_variant_name(&surface.initial_state);
+            db.get_enum_values(enum_name)
+                .await
+                .ok()
+                .and_then(|values| {
+                    values.into_iter().find(|v| {
+                        v.value == surface.initial_state
+                            || crate::codelist::rust_enum::sanitize_variant_name(&v.value) == wanted
+                    })
+                })
+                .map(|v| v.value)?
+        }
+        None => surface.initial_state.clone(),
+    };
+    Some((codegraph_naming::to_snake_case(&surface.status_field), wire))
 }
 
 /// `true` for an entity-reference member the caller cannot omit (a required
