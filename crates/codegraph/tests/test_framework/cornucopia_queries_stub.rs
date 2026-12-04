@@ -15,7 +15,8 @@
 //!   only consumer that also compiles the query-module stubs)
 //!
 //! If `templates/scaffold/db_client.tera` changes its `GenericClient`
-//! surface, this stub must move with it — all consumers fail loudly if
+//! surface (or its use of the build-script-written `param_types` table,
+//! issue #964), this stub must move with it — all consumers fail loudly if
 //! the signature set drifts.
 
 /// No-op build.rs for the stub crate (the real build.rs runs cornucopia
@@ -37,7 +38,7 @@ deadpool = ["dep:deadpool-postgres"]
 wasm-async = ["tokio-postgres/js", "chrono/wasmbind"]
 
 [dependencies]
-tokio-postgres = { version = "0.7", default-features = false, features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
+tokio-postgres = { version = "0.7.18", default-features = false, features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
 deadpool-postgres = { version = "0.14", optional = true }
 # Row/param shapes name uuid + chrono types (the real crate generates them too).
 uuid = { version = "1", features = ["serde"] }
@@ -414,6 +415,15 @@ pub mod client {
         {
             async move { tokio_postgres::Transaction::query_raw(&**self, statement, params).await }
         }
+    }
+}
+
+/// Stub of the parameter-type table the real crate's build script writes
+/// (issue #964). It knows no statements, so every call with parameters takes
+/// the generated client's named-prepare fallback.
+pub mod param_types {
+    pub fn param_types(_sql: &str) -> Option<&'static [tokio_postgres::types::Type]> {
+        None
     }
 }
 "#;

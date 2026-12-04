@@ -76,8 +76,6 @@ pub fn verify_event_signature(
 {% if project.persistence_provider == "cornucopia" %}
 use std::sync::Arc;
 
-use cornucopia_queries::client::GenericClient;
-
 use crate::db_client::ClientSource;
 {% else %}
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -134,18 +132,20 @@ impl IntegrationDispatcher {
         // Find active installations whose extension point covers this entity
         {% if project.persistence_provider == "cornucopia" %}
         let client = self.client_source.client().await.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.to_string().into() })?;
-        let rows = client
-            .query(
-                "SELECT c.worker_url, i.id as installation_id, i.signing_secret
-                 FROM platform_integrations.installations i
-                 JOIN platform_integrations.catalog c ON c.id = i.catalog_id
-                 JOIN platform_integrations.extension_points ep ON ep.id = i.extension_point_id
-                 WHERE i.platform_organization_id = $1
-                   AND i.status = 'active'
-                   AND $2 = ANY(ep.allowed_entities)",
-                &[&org_id, &entity_type],
-            )
-            .await?;
+        // Unnamed typed protocol (issue #964): Hyperdrive can leave out the
+        // `ParseComplete` a named prepare waits for.
+        let rows = crate::db_client::TypedClient::query_typed(
+            &client,
+            "SELECT c.worker_url, i.id as installation_id, i.signing_secret
+             FROM platform_integrations.installations i
+             JOIN platform_integrations.catalog c ON c.id = i.catalog_id
+             JOIN platform_integrations.extension_points ep ON ep.id = i.extension_point_id
+             WHERE i.platform_organization_id = $1
+               AND i.status = 'active'
+               AND $2 = ANY(ep.allowed_entities)",
+            &[(&org_id, tokio_postgres::types::Type::UUID), (&entity_type, tokio_postgres::types::Type::TEXT)],
+        )
+        .await?;
 
         for row in &rows {
             let worker_url: String = row.try_get(0)?;

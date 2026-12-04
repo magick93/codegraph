@@ -12,13 +12,17 @@
 //!   delivers inline over `reqwest` (no Cloudflare Queue available), so the
 //!   pipeline is fully testable without a Cloudflare account.
 
-use cornucopia_queries::client::GenericClient;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use uuid::Uuid;
 
 use crate::app_state::AppState;
+// Every statement below runs through the unnamed typed protocol with explicit
+// parameter types (issue #964): Hyperdrive can leave out the `ParseComplete`
+// a named prepare waits for.
+use crate::db_client::TypedClient;
+use tokio_postgres::types::Type;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -135,12 +139,12 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
     let client = state.client_source.client().await.map_err(|e| e.to_string())?;
 
     let row = client
-        .query_opt(
+        .query_typed_opt(
             "SELECT d.event_payload, d.attempt, e.url, e.hmac_secret, e.headers \
              FROM platform.webhook_delivery d \
              JOIN platform.webhook_endpoint e ON e.id = d.endpoint_id \
              WHERE d.id = $1",
-            &[&job.delivery_id],
+            &[(&job.delivery_id, Type::UUID)],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -162,11 +166,16 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
 
     if delivered {
         client
-            .execute(
+            .execute_typed(
                 "UPDATE platform.webhook_delivery \
                  SET response_status = $1, response_body = $2, delivered_at = now(), attempt = $3 \
                  WHERE id = $4",
-                &[&status, &response_body, &attempt, &job.delivery_id],
+                &[
+                    (&status, Type::INT4),
+                    (&response_body, Type::TEXT),
+                    (&attempt, Type::INT4),
+                    (&job.delivery_id, Type::UUID),
+                ],
             )
             .await
             .map_err(|e| e.to_string())?;
@@ -176,16 +185,16 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
         let next_retry = delay_for_attempt(attempt as u32);
         let new_attempt = attempt + 1;
         client
-            .execute(
+            .execute_typed(
                 "UPDATE platform.webhook_delivery \
                  SET response_status = $1, response_body = $2, attempt = $3, next_retry_at = $4 \
                  WHERE id = $5",
                 &[
-                    &status,
-                    &response_body,
-                    &new_attempt,
-                    &next_retry,
-                    &job.delivery_id,
+                    (&status, Type::INT4),
+                    (&response_body, Type::TEXT),
+                    (&new_attempt, Type::INT4),
+                    (&next_retry, Type::TIMESTAMPTZ),
+                    (&job.delivery_id, Type::UUID),
                 ],
             )
             .await
@@ -193,9 +202,9 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
 
         if new_attempt > MAX_RETRIES {
             client
-                .execute(
+                .execute_typed(
                     "UPDATE platform.webhook_endpoint SET is_active = false WHERE id = $1",
-                    &[&job.endpoint_id],
+                    &[(&job.endpoint_id, Type::UUID)],
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -213,7 +222,7 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
 async fn ready_deliveries(state: &AppState) -> Result<Vec<DeliveryJob>, String> {
     let client = state.client_source.client().await.map_err(|e| e.to_string())?;
     let rows = client
-        .query(
+        .query_typed(
             "SELECT d.id, d.tenant_id, d.endpoint_id, d.subscription_id \
              FROM platform.webhook_delivery d \
              JOIN platform.webhook_endpoint e ON e.id = d.endpoint_id \
@@ -222,7 +231,7 @@ async fn ready_deliveries(state: &AppState) -> Result<Vec<DeliveryJob>, String> 
                AND (d.next_retry_at IS NULL OR d.next_retry_at <= now()) \
                AND e.is_active = true \
              ORDER BY d.created_at ASC LIMIT 50",
-            &[&MAX_RETRIES],
+            &[(&MAX_RETRIES, Type::INT4)],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -250,9 +259,9 @@ async fn drain_events_into_jobs(
     let client = state.client_source.client().await.map_err(|e| e.to_string())?;
     let queue_name = format!("events_{domain}");
     let rows = client
-        .query(
+        .query_typed(
             {% if has_events %}"SELECT msg_id, read_ct, message FROM pgmq.read($1, {% if evt_delivery %}{{ evt_delivery.vt_secs }}{% else %}30{% endif %}, 100)",{% else %}"SELECT msg_id, message FROM pgmq.read($1, {% if evt_delivery %}{{ evt_delivery.vt_secs }}{% else %}30{% endif %}, 100)",{% endif %}
-            &[&queue_name],
+            &[(&queue_name, Type::TEXT)],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -283,10 +292,15 @@ async fn drain_events_into_jobs(
             .unwrap_or_default();
 
         let subs = client
-            .query(
+            .query_typed(
                 "SELECT subscription_id, endpoint_id \
                  FROM platform.find_webhook_subscriptions($1, $2, $3, $4)",
-                &[&tenant_id, &event_domain, &event_entity, &event_type],
+                &[
+                    (&tenant_id, Type::UUID),
+                    (&event_domain, Type::TEXT),
+                    (&event_entity, Type::TEXT),
+                    (&event_type, Type::TEXT),
+                ],
             )
             .await
             .map_err(|e| e.to_string())?;
@@ -297,16 +311,16 @@ async fn drain_events_into_jobs(
             let endpoint_id: Uuid = sub.try_get(1).map_err(|e| e.to_string())?;
             let delivery_id = Uuid::new_v4();
             client
-                .execute(
+                .execute_typed(
                     "INSERT INTO platform.webhook_delivery \
                      (id, tenant_id, endpoint_id, subscription_id, event_payload, attempt, next_retry_at, created_at) \
                      VALUES ($1, $2, $3, $4, $5, 1, now() + interval '10 seconds', now())",
                     &[
-                        &delivery_id,
-                        &tenant_id,
-                        &endpoint_id,
-                        &subscription_id,
-                        &message,
+                        (&delivery_id, Type::UUID),
+                        (&tenant_id, Type::UUID),
+                        (&endpoint_id, Type::UUID),
+                        (&subscription_id, Type::UUID),
+                        (&message, Type::JSONB),
                     ],
                 )
                 .await
@@ -385,10 +399,10 @@ async fn dead_letter(
     let client = source.client().await.map_err(|e| e.to_string())?;
     let dlq = format!("{queue}_dlq");
     client
-        .execute(
+        .execute_typed(
             "SELECT pgmq.create($1) WHERE NOT EXISTS (SELECT 1 \
              FROM pgmq.list_queues() WHERE queue_name = $1)",
-            &[&dlq],
+            &[(&dlq, Type::TEXT)],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -408,15 +422,19 @@ async fn dead_letter(
         "failed_at": chrono::Utc::now().to_rfc3339(),
     });
     client
-        .execute("SELECT pgmq.send($1, $2)", &[&dlq, &envelope])
+        .execute_typed("SELECT pgmq.send($1, $2)", &[(&dlq, Type::TEXT), (&envelope, Type::JSONB)])
         .await
         .map_err(|e| e.to_string())?;
     // The casts are load-bearing (issue #825): pgmq ships BOTH
-    // delete(text, bigint) and delete(text, bigint[]), and tokio-postgres
-    // declares no parameter types — an untyped `$1, $2` is ambiguous, so
-    // the move never completes and the poison message redelivers forever.
+    // delete(text, bigint) and delete(text, bigint[]), and an untyped
+    // `$1, $2` is ambiguous, so the move never completes and the poison
+    // message redelivers forever. The typed protocol declares the types
+    // too; the casts stay so the SQL reads the same either way.
     client
-        .execute("SELECT pgmq.delete($1::text, $2::bigint)", &[&queue, &msg_id])
+        .execute_typed(
+            "SELECT pgmq.delete($1::text, $2::bigint)",
+            &[(&queue, Type::TEXT), (&msg_id, Type::INT8)],
+        )
         .await
         .map_err(|e| e.to_string())?;
     tracing::warn!(
@@ -440,12 +458,20 @@ async fn archive_envelope(
     message: &serde_json::Value,
 ) -> Result<(), String> {
     let client = source.client().await.map_err(|e| e.to_string())?;
+    // `occurred_at` is the envelope's RFC 3339 string (empty when absent):
+    // it binds as text and Postgres parses it, so a missing one stores NULL.
     let occurred_at = message["occurred_at"].as_str().unwrap_or("");
     client
-        .execute(
+        .execute_typed(
             "INSERT INTO platform.event_archive (msg_id, channel, event, envelope, occurred_at) \
-             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (msg_id) DO NOTHING",
-            &[&msg_id, &queue, &event_type, message, &occurred_at],
+             VALUES ($1, $2, $3, $4, NULLIF($5, '')::timestamptz) ON CONFLICT (msg_id) DO NOTHING",
+            &[
+                (&msg_id, Type::INT8),
+                (&queue, Type::TEXT),
+                (&event_type, Type::TEXT),
+                (message, Type::JSONB),
+                (&occurred_at, Type::TEXT),
+            ],
         )
         .await
         .map(|_| ())
@@ -456,7 +482,7 @@ async fn archive_envelope(
 async fn sweep_archive(source: &dyn crate::db_client::ClientSource) -> Result<(), String> {
     let client = source.client().await.map_err(|e| e.to_string())?;
     client
-        .execute(
+        .execute_typed(
             "DELETE FROM platform.event_archive WHERE dispatched_at < now() - interval '30 days'",
             &[],
         )
@@ -471,7 +497,10 @@ async fn sweep_archive(source: &dyn crate::db_client::ClientSource) -> Result<()
 async fn delete_pgmq_msg(state: &AppState, queue_name: &str, msg_id: i64) -> Result<(), String> {
     let client = state.client_source.client().await.map_err(|e| e.to_string())?;
     client
-        .execute("SELECT pgmq.delete($1::text, $2::bigint)", &[&queue_name, &msg_id])
+        .execute_typed(
+            "SELECT pgmq.delete($1::text, $2::bigint)",
+            &[(&queue_name, Type::TEXT), (&msg_id, Type::INT8)],
+        )
         .await
         .map_err(|e| e.to_string())?;
     Ok(())

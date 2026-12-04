@@ -194,13 +194,15 @@ pub(crate) async fn dispatch_registered(
 /// Record this (message, consumer) delivery; `false` = already processed
 /// (the redelivered copy must not re-run the handler).{% if project.event_idempotency %}
 async fn mark_consumed(db: &DbClient, msg_id: i64, consumer: &str) -> bool {
-    match db
-        .execute(
-            "INSERT INTO platform.event_consumption (msg_id, consumer, processed_at) \
-             VALUES ($1, $2, now()) ON CONFLICT DO NOTHING",
-            &[&msg_id, &consumer],
-        )
-        .await
+    // Unnamed typed protocol (issue #964): Hyperdrive can leave out the
+    // `ParseComplete` a named prepare waits for.
+    match crate::db_client::TypedClient::execute_typed(
+        db,
+        "INSERT INTO platform.event_consumption (msg_id, consumer, processed_at) \
+         VALUES ($1, $2, now()) ON CONFLICT DO NOTHING",
+        &[(&msg_id, tokio_postgres::types::Type::INT8), (&consumer, tokio_postgres::types::Type::TEXT)],
+    )
+    .await
     {
         Ok(n) => n > 0,
         Err(e) => {
@@ -212,12 +214,12 @@ async fn mark_consumed(db: &DbClient, msg_id: i64, consumer: &str) -> bool {
 
 /// Release a failed delivery's ledger row (the redelivery must re-run).
 async fn release_consumption(db: &DbClient, msg_id: i64, consumer: &str) {
-    let _ = db
-        .execute(
-            "DELETE FROM platform.event_consumption WHERE msg_id = $1 AND consumer = $2",
-            &[&msg_id, &consumer],
-        )
-        .await;
+    let _ = crate::db_client::TypedClient::execute_typed(
+        db,
+        "DELETE FROM platform.event_consumption WHERE msg_id = $1 AND consumer = $2",
+        &[(&msg_id, tokio_postgres::types::Type::INT8), (&consumer, tokio_postgres::types::Type::TEXT)],
+    )
+    .await;
 }{% endif %}{% else %}use async_trait::async_trait;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 {% if contracts_use %}{{ contracts_use }}

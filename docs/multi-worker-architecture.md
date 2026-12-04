@@ -150,6 +150,33 @@ for both backends:
   `(..)` length or Close target / ReadyForQuery status). It is always on: the
   cost is a few bytes of bookkeeping per message. `wrangler tail` shows it
   for any worker; Workers Logs keeps it when `observability = true`.
+- missing `ParseComplete` (issue #964): Hyperdrive sometimes answers
+  `Parse + Describe + Sync` with `t T Z` and no `ParseComplete` (`1`), which
+  tokio-postgres's named prepare rejects (`unexpected message from server`).
+  Two layers handle it:
+  - **Typed protocol.** `DbClient`/`DbTx` send string SQL through
+    tokio-postgres's unnamed typed calls (`query_typed*`, `execute_typed`,
+    `query_typed_raw`): one Parse/Bind/Describe/Execute/Sync flight whose
+    reply loop does not need `ParseComplete`. They need each parameter's
+    Postgres type, so the `cornucopia-queries` build script, after
+    `gen_live`, prepares every generated SQL string against the codegen
+    database and writes `src/param_types.rs` (a lookup by exact SQL).
+    Built-in types keep their OID; user types (enums, domains, pgvector)
+    go out with OID 0 so the server infers them, because their OIDs differ
+    between databases. A statement whose parameter would put a user type's
+    OID inside the value (`mood[]`, composites with user fields) is left
+    out and takes the fallback. Hand-written SQL in the templates uses the
+    `TypedClient` trait (`db_client.tera`) with explicit `Type`s. Native
+    Deadpool clients take the same typed path, so the ops gates run it.
+  - **Stream repair.** `HyperdriveStream` (`db_client/pg_wire.tera`, plain
+    Rust that `hyperdrive_wire_tests` includes) counts the `Parse` messages
+    in each Sync segment it writes, and on the read side inserts a
+    synthetic `ParseComplete` before the first non-asynchronous reply of a
+    segment that still owes one (an `ErrorResponse` cancels what is owed).
+    That covers what remains on named prepares: the fallback for a
+    `Statement` or unknown SQL, and tokio-postgres's type lookup for a
+    custom-type result column. The trace shows inserted messages as `+1`,
+    and fallbacks as `, N named-prepare fallbacks`.
 
 Transactions are explicit `BEGIN`/`COMMIT`/`ROLLBACK`, which keeps RLS session
 vars (`set_config('app.organization_id'/'app.user_id'/'app.current_api_key',

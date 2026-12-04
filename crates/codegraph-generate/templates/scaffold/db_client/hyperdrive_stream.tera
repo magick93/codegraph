@@ -1,221 +1,25 @@
-// ── Hyperdrive transport: no statement Close (issue #958) ───────────────────
+// ── Hyperdrive transport (issues #958, #960, #964) ──────────────────────────
 //
-// tokio-postgres sends a frontend `Close` (statement) message, then a `Sync`,
-// whenever the last handle to a named prepared `Statement` drops. That happens
-// after nearly every call: cornucopia prepares a fresh statement per query, and
-// a raw-SQL `execute`/`query` prepares a named statement that it drops right
-// after. Hyperdrive closes the client connection when it receives that Close,
-// so the request's next statement fails with `Error { kind: Closed }`.
-//
-// `HyperdriveStream` sits between tokio-postgres and the Workers socket and
-// removes each `Close` of a statement from the outgoing bytes. Everything else
-// passes through unchanged, including the `Sync` that follows: the server still
-// answers it with ReadyForQuery, which is the reply tokio-postgres waits for.
-// Unclosed statements live only as long as this per-request connection, which
-// is how node-postgres uses Hyperdrive too (it never closes named statements).
-// The stream also records every message tag it passes into the connection's
-// `WireTrace` (issue #960).
+// The Workers socket goes through `pg_wire::PgWireStream`, which removes
+// statement `Close` messages that make Hyperdrive drop the connection (#958)
+// and inserts the `ParseComplete` that Hyperdrive sometimes leaves out (#964).
+// Both are described in `pg_wire` (`templates/scaffold/db_client/pg_wire.tera`
+// in codegraph, where `hyperdrive_wire_tests` run the same code against a fake
+// server). Every message tag it passes, drops or inserts goes into the
+// connection's `WireTrace` (#960).
 
-/// Frontend message type byte of `Close`.
 #[cfg(target_arch = "wasm32")]
-const MSG_CLOSE: u8 = b'C';
-/// `Close` target byte for a prepared statement (`P` is a portal).
-#[cfg(target_arch = "wasm32")]
-const CLOSE_STATEMENT: u8 = b'S';
-/// Protocol 3.0 code that marks the (untyped) StartupMessage.
-#[cfg(target_arch = "wasm32")]
-const PROTOCOL_V3: [u8; 4] = 196_608u32.to_be_bytes();
-/// Request code of the (untyped) SSLRequest.
-#[cfg(target_arch = "wasm32")]
-const SSL_REQUEST: [u8; 4] = 80_877_103u32.to_be_bytes();
-/// Request code of the (untyped) CancelRequest.
-#[cfg(target_arch = "wasm32")]
-const CANCEL_REQUEST: [u8; 4] = 80_877_102u32.to_be_bytes();
-/// Accepted-but-unsent bytes above which writes wait for the socket.
-#[cfg(target_arch = "wasm32")]
-const MAX_QUEUED: usize = 64 * 1024;
-
-/// Write side filter over the Workers socket that drops statement `Close`
-/// messages. Reads pass straight through; both directions are traced.
-#[cfg(target_arch = "wasm32")]
-pub struct HyperdriveStream {
-    inner: worker::Socket,
-    /// Set once the StartupMessage has gone out; every later frontend
-    /// message carries a type byte. Before it, messages (SSLRequest,
-    /// StartupMessage) are untyped.
-    startup_sent: bool,
-    /// Header bytes of the message being read from the write stream.
-    header: Vec<u8>,
-    /// Body bytes still to pass (or drop) for the current message.
-    body_left: usize,
-    /// Whether the current message is being dropped.
-    dropping: bool,
-    /// Filtered bytes accepted from tokio-postgres, not yet on the socket.
-    queued: Vec<u8>,
-    /// Message tags written and read on this connection.
-    trace: WireTrace,
-    /// Message framing of the read side, for `trace`.
-    backend: BackendParser,
+mod pg_wire {
+{% include "scaffold/db_client/pg_wire.tera" %}
 }
 
 #[cfg(target_arch = "wasm32")]
-impl HyperdriveStream {
-    pub fn new(inner: worker::Socket, trace: WireTrace) -> Self {
-        Self {
-            inner,
-            startup_sent: false,
-            header: Vec::with_capacity(8),
-            body_left: 0,
-            dropping: false,
-            queued: Vec::new(),
-            trace,
-            backend: BackendParser::default(),
-        }
-    }
+use pg_wire::{WireDir, WireObserver};
 
-    /// Header bytes needed before the current message can be classified.
-    fn header_len(&self) -> usize {
-        if !self.startup_sent {
-            8 // length + protocol/request code
-        } else if self.header.first() == Some(&MSG_CLOSE) {
-            6 // type + length + Close target
-        } else {
-            5 // type + length
-        }
-    }
-
-    /// Move `input` into `queued`, without statement `Close` messages.
-    fn filter(&mut self, mut input: &[u8]) {
-        while !input.is_empty() {
-            if self.body_left > 0 {
-                let n = self.body_left.min(input.len());
-                if !self.dropping {
-                    self.queued.extend_from_slice(&input[..n]);
-                }
-                self.body_left -= n;
-                input = &input[n..];
-                continue;
-            }
-            while self.header.len() < self.header_len() {
-                let Some((&byte, rest)) = input.split_first() else {
-                    return;
-                };
-                self.header.push(byte);
-                input = rest;
-            }
-            let total = if self.startup_sent {
-                let len = u32::from_be_bytes([self.header[1], self.header[2], self.header[3], self.header[4]]);
-                self.dropping = self.header[0] == MSG_CLOSE && self.header[5] == CLOSE_STATEMENT;
-                let dir = if self.dropping { WireDir::Dropped } else { WireDir::Sent };
-                let detail = if self.header[0] == MSG_CLOSE { self.header[5] } else { 0 };
-                self.trace.record(dir, self.header[0], len, detail);
-                1 + len as usize
-            } else {
-                let len = u32::from_be_bytes([self.header[0], self.header[1], self.header[2], self.header[3]]);
-                let kind = if self.header[4..8] == PROTOCOL_V3 {
-                    self.startup_sent = true;
-                    0
-                } else if self.header[4..8] == SSL_REQUEST {
-                    self.backend.ssl_reply_pending = true;
-                    b's'
-                } else if self.header[4..8] == CANCEL_REQUEST {
-                    b'c'
-                } else {
-                    0
-                };
-                self.trace.record(WireDir::Sent, 0, len, kind);
-                self.dropping = false;
-                len as usize
-            };
-            if !self.dropping {
-                self.queued.extend_from_slice(&self.header);
-            }
-            self.body_left = total.saturating_sub(self.header.len());
-            self.header.clear();
-        }
-    }
-
-    /// Write every queued byte to the socket.
-    fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        while !self.queued.is_empty() {
-            match Pin::new(&mut self.inner).poll_write(cx, &self.queued) {
-                Poll::Ready(Ok(0)) => {
-                    return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
-                }
-                Poll::Ready(Ok(n)) => {
-                    self.queued.drain(..n);
-                }
-                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-        Poll::Ready(Ok(()))
-    }
-}
-
+/// The Workers socket behind the Hyperdrive repairs, traced into the
+/// connection's `WireTrace`.
 #[cfg(target_arch = "wasm32")]
-impl AsyncRead for HyperdriveStream {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        let before = buf.filled().len();
-        let result = Pin::new(&mut this.inner).poll_read(cx, buf);
-        if let Poll::Ready(Ok(())) = &result {
-            this.backend.feed(&this.trace, &buf.filled()[before..]);
-        }
-        result
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl AsyncWrite for HyperdriveStream {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        let this = self.get_mut();
-        if this.queued.len() >= MAX_QUEUED {
-            match this.poll_drain(cx) {
-                Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-        this.filter(buf);
-        // Start sending now; whatever the socket does not take yet goes out
-        // on the next write or flush.
-        if let Poll::Ready(Err(e)) = this.poll_drain(cx) {
-            return Poll::Ready(Err(e));
-        }
-        Poll::Ready(Ok(buf.len()))
-    }
-
-    fn poll_flush(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        match this.poll_drain(cx) {
-            Poll::Ready(Ok(())) => Pin::new(&mut this.inner).poll_flush(cx),
-            other => other,
-        }
-    }
-
-    fn poll_shutdown(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        match this.poll_drain(cx) {
-            Poll::Ready(Ok(())) => Pin::new(&mut this.inner).poll_shutdown(cx),
-            other => other,
-        }
-    }
-}
+pub type HyperdriveStream = pg_wire::PgWireStream<worker::Socket, WireTrace>;
 
 #[cfg(target_arch = "wasm32")]
 impl tokio_postgres::tls::TlsStream for HyperdriveStream {
@@ -225,7 +29,7 @@ impl tokio_postgres::tls::TlsStream for HyperdriveStream {
 }
 
 /// `worker::postgres_tls::PassthroughTls` for a `HyperdriveStream`: the
-/// socket upgrades with StartTls and the filter carries over.
+/// socket upgrades with StartTls and the repairs carry over.
 #[cfg(target_arch = "wasm32")]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HyperdriveTls;
@@ -240,7 +44,7 @@ impl tokio_postgres::tls::TlsConnect<HyperdriveStream> for HyperdriveTls {
         // tokio-postgres flushes the SSLRequest and reads the reply before it
         // upgrades, so nothing is queued; the StartupMessage comes next. The
         // connection's trace carries over.
-        std::future::ready(Ok(HyperdriveStream::new(stream.inner.start_tls(), stream.trace)))
+        let (socket, trace) = stream.into_parts();
+        std::future::ready(Ok(HyperdriveStream::new(socket.start_tls(), trace)))
     }
 }
-

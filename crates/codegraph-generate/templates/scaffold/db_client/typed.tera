@@ -1,0 +1,132 @@
+// ── Typed dispatch for string SQL (issue #964) ──────────────────────────────
+//
+// Plain Rust without template syntax: the generated `db_client.rs` includes
+// it as the body of `mod typed`, and codegraph's `hyperdrive_wire_tests`
+// include the same file natively.
+//
+// cornucopia's generated queries hand `GenericClient` a `&str` and untyped
+// parameters, which tokio-postgres runs as a *named* prepare followed by an
+// execute. Hyperdrive sometimes answers that prepare without
+// `ParseComplete`, and the named prepare then fails. The unnamed typed
+// protocol (`query_typed*`, `execute_typed`) sends Parse, Bind, Describe,
+// Execute and Sync in one flight and tolerates the gap, but it needs every
+// parameter's Postgres type. Those come from `param_types`, a table the
+// `cornucopia-queries` build script writes next to the queries: it prepares
+// each generated SQL string against the same live database cornucopia
+// type-checks against, and records the parameter types.
+//
+// A call takes the typed path when its SQL is a string and either has no
+// parameters or is in that table with the same parameter count. Anything
+// else (a prepared `Statement`, SQL the table does not know) falls back to
+// the named-prepare path, which the Hyperdrive stream repairs (`pg_wire`).
+
+use tokio_postgres::types::{BorrowToSql, ToSql, Type};
+use tokio_postgres::ToStatement;
+
+/// Parameter types of a generated query, by its exact SQL string.
+pub type ParamTypes = fn(&str) -> Option<&'static [Type]>;
+
+/// The SQL text of `statement` when it is a string, `None` for a prepared
+/// `Statement`. tokio-postgres implements its sealed `ToStatement` only for
+/// `str`, `String` and `Statement`, and offers no public way to tell them
+/// apart, so the check goes by type name.
+pub fn sql_of<T: ?Sized + ToStatement>(statement: &T) -> Option<&str> {
+    let name = std::any::type_name::<T>();
+    if name == std::any::type_name::<str>() {
+        // SAFETY: `T` is exactly `str`, so `&T` and `&str` are the same type.
+        Some(unsafe { std::mem::transmute_copy::<&T, &str>(&statement) })
+    } else if name == std::any::type_name::<String>() {
+        // SAFETY: `T` is exactly `String`, so `&T` and `&String` are the same type.
+        Some(unsafe { std::mem::transmute_copy::<&T, &String>(&statement) }.as_str())
+    } else {
+        None
+    }
+}
+
+/// Parameters paired with their types, as the typed calls take them.
+pub type TypedParams<'p> = Vec<(&'p (dyn ToSql + Sync), Type)>;
+
+/// `query_raw` items paired with their types, or handed back untouched.
+pub type RawPlan<T> = Result<Vec<(T, Type)>, Vec<T>>;
+
+/// `params` paired with their types, or `None` when the types are unknown.
+pub fn typed_params<'p>(
+    sql: &str,
+    params: &[&'p (dyn ToSql + Sync)],
+    lookup: ParamTypes,
+) -> Option<TypedParams<'p>> {
+    if params.is_empty() {
+        return Some(Vec::new());
+    }
+    let types = lookup(sql)?;
+    (types.len() == params.len()).then(|| params.iter().copied().zip(types.iter().cloned()).collect())
+}
+
+/// The SQL and typed parameters of a call, or `None` to fall back.
+pub fn plan<'s, 'p, T: ?Sized + ToStatement>(
+    statement: &'s T,
+    params: &[&'p (dyn ToSql + Sync)],
+    lookup: ParamTypes,
+) -> Option<(&'s str, TypedParams<'p>)> {
+    let sql = sql_of(statement)?;
+    Some((sql, typed_params(sql, params, lookup)?))
+}
+
+/// `typed_params` for `query_raw`'s iterator: `Ok` with the typed items, or
+/// `Err` with the items untouched, for the fallback. Used on wasm32 only
+/// (native `query_raw` keeps the named path).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn typed_raw<I>(sql: &str, params: I, lookup: ParamTypes) -> RawPlan<I::Item>
+where
+    I: IntoIterator,
+    I::Item: BorrowToSql,
+{
+    let items: Vec<I::Item> = params.into_iter().collect();
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    match lookup(sql) {
+        Some(types) if types.len() == items.len() => Ok(items.into_iter().zip(types.iter().cloned()).collect()),
+        _ => Err(items),
+    }
+}
+
+/// Marks a future `Send`. `GenericClient` requires `Send` futures, and
+/// `query_raw`'s parameters need not be `Send`; wasm32 Workers run on one
+/// thread, so nothing ever crosses one.
+#[cfg(target_arch = "wasm32")]
+pub struct AssertSend<F>(pub F);
+
+// SAFETY: wasm32-unknown-unknown Workers are single-threaded.
+#[cfg(target_arch = "wasm32")]
+unsafe impl<F> Send for AssertSend<F> {}
+
+#[cfg(target_arch = "wasm32")]
+impl<F: std::future::Future> std::future::Future for AssertSend<F> {
+    type Output = F::Output;
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
+        // SAFETY: structural pinning of the only field.
+        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
+    }
+}
+
+/// The collected `query_raw` parameters, handed back to the fallback, which
+/// requires a `Send + Sync` iterator.
+#[cfg(target_arch = "wasm32")]
+pub struct SendVec<T>(pub Vec<T>);
+
+// SAFETY: wasm32-unknown-unknown Workers are single-threaded.
+#[cfg(target_arch = "wasm32")]
+unsafe impl<T> Send for SendVec<T> {}
+// SAFETY: as above.
+#[cfg(target_arch = "wasm32")]
+unsafe impl<T> Sync for SendVec<T> {}
+
+#[cfg(target_arch = "wasm32")]
+impl<T> IntoIterator for SendVec<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}

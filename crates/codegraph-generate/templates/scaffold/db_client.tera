@@ -18,15 +18,9 @@ use std::future::Future;
 use async_trait::async_trait;
 use cornucopia_queries::client::GenericClient;
 use tokio_postgres::config::SslMode;
-use tokio_postgres::types::{BorrowToSql, ToSql};
+use tokio_postgres::types::{BorrowToSql, ToSql, Type};
 use tokio_postgres::{Error, Row, RowStream, Statement, ToStatement};
 
-#[cfg(target_arch = "wasm32")]
-use std::pin::Pin;
-#[cfg(target_arch = "wasm32")]
-use std::task::{Context, Poll};
-#[cfg(target_arch = "wasm32")]
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Errors raised while acquiring a cornucopia client or transaction.
 #[derive(Debug, thiserror::Error)]
@@ -196,6 +190,108 @@ impl DbTx<'_> {
     }
 }
 
+/// Typed SQL for the hand-written queries in the generated worker (issue
+/// #964). Each call goes through tokio-postgres's unnamed typed protocol,
+/// with the parameter types spelled out at the call site: Hyperdrive can
+/// leave out the `ParseComplete` that the named prepare behind plain
+/// `query`/`execute` waits for. Statements without parameters pass `&[]`.
+pub trait TypedClient: Send + Sync {
+    fn query_typed(
+        &self,
+        sql: &str,
+        params: &[(&(dyn ToSql + Sync), Type)],
+    ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send;
+
+    fn query_typed_one(
+        &self,
+        sql: &str,
+        params: &[(&(dyn ToSql + Sync), Type)],
+    ) -> impl Future<Output = Result<Row, Error>> + Send;
+
+    fn query_typed_opt(
+        &self,
+        sql: &str,
+        params: &[(&(dyn ToSql + Sync), Type)],
+    ) -> impl Future<Output = Result<Option<Row>, Error>> + Send;
+
+    fn execute_typed(
+        &self,
+        sql: &str,
+        params: &[(&(dyn ToSql + Sync), Type)],
+    ) -> impl Future<Output = Result<u64, Error>> + Send;
+}
+
+/// `TypedClient` for a client enum whose variants hold a tokio-postgres
+/// client or transaction (deadpool's derefs to one).
+macro_rules! typed_client {
+    ($target:ty) => {
+        impl TypedClient for $target {
+            fn query_typed(
+                &self,
+                sql: &str,
+                params: &[(&(dyn ToSql + Sync), Type)],
+            ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send {
+                async move {
+                    match self {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(c) => c.query_typed(sql, params).await,
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(c, trace) => trace.check("query_typed", Some(sql), c.query_typed(sql, params).await),
+                    }
+                }
+            }
+
+            fn query_typed_one(
+                &self,
+                sql: &str,
+                params: &[(&(dyn ToSql + Sync), Type)],
+            ) -> impl Future<Output = Result<Row, Error>> + Send {
+                async move {
+                    match self {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(c) => c.query_typed_one(sql, params).await,
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(c, trace) => trace.check("query_typed_one", Some(sql), c.query_typed_one(sql, params).await),
+                    }
+                }
+            }
+
+            fn query_typed_opt(
+                &self,
+                sql: &str,
+                params: &[(&(dyn ToSql + Sync), Type)],
+            ) -> impl Future<Output = Result<Option<Row>, Error>> + Send {
+                async move {
+                    match self {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(c) => c.query_typed_opt(sql, params).await,
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(c, trace) => trace.check("query_typed_opt", Some(sql), c.query_typed_opt(sql, params).await),
+                    }
+                }
+            }
+
+            fn execute_typed(
+                &self,
+                sql: &str,
+                params: &[(&(dyn ToSql + Sync), Type)],
+            ) -> impl Future<Output = Result<u64, Error>> + Send {
+                async move {
+                    match self {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(c) => c.execute_typed(sql, params).await,
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(c, trace) => trace.check("execute_typed", Some(sql), c.execute_typed(sql, params).await),
+                    }
+                }
+            }
+        }
+    };
+}
+
+typed_client!(DbClient);
+typed_client!(DbTx<'_>);
+
 /// Source of per-call database clients.
 ///
 /// The monolith threads a deadpool pool through its handlers; workers
@@ -257,7 +353,8 @@ impl ClientSource for HyperdriveClientSource {
             .map_err(|e| DbClientError::Hyperdrive(e.to_string()))?;
 
         // The socket is wrapped so that statement Close messages never reach
-        // Hyperdrive (issue #958): see `HyperdriveStream`. The stream also
+        // Hyperdrive (issue #958) and a `ParseComplete` Hyperdrive leaves out
+        // is put back (issue #964): see `HyperdriveStream`. The stream also
         // records the messages it passes in `trace` (issue #960).
         let config = self.params.to_config()?;
         let trace = WireTrace::default();
@@ -285,5 +382,14 @@ impl ClientSource for HyperdriveClientSource {
         Ok(DbClient::Direct(client, trace))
     }
 }
+
+/// Typed dispatch for string SQL (issue #964): see `generic_client` below.
+mod typed {
+{% include "scaffold/db_client/typed.tera" %}
+}
+
+/// Parameter types of the generated cornucopia queries, recorded by the
+/// `cornucopia-queries` build script (issue #964).
+const PARAM_TYPES: typed::ParamTypes = cornucopia_queries::param_types::param_types;
 
 {% include "scaffold/db_client/hyperdrive_stream.tera" %}{% include "scaffold/db_client/wire_trace.tera" %}{% include "scaffold/db_client/generic_client.tera" %}
