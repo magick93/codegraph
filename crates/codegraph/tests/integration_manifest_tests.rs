@@ -503,8 +503,8 @@ async fn installation_settings_accepts_signing_secret() {
         render_integration_template(&tera, "integration/catalog_handler_cornucopia.tera");
     signing_secret_pins(&cornucopia, "gateway handler");
     assert!(
-        cornucopia.contains("GenericClient"),
-        "gateway leg goes through the cornucopia client"
+        cornucopia.contains("TypedClient"),
+        "gateway leg goes through the cornucopia client's typed protocol (#964)"
     );
 
     // The router mounts the provisioning endpoint (one template serves

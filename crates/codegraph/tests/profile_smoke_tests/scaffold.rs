@@ -1133,9 +1133,9 @@ directions = ["push"]
         handler.content
     );
     // The gateway is a cornucopia worker: raw SQL rides the per-request
-    // GenericClient (DbClient), never SeaORM.
+    // DbClient's typed protocol (`TypedClient`, issue #964), never SeaORM.
     assert!(
-        handler.content.contains("GenericClient"),
+        handler.content.contains("TypedClient"),
         "gateway catalog handlers must be the cornucopia variant:\n{}",
         handler.content
     );
