@@ -13,6 +13,8 @@
 // answers it with ReadyForQuery, which is the reply tokio-postgres waits for.
 // Unclosed statements live only as long as this per-request connection, which
 // is how node-postgres uses Hyperdrive too (it never closes named statements).
+// The stream also records every message tag it passes into the connection's
+// `WireTrace` (issue #960).
 
 /// Frontend message type byte of `Close`.
 #[cfg(target_arch = "wasm32")]
@@ -23,12 +25,18 @@ const CLOSE_STATEMENT: u8 = b'S';
 /// Protocol 3.0 code that marks the (untyped) StartupMessage.
 #[cfg(target_arch = "wasm32")]
 const PROTOCOL_V3: [u8; 4] = 196_608u32.to_be_bytes();
+/// Request code of the (untyped) SSLRequest.
+#[cfg(target_arch = "wasm32")]
+const SSL_REQUEST: [u8; 4] = 80_877_103u32.to_be_bytes();
+/// Request code of the (untyped) CancelRequest.
+#[cfg(target_arch = "wasm32")]
+const CANCEL_REQUEST: [u8; 4] = 80_877_102u32.to_be_bytes();
 /// Accepted-but-unsent bytes above which writes wait for the socket.
 #[cfg(target_arch = "wasm32")]
 const MAX_QUEUED: usize = 64 * 1024;
 
 /// Write side filter over the Workers socket that drops statement `Close`
-/// messages. Reads pass straight through.
+/// messages. Reads pass straight through; both directions are traced.
 #[cfg(target_arch = "wasm32")]
 pub struct HyperdriveStream {
     inner: worker::Socket,
@@ -44,11 +52,15 @@ pub struct HyperdriveStream {
     dropping: bool,
     /// Filtered bytes accepted from tokio-postgres, not yet on the socket.
     queued: Vec<u8>,
+    /// Message tags written and read on this connection.
+    trace: WireTrace,
+    /// Message framing of the read side, for `trace`.
+    backend: BackendParser,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl HyperdriveStream {
-    pub fn new(inner: worker::Socket) -> Self {
+    pub fn new(inner: worker::Socket, trace: WireTrace) -> Self {
         Self {
             inner,
             startup_sent: false,
@@ -56,6 +68,8 @@ impl HyperdriveStream {
             body_left: 0,
             dropping: false,
             queued: Vec::new(),
+            trace,
+            backend: BackendParser::default(),
         }
     }
 
@@ -92,12 +106,24 @@ impl HyperdriveStream {
             let total = if self.startup_sent {
                 let len = u32::from_be_bytes([self.header[1], self.header[2], self.header[3], self.header[4]]);
                 self.dropping = self.header[0] == MSG_CLOSE && self.header[5] == CLOSE_STATEMENT;
+                let dir = if self.dropping { WireDir::Dropped } else { WireDir::Sent };
+                let detail = if self.header[0] == MSG_CLOSE { self.header[5] } else { 0 };
+                self.trace.record(dir, self.header[0], len, detail);
                 1 + len as usize
             } else {
                 let len = u32::from_be_bytes([self.header[0], self.header[1], self.header[2], self.header[3]]);
-                if self.header[4..8] == PROTOCOL_V3 {
+                let kind = if self.header[4..8] == PROTOCOL_V3 {
                     self.startup_sent = true;
-                }
+                    0
+                } else if self.header[4..8] == SSL_REQUEST {
+                    self.backend.ssl_reply_pending = true;
+                    b's'
+                } else if self.header[4..8] == CANCEL_REQUEST {
+                    b'c'
+                } else {
+                    0
+                };
+                self.trace.record(WireDir::Sent, 0, len, kind);
                 self.dropping = false;
                 len as usize
             };
@@ -134,7 +160,13 @@ impl AsyncRead for HyperdriveStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let result = Pin::new(&mut this.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = &result {
+            this.backend.feed(&this.trace, &buf.filled()[before..]);
+        }
+        result
     }
 }
 
@@ -206,8 +238,9 @@ impl tokio_postgres::tls::TlsConnect<HyperdriveStream> for HyperdriveTls {
 
     fn connect(self, stream: HyperdriveStream) -> Self::Future {
         // tokio-postgres flushes the SSLRequest and reads the reply before it
-        // upgrades, so nothing is queued; the StartupMessage comes next.
-        std::future::ready(Ok(HyperdriveStream::new(stream.inner.start_tls())))
+        // upgrades, so nothing is queued; the StartupMessage comes next. The
+        // connection's trace carries over.
+        std::future::ready(Ok(HyperdriveStream::new(stream.inner.start_tls(), stream.trace)))
     }
 }
 

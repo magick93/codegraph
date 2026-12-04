@@ -160,6 +160,7 @@ fn plain_domain_entry(entities: &[&str]) -> codegraph_config::config::DomainEntr
         queue_max_retries: None,
         queue_max_concurrency: None,
         observability: None,
+        observability_destinations: None,
         custom_routes: false,
     }
 }

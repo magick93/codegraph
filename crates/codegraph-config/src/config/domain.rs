@@ -134,6 +134,14 @@ pub struct DomainEntry {
     /// false (off — generated output stays byte-identical to pre-observability).
     #[serde(default)]
     pub observability: Option<bool>,
+    /// Cloudflare observability destinations (OpenTelemetry export targets
+    /// configured in the Cloudflare dashboard) that this worker's logs and
+    /// traces are exported to (issue #960). Only read when `observability`
+    /// is on; emitted as `destinations` under `[observability.logs]` and
+    /// `[observability.traces]`. The gateway exports to every destination any
+    /// domain names.
+    #[serde(default)]
+    pub observability_destinations: Option<Vec<String>>,
     /// Entity-less domain whose router delegates to a hand-written
     /// `handwritten_routes.rs` module. Such a domain generates NO entities,
     /// DDL migrations, DTOs, handlers or lifecycle traits — only the
@@ -191,6 +199,7 @@ impl DomainEntry {
             queue_max_retries: None,
             queue_max_concurrency: None,
             observability: None,
+            observability_destinations: None,
             custom_routes: false,
         }
     }

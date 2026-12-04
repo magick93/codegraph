@@ -134,8 +134,9 @@ impl DbConnectionParams {
 pub enum DbClient {
     #[cfg(not(target_arch = "wasm32"))]
     Deadpool(deadpool_postgres::Object),
+    /// A Hyperdrive client and its connection's wire trace (issue #960).
     #[cfg(target_arch = "wasm32")]
-    Direct(tokio_postgres::Client),
+    Direct(tokio_postgres::Client, WireTrace),
 }
 
 impl fmt::Debug for DbClient {
@@ -151,7 +152,10 @@ impl DbClient {
             #[cfg(not(target_arch = "wasm32"))]
             Self::Deadpool(client) => Ok(DbTx::Deadpool(client.transaction().await?)),
             #[cfg(target_arch = "wasm32")]
-            Self::Direct(client) => Ok(DbTx::Direct(client.transaction().await?)),
+            Self::Direct(client, trace) => {
+                let tx = trace.check("BEGIN", None, client.transaction().await)?;
+                Ok(DbTx::Direct(tx, trace.clone()))
+            }
         }
     }
 }
@@ -161,7 +165,7 @@ pub enum DbTx<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     Deadpool(deadpool_postgres::Transaction<'a>),
     #[cfg(target_arch = "wasm32")]
-    Direct(tokio_postgres::Transaction<'a>),
+    Direct(tokio_postgres::Transaction<'a>, WireTrace),
 }
 
 impl fmt::Debug for DbTx<'_> {
@@ -177,7 +181,7 @@ impl DbTx<'_> {
             #[cfg(not(target_arch = "wasm32"))]
             Self::Deadpool(tx) => tx.commit().await,
             #[cfg(target_arch = "wasm32")]
-            Self::Direct(tx) => tx.commit().await,
+            Self::Direct(tx, trace) => trace.check("COMMIT", None, tx.commit().await),
         }
     }
 
@@ -187,7 +191,7 @@ impl DbTx<'_> {
             #[cfg(not(target_arch = "wasm32"))]
             Self::Deadpool(tx) => tx.rollback().await,
             #[cfg(target_arch = "wasm32")]
-            Self::Direct(tx) => tx.rollback().await,
+            Self::Direct(tx, trace) => trace.check("ROLLBACK", None, tx.rollback().await),
         }
     }
 }
@@ -253,16 +257,23 @@ impl ClientSource for HyperdriveClientSource {
             .map_err(|e| DbClientError::Hyperdrive(e.to_string()))?;
 
         // The socket is wrapped so that statement Close messages never reach
-        // Hyperdrive (issue #958): see `HyperdriveStream`.
+        // Hyperdrive (issue #958): see `HyperdriveStream`. The stream also
+        // records the messages it passes in `trace` (issue #960).
         let config = self.params.to_config()?;
+        let trace = WireTrace::default();
         let (client, connection) = config
-            .connect_raw(HyperdriveStream::new(socket), HyperdriveTls)
+            .connect_raw(HyperdriveStream::new(socket, trace.clone()), HyperdriveTls)
             .await
-            .map_err(|e| DbClientError::Hyperdrive(e.to_string()))?;
+            .map_err(|e| {
+                trace.report("connect", None, &e);
+                DbClientError::Hyperdrive(e.to_string())
+            })?;
 
         // Drive the connection future to completion in the worker event loop.
+        let connection_trace = trace.clone();
         worker::wasm_bindgen_futures::spawn_local(async move {
             if let Err(e) = connection.await {
+                connection_trace.report("connection", None, &e);
                 // Deployed Workers install no tracing subscriber, so also
                 // write to the console, where `wrangler tail` and Workers
                 // Logs can see it.
@@ -271,228 +282,8 @@ impl ClientSource for HyperdriveClientSource {
             }
         });
 
-        Ok(DbClient::Direct(client))
+        Ok(DbClient::Direct(client, trace))
     }
 }
 
-{% include "scaffold/db_client/hyperdrive_stream.tera" %}// ── GenericClient impls (cornucopia query/repo compatibility) ──────────────
-
-impl GenericClient for DbClient {
-    fn stmt_cache() -> bool {
-        false
-    }
-
-    fn prepare(&self, query: &str) -> impl Future<Output = Result<Statement, Error>> + Send {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => GenericClient::prepare(client, query).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client) => GenericClient::prepare(client, query).await,
-            }
-        }
-    }
-
-    fn execute<T>(
-        &self,
-        query: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<u64, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => GenericClient::execute(client, query, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client) => GenericClient::execute(client, query, params).await,
-            }
-        }
-    }
-
-    fn query_one<T>(
-        &self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Row, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => GenericClient::query_one(client, statement, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client) => GenericClient::query_one(client, statement, params).await,
-            }
-        }
-    }
-
-    fn query_opt<T>(
-        &self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => GenericClient::query_opt(client, statement, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client) => GenericClient::query_opt(client, statement, params).await,
-            }
-        }
-    }
-
-    fn query<T>(
-        &self,
-        query: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => GenericClient::query(client, query, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client) => GenericClient::query(client, query, params).await,
-            }
-        }
-    }
-
-    fn query_raw<T, I>(
-        &self,
-        statement: &T,
-        params: I,
-    ) -> impl Future<Output = Result<RowStream, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-        I: IntoIterator + Sync + Send,
-        I::IntoIter: ExactSizeIterator,
-        I::Item: BorrowToSql,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => GenericClient::query_raw(client, statement, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client) => GenericClient::query_raw(client, statement, params).await,
-            }
-        }
-    }
-}
-
-impl GenericClient for DbTx<'_> {
-    fn stmt_cache() -> bool {
-        false
-    }
-
-    fn prepare(&self, query: &str) -> impl Future<Output = Result<Statement, Error>> + Send {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => GenericClient::prepare(tx, query).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx) => GenericClient::prepare(tx, query).await,
-            }
-        }
-    }
-
-    fn execute<T>(
-        &self,
-        query: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<u64, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => GenericClient::execute(tx, query, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx) => GenericClient::execute(tx, query, params).await,
-            }
-        }
-    }
-
-    fn query_one<T>(
-        &self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Row, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => GenericClient::query_one(tx, statement, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx) => GenericClient::query_one(tx, statement, params).await,
-            }
-        }
-    }
-
-    fn query_opt<T>(
-        &self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => GenericClient::query_opt(tx, statement, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx) => GenericClient::query_opt(tx, statement, params).await,
-            }
-        }
-    }
-
-    fn query<T>(
-        &self,
-        query: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => GenericClient::query(tx, query, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx) => GenericClient::query(tx, query, params).await,
-            }
-        }
-    }
-
-    fn query_raw<T, I>(
-        &self,
-        statement: &T,
-        params: I,
-    ) -> impl Future<Output = Result<RowStream, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-        I: IntoIterator + Sync + Send,
-        I::IntoIter: ExactSizeIterator,
-        I::Item: BorrowToSql,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => GenericClient::query_raw(tx, statement, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx) => GenericClient::query_raw(tx, statement, params).await,
-            }
-        }
-    }
-}
+{% include "scaffold/db_client/hyperdrive_stream.tera" %}{% include "scaffold/db_client/wire_trace.tera" %}{% include "scaffold/db_client/generic_client.tera" %}

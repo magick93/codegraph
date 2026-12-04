@@ -89,7 +89,20 @@ pattern = "{{ custom_domain }}"
 [observability]
 enabled = true
 head_sampling_rate = 1
+{% if observability_destinations %}
+# OpenTelemetry export (issue #960): destinations are created in the Cloudflare
+# dashboard (Workers & Pages > Observability > Destinations).
+[observability.logs]
+enabled = true
+destinations = [{% for d in observability_destinations %}"{{ d }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 {% endif %}
+# Automatic tracing (issue #960): one trace per invocation covering the
+# handler, outbound fetch, bindings and service-binding hops, so a failing
+# request can be lined up with its isolate, timing and this worker's logs.
+[observability.traces]
+enabled = true
+{% if observability_destinations %}destinations = [{% for d in observability_destinations %}"{{ d }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+{% endif %}{% endif %}
 {% if cron_triggers %}
 
 [triggers]

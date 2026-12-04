@@ -1,0 +1,221 @@
+// ── GenericClient impls (cornucopia query/repo compatibility) ──────────────
+
+impl GenericClient for DbClient {
+    fn stmt_cache() -> bool {
+        false
+    }
+
+    fn prepare(&self, query: &str) -> impl Future<Output = Result<Statement, Error>> + Send {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(client) => GenericClient::prepare(client, query).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(client, trace) => trace.check("prepare", Some(query), GenericClient::prepare(client, query).await),
+            }
+        }
+    }
+
+    fn execute<T>(
+        &self,
+        query: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> impl Future<Output = Result<u64, Error>> + Send
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(client) => GenericClient::execute(client, query, params).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(client, trace) => trace.check("execute", None, GenericClient::execute(client, query, params).await),
+            }
+        }
+    }
+
+    fn query_one<T>(
+        &self,
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> impl Future<Output = Result<Row, Error>> + Send
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(client) => GenericClient::query_one(client, statement, params).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(client, trace) => trace.check("query_one", None, GenericClient::query_one(client, statement, params).await),
+            }
+        }
+    }
+
+    fn query_opt<T>(
+        &self,
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(client) => GenericClient::query_opt(client, statement, params).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(client, trace) => trace.check("query_opt", None, GenericClient::query_opt(client, statement, params).await),
+            }
+        }
+    }
+
+    fn query<T>(
+        &self,
+        query: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(client) => GenericClient::query(client, query, params).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(client, trace) => trace.check("query", None, GenericClient::query(client, query, params).await),
+            }
+        }
+    }
+
+    fn query_raw<T, I>(
+        &self,
+        statement: &T,
+        params: I,
+    ) -> impl Future<Output = Result<RowStream, Error>> + Send
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+        I: IntoIterator + Sync + Send,
+        I::IntoIter: ExactSizeIterator,
+        I::Item: BorrowToSql,
+    {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(client) => GenericClient::query_raw(client, statement, params).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(client, trace) => trace.check("query_raw", None, GenericClient::query_raw(client, statement, params).await),
+            }
+        }
+    }
+}
+
+impl GenericClient for DbTx<'_> {
+    fn stmt_cache() -> bool {
+        false
+    }
+
+    fn prepare(&self, query: &str) -> impl Future<Output = Result<Statement, Error>> + Send {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(tx) => GenericClient::prepare(tx, query).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(tx, trace) => trace.check("prepare", Some(query), GenericClient::prepare(tx, query).await),
+            }
+        }
+    }
+
+    fn execute<T>(
+        &self,
+        query: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> impl Future<Output = Result<u64, Error>> + Send
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(tx) => GenericClient::execute(tx, query, params).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(tx, trace) => trace.check("execute", None, GenericClient::execute(tx, query, params).await),
+            }
+        }
+    }
+
+    fn query_one<T>(
+        &self,
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> impl Future<Output = Result<Row, Error>> + Send
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(tx) => GenericClient::query_one(tx, statement, params).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(tx, trace) => trace.check("query_one", None, GenericClient::query_one(tx, statement, params).await),
+            }
+        }
+    }
+
+    fn query_opt<T>(
+        &self,
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(tx) => GenericClient::query_opt(tx, statement, params).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(tx, trace) => trace.check("query_opt", None, GenericClient::query_opt(tx, statement, params).await),
+            }
+        }
+    }
+
+    fn query<T>(
+        &self,
+        query: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+    {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(tx) => GenericClient::query(tx, query, params).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(tx, trace) => trace.check("query", None, GenericClient::query(tx, query, params).await),
+            }
+        }
+    }
+
+    fn query_raw<T, I>(
+        &self,
+        statement: &T,
+        params: I,
+    ) -> impl Future<Output = Result<RowStream, Error>> + Send
+    where
+        T: ?Sized + ToStatement + Sync + Send,
+        I: IntoIterator + Sync + Send,
+        I::IntoIter: ExactSizeIterator,
+        I::Item: BorrowToSql,
+    {
+        async move {
+            match self {
+                #[cfg(not(target_arch = "wasm32"))]
+                Self::Deadpool(tx) => GenericClient::query_raw(tx, statement, params).await,
+                #[cfg(target_arch = "wasm32")]
+                Self::Direct(tx, trace) => trace.check("query_raw", None, GenericClient::query_raw(tx, statement, params).await),
+            }
+        }
+    }
+}
