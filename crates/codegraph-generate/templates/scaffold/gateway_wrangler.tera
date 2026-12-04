@@ -53,4 +53,17 @@ service = "{{ cases_worker }}"
 [observability]
 enabled = true
 head_sampling_rate = 1
+{% if gateway_observability_destinations %}
+# OpenTelemetry export (issue #960): destinations are created in the Cloudflare
+# dashboard (Workers & Pages > Observability > Destinations).
+[observability.logs]
+enabled = true
+destinations = [{% for d in gateway_observability_destinations %}"{{ d }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 {% endif %}
+# Automatic tracing (issue #960): one trace per invocation covering the
+# handler, outbound fetch, bindings and service-binding hops, so a failing
+# request can be lined up with its isolate, timing and the gateway's logs.
+[observability.traces]
+enabled = true
+{% if gateway_observability_destinations %}destinations = [{% for d in gateway_observability_destinations %}"{{ d }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+{% endif %}{% endif %}

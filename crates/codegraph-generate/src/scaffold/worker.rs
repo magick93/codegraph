@@ -235,6 +235,9 @@ pub struct WorkerDomain {
     /// a console panic hook + tracing subscriber, and the metrics middleware
     /// emits a structured per-request console log.
     pub observability: bool,
+    /// Cloudflare observability destinations (OTel export) for this worker's
+    /// logs and traces (per-domain `observability_destinations`, issue #960).
+    pub observability_destinations: Vec<String>,
     /// Path to the domain-types crate relative to this worker's crate dir.
     pub domain_types_path: String,
     /// Path to the hooks-api crate relative to this worker's crate dir
@@ -304,6 +307,9 @@ pub struct WorkerScaffoldContext {
     /// from the domains: true when any domain enables observability (the
     /// gateway is the shared entry point, so its logs are useful then too).
     pub gateway_observability: bool,
+    /// Observability destinations of the gateway: every destination any
+    /// observability-enabled domain names, in first-seen order.
+    pub gateway_observability_destinations: Vec<String>,
     /// The cases worker's deployed name when the cases are hosted on
     /// Cloudflare Workflows (issue #917): the gateway binds it as `CASES`, so
     /// `/api/{v}/cases/*` forwards there. `None` = no binding (byte-identical).
@@ -513,6 +519,9 @@ pub fn build_worker_domains(
                 queue_max_retries: entry.map(|e| e.queue_max_retries_or(5)).unwrap_or(5),
                 queue_max_concurrency: entry.and_then(|e| e.queue_max_concurrency),
                 observability: entry.map(|e| e.observability_or(false)).unwrap_or(false),
+                observability_destinations: entry
+                    .and_then(|e| e.observability_destinations.clone())
+                    .unwrap_or_default(),
                 domain_types_path: String::new(),
                 hooks_api_path: String::new(),
                 has_events,
@@ -685,6 +694,16 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             };
         }
         let gateway_observability = domains.iter().any(|d| d.observability);
+        let mut gateway_observability_destinations: Vec<String> = Vec::new();
+        for dest in domains
+            .iter()
+            .filter(|d| d.observability)
+            .flat_map(|d| &d.observability_destinations)
+        {
+            if !gateway_observability_destinations.contains(dest) {
+                gateway_observability_destinations.push(dest.clone());
+            }
+        }
 
         // Schemas the API-key migration grants app_user DML on: every
         // domain schema plus common (codelists) and the platform infra
@@ -719,6 +738,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             codegraph_workflow_path: codegraph_workflow_rel,
             type_contracts_path: type_contracts_rel,
             gateway_observability,
+            gateway_observability_destinations,
             cases_worker,
         };
 
@@ -1151,7 +1171,9 @@ service_bindings = ["timecard"]
         );
         assert!(src.contains(r#"{% include "scaffold/db_client/hyperdrive_stream.tera" %}"#));
         assert!(
-            src.contains(".connect_raw(HyperdriveStream::new(socket), HyperdriveTls)"),
+            src.contains(
+                ".connect_raw(HyperdriveStream::new(socket, trace.clone()), HyperdriveTls)"
+            ),
             "the Hyperdrive client must connect through HyperdriveStream"
         );
         assert!(
@@ -1163,8 +1185,42 @@ service_bindings = ["timecard"]
         assert!(src.contains(
             "self.dropping = self.header[0] == MSG_CLOSE && self.header[5] == CLOSE_STATEMENT;"
         ));
-        // The upgraded stream keeps filtering.
-        assert!(src.contains("HyperdriveStream::new(stream.inner.start_tls())"));
+        // The upgraded stream keeps filtering, and keeps the connection's trace.
+        assert!(src.contains("HyperdriveStream::new(stream.inner.start_tls(), stream.trace)"));
+    }
+
+    /// Issue #960: tokio-postgres names no message in `unexpected message
+    /// from server`, so the Hyperdrive connection keeps a ring buffer of the
+    /// message tags it wrote and read, and every client call and the
+    /// connection task dump it on their first non-`DbError` failure.
+    #[test]
+    fn hyperdrive_client_dumps_wire_trace_on_client_errors() {
+        let db_client = include_str!("../../templates/scaffold/db_client.tera");
+        let stream = include_str!("../../templates/scaffold/db_client/hyperdrive_stream.tera");
+        let trace = include_str!("../../templates/scaffold/db_client/wire_trace.tera");
+        let generic = include_str!("../../templates/scaffold/db_client/generic_client.tera");
+        assert!(db_client.contains(r#"{% include "scaffold/db_client/wire_trace.tera" %}"#));
+        assert!(db_client.contains(r#"{% include "scaffold/db_client/generic_client.tera" %}"#));
+        assert!(db_client.contains("Direct(tokio_postgres::Client, WireTrace),"));
+        assert!(db_client.contains("Direct(tokio_postgres::Transaction<'a>, WireTrace),"));
+        assert!(db_client.contains(r#"connection_trace.report("connection", None, &e);"#));
+        assert!(db_client.contains(r#"trace.report("connect", None, &e);"#));
+        // Both directions are traced: frontend tags in the write filter,
+        // backend tags in poll_read.
+        assert!(stream.contains("self.trace.record(dir, self.header[0], len, detail);"));
+        assert!(stream.contains("this.backend.feed(&this.trace, &buf.filled()[before..]);"));
+        // Only non-server errors dump, once per connection, to the console.
+        assert!(trace.contains("if err.as_db_error().is_some() {"));
+        assert!(trace.contains("std::mem::replace(&mut state.dumped, true)"));
+        assert!(trace.contains("worker::console_error!("));
+        // Every wasm32 GenericClient arm goes through the trace.
+        let direct_arms = generic.matches("Self::Direct(").count();
+        let checked_arms = generic.matches("=> trace.check(").count();
+        assert_eq!(direct_arms, 12);
+        assert_eq!(
+            checked_arms, direct_arms,
+            "a wasm32 GenericClient arm skips the wire trace"
+        );
     }
 
     #[test]
@@ -1736,6 +1792,59 @@ observability = true
             parsed["observability"]["head_sampling_rate"].as_integer(),
             Some(1)
         );
+        // Issue #960: traces on; no destinations unless configured.
+        assert_eq!(
+            parsed["observability"]["traces"]["enabled"].as_bool(),
+            Some(true)
+        );
+        assert!(
+            parsed["observability"]["traces"]
+                .get("destinations")
+                .is_none()
+        );
+        assert!(parsed["observability"].get("logs").is_none());
+
+        // `observability_destinations` exports logs and traces over OTel.
+        let exporting = parse_domain_config_str(
+            r#"
+[defaults]
+operations = ["create", "read"]
+
+[domains.payroll]
+label = "Payroll"
+schema_dir = "payroll"
+postgres_schema = "payroll"
+entities = ["PayRunType"]
+observability = true
+observability_destinations = ["honeycomb-traces", "grafana"]
+"#,
+        )
+        .unwrap();
+        let domains = build_worker_domains(
+            "hr",
+            &exporting,
+            vec![scaffold_domain("payroll")],
+            None,
+            None,
+            &HashSet::new(),
+            Default::default(),
+            false,
+        );
+        let rendered = render_template_with_project(
+            &tera,
+            "scaffold/worker_wrangler.tera",
+            &domains[0],
+            &project,
+        )
+        .unwrap();
+        let parsed: toml::Value = toml::from_str(&rendered).expect("wrangler.toml must parse");
+        let expected = toml::Value::Array(vec!["honeycomb-traces".into(), "grafana".into()]);
+        assert_eq!(parsed["observability"]["traces"]["destinations"], expected);
+        assert_eq!(parsed["observability"]["logs"]["destinations"], expected);
+        assert_eq!(
+            parsed["observability"]["logs"]["enabled"].as_bool(),
+            Some(true)
+        );
 
         // A domain without the key does not get the block (byte-identical to
         // the pre-observability output).
@@ -1801,6 +1910,7 @@ entities = ["CodeType"]
                 codegraph_workflow_path: String::new(),
                 type_contracts_path: String::new(),
                 gateway_observability: false,
+                gateway_observability_destinations: Vec::new(),
                 cases_worker: cases_worker.clone(),
             };
             let wrangler = render_template_with_project(
@@ -1859,6 +1969,7 @@ entities = ["CodeType"]
             codegraph_workflow_path: String::new(),
             type_contracts_path: String::new(),
             gateway_observability: false,
+            gateway_observability_destinations: Vec::new(),
             cases_worker: None,
         };
 
@@ -2328,6 +2439,7 @@ entities = ["TimeEntryType"]
             codegraph_workflow_path: String::new(),
             type_contracts_path: String::new(),
             gateway_observability: false,
+            gateway_observability_destinations: Vec::new(),
             cases_worker: None,
         };
         let rendered =

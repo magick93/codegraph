@@ -136,6 +136,20 @@ for both backends:
   pass-through and never showed the failure. Connection errors are also
   written with `console_warn!`, because deployed Workers install no tracing
   subscriber.
+- wire trace (issue #960): tokio-postgres reports an out-of-order reply only
+  as `unexpected message from server`. `HyperdriveStream` therefore records
+  the tag and length of every message it writes, drops and reads in a per-
+  connection `WireTrace`, a ring buffer of the last 64 events (runs such as
+  DataRows fold into one entry; no message bodies, so no SQL parameters or
+  row data). `DbClient::Direct`/`DbTx::Direct` carry the trace, and the first
+  client call, BEGIN/COMMIT/ROLLBACK, connect or connection-task failure whose
+  error is not a server `DbError` writes it with `console_error!`:
+  `... database prepare [select ...] failed: unexpected message from server;
+  wire trace (oldest first): 52 messages >P(18) >D(8) >S xC(S) >S <1 <t(6)
+  <T(6) <D*37 <Z(T)` (`>` sent, `x` dropped by the filter, `<` received,
+  `(..)` length or Close target / ReadyForQuery status). It is always on: the
+  cost is a few bytes of bookkeeping per message. `wrangler tail` shows it
+  for any worker; Workers Logs keeps it when `observability = true`.
 
 Transactions are explicit `BEGIN`/`COMMIT`/`ROLLBACK`, which keeps RLS session
 vars (`set_config('app.organization_id'/'app.user_id'/'app.current_api_key',
@@ -170,10 +184,15 @@ HMAC signatures and queue retry policy. Native mode keeps the tokio
 tests.
 
 **Observability** (opt-in, `observability = true`): generated wrangler.toml
-carries `[observability] enabled = true`, and a hand-rolled wasm tracing
-subscriber writes `tracing::info!/warn!/error!` to `console.log` (visible in
-`wrangler tail`/Workers Logs) plus a per-request console metric line. No
-hand-rolled OTLP.
+carries `[observability] enabled = true` and `[observability.traces] enabled =
+true` (Cloudflare's automatic per-invocation tracing: handler, fetch,
+bindings, service-binding hops), and a hand-rolled wasm tracing subscriber
+writes `tracing::info!/warn!/error!` to `console.log` (visible in `wrangler
+tail`/Workers Logs) plus a per-request console metric line.
+`observability_destinations = ["<name>", ...]` exports logs and traces over
+OpenTelemetry to destinations created in the Cloudflare dashboard (emitted as
+`destinations` under `[observability.logs]` and `[observability.traces]`; the
+gateway exports to every destination any domain names). No hand-rolled OTLP.
 
 ### A.5 Gateway
 
@@ -309,7 +328,8 @@ only meaningful under the workers topology.
 | `queue_binding` | string | `WEBHOOK_QUEUE` | Queue binding name |
 | `queue_max_retries` | int | `5` | Queue `max_retries` + `MAX_RETRIES` in the dispatcher |
 | `queue_max_concurrency` | int | — | Queue consumer `max_concurrency` (omitted when unset) |
-| `observability` | bool | `false` | Emit `[observability] enabled = true` + console tracing |
+| `observability` | bool | `false` | Emit `[observability] enabled = true` + `[observability.traces]` + console tracing |
+| `observability_destinations` | list[string] | — | Cloudflare OTel destinations for logs + traces (with `observability = true`) |
 
 Example:
 
@@ -401,6 +421,15 @@ pattern = "payroll.example.com/*"
 [observability]
 enabled = true
 head_sampling_rate = 1
+
+# when observability_destinations is set:
+[observability.logs]
+enabled = true
+destinations = [ "otel-collector" ]
+
+[observability.traces]
+enabled = true
+destinations = [ "otel-collector" ]   # only with observability_destinations
 
 # when cron_triggers / workflow timers / webhooks:
 [triggers]

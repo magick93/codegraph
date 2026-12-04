@@ -182,6 +182,7 @@ fn domain_config_with_postgres_schema(pg_schema: &str) -> DomainConfig {
             queue_max_retries: None,
             queue_max_concurrency: None,
             observability: None,
+            observability_destinations: None,
             custom_routes: false,
         },
     );

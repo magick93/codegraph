@@ -569,7 +569,8 @@ Top-level tables:
 | `queue_binding` | string | `"WEBHOOK_QUEUE"` | Queue binding name. |
 | `queue_max_retries` | int | `5` | Delivery attempts before endpoint auto-deactivation. |
 | `queue_max_concurrency` | int | unset | Queues consumer `max_concurrency`. |
-| `observability` | bool | `false` | Workers native observability (wrangler block, console panic hook, per-request metrics). |
+| `observability` | bool | `false` | Workers native observability (wrangler block with automatic traces, console panic hook, per-request metrics). |
+| `observability_destinations` | list[string] | unset | Cloudflare OpenTelemetry destinations the worker's logs and traces export to. |
 
 `[domains.<name>.entity_config.<Entity>]` options (`EntityConfig`):
 
