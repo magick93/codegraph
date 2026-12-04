@@ -21,6 +21,13 @@ use tokio_postgres::config::SslMode;
 use tokio_postgres::types::{BorrowToSql, ToSql};
 use tokio_postgres::{Error, Row, RowStream, Statement, ToStatement};
 
+#[cfg(target_arch = "wasm32")]
+use std::pin::Pin;
+#[cfg(target_arch = "wasm32")]
+use std::task::{Context, Poll};
+#[cfg(target_arch = "wasm32")]
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
 /// Errors raised while acquiring a cornucopia client or transaction.
 #[derive(Debug, thiserror::Error)]
 pub enum DbClientError {
@@ -245,15 +252,21 @@ impl ClientSource for HyperdriveClientSource {
             .connect(&self.params.host, self.params.port)
             .map_err(|e| DbClientError::Hyperdrive(e.to_string()))?;
 
+        // The socket is wrapped so that statement Close messages never reach
+        // Hyperdrive (issue #958): see `HyperdriveStream`.
         let config = self.params.to_config()?;
         let (client, connection) = config
-            .connect_raw(socket, worker::postgres_tls::PassthroughTls)
+            .connect_raw(HyperdriveStream::new(socket), HyperdriveTls)
             .await
             .map_err(|e| DbClientError::Hyperdrive(e.to_string()))?;
 
         // Drive the connection future to completion in the worker event loop.
         worker::wasm_bindgen_futures::spawn_local(async move {
             if let Err(e) = connection.await {
+                // Deployed Workers install no tracing subscriber, so also
+                // write to the console, where `wrangler tail` and Workers
+                // Logs can see it.
+                worker::console_warn!("{{ worker_name }} database connection closed: {}", e);
                 tracing::warn!(error = %e, "{{ worker_name }} database connection closed");
             }
         });
@@ -262,7 +275,7 @@ impl ClientSource for HyperdriveClientSource {
     }
 }
 
-// ── GenericClient impls (cornucopia query/repo compatibility) ──────────────
+{% include "scaffold/db_client/hyperdrive_stream.tera" %}// ── GenericClient impls (cornucopia query/repo compatibility) ──────────────
 
 impl GenericClient for DbClient {
     fn stmt_cache() -> bool {
