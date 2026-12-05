@@ -294,8 +294,8 @@ exposure = "http"           # internal (default) | http | event
     (B1). Complete `dsl` functions dispatch into the generated body;
     partial ones (any `todo!`/`TODO(#263)` in the emitted body) answer
     **501** naming the function and the gap; `manual` ones dispatch
-    through the `ManualImpls` provider and answer **501** until a provider
-    is registered on `AppState.{domain}_manual_impls`.
+    through the `ManualImpls` provider registered by the write-once
+    `functions/provide.rs` (`manual_impls()`).
   - `event` — **reserved** (issue #340).
 
 **Strict validation** (hard errors naming the offender): unknown function
@@ -308,8 +308,26 @@ resolve through the API plane: primitives stay builtin, codelists become
 **Split layout**: a domain carrying a non-default binding emits
 `functions/{mod,generated,manual}.rs` instead of the single
 `functions.rs` — `generated.rs` carries the transpiled bodies,
-`mod.rs` the `ManualImpls` trait (one sync+pure method per manual
-function), and `manual.rs` the write-once `DefaultManualImpls` stubs.
+`mod.rs` the `ManualImpls` trait (one method per manual function), and
+`manual.rs` the write-once `DefaultManualImpls` stubs.
+
+**Manual functions are async with data access (codegraph#671, breaking).**
+Each method is `async fn f(&self, ctx: &FunctionContext, ..) ->
+Result<T, String>`. `FunctionContext` carries the domain's persistence
+handle: `client_source` (cornucopia, workers topology) or `db`
+(SeaORM). A hand `manual.rs` written against the old sync signatures stops
+compiling and needs `async`, the `ctx` parameter and a `Result` return.
+
+**Feeding decisions.** When a `.ddd` op `invokes` a `.dmn` service, an
+input that matches no record or body field binds to the manual function
+of the same name. The function's own parameters bind by name from the
+record and body, so a Rune signature such as
+`func gross_earnings_12_months: inputs: worker_id string (1..1) as_of date
+(1..1) output: amount number (1..1)` lets a hand-written SQL aggregate
+feed history into a decision table. The handler awaits it before
+`decisions::apply`; a failure answers 422 `DECISION_INPUT_FAILED` naming
+the function. `crates/codegraph/tests/ddd_decisions_live_gate.rs` proves
+this against Postgres.
 **manual.rs is write-once**: the generator emits it only when absent, so
 hand edits survive regeneration; the trait is re-emitted every run, so a
 model change that alters a signature fails to compile in the hand file

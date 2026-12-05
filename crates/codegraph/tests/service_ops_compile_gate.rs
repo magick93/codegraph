@@ -1076,3 +1076,186 @@ async fn generated_app_with_case_executors_compiles() {
     codegraph::driver::check_generated_output(&app)
         .expect("the generated app with the case executor plane must compile");
 }
+
+/// Issue #671: a `save` op that `invokes` a `.dmn` decision service. The
+/// design imports `payroll.dmn`; the generated update arm evaluates the
+/// service over the loaded record (with the body laid over it) and merges
+/// its output into the patch. The leg pins the splice and the per-domain
+/// decisions module on disk, then builds the app and runs an example
+/// against it — compiling the app AND evaluating the embedded model
+/// through the real DecisionEngine.
+#[tokio::test]
+#[ignore = "slow: builds the generated app; needs the full dep stack"]
+async fn generated_app_with_design_decisions_compiles_and_evaluates() {
+    const PAYROLL_DMN: &str = r#"
+decision_model PayrollRules {
+    inputs {
+        total: int;
+    }
+    decisions {
+        decision note {
+            output string;
+            logic expression "if total > 1000 then \"large run\" else \"small run\""
+        }
+    }
+    requirements {
+        information {
+            note requires total;
+        }
+    }
+    services {
+        service NoteForTotal {
+            inputs { total }
+            outputs { note }
+            encapsulates { note }
+        }
+    }
+}
+"#;
+    let ddd = PAYROLL_DDD
+        .replacen(
+            "import \"pay_run.mox\";\n",
+            "import \"pay_run.mox\";\nimport \"payroll.dmn\";\n",
+            1,
+        )
+        .replacen(
+            "            archive => PayRunRepository.save;\n",
+            "            archive => PayRunRepository.save;\n            annotate => PayRunRepository.save invokes NoteForTotal;\n",
+            1,
+        );
+    assert!(
+        ddd.contains("invokes NoteForTotal"),
+        "the fixture op anchor moved"
+    );
+    let fixture = write_fixture_in("service_ops_decisions_gate", &ddd);
+    fs::write(
+        fixture.ddd.parent().unwrap().join("payroll.dmn"),
+        PAYROLL_DMN,
+    )
+    .unwrap();
+    let _engine = ingest(&fixture).await;
+
+    let out_dir = gate_tempdir();
+    let output = out_dir.path().join("app");
+    fs::create_dir_all(&output).unwrap();
+    let fixture_root = fixture.config.parent().unwrap().to_path_buf();
+    let profiles_path = write_profiles(&fixture_root);
+
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        schemas: None,
+        classifier: None,
+        config_path: &fixture.config,
+        output: &output,
+        extension_points_path: None,
+        integration_manifests: &[],
+        profile_name: "default",
+        variant: None,
+        profiles_config_path: Some(profiles_path),
+        no_post_gen: true,
+        template_dir: &[],
+        ifml_files: &[],
+        openapi_files: &[],
+        mox_files: std::slice::from_ref(&fixture.mox),
+        rosetta_files: &[],
+        ddd_files: std::slice::from_ref(&fixture.ddd),
+        evt_files: &[],
+        deploy_files: &[],
+        actor_files: &[],
+        ifml_framework: &[],
+        ifml_components: None,
+        ifml_design_system: None,
+        codegraph_rev: None,
+        check: false,
+        ux_rules: None,
+    })
+    .await
+    .expect("generation over the decisions fixture must succeed");
+
+    let handler = fs::read_to_string(output.join("src/api/payroll/pay_run_handler.rs")).unwrap();
+    let expected_call = concat!(
+        "        crate::domain::payroll::decisions::apply(\n",
+        "            &mut value,\n",
+        "            &decision_context,\n",
+        "            \"payroll.dmn\",\n",
+        "            \"NoteForTotal\",\n",
+        "            &[(\"total\", \"total\")],\n",
+        "            &[(\"note\", \"note\", \"note\")],\n",
+        "            true,\n",
+        "        )\n",
+    );
+    assert!(
+        handler.contains(expected_call),
+        "the annotate arm splices the decision call:\n{handler}"
+    );
+    let decisions_rs = output.join("src/domain/payroll/decisions.rs");
+    let module = fs::read_to_string(&decisions_rs).expect("the domain decisions module emits");
+    assert!(module.contains("pub const MODEL_KEYS: &[&str] = &[\"payroll.dmn\"];"));
+    assert!(
+        output
+            .join("src/domain/payroll/decisions/model_0.dmn.json")
+            .is_file()
+    );
+    let cargo_toml = fs::read_to_string(output.join("Cargo.toml")).unwrap();
+    assert!(
+        cargo_toml.contains("phero-backend-dmn = "),
+        "the app carries the decision engine"
+    );
+
+    // Evaluate through the embedded model: the same arguments the handler
+    // passes, over records on both sides of the rule's threshold. An example
+    // target (not a unit test) so only the app's own non-test build is in
+    // play.
+    let manifest = output.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let lib_name = text
+        .split("[lib]")
+        .nth(1)
+        .and_then(|lib| lib.lines().find(|line| line.starts_with("name = ")))
+        .and_then(|line| line.split('"').nth(1))
+        .expect("the app manifest names its lib")
+        .to_string();
+    fs::create_dir_all(output.join("examples")).unwrap();
+    fs::write(
+        output.join("examples/gate_eval.rs"),
+        format!(
+            r#"use {lib_name}::domain::payroll::decisions;
+
+fn note(total: i64) -> serde_json::Value {{
+    let mut patch = serde_json::json!({{}});
+    decisions::apply(
+        &mut patch,
+        &serde_json::json!({{"total": total}}),
+        "payroll.dmn",
+        "NoteForTotal",
+        &[("total", "total")],
+        &[("note", "note", "note")],
+        true,
+    )
+    .expect("the decision evaluates");
+    patch
+}}
+
+fn main() {{
+    decisions::validate().expect("every embedded model builds");
+    assert_eq!(note(5000), serde_json::json!({{"note": "large run"}}));
+    assert_eq!(note(10), serde_json::json!({{"note": "small run"}}));
+    println!("gate_eval: NoteForTotal evaluated through the embedded model");
+}}
+"#
+        ),
+    )
+    .unwrap();
+    if !text.contains("[workspace]") {
+        fs::write(&manifest, format!("{text}\n[workspace]\n")).unwrap();
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let status = std::process::Command::new(cargo)
+        .args(["run", "--example", "gate_eval", "--manifest-path"])
+        .arg(&manifest)
+        .status()
+        .expect("run the evaluation example over the generated app");
+    assert!(
+        status.success(),
+        "the generated app compiles and the embedded model evaluates"
+    );
+}

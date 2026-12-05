@@ -104,6 +104,7 @@ fn empty_scaffold_context(has_admin_cli: bool) -> ScaffoldContext {
     ScaffoldContext {
         has_cases: false,
         has_case_decisions: false,
+        has_ddd_decisions: false,
         app_name: "boot-app".into(),
         domains: vec![],
         grant_schemas: vec!["common".into(), "platform".into()],

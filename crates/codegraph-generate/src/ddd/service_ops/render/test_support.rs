@@ -58,6 +58,7 @@ pub(super) fn route(
         render_facts,
         execution_block: String::new(),
         publish_arg: None,
+        decision_calls: Vec::new(),
     }
 }
 

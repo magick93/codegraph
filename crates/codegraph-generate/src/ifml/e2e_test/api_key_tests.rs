@@ -35,6 +35,7 @@ async fn agent_mode_key_verdict_decides_the_action_legs() {
         render_facts: Default::default(),
         execution_block: String::new(),
         publish_arg: None,
+        decision_calls: Vec::new(),
     };
     let kinds = |legs: Vec<(ActionActKind, Option<(String, String)>)>| {
         legs.into_iter().map(|(k, _)| k).collect::<Vec<_>>()

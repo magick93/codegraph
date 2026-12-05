@@ -735,6 +735,7 @@ mod tests {
                 base: None,
                 source_path: "authored.ddd".to_string(),
                 errors: Vec::new(),
+                decision_models: Vec::new(),
             },
             modules: Vec::new(),
             designs,

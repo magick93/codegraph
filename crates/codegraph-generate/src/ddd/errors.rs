@@ -469,6 +469,7 @@ mod tests {
                 base: None,
                 source_path: "leave.ddd".to_string(),
                 errors: vec![error("LeaveClosed")],
+                decision_models: Vec::new(),
             },
             modules: vec![
                 module("requests", &["InsufficientBalance"]),

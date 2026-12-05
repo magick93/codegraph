@@ -161,7 +161,14 @@
 /// inputs hash covers the model files, not the codegraph rev, so a warm
 /// pre-#664 cache would serve every set as a plain list — cold re-ingest
 /// instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 25;
+///
+/// Bumped to 26 for the design decision plane (issue #671): a
+/// `:DddApplication` carries the `.dmn` models it imports
+/// (`decision_models_json`) and a service operation its resolved
+/// `decision_refs` (inside `operations_json`). A cached graph persisted by a
+/// pre-#671 binary serves neither, so every `invokes` would generate no
+/// decision call — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 26;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -676,7 +683,8 @@ const DDD_NODE_DDL: &[&str] = &[
             name STRING NOT NULL,
             base STRING,
             source_path STRING NOT NULL,
-            errors_json STRING NOT NULL
+            errors_json STRING NOT NULL,
+            decision_models_json STRING
         )",
     "CREATE NODE TYPE IF NOT EXISTS DddModule (
             application STRING NOT NULL,

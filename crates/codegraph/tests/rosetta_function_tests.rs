@@ -858,7 +858,9 @@ async fn function_binding_resolution_from_domains_toml() {
     let manual =
         read_split_file(dir.path(), "manual.rs").expect("manual.rs emitted for the bound fn");
     assert!(
-        manual.contains("fn order_score(&self, order: OrderType) -> f64"),
+        manual.contains(
+            "async fn order_score(&self, ctx: &FunctionContext, order: OrderType) -> Result<f64, String>"
+        ),
         "{manual}"
     );
     assert!(manual.contains("todo!"), "{manual}");
@@ -1230,7 +1232,11 @@ async fn http_exposed_functions_emit_routes_openapi_and_501_for_partial() {
 
     // Manual function dispatches through the AppState provider slot.
     assert!(api.contains("state.store_manual_impls.as_ref()"), "{api}");
-    assert!(api.contains("provider.hand_set(body.amount)"), "{api}");
+    assert!(
+        api.contains("provider.hand_set(&ctx, body.amount).await"),
+        "{api}"
+    );
+    assert!(api.contains("FunctionContext::from_state(&state)"), "{api}");
     assert!(api.contains("ManualImpls"), "{api}");
 
     // Route registration.
@@ -1275,7 +1281,9 @@ async fn http_exposed_functions_emit_routes_openapi_and_501_for_partial() {
     // The manual.rs stub signature agrees with the trait + handler.
     let manual = read_split_file(dir.path(), "manual.rs").expect("manual.rs");
     assert!(
-        manual.contains("fn hand_set(&self, amount: f64) -> f64"),
+        manual.contains(
+            "async fn hand_set(&self, ctx: &FunctionContext, amount: f64) -> Result<f64, String>"
+        ),
         "{manual}"
     );
 }
@@ -1337,7 +1345,15 @@ generators = ["functions", "scaffold"]
 
     let server =
         std::fs::read_to_string(dir.path().join("generated/src/server.rs")).expect("server.rs");
-    assert!(server.contains("store_manual_impls: None,"), "{server}");
+    // codegraph#671: the write-once `functions/provide.rs` fills the slot.
+    assert!(
+        server.contains(
+            "store_manual_impls: Some(crate::domain::store::functions::provide::manual_impls()),"
+        ),
+        "{server}"
+    );
+    let provide = read_split_file(dir.path(), "provide.rs").expect("provide.rs emitted");
+    assert!(provide.contains("pub fn manual_impls()"), "{provide}");
 }
 
 // ── Issue #450 slices: sql / external / event ───────────────────────────

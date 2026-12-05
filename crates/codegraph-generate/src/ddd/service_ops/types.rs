@@ -549,6 +549,12 @@ pub struct ServiceOpRoute {
     /// pre-rendered `execution_block` consumes it; never serialized.
     #[serde(skip)]
     pub publish_arg: Option<String>,
+    /// The op's `invokes` decision services (issue #671), resolved against
+    /// the stored `.dmn` models and the bound entity's fields. Generation-
+    /// time only: the update arm's [`Self::execution_block`] splices them.
+    /// Empty = the op invokes nothing (byte-identical arm).
+    #[serde(skip)]
+    pub decision_calls: Vec<crate::ddd::decisions::DecisionCall>,
 }
 
 /// The compact injected-scope guard facts the hurl contract's planner

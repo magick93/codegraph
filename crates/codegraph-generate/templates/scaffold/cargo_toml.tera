@@ -86,7 +86,11 @@ cedar-policy = "~4.15"{% if has_case_decisions %}
 # Case decision tasks (issue #875): the embedded `.dmn` models evaluate
 # through pherolang's DecisionEngine over the dsntk fork it pins.
 phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }{% endif %}{% endif %}
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }{% endif %}{% endif %}{% if has_ddd_decisions and not has_case_decisions %}
+# Design decisions (issue #671): the embedded `.dmn` models the service ops
+# invoke evaluate through pherolang's DecisionEngine over the dsntk fork it pins.
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }{% endif %}
 garde = { version = "0.23", features = ["derive", "regex"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }

@@ -136,6 +136,37 @@ pub fn owned_case_input_files(ddd: &Path, source: &str) -> Vec<PathBuf> {
     files
 }
 
+/// The `.dmn` decision models a `.ddd` design imports for its ops'
+/// `invokes` (issue #671), and each model's decision tables (resolved
+/// against the `.dmn` file's directory): graph-cache inputs, since an edited
+/// rule or table must invalidate a warm cache. One import level, the same
+/// limit as [`owned_case_input_files`]. A file that does not exist is
+/// skipped here; the ingest reports it.
+pub fn design_decision_input_files(ddd: &Path, source: &str) -> Vec<PathBuf> {
+    let dir = parent_dir(ddd);
+    let mut files: Vec<PathBuf> = Vec::new();
+    for import in crate::ingest::phero_imports::scan_imports(source) {
+        if !import.ends_with(".dmn") {
+            continue;
+        }
+        let resolved = dir.join(&import);
+        let Ok(dmn_source) = std::fs::read_to_string(&resolved) else {
+            continue;
+        };
+        let dmn_dir = parent_dir(&resolved).to_path_buf();
+        if !files.contains(&resolved) {
+            files.push(resolved);
+        }
+        for table in scan_dmn_tables(&dmn_source) {
+            let path = dmn_dir.join(table);
+            if path.is_file() && !files.contains(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
 /// The directory a file's relative imports resolve against.
 fn parent_dir(path: &Path) -> &Path {
     path.parent()
