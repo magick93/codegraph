@@ -1676,27 +1676,56 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
             description: None,
             dependencies: vec!["PayRunRepository".to_string()],
             decision_dependencies: Vec::new(),
-            operations: vec![codegraph_core::types::DddServiceOperation {
-                name: "approve".to_string(),
-                return_type: None,
-                return_multiplicity: None,
-                params: Vec::new(),
-                delegation_target: Some("PayRunRepository".to_string()),
-                delegation_operation: Some("delete".to_string()),
-                capabilities: vec!["ApprovePayRun".to_string()],
-                is_protected: false,
-                condition: None,
-                emits: Vec::new(),
-                invokes: Vec::new(),
-                decision_refs: Vec::new(),
-                throws: Vec::new(),
-                bodies: Default::default(),
-                body_receiver: None,
-                transition: None,
-                child_scope: None,
-                condition_paths: Vec::new(),
-                ordinal: 0,
-            }],
+            operations: vec![
+                // Issue #671: a `save` op invoking a decision service — the
+                // update arm splices `decisions::apply`.
+                codegraph_core::types::DddServiceOperation {
+                    name: "annotate".to_string(),
+                    return_type: None,
+                    return_multiplicity: None,
+                    params: Vec::new(),
+                    delegation_target: Some("PayRunRepository".to_string()),
+                    delegation_operation: Some("save".to_string()),
+                    capabilities: vec!["ApprovePayRun".to_string()],
+                    is_protected: false,
+                    condition: None,
+                    emits: Vec::new(),
+                    invokes: vec!["NoteForName".to_string()],
+                    decision_refs: vec![codegraph_core::types::DddDecisionRef {
+                        service: "NoteForName".to_string(),
+                        contract: Some("notes.dmn".to_string()),
+                        version: None,
+                    }],
+                    throws: Vec::new(),
+                    bodies: Default::default(),
+                    body_receiver: None,
+                    transition: None,
+                    child_scope: None,
+                    condition_paths: Vec::new(),
+                    ordinal: 1,
+                },
+                codegraph_core::types::DddServiceOperation {
+                    name: "approve".to_string(),
+                    return_type: None,
+                    return_multiplicity: None,
+                    params: Vec::new(),
+                    delegation_target: Some("PayRunRepository".to_string()),
+                    delegation_operation: Some("delete".to_string()),
+                    capabilities: vec!["ApprovePayRun".to_string()],
+                    is_protected: false,
+                    condition: None,
+                    emits: Vec::new(),
+                    invokes: Vec::new(),
+                    decision_refs: Vec::new(),
+                    throws: Vec::new(),
+                    bodies: Default::default(),
+                    body_receiver: None,
+                    transition: None,
+                    child_scope: None,
+                    condition_paths: Vec::new(),
+                    ordinal: 0,
+                },
+            ],
             ordinal: 0,
         },
         // WS4: the child service — save + delete delegations lower via
@@ -1757,6 +1786,55 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
     ]
 }
 
+/// The decision model the fixture's `annotate` op invokes (issue #671),
+/// compiled through the same host path the ingest uses: a `name` input, a
+/// `notes` output — both fields of the fixture entity.
+fn fixture_decision_model() -> codegraph_core::types::CaseDecisionModelNode {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("notes.dmn"),
+        r#"
+decision_model Notes {
+    inputs {
+        name: string;
+    }
+    decisions {
+        decision notes {
+            output string;
+            logic expression "\"run \" + name"
+        }
+    }
+    requirements {
+        information {
+            notes requires name;
+        }
+    }
+    services {
+        service NoteForName {
+            inputs { name }
+            outputs { notes }
+            encapsulates { notes }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let root = dir.path().join("fixture.ddd");
+    let decisions = codegraph::ingest::compiler_stack::gather_design_decisions(
+        &root.display().to_string(),
+        "import \"notes.dmn\";\n",
+        &[],
+    )
+    .expect("the fixture decision model compiles");
+    let decision = decisions.into_iter().next().unwrap();
+    codegraph_core::types::CaseDecisionModelNode {
+        key: decision.written,
+        model_json: decision.model.to_json().expect("the model serializes"),
+        tables: Vec::new(),
+    }
+}
+
 fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
     // The service-op plane (issue #590): one capability-gated delegation op
     // on the fixture entity. The worker handlers + routes must compile on
@@ -1769,7 +1847,10 @@ fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
             base: None,
             source_path: "fixture.ddd".to_string(),
             errors: Vec::new(),
-            decision_models: Vec::new(),
+            // Issue #671: the `.dmn` the `annotate` op invokes — its
+            // decision plane (`src/domain/compensation/decisions.rs` +
+            // `phero-backend-dmn`) compiles natively AND on wasm32.
+            decision_models: vec![fixture_decision_model()],
         },
         modules: Vec::new(),
         designs: vec![
@@ -2075,6 +2156,13 @@ fn assert_generated_surface(output_dir: &Path) {
     // tree (integration_dispatch, app_state, the command modules) plus the
     // gateway catalog surface.
     let worker_src = output_dir.join("workers").join(DOMAIN).join("src");
+    // Issue #671: the worker whose op invokes a `.dmn` carries the engine.
+    let worker_manifest =
+        fs::read_to_string(output_dir.join("workers").join(DOMAIN).join("Cargo.toml")).unwrap();
+    assert!(
+        worker_manifest.contains("phero-backend-dmn = "),
+        "the decision-invoking worker carries the DMN engine:\n{worker_manifest}"
+    );
     for required in [
         "integration_dispatch.rs",
         "app_state.rs",
@@ -2089,6 +2177,9 @@ fn assert_generated_surface(output_dir: &Path) {
         "domain/compensation/pay_run_line/command.rs",
         "domain/compensation/pay_run_line/cornucopia_repository_impl.rs",
         "domain/compensation/pay_run_line/dto_response.rs",
+        // Issue #671: the domain's embedded decision models.
+        "domain/compensation/decisions.rs",
+        "domain/compensation/decisions/model_0.dmn.json",
     ] {
         let path = worker_src.join(required);
         assert!(

@@ -598,6 +598,38 @@ pub async fn routes_for_entity(
                 let covered = covered_statuses(&execution);
                 let raise_responses =
                     throws_responses(&raises, &op.name, &service.name, &throws, &covered)?;
+                // Issue #671: the op's `invokes` decision services. Only the
+                // update (`save`) arm lowers them; any other kind refuses by
+                // name rather than drop a rule silently.
+                let decision_calls = crate::ddd::decisions::decision_calls_for(
+                    op,
+                    model,
+                    entity_title,
+                    &fields,
+                    body.dto_casing,
+                )?;
+                if !decision_calls.is_empty() && !matches!(execution, ExecutionKind::Update { .. })
+                {
+                    return Err(format!(
+                        "service op `{}.{}` invokes {} but lowers as a {} route; decision \
+                         invocation is supported on `save` (update) ops only (#671)",
+                        service.name,
+                        op.name,
+                        decision_calls
+                            .iter()
+                            .map(|call| format!("`{}`", call.service))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        execution_kind_label(&execution),
+                    ));
+                }
+                if !decision_calls.is_empty() && !record_load {
+                    return Err(format!(
+                        "service op `{}.{}` invokes a decision service, but `{entity_title}` \
+                         exposes no `read`, so the route loads no record to evaluate it over (#671)",
+                        service.name, op.name,
+                    ));
+                }
                 let mut route = ServiceOpRoute {
                     service: service.name.clone(),
                     op_name: op.name.clone(),
@@ -621,6 +653,7 @@ pub async fn routes_for_entity(
                     render_facts: render_facts.clone(),
                     execution_block: String::new(),
                     publish_arg: None,
+                    decision_calls,
                 };
                 // Issue #778: the pre-rendered execution body (seam/read/
                 // delete here; the remaining arms stay template-owned).
@@ -659,6 +692,20 @@ pub async fn routes_for_entity(
     .await?;
 
     Ok(routes)
+}
+
+/// A human label for an execution kind (the #671 refusal).
+fn execution_kind_label(execution: &ExecutionKind) -> &'static str {
+    match execution {
+        ExecutionKind::Delete => "delete",
+        ExecutionKind::Read => "read",
+        ExecutionKind::Update { .. } => "update",
+        ExecutionKind::Create { .. } => "create",
+        ExecutionKind::Body { .. } => "statement-body",
+        ExecutionKind::ChildOp { .. } => "child-op",
+        #[allow(unreachable_patterns)]
+        _ => "non-update",
+    }
 }
 
 // ── Injected-scope `when` guards (issue #663) ──────────────────────────
@@ -1971,6 +2018,7 @@ async fn child_op_routes(
                     render_facts: render_facts.clone(),
                     execution_block: String::new(),
                     publish_arg: None,
+                    decision_calls: Vec::new(),
                 };
                 // Issue #778: the pre-rendered execution body (a child op
                 // whose lowering is a seam/read/delete renders here too).

@@ -59,6 +59,11 @@ pub struct ScaffoldContext {
     /// `phero-ir`/`phero-backend-dmn` dependencies. Skipped when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub has_case_decisions: bool,
+    /// Whether a `.ddd` service op invokes a `.dmn` decision service (issue
+    /// #671) — gates the same dependencies outside the case block. Skipped
+    /// when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_ddd_decisions: bool,
     /// Whether any modeled function carries `exposure = "event"`
     /// (issue #450 slice D) — widens the server.rs drain spawn without
     /// the webhook CRUD surface. Skipped when false (byte-identity).
@@ -497,6 +502,7 @@ impl GlobalGenerator for ScaffoldGenerator {
         // `.cmmn` artifacts carry cases.
         let has_cases = crate::cases::graph_has_cases(db).await?;
         let has_case_decisions = has_cases && crate::cases::graph_has_case_decisions(db).await?;
+        let has_ddd_decisions = crate::ddd::decisions::graph_has_ddd_decisions(db).await;
 
         let ctx = ScaffoldContext {
             app_name: project.identity.app_name.clone(),
@@ -523,6 +529,7 @@ impl GlobalGenerator for ScaffoldGenerator {
             has_events,
             has_cases,
             has_case_decisions,
+            has_ddd_decisions,
             has_function_events,
             has_media,
             has_machine_guards,
@@ -948,6 +955,7 @@ mod tests {
             has_events: false,
             has_cases: false,
             has_case_decisions: false,
+            has_ddd_decisions: false,
             has_function_events: false,
             has_media: false,
             has_machine_guards: false,

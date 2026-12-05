@@ -1716,6 +1716,7 @@ entities = ["TaskType"]
             render_facts: Default::default(),
             execution_block: String::new(),
             publish_arg: None,
+            decision_calls: Vec::new(),
         };
         let legs = actions::child_action_legs(
             &route,
@@ -1848,6 +1849,7 @@ entities = ["TaskType"]
             render_facts: Default::default(),
             execution_block: String::new(),
             publish_arg: None,
+            decision_calls: Vec::new(),
         };
         let legs = actions::state_aware_legs(
             &[route],
@@ -1907,6 +1909,7 @@ entities = ["TaskType"]
             render_facts: Default::default(),
             execution_block: String::new(),
             publish_arg: None,
+            decision_calls: Vec::new(),
         };
         let legs = actions::child_action_legs(
             &route,

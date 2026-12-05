@@ -1,0 +1,562 @@
+//! Design decisions (issue #671): a `.ddd` service op that `invokes` a
+//! `.dmn` decision service evaluates it in the generated handler.
+//!
+//! The ingest compiles every `.dmn` a design imports (rule 17 resolves each
+//! op's `invokes` against it) and stores the compiled models on the
+//! application node; each op carries its resolved `decision_refs`. This
+//! module turns those into:
+//!
+//! - per domain, `src/domain/<domain>/decisions.rs` plus `decisions/` — the
+//!   models that domain's ops invoke, embedded through the same template and
+//!   `phero_backend_dmn::DecisionEngine` runtime the CMMN case plane uses
+//!   (issue #875), keyed by the `.dmn` path;
+//! - per op, the [`DecisionCall`]s its update arm splices in right after the
+//!   patch accumulator: the service is evaluated over the loaded record with
+//!   the request body laid over it, and its outputs merge into the patch, so
+//!   they ride the DTO decode, the design invariants and the save.
+//!
+//! The DMN ↔ entity mapping is by name (the convention #875 uses for case
+//! files): a DMN input or output matches the entity field of the same name,
+//! compared in snake_case. Every service input must match a field (a
+//! generation error otherwise); outputs with no field are dropped, but an
+//! invoke whose outputs all miss is an error — its result would be
+//! discarded. Only the update (`save`) arm lowers decisions; any other
+//! execution kind is a named generation error, never a silent skip.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+
+use codegraph_core::traits::GraphQuerier;
+use codegraph_core::types::{DddModelGraph, DddServiceOperation};
+use codegraph_naming::to_snake_case;
+
+use crate::DtoKeyCasing;
+use crate::ProjectConfig;
+use crate::ddd::service_ops::{FieldInfo, dto_wire_key};
+use crate::traits::GeneratedFile;
+
+/// One `invokes` entry of an op, resolved for rendering.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DecisionCall {
+    /// The `.dmn` path the design imports (the embedded model's key).
+    pub key: String,
+    /// The decision service name.
+    pub service: String,
+    /// `(DMN input name, wire key)` in service declaration order.
+    pub inputs: Vec<(String, String)>,
+    /// `(decision, output, wire key)` for every output with a field.
+    pub outputs: Vec<(String, String, String)>,
+    /// The service exposes exactly one decision (its value is returned
+    /// unwrapped).
+    pub sole_decision: bool,
+}
+
+fn field_for<'a>(fields: &'a HashMap<String, FieldInfo>, name: &str) -> Option<&'a FieldInfo> {
+    fields
+        .get(name)
+        .or_else(|| fields.get(&to_snake_case(name)))
+}
+
+/// Resolve an op's `decision_refs` against the stored models and the bound
+/// entity's fields. Empty when the op invokes nothing.
+pub(crate) fn decision_calls_for(
+    op: &DddServiceOperation,
+    model: &DddModelGraph,
+    entity: &str,
+    fields: &HashMap<String, FieldInfo>,
+    casing: DtoKeyCasing,
+) -> Result<Vec<DecisionCall>, String> {
+    let mut calls = Vec::new();
+    for reference in &op.decision_refs {
+        let service_name = &reference.service;
+        let Some(key) = reference.contract.as_deref() else {
+            return Err(format!(
+                "op `{}` invokes `{service_name}`, which resolved to no `.dmn` model — \
+                 import the `.dmn` that declares it in the design",
+                op.name
+            ));
+        };
+        let Some(node) = model
+            .application
+            .decision_models
+            .iter()
+            .find(|node| node.key == key)
+        else {
+            return Err(format!(
+                "op `{}` invokes `{service_name}`: the decision model `{key}` is not in the graph",
+                op.name
+            ));
+        };
+        let dmn = phero_ir::dmn::DmnModel::from_json(&node.model_json)
+            .map_err(|e| format!("decision model `{key}` is not a valid artifact: {e}"))?;
+        let Some(service) = dmn.services.iter().find(|s| &s.name == service_name) else {
+            return Err(format!(
+                "op `{}` invokes `{service_name}`, which `{key}` does not declare",
+                op.name
+            ));
+        };
+        let mut inputs = Vec::new();
+        for input in &service.inputs {
+            let Some(field) = field_for(fields, input) else {
+                return Err(format!(
+                    "op `{}` invokes `{service_name}` (`{key}`): its input `{input}` matches no \
+                     field of `{entity}` — DMN inputs bind to entity fields by name (#671)",
+                    op.name
+                ));
+            };
+            inputs.push((input.clone(), dto_wire_key(&field.rust_name, casing)));
+        }
+        let mut outputs = Vec::new();
+        for decision_name in &service.outputs {
+            let decision = dmn.decisions.iter().find(|d| &d.name == decision_name);
+            let names: Vec<String> = match decision {
+                Some(d) if d.outputs.len() > 1 => {
+                    d.outputs.iter().map(|o| o.name.clone()).collect()
+                }
+                // An unnamed `output T;` compiles to an empty name: the
+                // value is the decision's own.
+                Some(d) => vec![
+                    d.outputs
+                        .first()
+                        .map(|o| o.name.clone())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| decision_name.clone()),
+                ],
+                None => vec![decision_name.clone()],
+            };
+            let single = names.len() == 1;
+            for output in names {
+                // A single output may bind the decision's own name; a
+                // compound decision's members bind their own names only.
+                let field = field_for(fields, &output)
+                    .or_else(|| single.then(|| field_for(fields, decision_name)).flatten());
+                if let Some(field) = field {
+                    outputs.push((
+                        decision_name.clone(),
+                        output.clone(),
+                        dto_wire_key(&field.rust_name, casing),
+                    ));
+                }
+            }
+        }
+        if outputs.is_empty() {
+            return Err(format!(
+                "op `{}` invokes `{service_name}` (`{key}`): none of its outputs ({}) matches a \
+                 field of `{entity}`, so its result would be discarded (#671)",
+                op.name,
+                service.outputs.join(", ")
+            ));
+        }
+        calls.push(DecisionCall {
+            key: key.to_string(),
+            service: service_name.clone(),
+            inputs,
+            outputs,
+            sole_decision: service.outputs.len() == 1,
+        });
+    }
+    Ok(calls)
+}
+
+/// The update arm's decision splice: one `apply` per call, glued after the
+/// patch accumulator. Empty for an op that invokes nothing.
+pub(crate) fn render_decision_block(domain: &str, calls: &[DecisionCall]) -> String {
+    if calls.is_empty() {
+        return String::new();
+    }
+    let mut block = String::from(concat!(
+        "    // Design decisions (issue #671): each invoked `.dmn` service is\n",
+        "    // evaluated over the loaded record with the body laid over it; its\n",
+        "    // outputs join the patch (DTO decode, invariants and save follow).\n",
+        "    {\n",
+        "        let mut decision_context = serde_json::to_value(&response).unwrap_or_default();\n",
+        "        if let (Some(context), Some(patch)) = (decision_context.as_object_mut(), value.as_object()) {\n",
+        "            for (key, item) in patch {\n",
+        "                context.insert(key.clone(), item.clone());\n",
+        "            }\n",
+        "        }\n",
+    ));
+    for call in calls {
+        let inputs = call
+            .inputs
+            .iter()
+            .map(|(name, wire)| format!("({name:?}, {wire:?})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let outputs = call
+            .outputs
+            .iter()
+            .map(|(decision, output, wire)| format!("({decision:?}, {output:?}, {wire:?})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        block.push_str(&format!(
+            concat!(
+                "        crate::domain::{domain}::decisions::apply(\n",
+                "            &mut value,\n",
+                "            &decision_context,\n",
+                "            {key:?},\n",
+                "            {service:?},\n",
+                "            &[{inputs}],\n",
+                "            &[{outputs}],\n",
+                "            {sole},\n",
+                "        )\n",
+                "        .map_err(|message| AppError {{\n",
+                "            status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,\n",
+                "            code: \"DECISION_FAILED\",\n",
+                "            message,\n",
+                "            details: None,\n",
+                "            correlation_id: Some(correlation_id),\n",
+                "        }})?;\n",
+            ),
+            domain = domain,
+            key = call.key,
+            service = call.service,
+            inputs = inputs,
+            outputs = outputs,
+            sole = call.sole_decision,
+        ));
+    }
+    block.push_str("    }\n");
+    block
+}
+
+/// The `.dmn` keys the ops bound to `entity_titles` invoke, in graph order
+/// (model, service, op, `invokes` entry), de-duplicated.
+pub(crate) async fn domain_decision_keys(
+    db: &dyn GraphQuerier,
+    models: &[DddModelGraph],
+    entity_titles: &[String],
+    type_suffix: &str,
+) -> Vec<(String, codegraph_core::types::CaseDecisionModelNode)> {
+    let mut seen = BTreeSet::new();
+    let mut keys = Vec::new();
+    for model in models {
+        for service in &model.services {
+            for op in &service.operations {
+                if op.is_protected || op.decision_refs.is_empty() {
+                    continue;
+                }
+                let Some(bound) =
+                    crate::ddd::service_ops::bind_entity(model, op, db, type_suffix).await
+                else {
+                    continue;
+                };
+                if !entity_titles.contains(&bound) {
+                    continue;
+                }
+                for reference in &op.decision_refs {
+                    let Some(key) = reference.contract.as_deref() else {
+                        continue;
+                    };
+                    if !seen.insert(key.to_string()) {
+                        continue;
+                    }
+                    if let Some(node) = model
+                        .application
+                        .decision_models
+                        .iter()
+                        .find(|node| node.key == key)
+                    {
+                        keys.push((key.to_string(), node.clone()));
+                    }
+                }
+            }
+        }
+    }
+    keys
+}
+
+/// The domain's decisions module (`decisions.rs` + `decisions/`) under
+/// `module_dir` (`src/domain/<domain>/`). With no invoked model the stale
+/// module, if any, is removed and nothing is emitted.
+pub(crate) async fn domain_decision_files(
+    db: &dyn GraphQuerier,
+    entity_titles: &[String],
+    type_suffix: &str,
+    tera: &tera::Tera,
+    _project: &ProjectConfig,
+    module_dir: &Path,
+) -> crate::error::Result<Vec<GeneratedFile>> {
+    let models = db.get_ddd_models().await?;
+    let keyed = if models
+        .iter()
+        .any(|m| !m.application.decision_models.is_empty())
+    {
+        domain_decision_keys(db, &models, entity_titles, type_suffix).await
+    } else {
+        Vec::new()
+    };
+    let stale_dir = module_dir.join("decisions");
+    if stale_dir.is_dir() {
+        let _ = std::fs::remove_dir_all(&stale_dir);
+    }
+    if keyed.is_empty() {
+        let stale_file = module_dir.join("decisions.rs");
+        if stale_file.is_file() {
+            let _ = std::fs::remove_file(&stale_file);
+        }
+        return Ok(Vec::new());
+    }
+    let embedded: Vec<_> = keyed
+        .iter()
+        .enumerate()
+        .map(|(n, (_, node))| crate::cases::executor::embed_decision_model(node, n))
+        .collect();
+    let keys: Vec<String> = keyed.iter().map(|(key, _)| key.clone()).collect();
+    let files =
+        crate::cases::executor::render_decision_models(tera, &embedded, false, Some(&keys))?;
+    Ok(files
+        .into_iter()
+        .map(|file| GeneratedFile {
+            path: module_dir.join(&file.relative),
+            content: file.content,
+        })
+        .collect())
+}
+
+/// Whether any `.ddd` op of the graph invokes a decision service — the
+/// scaffold's `phero-ir`/`phero-backend-dmn` dependency gate.
+pub async fn graph_has_ddd_decisions(db: &dyn GraphQuerier) -> bool {
+    db.get_ddd_models().await.is_ok_and(|models| {
+        models.iter().any(|m| {
+            m.services
+                .iter()
+                .any(|s| s.operations.iter().any(|op| !op.decision_refs.is_empty()))
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codegraph_core::types::{CaseDecisionModelNode, DddDecisionRef};
+
+    /// `Tier` (compound: tier + discount) and `Flag` (single output) over
+    /// one `cents` input, behind two services.
+    fn model_json() -> String {
+        let prim = |p: &str| serde_json::json!({ "type": "primitive", "value": p });
+        serde_json::json!({
+            "formatVersion": phero_ir::dmn::DMN_MODEL_FORMAT_VERSION,
+            "name": "Pricing",
+            "inputs": [{ "name": "cents", "typeRef": prim("int") }],
+            "decisions": [
+                {
+                    "name": "Tier",
+                    "outputs": [
+                        { "name": "tier", "typeRef": prim("string") },
+                        { "name": "discount", "typeRef": prim("int") }
+                    ]
+                },
+                { "name": "Flag", "outputs": [{ "name": "Flag", "typeRef": prim("boolean") }] }
+            ],
+            "services": [
+                { "name": "PriceTier", "inputs": ["cents"], "outputs": ["Tier"] },
+                { "name": "Both", "inputs": ["cents"], "outputs": ["Tier", "Flag"] }
+            ]
+        })
+        .to_string()
+    }
+
+    fn graph() -> DddModelGraph {
+        DddModelGraph {
+            source_path: "shop.ddd".to_string(),
+            application: codegraph_core::types::DddApplicationNode {
+                name: "Shop".to_string(),
+                base: None,
+                source_path: "shop.ddd".to_string(),
+                errors: Vec::new(),
+                decision_models: vec![CaseDecisionModelNode {
+                    key: "rules/pricing.dmn".to_string(),
+                    model_json: model_json(),
+                    tables: Vec::new(),
+                }],
+            },
+            modules: Vec::new(),
+            designs: Vec::new(),
+            repositories: Vec::new(),
+            services: Vec::new(),
+            searches: Vec::new(),
+            dto_shapes: Vec::new(),
+        }
+    }
+
+    fn bare_op(decision_refs: Vec<DddDecisionRef>) -> DddServiceOperation {
+        DddServiceOperation {
+            name: "reprice".to_string(),
+            return_type: None,
+            return_multiplicity: None,
+            params: Vec::new(),
+            delegation_target: Some("ProductRepository".to_string()),
+            delegation_operation: Some("save".to_string()),
+            capabilities: Vec::new(),
+            is_protected: false,
+            condition: None,
+            emits: Vec::new(),
+            invokes: Vec::new(),
+            decision_refs,
+            throws: Vec::new(),
+            bodies: Default::default(),
+            body_receiver: None,
+            transition: None,
+            child_scope: None,
+            condition_paths: Vec::new(),
+            ordinal: 0,
+        }
+    }
+
+    fn op(service: &str, contract: Option<&str>) -> DddServiceOperation {
+        bare_op(vec![DddDecisionRef {
+            service: service.to_string(),
+            contract: contract.map(str::to_string),
+            version: None,
+        }])
+    }
+
+    fn fields(names: &[&str]) -> HashMap<String, FieldInfo> {
+        names
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_string(),
+                    FieldInfo {
+                        rust_name: to_snake_case(name),
+                        kind: crate::ddd::service_ops::FieldKind::String,
+                        optional: false,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_compound_decision_maps_each_output_to_its_field() {
+        let calls = decision_calls_for(
+            &op("PriceTier", Some("rules/pricing.dmn")),
+            &graph(),
+            "Product",
+            &fields(&["cents", "tier", "discount"]),
+            DtoKeyCasing::Snake,
+        )
+        .unwrap();
+        assert_eq!(
+            calls,
+            vec![DecisionCall {
+                key: "rules/pricing.dmn".to_string(),
+                service: "PriceTier".to_string(),
+                inputs: vec![("cents".to_string(), "cents".to_string())],
+                outputs: vec![
+                    ("Tier".into(), "tier".into(), "tier".into()),
+                    ("Tier".into(), "discount".into(), "discount".into()),
+                ],
+                sole_decision: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn camel_casing_and_unmatched_outputs() {
+        let calls = decision_calls_for(
+            &op("Both", Some("rules/pricing.dmn")),
+            &graph(),
+            "Product",
+            &fields(&["cents", "flag", "tier"]),
+            DtoKeyCasing::Camel,
+        )
+        .unwrap();
+        // `discount` has no field and is dropped; the single-output `Flag`
+        // binds its own name.
+        assert_eq!(
+            calls[0].outputs,
+            vec![
+                ("Tier".into(), "tier".into(), "tier".into()),
+                ("Flag".into(), "Flag".into(), "flag".into()),
+            ]
+        );
+        assert!(!calls[0].sole_decision);
+    }
+
+    #[test]
+    fn an_unmatched_input_is_a_named_error() {
+        let err = decision_calls_for(
+            &op("PriceTier", Some("rules/pricing.dmn")),
+            &graph(),
+            "Product",
+            &fields(&["tier"]),
+            DtoKeyCasing::Snake,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("input `cents`") && err.contains("Product"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn all_outputs_unmatched_is_a_named_error() {
+        let err = decision_calls_for(
+            &op("PriceTier", Some("rules/pricing.dmn")),
+            &graph(),
+            "Product",
+            &fields(&["cents"]),
+            DtoKeyCasing::Snake,
+        )
+        .unwrap_err();
+        assert!(err.contains("would be discarded"), "{err}");
+    }
+
+    #[test]
+    fn an_unresolved_contract_or_service_is_a_named_error() {
+        let err = decision_calls_for(
+            &op("PriceTier", None),
+            &graph(),
+            "Product",
+            &fields(&["cents", "tier"]),
+            DtoKeyCasing::Snake,
+        )
+        .unwrap_err();
+        assert!(err.contains("resolved to no `.dmn` model"), "{err}");
+        let err = decision_calls_for(
+            &op("Nope", Some("rules/pricing.dmn")),
+            &graph(),
+            "Product",
+            &fields(&["cents", "tier"]),
+            DtoKeyCasing::Snake,
+        )
+        .unwrap_err();
+        assert!(err.contains("does not declare"), "{err}");
+    }
+
+    #[test]
+    fn no_invokes_renders_nothing() {
+        assert_eq!(render_decision_block("shop", &[]), "");
+        let calls = decision_calls_for(
+            &bare_op(Vec::new()),
+            &graph(),
+            "Product",
+            &fields(&["cents"]),
+            DtoKeyCasing::Snake,
+        )
+        .unwrap();
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn the_block_calls_the_domain_module_and_maps_failure_to_422() {
+        let block = render_decision_block(
+            "shop",
+            &[DecisionCall {
+                key: "rules/pricing.dmn".into(),
+                service: "PriceTier".into(),
+                inputs: vec![("cents".into(), "cents".into())],
+                outputs: vec![("Tier".into(), "tier".into(), "tier".into())],
+                sole_decision: true,
+            }],
+        );
+        assert!(block.contains("crate::domain::shop::decisions::apply("));
+        assert!(block.contains("\"rules/pricing.dmn\","));
+        assert!(block.contains("&[(\"cents\", \"cents\")],"));
+        assert!(block.contains("&[(\"Tier\", \"tier\", \"tier\")],"));
+        assert!(block.contains("StatusCode::UNPROCESSABLE_ENTITY"));
+        assert!(block.contains("serde_json::to_value(&response)"));
+    }
+}

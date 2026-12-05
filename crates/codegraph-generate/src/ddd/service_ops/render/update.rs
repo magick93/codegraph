@@ -38,6 +38,12 @@ const UPDATE_IDEMPOTENT_READ: &str = concat!(
 /// handler attached a block) evaluate the candidate pre-write.
 pub(super) fn update_block(op: &ServiceOpRoute, state: Option<&ServiceOpState>) -> String {
     let mut block = String::from(UPDATE_HEAD);
+    // Issue #671: invoked decision services join the patch first, so the
+    // machine arm, the invariants and the DTO decode all see their outputs.
+    block.push_str(&crate::ddd::decisions::render_decision_block(
+        &op.render_facts.domain,
+        &op.decision_calls,
+    ));
 
     match state {
         Some(state) => {

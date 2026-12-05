@@ -255,6 +255,12 @@ pub struct WorkerDomain {
     /// placement. Gates the `events` module, the scheduled drain, and the
     /// typed-dispatch delete condition.
     pub has_events: bool,
+    /// Whether this domain's service ops invoke a `.dmn` decision service
+    /// (issue #671): gates the `phero-ir`/`phero-backend-dmn` dependencies
+    /// the generated `src/domain/<domain>/decisions.rs` evaluates through.
+    /// Set by the generator once the graph is read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_decisions: bool,
     /// Channel queues the event placement assigned to this worker beyond
     /// its own trigger queue (the extra dispatch-cycle drain targets, as
     /// channel names — `events_{name}` is derived at both ends).
@@ -541,6 +547,7 @@ pub fn build_worker_domains(
                 domain_types_path: String::new(),
                 hooks_api_path: String::new(),
                 has_events,
+                has_decisions: false,
                 extra_event_queues,
                 cf_event_producers: Vec::new(),
                 cf_event_consumers: Vec::new(),
@@ -762,7 +769,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             },
         );
 
-        let ctx = WorkerScaffoldContext {
+        let mut ctx = WorkerScaffoldContext {
             compatibility_date: config.workers.compatibility_date().to_string(),
             head_sampling_rate: config.workers.head_sampling_rate(),
             gateway_env_sections,
@@ -933,6 +940,29 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         }
 
         // ── Per-domain worker crates ─────────────────────────────────────
+        // Issue #671: a worker whose ops invoke a `.dmn` service carries the
+        // decision engine dependencies (read once; no model = no lookups).
+        let ddd_models = db.get_ddd_models().await.unwrap_or_default();
+        if ddd_models
+            .iter()
+            .any(|m| !m.application.decision_models.is_empty())
+        {
+            for domain in &mut ctx.domains {
+                let titles: Vec<String> = generation_order
+                    .iter()
+                    .filter(|entry| entry.domain == domain.name)
+                    .map(|entry| entry.schema_title.clone())
+                    .collect();
+                domain.has_decisions = !crate::ddd::decisions::domain_decision_keys(
+                    db,
+                    &ddd_models,
+                    &titles,
+                    &config.defaults.type_suffix,
+                )
+                .await
+                .is_empty();
+            }
+        }
         for domain in &ctx.domains {
             let base = workers_dir.join(&domain.name);
 

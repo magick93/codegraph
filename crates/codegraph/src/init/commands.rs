@@ -995,6 +995,40 @@ fn check_ddd_files(
                             }
                         }
                     }
+                    // Design decisions (issue #671): every `.dmn` the design
+                    // imports compiled and every `invokes` resolved (the
+                    // compile above refuses unknown services, E0250).
+                    if !compiled.design_decisions.is_empty() {
+                        let invoking: Vec<String> = model
+                            .modules
+                            .iter()
+                            .flat_map(|m| m.services.iter())
+                            .flat_map(|s| {
+                                s.operations
+                                    .iter()
+                                    .filter(|op| !op.decision_refs.is_empty())
+                                    .map(move |op| format!("{}.{}", s.name, op.name))
+                            })
+                            .collect();
+                        println!(
+                            "PASS ddd decisions — {} imports {} decision model(s) ({}); \
+                             {} op(s) invoke them{}",
+                            path.display(),
+                            compiled.design_decisions.len(),
+                            compiled
+                                .design_decisions
+                                .iter()
+                                .map(|d| d.written.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            invoking.len(),
+                            if invoking.is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {}", invoking.join(", "))
+                            }
+                        );
+                    }
                     // Repository names of the model (across modules) —
                     // the delegation leg of the graph-free binding
                     // predicate below (`bind_entity` accepts repository
@@ -1054,7 +1088,10 @@ fn check_ddd_files(
             Err(e) => {
                 hard += 1;
                 println!("FAIL ddd — {e}");
-                println!("     hint: check the .ddd file and its imported .mox domains");
+                println!(
+                    "     hint: check the .ddd file and its imported .mox domains and .dmn \
+                     decision models"
+                );
             }
         }
     }

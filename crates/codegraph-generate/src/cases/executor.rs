@@ -623,26 +623,7 @@ fn plan_decision(
         Some(index) => index,
         None => {
             keys.push(key.to_string());
-            let stem = format!("model_{}", models.len());
-            let mut seen = BTreeSet::new();
-            let tables = node
-                .tables
-                .iter()
-                .enumerate()
-                .filter(|(_, table)| seen.insert(table.path.clone()))
-                .map(|(n, table)| {
-                    (
-                        table.path.clone(),
-                        format!("{stem}_table_{n}.md"),
-                        table.content.clone(),
-                    )
-                })
-                .collect();
-            models.push(EmbeddedDecisionModel {
-                stem,
-                model_json: node.model_json.clone(),
-                tables,
-            });
+            models.push(embed_decision_model(node, models.len()));
             models.len() - 1
         }
     };
@@ -652,6 +633,34 @@ fn plan_decision(
         inputs: item.decision_inputs.clone(),
         outputs: item.decision_outputs.clone(),
     })
+}
+
+/// One graph decision model as the `n`th embedded model: stem `model_{n}`,
+/// its tables de-duplicated by path and renamed `{stem}_table_{i}.md`.
+pub fn embed_decision_model(
+    node: &codegraph_core::types::CaseDecisionModelNode,
+    n: usize,
+) -> EmbeddedDecisionModel {
+    let stem = format!("model_{n}");
+    let mut seen = BTreeSet::new();
+    let tables = node
+        .tables
+        .iter()
+        .enumerate()
+        .filter(|(_, table)| seen.insert(table.path.clone()))
+        .map(|(i, table)| {
+            (
+                table.path.clone(),
+                format!("{stem}_table_{i}.md"),
+                table.content.clone(),
+            )
+        })
+        .collect();
+    EmbeddedDecisionModel {
+        stem,
+        model_json: node.model_json.clone(),
+        tables,
+    }
 }
 
 /// The executor module's template.
@@ -681,6 +690,10 @@ struct DecisionsContext<'a> {
     /// The Cloudflare Workflows engine (issue #932): the clock is the
     /// caller's `now` (no system clock on wasm32, and a replay must agree).
     edge: bool,
+    /// The `.ddd` op plane (issue #671): the models are additionally keyed
+    /// by their `.dmn` path and the module carries the op-facing `apply`.
+    /// `None` renders the case module byte-identically.
+    design_keys: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -754,9 +767,21 @@ pub fn render_decision_files(
     plan: &CaseExecutorPlan,
     edge: bool,
 ) -> Result<Vec<ExecutorFile>, crate::error::Error> {
+    render_decision_models(tera, &plan.models, edge, None)
+}
+
+/// The embedded-decision module over an explicit model slice: the case
+/// plane passes its plan's models (`design_keys = None`); the `.ddd` op
+/// plane (issue #671) passes one domain's invoked models with their `.dmn`
+/// keys, index-aligned.
+pub fn render_decision_models(
+    tera: &tera::Tera,
+    models: &[EmbeddedDecisionModel],
+    edge: bool,
+    design_keys: Option<&[String]>,
+) -> Result<Vec<ExecutorFile>, crate::error::Error> {
     let context = DecisionsContext {
-        models: plan
-            .models
+        models: models
             .iter()
             .map(|model| DecisionModelContext {
                 stem: &model.stem,
@@ -768,12 +793,13 @@ pub fn render_decision_files(
             })
             .collect(),
         edge,
+        design_keys: design_keys.map(|keys| keys.iter().map(|key| format!("{key:?}")).collect()),
     };
     let mut files = vec![ExecutorFile {
         relative: "decisions.rs".to_string(),
         content: crate::output::render_template(tera, DECISIONS_TEMPLATE, &context)?,
     }];
-    for model in &plan.models {
+    for model in models {
         files.push(ExecutorFile {
             relative: format!("decisions/{}.dmn.json", model.stem),
             content: format!("{}\n", model.model_json),
