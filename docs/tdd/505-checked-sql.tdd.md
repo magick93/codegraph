@@ -1,8 +1,8 @@
 # TDD evidence report: DD10 checked SQL repository queries (pherolang#505)
 
-**Branch:** `claude/trusting-cray-qvqptw`. The pherolang half is on the same
-branch name in yestechgroup/pherolang. The `phero-*` pin points at that
-branch's head (`f6325e8`) and must be re-pinned to the merge commit.
+**Branch:** `claude/trusting-cray-qvqptw`. The pherolang half landed as
+yestechgroup/pherolang#507. The `phero-*` pin points at its squash-merge
+commit on `main` (`668f964`).
 
 **Issue:** yestechgroup/pherolang#505 asks for a SQL escape hatch for read
 models that the DD9 `where`/`sort`/`page` subset cannot express, such as
