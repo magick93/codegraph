@@ -205,6 +205,7 @@ fn model(shapes: Vec<DddDtoShapeNode>) -> DddModelGraph {
             base: Some("nz.example.library".to_string()),
             source_path: "design.ddd".to_string(),
             errors: Vec::new(),
+            decision_models: Vec::new(),
         },
         modules: vec![DddModuleNode {
             application: "Library".to_string(),
@@ -1432,6 +1433,7 @@ async fn walker_refuses_an_item_projection_read_over_an_entity_without_read() {
         delegation_operation: None,
         child_scope: None,
         invokes: Vec::new(),
+        decision_refs: Vec::new(),
         ordinal: 0,
     };
     let mut model = model(shapes);

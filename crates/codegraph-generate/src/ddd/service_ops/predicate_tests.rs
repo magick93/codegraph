@@ -25,6 +25,7 @@ fn create_op(
         delegation_operation: None,
         child_scope: None,
         invokes: Vec::new(),
+        decision_refs: Vec::new(),
         ordinal: 0,
     }
 }
@@ -53,6 +54,7 @@ fn predicate_model() -> codegraph_core::types::DddModelGraph {
             base: Some("nz.example.library".to_string()),
             source_path: "design.ddd".to_string(),
             errors: Vec::new(),
+            decision_models: Vec::new(),
         },
         modules: Vec::new(),
         designs: vec![codegraph_core::types::DddDesignNode {

@@ -123,7 +123,9 @@ fn collect_schema_dir_into(
 /// those invalidates the cache only when its importing file changes too.
 /// The one exception is a `.ddd` file's OWNED cases (CM1): every
 /// `case "<path>";` member's `.cmmn` source is an input, since cases reach
-/// the graph only through their owning design (issue #872 B1).
+/// the graph only through their owning design (issue #872 B1). Likewise
+/// every `.dmn` a `.ddd` imports for `invokes`, with its decision tables
+/// (issue #671).
 #[allow(clippy::too_many_arguments)]
 pub fn collect_run_inputs(
     schemas: Option<&Path>,
@@ -172,6 +174,11 @@ pub fn collect_run_inputs(
         let source = std::fs::read_to_string(ddd)?;
         for owned in crate::ingest::cmmn_ingest::owned_case_input_files(ddd, &source) {
             files.push(read_input_file(&owned)?);
+        }
+        // Design decisions (issue #671): the `.dmn` models the design
+        // imports for its ops' `invokes`, and their tables.
+        for decision in crate::ingest::cmmn_ingest::design_decision_input_files(ddd, &source) {
+            files.push(read_input_file(&decision)?);
         }
     }
     Ok(files)

@@ -62,10 +62,11 @@ pub use composition::{
 pub use condition::{ConditionKind, ConditionNode};
 pub use ddd::{
     DddAggregateBoundary, DddAggregateMembership, DddAggregateOrigin, DddApplicationNode,
-    DddChildRef, DddConditionPath, DddConditionScope, DddDesignFlags, DddDesignNode,
-    DddDocumentField, DddDtoMember, DddDtoShapeNode, DddErrorDecl, DddInvariant, DddModelGraph,
-    DddModuleNode, DddPagination, DddParam, DddRepositoryNode, DddRepositoryOperation,
-    DddSearchField, DddSearchNode, DddServiceNode, DddServiceOperation, DddTransitionRef,
+    DddChildRef, DddConditionPath, DddConditionScope, DddDecisionRef, DddDesignFlags,
+    DddDesignNode, DddDocumentField, DddDtoMember, DddDtoShapeNode, DddErrorDecl, DddInvariant,
+    DddModelGraph, DddModuleNode, DddPagination, DddParam, DddRepositoryNode,
+    DddRepositoryOperation, DddSearchField, DddSearchNode, DddServiceNode, DddServiceOperation,
+    DddTransitionRef,
 };
 pub use deploy::{
     DeployApplicationNode, DeployBindingNode, DeployComponentNode, DeployConnectionNode,

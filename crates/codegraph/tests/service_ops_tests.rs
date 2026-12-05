@@ -2623,6 +2623,7 @@ async fn unresolvable_throws_entry_fails_validation_naming_the_op() {
             base: None,
             source_path: "payroll.ddd".to_string(),
             errors: Vec::new(),
+            decision_models: Vec::new(),
         },
         modules: vec![codegraph_core::types::DddModuleNode {
             application: "Payroll".to_string(),
@@ -2656,6 +2657,7 @@ async fn unresolvable_throws_entry_fails_validation_naming_the_op() {
                 condition: None,
                 emits: Vec::new(),
                 invokes: Vec::new(),
+                decision_refs: Vec::new(),
                 throws: vec![serde_json::json!({
                     "name": "Bogus",
                     "scope": "module",

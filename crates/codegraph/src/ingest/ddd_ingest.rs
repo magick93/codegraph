@@ -47,6 +47,8 @@ pub struct DddIngestStats {
     /// Owned cases (CM1) lowered and ingested as the case plane (issue
     /// #872 B1).
     pub cases: usize,
+    /// `.dmn` decision models the designs import (issue #671).
+    pub decision_models: usize,
     /// Design class / search entity names that matched no ingested schema
     /// title (exact or +`type_suffix`); the node keeps `None` and the miss
     /// warns on stderr.
@@ -73,6 +75,10 @@ impl std::fmt::Display for DddIngestStats {
         // Only a design owning cases changes the stats line.
         if self.cases > 0 {
             write!(f, ", {} cases", self.cases)?;
+        }
+        // Issue #671: only a design importing decision models changes it.
+        if self.decision_models > 0 {
+            write!(f, ", {} decision models", self.decision_models)?;
         }
         Ok(())
     }
@@ -136,7 +142,7 @@ pub async fn ingest_ddd_files(
         // degrade on.
         let file_path = compiled.path.clone();
         let unresolved = std::cell::Cell::new(0usize);
-        let graph =
+        let mut graph =
             ddd_model_graph_from_phero(model, &file_path, &|name: &str| match resolve_with_suffix(
                 name,
                 type_suffix,
@@ -155,6 +161,11 @@ pub async fn ingest_ddd_files(
                 }
             });
         stats.unresolved_classes += unresolved.get();
+        // Issue #671: the decision models the design imports ride the
+        // application node, keyed as the compile keyed them (the
+        // `DecisionRef::contract` each resolved `invokes` names).
+        graph.application.decision_models = design_decision_nodes(&compiled.design_decisions)?;
+        stats.decision_models += graph.application.decision_models.len();
         stats.designs += graph.designs.len();
         stats.repositories += graph.repositories.len();
         stats.services += graph.services.len();
@@ -202,6 +213,10 @@ pub struct DddCompiled {
     /// model)` — the artifacts a generated decision-task executor embeds
     /// (issue #875).
     pub case_decisions: Vec<(String, phero_ir::dmn::DmnModel)>,
+    /// The `.dmn` decision models the design application itself imports
+    /// (issue #671), with their table markdown — what `invokes` resolves
+    /// against and what a generated service op's decision call embeds.
+    pub design_decisions: Vec<crate::ingest::compiler_stack::DesignDecision>,
     /// The compile result.
     pub compilation: phero_driver::DddCompilation,
 }
@@ -380,10 +395,30 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
     // declaring file — plus the owned cases and their compiled import
     // buckets. The driver is filesystem-free and refuses a declared machine
     // reference whose content was not provided.
-    let inputs = gathered.with_companions(
-        CompileInputs::from_domains(&domain_pairs).with_imports(imports),
-        &mut |resolved| std::fs::read_to_string(resolved).ok(),
-    );
+    // Decision models (issue #671): the root's and every fragment's
+    // `import "<path>.dmn"`, compiled, so rule 17 resolves each `invokes` /
+    // `inject decision` name and records its contract. Provided under the
+    // path as written (the compile's exact-match key). No `.dmn` import ⇒
+    // nothing provided ⇒ the historical, unvalidated compile.
+    let design_decisions = crate::ingest::compiler_stack::gather_design_decisions(
+        &ddd_path,
+        &source,
+        &gathered.fragments,
+    )
+    .map_err(|reason| Error::DddModel {
+        file: ddd_path.clone(),
+        reason,
+    })?;
+    let inputs = gathered
+        .with_companions(
+            CompileInputs::from_domains(&domain_pairs).with_imports(imports),
+            &mut |resolved| std::fs::read_to_string(resolved).ok(),
+        )
+        .with_decisions(
+            design_decisions
+                .iter()
+                .map(|d| (d.written.clone(), d.model.clone())),
+        );
     let compilation = compile_ddd_str(&ddd_path, &source, &inputs);
     Ok(DddCompiled {
         path: ddd_path,
@@ -392,8 +427,40 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
         sigil_sources,
         case_decisions: gathered.case_buckets.decisions.clone(),
         case_sources: gathered.cases,
+        design_decisions,
         compilation,
     })
+}
+
+/// The graph nodes of a design's imported decision models (issue #671):
+/// the compiled `DmnModel` JSON plus each table's markdown, keyed by the
+/// path as the design wrote it — the #875 artifact shape, so the case and
+/// design planes embed identically.
+fn design_decision_nodes(
+    decisions: &[crate::ingest::compiler_stack::DesignDecision],
+) -> Result<Vec<codegraph_core::types::CaseDecisionModelNode>> {
+    decisions
+        .iter()
+        .map(|d| {
+            Ok(codegraph_core::types::CaseDecisionModelNode {
+                key: d.written.clone(),
+                model_json: d.model.to_json().map_err(|e| Error::DddModel {
+                    file: d.key.clone(),
+                    reason: format!("decision model could not be serialized: {e}"),
+                })?,
+                tables: d
+                    .tables
+                    .iter()
+                    .map(
+                        |(path, content)| codegraph_core::types::CaseDecisionTableNode {
+                            path: path.clone(),
+                            content: content.clone(),
+                        },
+                    )
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 /// `true` when two paths name the same file: canonicalized where both
@@ -711,6 +778,9 @@ pub fn ddd_model_graph_from_phero(
             // vocabulary (phero-ir `DddModel.errors`, application scope),
             // visible to every module of the application.
             errors: model.errors.iter().map(error_decl_node).collect(),
+            // Issue #671: filled by the ingest from the gathered `.dmn`
+            // imports (the conversion sees only the compiled design).
+            decision_models: Vec::new(),
         },
         modules,
         designs,
@@ -767,6 +837,17 @@ fn service_operation_node(
         condition: op.condition.clone(),
         emits: op.emits.clone(),
         invokes: op.invokes.clone(),
+        // Issue #671: the resolved identity of each `invokes` name
+        // (index-aligned); `contract` is `None` on a loose compile.
+        decision_refs: op
+            .decision_refs
+            .iter()
+            .map(|r| codegraph_core::types::DddDecisionRef {
+                service: r.service.clone(),
+                contract: r.contract.clone(),
+                version: r.version.clone(),
+            })
+            .collect(),
         // DD7 vocabulary + pherolang#178 bodies (issue #662):
         // the `throws` set rides as phero-ir `ErrorRef` JSON and
         // the checked body payload stays opaque (canonical

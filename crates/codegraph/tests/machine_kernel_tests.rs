@@ -144,6 +144,7 @@ fn model_graph(designs: Vec<DddDesignNode>) -> DddModelGraph {
             base: Some("nz.example.payroll".to_string()),
             source_path: "model/payroll.ddd".to_string(),
             errors: Vec::new(),
+            decision_models: Vec::new(),
         },
         modules: vec![DddModuleNode {
             application: "Payroll".to_string(),
