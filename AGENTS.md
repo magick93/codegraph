@@ -328,7 +328,18 @@ errors non-fatally — a broken binding must never half-generate.
 - **Split layout**: a domain with a non-default binding emits
   `functions/{mod,generated,manual}.rs` instead of `functions.rs`
   (`ddd/functions.rs`): `generated.rs` = transpiled bodies, `mod.rs` =
-  the `ManualImpls` trait (sync+pure, one method per manual function),
+  the `ManualImpls` trait (one method per manual function), plus
+  `FunctionContext` (persistence handle: `client_source` on workers +
+  cornucopia, else `db: sea_orm::DatabaseConnection`). **Breaking
+  (codegraph#671):** methods are `async fn f(&self, ctx: &FunctionContext,
+  ..) -> Result<T, String>` (`#[async_trait]`), no longer sync+pure — hand
+  `manual.rs` files from before must add `async`, `ctx` and the `Result`.
+  Write-once `provide.rs` (`manual_impls()`) registers the provider; the
+  server and worker handlers call it (no more hard-coded `None`). An
+  invoked `.dmn` input that matches no record/body field binds to the
+  same-named manual function (its params bind by name), awaited before
+  `decisions::apply`; errors → 422 `DECISION_INPUT_FAILED`. The functions
+  plane is worker-routed. An all-manual domain emits no `generated.rs`.
   `manual.rs` = **write-once** `DefaultManualImpls` stubs (generator
   emits only when absent — hand edits survive regen; the trait re-emits,
   so signature drift fails to compile in the hand file). Layout

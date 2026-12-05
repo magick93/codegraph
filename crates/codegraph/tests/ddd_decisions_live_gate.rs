@@ -23,7 +23,6 @@
 //! ```
 
 #[path = "service_ops_fixture.rs"]
-#[allow(dead_code)]
 mod fixture;
 
 #[path = "gate_reset.rs"]
@@ -31,7 +30,6 @@ mod fixture;
 mod gate_reset;
 
 #[path = "test_framework/mod.rs"]
-#[allow(dead_code)]
 mod test_framework;
 
 use std::fs;
