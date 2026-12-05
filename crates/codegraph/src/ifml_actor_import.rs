@@ -334,6 +334,9 @@ fn import_actor_source(
     let imports = DomainImports {
         schemas: schema_imports,
         rune: sigil,
+        // ADR 0015 vocabularies: vendored snapshots + `model.lock`, read
+        // beside each `.mox` that declares a `vocabulary`.
+        vocab: phero_driver::workspace_imports::collect_vocab_imports(&domain_pairs),
     };
     let inputs = CompileInputs::from_domains(&domain_pairs).with_imports(imports);
     let compilation = compile_actors_str(raw, source, &inputs);

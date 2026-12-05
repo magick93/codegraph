@@ -58,7 +58,19 @@ tree-sitter-language = "0.1"
 # auto-lsp 0.6.2, and phero-driver brings 0.28.5 (which clears
 # RUSTSEC-2026-0308). A direct upgrade is still gated on the same auto-lsp
 # release as tree-sitter above (issue #423).
-# phero-* @ 4168a7a: Epic CM lands whole (9 commits past a0498bf8,
+# phero-* @ 668f964 (the pherolang#507 squash-merge on main, issue #505;
+# was the PR branch head f6325e8): DD10 checked SQL
+# repository queries — `Dto[] op(params) sql "<path>" capability X;`, the
+# verbatim PostgreSQL carried as `RepositoryOperation.sql`
+# (`phero_ir::ddd::SqlQuerySpec`: source, `:name` params, projection
+# columns, `readOnly`); `DDD_MODEL_FORMAT_VERSION` 3 → 4. Also carries the
+# eight commits past ff6dd74 (Phero Lang Studio ST1–ST8, the v0.5.0 prep),
+# whose one API move here is `DomainImports.vocab` (ADR 0015 vocabulary
+# snapshots, filled by `workspace_imports::collect_vocab_imports`).
+# codegraph consumes DD10 in `codegraph_generate::ddd::repository_sql`: the
+# schema-aware half of the check (polyglot-sql against the DDL contexts) and
+# the cornucopia emission.
+# Previous pin: phero-* @ 4168a7a: Epic CM lands whole (9 commits past a0498bf8,
 # 2026-11-30): CM1a/b — a `.ddd` application OWNS its `.cmmn` cases
 # (`case "<path>";` members, ADR 0014; `DddModel.modules[].cases`,
 # `gather_ddd_app_imports` returns `cases`/`case_buckets`/`case_errors`,
@@ -149,38 +161,38 @@ tree-sitter-language = "0.1"
 # stays on 69115a7 — upstream's own pin, so lockstep is a no-op.
 # Previous pin (for the history): phero-* @ 1fe0ca9 — the pherolang PR #174
 # dedup sweep; artifacts carried `rexVersion` with formatVersion 1.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
-phero-driver = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
+phero-driver = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
 # `phero-syntax` owns the compiler's PUBLIC word tables (`words::KEYWORDS`,
 # `words::MOX_CONTEXTUAL`) — `codegraph migrate` escapes emitted identifiers
 # from them instead of a hand-copied list (issue #668).
-phero-syntax = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
-phero-expr = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
-phero-ifml = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
+phero-syntax = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
+phero-expr = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
+phero-ifml = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
 # `phero-backend-common` owns the ONE structural-key corpus (`STRUCTURAL_KEYS`)
 # and its inverse `camel_case` — the snake_case-shadow detector in
 # `artifact_check_tests` binary-searches exactly that list (issue #674), so
 # the corpus is not hand-copied. Dependency closure is anyhow + serde_json only.
-phero-backend-common = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
+phero-backend-common = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
 # `phero-backend-cmmn` is the ONE reference lowering from the compiled
 # `phero_ir::cmmn::CmmnModel` (+ the domain model its case-file types resolve
 # against) to the cmmn-rs engine's `CaseDefinition` JSON. Issue #873 (epic
 # #872 C1) consumes it at ingest so the generated case runtime and the
 # compiler's own goldens share one lowering — never a second copy.
-phero-backend-cmmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
+phero-backend-cmmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
 # `phero-backend-dmn` (the dsntk-backed `DecisionEngine`) and
 # `phero-backend-cedar` (Cedar emission from actor models) join the pin set
 # for epic #872's later batches (B3 decision tasks, B5 case authorization);
 # no crate links them yet.
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
-phero-backend-cedar = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
+phero-backend-cedar = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
 # The Rune DSL (`.rosetta`) toolchain — issue #255. yestechgroup/sigil is
 # retired: the Rune model and resolver live in pherolang as `phero-rune-*`,
 # and the parse → lower → resolve front door is
 # `phero_driver::rune::compile_rune`. Depended on from `crates/codegraph`
 # ONLY (no Rune deps may leak into codegraph-generate / codegraph-core).
-phero-rune-model = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
-phero-rune-resolve = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ff6dd74f312107af523801e0122c7371e728360f" }
+phero-rune-model = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
+phero-rune-resolve = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
 # restingstate (XState-compatible statechart compiler/runtime) — issue #815,
 # Lane 1 of epic #812. `xstate-core` re-exports `xstate_ir` (the `Machine`
 # IR the pherolang artifact embeds as `machineIr`), the fail-closed

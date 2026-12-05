@@ -160,6 +160,7 @@ pub async fn ingest_ddd_files(
                     None
                 }
             });
+        annotate_sql_bind_types(&mut graph, compiled.compilation.domains_model.as_ref());
         stats.unresolved_classes += unresolved.get();
         // Issue #671: the decision models the design imports ride the
         // application node, keyed as the compile keyed them (the
@@ -388,6 +389,9 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
     let imports = DomainImports {
         schemas: schema_imports,
         rune: sigil,
+        // ADR 0015 vocabularies: vendored snapshots + `model.lock`, read
+        // beside each `.mox` that declares a `vocabulary`.
+        vocab: phero_driver::workspace_imports::collect_vocab_imports(&domain_pairs),
     };
     // Companions (pherolang#388/#459, issue #815 + CM1): every
     // `machine <field>: <Enum> from "<path>";` declaration's TypeScript
@@ -543,6 +547,44 @@ pub fn short_name(qualified: &str) -> &str {
 /// order. `title_resolver` receives the authored reference's short name
 /// ([`short_name`]) and returns the schema title, or `None` for a class
 /// not in the schema graph.
+/// Checked SQL read models (DD10, pherolang#505): record the Rust type each
+/// wraps-datatype parameter binds as, under `bindTypes` in the operation's
+/// `sql_json`, so generation needs no `.mox` model. The type comes from the
+/// same datatype lowering the column bridge and the `.evt` payloads use (a
+/// datatype typing a sole `id` feature binds `uuid::Uuid`, like its column).
+/// Operations without a `sql` clause, and parameters of any other type, are
+/// untouched.
+fn annotate_sql_bind_types(graph: &mut DddModelGraph, domains: Option<&phero_ir::Model>) {
+    let lowering = crate::ingest::evt_ingest::DatatypeLowering::from_domains(domains);
+    for repo in &mut graph.repositories {
+        for op in &mut repo.operations {
+            let Some(serde_json::Value::Object(sql)) = op.sql_json.as_mut() else {
+                continue;
+            };
+            let mut bind_types = serde_json::Map::new();
+            for param in &op.params {
+                let Ok(type_ref) =
+                    serde_json::from_value::<phero_ir::TypeRef>(param.type_json.clone())
+                else {
+                    continue;
+                };
+                if let Some(resolved) = lowering.resolve(&type_ref) {
+                    bind_types.insert(
+                        param.name.clone(),
+                        serde_json::Value::String(resolved.rust_type),
+                    );
+                }
+            }
+            if !bind_types.is_empty() {
+                sql.insert(
+                    "bindTypes".to_string(),
+                    serde_json::Value::Object(bind_types),
+                );
+            }
+        }
+    }
+}
+
 pub fn ddd_model_graph_from_phero(
     model: &phero_ir::ddd::DddModel,
     source_path: &str,
@@ -683,6 +725,7 @@ pub fn ddd_model_graph_from_phero(
                         // stays verbatim source text (typing is proven
                         // upstream) and generation lowers it.
                         query_json: opt_json(op.query.as_ref()),
+                        sql_json: opt_json(op.sql.as_ref()),
                         capabilities: op
                             .capabilities
                             .iter()

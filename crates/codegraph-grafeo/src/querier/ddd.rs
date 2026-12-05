@@ -265,7 +265,7 @@ impl GrafeoEngine {
              o.builtin AS builtin, o.return_type_json AS return_type_json, \
              o.return_multiplicity AS return_multiplicity, o.params_json AS params_json, \
              o.ordinal AS ordinal, o.is_protected AS is_protected, \
-             o.query_json AS query_json, o.capabilities_json AS capabilities_json",
+             o.query_json AS query_json, o.sql_json AS sql_json, o.capabilities_json AS capabilities_json",
         )?;
         let reader = RowReader::from_columns(&result.columns);
         let mut operations: HashMap<(String, String), Vec<DddRepositoryOperation>> = HashMap::new();
@@ -299,6 +299,10 @@ impl GrafeoEngine {
                     // no prop.
                     query_json: reader
                         .get_opt_string(row, "query_json")?
+                        .and_then(|s| serde_json::from_str(&s).ok()),
+                    // DD10 (pherolang#505); tolerant read for pre-DD10 graphs.
+                    sql_json: reader
+                        .get_opt_string(row, "sql_json")?
                         .and_then(|s| serde_json::from_str(&s).ok()),
                     capabilities: parse_json(reader.get_opt_string(row, "capabilities_json")?),
                 });

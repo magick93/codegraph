@@ -562,6 +562,7 @@ fn conversion_maps_module_major_order_and_every_payload() {
                     ordinal: 4,
                     is_protected: false,
                     query_json: None,
+                    sql_json: None,
                     capabilities: Vec::new(),
                 },
                 codegraph_core::types::DddRepositoryOperation {
@@ -586,6 +587,7 @@ fn conversion_maps_module_major_order_and_every_payload() {
                         "pagination": {"limit": 20, "max": 100, "cursor": false},
                         "readOnly": true,
                     })),
+                    sql_json: None,
                     capabilities: vec!["ReadBooks".to_string()],
                 },
             ],
@@ -805,6 +807,7 @@ fn phero_ir_builtin(
         ordinal,
         is_protected: false,
         query_json: None,
+        sql_json: None,
         capabilities: Vec::new(),
     }
 }

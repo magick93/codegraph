@@ -1235,6 +1235,12 @@ fn emit_adapter_design_finders(tree: &EntityTree, code: &mut CodeWriter) {
             }
             continue;
         }
+        if finder.kind == crate::ddd::design::FinderKind::Sql {
+            if let Some(plan) = &finder.sql {
+                super::cornucopia_repo_sql::emit_adapter_sql_query(tree, finder, plan, code);
+            }
+            continue;
+        }
         // Validate columns exactly like the SeaORM emitter so both
         // providers emit the same finder set (and stay consistent with the
         // shared trait).
@@ -1419,9 +1425,9 @@ fn emit_adapter_design_finder(
             code,
             "    /// Design built-in `findByExample`: `None` fields filter out."
         ),
-        // DD9 queries are emitted by their own path — this equality finder
-        // renderer never sees one.
-        crate::ddd::design::FinderKind::Query => {}
+        // DD9 queries and DD10 SQL read models are emitted by their own
+        // paths — this equality finder renderer never sees one.
+        crate::ddd::design::FinderKind::Query | crate::ddd::design::FinderKind::Sql => {}
     }
     wln!(code, "    async fn {}(", finder.method_name);
     wln!(code, "        &self,");

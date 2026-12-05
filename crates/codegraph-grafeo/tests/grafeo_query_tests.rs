@@ -1620,6 +1620,23 @@ fn book_machine_provenance_json() -> serde_json::Value {
     })
 }
 
+/// A built-in repository operation (`findById`, `save`, …): no signature,
+/// no query, no capability.
+fn builtin_repo_op(name: &str, ordinal: usize) -> DddRepositoryOperation {
+    DddRepositoryOperation {
+        name: name.to_string(),
+        builtin: Some(name.to_string()),
+        return_type: None,
+        return_multiplicity: None,
+        params: vec![],
+        ordinal,
+        is_protected: false,
+        query_json: None,
+        sql_json: None,
+        capabilities: Vec::new(),
+    }
+}
+
 fn ddd_fixture() -> DddModelGraph {
     let book_ref = serde_json::json!({
         "type": "class",
@@ -1783,54 +1800,10 @@ fn ddd_fixture() -> DddModelGraph {
                 name: "BookRepository".to_string(),
                 design_class: "Book".to_string(),
                 operations: vec![
-                    DddRepositoryOperation {
-                        name: "findById".to_string(),
-                        builtin: Some("findById".to_string()),
-                        return_type: None,
-                        return_multiplicity: None,
-                        params: vec![],
-                        ordinal: 0,
-
-                        is_protected: false,
-                        query_json: None,
-                        capabilities: Vec::new(),
-                    },
-                    DddRepositoryOperation {
-                        name: "findAll".to_string(),
-                        builtin: Some("findAll".to_string()),
-                        return_type: None,
-                        return_multiplicity: None,
-                        params: vec![],
-                        ordinal: 1,
-
-                        is_protected: false,
-                        query_json: None,
-                        capabilities: Vec::new(),
-                    },
-                    DddRepositoryOperation {
-                        name: "save".to_string(),
-                        builtin: Some("save".to_string()),
-                        return_type: None,
-                        return_multiplicity: None,
-                        params: vec![],
-                        ordinal: 2,
-
-                        is_protected: false,
-                        query_json: None,
-                        capabilities: Vec::new(),
-                    },
-                    DddRepositoryOperation {
-                        name: "delete".to_string(),
-                        builtin: Some("delete".to_string()),
-                        return_type: None,
-                        return_multiplicity: None,
-                        params: vec![],
-                        ordinal: 3,
-
-                        is_protected: false,
-                        query_json: None,
-                        capabilities: Vec::new(),
-                    },
+                    builtin_repo_op("findById", 0),
+                    builtin_repo_op("findAll", 1),
+                    builtin_repo_op("save", 2),
+                    builtin_repo_op("delete", 3),
                     DddRepositoryOperation {
                         name: "findByTitle".to_string(),
                         builtin: None,
@@ -1861,6 +1834,7 @@ fn ddd_fixture() -> DddModelGraph {
                             "pagination": {"limit": 10, "max": 50, "cursor": false},
                             "readOnly": true,
                         })),
+                        sql_json: None,
                         capabilities: vec!["ReadBooks".to_string()],
                     },
                 ],
@@ -1870,18 +1844,7 @@ fn ddd_fixture() -> DddModelGraph {
                 name: "LoanRepository".to_string(),
                 design_class: "Loan".to_string(),
                 operations: vec![
-                    DddRepositoryOperation {
-                        name: "save".to_string(),
-                        builtin: Some("save".to_string()),
-                        return_type: None,
-                        return_multiplicity: None,
-                        params: vec![],
-                        ordinal: 0,
-
-                        is_protected: false,
-                        query_json: None,
-                        capabilities: Vec::new(),
-                    },
+                    builtin_repo_op("save", 0),
                     DddRepositoryOperation {
                         name: "renewLoan".to_string(),
                         builtin: None,
@@ -1896,6 +1859,7 @@ fn ddd_fixture() -> DddModelGraph {
 
                         is_protected: false,
                         query_json: None,
+                        sql_json: None,
                         capabilities: Vec::new(),
                     },
                 ],

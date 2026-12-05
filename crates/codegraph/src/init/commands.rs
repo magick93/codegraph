@@ -618,6 +618,7 @@ fn check_mox_files(
         &phero_driver::DomainImports {
             schemas: schema_imports,
             rune: sigil,
+            vocab: phero_driver::workspace_imports::collect_vocab_imports(&sources),
         },
     );
     for (p, diagnostic) in &compilation.diagnostics {
@@ -1346,6 +1347,7 @@ fn check_extension_points(
                     // A missing sigil import is reported by check_mox_files.
                     rune: crate::ingest::phero_imports::rune_imports_for_mox(&sources)
                         .unwrap_or_default(),
+                    vocab: phero_driver::workspace_imports::collect_vocab_imports(&sources),
                 },
             );
             if let Some(model) = compilation.model {

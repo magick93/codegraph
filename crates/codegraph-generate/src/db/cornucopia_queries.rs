@@ -444,6 +444,18 @@ fn write_design_finder_queries(
     let hints = row_hints(row_cols, tree.append_only);
 
     for finder in &tree.design_finders {
+        // DD10 checked SQL read models (pherolang#505) render the authored
+        // statement, wrapped so the row type follows the DTO.
+        if finder.kind == crate::ddd::design::FinderKind::Sql {
+            if let Some(plan) = &finder.sql {
+                sql.push_str(&crate::ddd::repository_sql::render_cornucopia_query(
+                    plan,
+                    &design_finder_query_name(finder, entity_name),
+                    &finder.name,
+                ));
+            }
+            continue;
+        }
         // DD9 typed queries (issue #659) carry their own resolved plan and
         // render a parameterized predicate + ORDER BY + page window.
         if finder.kind == crate::ddd::design::FinderKind::Query {

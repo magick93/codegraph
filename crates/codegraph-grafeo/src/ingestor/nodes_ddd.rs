@@ -220,12 +220,15 @@ impl GrafeoEngine {
                 // `QuerySpec` JSON (opaque here — codegraph-core carries no
                 // phero-ir dependency), plus the resolved read capabilities.
                 let query_json = op.query_json.as_ref().map(json_string).transpose()?;
+                // DD10 (pherolang#505): the checked SQL read model, as
+                // phero-ir `SqlQuerySpec` JSON (opaque here too).
+                let sql_json = op.sql_json.as_ref().map(json_string).transpose()?;
                 let capabilities_json = json_string(&op.capabilities)?;
                 let gql = format!(
                     "INSERT (:DddRepositoryOperation {{ application: '{}', repository_name: '{}', \
                      name: '{}', builtin: {}, return_type_json: {}, \
                      return_multiplicity: {}, params_json: '{}', ordinal: {}, \
-                     is_protected: {}, query_json: {}, capabilities_json: '{}' }})",
+                     is_protected: {}, query_json: {}, sql_json: {}, capabilities_json: '{}' }})",
                     escape_gql(&repository.application),
                     escape_gql(&repository.name),
                     escape_gql(&op.name),
@@ -236,6 +239,7 @@ impl GrafeoEngine {
                     op.ordinal,
                     op.is_protected,
                     opt_str(&query_json),
+                    opt_str(&sql_json),
                     escape_gql(&capabilities_json),
                 );
                 session.execute(&gql).map_err(|e| {

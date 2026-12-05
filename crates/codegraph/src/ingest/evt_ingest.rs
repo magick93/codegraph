@@ -295,6 +295,8 @@ pub fn read_and_compile_evt(path: &Path) -> Result<EvtCompiled> {
     let imports = DomainImports {
         schemas: schema_imports,
         rune: sigil,
+        // ADR 0015 vocabularies beside each `.mox` that declares one.
+        vocab: phero_driver::workspace_imports::collect_vocab_imports(&domain_pairs),
     };
     let inputs = CompileInputs::from_domains(&domain_pairs).with_imports(imports);
     let compilation = compile_evt_str(&evt_path, &source, &inputs);

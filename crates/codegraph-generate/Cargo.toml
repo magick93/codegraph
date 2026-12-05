@@ -36,6 +36,11 @@ pathdiff = "0.2"
 walkdir = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 sqlglot-rust = "=0.11.4"
+# Checked SQL repository queries (pherolang#505, DD10): schema-aware
+# validation and projection typing of authored PostgreSQL against the
+# physical schema codegraph derives. Pinned exactly (pre-1.0, the same pin
+# pherolang uses); every call sits in `ddd::repository_sql`.
+polyglot-sql = { version = "=0.14.4", default-features = false, features = ["semantic", "generate", "dialect-postgresql"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -780,6 +780,7 @@ pub(crate) fn full_gather(mox: &MoxSources, cross: &UnionGather) -> UnionGather 
                 // Issue #608; a missing import is check_mox_files' failure.
                 rune: crate::ingest::phero_imports::rune_imports_for_mox(&mox.sources)
                     .unwrap_or_default(),
+                vocab: phero_driver::workspace_imports::collect_vocab_imports(&mox.sources),
             },
         );
         if let Some(model) = &compilation.model {

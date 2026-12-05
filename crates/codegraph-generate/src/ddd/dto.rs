@@ -410,6 +410,31 @@ async fn projection_imports_for(
                 name: shape.name.clone(),
             });
         }
+        // DD10 (pherolang#505): the DTO a checked SQL read model of this
+        // entity's repository returns is spelled beside `{Entity}Response`
+        // too, whatever its direction or source.
+        for repo in &model.repositories {
+            let leaf = crate::ddd::design::leaf_name(&repo.design_class);
+            if leaf != schema.title && leaf != config.defaults.strip_suffix(&schema.title) {
+                continue;
+            }
+            for op in repo.operations.iter().filter(|op| op.sql_json.is_some()) {
+                let Some(dto) = op
+                    .return_type
+                    .as_ref()
+                    .map(crate::ddd::signature::signature_type)
+                    .and_then(|slot| slot.dto_name().map(str::to_string))
+                else {
+                    continue;
+                };
+                if let Some(shape) = model.dto_shapes.iter().find(|s| s.name == dto) {
+                    out.push(ProjectionImport {
+                        module: codegraph_naming::to_snake_case(&shape.module),
+                        name: shape.name.clone(),
+                    });
+                }
+            }
+        }
     }
     out.sort_by(|a, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
     out.dedup_by(|a, b| a.module == b.module && a.name == b.name);
