@@ -1797,21 +1797,23 @@ fn fixture_decision_model() -> codegraph_core::types::CaseDecisionModelNode {
 decision_model Notes {
     inputs {
         name: string;
+        line_count: int;
     }
     decisions {
         decision notes {
             output string;
-            logic expression "\"run \" + name"
+            logic expression "if line_count > 1 then \"runs \" + name else \"run \" + name"
         }
     }
     requirements {
         information {
             notes requires name;
+            notes requires line_count;
         }
     }
     services {
         service NoteForName {
-            inputs { name }
+            inputs { name line_count }
             outputs { notes }
             encapsulates { notes }
         }
@@ -1909,6 +1911,10 @@ async fn build_worker_fixture() -> codegraph_core::mock::MockEngine {
     let ddd_graph = fixture_ddd_graph();
     use codegraph_core::traits::GraphIngestor;
     mock.ingest_ddd_model(&ddd_graph).await.unwrap();
+    // codegraph#671: `line_count` matches no PayRun field, so it binds to
+    // the same-named manual Rune function — async, reading through the
+    // worker's cornucopia `ClientSource` — which must compile on wasm32.
+    mock.ingest_function(&line_count_function()).await.unwrap();
     mock.ingest_actor_policy(&codegraph_core::types::ActorPolicyModel {
         actors: vec![codegraph_core::types::ActorNode {
             name: "Owner".to_string(),
@@ -1944,6 +1950,45 @@ async fn build_worker_fixture() -> codegraph_core::mock::MockEngine {
     mock
 }
 
+fn codegraph_files_containing(root: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut hits = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if fs::read_to_string(&path).is_ok_and(|t| t.contains(needle)) {
+                hits.push(path);
+            }
+        }
+    }
+    hits
+}
+
+fn line_count_function() -> codegraph_core::types::FunctionNode {
+    let input = |name: &str, ty: &str| codegraph_core::types::FunctionInput {
+        name: name.to_string(),
+        type_ref: ty.to_string(),
+        is_array: false,
+        is_optional: false,
+    };
+    codegraph_core::types::FunctionNode {
+        name: "LineCount".to_string(),
+        domain: Some(DOMAIN.to_string()),
+        definition: Some("lines on the pay run, read from the database".to_string()),
+        dispatch: None,
+        inputs: vec![input("name", "string")],
+        output: Some(input("count", "int")),
+        aliases: Vec::new(),
+        operations: Vec::new(),
+        post_conditions: Vec::new(),
+        extends: None,
+        transform_annotations: Vec::new(),
+        properties: serde_json::json!({ "origin": "rosetta" }),
+    }
+}
+
 fn worker_domain_config() -> codegraph_config::config::DomainConfig {
     codegraph_config::config::parse_domain_config_str(
         r#"
@@ -1964,6 +2009,10 @@ observability = true
 # for an entity with no config entry, so the root entry is load-bearing.
 [domains.compensation.entity_config.PayRunType]
 role = "root"
+
+# codegraph#671: the decision input provider (hand-owned body).
+[functions."LineCount"]
+implementation = "manual"
 
 [domains.compensation.entity_config.PayRunLineType]
 role = "child"
@@ -2103,6 +2152,7 @@ fn worker_build_plan() -> BuildPlan {
             "errors".to_string(),
             "router".to_string(),
             "links".to_string(),
+            "functions".to_string(),
         ],
         global_generators: vec![
             "worker_scaffold".to_string(),
@@ -2162,6 +2212,27 @@ fn assert_generated_surface(output_dir: &Path) {
     assert!(
         worker_manifest.contains("phero-backend-dmn = "),
         "the decision-invoking worker carries the DMN engine:\n{worker_manifest}"
+    );
+    // codegraph#671: the worker emits the functions plane and its decision
+    // op awaits the manual provider before `decisions::apply`.
+    let functions_mod = worker_src
+        .join("domain")
+        .join(DOMAIN)
+        .join("functions")
+        .join("mod.rs");
+    let functions_text = fs::read_to_string(&functions_mod)
+        .unwrap_or_else(|e| panic!("{} must exist: {e}", functions_mod.display()));
+    assert!(
+        functions_text.contains(
+            "async fn line_count(&self, ctx: &FunctionContext, name: String) -> Result<i64, String>"
+        ),
+        "{functions_text}"
+    );
+    let handlers =
+        codegraph_files_containing(&worker_src, "provider.line_count(&ctx, arg_0).await");
+    assert!(
+        !handlers.is_empty(),
+        "a worker handler awaits the line_count provider"
     );
     for required in [
         "integration_dispatch.rs",

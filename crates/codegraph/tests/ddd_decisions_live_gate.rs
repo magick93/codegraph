@@ -261,7 +261,10 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
             "            archive => PayRunRepository.save;\n            annotate => PayRunRepository.save invokes NoteForLines;\n",
             1,
         );
-    assert!(ddd.contains("invokes NoteForLines"), "the fixture op anchor moved");
+    assert!(
+        ddd.contains("invokes NoteForLines"),
+        "the fixture op anchor moved"
+    );
     let fx = fixture::write_fixture_in("ddd_decisions_live_gate", &ddd);
     let root = fx.config.parent().unwrap().to_path_buf();
     fs::write(root.join("payroll.dmn"), PAYROLL_DMN).unwrap();
@@ -304,7 +307,11 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
     .expect("generation over the decisions fixture must succeed");
     assert_emitted_surface(&output).expect("the emitted surface");
     // The hand implementation over the write-once stub.
-    fs::write(output.join("src/domain/payroll/functions/manual.rs"), MANUAL_RS).unwrap();
+    fs::write(
+        output.join("src/domain/payroll/functions/manual.rs"),
+        MANUAL_RS,
+    )
+    .unwrap();
 
     // 2. Scratch DB.
     let db = GateDb::create(base).await.expect("scratch database");
