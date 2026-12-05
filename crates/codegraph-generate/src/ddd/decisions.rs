@@ -158,6 +158,70 @@ pub(crate) fn decision_calls_for(
     Ok(calls)
 }
 
+/// An op's resolved decision calls, checked against its route shape
+/// ([`decision_calls_for`] then [`check_route`]) — the routes plane's one
+/// call.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn route_decision_calls(
+    op: &DddServiceOperation,
+    model: &DddModelGraph,
+    service: &str,
+    entity: &str,
+    fields: &HashMap<String, FieldInfo>,
+    casing: DtoKeyCasing,
+    execution: &crate::ddd::service_ops::ExecutionKind,
+    record_load: bool,
+) -> Result<Vec<DecisionCall>, String> {
+    let calls = decision_calls_for(op, model, entity, fields, casing)?;
+    check_route(service, &op.name, entity, &calls, execution, record_load)?;
+    Ok(calls)
+}
+
+/// The route-level refusals (issue #671): only the update (`save`) arm
+/// lowers decisions, and it needs the loaded record to evaluate over. Any
+/// other shape is refused by name rather than drop a rule silently.
+pub(crate) fn check_route(
+    service: &str,
+    op: &str,
+    entity: &str,
+    calls: &[DecisionCall],
+    execution: &crate::ddd::service_ops::ExecutionKind,
+    record_load: bool,
+) -> Result<(), String> {
+    use crate::ddd::service_ops::ExecutionKind;
+    if calls.is_empty() {
+        return Ok(());
+    }
+    let kind = match execution {
+        ExecutionKind::Update { .. } => None,
+        ExecutionKind::Delete => Some("delete"),
+        ExecutionKind::Read => Some("read"),
+        ExecutionKind::Create { .. } => Some("create"),
+        ExecutionKind::Body { .. } => Some("statement-body"),
+        ExecutionKind::ChildOp { .. } => Some("child-op"),
+        #[allow(unreachable_patterns)]
+        _ => Some("non-update"),
+    };
+    if let Some(kind) = kind {
+        return Err(format!(
+            "service op `{service}.{op}` invokes {} but lowers as a {kind} route; decision \
+             invocation is supported on `save` (update) ops only (#671)",
+            calls
+                .iter()
+                .map(|call| format!("`{}`", call.service))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ));
+    }
+    if !record_load {
+        return Err(format!(
+            "service op `{service}.{op}` invokes a decision service, but `{entity}` exposes no \
+             `read`, so the route loads no record to evaluate it over (#671)"
+        ));
+    }
+    Ok(())
+}
+
 /// The update arm's decision splice: one `apply` per call, glued after the
 /// patch accumulator. Empty for an op that invokes nothing.
 pub(crate) fn render_decision_block(domain: &str, calls: &[DecisionCall]) -> String {

@@ -7729,8 +7729,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `25` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v25.md`.
+  `26` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v26.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -7744,7 +7744,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 26` while the constant is 25), NOT derived from
+  (`formatVersion 27` while the constant is 26), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -7753,7 +7753,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881, #664 and the pherolang ff6dd74 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881, #664, the pherolang ff6dd74 and the #671 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -7785,7 +7785,10 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   24→25 the pherolang ff6dd74 pin: every Rune `expr_json` is the wire
   `RuneExpr` (adjacently tagged) instead of the retired `Expr::to_json`
   shape, plus the case listener table (`CaseNode.listeners`) and profile
-  `transports` (`DeployProfileNode.transports`) —
+  `transports` (`DeployProfileNode.transports`),
+  25→26 design decisions: the `.dmn` models a `.ddd` imports for its ops'
+  `invokes` (`decision_models_json` on the application node) and each op's
+  resolved `decision_refs` (#671) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -7794,7 +7797,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v25 / storage gen 3)` when the
+  (inputs hash …, N nodes; graph format v26 / storage gen 3)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.

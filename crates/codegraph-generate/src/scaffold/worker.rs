@@ -940,29 +940,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         }
 
         // ── Per-domain worker crates ─────────────────────────────────────
-        // Issue #671: a worker whose ops invoke a `.dmn` service carries the
-        // decision engine dependencies (read once; no model = no lookups).
-        let ddd_models = db.get_ddd_models().await.unwrap_or_default();
-        if ddd_models
-            .iter()
-            .any(|m| !m.application.decision_models.is_empty())
-        {
-            for domain in &mut ctx.domains {
-                let titles: Vec<String> = generation_order
-                    .iter()
-                    .filter(|entry| entry.domain == domain.name)
-                    .map(|entry| entry.schema_title.clone())
-                    .collect();
-                domain.has_decisions = !crate::ddd::decisions::domain_decision_keys(
-                    db,
-                    &ddd_models,
-                    &titles,
-                    &config.defaults.type_suffix,
-                )
-                .await
-                .is_empty();
-            }
-        }
+        mark_decision_domains(db, config, generation_order, &mut ctx.domains).await;
         for domain in &ctx.domains {
             let base = workers_dir.join(&domain.name);
 
@@ -2817,5 +2795,38 @@ custom_routes = true
             "the DOMAIN key wins (#702)"
         );
         assert_ne!(payroll.postgres_schema, "payroll_legacy");
+    }
+}
+
+/// Issue #671: set `has_decisions` on every worker domain whose service ops
+/// invoke a `.dmn` decision service — its crate carries the decision engine
+/// (the graph is read once; no decision model means no lookups).
+async fn mark_decision_domains(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    generation_order: &[GenerationEntry],
+    domains: &mut [WorkerDomain],
+) {
+    let ddd_models = db.get_ddd_models().await.unwrap_or_default();
+    if !ddd_models
+        .iter()
+        .any(|m| !m.application.decision_models.is_empty())
+    {
+        return;
+    }
+    for domain in domains {
+        let titles: Vec<String> = generation_order
+            .iter()
+            .filter(|entry| entry.domain == domain.name)
+            .map(|entry| entry.schema_title.clone())
+            .collect();
+        domain.has_decisions = !crate::ddd::decisions::domain_decision_keys(
+            db,
+            &ddd_models,
+            &titles,
+            &config.defaults.type_suffix,
+        )
+        .await
+        .is_empty();
     }
 }
