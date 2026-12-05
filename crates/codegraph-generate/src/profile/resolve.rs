@@ -99,7 +99,7 @@ pub struct ProfileMeta {
     #[serde(default)]
     pub domain_types_crate: Option<String>,
 
-    /// Override the generated hooks API crate module name ("" disables hooks, default: "hr_hooks_api").
+    /// The generated hooks API crate module name (unset or "" disables the hooks surface).
     #[serde(default)]
     pub hooks_api_crate: Option<String>,
 

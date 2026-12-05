@@ -181,6 +181,7 @@ mod tests {
             definition_json: json.into(),
             version: "0".into(),
             release: None,
+            label: None,
             case_def_json: String::new(),
             node_json: String::new(),
         }
@@ -234,6 +235,7 @@ mod tests {
         }}}"#;
         let version = |hash: &str, json: &str| DeployedVersion {
             release: None,
+            label: None,
             hash: hash.into(),
             definition_json: json.into(),
             node: serde_json::Value::Null,

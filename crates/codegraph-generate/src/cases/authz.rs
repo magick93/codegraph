@@ -442,6 +442,7 @@ mod tests {
                 requires: Some("Raise".into()),
                 discretionary: false,
             }],
+            start_roles: Vec::new(),
         }]
     }
 

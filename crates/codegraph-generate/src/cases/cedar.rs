@@ -110,6 +110,12 @@ pub struct RolePerformers {
     /// The bound actor and its `extends` descendants as Cedar types; EMPTY
     /// for a role binding no actor — performed by nobody (fail closed).
     pub types: Vec<String>,
+    /// The role binds the BASE actor of an `extends` ladder (one extending
+    /// nothing that others extend): every actor of the ladder performs it.
+    /// Such a role reads as "a person" (`newHire as Employee`) but
+    /// authorizes "anyone", so it never confers the right to start a case
+    /// and is reported (issue #970 §4).
+    pub self_service: bool,
 }
 
 /// One automated task the System principal may act on.
@@ -167,6 +173,47 @@ pub struct CaseCedarPlan {
 }
 
 impl CaseCedarPlan {
+    /// Whether `role` of `case` binds the base actor of a ladder
+    /// ([`RolePerformers::self_service`]).
+    pub fn is_self_service(&self, case: &str, role: &str) -> bool {
+        self.performers
+            .iter()
+            .any(|p| p.case == case && p.role == role && p.self_service)
+    }
+
+    /// One advisory line per self-service role that performs a plan item:
+    /// any actor of the ladder may act on it, not only the person the role
+    /// names (issue #970 §4 — an instance binding needs upstream grammar).
+    pub fn self_service_warnings(&self, specs: &[CaseSpec]) -> Vec<String> {
+        let mut out = Vec::new();
+        for spec in specs {
+            for role in &spec.roles {
+                if !self.is_self_service(&spec.name, &role.name) {
+                    continue;
+                }
+                let items: Vec<&str> = spec
+                    .items
+                    .iter()
+                    .filter(|item| item.performer.as_deref() == Some(role.name.as_str()))
+                    .map(|item| item.item.as_str())
+                    .collect();
+                if items.is_empty() {
+                    continue;
+                }
+                out.push(format!(
+                    "case '{}': role `{}` binds `{}`, the base of its actor ladder, so EVERY \
+                     actor may perform {} — not only the person the role names; the case has \
+                     no instance binding for the role yet",
+                    spec.name,
+                    role.name,
+                    role.actor.as_deref().unwrap_or_default(),
+                    items.join(", ")
+                ));
+            }
+        }
+        out
+    }
+
     /// The never_both partners of `capability`.
     pub fn partners(&self, capability: &str) -> Vec<String> {
         let mut partners: Vec<String> = Vec::new();
@@ -361,6 +408,14 @@ pub async fn case_cedar_plan_for(
                 case: spec.name.clone(),
                 role: role.name.clone(),
                 bound: role.actor.is_some(),
+                self_service: role.actor.as_ref().is_some_and(|bound| {
+                    actors
+                        .iter()
+                        .any(|actor| actor.name == *bound && actor.extends.is_none())
+                        && actors
+                            .iter()
+                            .any(|actor| actor.extends.as_deref() == Some(bound.as_str()))
+                }),
                 types: role
                     .actor
                     .as_ref()
@@ -567,13 +622,39 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
         out.push(format!("// case {}", comment(&spec.name)));
         let case_uid = uid("Cases::Case", &spec.name);
         let start_required: Vec<String> = spec.requires.iter().cloned().collect();
-        push_permits(
-            &mut out,
-            &[None],
-            &["start_case"],
-            &case_uid,
-            &start_required,
-        );
+        if spec.requires.is_some() || spec.roles.is_empty() {
+            // An explicit start capability (or a role-less, open case).
+            push_permits(
+                &mut out,
+                &[None],
+                &["start_case"],
+                &case_uid,
+                &start_required,
+            );
+        } else {
+            // Issue #970 §4: absent a start capability, the case is started
+            // by the roles its first stage's human work is for — never by a
+            // self-service role (performed by every actor of the ladder).
+            let mut scopes: Vec<Option<String>> = Vec::new();
+            for role in &spec.start_roles {
+                if plan.is_self_service(&spec.name, role) {
+                    continue;
+                }
+                for scope in role_scopes(plan, &spec.name, role) {
+                    if !scopes.contains(&scope) {
+                        scopes.push(scope);
+                    }
+                }
+            }
+            if scopes.is_empty() {
+                out.push(format!(
+                    "// no human start for case {}: no organisational role performs its first \
+                     stage (declare `requires` to grant one)",
+                    comment(&spec.name)
+                ));
+            }
+            push_permits(&mut out, &scopes, &["start_case"], &case_uid, &[]);
+        }
         if let Some(capability) = &spec.requires {
             push_static_sod(&mut out, plan, capability, &["start_case"], &case_uid);
         }
@@ -586,7 +667,19 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
                     let scopes = role_scopes(plan, &spec.name, role);
                     push_permits(&mut out, &scopes, &ITEM_VERBS, &item_uid, &required);
                 }
-                None => push_participation(&mut out, plan, spec, &ITEM_VERBS, &item_uid, &required),
+                // Planning is granted only on a discretionary item (issue
+                // #970 §4): participation never plans a stage or task.
+                None if item.discretionary => {
+                    push_participation(&mut out, plan, spec, &ITEM_VERBS, &item_uid, &required)
+                }
+                None => push_participation(
+                    &mut out,
+                    plan,
+                    spec,
+                    &ITEM_VERBS[..ITEM_VERBS.len() - 1],
+                    &item_uid,
+                    &required,
+                ),
             }
             if let Some(capability) = &item.requires {
                 push_static_sod(&mut out, plan, capability, &ITEM_VERBS, &item_uid);
@@ -752,6 +845,7 @@ mod tests {
                 role: "clerk".into(),
                 bound: true,
                 types: vec!["Desk::Agent".into(), "Desk::Lead".into()],
+                self_service: false,
             }],
             never_both: vec![vec!["Raise".into(), "Approve".into()]],
             system_tasks: vec![
@@ -799,6 +893,7 @@ mod tests {
                 item("Approve", Some("clerk"), Some("Approve")),
                 item("Note", None, None),
             ],
+            start_roles: vec!["clerk".into()],
         }]
     }
 
@@ -827,6 +922,56 @@ mod tests {
              Cases::Action::\"activate\", Cases::Action::\"plan\"], resource == \
              Cases::Item::\"Desk/Note\");"
         ));
+    }
+
+    #[test]
+    fn start_case_without_a_capability_is_for_first_stage_performers() {
+        let mut specs = specs();
+        specs[0].requires = None;
+        let text = case_action_policies(&plan(), &specs);
+        assert!(text.contains(
+            "permit(principal is Desk::Agent, action == Cases::Action::\"start_case\", \
+             resource == Cases::Case::\"Desk\");"
+        ));
+        assert!(
+            !text.contains(
+                "permit(principal, action == Cases::Action::\"start_case\", \
+                 resource == Cases::Case::\"Desk\");"
+            ),
+            "no unconditional start: {text}"
+        );
+        // A self-service role never confers the start.
+        let mut plan = plan();
+        plan.performers[0].self_service = true;
+        let text = case_action_policies(&plan, &specs);
+        assert!(
+            !text.contains("action == Cases::Action::\"start_case\""),
+            "{text}"
+        );
+        assert!(text.contains("// no human start for case Desk"));
+        assert_eq!(plan.self_service_warnings(&specs).len(), 1);
+    }
+
+    #[test]
+    fn participation_never_plans_a_non_discretionary_item() {
+        let text = case_action_policies(&plan(), &specs());
+        let note: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("Cases::Item::\"Desk/Note\""))
+            .collect();
+        assert!(!note.is_empty());
+        assert!(
+            note.iter().all(|line| !line.contains("\"plan\"")),
+            "{note:?}"
+        );
+        let mut specs = specs();
+        specs[0].items[1].discretionary = true;
+        let text = case_action_policies(&plan(), &specs);
+        assert!(
+            text.lines().any(
+                |line| line.contains("Cases::Item::\"Desk/Note\"") && line.contains("\"plan\"")
+            )
+        );
     }
 
     #[test]

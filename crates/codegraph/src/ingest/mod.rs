@@ -1,6 +1,7 @@
 pub mod api_ingest;
 pub mod async_ingest;
 pub mod atproto_projection;
+pub mod case_enum_literals;
 pub mod chart_ingest;
 pub mod cmmn_ingest;
 pub mod compiler_stack;

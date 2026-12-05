@@ -1,0 +1,12 @@
+{
+  "name": "case-compile-spike",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workflows": [
+    { "name": "spike-exit-race", "binding": "EXIT_RACE", "class_name": "ExitRace" },
+    { "name": "spike-fifo", "binding": "FIFO", "class_name": "Fifo" },
+    { "name": "spike-never-opened", "binding": "NEVER_OPENED", "class_name": "NeverOpened" },
+    { "name": "spike-onboarding", "binding": "ONBOARDING", "class_name": "OnboardingCompiled" }
+  ]
+}

@@ -85,6 +85,14 @@ pub struct LockedVersion {
     /// The `version "X.Y.Z"` the case declared, as written.
     #[serde(default)]
     pub version: Option<String>,
+    /// The readable deployed name of this version (`v3`, issue #970 §3):
+    /// assigned once, when the version first enters the lock, as the case's
+    /// next ordinal — the Workflow class, binding and deployed Workflow name
+    /// derive from it. `None` on entries locked before readable names: they
+    /// keep their hash-suffixed names, so a running instance is never
+    /// orphaned by a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// FNV-1a 64-bit hex of [`Self::definition`] — the `definition_version`
     /// an instance records.
     pub hash: String,
@@ -118,6 +126,8 @@ pub fn entry_checksum(
 pub struct DeployedVersion {
     /// The declared release (`version "X.Y.Z"`), when the case declares one.
     pub release: Option<String>,
+    /// The readable deployed name ([`LockedVersion::name`]).
+    pub label: Option<String>,
     /// The definition hash (the pinned `definition_version`).
     pub hash: String,
     /// The engine definition JSON.
@@ -183,6 +193,7 @@ impl VersionPlan {
                     name: entry.name.clone(),
                     versions: vec![DeployedVersion {
                         release: entry.release.clone(),
+                        label: entry.label.clone(),
                         hash: entry.version.clone(),
                         definition_json: entry.definition_json.clone(),
                         node: serde_json::from_str(&entry.node_json)
@@ -259,7 +270,9 @@ pub fn deployed_entries(plan: &VersionPlan, current: &[CaseEntry]) -> Vec<CaseEn
         };
         for version in &case.versions {
             if version.hash == latest.version {
-                entries.push(latest.clone());
+                let mut current = latest.clone();
+                current.label = version.label.clone();
+                entries.push(current);
                 continue;
             }
             entries.push(CaseEntry {
@@ -268,6 +281,7 @@ pub fn deployed_entries(plan: &VersionPlan, current: &[CaseEntry]) -> Vec<CaseEn
                 definition_json: version.definition_json.clone(),
                 version: version.hash.clone(),
                 release: version.release.clone(),
+                label: version.label.clone(),
                 case_def_json: String::new(),
                 node_json: if version.node.is_null() {
                     String::new()
@@ -409,8 +423,9 @@ pub fn plan_versions(
         };
         let node: serde_json::Value =
             serde_json::from_str(&entry.node_json).unwrap_or(serde_json::Value::Null);
-        let current = LockedVersion {
+        let mut current = LockedVersion {
             version: entry.release.clone(),
+            name: None,
             hash: entry.version.clone(),
             checksum: entry_checksum(&entry.definition_json, &current_def, &node),
             case_def: current_def,
@@ -420,11 +435,22 @@ pub fn plan_versions(
         let reverted = versions
             .iter()
             .position(|version| version.hash == current.hash);
+        // A version entering the lock takes the case's next ordinal as its
+        // readable name; the lock only ever grows per case, so the ordinal
+        // is unique and stable (issue #970 §3).
+        let next_name = format!("v{}", versions.len() + 1);
         match versions.last_mut() {
-            None => versions.push(current),
+            None => {
+                current.name = Some(next_name);
+                versions.push(current);
+            }
             // The engine definition is unchanged: running instances are
-            // unaffected. The release label / IR refresh in place.
-            Some(last) if last.hash == current.hash => *last = current,
+            // unaffected. The release label / IR refresh in place; the
+            // deployed name never changes.
+            Some(last) if last.hash == current.hash => {
+                current.name = last.name.take();
+                *last = current;
+            }
             // A REVERT to a definition the lock already holds: no new entry
             // (the lock never churns per deployed hash); that entry becomes
             // the latest again — its own engine, its own pins.
@@ -447,7 +473,10 @@ pub fn plan_versions(
             Some(last) => {
                 let previous = last.clone();
                 match classify_change(&entry.name, &previous, &current, declared) {
-                    Ok(()) => versions.push(current),
+                    Ok(()) => {
+                        current.name = Some(next_name);
+                        versions.push(current);
+                    }
                     Err(refusal) => {
                         plan.refusals.push(refusal);
                         continue;
@@ -526,6 +555,7 @@ pub fn plan_versions(
                 .iter()
                 .map(|version| DeployedVersion {
                     release: version.version.clone(),
+                    label: version.name.clone(),
                     hash: version.hash.clone(),
                     definition_json: version.definition.clone(),
                     node: version.node.clone(),
@@ -765,6 +795,7 @@ mod tests {
             definition_json: definition.to_string(),
             version: codegraph_core::types::fnv1a64_hex(definition.as_bytes()),
             release: version.map(str::to_string),
+            label: None,
             case_def_json: def(version, items).to_string(),
             node_json: serde_json::json!({ "name": "Desk", "v": definition }).to_string(),
         }
