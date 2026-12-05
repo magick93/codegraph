@@ -422,7 +422,10 @@ impl DomainGenerator for FunctionsGenerator {
                 &sql_plans,
                 &external,
                 project,
-                manual_present,
+                ModuleFlags {
+                    manual_present,
+                    has_generated: !generated.is_empty(),
+                },
             ),
         });
 
@@ -638,6 +641,14 @@ fn emit_domain_functions(
 /// `ManualImpls` provider seam. `manual_present` records that the
 /// write-once stub file already exists on disk (its declaration is
 /// emitted regardless so hand edits keep compiling).
+/// What exists beside `mod.rs`: the write-once `manual.rs`, and whether
+/// any function is generated (an all-manual domain emits no `generated.rs`).
+#[derive(Clone, Copy)]
+struct ModuleFlags {
+    manual_present: bool,
+    has_generated: bool,
+}
+
 fn emit_functions_module(
     domain: &str,
     manual: &[FunctionSurface],
@@ -645,8 +656,12 @@ fn emit_functions_module(
     sql_plans: &[crate::ddd::functions_sql::SqlFnPlan],
     external: &[FunctionSurface],
     project: &ProjectConfig,
-    manual_present: bool,
+    flags: ModuleFlags,
 ) -> String {
+    let ModuleFlags {
+        manual_present,
+        has_generated,
+    } = flags;
     let mut code = CodeWriter::new();
     wln!(
         code,
@@ -666,8 +681,10 @@ fn emit_functions_module(
     wln!(code, "//! (regeneration never overwrites it).");
     wln!(code, "#![allow(dead_code)]");
     wln!(code);
-    wln!(code, "pub mod generated;");
-    wln!(code, "pub use generated::*;");
+    if has_generated {
+        wln!(code, "pub mod generated;");
+        wln!(code, "pub use generated::*;");
+    }
 
     if !sql_bound.is_empty() {
         wln!(code);

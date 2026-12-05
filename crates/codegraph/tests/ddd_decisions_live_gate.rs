@@ -104,7 +104,7 @@ impl ManualImpls for DefaultManualImpls {
     async fn line_count(&self, ctx: &FunctionContext, pay_run_id: String) -> Result<i64, String> {
         let row = ctx
             .db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "SELECT count(*)::bigint AS n FROM payroll.pay_run_line l \
                  JOIN payroll.pay_run r ON l.pay_run_id = r.id \
@@ -225,7 +225,7 @@ fn curl(method: &str, url: &str, api_key: &str, body: Option<&str>) -> Result<St
     let mut cmd = Command::new("curl");
     cmd.args(["-sS", "-X", method, url])
         .args(["-H", "content-type: application/json"])
-        .args(["-H", &format!("x-api-key: {api_key}")])
+        .args(["-H", &format!("authorization: Bearer {api_key}")])
         .args(["-w", "\n%{http_code}"]);
     if let Some(body) = body {
         cmd.args(["-d", body]);
@@ -359,20 +359,20 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
         println!("gate: server booted on 127.0.0.1:{}", server.port);
 
         // 5. Call `annotate` on both runs.
-        let router = fs::read_to_string(output.join("src/api/payroll/mod.rs"))
-            .or_else(|_| fs::read_to_string(output.join("src/api/payroll/router.rs")))
-            .unwrap_or_default();
+        // The op is nested under the entity's `/pay-run` routes.
+        let router =
+            fs::read_to_string(output.join("src/api/payroll/router.rs")).unwrap_or_default();
         let route = router
             .lines()
-            .find(|line| line.contains("annotate"))
+            .find(|line| line.contains("actions/annotate"))
             .and_then(|line| line.split('"').nth(1))
-            .ok_or_else(|| format!("no annotate route in the payroll router:\n{router}"))?
-            .to_string();
+            .map(|op| format!("/pay-run{op}"))
+            .ok_or_else(|| format!("no annotate route in the payroll router:\n{router}"))?;
         for id in [
             "00000000-0000-0000-0000-00000000000a",
             "00000000-0000-0000-0000-00000000000b",
         ] {
-            let path = route.replace("{id}", id);
+            let path = route.replace("{pay_run_id}", id);
             let url = format!("http://127.0.0.1:{}/api/v1/payroll{}", server.port, path);
             let answer = curl("POST", &url, &api_key, Some("{}"))?;
             println!("gate: POST {path} -> {answer}");
