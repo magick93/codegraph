@@ -1128,7 +1128,11 @@ impl RepositoryImplEmitter {
             .filter(|finder| {
                 // DD9 queries carry their own resolved plan — the equality
                 // column check does not apply (and must not drop them).
-                if finder.kind == crate::ddd::design::FinderKind::Query {
+                // DD10 SQL read models likewise (pherolang#505).
+                if matches!(
+                    finder.kind,
+                    crate::ddd::design::FinderKind::Query | crate::ddd::design::FinderKind::Sql
+                ) {
                     return true;
                 }
                 match super::finders::finder_columns(finder, &direct_columns, &child_tables) {

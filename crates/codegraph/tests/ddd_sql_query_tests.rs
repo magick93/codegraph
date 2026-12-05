@@ -1,0 +1,351 @@
+//! DD10 checked SQL repository queries (pherolang#505) — the pipeline gate.
+//!
+//! pherolang checks a `sql "<path>"` operation without a schema (one
+//! read-only statement, placeholders against parameters, projection against
+//! the returned DTO). Codegraph owns the physical schema, so these tests pin
+//! the half only it can do, through `driver::run`:
+//!
+//! 1. A read model that fits the schema lowers onto the cornucopia provider
+//!    as an annotated query wrapping the authored statement, with an adapter
+//!    that builds the DTO from each row, and a trait method returning it.
+//! 2. A misspelled column, a column type that cannot fill its member, and a
+//!    nullable column bound to a required member each FAIL the run with a
+//!    named refusal before any tree is written.
+//! 3. The SeaORM provider refuses a checked SQL read model by name.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn fixture(rel: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ddd/sql")
+        .join(rel)
+}
+
+const DOMAINS_TOML: &str = r#"
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.crew]
+label = "Crew"
+schema_dir = "crew"
+postgres_schema = "crew"
+"#;
+
+const PROFILES_TOML: &str = r#"
+[profiles.crew.meta]
+name = "crew"
+version = "1.0.0"
+description = "checked SQL read models on cornucopia"
+
+[profiles.crew.features]
+persistence_provider = "cornucopia"
+deployment_topology = "monolith"
+
+[profiles.crew.api]
+generators = [
+    "ddl", "cornucopia_queries", "cornucopia_repo", "dto", "repository",
+    "command", "query", "handler", "domain_types_dto", "errors", "router",
+    "cornucopia_config", "domain_types_scaffold", "codelist", "dto_boundaries",
+]
+output = "generated/"
+
+[profiles.seaorm.meta]
+name = "seaorm"
+version = "1.0.0"
+description = "checked SQL read models on SeaORM (refused)"
+
+[profiles.seaorm.features]
+persistence_provider = "sea_orm"
+deployment_topology = "monolith"
+
+[profiles.seaorm.api]
+generators = ["ddl", "sea_orm_entity", "dto", "repository"]
+output = "generated/"
+"#;
+
+/// Copy the fixture into `root`, with `history.sql` replaced by `sql` when
+/// given, and run the pipeline under `profile`.
+async fn generate(
+    root: &Path,
+    profile: &str,
+    sql: Option<&str>,
+) -> codegraph::error::Result<PathBuf> {
+    fs::write(root.join("domains.toml"), DOMAINS_TOML).unwrap();
+    fs::write(root.join("profiles.toml"), PROFILES_TOML).unwrap();
+    fs::copy(fixture("crew.mox"), root.join("crew.mox")).unwrap();
+    fs::copy(fixture("crew.ddd"), root.join("crew.ddd")).unwrap();
+    fs::create_dir_all(root.join("queries")).unwrap();
+    let history = match sql {
+        Some(sql) => sql.to_string(),
+        None => fs::read_to_string(fixture("queries/history.sql")).unwrap(),
+    };
+    fs::write(root.join("queries/history.sql"), history).unwrap();
+    let output = root.join("generated");
+    let mox = vec![root.join("crew.mox")];
+    let ddd = vec![root.join("crew.ddd")];
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        integration_manifests: &[],
+        schemas: None,
+        classifier: None,
+        config_path: &root.join("domains.toml"),
+        output: &output,
+        extension_points_path: None,
+        profile_name: profile,
+        variant: None,
+        profiles_config_path: Some(root.join("profiles.toml")),
+        no_post_gen: true,
+        template_dir: &[],
+        ifml_files: &[],
+        openapi_files: &[],
+        mox_files: &mox,
+        rosetta_files: &[],
+        ddd_files: &ddd,
+        evt_files: &[],
+        deploy_files: &[],
+        actor_files: &[],
+        ifml_framework: &[],
+        ifml_components: None,
+        ifml_design_system: None,
+        codegraph_rev: None,
+        check: false,
+        ux_rules: None,
+    })
+    .await?;
+    Ok(output)
+}
+
+fn read(root: &Path, rel: &str) -> String {
+    let path = root.join(rel);
+    fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{rel} must be generated ({e}): {}", path.display()))
+}
+
+/// The checked-SQL refusals for the fixture with `history.sql` replaced by
+/// `sql`, through the seam the validation pass uses, so wording is pinned.
+async fn refusals(sql: &str, cornucopia: bool) -> Vec<String> {
+    let root = tempfile::tempdir().unwrap();
+    let config_path = root.path().join("domains.toml");
+    fs::write(&config_path, DOMAINS_TOML).unwrap();
+    fs::copy(fixture("crew.mox"), root.path().join("crew.mox")).unwrap();
+    fs::copy(fixture("crew.ddd"), root.path().join("crew.ddd")).unwrap();
+    fs::create_dir_all(root.path().join("queries")).unwrap();
+    fs::write(root.path().join("queries/history.sql"), sql).unwrap();
+    let config = codegraph_config::config::parse_domain_config(&config_path)
+        .expect("fixture domains.toml parses");
+    let engine = codegraph_grafeo::GrafeoEngine::in_memory().unwrap();
+    codegraph::ingest::mox_ingest::ingest_mox_files(
+        &engine,
+        &engine,
+        &[root.path().join("crew.mox")],
+        &config,
+        &config.defaults.type_suffix,
+    )
+    .await
+    .expect("the mox fixture ingests");
+    codegraph::ingest::ddd_ingest::ingest_ddd_files(
+        &engine,
+        &engine,
+        &[root.path().join("crew.ddd")],
+        &config,
+    )
+    .await
+    .expect("the design is a valid pherolang model: pherolang's checks need no schema");
+    codegraph_generate::ddd::repository_sql::sql_refusals(&engine, &config, cornucopia)
+        .await
+        .expect("the refusal seam runs")
+}
+
+fn history_sql() -> String {
+    fs::read_to_string(fixture("queries/history.sql")).unwrap()
+}
+
+#[tokio::test]
+async fn a_read_model_that_fits_the_schema_lowers_onto_cornucopia() {
+    let root = tempfile::tempdir().unwrap();
+    let output = generate(root.path(), "crew", None)
+        .await
+        .expect("the crew design generates");
+
+    // The annotated query wraps the authored statement: placeholders are
+    // renamed to their snake_case parameters in first-occurrence order, and
+    // each column is cast to its member's type and hinted by optionality.
+    let queries = read(&output, "queries/crew/employment.sql");
+    assert!(
+        queries.contains(
+            "--! history_for_employment (worker_id, period_end, period_start) : \
+             (effective_from, effective_to?, hourly_rate)\n"
+        ),
+        "the header binds in placeholder order and hints the optional member: {queries}"
+    );
+    assert!(
+        queries.contains(
+            "SELECT q.\"effective_from\"::date AS \"effective_from\", \
+             q.\"effective_to\"::date AS \"effective_to\", \
+             q.\"hourly_rate\"::float8 AS \"hourly_rate\"\nFROM (\n"
+        ),
+        "the outer select types every column from the DTO: {queries}"
+    );
+    assert!(
+        queries.contains("        WHERE w.worker_no = :worker_id\n")
+            && queries.contains("    WHERE effective_from < :period_end\n"),
+        "the authored statement is embedded with snake_case placeholders: {queries}"
+    );
+    assert!(
+        queries.contains(") AS q(\"effective_from\", \"effective_to\", \"hourly_rate\");\n"),
+        "the column aliases are positional: {queries}"
+    );
+    assert!(
+        !queries.contains(":workerId") && !queries.contains("ORDER BY effective_from;"),
+        "no camelCase placeholder or inner terminator survives: {queries}"
+    );
+
+    // The trait declares the read model, returning the DTO.
+    let trait_src = read(&output, "src/domain/crew/employment/repository.rs");
+    assert!(
+        trait_src.contains("use super::dto_response::EmploymentHistory;"),
+        "{trait_src}"
+    );
+    assert!(
+        trait_src.contains("/// Checked SQL read model `historyFor` (queries/history.sql),")
+            && trait_src.contains("/// Read capability: ReadEmployment."),
+        "{trait_src}"
+    );
+    assert!(
+        trait_src.contains(
+            "    async fn history_for(\n        &self,\n        db: &C,\n        \
+             worker_id: uuid::Uuid,\n        period_start: chrono::NaiveDate,\n        \
+             period_end: chrono::NaiveDate,\n    ) -> Result<Vec<EmploymentHistory>, \
+             Box<dyn std::error::Error + Send + Sync>>;"
+        ),
+        "a sole-identity datatype parameter binds its column's Uuid: {trait_src}"
+    );
+
+    // The adapter binds and builds the DTO field by field.
+    let impl_src = read(
+        &output,
+        "src/domain/crew/employment/cornucopia_repository_impl.rs",
+    );
+    assert!(
+        impl_src.contains(
+            "employment::history_for_employment().bind(db, &worker_id, &period_end, \
+             &period_start).all().await.map_err(db_err)?;"
+        ),
+        "{impl_src}"
+    );
+    assert!(
+        impl_src.contains(
+            "                EmploymentHistory {\n                    \
+             effective_from: row.effective_from,\n                    \
+             effective_to: row.effective_to,\n                    \
+             hourly_rate: row.hourly_rate,\n                }"
+        ),
+        "{impl_src}"
+    );
+
+    // The response module re-exports the DTO beside `EmploymentResponse`.
+    let response = read(&output, "src/domain/crew/employment/dto_response.rs");
+    assert!(
+        response.contains("pub use domain_types::dto::employment::EmploymentHistory;"),
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn the_fixture_has_no_refusals() {
+    assert_eq!(refusals(&history_sql(), true).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_misspelled_column_is_refused_by_name() {
+    let sql = history_sql().replace("pr.hourly_rate\n", "pr.hourly_rat AS hourly_rate\n");
+    assert_eq!(
+        refusals(&sql, true).await,
+        vec![
+            "sql query `EmploymentRepository.historyFor` (queries/history.sql): Unknown column \
+             'hourly_rat' in table 'pay_rate' (line 8, column 22) [E201]"
+                .to_string()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_misspelled_table_is_refused_by_name() {
+    let sql = history_sql().replace("JOIN pay_rate pr", "JOIN pay_rates pr");
+    let refusals = refusals(&sql, true).await;
+    assert!(
+        refusals
+            .iter()
+            .any(|r| r.contains("Unknown table 'pay_rates'") && r.ends_with("[E200]")),
+        "{refusals:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_column_type_that_cannot_fill_its_member_is_refused() {
+    let sql = history_sql().replace("pr.hourly_rate\n", "w.name AS hourly_rate\n");
+    assert_eq!(
+        refusals(&sql, true).await,
+        vec![
+            "sql query `EmploymentRepository.historyFor` (queries/history.sql): output column \
+             `hourly_rate` is `TEXT`, which cannot fill member `hourlyRate` (`f64`)"
+                .to_string()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_nullable_column_into_a_required_member_is_refused() {
+    let sql = history_sql().replace(
+        "et.effective_from,\n",
+        "et.effective_to AS effective_from,\n",
+    );
+    let refusals = refusals(&sql, true).await;
+    assert_eq!(
+        refusals,
+        vec![
+            "sql query `EmploymentRepository.historyFor` (queries/history.sql): output column \
+             `effective_from` can be NULL, but member `effectiveFrom` is required — declare it \
+             optional (`[0..1]`) or make the column NOT NULL in the query (`coalesce(…)`)"
+                .to_string()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_read_model_fails_the_run_before_any_tree_is_written() {
+    let root = tempfile::tempdir().unwrap();
+    let sql = history_sql().replace("pr.hourly_rate\n", "pr.hourly_rat AS hourly_rate\n");
+    let error = generate(root.path(), "crew", Some(&sql))
+        .await
+        .expect_err("the run must fail");
+    assert!(
+        error.to_string().contains("validation errors found"),
+        "{error}"
+    );
+    assert!(
+        !root.path().join("generated/src").exists(),
+        "a refused read model must not half-generate the app"
+    );
+}
+
+#[tokio::test]
+async fn the_sea_orm_provider_refuses_a_checked_sql_read_model() {
+    assert_eq!(
+        refusals(&history_sql(), false).await,
+        vec![
+            "sql query `EmploymentRepository.historyFor`: checked SQL read models require the \
+             cornucopia persistence provider (set `persistence_provider = \"cornucopia\"` in the \
+             build profile)"
+                .to_string()
+        ]
+    );
+    let root = tempfile::tempdir().unwrap();
+    let error = generate(root.path(), "seaorm", None)
+        .await
+        .expect_err("the SeaORM run must fail");
+    assert!(
+        error.to_string().contains("validation errors found"),
+        "{error}"
+    );
+}

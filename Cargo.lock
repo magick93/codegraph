@@ -477,7 +477,7 @@ dependencies = [
  "salsa 0.22.0",
  "streaming-iterator",
  "texter",
- "thiserror",
+ "thiserror 2.0.21",
  "tree-sitter",
 ]
 
@@ -925,7 +925,7 @@ dependencies = [
  "syn 3.0.10",
  "tempfile",
  "tera",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",
  "toml",
@@ -972,7 +972,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.21",
  "toml",
 ]
 
@@ -986,7 +986,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "uuid",
 ]
@@ -1016,13 +1016,14 @@ dependencies = [
  "phero-expr",
  "phero-ifml",
  "phero-ir",
+ "polyglot-sql",
  "rust_decimal",
  "serde",
  "serde_json",
  "sqlglot-rust",
  "tempfile",
  "tera",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "toml",
  "tracing",
@@ -1047,7 +1048,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "uuid",
 ]
@@ -1070,7 +1071,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "toml",
  "url",
@@ -1082,7 +1083,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "utoipa",
 ]
 
@@ -1096,7 +1097,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",
  "tokio-util",
@@ -2004,7 +2005,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "serde",
  "smallvec",
- "thiserror",
+ "thiserror 2.0.21",
  "web-time",
  "windows-sys 0.61.2",
 ]
@@ -2031,7 +2032,7 @@ dependencies = [
  "regex",
  "serde",
  "smallvec",
- "thiserror",
+ "thiserror 2.0.21",
  "unicode-normalization",
 ]
 
@@ -2058,7 +2059,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2075,7 +2076,7 @@ dependencies = [
  "memmap2",
  "parking_lot 0.13.0",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2088,7 +2089,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -2675,7 +2676,7 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror",
+ "thiserror 2.0.21",
  "walkdir",
  "windows-link",
 ]
@@ -3225,7 +3226,7 @@ dependencies = [
  "owo-colors",
  "oxc-miette-derive",
  "textwrap",
- "thiserror",
+ "thiserror 2.0.21",
  "unicode-segmentation",
  "unicode-width 0.2.3",
 ]
@@ -3485,8 +3486,8 @@ dependencies = [
 
 [[package]]
 name = "phero-backend-cedar"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "anyhow",
  "phero-backend-common",
@@ -3497,20 +3498,20 @@ dependencies = [
 
 [[package]]
 name = "phero-backend-cmmn"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "phero-expr",
  "phero-ir",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-backend-common"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -3518,13 +3519,13 @@ dependencies = [
 
 [[package]]
 name = "phero-dates"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 
 [[package]]
 name = "phero-diagnostics"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "phero-parser",
  "serde",
@@ -3532,8 +3533,8 @@ dependencies = [
 
 [[package]]
 name = "phero-driver"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "anyhow",
  "ariadne 0.6.0",
@@ -3551,6 +3552,7 @@ dependencies = [
  "phero-syntax",
  "phero-verify",
  "phero-vocab",
+ "polyglot-sql",
  "salsa 0.28.7",
  "serde",
  "serde_json",
@@ -3561,8 +3563,8 @@ dependencies = [
 
 [[package]]
 name = "phero-evidence"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "serde",
  "serde_json",
@@ -3571,8 +3573,8 @@ dependencies = [
 
 [[package]]
 name = "phero-expr"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "chumsky",
  "logos",
@@ -3582,13 +3584,13 @@ dependencies = [
  "phero-parser",
  "phero-strings",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-ifml"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "chumsky",
  "logos",
@@ -3597,33 +3599,33 @@ dependencies = [
  "phero-ir",
  "phero-parser",
  "phero-strings",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-ir"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-parser"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "chumsky",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-rune-model"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "phero-diagnostics",
  "phero-parser",
@@ -3631,8 +3633,8 @@ dependencies = [
 
 [[package]]
 name = "phero-rune-resolve"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "phero-diagnostics",
  "phero-ir",
@@ -3644,41 +3646,40 @@ dependencies = [
 
 [[package]]
 name = "phero-strings"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 
 [[package]]
 name = "phero-syntax"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "chumsky",
  "logos",
  "phero-parser",
  "phero-strings",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-verify"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "creusot-std",
 ]
 
 [[package]]
 name = "phero-vocab"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=f6325e82cae011bd1d025cd1c873d5bd9ecef752#f6325e82cae011bd1d025cd1c873d5bd9ecef752"
 dependencies = [
  "anyhow",
  "phero-ir",
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
- "ureq",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3828,6 +3829,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "polyglot-sql"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fc615049439cc774f9ba6c7139f2044b2332870fb77dca3ac76a8350dfe02f5"
+dependencies = [
+ "polyglot-sql-ast-derive",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "polyglot-sql-ast-derive"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aca4d9913f3f43b62ff6b23484e14a3b18eaf0c989c590bf88ce8500558c332"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3963,7 +3988,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "web-time",
@@ -3986,7 +4011,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror",
+ "thiserror 2.0.21",
  "tinyvec",
  "tracing",
  "web-time",
@@ -4322,7 +4347,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
- "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -4559,7 +4583,7 @@ dependencies = [
  "sqlx",
  "sqlx-core",
  "strum",
- "thiserror",
+ "thiserror 2.0.21",
  "time",
  "tracing",
  "url",
@@ -4575,7 +4599,7 @@ checksum = "ce2edbdc3c8e00e855d7911b6c6c4048f61c28eba40a1d40456f363d7b4969a4"
 dependencies = [
  "arrow",
  "sea-query",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4620,7 +4644,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4933,7 +4957,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4979,7 +5003,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smallvec",
- "thiserror",
+ "thiserror 2.0.21",
  "time",
  "tokio",
  "tokio-stream",
@@ -5051,7 +5075,7 @@ dependencies = [
  "sha1",
  "sha2",
  "sqlx-core",
- "thiserror",
+ "thiserror 2.0.21",
  "time",
  "tracing",
  "uuid",
@@ -5089,7 +5113,7 @@ dependencies = [
  "smallvec",
  "sqlx-core",
  "stringprep",
- "thiserror",
+ "thiserror 2.0.21",
  "time",
  "tracing",
  "uuid",
@@ -5116,7 +5140,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "sqlx-core",
- "thiserror",
+ "thiserror 2.0.21",
  "time",
  "tracing",
  "url",
@@ -5308,11 +5332,31 @@ checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
 
 [[package]]
 name = "thiserror"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+dependencies = [
+ "thiserror-impl 1.0.69",
+]
+
+[[package]]
+name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 2.0.21",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5782,35 +5826,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
 
 [[package]]
-name = "ureq"
-version = "3.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
-dependencies = [
- "base64 0.23.1",
- "flate2",
- "log",
- "percent-encoding",
- "rustls",
- "rustls-pki-types",
- "ureq-proto",
- "utf8-zero",
- "webpki-roots",
-]
-
-[[package]]
-name = "ureq-proto"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "622dce33c252115466d83f63e9744a18f12b4406aae51a01c15ad8fcf1185eb3"
-dependencies = [
- "base64 0.23.1",
- "http",
- "httparse",
- "log",
-]
-
-[[package]]
 name = "uriparse"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5838,12 +5853,6 @@ name = "urlencoding"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"
@@ -6363,7 +6372,7 @@ dependencies = [
  "js-sys",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "xstate-ir",
 ]
 
@@ -6386,7 +6395,7 @@ dependencies = [
  "oxc_parser",
  "oxc_span",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "xstate-ir",
 ]
 

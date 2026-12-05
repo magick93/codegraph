@@ -93,6 +93,10 @@ pub enum FinderKind {
     /// The `findByExample` repository built-in: `Option`-wrapped equality on
     /// every stored non-id feature — `None` filters out, `Some` matches.
     FindByExample,
+    /// A checked SQL read model (DD10, pherolang#505): authored PostgreSQL
+    /// returning a DTO, lowered from the operation's `sql` clause into a
+    /// [`crate::ddd::repository_sql::SqlPlan`]. Cornucopia provider only.
+    Sql,
 }
 
 /// A lowered repository operation: either an equality finder or a DD9 typed
@@ -133,6 +137,12 @@ pub struct DesignFinder {
     /// response(s) through the constructor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projection: Option<FinderProjection>,
+    /// The lowered checked-SQL plan (DD10) — `Some` exactly when
+    /// [`DesignFinder::kind`] is [`FinderKind::Sql`]. The return slot is the
+    /// plan's DTO (also carried as [`DesignFinder::projection`] so every
+    /// plane imports it beside `{Entity}Response`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sql: Option<crate::ddd::repository_sql::SqlPlan>,
 }
 
 /// Per-application index of the ingested `.ddd` design models, keyed by
@@ -153,6 +163,21 @@ impl DddDesignSurface {
     pub async fn from_graph(db: &dyn GraphQuerier) -> Result<Self> {
         let models = db.get_ddd_models().await?;
         Ok(Self::from_models(&models))
+    }
+
+    /// Lower one checked-SQL operation of `repo` (DD10). The designing
+    /// entity's name is only carried for the finder's bookkeeping.
+    pub(crate) fn lower_sql(
+        &self,
+        repo: &codegraph_core::types::DddRepositoryNode,
+        op: &codegraph_core::types::DddRepositoryOperation,
+    ) -> Result<DesignFinder> {
+        crate::ddd::repository_sql::lower_sql_op(
+            op,
+            &repo.name,
+            leaf_name(&repo.design_class),
+            &self.dto_shapes,
+        )
     }
 
     /// Index constructor over already-fetched models (unit-testable).
@@ -409,6 +434,17 @@ impl DddDesignSurface {
             if op.builtin.is_none() {
                 // DD9 (issue #659): a `query` block routes to the typed-query
                 // plane. A lowering failure is a hard, named rejection.
+                // DD10 (pherolang#505): a `sql` clause lowers to a checked
+                // SQL read model; its schema check runs in `sql_refusals`.
+                if op.sql_json.is_some() {
+                    finders.push(crate::ddd::repository_sql::lower_sql_op(
+                        op,
+                        &repo.name,
+                        entity_name,
+                        &self.dto_shapes,
+                    )?);
+                    continue;
+                }
                 if op.query_json.is_some() {
                     finders.push(lower_query_op(
                         op,
@@ -882,6 +918,7 @@ fn lower_finder(
         kind: FinderKind::Declared,
         query: None,
         projection,
+        sql: None,
     })
 }
 
@@ -941,6 +978,7 @@ fn lower_query_op(
         kind: FinderKind::Query,
         query: Some(plan),
         projection,
+        sql: None,
     })
 }
 
@@ -1181,6 +1219,7 @@ fn keys_finder(
         kind: FinderKind::FindByKeys,
         query: None,
         projection: None,
+        sql: None,
     })
 }
 
@@ -1214,6 +1253,7 @@ fn example_finder(
         kind: FinderKind::FindByExample,
         query: None,
         projection: None,
+        sql: None,
     })
 }
 
@@ -1335,6 +1375,7 @@ mod tests {
             ordinal,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         }
     }
@@ -1565,6 +1606,7 @@ mod tests {
             ordinal: 4,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
         let surface = DddDesignSurface::from_models(&[model(
@@ -1594,6 +1636,7 @@ mod tests {
             ordinal: 4,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
         let surface = DddDesignSurface::from_models(&[model(
@@ -1631,6 +1674,7 @@ mod tests {
             ordinal: 4,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
         let surface = DddDesignSurface::from_models(&[model(
@@ -1665,6 +1709,7 @@ mod tests {
             ordinal: 4,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
         let surface = DddDesignSurface::from_models(&[model(
@@ -1696,6 +1741,7 @@ mod tests {
             ordinal: 4,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
         let non_entity = DddRepositoryOperation {
@@ -1712,6 +1758,7 @@ mod tests {
             ordinal: 5,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
         let unresolvable = DddRepositoryOperation {
@@ -1723,6 +1770,7 @@ mod tests {
             ordinal: 6,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
         let wrong_entity = DddRepositoryOperation {
@@ -1734,6 +1782,7 @@ mod tests {
             ordinal: 7,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
         let surface = DddDesignSurface::from_models(&[model(
@@ -1769,6 +1818,7 @@ mod tests {
             ordinal: 8,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
         let reason = lower_finder(
@@ -1793,6 +1843,7 @@ mod tests {
             ordinal: 9,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
         let reason = lower_finder(
@@ -1833,6 +1884,7 @@ mod tests {
             ordinal: 9,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
 

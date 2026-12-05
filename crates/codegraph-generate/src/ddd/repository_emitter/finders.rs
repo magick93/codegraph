@@ -312,6 +312,10 @@ impl super::RepositoryImplEmitter {
                 }
                 continue;
             }
+            if finder.kind == FinderKind::Sql {
+                Self::emit_sql_finder_refusal(finder, code);
+                continue;
+            }
             let Ok(bindings) = finder_columns(finder, &tree.direct_columns, &tree.child_tables)
             else {
                 // Already warned at tree-build time (the trait filters the
@@ -320,6 +324,40 @@ impl super::RepositoryImplEmitter {
             };
             self.emit_design_finder_fn(tree, finder, &bindings, code);
         }
+    }
+
+    /// A DD10 checked SQL read model under the SeaORM provider: the
+    /// pre-generation validation pass refuses the build by name
+    /// (`repository_sql::sql_refusals`), so this body only keeps the trait
+    /// and the impl in step for callers that generate without validating.
+    fn emit_sql_finder_refusal(finder: &DesignFinder, code: &mut CodeWriter) {
+        wln!(code);
+        wln!(
+            code,
+            "    /// Checked SQL read model `{}`: requires the cornucopia persistence provider.",
+            finder.name
+        );
+        wln!(code, "    async fn {}(", finder.method_name);
+        wln!(code, "        &self,");
+        wln!(code, "        _db: &C,");
+        for param in &finder.params {
+            wln!(code, "        _{}: {},", param.name, param.rust_type);
+        }
+        let ret = if finder.returns_many {
+            format!("Vec<{}>", finder.return_rust_type)
+        } else {
+            format!("Option<{}>", finder.return_rust_type)
+        };
+        wln!(
+            code,
+            "    ) -> Result<{ret}, Box<dyn std::error::Error + Send + Sync>> {{"
+        );
+        wln!(
+            code,
+            "        Err(\"checked SQL read model `{}` requires the cornucopia persistence provider\".into())",
+            finder.name
+        );
+        wln!(code, "    }}");
     }
 
     /// Emit one DD9 query method (issue #659): the predicate lowers to a
@@ -473,9 +511,9 @@ impl super::RepositoryImplEmitter {
                 code,
                 "    /// Design built-in `findByExample`: `None` fields filter out."
             ),
-            // DD9 queries are emitted by their own path — this equality
-            // finder renderer never sees one.
-            FinderKind::Query => {}
+            // DD9 queries and DD10 SQL read models are emitted by their own
+            // paths — this equality finder renderer never sees one.
+            FinderKind::Query | FinderKind::Sql => {}
         }
         wln!(
             code,
@@ -907,6 +945,7 @@ mod tests {
             name: "findByThing".to_string(),
             entity_name: "Book".to_string(),
             projection: None,
+            sql: None,
             params: params
                 .into_iter()
                 .map(|(name, rust_type)| FinderParam {

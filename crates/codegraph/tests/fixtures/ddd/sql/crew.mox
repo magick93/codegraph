@@ -1,0 +1,29 @@
+/// A CrewBase-shaped employment domain for the checked-SQL repository query
+/// tests (DD10, pherolang#505): history lives in its own aggregates, so the
+/// read model joins across them.
+package demo.crew
+
+type WorkerId wraps String
+
+class Worker {
+    id readonly WorkerId workerNo
+    String name
+}
+
+class Employment {
+    id readonly String employmentNo
+    refers Worker worker
+    date startDate
+}
+
+class EmploymentTerms {
+    refers Employment employment
+    date effectiveFrom
+    date[0..1] effectiveTo
+    double weeklyHours
+}
+
+class PayRate {
+    refers Employment employment
+    double hourlyRate
+}

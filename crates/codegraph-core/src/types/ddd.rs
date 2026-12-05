@@ -340,6 +340,14 @@ pub struct DddRepositoryOperation {
     /// before the field existed.
     #[serde(default)]
     pub query_json: Option<serde_json::Value>,
+    /// The checked SQL read model (DD10, pherolang#505), as phero-ir
+    /// `SqlQuerySpec` JSON: the verbatim PostgreSQL text, its `:name`
+    /// placeholders and projection column names as pherolang checked them.
+    /// Mutually exclusive with `query_json`. `codegraph-generate` checks it
+    /// against the physical schema and emits it as a cornucopia query.
+    /// Serde-defaulted for read-compat with graphs persisted before DD10.
+    #[serde(default)]
+    pub sql_json: Option<serde_json::Value>,
     /// The resolved actor-capability names guarding the query (DD9's read
     /// authorization), in declaration order. Serde-defaulted for read-compat
     /// with graphs persisted before the field existed.

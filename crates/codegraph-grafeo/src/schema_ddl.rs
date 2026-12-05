@@ -161,7 +161,12 @@
 /// inputs hash covers the model files, not the codegraph rev, so a warm
 /// pre-#664 cache would serve every set as a plain list — cold re-ingest
 /// instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 25;
+///
+/// Bumped to 26 for checked SQL repository queries (pherolang#505, DD10):
+/// `DddRepositoryOperation.sql_json` is a new nullable prop. A cached graph
+/// persisted by a pre-DD10 binary reads it as NULL, so a SQL read model
+/// would silently degrade to an equality finder — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 26;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -729,6 +734,7 @@ const DDD_NODE_DDL: &[&str] = &[
             params_json STRING NOT NULL,
             ordinal INTEGER NOT NULL,
             query_json STRING,
+            sql_json STRING,
             capabilities_json STRING
         )",
     "CREATE NODE TYPE IF NOT EXISTS DddService (

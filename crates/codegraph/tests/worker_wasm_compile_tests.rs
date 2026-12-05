@@ -1535,6 +1535,7 @@ fn fixture_pay_run_repository() -> codegraph_core::types::DddRepositoryNode {
                 ordinal: 0,
                 is_protected: false,
                 query_json: None,
+                sql_json: None,
                 capabilities: Vec::new(),
             },
             codegraph_core::types::DddRepositoryOperation {
@@ -1546,6 +1547,7 @@ fn fixture_pay_run_repository() -> codegraph_core::types::DddRepositoryNode {
                 ordinal: 1,
                 is_protected: false,
                 query_json: None,
+                sql_json: None,
                 capabilities: Vec::new(),
             },
             codegraph_core::types::DddRepositoryOperation {
@@ -1557,6 +1559,7 @@ fn fixture_pay_run_repository() -> codegraph_core::types::DddRepositoryNode {
                 ordinal: 2,
                 is_protected: false,
                 query_json: None,
+                sql_json: None,
                 capabilities: Vec::new(),
             },
             codegraph_core::types::DddRepositoryOperation {
@@ -1568,6 +1571,7 @@ fn fixture_pay_run_repository() -> codegraph_core::types::DddRepositoryNode {
                 ordinal: 3,
                 is_protected: false,
                 query_json: None,
+                sql_json: None,
                 capabilities: Vec::new(),
             },
             // DD9 (issue #659): a typed query on the worker fixture —
@@ -1604,6 +1608,7 @@ fn fixture_pay_run_repository() -> codegraph_core::types::DddRepositoryNode {
                     "pagination": {"limit": 20, "max": 100, "cursor": false},
                     "readOnly": true,
                 })),
+                sql_json: None,
                 capabilities: vec!["ReadPayRuns".to_string()],
             },
         ],
@@ -1625,6 +1630,7 @@ fn fixture_pay_run_line_repository() -> codegraph_core::types::DddRepositoryNode
                 ordinal: 0,
                 is_protected: false,
                 query_json: None,
+                sql_json: None,
                 capabilities: Vec::new(),
             },
             codegraph_core::types::DddRepositoryOperation {
@@ -1636,6 +1642,7 @@ fn fixture_pay_run_line_repository() -> codegraph_core::types::DddRepositoryNode
                 ordinal: 1,
                 is_protected: false,
                 query_json: None,
+                sql_json: None,
                 capabilities: Vec::new(),
             },
             codegraph_core::types::DddRepositoryOperation {
@@ -1647,6 +1654,7 @@ fn fixture_pay_run_line_repository() -> codegraph_core::types::DddRepositoryNode
                 ordinal: 2,
                 is_protected: false,
                 query_json: None,
+                sql_json: None,
                 capabilities: Vec::new(),
             },
             codegraph_core::types::DddRepositoryOperation {
@@ -1658,6 +1666,7 @@ fn fixture_pay_run_line_repository() -> codegraph_core::types::DddRepositoryNode
                 ordinal: 3,
                 is_protected: false,
                 query_json: None,
+                sql_json: None,
                 capabilities: Vec::new(),
             },
         ],

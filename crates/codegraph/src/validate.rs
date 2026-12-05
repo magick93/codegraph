@@ -36,6 +36,10 @@ pub struct ValidationOptions {
     /// The Cloudflare Workflows case backend preview (issue #917, W3): a
     /// resolved Workflows hosting is refused by name unless it is on.
     pub case_workflows_preview: bool,
+    /// The persistence provider (DD10, pherolang#505): checked SQL read
+    /// models emit for cornucopia only, so the SeaORM default refuses them
+    /// by name — the same provider a plan-less run generates with.
+    pub persistence_provider: codegraph_generate::profile::PersistenceProvider,
 }
 
 pub struct ValidationPass;
@@ -108,6 +112,7 @@ impl ValidationPass {
             r23,
             r24,
             r25,
+            r26,
         ) = tokio::join!(
             Self::check_codelists(db),
             Self::check_ref_targets(db, config),
@@ -121,6 +126,7 @@ impl ValidationPass {
             Self::check_service_op_surface(db, config),
             Self::check_status_bypass(db, config),
             Self::check_repository_queries(db),
+            Self::check_repository_sql(db, config, options.persistence_provider),
             Self::check_service_op_bodies(db, config),
             Self::check_transition_bindings(db, config),
             Self::check_service_op_guards(db, config, workers_topology),
@@ -168,6 +174,7 @@ impl ValidationPass {
         issues.extend(r23);
         issues.extend(r24);
         issues.extend(r25);
+        issues.extend(r26);
         issues.extend(Self::check_mox_ops(db, config).await);
         issues.extend(Self::check_case_executors(db, config, &options).await);
         issues.extend(Self::check_case_events(db, config, &options).await);
@@ -772,6 +779,39 @@ impl ValidationPass {
                 severity: Severity::Error,
                 entity: "ddd".to_string(),
                 check: "repository_query",
+                message,
+            })
+            .collect()
+    }
+
+    /// Checked SQL repository queries (DD10, pherolang#505): every `sql`
+    /// operation's statement is checked against the physical schema
+    /// codegraph derives — unknown tables and columns, ill-typed
+    /// expressions, a column type that cannot fill its DTO member, and a
+    /// nullable column bound to a required member are HARD errors naming
+    /// the repository, the operation, and the `.sql` file. Under the SeaORM
+    /// provider the operation itself refuses (no emitter exists there).
+    async fn check_repository_sql(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+        provider: codegraph_generate::profile::PersistenceProvider,
+    ) -> Vec<ValidationIssue> {
+        let cornucopia = provider == codegraph_generate::profile::PersistenceProvider::Cornucopia;
+        let refusals =
+            match codegraph_generate::ddd::repository_sql::sql_refusals(db, config, cornucopia)
+                .await
+            {
+                Ok(refusals) => refusals,
+                Err(error) => vec![format!(
+                    "checked SQL repository queries could not be checked: {error}"
+                )],
+            };
+        refusals
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "ddd".to_string(),
+                check: "repository_sql",
                 message,
             })
             .collect()

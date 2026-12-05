@@ -101,6 +101,7 @@ fn builtin(name: &str, op: &str, ordinal: usize) -> DddRepositoryOperation {
         ordinal,
         is_protected: false,
         query_json: None,
+        sql_json: None,
         capabilities: Vec::new(),
     }
 }
@@ -121,6 +122,7 @@ fn declared(
         ordinal,
         is_protected: false,
         query_json: None,
+        sql_json: None,
         capabilities: Vec::new(),
     }
 }
@@ -1002,6 +1004,7 @@ fn declared_query(
         ordinal: 4,
         is_protected: false,
         query_json: Some(query_json),
+        sql_json: None,
         capabilities: vec!["ReadBooks".to_string()],
     }
 }

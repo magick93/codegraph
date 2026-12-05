@@ -473,6 +473,7 @@ pub fn authored_boundary_graph() -> codegraph_core::types::DddModelGraph {
             ordinal,
             is_protected: false,
             query_json: None,
+            sql_json: None,
             capabilities: Vec::new(),
         };
     let repository = |name: &str, class: &str| codegraph_core::types::DddRepositoryNode {

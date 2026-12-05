@@ -444,6 +444,9 @@ pub async fn ingest_mox_files(
         // driver lowers the needed rosetta closure into the model as its own
         // packages, so the class bridge below carries them like any class.
         rune: crate::ingest::phero_imports::rune_imports_for_mox(&scanned.sources)?,
+        // ADR 0015 vocabularies: vendored snapshots + `model.lock`, read
+        // beside each `.mox` that declares a `vocabulary`.
+        vocab: phero_driver::workspace_imports::collect_vocab_imports(&scanned.sources),
     };
     let compilation = compile_files(&scanned.sources, &imports);
     for (path, diagnostic) in &compilation.diagnostics {

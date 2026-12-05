@@ -26,6 +26,7 @@ pub mod regulatory_report;
 pub mod repository;
 pub mod repository_emitter;
 pub mod repository_query;
+pub mod repository_sql;
 pub mod rules;
 pub mod service_ops;
 pub mod signature;

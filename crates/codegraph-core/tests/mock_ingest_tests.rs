@@ -327,6 +327,7 @@ async fn ingest_ddd_model_round_trips_through_the_mock() {
                     ordinal: 0,
                     is_protected: false,
                     query_json: None,
+                    sql_json: None,
                     capabilities: Vec::new(),
                 },
                 DddRepositoryOperation {
@@ -348,6 +349,7 @@ async fn ingest_ddd_model_round_trips_through_the_mock() {
                     ordinal: 1,
                     is_protected: false,
                     query_json: None,
+                    sql_json: None,
                     capabilities: Vec::new(),
                 },
             ],

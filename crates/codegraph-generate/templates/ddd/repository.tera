@@ -133,6 +133,9 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
 {% if finder.kind == "query" %}    /// Design query `{{ finder.name }}` (declared in the .ddd design): typed
     /// predicate, parameterized.
 {% if finder.query.capabilities %}    /// Read capability: {{ finder.query.capabilities | join(sep=", ") }}.
+{% endif %}{% elif finder.kind == "sql" %}    /// Checked SQL read model `{{ finder.name }}` ({{ finder.sql.path }}),
+    /// declared in the .ddd design.
+{% if finder.sql.capabilities %}    /// Read capability: {{ finder.sql.capabilities | join(sep=", ") }}.
 {% endif %}{% else %}    /// Design finder `{{ finder.name }}` (declared in the .ddd design):
     /// equality query over the named column(s).
 {% endif %}    async fn {{ finder.method_name }}(

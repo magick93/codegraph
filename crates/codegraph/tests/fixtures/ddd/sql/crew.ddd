@@ -1,0 +1,26 @@
+import "crew.mox";
+
+/// DD10 checked SQL repository queries (pherolang#505): a cross-aggregate
+/// read model, written in PostgreSQL and returned as a DTO.
+application Crew {
+    base demo.crew
+    module employment {
+        entity Worker repository WorkerRepository {
+            findById;
+            save;
+        }
+        entity Employment repository EmploymentRepository {
+            findById;
+            save;
+            EmploymentHistory[] historyFor(WorkerId workerId, date periodStart, date periodEnd) sql "queries/history.sql" capability ReadEmployment;
+        }
+        entity EmploymentTerms
+        entity PayRate
+
+        dto EmploymentHistory {
+            date effectiveFrom;
+            date[0..1] effectiveTo;
+            double hourlyRate;
+        }
+    }
+}

@@ -1792,6 +1792,7 @@ fn ddd_fixture() -> DddModelGraph {
 
                         is_protected: false,
                         query_json: None,
+                        sql_json: None,
                         capabilities: Vec::new(),
                     },
                     DddRepositoryOperation {
@@ -1804,6 +1805,7 @@ fn ddd_fixture() -> DddModelGraph {
 
                         is_protected: false,
                         query_json: None,
+                        sql_json: None,
                         capabilities: Vec::new(),
                     },
                     DddRepositoryOperation {
@@ -1816,6 +1818,7 @@ fn ddd_fixture() -> DddModelGraph {
 
                         is_protected: false,
                         query_json: None,
+                        sql_json: None,
                         capabilities: Vec::new(),
                     },
                     DddRepositoryOperation {
@@ -1828,6 +1831,7 @@ fn ddd_fixture() -> DddModelGraph {
 
                         is_protected: false,
                         query_json: None,
+                        sql_json: None,
                         capabilities: Vec::new(),
                     },
                     DddRepositoryOperation {
@@ -1860,6 +1864,7 @@ fn ddd_fixture() -> DddModelGraph {
                             "pagination": {"limit": 10, "max": 50, "cursor": false},
                             "readOnly": true,
                         })),
+                        sql_json: None,
                         capabilities: vec!["ReadBooks".to_string()],
                     },
                 ],
@@ -1879,6 +1884,7 @@ fn ddd_fixture() -> DddModelGraph {
 
                         is_protected: false,
                         query_json: None,
+                        sql_json: None,
                         capabilities: Vec::new(),
                     },
                     DddRepositoryOperation {
@@ -1895,6 +1901,7 @@ fn ddd_fixture() -> DddModelGraph {
 
                         is_protected: false,
                         query_json: None,
+                        sql_json: None,
                         capabilities: Vec::new(),
                     },
                 ],

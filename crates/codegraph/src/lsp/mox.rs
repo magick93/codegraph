@@ -210,6 +210,7 @@ pub fn build_mox_state(
         // The ingest's sigil gather (issue #608); a missing named import
         // surfaces as the compile's unknown-type diagnostics here.
         rune: crate::ingest::phero_imports::rune_imports_for_mox(&sources).unwrap_or_default(),
+        vocab: phero_driver::workspace_imports::collect_vocab_imports(&sources),
     };
     let compilation = compile_files(&sources, &imports);
     for (path, diagnostic) in &compilation.diagnostics {
