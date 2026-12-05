@@ -7,6 +7,7 @@ pub mod command;
 pub mod cornucopia_repo;
 pub mod cornucopia_repo_include;
 mod cornucopia_repo_lineage;
+mod cornucopia_repo_sql;
 pub mod decisions;
 pub mod design;
 pub mod dto;
