@@ -436,7 +436,7 @@ fn test_worker_routed_generator_classification() {
         );
     }
 
-    for name in ["errors", "router", "links"] {
+    for name in ["errors", "router", "links", "functions"] {
         assert!(
             is_worker_routed_domain_generator(name),
             "{name} must route into the per-domain worker crate"

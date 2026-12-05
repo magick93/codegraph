@@ -22,6 +22,15 @@
 //! invoke whose outputs all miss is an error — its result would be
 //! discarded. Only the update (`save`) arm lowers decisions; any other
 //! execution kind is a named generation error, never a silent skip.
+//!
+//! History inputs: a DMN input that matches no field binds to the
+//! hand-owned (`implementation = "manual"`) Rune function of the same name
+//! in the op's domain, whose own parameters bind to entity fields by name.
+//! The handler awaits it through the domain's `functions::provide`
+//! registration before evaluating — the way a compliance rule reads an
+//! aggregate such as 12-month gross earnings (`FunctionContext` gives the
+//! function its data access). A `.dmn` cannot call a function itself: FEEL
+//! is stored, not resolved.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -49,6 +58,114 @@ pub struct DecisionCall {
     /// The service exposes exactly one decision (its value is returned
     /// unwrapped).
     pub sole_decision: bool,
+    /// Inputs a manual function supplies, awaited before the evaluation.
+    pub providers: Vec<InputProvider>,
+}
+
+/// A DMN input supplied by a hand-owned Rune function (history inputs).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InputProvider {
+    /// The DMN input name (also its decision-context key).
+    pub input: String,
+    /// The modeled function name.
+    pub function: String,
+    /// The generated Rust method name on `ManualImpls`.
+    pub fn_name: String,
+    /// `(parameter, wire key, Rust type)`, bound from the record by name.
+    pub args: Vec<(String, String, String)>,
+}
+
+/// A manual-bound function of the op's domain a DMN input may bind to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ManualFn {
+    pub name: String,
+    pub fn_name: String,
+    /// `(parameter, Rust type)` in declaration order.
+    pub args: Vec<(String, String)>,
+}
+
+/// The domain's `implementation = "manual"` functions (graph order). The
+/// graph is read only when some op of `models` invokes a decision service.
+pub(crate) async fn manual_functions(
+    db: &dyn GraphQuerier,
+    config: &codegraph_config::DomainConfig,
+    domain: &str,
+    models: &[DddModelGraph],
+) -> Result<Vec<ManualFn>, String> {
+    let invokes = models
+        .iter()
+        .flat_map(|m| &m.services)
+        .any(|s| s.operations.iter().any(|o| !o.decision_refs.is_empty()));
+    if !invokes {
+        return Ok(Vec::new());
+    }
+    let functions = db.list_functions().await.map_err(|e| e.to_string())?;
+    Ok(functions
+        .into_iter()
+        .filter(|f| f.domain.as_deref() == Some(domain))
+        .filter(|f| {
+            config.functions.get(&f.name).is_some_and(|b| {
+                b.implementation == codegraph_config::FunctionImplementation::Manual
+            })
+        })
+        .map(|f| ManualFn {
+            fn_name: codegraph_naming::escape_rust_keyword(&to_snake_case(&f.name)),
+            args: f
+                .inputs
+                .iter()
+                .map(|i| {
+                    let ty = crate::ddd::functions::builtin_rust_type(&i.type_ref)
+                        .map_or_else(|| i.type_ref.clone(), str::to_string);
+                    (
+                        codegraph_naming::escape_rust_keyword(&to_snake_case(&i.name)),
+                        ty,
+                    )
+                })
+                .collect(),
+            name: f.name,
+        })
+        .collect())
+}
+
+/// Bind an unmatched DMN input to the same-named manual function: every
+/// parameter must match an entity field.
+fn provider_for(
+    op: &str,
+    service: &str,
+    input: &str,
+    entity: &str,
+    fields: &HashMap<String, FieldInfo>,
+    functions: &[ManualFn],
+    casing: DtoKeyCasing,
+) -> Result<Option<InputProvider>, String> {
+    let Some(function) = functions
+        .iter()
+        .find(|f| to_snake_case(&f.name) == to_snake_case(input))
+    else {
+        return Ok(None);
+    };
+    let mut args = Vec::new();
+    for (param, ty) in &function.args {
+        let Some(field) = field_for(fields, param) else {
+            return Err(format!(
+                "op `{op}` invokes `{service}`: its input `{input}` binds to the manual function \
+                 `{}`, whose parameter `{param}` matches no field of `{entity}` — function \
+                 parameters bind to entity fields by name (#671)",
+                function.name
+            ));
+        };
+        args.push((
+            param.clone(),
+            dto_wire_key(&field.rust_name, casing),
+            ty.clone(),
+        ));
+    }
+    Ok(Some(InputProvider {
+        input: input.to_string(),
+        function: function.name.clone(),
+        fn_name: function.fn_name.clone(),
+        args,
+    }))
 }
 
 fn field_for<'a>(fields: &'a HashMap<String, FieldInfo>, name: &str) -> Option<&'a FieldInfo> {
@@ -64,6 +181,7 @@ pub(crate) fn decision_calls_for(
     model: &DddModelGraph,
     entity: &str,
     fields: &HashMap<String, FieldInfo>,
+    functions: &[ManualFn],
     casing: DtoKeyCasing,
 ) -> Result<Vec<DecisionCall>, String> {
     let mut calls = Vec::new();
@@ -96,15 +214,37 @@ pub(crate) fn decision_calls_for(
             ));
         };
         let mut inputs = Vec::new();
+        let mut providers = Vec::new();
         for input in &service.inputs {
-            let Some(field) = field_for(fields, input) else {
-                return Err(format!(
-                    "op `{}` invokes `{service_name}` (`{key}`): its input `{input}` matches no \
-                     field of `{entity}` — DMN inputs bind to entity fields by name (#671)",
-                    op.name
-                ));
-            };
-            inputs.push((input.clone(), dto_wire_key(&field.rust_name, casing)));
+            if let Some(field) = field_for(fields, input) {
+                inputs.push((input.clone(), dto_wire_key(&field.rust_name, casing)));
+                continue;
+            }
+            match provider_for(
+                &op.name,
+                service_name,
+                input,
+                entity,
+                fields,
+                functions,
+                casing,
+            )? {
+                Some(provider) => {
+                    // The provider's result rides the context under the
+                    // DMN input's own name.
+                    inputs.push((input.clone(), input.clone()));
+                    providers.push(provider);
+                }
+                None => {
+                    return Err(format!(
+                        "op `{}` invokes `{service_name}` (`{key}`): its input `{input}` matches \
+                         no field of `{entity}` and no manual function of its domain — DMN \
+                         inputs bind to entity fields, or to a hand-owned Rune function, by \
+                         name (#671)",
+                        op.name
+                    ));
+                }
+            }
         }
         let mut outputs = Vec::new();
         for decision_name in &service.outputs {
@@ -153,6 +293,7 @@ pub(crate) fn decision_calls_for(
             inputs,
             outputs,
             sole_decision: service.outputs.len() == 1,
+            providers,
         });
     }
     Ok(calls)
@@ -168,11 +309,12 @@ pub(crate) fn route_decision_calls(
     service: &str,
     entity: &str,
     fields: &HashMap<String, FieldInfo>,
+    functions: &[ManualFn],
     casing: DtoKeyCasing,
     execution: &crate::ddd::service_ops::ExecutionKind,
     record_load: bool,
 ) -> Result<Vec<DecisionCall>, String> {
-    let calls = decision_calls_for(op, model, entity, fields, casing)?;
+    let calls = decision_calls_for(op, model, entity, fields, functions, casing)?;
     check_route(service, &op.name, entity, &calls, execution, record_load)?;
     Ok(calls)
 }
@@ -241,6 +383,9 @@ pub(crate) fn render_decision_block(domain: &str, calls: &[DecisionCall]) -> Str
         "        }\n",
     ));
     for call in calls {
+        for provider in &call.providers {
+            block.push_str(&render_provider(domain, provider));
+        }
         let inputs = call
             .inputs
             .iter()
@@ -282,6 +427,65 @@ pub(crate) fn render_decision_block(domain: &str, calls: &[DecisionCall]) -> Str
     }
     block.push_str("    }\n");
     block
+}
+
+/// One awaited manual-function call: its parameters decode from the
+/// decision context, its result joins the context under the DMN input's
+/// name. A failure is a 422 naming the function.
+fn render_provider(domain: &str, provider: &InputProvider) -> String {
+    let mut out = format!(
+        concat!(
+            "        // `{input}`: supplied by the hand-owned function `{function}`.\n",
+            "        {{\n",
+            "            let provider = crate::domain::{domain}::functions::provide::manual_impls();\n",
+            "            let ctx = crate::domain::{domain}::functions::FunctionContext::from_state(&state);\n",
+        ),
+        input = provider.input,
+        function = provider.function,
+        domain = domain,
+    );
+    let fail = |what: &str| {
+        format!(
+            concat!(
+                ".map_err(|e| AppError {{\n",
+                "                status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,\n",
+                "                code: \"DECISION_INPUT_FAILED\",\n",
+                "                message: format!(\"{what}: {{e}}\"),\n",
+                "                details: None,\n",
+                "                correlation_id: Some(correlation_id),\n",
+                "            }})?"
+            ),
+            what = what,
+        )
+    };
+    let mut args = Vec::new();
+    for (index, (param, wire, ty)) in provider.args.iter().enumerate() {
+        let local = format!("arg_{index}");
+        out.push_str(&format!(
+            "            let {local}: {ty} = serde_json::from_value(decision_context.get({wire:?}).cloned().unwrap_or_default()){};\n",
+            fail(&format!("function `{}` parameter `{param}`", provider.function)),
+        ));
+        args.push(local);
+    }
+    let call_args = std::iter::once("&ctx".to_string())
+        .chain(args)
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push_str(&format!(
+        "            let supplied = provider.{fn_name}({call_args}).await{};\n",
+        fail(&format!("function `{}`", provider.function)),
+        fn_name = provider.fn_name,
+    ));
+    out.push_str(&format!(
+        concat!(
+            "            if let Some(context) = decision_context.as_object_mut() {{\n",
+            "                context.insert({input:?}.to_string(), serde_json::to_value(supplied).unwrap_or_default());\n",
+            "            }}\n",
+            "        }}\n",
+        ),
+        input = provider.input,
+    ));
+    out
 }
 
 /// The `.dmn` keys the ops bound to `entity_titles` invoke, in graph order
@@ -499,6 +703,7 @@ mod tests {
             &graph(),
             "Product",
             &fields(&["cents", "tier", "discount"]),
+            &[],
             DtoKeyCasing::Snake,
         )
         .unwrap();
@@ -513,6 +718,7 @@ mod tests {
                     ("Tier".into(), "discount".into(), "discount".into()),
                 ],
                 sole_decision: true,
+                providers: Vec::new(),
             }]
         );
     }
@@ -524,6 +730,7 @@ mod tests {
             &graph(),
             "Product",
             &fields(&["cents", "flag", "tier"]),
+            &[],
             DtoKeyCasing::Camel,
         )
         .unwrap();
@@ -546,6 +753,7 @@ mod tests {
             &graph(),
             "Product",
             &fields(&["tier"]),
+            &[],
             DtoKeyCasing::Snake,
         )
         .unwrap_err();
@@ -562,6 +770,7 @@ mod tests {
             &graph(),
             "Product",
             &fields(&["cents"]),
+            &[],
             DtoKeyCasing::Snake,
         )
         .unwrap_err();
@@ -575,6 +784,7 @@ mod tests {
             &graph(),
             "Product",
             &fields(&["cents", "tier"]),
+            &[],
             DtoKeyCasing::Snake,
         )
         .unwrap_err();
@@ -584,10 +794,77 @@ mod tests {
             &graph(),
             "Product",
             &fields(&["cents", "tier"]),
+            &[],
             DtoKeyCasing::Snake,
         )
         .unwrap_err();
         assert!(err.contains("does not declare"), "{err}");
+    }
+
+    fn history_fn() -> ManualFn {
+        ManualFn {
+            name: "GrossEarnings12Months".into(),
+            fn_name: "gross_earnings_12_months".into(),
+            args: vec![("worker_id".into(), "String".into())],
+        }
+    }
+
+    #[test]
+    fn an_unmatched_input_binds_to_the_same_named_manual_function() {
+        let mut dmn = graph();
+        let calls = decision_calls_for(
+            &op("PriceTier", Some("rules/pricing.dmn")),
+            &dmn,
+            "Product",
+            &fields(&["worker_id", "tier"]),
+            &[ManualFn {
+                name: "cents".into(),
+                fn_name: "cents".into(),
+                args: history_fn().args,
+            }],
+            DtoKeyCasing::Camel,
+        )
+        .unwrap();
+        assert_eq!(
+            calls[0].inputs,
+            vec![("cents".to_string(), "cents".to_string())]
+        );
+        assert_eq!(
+            calls[0].providers,
+            vec![InputProvider {
+                input: "cents".into(),
+                function: "cents".into(),
+                fn_name: "cents".into(),
+                args: vec![("worker_id".into(), "workerId".into(), "String".into())],
+            }]
+        );
+        let block = render_decision_block("shop", &calls);
+        assert!(
+            block.contains("crate::domain::shop::functions::provide::manual_impls()"),
+            "{block}"
+        );
+        assert!(
+            block.contains("provider.cents(&ctx, arg_0).await"),
+            "{block}"
+        );
+        assert!(block.contains("DECISION_INPUT_FAILED"), "{block}");
+        assert!(block.find("provider.cents").unwrap() < block.find("decisions::apply(").unwrap());
+        // A parameter with no field is a named error.
+        dmn = graph();
+        let err = decision_calls_for(
+            &op("PriceTier", Some("rules/pricing.dmn")),
+            &dmn,
+            "Product",
+            &fields(&["tier"]),
+            &[ManualFn {
+                name: "cents".into(),
+                fn_name: "cents".into(),
+                args: history_fn().args,
+            }],
+            DtoKeyCasing::Snake,
+        )
+        .unwrap_err();
+        assert!(err.contains("parameter `worker_id`"), "{err}");
     }
 
     #[test]
@@ -598,6 +875,7 @@ mod tests {
             &graph(),
             "Product",
             &fields(&["cents"]),
+            &[],
             DtoKeyCasing::Snake,
         )
         .unwrap();
@@ -614,6 +892,7 @@ mod tests {
                 inputs: vec![("cents".into(), "cents".into())],
                 outputs: vec![("Tier".into(), "tier".into(), "tier".into())],
                 sole_decision: true,
+                providers: Vec::new(),
             }],
         );
         assert!(block.contains("crate::domain::shop::decisions::apply("));

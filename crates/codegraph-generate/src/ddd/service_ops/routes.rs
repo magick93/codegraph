@@ -271,6 +271,7 @@ pub async fn routes_for_entity(
         .await
         .map_err(|e| e.to_string())?;
     let fields = fields_for(&props);
+    let manual_fns = crate::ddd::decisions::manual_functions(db, config, domain, &models).await?;
     let surface = PolicySurface::from_graph(db, body.api_key_authz, config.rbac.as_ref())
         .await
         .map_err(|e| e.to_string())?;
@@ -605,6 +606,7 @@ pub async fn routes_for_entity(
                     &service.name,
                     entity_title,
                     &fields,
+                    &manual_fns,
                     body.dto_casing,
                     &execution,
                     record_load,
