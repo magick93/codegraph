@@ -349,7 +349,8 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 {% endif %}
 {% for domain in domains %}
 {%- if domain.has_manual_functions %}
-        {{ domain.name }}_manual_impls: None,
+        // codegraph#671: the write-once functions/provide.rs chooses it.
+        {{ domain.name }}_manual_impls: Some(crate::domain::{{ domain.name }}::functions::provide::manual_impls()),
 {% endif %}
 {%- if domain.has_external_functions %}
         {{ domain.name }}_external_impls: None,

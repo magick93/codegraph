@@ -129,6 +129,16 @@ pub struct DddApplicationNode {
     /// read-compat with graphs persisted before the field existed.
     #[serde(default)]
     pub errors: Vec<DddErrorDecl>,
+    /// The `.dmn` decision models the application imports (issue #671),
+    /// compiled, with their `logic table` markdown: what a service
+    /// operation's `invokes` resolves against
+    /// ([`DddDecisionRef::contract`] names [`CaseDecisionModelNode::key`])
+    /// and what the generated decision plane embeds and evaluates through
+    /// `phero_backend_dmn::DecisionEngine` (the case runtime's #875
+    /// artifact shape). Empty for a design that imports no decision model,
+    /// so such a model serializes exactly as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decision_models: Vec<crate::types::case::CaseDecisionModelNode>,
 }
 
 /// A module of the application: a cohesive slice of services, designed
@@ -395,6 +405,21 @@ pub struct DddServiceNode {
     pub ordinal: usize,
 }
 
+/// A resolved decision-service reference (phero-ir `DecisionRef`, issue
+/// #671): the identity behind one `invokes` name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DddDecisionRef {
+    /// The decision service's name (the last-segment spelling).
+    pub service: String,
+    /// The key of the decision model declaring the service, when one was
+    /// supplied at compile time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
+    /// The resolved service version, when the model carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
 /// An operation of a [`DddServiceNode`]. Signature payloads are phero-ir
 /// `TypeRef`/`Multiplicity` JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -436,6 +461,15 @@ pub struct DddServiceOperation {
     /// read-compat.
     #[serde(default)]
     pub invokes: Vec<String>,
+    /// The resolved identities of [`Self::invokes`] (phero-ir
+    /// `ServiceOperation::decision_refs`, issue #671), index-aligned with
+    /// it. `contract` is the key of the [`DddApplicationNode::decision_models`]
+    /// entry declaring the service — `None` when the design imported no
+    /// decision model (the loose, unvalidated compile). Serde-defaulted and
+    /// omitted when empty, so an operation that invokes nothing serializes
+    /// exactly as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decision_refs: Vec<DddDecisionRef>,
     /// The resolved error vocabulary the operation's `throws` clause
     /// declares (DD7, issue pherolang#304), as phero-ir `ErrorRef` JSON.
     /// Serde-defaulted for read-compat; a raise outside this set cannot

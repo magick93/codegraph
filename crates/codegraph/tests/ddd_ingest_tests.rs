@@ -758,6 +758,7 @@ async fn authored_aggregate_boundary_and_invariants_round_trip_through_the_mock(
             base: Some("nz.example.library".to_string()),
             source_path: "design.ddd".to_string(),
             errors: Vec::new(),
+            decision_models: Vec::new(),
         },
         modules: vec![DddModuleNode {
             application: "Library".to_string(),
@@ -1200,4 +1201,192 @@ fn ddd_files_are_part_of_the_graph_cache_inputs() {
         !without.iter().any(|f| f.path.contains(".ddd")),
         "no ddd entries without ddd files"
     );
+}
+
+// ── design decisions (issue #671) ──────────────────────────────────────
+
+const PRICING_DMN: &str = r#"
+decision_model Pricing {
+    inputs {
+        cents: int;
+    }
+    decisions {
+        decision Tier {
+            outputs {
+                tier: string;
+                discount: int;
+            }
+            logic table "./tables/tier.md"
+        }
+    }
+    requirements {
+        information {
+            Tier requires cents;
+        }
+    }
+    services {
+        service PriceTier {
+            inputs { cents }
+            outputs { Tier }
+            encapsulates { Tier }
+        }
+    }
+}
+"#;
+
+const TIER_TABLE: &str = r#"> # Price tier
+| U | cents | tier | discount |
+|:-:|:-----:|:----:|:--------:|
+|   |  `i`  | `o`  |   `o`    |
+| 1 | <1000 | "small" | 0 |
+| 2 | >=1000 | "large" | 5 |
+"#;
+
+/// Writes the base fixture plus `rules/pricing.dmn` (its table one level
+/// further down, read relative to the `.dmn`) and a design that imports the
+/// model and invokes its service from a shorthand op.
+fn write_decision_fixture(dir: &Path, service: &str) -> (PathBuf, PathBuf) {
+    let (design, domains) = write_fixture(dir);
+    std::fs::create_dir_all(dir.join("rules/tables")).unwrap();
+    std::fs::write(dir.join("rules/pricing.dmn"), PRICING_DMN).unwrap();
+    std::fs::write(dir.join("rules/tables/tier.md"), TIER_TABLE).unwrap();
+    let source = DESIGN_DDD
+        .replacen(
+            "import \"lib.mox\"\n",
+            "import \"lib.mox\"\nimport \"rules/pricing.dmn\"\n",
+            1,
+        )
+        .replacen(
+            "            find => ProductRepository.findById;\n",
+            &format!(
+                "            inject decision PriceTier;\n            find => ProductRepository.findById;\n            reprice => ProductRepository.save invokes {service};\n"
+            ),
+            1,
+        );
+    std::fs::write(&design, source).unwrap();
+    (design, domains)
+}
+
+#[tokio::test]
+async fn design_imported_dmn_is_compiled_resolved_and_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (design, domains_path) = write_decision_fixture(dir.path(), "PriceTier");
+    let domain_config = codegraph_config::config::parse_domain_config(&domains_path).unwrap();
+    let mock = MockEngine::builder()
+        .with_schema(entity_schema("ProductType"))
+        .with_schema(entity_schema("Money"))
+        .build();
+
+    let stats =
+        codegraph::ingest::ddd_ingest::ingest_ddd_files(&mock, &mock, &[design], &domain_config)
+            .await
+            .unwrap();
+    assert_eq!(stats.decision_models, 1);
+
+    let models = mock.get_ddd_models().await.unwrap();
+    let graph = &models[0];
+    let decisions = &graph.application.decision_models;
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].key, "rules/pricing.dmn", "keyed as written");
+    assert!(decisions[0].model_json.contains("PriceTier"));
+    assert_eq!(decisions[0].tables.len(), 1);
+    assert_eq!(decisions[0].tables[0].path, "./tables/tier.md");
+    assert!(decisions[0].tables[0].content.contains("\"large\""));
+
+    let op = graph
+        .services
+        .iter()
+        .flat_map(|s| s.operations.iter())
+        .find(|o| o.name == "reprice")
+        .expect("reprice op");
+    assert_eq!(op.decision_refs.len(), 1);
+    assert_eq!(op.decision_refs[0].service, "PriceTier");
+    assert_eq!(
+        op.decision_refs[0].contract.as_deref(),
+        Some("rules/pricing.dmn"),
+        "the resolved contract names the stored model"
+    );
+    let find = graph
+        .services
+        .iter()
+        .flat_map(|s| s.operations.iter())
+        .find(|o| o.name == "find")
+        .unwrap();
+    assert!(find.decision_refs.is_empty());
+}
+
+#[tokio::test]
+async fn unknown_invoked_decision_service_is_a_hard_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (design, domains_path) = write_decision_fixture(dir.path(), "PriceNothing");
+    let domain_config = codegraph_config::config::parse_domain_config(&domains_path).unwrap();
+    let mock = MockEngine::builder()
+        .with_schema(entity_schema("ProductType"))
+        .with_schema(entity_schema("Money"))
+        .build();
+    let err =
+        codegraph::ingest::ddd_ingest::ingest_ddd_files(&mock, &mock, &[design], &domain_config)
+            .await
+            .unwrap_err();
+    match &err {
+        codegraph::error::Error::DddModel { reason, .. } => {
+            assert!(reason.contains("PriceNothing"), "{reason}");
+        }
+        other => panic!("expected Error::DddModel, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn missing_imported_dmn_is_a_hard_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (design, domains_path) = write_decision_fixture(dir.path(), "PriceTier");
+    std::fs::remove_file(dir.path().join("rules/pricing.dmn")).unwrap();
+    let domain_config = codegraph_config::config::parse_domain_config(&domains_path).unwrap();
+    let mock = MockEngine::new();
+    let err =
+        codegraph::ingest::ddd_ingest::ingest_ddd_files(&mock, &mock, &[design], &domain_config)
+            .await
+            .unwrap_err();
+    match &err {
+        codegraph::error::Error::DddModel { reason, .. } => {
+            assert!(reason.contains("pricing.dmn"), "{reason}");
+        }
+        other => panic!("expected Error::DddModel, got {other:?}"),
+    }
+}
+
+#[test]
+fn design_imported_dmn_and_its_tables_are_graph_cache_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (design, domains_path) = write_decision_fixture(dir.path(), "PriceTier");
+    let collect = || {
+        codegraph::artifact::collect_run_inputs(
+            None,
+            None,
+            &domains_path,
+            &[],
+            &[],
+            std::slice::from_ref(&design),
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap()
+    };
+    let inputs = collect();
+    for tail in ["pricing.dmn", "tier.md"] {
+        assert!(
+            inputs.iter().any(|f| f.path.ends_with(tail)),
+            "{tail} rides the inputs: {:?}",
+            inputs.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
+    }
+    let before = codegraph::artifact::inputs_hash(&inputs);
+    std::fs::write(
+        dir.path().join("rules/tables/tier.md"),
+        TIER_TABLE.replace("| 5 |", "| 7 |"),
+    )
+    .unwrap();
+    assert_ne!(before, codegraph::artifact::inputs_hash(&collect()));
 }

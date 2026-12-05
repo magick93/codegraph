@@ -658,7 +658,7 @@ impl DomainGenerator for RouterGenerator {
         };
 
         let content = render_template_with_project(tera, "api/router.tera", &ctx, project)?;
-        Ok(vec![GeneratedFile {
+        let mut files = vec![GeneratedFile {
             path: self
                 .output_dir
                 .join("src")
@@ -666,7 +666,23 @@ impl DomainGenerator for RouterGenerator {
                 .join(domain)
                 .join("router.rs"),
             content,
-        }])
+        }];
+        // Issue #671: the domain's embedded decision models, which its
+        // service-op handlers call. Emitted beside the router (both serve
+        // the same domain's handlers, in the same crate) so every plan that
+        // routes the handlers carries the module they reference.
+        files.extend(
+            crate::ddd::decisions::domain_decision_files(
+                db,
+                entity_titles,
+                &config.defaults.type_suffix,
+                tera,
+                project,
+                &self.output_dir.join("src").join("domain").join(domain),
+            )
+            .await?,
+        );
+        Ok(files)
     }
 }
 

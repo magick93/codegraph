@@ -72,14 +72,18 @@ async fn generation_emits_ownership_manifests_at_each_root() {
         let m: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap())
                 .expect("manifest must be valid JSON");
-        assert!(
-            m["generated"]
-                .as_array()
-                .map(|a| !a.is_empty())
-                .unwrap_or(false),
-            "manifest at {} must list generated files",
-            manifest_path.display()
-        );
+        // The hooks root owns nothing without `meta.hooks_api_crate` (issue
+        // #970 §2: no blank lifecycle-trait files); its manifest says so.
+        let listed = m["generated"].as_array().map(Vec::len);
+        if root == hooks_tmp.path() {
+            assert_eq!(listed, Some(0), "the hooks surface is off by default");
+        } else {
+            assert!(
+                listed.is_some_and(|n| n > 0),
+                "manifest at {} must list generated files",
+                manifest_path.display()
+            );
+        }
         assert!(
             m["generatedBy"]
                 .as_str()

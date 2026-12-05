@@ -328,7 +328,18 @@ errors non-fatally — a broken binding must never half-generate.
 - **Split layout**: a domain with a non-default binding emits
   `functions/{mod,generated,manual}.rs` instead of `functions.rs`
   (`ddd/functions.rs`): `generated.rs` = transpiled bodies, `mod.rs` =
-  the `ManualImpls` trait (sync+pure, one method per manual function),
+  the `ManualImpls` trait (one method per manual function), plus
+  `FunctionContext` (persistence handle: `client_source` on workers +
+  cornucopia, else `db: sea_orm::DatabaseConnection`). **Breaking
+  (codegraph#671):** methods are `async fn f(&self, ctx: &FunctionContext,
+  ..) -> Result<T, String>` (`#[async_trait]`), no longer sync+pure — hand
+  `manual.rs` files from before must add `async`, `ctx` and the `Result`.
+  Write-once `provide.rs` (`manual_impls()`) registers the provider; the
+  server and worker handlers call it (no more hard-coded `None`). An
+  invoked `.dmn` input that matches no record/body field binds to the
+  same-named manual function (its params bind by name), awaited before
+  `decisions::apply`; errors → 422 `DECISION_INPUT_FAILED`. The functions
+  plane is worker-routed. An all-manual domain emits no `generated.rs`.
   `manual.rs` = **write-once** `DefaultManualImpls` stubs (generator
   emits only when absent — hand edits survive regen; the trait re-emits,
   so signature drift fails to compile in the hand file). Layout
@@ -7757,8 +7768,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `26` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v26.md`.
+  `27` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v27.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -7772,7 +7783,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 27` while the constant is 26), NOT derived from
+  (`formatVersion 28` while the constant is 27), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -7781,7 +7792,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881, #664 and the pherolang ff6dd74 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881, #664, the pherolang ff6dd74 and the #671 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -7813,7 +7824,10 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   24→25 the pherolang ff6dd74 pin: every Rune `expr_json` is the wire
   `RuneExpr` (adjacently tagged) instead of the retired `Expr::to_json`
   shape, plus the case listener table (`CaseNode.listeners`) and profile
-  `transports` (`DeployProfileNode.transports`) —
+  `transports` (`DeployProfileNode.transports`),
+  25→26 design decisions: the `.dmn` models a `.ddd` imports for its ops'
+  `invokes` (`decision_models_json` on the application node) and each op's
+  resolved `decision_refs` (#671) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -7822,7 +7836,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   format. Both terms ride the inputs hash, so a bump forces a cold
   re-ingest instead of migrating `.graph-cache/` in place. `codegraph
   doctor` prints the cache state explicitly: `PASS graph-cache — warm
-  (inputs hash …, N nodes; graph format v26 / storage gen 3)` when the
+  (inputs hash …, N nodes; graph format v27 / storage gen 3)` when the
   marker matches the current inputs (the numbers are the live constants,
   not prose), or `INFO graph-cache — cold: inputs changed …` / `absent …`
   when the next run will re-ingest.
@@ -9822,7 +9836,7 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.11.4` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.2` (0.6.3 is BLOCKED: `grafeo-common` 0.6.3 requires `bumpalo ^3.20.4` while restingstate's `xstate-parser` — pulled in by `phero-driver` — pins `oxc_allocator 0.77`, which requires `bumpalo =3.19.0`; it moves once restingstate bumps oxc. 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ 668f964 (yestechgroup/pherolang main, the pherolang#507 squash-merge for #505; was ff6dd74, then the PR branch head f6325e8) — DD10 checked SQL repository queries (`RepositoryOperation.sql`, `DDD_MODEL_FORMAT_VERSION` 3 → 4) plus the eight Studio/v0.5.0-prep commits past ff6dd74, whose one API move here is `DomainImports.vocab` (filled by `workspace_imports::collect_vocab_imports` at every compile site). `GRAPH_FORMAT_VERSION` 25 → 26 (`DddRepositoryOperation.sql_json`). Gate: `ddd_sql_query_tests` + the DDD golden re-bless (the format stamp).
+  - `phero-*` @ 668f964 (yestechgroup/pherolang main, the pherolang#507 squash-merge for #505; was ff6dd74, then the PR branch head f6325e8) — DD10 checked SQL repository queries (`RepositoryOperation.sql`, `DDD_MODEL_FORMAT_VERSION` 3 → 4) plus the eight Studio/v0.5.0-prep commits past ff6dd74, whose one API move here is `DomainImports.vocab` (filled by `workspace_imports::collect_vocab_imports` at every compile site). `GRAPH_FORMAT_VERSION` 26 → 27 (`DddRepositoryOperation.sql_json`). Gate: `ddd_sql_query_tests` + the DDD golden re-bless (the format stamp).
   - Previous pin: `phero-*` @ ff6dd74 (yestechgroup/pherolang; was b5a14b1) — six commits: #452 external case on-parts lower to host-raised `User` listeners (`external_listeners_owned`; `GenerateError::EventOnPart`/`LifecycleOnPart` deleted — mirrored as `CaseNode.listeners`, each a named `case_events` refusal until the runtime raises it); #462 strict event versions (E0650), `publish X as Y` mappings (refused by name at evt ingest), `.deploy` imports `.evt` + profile `transports` (ingested; a binding the run's `events_transport` cannot honour is the `event_transport_binding` refusal); #478/#479 `cloudflare.workflows` hosts a case alone and postgres over Hyperdrive is admitted at the edge; Epic RN close-out — `import sigil` → `import rune` (alias kept), `SigilImports` → `RuneImports`, `DomainImports.sigil` → `.rune`, **`phero_rune_model` drops serde and `Expr::to_json`**: the rosetta ingest persists every expression as the wire `phero_ir::rune::RuneExpr` (`phero_rune_resolve::wire::expr`) and reads annotations/labels/rule and doc refs from the compilation's wire model (`rosetta_ingest/wire.rs::WireIndex`), and `rosetta_expr` (plus functions/functions_sql/rules/validations) consumes the typed `RuneExpr` with the historical PascalCase rejection kinds (no generated code moved). `sigil-diag`/`sigil-syntax` leave both locks. `GRAPH_FORMAT_VERSION` 24 → 25. Gates: `pherolang_fixture_sweep` + the rosetta/case/deploy/evt suites.
   - Previous pin: `phero-*` @ b5a14b1 (yestechgroup/pherolang; was 04dad98) — dsntk-rs moves to a7352b9 (pherolang#477): wasm32 support, a pure-Rust decimal128 `FeelNumber` backend on wasm32 (native keeps Intel's library), 32-bit-safe conversions, a pinnable clock for `now()`/`today()`, and no uuid/reqwest in dsntk. Also carried: #475 (site only). No IR, driver signature or FORMAT_VERSION moved. The workspace lock and the committed `workers_gate` fixture lock moved together. Gate: `case_core_wasm_compile_tests` (ignored; the `live-a` shard) + the case suites.
   - `cmmn-rs` @ 30245e0 in the emitted `Cargo.toml` (was 1abaa95; yestechgroup/cmmn-rs#9): cmmn-core depends on the same dsntk-rs a7352b9 fork instead of crates.io `dsntk 0.3.0`, and enables `uuid/js` on wasm32 only, so the engine stack (`cmmn-core`/`cmmn-json`/`cmmn-engine` + `phero-backend-dmn`) builds for `wasm32-unknown-unknown` on ONE dsntk (issue #936, the edge case backend #917). `case_core_wasm_compile_tests` reads both pins from `cargo_toml.tera`, asserts one `dsntk-feel` in the resolved lock, checks native + wasm32, and REJECTS crates.io `dsntk-feel 0.3.0` on wasm32 (teeth).

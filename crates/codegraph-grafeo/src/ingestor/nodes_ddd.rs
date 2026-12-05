@@ -14,7 +14,7 @@ impl GrafeoEngine {
         let session = CountingSession::new(self.db().session());
 
         let gql = format!(
-            "INSERT (:DddApplication {{ name: '{}', base: {}, source_path: '{}', errors_json: '{}' }})",
+            "INSERT (:DddApplication {{ name: '{}', base: {}, source_path: '{}', errors_json: '{}', decision_models_json: '{}' }})",
             escape_gql(&model.application.name),
             opt_str(&model.application.base),
             escape_gql(&model.application.source_path),
@@ -22,6 +22,9 @@ impl GrafeoEngine {
             // as one serde-serialized blob — always written, `[]` when
             // empty, so a readback never tells "absent" from "empty".
             escape_gql(&json_string(&model.application.errors)?),
+            // Issue #671: the imported `.dmn` decision models (compiled
+            // JSON + tables) as one blob — `[]` when the design imports none.
+            escape_gql(&json_string(&model.application.decision_models)?),
         );
         session
             .execute(&gql)

@@ -366,6 +366,31 @@ pub fn project(
             }
         }
     }
+    // Issue #970 §3: the edge cases worker is named after, and wired like,
+    // the component that hosts them. Cases of several components would
+    // share one worker, deploy, blast radius and secret set, so that is
+    // refused by name until each component gets its own case worker.
+    let mut edge_components: Vec<&str> = projection
+        .workflows
+        .iter()
+        .map(|hosting| hosting.component.as_str())
+        .collect();
+    edge_components.sort_unstable();
+    edge_components.dedup();
+    if edge_components.len() > 1 {
+        let cases: Vec<String> = projection
+            .workflows
+            .iter()
+            .map(|hosting| format!("`{}` (component `{}`)", hosting.case, hosting.component))
+            .collect();
+        projection.refusals.push(format!(
+            "cases on Cloudflare Workflows are hosted by {} components ({}) — the edge case \
+             worker belongs to ONE component (`workers/{{component}}-cases`); host every \
+             Workflows case in the same component, or keep the others in-host",
+            edge_components.len(),
+            cases.join(", ")
+        ));
+    }
     // One generated `docker-compose.yml` per app: several distinct
     // dockerCompose deployments would silently project onto the first, so
     // they are refused by name.

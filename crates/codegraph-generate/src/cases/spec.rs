@@ -32,6 +32,11 @@ pub struct CaseSpec {
     /// Plan items (declared ones plus discretionary targets), in
     /// declaration order.
     pub items: Vec<CaseItemSpec>,
+    /// The roles performing the human tasks of the case's first stage (the
+    /// work a started case opens with), declaration order, deduplicated:
+    /// absent an explicit start capability, who may start the case
+    /// (issue #970 §4).
+    pub start_roles: Vec<String>,
 }
 
 /// A case role and the `.actor` actor it binds, when it binds one.
@@ -136,7 +141,68 @@ pub fn case_spec(case: &CaseNode) -> CaseSpec {
             .map(|item| item.name.clone())
             .collect(),
         items,
+        start_roles: first_stage_roles(&definition),
     }
+}
+
+/// The `required_role`s of the human tasks under the case's first stage
+/// (its plan model's first `Stage` child), or under the plan model itself
+/// when it has no stage.
+fn first_stage_roles(definition: &Value) -> Vec<String> {
+    let Some(items) = definition
+        .pointer("/plan_model/plan_items")
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let children = |name: &str| -> Vec<String> {
+        items
+            .get(name)
+            .and_then(|item| item.pointer("/kind/Stage/children"))
+            .and_then(Value::as_array)
+            .map(|children| {
+                children
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let is_stage = |name: &str| {
+        items
+            .get(name)
+            .is_some_and(|item| item.pointer("/kind/Stage").is_some())
+    };
+    let Some(root) = definition.pointer("/plan_model/id").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let first = children(root)
+        .into_iter()
+        .find(|child| is_stage(child))
+        .unwrap_or_else(|| root.to_string());
+    let mut roles = Vec::new();
+    let mut queue = vec![first];
+    while let Some(name) = queue.pop() {
+        for child in children(&name) {
+            if is_stage(&child) {
+                queue.push(child);
+                continue;
+            }
+            let role = items
+                .get(&child)
+                .and_then(|item| item.pointer("/kind/Task"))
+                .filter(|task| task.get("task_type").and_then(Value::as_str) == Some("User"))
+                .and_then(|task| task.get("required_role"))
+                .and_then(Value::as_str);
+            if let Some(role) = role
+                && !roles.iter().any(|known| known == role)
+            {
+                roles.push(role.to_string());
+            }
+        }
+    }
+    roles
 }
 
 /// How a plan item enters at the engine's entry decision, read from the

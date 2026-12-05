@@ -262,7 +262,7 @@ impl DomainGeneratorKind {
     pub fn is_worker_routed(self) -> bool {
         matches!(
             self,
-            Self::Errors | Self::Router | Self::Links | Self::MoxOps
+            Self::Errors | Self::Router | Self::Links | Self::MoxOps | Self::Functions
         )
     }
 }

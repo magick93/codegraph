@@ -260,8 +260,10 @@ pub(crate) fn clean_generated_output(
             // (issue #450): it is NOT an entity module, and it carries the
             // write-once manual.rs — sweeping it here would destroy hand
             // edits every run. The generator handles both layout
-            // transitions (split dir ↔ single file) itself.
-            if module_name == "functions" {
+            // transitions (split dir ↔ single file) itself. The `decisions`
+            // dir is likewise owned by the DecisionsGenerator (issue #671):
+            // the embedded `.dmn` models and tables `decisions.rs` includes.
+            if module_name == "functions" || module_name == "decisions" {
                 continue;
             }
             // Only remove directories that are NOT in the expected set.

@@ -199,3 +199,107 @@ mod tests {
         assert_eq!(depth, 60_000);
     }
 }
+
+/// One `.dmn` decision model a design application imports (issue #671): the
+/// `import "<path>.dmn"` of the root or of any fragment, compiled against
+/// its own domains, tables and events.
+#[derive(Debug, Clone)]
+pub struct DesignDecision {
+    /// The import path as written (the key the design compile matches;
+    /// pherolang rule 17 accepts the exact spelling).
+    pub written: String,
+    /// The path resolved relative to the declaring file (dedup identity).
+    pub key: String,
+    /// The compiled decision model.
+    pub model: phero_ir::dmn::DmnModel,
+    /// Each `logic table "<path>"` markdown, keyed as the model writes it —
+    /// the content a generated decision engine embeds.
+    pub tables: Vec<(String, String)>,
+}
+
+/// Gather and compile every `.dmn` decision model a design application
+/// imports — the root's and every fragment's `import "<path>.dmn"`, each
+/// resolved relative to its declaring file (issue #671). pherolang only
+/// validates `invokes`/`inject decision` names (rule 17) when the decision
+/// models are provided, and a decision model is part of the design's own
+/// import closure, so the host gathers it here; nothing new is asked of the
+/// caller. An unreadable or non-compiling model is an error naming it.
+///
+/// Runs on the compiler thread.
+pub fn gather_design_decisions(
+    root_key: &str,
+    root_source: &str,
+    fragments: &[(String, String)],
+) -> Result<Vec<DesignDecision>, String> {
+    with_compiler_stack(|| {
+        let mut files: Vec<(&str, &str)> = vec![(root_key, root_source)];
+        files.extend(fragments.iter().map(|(k, s)| (k.as_str(), s.as_str())));
+        let mut found: Vec<(String, String, String)> = Vec::new(); // (written, key, source)
+        for (file, source) in files {
+            let dir = std::path::Path::new(file)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            for written in
+                phero_driver::project::import_paths(phero_driver::SurfaceKind::Ddd, source)
+            {
+                if !written.ends_with(".dmn") {
+                    continue;
+                }
+                let resolved = dir.join(&written);
+                let key = resolved.display().to_string();
+                if found.iter().any(|(_, k, _)| {
+                    crate::ingest::ddd_ingest::same_file(std::path::Path::new(k), &resolved)
+                }) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&resolved).map_err(|e| {
+                    format!("imported decision model \"{written}\" ({key}) could not be read: {e}")
+                })?;
+                found.push((written, key, text));
+            }
+        }
+        let mut decisions = Vec::new();
+        for (written, key, source) in found {
+            let dir = std::path::Path::new(&key)
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default();
+            let mut fetch = |resolved: &str| std::fs::read_to_string(resolved).ok();
+            let domains = phero_driver::project::gather_domain_sources(
+                &key,
+                &source,
+                phero_driver::project::dmn_import_paths,
+                &mut fetch,
+            );
+            let events = phero_driver::project::gather_dmn_events(&key, &source, &mut fetch)?;
+            let mut tables: Vec<(String, String)> = Vec::new();
+            for table in phero_driver::project::dmn_table_paths(&source) {
+                if tables.iter().any(|(t, _)| *t == table) {
+                    continue;
+                }
+                if let Ok(content) = std::fs::read_to_string(dir.join(&table)) {
+                    tables.push((table, content));
+                }
+            }
+            let import = phero_driver::project::DecisionImport {
+                key: key.clone(),
+                source,
+                domains,
+                tables: tables.clone(),
+                events,
+            };
+            let mut models = phero_driver::project::compile_decision_imports(&[import])?;
+            let model = models.pop().ok_or_else(|| {
+                format!("imported decision model \"{written}\" produced no artifact")
+            })?;
+            decisions.push(DesignDecision {
+                written,
+                key,
+                model,
+                tables,
+            });
+        }
+        Ok(decisions)
+    })
+}

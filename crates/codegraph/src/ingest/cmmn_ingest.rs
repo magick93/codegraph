@@ -136,6 +136,37 @@ pub fn owned_case_input_files(ddd: &Path, source: &str) -> Vec<PathBuf> {
     files
 }
 
+/// The `.dmn` decision models a `.ddd` design imports for its ops'
+/// `invokes` (issue #671), and each model's decision tables (resolved
+/// against the `.dmn` file's directory): graph-cache inputs, since an edited
+/// rule or table must invalidate a warm cache. One import level, the same
+/// limit as [`owned_case_input_files`]. A file that does not exist is
+/// skipped here; the ingest reports it.
+pub fn design_decision_input_files(ddd: &Path, source: &str) -> Vec<PathBuf> {
+    let dir = parent_dir(ddd);
+    let mut files: Vec<PathBuf> = Vec::new();
+    for import in crate::ingest::phero_imports::scan_imports(source) {
+        if !import.ends_with(".dmn") {
+            continue;
+        }
+        let resolved = dir.join(&import);
+        let Ok(dmn_source) = std::fs::read_to_string(&resolved) else {
+            continue;
+        };
+        let dmn_dir = parent_dir(&resolved).to_path_buf();
+        if !files.contains(&resolved) {
+            files.push(resolved);
+        }
+        for table in scan_dmn_tables(&dmn_source) {
+            let path = dmn_dir.join(table);
+            if path.is_file() && !files.contains(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
 /// The directory a file's relative imports resolve against.
 fn parent_dir(path: &Path) -> &Path {
     path.parent()
@@ -197,11 +228,25 @@ pub fn owned_case_graph(compiled: &DddCompiled) -> Result<Option<CaseModelGraph>
                      case-file types against"
                 .to_string(),
         })?;
-    let definitions =
+    let mut definitions =
         phero_backend_cmmn::generate_owned(model, domains).map_err(|e| Error::CmmnModel {
             file: compiled.path.clone(),
             reason: e.to_string(),
         })?;
+    // Issue #970 §1: a qualified enum literal lowers to an unbound FEEL path
+    // (always null); rewrite it to the literal's stored name, or refuse.
+    let enums = crate::ingest::case_enum_literals::EnumIndex::of(domains);
+    for definition in &mut definitions {
+        definition.json =
+            crate::ingest::case_enum_literals::resolve_enum_literals(&definition.json, &enums)
+                .map_err(|refusal| Error::CmmnModel {
+                    file: compiled.path.clone(),
+                    reason: format!(
+                        "case '{}': the condition `{}` cannot be lowered: {}",
+                        definition.case, refusal.source, refusal.reason
+                    ),
+                })?;
+    }
     let mut graph = case_model_to_graph(compiled, model, &definitions)?;
     attach_listeners(
         &mut graph,

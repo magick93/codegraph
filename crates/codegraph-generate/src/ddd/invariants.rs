@@ -662,6 +662,7 @@ postgres_schema = "grants"
                 base: None,
                 source_path: "grants.ddd".to_string(),
                 errors: Vec::new(),
+                decision_models: Vec::new(),
             },
             modules: Vec::new(),
             designs,

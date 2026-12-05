@@ -457,6 +457,7 @@ mod tests {
                 requires: Some("Approve".into()),
                 discretionary: false,
             }],
+            start_roles: Vec::new(),
         };
         let definition = json!({"plan_model": {"id": "Root", "plan_items": {
             "Root": {"kind": {"Stage": {"children": []}}},
@@ -494,6 +495,7 @@ mod tests {
             roles: vec![],
             case_file: vec![],
             items: vec![],
+            start_roles: Vec::new(),
         };
         let definition = json!({"plan_model": {"id": "Root", "plan_items": {
             "Root": {"kind": {"Stage": {"children": []}}},

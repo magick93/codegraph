@@ -45,7 +45,12 @@ worker = { workspace = true, optional = true }
 reqwest = { version = "0.13", features = ["json"], optional = true }
 codegraph-workflow = { workspace = true }
 codegraph-type-contracts = { workspace = true }
-{% if domain_types_path %}{{ project.domain_types_crate | replace(from="_", to="-") }} = { path = "{{ domain_types_path }}" }{% endif %}
+{% if has_decisions %}# Design decisions (issue #671): the embedded `.dmn` models this domain's
+# service ops invoke evaluate through pherolang's DecisionEngine (dsntk,
+# wasm-clean since pherolang#477).
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
+{% endif %}{% if domain_types_path %}{{ project.domain_types_crate | replace(from="_", to="-") }} = { path = "{{ domain_types_path }}" }{% endif %}
 {% if hooks_api_path %}{{ project.hooks_api_crate | replace(from="_", to="-") }} = { path = "{{ hooks_api_path }}" }{% endif %}
 {% if project.persistence_provider == "cornucopia" %}
 tokio-postgres = { workspace = true }

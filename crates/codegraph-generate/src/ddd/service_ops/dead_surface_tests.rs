@@ -32,6 +32,7 @@ fn service_op(name: &str, is_protected: bool) -> DddServiceOperation {
         condition: None,
         emits: Vec::new(),
         invokes: Vec::new(),
+        decision_refs: Vec::new(),
         throws: Vec::new(),
         bodies: Default::default(),
         body_receiver: None,
@@ -66,6 +67,7 @@ fn model(
             base: None,
             source_path: "test.ddd".to_string(),
             errors: Vec::new(),
+            decision_models: Vec::new(),
         },
         modules: Vec::new(),
         designs: if child_ops.is_empty() {

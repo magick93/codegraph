@@ -749,6 +749,7 @@ fn scaffold_ctx(has_events: bool) -> ScaffoldContext {
     ScaffoldContext {
         has_cases: false,
         has_case_decisions: false,
+        has_ddd_decisions: false,
         app_name: "sales-app".to_string(),
         grant_schemas: vec!["common".to_string(), "sales".to_string()],
         domains: vec![],
@@ -1859,6 +1860,7 @@ async fn catalogue_lists_the_emitting_service_operations() {
             base: None,
             source_path: "library.ddd".to_string(),
             errors: Vec::new(),
+            decision_models: Vec::new(),
         },
         modules: Vec::new(),
         designs: Vec::new(),
@@ -1883,6 +1885,7 @@ async fn catalogue_lists_the_emitting_service_operations() {
                 condition: None,
                 emits: vec!["OrderPlaced".to_string()],
                 invokes: Vec::new(),
+                decision_refs: Vec::new(),
                 throws: Vec::new(),
                 bodies: Default::default(),
                 body_receiver: None,

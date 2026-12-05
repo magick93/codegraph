@@ -286,6 +286,7 @@ async fn ingest_ddd_model_round_trips_through_the_mock() {
             base: Some("nz.example.library".to_string()),
             source_path: "model/library.ddd".to_string(),
             errors: Vec::new(),
+            decision_models: Vec::new(),
         },
         modules: vec![DddModuleNode {
             application: "Library".to_string(),
@@ -374,6 +375,7 @@ async fn ingest_ddd_model_round_trips_through_the_mock() {
                 condition: None,
                 emits: Vec::new(),
                 invokes: Vec::new(),
+                decision_refs: Vec::new(),
                 throws: Vec::new(),
                 bodies: Default::default(),
                 body_receiver: None,

@@ -43,10 +43,15 @@ use crate::rosetta_expr::{ExprContext, RuneExpr, transpile_scoped_json};
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 use codegraph_config::{DomainConfig, FunctionExposure, FunctionImplementation};
 
+mod manual_plane;
+use manual_plane::{
+    emit_function_context, emit_manual_provide, emit_manual_stub, manual_signature,
+};
+
 /// Rust primitive for a rosetta builtin type title. `None` for
 /// non-builtins (their titles resolve in the consumer crate — codelist
 /// enums, entity types; documented caveat).
-fn builtin_rust_type(type_ref: &str) -> Option<&'static str> {
+pub(crate) fn builtin_rust_type(type_ref: &str) -> Option<&'static str> {
     match type_ref {
         "number" => Some("f64"),
         "int" => Some("i64"),
@@ -387,6 +392,14 @@ impl DomainGenerator for FunctionsGenerator {
                 content: emit_manual_stub(domain, &manual, &external, &manual_imports),
             });
         }
+        // codegraph#671: the write-once provider registration.
+        let provide_rs = module_dir.join("functions").join("provide.rs");
+        if !manual.is_empty() && !provide_rs.exists() {
+            files.push(GeneratedFile {
+                path: provide_rs,
+                content: emit_manual_provide(domain),
+            });
+        }
         // Issue #450 slice B: the sql call plane — regenerated every run
         // (it is derived output; the migration is its record).
         if !sql_bound.is_empty() {
@@ -409,7 +422,10 @@ impl DomainGenerator for FunctionsGenerator {
                 &sql_plans,
                 &external,
                 project,
-                manual_present,
+                ModuleFlags {
+                    manual_present,
+                    has_generated: !generated.is_empty(),
+                },
             ),
         });
 
@@ -625,6 +641,14 @@ fn emit_domain_functions(
 /// `ManualImpls` provider seam. `manual_present` records that the
 /// write-once stub file already exists on disk (its declaration is
 /// emitted regardless so hand edits keep compiling).
+/// What exists beside `mod.rs`: the write-once `manual.rs`, and whether
+/// any function is generated (an all-manual domain emits no `generated.rs`).
+#[derive(Clone, Copy)]
+struct ModuleFlags {
+    manual_present: bool,
+    has_generated: bool,
+}
+
 fn emit_functions_module(
     domain: &str,
     manual: &[FunctionSurface],
@@ -632,8 +656,12 @@ fn emit_functions_module(
     sql_plans: &[crate::ddd::functions_sql::SqlFnPlan],
     external: &[FunctionSurface],
     project: &ProjectConfig,
-    manual_present: bool,
+    flags: ModuleFlags,
 ) -> String {
+    let ModuleFlags {
+        manual_present,
+        has_generated,
+    } = flags;
     let mut code = CodeWriter::new();
     wln!(
         code,
@@ -653,8 +681,10 @@ fn emit_functions_module(
     wln!(code, "//! (regeneration never overwrites it).");
     wln!(code, "#![allow(dead_code)]");
     wln!(code);
-    wln!(code, "pub mod generated;");
-    wln!(code, "pub use generated::*;");
+    if has_generated {
+        wln!(code, "pub mod generated;");
+        wln!(code, "pub use generated::*;");
+    }
 
     if !sql_bound.is_empty() {
         wln!(code);
@@ -684,163 +714,43 @@ fn emit_functions_module(
     );
     wln!(code, "pub use manual::*;");
     wln!(code);
+    emit_function_context(&mut code, project);
+    wln!(code);
+    wln!(
+        code,
+        "pub mod provide; // write-once: the provider registration"
+    );
+    wln!(code);
     wln!(
         code,
         "/// Provider seam for hand-owned function implementations (issue #450)."
     );
     wln!(
         code,
-        "/// Fill in the write-once `manual.rs` stubs, or implement this trait"
+        "/// Async with data access (codegraph#671): a manual function may read"
     );
     wln!(
         code,
-        "/// yourself and wire the provider where the generated handlers (or"
+        "/// history through [`FunctionContext`] — e.g. an aggregate a decision"
     );
-    wln!(code, "/// your own call sites) can reach it.");
+    wln!(
+        code,
+        "/// service reads as an input. `provide.rs` (write-once) registers the"
+    );
+    wln!(
+        code,
+        "/// provider the generated handlers and decision ops call."
+    );
+    wln!(code, "#[async_trait::async_trait]");
     wln!(code, "pub trait ManualImpls: Send + Sync {{");
     for function in manual {
         wln!(code);
         if let Some(definition) = &function.node.definition {
             code.push_doc_lines("    /// ", definition);
         }
-        let args = function
-            .args
-            .iter()
-            .map(|(name, ty)| format!("{name}: {ty}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let return_ty = match &function.output {
-            Some((_, ty)) => format!(" -> {ty}"),
-            None => String::new(),
-        };
-        wln!(
-            code,
-            "    fn {fn}(&self{args}){return_ty};",
-            fn = function.fn_name,
-            args = if args.is_empty() {
-                String::new()
-            } else {
-                format!(", {args}")
-            },
-        );
+        wln!(code, "    {};", manual_signature(function));
     }
     wln!(code, "}}");
-
-    code.into_string()
-}
-
-/// Emit the write-once `manual.rs` stub (issue #450): one
-/// `DefaultManualImpls` with a `todo!` body per manual-bound function.
-/// Hand implementations live HERE — the module is the record.
-fn emit_manual_stub(
-    domain: &str,
-    manual: &[FunctionSurface],
-    external: &[FunctionSurface],
-    imports: &BTreeSet<String>,
-) -> String {
-    let mut code = CodeWriter::new();
-    let manual_only = external.is_empty();
-    wln!(
-        code,
-        "//! Hand-owned implementations for the {domain} domain (issue #450).",
-        domain = domain,
-    );
-    wln!(code, "//!");
-    wln!(
-        code,
-        "//! WRITE-ONCE: this file is emitted only when absent — regeneration"
-    );
-    wln!(
-        code,
-        "//! never overwrites hand edits. The traits it implements are"
-    );
-    wln!(
-        code,
-        "//! re-emitted into `mod.rs` on every run, so a model change that"
-    );
-    wln!(
-        code,
-        "//! alters a signature fails to compile here instead of drifting."
-    );
-    wln!(code, "#![allow(dead_code)]");
-    wln!(code);
-    if !manual_only {
-        wln!(code, "use async_trait::async_trait;");
-    }
-    if !manual.is_empty() {
-        wln!(code, "use super::ManualImpls;");
-    }
-    if !external.is_empty() {
-        wln!(code, "use super::ExternalFnImpls;");
-        wln!(
-            code,
-            "use super::{{{}Request, {}Response}};",
-            request_struct(&external[0].node.name),
-            response_struct(&external[0].node.name)
-        );
-        for function in external.iter().skip(1) {
-            wln!(
-                code,
-                "use super::{{{}Request, {}Response}};",
-                request_struct(&function.node.name),
-                response_struct(&function.node.name)
-            );
-        }
-    }
-    for path in imports {
-        wln!(code, "use {path};");
-    }
-    if !manual.is_empty() {
-        wln!(code);
-        wln!(
-            code,
-            "/// Default hand-owned provider: replace the `todo!` bodies in place."
-        );
-        wln!(code, "pub struct DefaultManualImpls;");
-        wln!(code);
-        wln!(code, "impl ManualImpls for DefaultManualImpls {{");
-        for function in manual {
-            wln!(code);
-            if let Some(definition) = &function.node.definition {
-                code.push_doc_lines("    /// ", definition);
-            }
-            let args = function
-                .args
-                .iter()
-                .map(|(name, ty)| format!("{name}: {ty}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let return_ty = match &function.output {
-                Some((_, ty)) => format!(" -> {ty}"),
-                None => String::new(),
-            };
-            wln!(
-                code,
-                "    fn {fn}(&self{args}){return_ty} {{",
-                fn = function.fn_name,
-                args = if args.is_empty() {
-                    String::new()
-                } else {
-                    format!(", {args}")
-                },
-            );
-            // Silence unused-parameter warnings in the stub body; the args
-            // stay named so the hand impl keeps the model's vocabulary.
-            let owned: Vec<String> = function.args.iter().map(|(name, _)| name.clone()).collect();
-            wln!(code, "        let _ = (self{});", paren_tail(&owned));
-            wln!(
-                code,
-                "        todo!(\"hand-owned implementation of '{fn}' (modeled function '{name}')\")",
-                fn = function.fn_name,
-                name = function.node.name,
-            );
-            wln!(code, "    }}");
-        }
-        wln!(code, "}}");
-    }
-    if !external.is_empty() {
-        emit_external_hook(&mut code, external);
-    }
 
     code.into_string()
 }
@@ -1489,6 +1399,7 @@ fn emit_functions_api_rs(
             is_sql_gapped,
             is_external,
             camel,
+            project.is_workers_topology(),
         );
     }
 
@@ -1536,6 +1447,7 @@ fn emit_function_endpoint(
     sql_gap: bool,
     external: bool,
     camel: bool,
+    workers: bool,
 ) {
     let endpoint = &function.fn_name;
     let request = format!(
@@ -1662,18 +1574,39 @@ fn emit_function_endpoint(
         );
         wln!(code, "    ))")
     } else if manual {
+        // A worker's AppState carries no provider slot: it calls the
+        // write-once `provide.rs` registration directly (codegraph#671).
+        if workers {
+            wln!(
+                code,
+                "    match Some(crate::domain::{domain}::functions::provide::manual_impls()).as_ref() {{",
+                domain = domain,
+            );
+        } else {
+            wln!(
+                code,
+                "    match state.{domain}_manual_impls.as_ref() {{",
+                domain = domain,
+            );
+        }
+        wln!(code, "        Some(provider) => {{");
         wln!(
             code,
-            "    match state.{domain}_manual_impls.as_ref() {{",
+            "            let ctx = crate::domain::{domain}::functions::FunctionContext::from_state(&state);",
             domain = domain,
         );
-        wln!(code, "        Some(provider) => {{");
+        let call_args = if arg_list.is_empty() {
+            "&ctx".to_string()
+        } else {
+            format!("&ctx, {arg_list}")
+        };
         if let Some((out_name, _)) = &function.output {
             wln!(
                 code,
-                "            let {out} = provider.{endpoint}({args});",
+                "            let {out} = provider.{endpoint}({args}).await.map_err(|e| internal_error(\"{name}\", e))?;",
                 out = out_name,
-                args = arg_list,
+                args = call_args,
+                name = function.node.name,
             );
             wln!(
                 code,
@@ -1683,8 +1616,9 @@ fn emit_function_endpoint(
         } else {
             wln!(
                 code,
-                "            provider.{endpoint}({args});",
-                args = arg_list,
+                "            provider.{endpoint}({args}).await.map_err(|e| internal_error(\"{name}\", e))?;",
+                args = call_args,
+                name = function.node.name,
             );
             wln!(code, "            Ok(Json({response} {{}}))");
         }
@@ -1694,8 +1628,7 @@ fn emit_function_endpoint(
         wln!(
             code,
             "            \"hand-owned function (implementation 'manual') awaiting its \
-             provider — implement crate::domain::{domain}::functions::ManualImpls \
-             and set AppState::{domain}_manual_impls\",",
+             provider — return it from crate::domain::{domain}::functions::provide\",",
             domain = domain,
         );
         wln!(code, "        )),");

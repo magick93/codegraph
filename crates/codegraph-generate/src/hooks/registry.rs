@@ -87,6 +87,13 @@ impl GlobalGenerator for HookRegistryGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
+        // Issue #970 §2: every hooks template is gated on the hooks-api crate
+        // (`{% if project.hooks_api_crate %}`), and nothing references the
+        // generated tree without it — emit nothing rather than blank files
+        // and a `mod.rs` declaring them.
+        if project.identity.hooks_api_crate.is_empty() {
+            return Ok(Vec::new());
+        }
         // Group generation_order entries by domain (same pattern as ScaffoldGenerator)
         let mut domain_entity_map: std::collections::HashMap<String, Vec<RegistryEntity>> =
             std::collections::HashMap::new();

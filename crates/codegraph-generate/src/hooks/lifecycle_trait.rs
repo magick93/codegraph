@@ -64,7 +64,9 @@ impl EntityGenerator for LifecycleTraitGenerator {
         let module_name = schema.pg_table_name.clone();
         let domain = domain.to_string();
 
-        if module_name.is_empty() {
+        // Issue #970 §2: the template renders nothing without a hooks-api
+        // crate; writing it anyway left one blank file per entity.
+        if module_name.is_empty() || project.identity.hooks_api_crate.is_empty() {
             return Ok(Vec::new());
         }
         // Skip child/inline definition schemas — they don't have standalone entity

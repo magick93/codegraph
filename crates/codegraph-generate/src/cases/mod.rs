@@ -43,6 +43,7 @@
 
 pub mod authz;
 pub mod cedar;
+pub mod compile;
 pub mod compose;
 pub mod deploy;
 pub mod events;
@@ -170,6 +171,10 @@ pub struct CaseEntry {
     pub version: String,
     /// The `version "X.Y.Z"` the case declares (CM7), as written.
     pub release: Option<String>,
+    /// The readable deployed name of this version (`v3`) from the cases
+    /// lock (issue #970 §3); `None` before the version is locked, or for a
+    /// version locked before readable names (hash-suffixed names).
+    pub label: Option<String>,
     /// The compiled phero-ir `CaseDef` JSON (the versioning classification
     /// input, issue #881).
     pub case_def_json: String,
@@ -196,6 +201,7 @@ pub async fn collect_case_entries(db: &dyn GraphQuerier) -> Result<Vec<CaseEntry
                 definition_json: case.definition_json.clone(),
                 version: case.definition_hash.clone(),
                 release: case.version.clone(),
+                label: None,
                 case_def_json: case.case_def_json.clone(),
                 node_json: serde_json::to_string(case).unwrap_or_default(),
             });
@@ -352,6 +358,7 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             let mut files = workflows::render_workflows_plane(
                 tera,
                 project,
+                &hosting.component,
                 &edge_entries,
                 &hosting.case_store,
                 &workflows::operation_workers(project, config, &gate.executors),
@@ -499,7 +506,12 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         });
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/case_policies.cedar"),
-            content: cedar::case_policy_file(&cedar_plan, &specs),
+            content: {
+                for warning in cedar_plan.self_service_warnings(&specs) {
+                    eprintln!("warning: case authz: {warning}");
+                }
+                cedar::case_policy_file(&cedar_plan, &specs)
+            },
         });
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/pool.rs"),
@@ -654,7 +666,12 @@ impl CaseRuntimeGenerator {
         Ok(workflows_core::EdgeGate {
             authz: authz::case_authz_module_for(tera, &authz_plan, &cedar_plan, &specs, true)?,
             actor_policies: cedar::actor_policy_file(&cedar_plan),
-            case_policies: cedar::case_policy_file(&cedar_plan, &specs),
+            case_policies: {
+                for warning in cedar_plan.self_service_warnings(&specs) {
+                    eprintln!("warning: case authz: {warning}");
+                }
+                cedar::case_policy_file(&cedar_plan, &specs)
+            },
             executors,
         })
     }
@@ -779,6 +796,7 @@ mod tests {
             definition_json: "{\"id\":\"x\"}".to_string(),
             version: "0123456789abcdef".to_string(),
             release: None,
+            label: None,
             case_def_json: String::new(),
             node_json: String::new(),
         }

@@ -226,15 +226,24 @@ mod tests {
                 "{name}: the edge core pins {CMMN_REV}, the in-host app `{line}`"
             );
         }
-        for name in ["phero-ir", "phero-backend-dmn"] {
-            let line = in_host
-                .lines()
-                .find(|line| line.starts_with(&format!("{name} = ")))
-                .unwrap_or_else(|| panic!("the in-host Cargo.toml no longer pins {name}"));
-            assert!(
-                line.contains(&format!("rev = \"{PHERO_REV}\"")),
-                "{name}: the edge core pins {PHERO_REV}, the in-host app `{line}`"
-            );
+        // Every `phero-*` pin of the in-host app (the case block AND the
+        // design-decisions block, issue #671) and of the per-domain worker
+        // crate rides the one evaluator revision.
+        let worker = include_str!("../../templates/scaffold/worker_cargo_toml.tera");
+        for (template, text) in [("cargo_toml", in_host), ("worker_cargo_toml", worker)] {
+            for name in ["phero-ir", "phero-backend-dmn"] {
+                let lines: Vec<&str> = text
+                    .lines()
+                    .filter(|line| line.starts_with(&format!("{name} = ")))
+                    .collect();
+                assert!(!lines.is_empty(), "{template} no longer pins {name}");
+                for line in lines {
+                    assert!(
+                        line.contains(&format!("rev = \"{PHERO_REV}\"")),
+                        "{template} {name}: the edge core pins {PHERO_REV}, the template `{line}`"
+                    );
+                }
+            }
         }
         let edge = include_str!("../../templates/cases/workflows/core/cargo_toml.tera");
         assert!(edge.contains("cedar-policy = \"~4.15\""));

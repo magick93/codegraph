@@ -26,7 +26,7 @@ impl GrafeoEngine {
             self,
             "MATCH (a:DddApplication) \
              RETURN a.name AS name, a.base AS base, a.source_path AS source_path, \
-             a.errors_json AS errors_json",
+             a.errors_json AS errors_json, a.decision_models_json AS decision_models_json",
         )?;
         let reader = RowReader::from_columns(&result.columns);
         let mut apps: Vec<(String, DddApplicationNode)> = result
@@ -46,6 +46,12 @@ impl GrafeoEngine {
                         // parsed back from its blob (empty for a pre-#665
                         // prop-less row — the format bump cold-re-ingests).
                         errors: parse_json(reader.get_opt_string(row, "errors_json")?),
+                        // Issue #671: the imported decision models (empty
+                        // for a pre-#671 prop-less row — the format bump
+                        // cold-re-ingests).
+                        decision_models: parse_json(
+                            reader.get_opt_string(row, "decision_models_json")?,
+                        ),
                     },
                 ))
             })

@@ -503,6 +503,7 @@ pub fn authored_boundary_graph() -> codegraph_core::types::DddModelGraph {
         condition: None,
         emits: Vec::new(),
         invokes: Vec::new(),
+        decision_refs: Vec::new(),
         throws: Vec::new(),
         bodies: Default::default(),
         body_receiver: None,
@@ -548,6 +549,7 @@ pub fn authored_boundary_graph() -> codegraph_core::types::DddModelGraph {
             base: Some("payroll".to_string()),
             source_path: "authored_boundary.ddd".to_string(),
             errors: Vec::new(),
+            decision_models: Vec::new(),
         },
         modules: vec![codegraph_core::types::DddModuleNode {
             application: "Payroll".to_string(),

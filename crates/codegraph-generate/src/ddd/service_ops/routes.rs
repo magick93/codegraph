@@ -271,6 +271,7 @@ pub async fn routes_for_entity(
         .await
         .map_err(|e| e.to_string())?;
     let fields = fields_for(&props);
+    let manual_fns = crate::ddd::decisions::manual_functions(db, config, domain, &models).await?;
     let surface = PolicySurface::from_graph(db, body.api_key_authz, config.rbac.as_ref())
         .await
         .map_err(|e| e.to_string())?;
@@ -598,6 +599,18 @@ pub async fn routes_for_entity(
                 let covered = covered_statuses(&execution);
                 let raise_responses =
                     throws_responses(&raises, &op.name, &service.name, &throws, &covered)?;
+                // Issue #671: the op's `invokes`, resolved and checked.
+                let decision_calls = crate::ddd::decisions::route_decision_calls(
+                    op,
+                    model,
+                    &service.name,
+                    entity_title,
+                    &fields,
+                    &manual_fns,
+                    body.dto_casing,
+                    &execution,
+                    record_load,
+                )?;
                 let mut route = ServiceOpRoute {
                     service: service.name.clone(),
                     op_name: op.name.clone(),
@@ -621,6 +634,7 @@ pub async fn routes_for_entity(
                     render_facts: render_facts.clone(),
                     execution_block: String::new(),
                     publish_arg: None,
+                    decision_calls,
                 };
                 // Issue #778: the pre-rendered execution body (seam/read/
                 // delete here; the remaining arms stay template-owned).
@@ -1971,6 +1985,7 @@ async fn child_op_routes(
                     render_facts: render_facts.clone(),
                     execution_block: String::new(),
                     publish_arg: None,
+                    decision_calls: Vec::new(),
                 };
                 // Issue #778: the pre-rendered execution body (a child op
                 // whose lowering is a seam/read/delete renders here too).

@@ -996,6 +996,40 @@ fn check_ddd_files(
                             }
                         }
                     }
+                    // Design decisions (issue #671): every `.dmn` the design
+                    // imports compiled and every `invokes` resolved (the
+                    // compile above refuses unknown services, E0250).
+                    if !compiled.design_decisions.is_empty() {
+                        let invoking: Vec<String> = model
+                            .modules
+                            .iter()
+                            .flat_map(|m| m.services.iter())
+                            .flat_map(|s| {
+                                s.operations
+                                    .iter()
+                                    .filter(|op| !op.decision_refs.is_empty())
+                                    .map(move |op| format!("{}.{}", s.name, op.name))
+                            })
+                            .collect();
+                        println!(
+                            "PASS ddd decisions — {} imports {} decision model(s) ({}); \
+                             {} op(s) invoke them{}",
+                            path.display(),
+                            compiled.design_decisions.len(),
+                            compiled
+                                .design_decisions
+                                .iter()
+                                .map(|d| d.written.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            invoking.len(),
+                            if invoking.is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {}", invoking.join(", "))
+                            }
+                        );
+                    }
                     // Repository names of the model (across modules) —
                     // the delegation leg of the graph-free binding
                     // predicate below (`bind_entity` accepts repository
@@ -1055,7 +1089,10 @@ fn check_ddd_files(
             Err(e) => {
                 hard += 1;
                 println!("FAIL ddd — {e}");
-                println!("     hint: check the .ddd file and its imported .mox domains");
+                println!(
+                    "     hint: check the .ddd file and its imported .mox domains and .dmn \
+                     decision models"
+                );
             }
         }
     }
@@ -1930,6 +1967,25 @@ fn check_profiles(args: &DoctorArgs) -> ProfilesCheck {
         Ok((plan, meta, retired)) => {
             out.soft_warnings += retired;
             report_profiles_pass(&plan);
+            // Issue #970 §2: the lifecycle-trait templates render only with a
+            // hooks-api crate; without one the generator is a no-op.
+            if plan.has_entity_gen("lifecycle_trait")
+                && meta
+                    .hooks_api_crate
+                    .as_deref()
+                    .unwrap_or_default()
+                    .is_empty()
+            {
+                out.soft_warnings += 1;
+                println!(
+                    "WARN hooks — the plan runs `lifecycle_trait`, but no `meta.hooks_api_crate` \
+                     is set, so it emits nothing"
+                );
+                println!(
+                    "     hint: set meta.hooks_api_crate in profiles.toml, or drop \
+                     `lifecycle_trait` from the profile"
+                );
+            }
             match crate::init::ui_packages::resolve_doctor_scope(&plan, &meta) {
                 Ok(scope) => out.ui_package_scope = scope,
                 Err(e) => {
