@@ -43,6 +43,7 @@
 
 pub mod authz;
 pub mod cedar;
+pub mod compile;
 pub mod compose;
 pub mod deploy;
 pub mod events;

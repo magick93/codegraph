@@ -1,0 +1,378 @@
+{
+  "id": "Offboarding",
+  "name": "Offboarding",
+  "case_file_model": {
+    "items": {
+      "finalPayRun": {
+        "id": "finalPayRun",
+        "name": "finalPayRun",
+        "multiplicity": "ZeroOrOne",
+        "children": [],
+        "properties": []
+      },
+      "position": {
+        "id": "position",
+        "name": "position",
+        "multiplicity": "ZeroOrOne",
+        "children": [],
+        "properties": [
+          {
+            "name": "positionId",
+            "type_name": "nz.crewbase.core::Identifier"
+          },
+          {
+            "name": "title",
+            "type_name": "string"
+          },
+          {
+            "name": "status",
+            "type_name": "nz.crewbase.core::PositionStatus"
+          },
+          {
+            "name": "statusDate",
+            "type_name": "date"
+          },
+          {
+            "name": "remunerationBasis",
+            "type_name": "nz.crewbase.core::RemunerationBasis"
+          },
+          {
+            "name": "careerLevelCode",
+            "type_name": "string"
+          }
+        ]
+      },
+      "worker": {
+        "id": "worker",
+        "name": "worker",
+        "multiplicity": "One",
+        "children": [],
+        "properties": [
+          {
+            "name": "workerId",
+            "type_name": "nz.crewbase.core::Identifier"
+          },
+          {
+            "name": "workerTypeCode",
+            "type_name": "nz.crewbase.core::ResourceRelationship"
+          },
+          {
+            "name": "status",
+            "type_name": "nz.crewbase.core::WorkRelationshipStatus"
+          },
+          {
+            "name": "statusDate",
+            "type_name": "date"
+          },
+          {
+            "name": "statusCodeReason",
+            "type_name": "string"
+          },
+          {
+            "name": "hireDate",
+            "type_name": "date"
+          },
+          {
+            "name": "originalHireDate",
+            "type_name": "date"
+          },
+          {
+            "name": "terminationDate",
+            "type_name": "date"
+          },
+          {
+            "name": "terminationReasonCode",
+            "type_name": "string"
+          },
+          {
+            "name": "lastWorkedDate",
+            "type_name": "date"
+          },
+          {
+            "name": "payCycleInterval",
+            "type_name": "nz.crewbase.core::PayCycleInterval"
+          }
+        ]
+      }
+    },
+    "children": [
+      "worker",
+      "finalPayRun",
+      "position"
+    ]
+  },
+  "plan_model": {
+    "id": "Offboarding_plan",
+    "name": "Offboarding",
+    "plan_items": {
+      "CertificateOfService": {
+        "id": "CertificateOfService",
+        "name": "CertificateOfService",
+        "kind": {
+          "Task": {
+            "task_type": "User",
+            "required_role": "hr",
+            "planning_mode": "Automatic",
+            "composition": null
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "control": null
+      },
+      "Exit": {
+        "id": "Exit",
+        "name": "Exit",
+        "kind": {
+          "Stage": {
+            "children": [
+              "IncludeFinalPay",
+              "RevokeAccess",
+              "Handover",
+              "ReturnProperty",
+              "ResolvePosition",
+              "FinalPayPosted",
+              "Offboarded"
+            ],
+            "auto_complete": false
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "control": null
+      },
+      "ExitInterview": {
+        "id": "ExitInterview",
+        "name": "ExitInterview",
+        "kind": {
+          "Task": {
+            "task_type": "User",
+            "required_role": "hr",
+            "planning_mode": "Automatic",
+            "composition": null
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "control": null
+      },
+      "FinalPayPosted": {
+        "id": "FinalPayPosted",
+        "name": "FinalPayPosted",
+        "kind": {
+          "Milestone": {}
+        },
+        "entry_criteria": [
+          {
+            "id": "crit_FinalPayPosted_entry_0",
+            "sentry_ref": "sentry_FinalPayPosted_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "control": {
+          "manual_activation_rule": null,
+          "required_rule": {
+            "condition": null
+          },
+          "repetition_rule": null
+        }
+      },
+      "Handover": {
+        "id": "Handover",
+        "name": "Handover",
+        "kind": {
+          "Task": {
+            "task_type": "User",
+            "required_role": "manager",
+            "planning_mode": "None",
+            "composition": null
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "control": null
+      },
+      "IncludeFinalPay": {
+        "id": "IncludeFinalPay",
+        "name": "IncludeFinalPay",
+        "kind": {
+          "Task": {
+            "task_type": "User",
+            "required_role": "payroll",
+            "planning_mode": "None",
+            "composition": null
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "control": {
+          "manual_activation_rule": null,
+          "required_rule": {
+            "condition": null
+          },
+          "repetition_rule": null
+        }
+      },
+      "Offboarded": {
+        "id": "Offboarded",
+        "name": "Offboarded",
+        "kind": {
+          "Milestone": {}
+        },
+        "entry_criteria": [
+          {
+            "id": "crit_Offboarded_entry_0",
+            "sentry_ref": "sentry_Offboarded_entry_0"
+          }
+        ],
+        "exit_criteria": [],
+        "control": null
+      },
+      "Offboarding_plan": {
+        "id": "Offboarding_plan",
+        "name": "Offboarding",
+        "kind": {
+          "Stage": {
+            "children": [
+              "Exit"
+            ],
+            "auto_complete": true
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "control": null
+      },
+      "ResolvePosition": {
+        "id": "ResolvePosition",
+        "name": "ResolvePosition",
+        "kind": {
+          "Task": {
+            "task_type": "User",
+            "required_role": "hr",
+            "planning_mode": "None",
+            "composition": null
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "control": null
+      },
+      "ReturnProperty": {
+        "id": "ReturnProperty",
+        "name": "ReturnProperty",
+        "kind": {
+          "Task": {
+            "task_type": "User",
+            "required_role": "manager",
+            "planning_mode": "None",
+            "composition": null
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "control": null
+      },
+      "RevokeAccess": {
+        "id": "RevokeAccess",
+        "name": "RevokeAccess",
+        "kind": {
+          "Task": {
+            "task_type": "User",
+            "required_role": "hr",
+            "planning_mode": "None",
+            "composition": null
+          }
+        },
+        "entry_criteria": [],
+        "exit_criteria": [],
+        "control": {
+          "manual_activation_rule": null,
+          "required_rule": {
+            "condition": null
+          },
+          "repetition_rule": null
+        }
+      }
+    },
+    "sentries": {
+      "sentry_FinalPayPosted_entry_0": {
+        "id": "sentry_FinalPayPosted_entry_0",
+        "on_parts": [
+          {
+            "PlanItem": {
+              "source": "IncludeFinalPay",
+              "event": "Complete"
+            }
+          }
+        ],
+        "if_part": null
+      },
+      "sentry_Offboarded_entry_0": {
+        "id": "sentry_Offboarded_entry_0",
+        "on_parts": [
+          {
+            "PlanItem": {
+              "source": "FinalPayPosted",
+              "event": "Occur"
+            }
+          },
+          {
+            "PlanItem": {
+              "source": "RevokeAccess",
+              "event": "Complete"
+            }
+          }
+        ],
+        "if_part": null
+      }
+    },
+    "planning_tables": {
+      "planning_Exit": {
+        "id": "planning_Exit",
+        "name": "Exit planning",
+        "context": {
+          "Stage": "Exit"
+        },
+        "items": [
+          "disc_ExitInterview",
+          "disc_CertificateOfService"
+        ],
+        "applicability_rules": [],
+        "authorized_roles": []
+      }
+    },
+    "discretionary_items": {
+      "disc_CertificateOfService": {
+        "id": "disc_CertificateOfService",
+        "name": "CertificateOfService",
+        "definition_ref": "CertificateOfService",
+        "authorized_roles": [],
+        "applicability_rules": []
+      },
+      "disc_ExitInterview": {
+        "id": "disc_ExitInterview",
+        "name": "ExitInterview",
+        "definition_ref": "ExitInterview",
+        "authorized_roles": [],
+        "applicability_rules": []
+      }
+    },
+    "applicability_rules": {},
+    "auto_complete": true
+  },
+  "roles": {
+    "hr": {
+      "id": "hr",
+      "name": "hr"
+    },
+    "manager": {
+      "id": "manager",
+      "name": "manager"
+    },
+    "payroll": {
+      "id": "payroll",
+      "name": "payroll"
+    }
+  }
+}

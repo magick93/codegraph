@@ -57,9 +57,10 @@ pub fn case_deployment_diagnostics(
             database_target,
             workflows_preview,
         ) {
-            Ok(refusals) => refusals
+            Ok((refusals, infos)) => refusals
                 .into_iter()
                 .map(|(check, message)| format!("FAIL {check} — {message}"))
+                .chain(infos.into_iter().map(|line| format!("INFO {line}")))
                 .collect(),
             Err(reason) => vec![format!(
                 "INFO case deployment — analysis skipped ({reason})"
@@ -102,6 +103,9 @@ fn case_deployment_lines(
     )
 }
 
+/// `(check, message)` refusals, each a doctor `FAIL` line.
+type Refusals = Vec<(&'static str, String)>;
+
 fn analyze(
     ddd: Vec<PathBuf>,
     deploy: Vec<PathBuf>,
@@ -109,7 +113,7 @@ fn analyze(
     workers_topology: bool,
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
     workflows_preview: bool,
-) -> Result<Vec<(&'static str, String)>, String> {
+) -> Result<(Refusals, Vec<String>), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -168,7 +172,47 @@ fn analyze(
                 })
                 .map(|message| ("case events", message)),
         );
-        Ok(refusals)
+        // Issue #971: whether each Workflows-hosted case compiles to a
+        // native Workflow, or which constructs keep it off the compiler.
+        let mut infos = Vec::new();
+        if workers_topology {
+            let projection =
+                codegraph_generate::cases::project_cases(backend.querier(), true, database_target)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            for hosting in &projection.workflows {
+                let Some(case) = models
+                    .iter()
+                    .flat_map(|model| &model.cases)
+                    .find(|case| case.name == hosting.case)
+                else {
+                    continue;
+                };
+                infos.push(
+                    match codegraph_generate::cases::compile::compile_case(
+                        &case.name,
+                        &case.definition_json,
+                    ) {
+                        Ok(plan) => format!(
+                            "case workflows — `{}` compiles to a native Workflow ({} named \
+                             steps/waits)",
+                            case.name,
+                            plan.steps.len()
+                        ),
+                        Err(refusals) => format!(
+                            "case workflows — `{}` does not compile to a native Workflow yet: {}",
+                            case.name,
+                            refusals
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        ),
+                    },
+                );
+            }
+        }
+        Ok((refusals, infos))
     })
 }
 

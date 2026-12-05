@@ -984,3 +984,55 @@ fn the_ci_wasm_bindgen_install_matches_the_crate_pin() {
         "ci.yml installs a wasm-bindgen-cli other than the crate's {pin}"
     );
 }
+
+/// Issue #971 hard parts 1–2 (the compile spike): under the local Workflows
+/// runtime, an exit criterion settles a race against a task's pending wait
+/// (pinned by a step, the instance completing with the loser still
+/// pending), buffered events reach successive same-type waits FIFO, and an
+/// event for an item that never opens neither blocks nor leaks — and the
+/// compiled Onboarding (`cases::compile`, golden-checked by its unit tests)
+/// runs end to end. The findings are recorded in
+/// `docs/tdd/971-compiled-case-workflows.tdd.md`.
+///
+/// Needs node + npm. Locally a missing tool skips loudly; under `CI` it
+/// fails closed.
+#[test]
+#[ignore = "runs the Workflows compile spike under @cloudflare/vitest-plugin (node, npm)"]
+fn case_workflows_compile_spike() {
+    let ci = std::env::var_os("CI").is_some();
+    if Command::new("npm").arg("--version").output().is_err() {
+        assert!(!ci, "case_workflows_compile_spike needs npm under CI");
+        eprintln!("SKIPPING case_workflows_compile_spike: npm is not installed");
+        return;
+    }
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_workflows_compile_spike");
+    let scratch = tempfile::tempdir().unwrap();
+    for entry in [
+        "package.json",
+        ".npmrc",
+        "wrangler.jsonc",
+        "vitest.config.ts",
+        "tsconfig.json",
+        "src/index.ts",
+        "src/compiled/onboarding.ts",
+        "src/runtime/compiled.ts",
+        "test/spike.spec.ts",
+        "test/onboarding.spec.ts",
+    ] {
+        let target = scratch.path().join(entry);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(fixture.join(entry), target).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let status = Command::new("npm")
+            .args(args)
+            .current_dir(scratch.path())
+            .status()
+            .expect("npm runs");
+        assert!(status.success(), "npm {args:?} failed");
+    };
+    run(&["install", "--no-audit", "--no-fund"]);
+    run(&["exec", "--", "tsc", "--noEmit", "-p", "."]);
+    run(&["test"]);
+}
