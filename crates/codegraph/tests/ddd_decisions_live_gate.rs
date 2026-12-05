@@ -277,16 +277,19 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
 
     let result = async {
         // 3. Seed: run A with one line, run B with three.
-        let seed = "\
-            INSERT INTO payroll.pay_run (id, pay_run_id, pay_run_status, total) VALUES \
-              ('00000000-0000-0000-0000-00000000000a', 'run-a', 'Draft', 1), \
-              ('00000000-0000-0000-0000-00000000000b', 'run-b', 'Draft', 1); \
-            INSERT INTO payroll.pay_run_line (line_id, pay_run_id) VALUES \
-              ('a1', '00000000-0000-0000-0000-00000000000a'), \
-              ('b1', '00000000-0000-0000-0000-00000000000b'), \
-              ('b2', '00000000-0000-0000-0000-00000000000b'), \
-              ('b3', '00000000-0000-0000-0000-00000000000b');";
-        codegraph_ops::db::psql_exec(&scratch, seed)
+        // Rows belong to the API key's organization (RLS tenancy).
+        let org = "00000000-0000-0000-0000-000000000001";
+        let seed = format!(
+            "INSERT INTO payroll.pay_run (id, platform_organization_id, pay_run_id, pay_run_status, total) VALUES \
+               ('00000000-0000-0000-0000-00000000000a', '{org}', 'run-a', 'Draft', 1), \
+               ('00000000-0000-0000-0000-00000000000b', '{org}', 'run-b', 'Draft', 1); \
+             INSERT INTO payroll.pay_run_line (platform_organization_id, line_id, pay_run_id) VALUES \
+               ('{org}', 'a1', '00000000-0000-0000-0000-00000000000a'), \
+               ('{org}', 'b1', '00000000-0000-0000-0000-00000000000b'), \
+               ('{org}', 'b2', '00000000-0000-0000-0000-00000000000b'), \
+               ('{org}', 'b3', '00000000-0000-0000-0000-00000000000b');"
+        );
+        codegraph_ops::db::psql_exec(&scratch, &seed)
             .await
             .map_err(|e| format!("seed failed: {e}"))?;
 
