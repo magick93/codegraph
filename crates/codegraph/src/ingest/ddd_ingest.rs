@@ -160,7 +160,6 @@ pub async fn ingest_ddd_files(
                     None
                 }
             });
-        let mut graph = graph;
         annotate_sql_bind_types(&mut graph, compiled.compilation.domains_model.as_ref());
         stats.unresolved_classes += unresolved.get();
         // Issue #671: the decision models the design imports ride the
