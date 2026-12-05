@@ -295,7 +295,10 @@ async fn fresh_generation_emits_only_declared_surfaces() {
         .unwrap();
 
     // The profile carries cornucopia_queries, cli_command and
-    // lifecycle_trait, so those surfaces are live for this fixture.
+    // lifecycle_trait; the first two are live for this fixture. The
+    // lifecycle-trait plane renders only with a hooks-api crate, which the
+    // fixture does not configure — so it emits nothing (issue #970 §2: no
+    // blank file per entity, no `mod.rs` declaring them).
     assert!(
         output.join("queries").is_dir(),
         "queries plane is in the plan"
@@ -305,8 +308,8 @@ async fn fresh_generation_emits_only_declared_surfaces() {
         "cli plane is in the plan"
     );
     assert!(
-        output.join("src/generated").is_dir(),
-        "hooks lifecycle-trait plane is in the plan"
+        !output.join("src/generated").exists(),
+        "the hooks plane emits nothing without meta.hooks_api_crate"
     );
 }
 

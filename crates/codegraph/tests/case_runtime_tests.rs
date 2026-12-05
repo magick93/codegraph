@@ -1090,3 +1090,78 @@ fn without_mappings(mut value: serde_json::Value) -> serde_json::Value {
     walk(&mut value);
     value
 }
+
+/// Copy the owned refund fixture into a temp dir, with `Ticket` carrying a
+/// `TicketState` enum and `Review` entering on `when`.
+fn owned_refund_with_when(when: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let owned = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ddd/owned");
+    for file in ["desk.actor", "desk.ddd", "desk.mox", "refund.cmmn"] {
+        std::fs::copy(owned.join(file), root.path().join(file)).unwrap();
+    }
+    let mox = std::fs::read_to_string(root.path().join("desk.mox"))
+        .unwrap()
+        .replace(
+            "    int refundCents\n",
+            "    int refundCents\n    TicketState state\n",
+        )
+        + "\nenum TicketState {\n    Open = 0\n    Resolved = 1\n}\n";
+    std::fs::write(root.path().join("desk.mox"), mox).unwrap();
+    let cmmn = std::fs::read_to_string(root.path().join("refund.cmmn"))
+        .unwrap()
+        .replace(
+            "        task Review {\n",
+            &format!("        task Review {{\n            entry on ticket.update when ({when});\n"),
+        );
+    std::fs::write(root.path().join("refund.cmmn"), cmmn).unwrap();
+    root
+}
+
+/// Issue #970 §1: a qualified enum literal in a case `when` lowers to the
+/// literal's stored name, not to an unbound FEEL path (always null).
+#[test]
+fn enum_literal_in_a_case_condition_lowers_to_its_stored_name() {
+    let root = owned_refund_with_when("ticket.state == TicketState.Resolved");
+    let compiled =
+        codegraph::ingest::ddd_ingest::read_and_compile_ddd(&root.path().join("desk.ddd")).unwrap();
+    let graph = codegraph::ingest::cmmn_ingest::owned_case_graph(&compiled)
+        .unwrap()
+        .expect("the design owns a case");
+    let json = &graph.cases[0].definition_json;
+    assert!(
+        json.contains(r#"ticket.state = \"Resolved\""#),
+        "the if-part compares against the stored literal name:\n{json}"
+    );
+    assert!(!json.contains("TicketState.Resolved"), "{json}");
+}
+
+/// Issue #970 §1: an unknown enum literal never reaches a definition (the
+/// design compile rejects it), and an enum literal under an ordering
+/// comparison — meaningless over the stored name — is refused at ingest
+/// (generate and doctor) rather than emitted as FEEL.
+#[test]
+fn unknown_or_ordered_enum_literal_in_a_case_condition_is_refused() {
+    let root = owned_refund_with_when("ticket.state == TicketState.Closed");
+    let compiled =
+        codegraph::ingest::ddd_ingest::read_and_compile_ddd(&root.path().join("desk.ddd")).unwrap();
+    assert!(
+        codegraph::ingest::cmmn_ingest::owned_case_graph(&compiled)
+            .unwrap()
+            .is_none(),
+        "the design compile rejects an unknown literal"
+    );
+    let root = owned_refund_with_when("ticket.state > TicketState.Open");
+    let compiled =
+        codegraph::ingest::ddd_ingest::read_and_compile_ddd(&root.path().join("desk.ddd")).unwrap();
+    match codegraph::ingest::cmmn_ingest::owned_case_graph(&compiled) {
+        Err(error) => {
+            let error = error.to_string();
+            assert!(error.contains("compared by order"), "{error}");
+        }
+        Ok(None) => {} // the design compile rejected the ordering itself
+        Ok(Some(graph)) => panic!(
+            "an ordered enum literal must be refused, got:\n{}",
+            graph.cases[0].definition_json
+        ),
+    }
+}

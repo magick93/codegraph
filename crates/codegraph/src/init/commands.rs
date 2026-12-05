@@ -1928,6 +1928,25 @@ fn check_profiles(args: &DoctorArgs) -> ProfilesCheck {
         Ok((plan, meta, retired)) => {
             out.soft_warnings += retired;
             report_profiles_pass(&plan);
+            // Issue #970 §2: the lifecycle-trait templates render only with a
+            // hooks-api crate; without one the generator is a no-op.
+            if plan.has_entity_gen("lifecycle_trait")
+                && meta
+                    .hooks_api_crate
+                    .as_deref()
+                    .unwrap_or_default()
+                    .is_empty()
+            {
+                out.soft_warnings += 1;
+                println!(
+                    "WARN hooks — the plan runs `lifecycle_trait`, but no `meta.hooks_api_crate` \
+                     is set, so it emits nothing"
+                );
+                println!(
+                    "     hint: set meta.hooks_api_crate in profiles.toml, or drop \
+                     `lifecycle_trait` from the profile"
+                );
+            }
             match crate::init::ui_packages::resolve_doctor_scope(&plan, &meta) {
                 Ok(scope) => out.ui_package_scope = scope,
                 Err(e) => {
