@@ -43,7 +43,7 @@ use test_framework::postgres::{GateDb, resolve_base_target};
 /// Lockstep with `templates/scaffold/cargo_toml.tera` (and the compile pin).
 const CMMN_REV: &str = "30245e085bfbf21959272fe696d2f7fe7e445846";
 const CEDAR_REQ: &str = "~4.15";
-const PHERO_REV: &str = "ff6dd74f312107af523801e0122c7371e728360f";
+const PHERO_REV: &str = "668f964111df1a63090b0bbe2515c391355fc643";
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")

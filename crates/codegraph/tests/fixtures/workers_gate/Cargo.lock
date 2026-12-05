@@ -3,12 +3,6 @@
 version = 4
 
 [[package]]
-name = "adler2"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
-
-[[package]]
 name = "ahash"
 version = "0.8.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16,7 +10,6 @@ checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "version_check",
@@ -313,7 +306,7 @@ dependencies = [
  "salsa 0.22.0",
  "streaming-iterator",
  "texter",
- "thiserror",
+ "thiserror 2.0.21",
  "tree-sitter",
 ]
 
@@ -362,12 +355,6 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
-
-[[package]]
-name = "base64"
-version = "0.23.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beef"
@@ -618,7 +605,7 @@ dependencies = [
  "syn 3.0.10",
  "tempfile",
  "tera",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "toml",
  "tracing",
@@ -659,7 +646,7 @@ dependencies = [
  "codegraph-naming",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "toml",
 ]
 
@@ -673,7 +660,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "uuid",
 ]
 
@@ -702,12 +689,13 @@ dependencies = [
  "phero-expr",
  "phero-ifml",
  "phero-ir",
+ "polyglot-sql",
  "rust_decimal",
  "serde",
  "serde_json",
  "sqlglot-rust",
  "tera",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "toml",
  "tracing",
@@ -731,7 +719,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
+ "thiserror 2.0.21",
  "uuid",
 ]
 
@@ -752,7 +740,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "toml",
  "url",
@@ -764,7 +752,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "utoipa",
 ]
 
@@ -1191,17 +1179,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "flate2"
-version = "1.1.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
-dependencies = [
- "crc32fast",
- "miniz_oxide",
- "zlib-rs",
-]
-
-[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1419,7 +1396,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "serde",
  "smallvec",
- "thiserror",
+ "thiserror 2.0.21",
  "web-time",
  "windows-sys 0.61.2",
 ]
@@ -1446,7 +1423,7 @@ dependencies = [
  "regex",
  "serde",
  "smallvec",
- "thiserror",
+ "thiserror 2.0.21",
  "unicode-normalization",
 ]
 
@@ -1473,7 +1450,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1490,7 +1467,7 @@ dependencies = [
  "memmap2",
  "parking_lot 0.13.0",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1564,22 +1541,6 @@ name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
-
-[[package]]
-name = "http"
-version = "1.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
-dependencies = [
- "bytes",
- "itoa",
-]
-
-[[package]]
-name = "httparse"
-version = "1.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hybrid-array"
@@ -1964,16 +1925,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "miniz_oxide"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
-dependencies = [
- "adler2",
- "simd-adler32",
-]
-
-[[package]]
 name = "mio"
 version = "1.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2093,7 +2044,7 @@ dependencies = [
  "owo-colors",
  "oxc-miette-derive",
  "textwrap",
- "thiserror",
+ "thiserror 2.0.21",
  "unicode-segmentation",
  "unicode-width 0.2.3",
 ]
@@ -2338,8 +2289,8 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phero-backend-cedar"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "anyhow",
  "phero-backend-common",
@@ -2350,20 +2301,20 @@ dependencies = [
 
 [[package]]
 name = "phero-backend-cmmn"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "phero-expr",
  "phero-ir",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-backend-common"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -2371,13 +2322,13 @@ dependencies = [
 
 [[package]]
 name = "phero-dates"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 
 [[package]]
 name = "phero-diagnostics"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "phero-parser",
  "serde",
@@ -2385,8 +2336,8 @@ dependencies = [
 
 [[package]]
 name = "phero-driver"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "anyhow",
  "ariadne 0.6.0",
@@ -2404,6 +2355,7 @@ dependencies = [
  "phero-syntax",
  "phero-verify",
  "phero-vocab",
+ "polyglot-sql",
  "salsa 0.28.7",
  "serde",
  "serde_json",
@@ -2414,8 +2366,8 @@ dependencies = [
 
 [[package]]
 name = "phero-evidence"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "serde",
  "serde_json",
@@ -2424,8 +2376,8 @@ dependencies = [
 
 [[package]]
 name = "phero-expr"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "chumsky",
  "logos",
@@ -2435,13 +2387,13 @@ dependencies = [
  "phero-parser",
  "phero-strings",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-ifml"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "chumsky",
  "logos",
@@ -2450,33 +2402,33 @@ dependencies = [
  "phero-ir",
  "phero-parser",
  "phero-strings",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-ir"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-parser"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "chumsky",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-rune-model"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "phero-diagnostics",
  "phero-parser",
@@ -2484,8 +2436,8 @@ dependencies = [
 
 [[package]]
 name = "phero-rune-resolve"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "phero-diagnostics",
  "phero-ir",
@@ -2497,41 +2449,40 @@ dependencies = [
 
 [[package]]
 name = "phero-strings"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 
 [[package]]
 name = "phero-syntax"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "chumsky",
  "logos",
  "phero-parser",
  "phero-strings",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "phero-verify"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "creusot-std",
 ]
 
 [[package]]
 name = "phero-vocab"
-version = "0.4.0"
-source = "git+https://github.com/yestechgroup/pherolang.git?rev=ff6dd74f312107af523801e0122c7371e728360f#ff6dd74f312107af523801e0122c7371e728360f"
+version = "0.5.0"
+source = "git+https://github.com/yestechgroup/pherolang.git?rev=668f964111df1a63090b0bbe2515c391355fc643#668f964111df1a63090b0bbe2515c391355fc643"
 dependencies = [
  "anyhow",
  "phero-ir",
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
- "ureq",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2644,6 +2595,30 @@ name = "pin-project-lite"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+
+[[package]]
+name = "polyglot-sql"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fc615049439cc774f9ba6c7139f2044b2332870fb77dca3ac76a8350dfe02f5"
+dependencies = [
+ "polyglot-sql-ast-derive",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "polyglot-sql-ast-derive"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aca4d9913f3f43b62ff6b23484e14a3b18eaf0c989c590bf88ce8500558c332"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "portable-atomic"
@@ -2873,20 +2848,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
-name = "ring"
-version = "0.17.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
-dependencies = [
- "cc",
- "cfg-if",
- "getrandom 0.2.17",
- "libc",
- "untrusted",
- "windows-sys 0.52.0",
-]
-
-[[package]]
 name = "rtrb"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2935,41 +2896,6 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rustls"
-version = "0.23.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
-dependencies = [
- "log",
- "once_cell",
- "ring",
- "rustls-pki-types",
- "rustls-webpki",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "rustls-pki-types"
-version = "1.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
-dependencies = [
- "zeroize",
-]
-
-[[package]]
-name = "rustls-webpki"
-version = "0.103.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
-dependencies = [
- "ring",
- "rustls-pki-types",
- "untrusted",
 ]
 
 [[package]]
@@ -3209,12 +3135,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "simd-adler32"
-version = "0.3.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
-
-[[package]]
 name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3263,7 +3183,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3302,12 +3222,6 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
-
-[[package]]
-name = "subtle"
-version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"
@@ -3360,7 +3274,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -3404,11 +3318,31 @@ checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
 
 [[package]]
 name = "thiserror"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+dependencies = [
+ "thiserror-impl 1.0.69",
+]
+
+[[package]]
+name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 2.0.21",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3691,45 +3625,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
-name = "untrusted"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
-
-[[package]]
 name = "unty"
 version = "0.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
-
-[[package]]
-name = "ureq"
-version = "3.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
-dependencies = [
- "base64",
- "flate2",
- "log",
- "percent-encoding",
- "rustls",
- "rustls-pki-types",
- "ureq-proto",
- "utf8-zero",
- "webpki-roots",
-]
-
-[[package]]
-name = "ureq-proto"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "622dce33c252115466d83f63e9744a18f12b4406aae51a01c15ad8fcf1185eb3"
-dependencies = [
- "base64",
- "http",
- "httparse",
- "log",
-]
 
 [[package]]
 name = "uriparse"
@@ -3759,12 +3658,6 @@ name = "urlencoding"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"
@@ -3922,15 +3815,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "webpki-roots"
-version = "1.0.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
-dependencies = [
- "rustls-pki-types",
-]
-
-[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4026,16 +3910,7 @@ version = "0.45.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75283be5efb2831d37ea142365f009c02ec203cd29a3ebecbc093d52315b66d0"
 dependencies = [
- "windows-targets 0.42.2",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.52.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets 0.52.6",
+ "windows-targets",
 ]
 
 [[package]]
@@ -4053,29 +3928,13 @@ version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e5180c00cd44c9b1c88adb3693291f1cd93605ded80c250a75d472756b4d071"
 dependencies = [
- "windows_aarch64_gnullvm 0.42.2",
- "windows_aarch64_msvc 0.42.2",
- "windows_i686_gnu 0.42.2",
- "windows_i686_msvc 0.42.2",
- "windows_x86_64_gnu 0.42.2",
- "windows_x86_64_gnullvm 0.42.2",
- "windows_x86_64_msvc 0.42.2",
-]
-
-[[package]]
-name = "windows-targets"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973"
-dependencies = [
- "windows_aarch64_gnullvm 0.52.6",
- "windows_aarch64_msvc 0.52.6",
- "windows_i686_gnu 0.52.6",
- "windows_i686_gnullvm",
- "windows_i686_msvc 0.52.6",
- "windows_x86_64_gnu 0.52.6",
- "windows_x86_64_gnullvm 0.52.6",
- "windows_x86_64_msvc 0.52.6",
+ "windows_aarch64_gnullvm",
+ "windows_aarch64_msvc",
+ "windows_i686_gnu",
+ "windows_i686_msvc",
+ "windows_x86_64_gnu",
+ "windows_x86_64_gnullvm",
+ "windows_x86_64_msvc",
 ]
 
 [[package]]
@@ -4085,22 +3944,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "597a5118570b68bc08d8d59125332c54f1ba9d9adeedeef5b99b02ba2b0698f8"
 
 [[package]]
-name = "windows_aarch64_gnullvm"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
-
-[[package]]
 name = "windows_aarch64_msvc"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e08e8864a60f06ef0d0ff4ba04124db8b0fb3be5776a5cd47641e942e58c4d43"
-
-[[package]]
-name = "windows_aarch64_msvc"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
 
 [[package]]
 name = "windows_i686_gnu"
@@ -4109,28 +3956,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c61d927d8da41da96a81f029489353e68739737d3beca43145c8afec9a31a84f"
 
 [[package]]
-name = "windows_i686_gnu"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b"
-
-[[package]]
-name = "windows_i686_gnullvm"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66"
-
-[[package]]
 name = "windows_i686_msvc"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "44d840b6ec649f480a41c8d80f9c65108b92d89345dd94027bfe06ac444d1060"
-
-[[package]]
-name = "windows_i686_msvc"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
 
 [[package]]
 name = "windows_x86_64_gnu"
@@ -4139,34 +3968,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8de912b8b8feb55c064867cf047dda097f92d51efad5b491dfb98f6bbb70cb36"
 
 [[package]]
-name = "windows_x86_64_gnu"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
-
-[[package]]
 name = "windows_x86_64_gnullvm"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26d41b46a36d453748aedef1486d5c7a85db22e56aff34643984ea85514e94a3"
 
 [[package]]
-name = "windows_x86_64_gnullvm"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
-
-[[package]]
 name = "windows_x86_64_msvc"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9aec5da331524158c6d1a4ac0ab1541149c0b9505fde06423b02f5ef0106b9f0"
-
-[[package]]
-name = "windows_x86_64_msvc"
-version = "0.52.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "winnow"
@@ -4197,7 +4008,7 @@ dependencies = [
  "js-sys",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "xstate-ir",
 ]
 
@@ -4220,7 +4031,7 @@ dependencies = [
  "oxc_parser",
  "oxc_span",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "xstate-ir",
 ]
 
@@ -4295,12 +4106,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeroize"
-version = "1.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
-
-[[package]]
 name = "zerotrie"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4334,12 +4139,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "zlib-rs"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
 
 [[package]]
 name = "zmij"
