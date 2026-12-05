@@ -7,7 +7,7 @@
 //! under a workers-topology profile:
 //!
 //! - with `case_workflows_preview = true` the case plane is the TypeScript
-//!   cases worker (`workers/cases/`: one Workflow class per case version,
+//!   cases worker (`workers/{component}-cases/`: one Workflow class per case version,
 //!   the case API, the D1 projection the connected database's engine
 //!   selects), the gateway binds it as `CASES`, and no in-host Rust runtime
 //!   is emitted;
@@ -232,7 +232,7 @@ fn generate_two_versions() -> (tempfile::TempDir, PathBuf) {
 fn every_locked_version_stays_a_workflow_class() {
     let (root, output) = generate_two_versions();
     let lock = read(root.path(), "cases.lock.json");
-    let worker = output.join("workers/cases");
+    let worker = output.join("workers/api-cases");
     let mut workflows: Vec<String> = std::fs::read_dir(worker.join("src/workflows"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -293,7 +293,7 @@ fn read(output: &Path, relative: &str) -> String {
 fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
     let (_root, result) = generate(true);
     let output = result.expect("the preview run generates");
-    let worker = output.join("workers/cases");
+    let worker = output.join("workers/api-cases");
     for file in [
         "package.json",
         "tsconfig.json",
@@ -352,7 +352,7 @@ fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
         "{wrangler}"
     );
     assert!(
-        wrangler.contains("\"name\": \"case-runtime-cases\""),
+        wrangler.contains("\"name\": \"case-runtime-api-cases\""),
         "{wrangler}"
     );
     // The D1 projection (the connected database's engine): the worker
@@ -409,12 +409,12 @@ fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
     let gateway = read(&output, "workers/gateway/wrangler.toml");
     assert!(gateway.contains("binding = \"CASES\""), "{gateway}");
     assert!(
-        gateway.contains("service = \"case-runtime-cases\""),
+        gateway.contains("service = \"case-runtime-api-cases\""),
         "{gateway}"
     );
     assert!(
         read(&output, "workers/gateway/src/worker.rs")
-            .contains("(\"CASES\", \"case-runtime-cases\"),")
+            .contains("(\"CASES\", \"case-runtime-api-cases\"),")
     );
 }
 
@@ -424,7 +424,7 @@ fn a_workflows_hosting_without_the_preview_is_refused_by_name() {
     let error = result.expect_err("the stub engine is not generated silently");
     assert!(error.contains("Validation"), "{error}");
     assert!(
-        !root.path().join("out/workers/cases").exists(),
+        !root.path().join("out/workers/api-cases").exists(),
         "no tree written"
     );
 }
@@ -447,7 +447,7 @@ fn a_host_raised_listener_is_refused_at_the_edge() {
     let error = result.expect_err("an edge listener is refused");
     assert!(error.contains("Validation"), "{error}");
     assert!(
-        !root.path().join("out/workers/cases").exists(),
+        !root.path().join("out/workers/api-cases").exists(),
         "no tree written"
     );
 }
@@ -459,7 +459,7 @@ fn a_host_raised_listener_is_refused_at_the_edge() {
 fn generated_cases_worker_typechecks() {
     let (_root, result) = generate(true);
     let output = result.expect("the preview run generates");
-    typecheck(&output.join("workers/cases"));
+    typecheck(&output.join("workers/api-cases"));
 }
 
 /// The Postgres projection variant, typechecked through the renderer: the
@@ -481,12 +481,14 @@ fn generated_postgres_projection_worker_typechecks() {
         definition_json: definition.trim().to_string(),
         version: "0123abcd89ef4567".into(),
         release: None,
+        label: None,
         case_def_json: String::new(),
         node_json: String::new(),
     }];
     let files = render_workflows_plane(
         &tera,
         &project,
+        "api",
         &entries,
         "postgres",
         &[],
@@ -526,7 +528,7 @@ fn generated_postgres_projection_worker_typechecks() {
         std::fs::create_dir_all(file.path.parent().unwrap()).unwrap();
         std::fs::write(&file.path, &file.content).unwrap();
     }
-    let worker = root.path().join("workers/cases");
+    let worker = root.path().join("workers/api-cases");
     assert!(worker.join("src/projection/postgres.ts").is_file());
     typecheck(&worker);
 }
@@ -618,7 +620,7 @@ fn case_workflows_live_gate() {
     }
     let (_root, result) = generate(true);
     let output = result.expect("the preview run generates");
-    let worker = output.join("workers/cases");
+    let worker = output.join("workers/api-cases");
     let scratch = tempfile::tempdir().unwrap();
     let database = LiveDatabase::create();
     let secret = "workflows-live-gate-secret-workflows-live-gate";

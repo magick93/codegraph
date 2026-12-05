@@ -734,14 +734,13 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
 
         // Cases on Cloudflare Workflows (issue #917): the same projection the
         // case generator emits the cases worker from.
-        let cases_worker = if project.codegen.case_workflows_preview
-            && !crate::cases::project_cases(db, true, project.database.database_target)
-                .await
-                .map_err(crate::error::Error::Graph)?
-                .workflows
-                .is_empty()
-        {
-            Some(crate::cases::workflows::cases_worker_name(&app_name))
+        let cases_worker = if project.codegen.case_workflows_preview {
+            let projection =
+                crate::cases::project_cases(db, true, project.database.database_target)
+                    .await
+                    .map_err(crate::error::Error::Graph)?;
+            crate::cases::workflows::edge_host_component(&projection.workflows)
+                .map(|component| crate::cases::workflows::cases_worker_name(&app_name, component))
         } else {
             None
         };
