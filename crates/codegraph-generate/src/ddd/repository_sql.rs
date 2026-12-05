@@ -1059,7 +1059,7 @@ mod tests {
                    SELECT $$ :dollar $$, d FROM h WHERE e >= :workerId;";
         let found: Vec<_> = scan(sql).placeholders.into_iter().map(|p| p.name).collect();
         assert_eq!(found, vec!["workerId", "periodEnd", "workerId"]);
-        assert_eq!(statement_body(sql).ends_with(":workerId"), true);
+        assert!(statement_body(sql).ends_with(":workerId"));
     }
 
     #[test]
