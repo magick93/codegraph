@@ -178,6 +178,49 @@ fn assert_emitted_surface(output: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A no-op pgmq stand-in for plain Postgres targets (the
+/// `authz_contract` precedent): staged over the generated pgmq setup
+/// migration when the cluster lacks the extension.
+const PGMQ_SHIM: &str = "\
+-- Test shim: pgmq stand-in (no extension available).
+CREATE SCHEMA IF NOT EXISTS pgmq;
+CREATE OR REPLACE FUNCTION pgmq.create(p_name text) RETURNS void
+AS $shim$ BEGIN END $shim$ LANGUAGE plpgsql;
+CREATE OR REPLACE FUNCTION pgmq.send(p_queue text, p_msg jsonb) RETURNS bigint
+AS $shim$ SELECT 1 $shim$ LANGUAGE sql;
+";
+
+async fn resolve_migrations_dir(
+    target: &codegraph_ops::pg::PgTarget,
+    app_dir: &Path,
+) -> (PathBuf, Option<tempfile::TempDir>) {
+    let migrations = app_dir.join("migrations");
+    let has_pgmq = codegraph_ops::db::psql_query(
+        target,
+        "SELECT count(*) FROM pg_available_extensions WHERE name = 'pgmq';",
+    )
+    .await
+    .map(|v| v == "1")
+    .unwrap_or(false);
+    if has_pgmq {
+        return (migrations, None);
+    }
+    let staged = tempfile::tempdir().expect("stage migrations tempdir");
+    let dst = staged.path().join("migrations");
+    fs::create_dir_all(&dst).expect("create staged migrations dir");
+    for entry in fs::read_dir(&migrations).expect("read generated migrations") {
+        let entry = entry.expect("read migration entry");
+        let name = entry.file_name();
+        let dst_path = dst.join(&name);
+        if name.to_string_lossy().contains("pgmq_setup") {
+            fs::write(&dst_path, PGMQ_SHIM).expect("write pgmq shim");
+        } else {
+            fs::copy(entry.path(), &dst_path).expect("copy migration file");
+        }
+    }
+    (dst, Some(staged))
+}
+
 fn curl(method: &str, url: &str, api_key: &str, body: Option<&str>) -> Result<String, String> {
     let mut cmd = Command::new("curl");
     cmd.args(["-sS", "-X", method, url])
@@ -270,7 +313,8 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
     db.apply_prelude().await.expect("prelude");
     let db_url = db.url();
     let scratch = codegraph_ops::pg::PgTarget::from_url(&db_url).expect("scratch target");
-    db.apply_migrations(&output.join("migrations"))
+    let (migrations_dir, _staged) = resolve_migrations_dir(&scratch, &output).await;
+    db.apply_migrations(&migrations_dir)
         .await
         .expect("migrations");
     let api_key = db.provision_api_key().await.expect("api key");
