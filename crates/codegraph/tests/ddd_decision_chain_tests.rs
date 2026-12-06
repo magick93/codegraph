@@ -375,8 +375,8 @@ async fn decision_chains_and_multi_input_read_models_generate() {
     assert!(read < first, "the read precedes the first call:\n{extras}");
 }
 
-/// Two read models supplying the same input is a generation error naming
-/// both (#987 item 3).
+/// Two read models supplying the same input fail the run before any tree
+/// is written, with a refusal naming both (#987 item 3).
 #[tokio::test]
 async fn two_read_models_for_one_input_are_refused_by_name() {
     let root = tempfile::tempdir().unwrap();
@@ -386,15 +386,49 @@ async fn two_read_models_for_one_input_are_refused_by_name() {
         1,
     );
     assert_ne!(ddd, PAY_DDD, "the fixture anchor moved");
-    let err = generate(root.path(), &ddd)
+    generate(root.path(), &ddd)
         .await
-        .expect_err("an input with two suppliers must fail the run")
-        .to_string();
+        .expect_err("an input with two suppliers must fail the run");
+    assert!(
+        !root.path().join("generated/src").exists(),
+        "no tree is written"
+    );
+
+    // The wording, through the seam the validation pass uses.
+    let config = codegraph_config::config::parse_domain_config(&root.path().join("domains.toml"))
+        .expect("domains.toml parses");
+    let engine = codegraph_grafeo::GrafeoEngine::in_memory().unwrap();
+    codegraph::ingest::mox_ingest::ingest_mox_files(
+        &engine,
+        &engine,
+        &[root.path().join("pay.mox")],
+        &config,
+        &config.defaults.type_suffix,
+    )
+    .await
+    .expect("the mox model ingests");
+    codegraph::ingest::ddd_ingest::ingest_ddd_files(
+        &engine,
+        &engine,
+        &[root.path().join("pay.ddd")],
+        &config,
+    )
+    .await
+    .expect("the design ingests");
+    let refusals = codegraph_generate::ddd::service_ops::body_refusals(&engine, &config)
+        .await
+        .expect("the refusal seam runs");
+    let refusal = refusals
+        .iter()
+        .find(|r| r.contains("several checked SQL read models"))
+        .unwrap_or_else(|| panic!("no two-supplier refusal: {refusals:?}"));
     for needle in [
-        "several checked SQL read models",
         "`TimesheetRepository.facts`",
         "`TimesheetRepository.moreFacts`",
     ] {
-        assert!(err.contains(needle), "the refusal lacks `{needle}`: {err}");
+        assert!(
+            refusal.contains(needle),
+            "the refusal lacks `{needle}`: {refusal}"
+        );
     }
 }
