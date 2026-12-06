@@ -42,6 +42,7 @@ pub(super) fn update_block(op: &ServiceOpRoute, state: Option<&ServiceOpState>) 
     // machine arm, the invariants and the DTO decode all see their outputs.
     block.push_str(&crate::ddd::decisions::render_decision_block(
         &op.render_facts.domain,
+        &op.render_facts.entity_table,
         &op.decision_calls,
     ));
 

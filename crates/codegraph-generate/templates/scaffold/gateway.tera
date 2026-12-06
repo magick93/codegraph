@@ -175,11 +175,19 @@ mod worker_impl {
                 }
             };
 
+            // worker-rs's `Method` spells only the standard methods (an
+            // unknown one would silently become GET), so a method it cannot
+            // spell — the HTTP QUERY method of a checked SQL read (issue
+            // #977) — travels as POST with `X-HTTP-Method-Override`.
+            let spelled = Method::all().iter().any(|m| m.as_ref() == method.as_str());
             let mut init = RequestInit::new();
-            init.with_method(Method::from(method.clone()));
+            init.with_method(if spelled { Method::from(method.clone()) } else { Method::Post });
             let mut out_headers = Headers::new();
             for (name, value) in &headers {
                 let _ = out_headers.set(name, value);
+            }
+            if !spelled {
+                let _ = out_headers.set("x-http-method-override", &method);
             }
             init.with_headers(out_headers);
             if !body_bytes.is_empty() {

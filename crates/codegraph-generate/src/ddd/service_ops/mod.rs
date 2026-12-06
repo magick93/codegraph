@@ -78,10 +78,12 @@
 //! answer 501 naming the gap.
 
 mod execution;
+mod injected_guard;
 mod policy;
 mod projection;
 pub mod render;
 mod routes;
+mod sql_read;
 mod transitions;
 mod types;
 mod validation;
@@ -99,9 +101,9 @@ pub use projection::projection_shape_candidate_public;
 pub use routes::{BodyRenderContext, routes_for_entity};
 pub(crate) use routes::{bind_entity, schema_title_for_class};
 pub use types::{
-    ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, ExecutionKind,
+    ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, EvaluatePlan, ExecutionKind,
     ExecutionRenderFacts, FreshFixtureGuard, InjectedGuard, ServiceOpRoute, ServiceOpState,
-    ServiceOpTransition, StateName, TriggerName, WireKey,
+    ServiceOpTransition, SqlReadParam, SqlReadPlan, StateName, TriggerName, WireKey,
 };
 pub use validation::{
     OpRef, PROTECTED_CHILD_OP_REASON, PROTECTED_OP_REASON, api_key_authz_warnings, body_refusals,
@@ -139,4 +141,4 @@ use codegraph_naming::to_snake_case;
 #[cfg(test)]
 use execution::execution_for;
 #[cfg(test)]
-use routes::injected_guard_facts;
+use injected_guard::injected_guard_facts;

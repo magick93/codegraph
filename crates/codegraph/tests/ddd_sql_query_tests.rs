@@ -47,6 +47,7 @@ generators = [
     "ddl", "cornucopia_queries", "cornucopia_repo", "dto", "repository",
     "command", "query", "handler", "domain_types_dto", "errors", "router",
     "cornucopia_config", "domain_types_scaffold", "codelist", "dto_boundaries",
+    "hurl_contract",
 ]
 output = "generated/"
 
@@ -88,10 +89,21 @@ async fn generate(
     profile: &str,
     sql: Option<&str>,
 ) -> codegraph::error::Result<PathBuf> {
+    let design = fs::read_to_string(fixture("crew.ddd")).unwrap();
+    generate_design(root, profile, sql, &design).await
+}
+
+/// [`generate`] over a design text other than the fixture's.
+async fn generate_design(
+    root: &Path,
+    profile: &str,
+    sql: Option<&str>,
+    design: &str,
+) -> codegraph::error::Result<PathBuf> {
     fs::write(root.join("domains.toml"), DOMAINS_TOML).unwrap();
     fs::write(root.join("profiles.toml"), PROFILES_TOML).unwrap();
     fs::copy(fixture("crew.mox"), root.join("crew.mox")).unwrap();
-    fs::copy(fixture("crew.ddd"), root.join("crew.ddd")).unwrap();
+    fs::write(root.join("crew.ddd"), design).unwrap();
     fs::create_dir_all(root.join("queries")).unwrap();
     let history = match sql {
         Some(sql) => sql.to_string(),
@@ -502,4 +514,210 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// The fixture design plus a service whose op delegates to the checked-SQL
+/// `historyFor` (issue #977).
+fn design_with_service(member: &str) -> String {
+    let design = fs::read_to_string(fixture("crew.ddd")).unwrap();
+    let anchor = "        dto EmploymentHistory {";
+    assert!(design.contains(anchor), "the fixture anchor moved");
+    design.replacen(
+        anchor,
+        &format!(
+            "        service EmploymentService {{\n            {member}\n        }}\n\n{anchor}"
+        ),
+        1,
+    )
+}
+
+/// Issue #977: a service op over a checked-SQL read model lowers to a real
+/// collection-level route on the HTTP QUERY method — not a 501 seam — that
+/// binds the finder's parameters by name and runs it through the query
+/// plane inside the request's RLS session.
+#[tokio::test]
+async fn a_service_op_over_a_checked_sql_read_is_a_query_route() {
+    let root = tempfile::tempdir().unwrap();
+    let design = design_with_service("history => EmploymentRepository.historyFor;");
+    let output = generate_design(root.path(), "crew", None, &design)
+        .await
+        .expect("the design with a checked-SQL service op generates");
+
+    let handler = read(&output, "src/api/crew/employment_handler.rs");
+    assert!(
+        !handler.contains("has no executable lowering yet"),
+        "no 501 seam: {handler}"
+    );
+    for needle in [
+        "path = \"/api/v1/crew/employment/actions/history\"",
+        "extensions((\"x-http-method\" = json!(\"QUERY\")))",
+        "method: axum::http::Method,",
+        "if method.as_str() != \"QUERY\" && !overridden {",
+        "let worker_id: uuid::Uuid = serde_json::from_value(args.get(\"workerId\").cloned().unwrap_or_default())",
+        "let period_start: chrono::NaiveDate =",
+        ".history_for(worker_id, period_start, period_end, api_key_info.api_key_id",
+        "body = [domain_types::dto::employment::EmploymentHistory]",
+    ] {
+        assert!(
+            handler.contains(needle),
+            "the handler lacks `{needle}`:\n{handler}"
+        );
+    }
+    let router = read(&output, "src/api/crew/router.rs");
+    assert!(
+        router.contains(
+            ".route(\"/actions/history\", axum::routing::any(employment_handler::service_op_history))"
+        ),
+        "{router}"
+    );
+    let query = read(&output, "src/domain/crew/employment/query.rs");
+    assert!(
+        query.contains(
+            "pub async fn history_for(&self, worker_id: uuid::Uuid, period_start: chrono::NaiveDate, period_end: chrono::NaiveDate, api_key_id: Uuid"
+        ),
+        "{query}"
+    );
+    assert!(
+        query.contains("set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;\n        let result = self.repo.history_for(&tx, worker_id, period_start, period_end).await"),
+        "the finder runs inside the RLS session: {query}"
+    );
+    let hurl = std::fs::read_dir(output.join("hurl"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().ends_with("_actions.hurl"))
+        .map(|p| fs::read_to_string(p).unwrap())
+        .expect("an actions contract");
+    assert!(
+        hurl.contains("QUERY {{base_url}}/api/v1/crew/employment/actions/history"),
+        "{hurl}"
+    );
+    assert!(hurl.contains("jsonpath \"$.data\" isCollection"), "{hurl}");
+    assert!(
+        hurl.contains("jsonpath \"$.error.details[0].field\" == \"workerId\""),
+        "{hurl}"
+    );
+}
+
+const HOURS_DMN: &str = r#"
+decision_model Hours {
+    inputs {
+        hoursWorked: double;
+    }
+    decisions {
+        decision Band {
+            outputs {
+                band: string;
+            }
+            logic table "./tables/band.md"
+        }
+    }
+    requirements {
+        information {
+            Band requires hoursWorked;
+        }
+    }
+    services {
+        service RateWorker {
+            inputs { hoursWorked }
+            outputs { Band }
+            encapsulates { Band }
+        }
+    }
+}
+"#;
+
+const BAND_TABLE: &str = r#"> # Hours band
+| U | hoursWorked | band |
+|:-:|:-----------:|:----:|
+|   |     `i`     | `o`  |
+| 1 | <40         | "part" |
+| 2 | >=40        | "full" |
+"#;
+
+const HOURS_SQL: &str = "SELECT 40.0::double precision AS hours_worked\nFROM worker w\nWHERE w.worker_no = :workerNo;\n";
+
+/// The fixture design with a single-row checked-SQL read model on the
+/// worker repository and a service that evaluates a decision fed by it
+/// (issue #980).
+fn design_with_decision() -> String {
+    let design = fs::read_to_string(fixture("crew.ddd")).unwrap();
+    let design = design.replacen(
+        "import \"crew.mox\";",
+        "import \"crew.mox\";\nimport \"rules/hours.dmn\";",
+        1,
+    );
+    let design = design.replacen(
+        "        entity Worker repository WorkerRepository {\n            findById;\n            save;\n",
+        "        entity Worker repository WorkerRepository {\n            findById;\n            save;\n            WorkerHours hoursWorked(WorkerId workerNo) sql \"queries/hours.sql\";\n",
+        1,
+    );
+    let anchor = "        dto EmploymentHistory {";
+    assert!(design.contains(anchor), "the fixture anchor moved");
+    design.replacen(
+        anchor,
+        concat!(
+            "        dto WorkerHours {\n            double hoursWorked;\n        }\n\n",
+            "        dto WorkerRating {\n            String name;\n            String band;\n        }\n\n",
+            "        service RatingService {\n",
+            "            inject decision RateWorker;\n",
+            "            WorkerRating rate(Worker worker) invokes RateWorker;\n",
+            "        }\n\n",
+            "        dto EmploymentHistory {",
+        ),
+        1,
+    )
+}
+
+/// Issue #980: a DMN input whose name matches a single-row, single-member
+/// checked-SQL read model of the entity's repository is fed from it (asked
+/// once, inside the request's RLS session), and an abstract op that invokes
+/// a decision and returns an output DTO is an evaluation on the HTTP QUERY
+/// method — no write, no `save` delegation.
+#[tokio::test]
+async fn a_decision_input_reads_a_checked_sql_model_and_an_evaluation_is_a_query_route() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("rules/tables")).unwrap();
+    fs::write(root.path().join("rules/hours.dmn"), HOURS_DMN).unwrap();
+    fs::write(root.path().join("rules/tables/band.md"), BAND_TABLE).unwrap();
+    fs::create_dir_all(root.path().join("queries")).unwrap();
+    fs::write(root.path().join("queries/hours.sql"), HOURS_SQL).unwrap();
+    let output = generate_design(root.path(), "crew", None, &design_with_decision())
+        .await
+        .expect("the design with a decision fed by checked SQL generates");
+
+    let handler = read(&output, "src/api/crew/worker_handler.rs");
+    assert!(
+        !handler.contains("has no executable lowering yet"),
+        "no 501 seam: {handler}"
+    );
+    for needle in [
+        "path = \"/api/v1/crew/worker/{worker_id}/actions/rate\"",
+        "`QUERY …/{id}/actions/rate`",
+        "extensions((\"x-http-method\" = json!(\"QUERY\")))",
+        "state.crew_worker_queries.hours_worked(",
+        "domain_types::dto::employment::WorkerRating",
+        "DECISION_RESULT_FAILED",
+    ] {
+        assert!(
+            handler.contains(needle),
+            "the handler lacks `{needle}`:\n{handler}"
+        );
+    }
+    let rate = handler
+        .split("pub async fn service_op_rate_exec")
+        .nth(1)
+        .expect("the evaluate exec fn");
+    let rate = rate.split("\npub async fn ").next().unwrap();
+    assert!(
+        !rate.contains("_commands."),
+        "an evaluation writes nothing: {rate}"
+    );
+    let router = read(&output, "src/api/crew/router.rs");
+    assert!(
+        router.contains(
+            "\"/{worker_id}/actions/rate\", axum::routing::any(worker_handler::service_op_rate)"
+        ),
+        "{router}"
+    );
 }

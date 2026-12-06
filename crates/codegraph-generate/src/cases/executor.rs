@@ -516,6 +516,7 @@ pub(crate) fn route_addressing(route: &ServiceOpRoute) -> RouteAddressing {
         ),
         ExecutionKind::Create { .. } => RouteAddressing::Collection,
         ExecutionKind::ProjectionRead { plan } if plan.collection => RouteAddressing::Collection,
+        ExecutionKind::SqlRead { .. } => RouteAddressing::Collection,
         _ => RouteAddressing::Item,
     }
 }

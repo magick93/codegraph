@@ -791,6 +791,49 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   generator; the `evt_events` "implied beats omitted" precedent in
   `registry.rs`), and `codegraph doctor --ddd-files` prints `WARN dto
   boundaries — …` (`init/dto_boundaries_check.rs`).
+  **Service ops over checked SQL are HTTP `QUERY` routes (issue #977)**:
+  `history => EmploymentRepository.historyFor` — a delegation to a repository
+  op of the route entity's own design class carrying `sql "<path>"` — lowers
+  to `ExecutionKind::SqlRead` (`ddd/service_ops/sql_read.rs`, the finder the
+  DD10 plane already lowers, so the route cannot drift from the repository
+  method) instead of the 501 seam. The route is COLLECTION-level
+  (`…/{entity}/actions/{op}`, no record load) and is served on the HTTP
+  `QUERY` method: axum has no `QUERY` filter, so the router mounts
+  `axum::routing::any` and the handler answers 405 to every other method,
+  except a `POST` carrying `X-HTTP-Method-Override: QUERY` (the workers
+  gateway relays it that way — worker-rs `Method` cannot spell QUERY; the
+  gateway CORS allow-list gains `QUERY`). Parameters bind by AUTHORED name
+  from the JSON body (a missing/mistyped one is a 422 `FieldError` naming
+  it); the finder runs through a cornucopia query-handler method emitted per
+  sql finder (`design.rs::sql_finders_for` → `ddd/query.rs`) inside the
+  request's RLS session bundle; a single-row return answers 404 on no row.
+  utoipa 6 has no `query` operation, so the path documents `post` plus
+  `extensions(("x-http-method" = json!("QUERY")))`. The hurl contract pins a
+  `QUERY` 200 (`isCollection` for a many-row read) and a `QUERY {}` 422
+  naming the first parameter. A `when` guard on such an op is a named
+  refusal (no record to evaluate it over). IFML/cases leave the route
+  unbuilt (no POM QUERY surface). Gate: `ddd_sql_query_tests ::
+  a_service_op_over_a_checked_sql_read_is_a_query_route` + the
+  `worker_wasm_compile_tests` surface assertion.
+  **Decisions read checked SQL, and evaluate without writing (issue #980)**:
+  a `.dmn` input that matches no record/body field binds FIRST to a
+  same-named checked-SQL op of the entity's repository that returns ONE row
+  of a ONE-member DTO, its parameters bound to entity fields by name
+  (`decisions.rs::sql_provider_for`; precedence: field > checked SQL >
+  manual function); the handler calls the query-plane method with the
+  request identity and inserts `row.<member>` (no row → null). A multi-row
+  return, a multi-member DTO or an unbindable parameter is a named
+  refusal. An ABSTRACT op (no body, no delegation) that `invokes` a decision
+  and returns a DTO boundary lowers to `ExecutionKind::Evaluate`:
+  item-level `QUERY …/{id}/actions/{op}`, the record loaded (404), the body
+  laid over it for the decision inputs, and the DTO built from exactly its
+  members — a member bound to a decision output reads the evaluated value,
+  every other member reads the stored record (never the body). Nothing is
+  written; an unfillable DTO answers 422 `DECISION_RESULT_FAILED`. The
+  boundary's derived direction does not matter (upstream marks a standalone
+  boundary `input` unless it has a `derive` member). Gate:
+  `ddd_sql_query_tests ::
+  a_decision_input_reads_a_checked_sql_model_and_an_evaluation_is_a_query_route`.
   Declared ops WITHOUT a query block keep the **deprecated equality
   finder** path (`findByX(x)` Sculptor semantics: equality
   on the snake_cased param, single → `Option<E>`, multiplicity → `Vec<E>`)

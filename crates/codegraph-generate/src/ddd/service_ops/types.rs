@@ -267,6 +267,19 @@ pub enum ExecutionKind {
     /// through the boundary's `from_row` — the same constructor the
     /// repository finder uses, so both read paths cannot drift.
     ProjectionRead { plan: ProjectionReadPlan },
+    /// A delegation to a DD10 checked-SQL repository operation (issue #977):
+    /// the route is COLLECTION-level and served on the HTTP `QUERY` method —
+    /// a safe, body-carrying read — with the finder's parameters bound by
+    /// name from the JSON body, run through the entity's query plane inside
+    /// the request's RLS session, and the returned DTO(s) in `data`.
+    SqlRead { plan: SqlReadPlan },
+    /// A decision EVALUATION (issue #980): an abstract op that `invokes`
+    /// `.dmn` decision services and returns a modeled output DTO. The
+    /// item-addressed route loads the record, lays the request body over
+    /// it, evaluates the decisions, and answers the DTO built from the
+    /// outputs (and the record) — nothing is written. Served on the HTTP
+    /// `QUERY` method: a safe, body-carrying read.
+    Evaluate { plan: EvaluatePlan },
     /// No executable lowering; the route answers 501 naming the gap.
     Seam { reason: String },
 }
@@ -287,6 +300,52 @@ pub struct ProjectionReadPlan {
     /// the read path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived: Vec<ProjectionDerived>,
+}
+
+/// The lowering facts of one decision evaluation (issue #980).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct EvaluatePlan {
+    /// The returned DTO boundary's generated module stem.
+    pub module: String,
+    /// The returned DTO boundary name.
+    pub dto: String,
+    /// The DTO's member names: decision outputs may bind them as well as
+    /// the entity's fields.
+    pub members: Vec<String>,
+    /// Each member's wire key (the project DTO casing), in member order:
+    /// the returned DTO is built from exactly these keys.
+    pub wire_keys: Vec<String>,
+}
+
+/// The lowering facts of one checked-SQL read (issue #977).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SqlReadPlan {
+    /// The repository the op delegates to (`EmploymentRepository`).
+    pub repository: String,
+    /// The repository operation as authored (`historyFor`).
+    pub operation: String,
+    /// The generated finder / query-plane method (`history_for`).
+    pub finder: String,
+    /// The finder's parameters, in declaration order.
+    pub params: Vec<SqlReadParam>,
+    /// `true` for a `Dto[]` return (a `Vec`), `false` for a single row
+    /// (`Option` — an absent row answers 404).
+    pub returns_many: bool,
+    /// The returned DTO boundary's generated module stem.
+    pub module: String,
+    /// The returned DTO boundary name.
+    pub dto: String,
+}
+
+/// One parameter of a checked-SQL read (issue #977).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SqlReadParam {
+    /// The JSON body key: the parameter's authored name.
+    pub wire: String,
+    /// The snake_cased Rust local / finder argument.
+    pub local: String,
+    /// The Rust type the finder binds.
+    pub rust_type: String,
 }
 
 /// One derived member's wire key + expression source (issue #768).
@@ -354,6 +413,8 @@ impl ExecutionKind {
             | Self::Read
             | Self::Create { .. }
             | Self::ProjectionRead { .. }
+            | Self::SqlRead { .. }
+            | Self::Evaluate { .. }
             | Self::ChildOp { .. }
             | Self::Seam { .. } => None,
         }

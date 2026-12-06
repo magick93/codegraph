@@ -446,6 +446,8 @@ fn classify_arm(execution: &ExecutionKind) -> EmissionArm {
         ExecutionKind::Delete => EmissionArm::NonPublishing("delete"),
         ExecutionKind::Read
         | ExecutionKind::ProjectionRead { .. }
+        | ExecutionKind::SqlRead { .. }
+        | ExecutionKind::Evaluate { .. }
         | ExecutionKind::ChildOp { .. } => EmissionArm::NonPublishing("read-only"),
         ExecutionKind::Seam { .. } => EmissionArm::Seam,
     }

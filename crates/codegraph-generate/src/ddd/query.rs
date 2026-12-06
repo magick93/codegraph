@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::api::api_model::resolve_entity_operations;
 use crate::ddd::repository_emitter::RepositoryImplEmitter;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::filter_fields::{FilterFieldInfo, resolve_filter_fields};
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
@@ -254,16 +254,65 @@ impl EntityGenerator for QueryGenerator {
         // cornucopia-only, pre-rendered — the query handler owns the client,
         // the transaction, and the RLS session vars, exactly like the tree /
         // CRUD methods above.
-        let (include_query_methods, include_response_imports) = cornucopia_include_query_surface(
-            db,
-            config,
-            project,
-            &domain,
-            schema_title,
-            &entity_name,
-            &module_name,
-        )
-        .await;
+        let (mut include_query_methods, include_response_imports) =
+            cornucopia_include_query_surface(
+                db,
+                config,
+                project,
+                &domain,
+                schema_title,
+                &entity_name,
+                &module_name,
+            )
+            .await;
+        // Checked SQL read models (issue #977): one query-handler method per
+        // DD10 finder, so a service op (or a decision input, #980) runs the
+        // finder inside the request's RLS session. Cornucopia only — the
+        // SeaORM provider refuses checked SQL by name.
+        if project.is_cornucopia() {
+            let error_type = format!("{}Error", codegraph_naming::to_pascal_case(&domain));
+            for finder in design_surface.sql_finders_for(schema_title, &entity_name)? {
+                let projection = finder.projection.as_ref().ok_or_else(|| {
+                    Error::Config(format!(
+                        "checked SQL read `{}` returns no DTO boundary",
+                        finder.name
+                    ))
+                })?;
+                let dto = format!(
+                    "{}::dto::{}::{}",
+                    project.identity.domain_types_crate, projection.module, projection.name
+                );
+                let ret = if finder.returns_many {
+                    format!("Vec<{dto}>")
+                } else {
+                    format!("Option<{dto}>")
+                };
+                let params = finder
+                    .params
+                    .iter()
+                    .map(|p| format!("{}: {}, ", p.name, p.rust_type))
+                    .collect::<String>();
+                let args = std::iter::once("&tx".to_string())
+                    .chain(finder.params.iter().map(|p| p.name.clone()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                include_query_methods.push_str(&format!(
+                    "\n    /// Checked SQL read model `{}` (issue #977), run inside the request's RLS session.\n",
+                    finder.name
+                ));
+                include_query_methods.push_str(&format!(
+                    "    pub async fn {}(&self, {params}api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<{ret}, {error_type}> {{\n",
+                    finder.method_name
+                ));
+                push_cornucopia_query_tx(
+                    &mut include_query_methods,
+                    &error_type,
+                    &finder.method_name,
+                    &args,
+                );
+                include_query_methods.push_str("        Ok(result)\n    }\n");
+            }
+        }
 
         let loaders =
             crate::ddd::loaders::QueryLoaders::for_operations(&operations, parent_ref.is_some());
