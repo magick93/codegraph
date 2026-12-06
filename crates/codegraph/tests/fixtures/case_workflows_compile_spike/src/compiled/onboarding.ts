@@ -27,8 +27,9 @@ async function stage_Onboarding_plan(rt: CaseRun, sig: Sig, file: CaseFile): Pro
     await stage_DayOne(rt, sig, file);
     return "completed";
   });
-  // Completes when its autoComplete items have.
+  // Completes when its autoComplete items have; its open tasks then close.
   await Promise.all([sig["PreStart"].ended, sig["DayOne"].ended]);
+  await rt.stageClosed("Onboarding_plan");
   return "completed";
 }
 
@@ -53,8 +54,9 @@ async function stage_DayOne(rt: CaseRun, sig: Sig, file: CaseFile): Promise<"com
         return Promise.resolve();
     }
   });
-  // Completes when its required items have.
+  // Completes when its required items have; its open tasks then close.
   await Promise.all([sig["ConfirmStart"].ended]);
+  await rt.stageClosed("DayOne");
   return "completed";
 }
 
@@ -115,7 +117,8 @@ async function stage_PreStart(rt: CaseRun, sig: Sig, file: CaseFile): Promise<"c
         return Promise.resolve();
     }
   });
-  // Completes when its required items have.
+  // Completes when its required items have; its open tasks then close.
   await Promise.all([sig["AgreementSigned"].ended, sig["TaxCodeDeclared"].ended, sig["PayReady"].ended]);
+  await rt.stageClosed("PreStart");
   return "completed";
 }

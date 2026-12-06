@@ -118,7 +118,39 @@ class WasmCore implements CaseCore {
     return JSON.parse(wasm.planningOptions(definition.name, snapshot)) as PlanningOption[];
   }
 
-  authorize(
+{% endraw %}{% if compiled %}{% raw %}  compiledTask(
+    definition: CaseDefinitionRef,
+    item: string,
+    file: Record<string, unknown>,
+    launcher: string | null,
+    idempotencyKey: string,
+  ): TaskPlan {
+    ready("compiledTask");
+    return JSON.parse(
+      wasm.compiledTask(definition.name, definition.version, item, JSON.stringify(file), launcher ?? "", idempotencyKey),
+    ) as TaskPlan;
+  }
+
+  compiledVerdict(definition: CaseDefinitionRef, item: string, response: OperationResponse): TaskSettlement {
+    ready("compiledVerdict");
+    return JSON.parse(
+      wasm.compiledVerdict(definition.name, definition.version, item, JSON.stringify(response)),
+    ) as TaskSettlement;
+  }
+
+  compiledDecision(
+    definition: CaseDefinitionRef,
+    item: string,
+    file: Record<string, unknown>,
+    now: string,
+  ): TaskSettlement {
+    ready("compiledDecision");
+    return JSON.parse(
+      wasm.compiledDecision(definition.name, definition.version, item, JSON.stringify(file), now),
+    ) as TaskSettlement;
+  }
+
+{% endraw %}{% endif %}{% raw %}  authorize(
     definition: CaseDefinitionRef,
     verb: CaseVerb,
     item: string | null,

@@ -853,6 +853,7 @@ mod charts_capability_audit {
             api_key_authz: crate::profile::ApiKeyAuthz::default(),
             event_idempotency: false,
             case_workflows_preview: false,
+            case_workflows_runtime: crate::profile::CaseWorkflowsRuntime::Compiled,
             event_archive: false,
             events_producer: false,
             namespace_layout: false,

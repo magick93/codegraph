@@ -59,6 +59,7 @@ pub mod spec;
 pub mod timers;
 pub mod versions;
 pub mod workflows;
+pub mod workflows_compiled;
 pub mod workflows_core;
 
 use std::path::PathBuf;
@@ -134,10 +135,41 @@ pub async fn case_deployment_refusals(
     workers_topology: bool,
     database_target: crate::db::dialect::DatabaseTarget,
     workflows_preview: bool,
+    workflows_runtime: crate::profile::CaseWorkflowsRuntime,
 ) -> Result<Vec<String>, GraphError> {
-    Ok(project_cases(db, workers_topology, database_target)
-        .await?
-        .refusals_with(workflows_preview))
+    let projection = project_cases(db, workers_topology, database_target).await?;
+    let mut refusals = projection.refusals_with(workflows_preview);
+    if workflows_preview && workflows_runtime == crate::profile::CaseWorkflowsRuntime::Compiled {
+        let models = db.get_case_models().await?;
+        for hosting in &projection.workflows {
+            if let Some(case) = models
+                .iter()
+                .flat_map(|model| &model.cases)
+                .find(|case| case.name == hosting.case)
+                && let Some(refusal) = compiled_refusal(&case.name, &case.definition_json)
+            {
+                refusals.push(refusal);
+            }
+        }
+    }
+    Ok(refusals)
+}
+
+/// Issue #971: under `case_workflows_runtime = "compiled"` a case the
+/// compiler cannot express is a named refusal — never a silent fallback to
+/// the interpreter. `None` when the definition compiles.
+pub fn compiled_refusal(case: &str, definition_json: &str) -> Option<String> {
+    let refusals = compile::compile_case(case, definition_json).err()?;
+    Some(format!(
+        "case `{case}` does not compile to a native Cloudflare Workflow: {} — set \
+         `case_workflows_runtime = \"interpreted\"` under `[features]` to run it on the cmmn-rs \
+         interpreter, or host it in-host",
+        refusals
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ")
+    ))
 }
 
 /// Whether the graph carries any owned case.

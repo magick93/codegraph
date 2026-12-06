@@ -22,12 +22,48 @@ export interface Signal {
 
 export type Signals<K extends string> = Record<K, Signal>;
 
+/** How an automated task ended, as the host reports it. */
+export type AutomatedResult =
+  | { kind: "complete"; outputs: [string, unknown][] }
+  | { kind: "fault"; errorName: string; message: string };
+
+/** What the host's automated-task runner is handed. It runs its own named
+ * steps (the call, its retries), so the step log reads as the task. */
+export interface AutomatedTask {
+  step: WorkflowStep;
+  path: string;
+  item: string;
+  file: CaseFile;
+  /** The session whose action enabled the task (`user:<id>` …), pinned in a
+   * step; `null` = the case plane's System principal. */
+  launcher: string | null;
+}
+
+/** A human task opening or closing (the task index write). */
+export interface TaskChange {
+  item: string;
+  path: string;
+  role: string | null;
+  state: "open" | "closed";
+  /** The session that completed it (`closed` only). */
+  actor: string | null;
+}
+
 /** What the host wires in. */
 export interface CaseHooks {
-  /** An automated (service / decision) task's work, run inside its step. */
-  automated(item: string, file: CaseFile): Promise<unknown>;
+  /** An automated (service / decision) task. */
+  automated(task: AutomatedTask): Promise<AutomatedResult>;
   /** A human task opening or closing: the task index write. */
-  task?(change: { item: string; path: string; role: string | null; state: "open" | "closed" }): Promise<void>;
+  task?(change: TaskChange): Promise<void>;
+  /** A milestone occurring: its `emits` publish inside the milestone step. */
+  occurred?(path: string, item: string): Promise<void>;
+  /** A stage completing: its still-open human tasks leave the index. */
+  stageClosed?(stage: string): Promise<void>;
+}
+
+/** The payload every typed event may carry: the authorized session. */
+interface Issued {
+  actor?: string | null;
 }
 
 /** The event type completing a human task at `path`. */
@@ -106,13 +142,19 @@ export class CaseRun {
   /** Sentries a pinned dispatch already fired (a replay can see the cached
    * dispatch before the sentry re-registers). */
   private readonly fired = new Set<string>();
+  /** The session behind the most recent completion or planning event. */
+  private lastActor: string | null = null;
 
   constructor(
     private readonly step: WorkflowStep,
     file: CaseFile,
     private readonly hooks: CaseHooks,
+    /** The session that started the case: it launches the automated tasks
+     * that open before any other session acts. */
+    starter: string | null = null,
   ) {
     this.file = file;
+    this.lastActor = starter;
     this.failure.promise.catch(() => undefined);
   }
 
@@ -152,23 +194,42 @@ export class CaseRun {
     if (this.hooks.task) {
       const task = this.hooks.task;
       await this.step.do(`${path}:open`, async () => {
-        await task({ item, path, role, state: "open" });
+        await task({ item, path, role, state: "open", actor: null });
         return true;
       });
     }
-    await this.waitLong(path, completeEvent(path));
+    const event = (await this.waitLong(path, completeEvent(path))) as Issued | null;
+    const actor = event?.actor ?? null;
+    this.lastActor = actor;
     if (this.hooks.task) {
       const task = this.hooks.task;
       await this.step.do(`${path}:closed`, async () => {
-        await task({ item, path, role, state: "closed" });
+        await task({ item, path, role, state: "closed", actor });
         return true;
       });
     }
   }
 
-  /** A milestone: a named step, so the history shows it occurring. */
+  /** A milestone: a named step, so the history shows it occurring. Its
+   * `emits` publish inside the step (at least once). */
   async milestone(path: string): Promise<void> {
-    await this.step.do(path, async () => "occurred");
+    const occurred = this.hooks.occurred;
+    const item = path.slice(path.lastIndexOf("/") + 1);
+    await this.step.do(path, async () => {
+      if (occurred) await occurred(path, item);
+      return "occurred";
+    });
+  }
+
+  /** A stage completing (CMMN terminates its open children): the host
+   * closes their task-index rows, so the case API refuses them. */
+  async stageClosed(stage: string): Promise<void> {
+    const closed = this.hooks.stageClosed;
+    if (!closed) return;
+    await this.step.do(`${stage}:closed`, async () => {
+      await closed(stage);
+      return true;
+    });
   }
 
   /** A timer event listener: a named sleep. */
@@ -176,14 +237,16 @@ export class CaseRun {
     await this.step.sleep(path, millis);
   }
 
-  /** An automated task: its work inside a named, retried step. */
-  async automated(path: string, item: string): Promise<void> {
-    const hooks = this.hooks;
-    const file = this.file;
-    await this.step.do(path, async () => {
-      const result = await hooks.automated(item, file);
-      return result === undefined ? null : JSON.parse(JSON.stringify(result));
-    });
+  /** An automated task: the host runs it in its own named steps; its
+   * outputs land in the case file. A fault ends the item `faulted` (its
+   * `Complete` on-parts never fire). */
+  async automated(path: string, item: string): Promise<Outcome> {
+    const current = this.lastActor;
+    const launcher = await this.step.do(`${path}:launcher`, async () => current);
+    const result = await this.hooks.automated({ step: this.step, path, item, file: this.file, launcher });
+    if (result.kind === "fault") return "faulted";
+    for (const [key, value] of result.outputs) this.file[key] = value;
+    return "completed";
   }
 
   /** A race (an exit criterion, several entry criteria) pinned by a step:
@@ -249,8 +312,11 @@ export class CaseRun {
   plan(stage: string, options: string[], start: (item: string, n: number) => Promise<void>): void {
     const loop = async () => {
       for (let n = 0; ; n += 1) {
-        const event = (await this.waitLong(`plan:${stage}#${n}`, planEvent(stage))) as { item?: string } | null;
+        const event = (await this.waitLong(`plan:${stage}#${n}`, planEvent(stage))) as
+          | ({ item?: string } & Issued)
+          | null;
         const item = event?.item;
+        if (event?.actor !== undefined) this.lastActor = event.actor;
         if (item !== undefined && options.includes(item)) {
           start(item, n).catch((error: unknown) => this.failure.reject(error));
         }

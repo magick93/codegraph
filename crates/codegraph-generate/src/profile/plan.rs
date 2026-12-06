@@ -10,7 +10,9 @@ use super::capabilities::{CapabilityRegistry, GeneratorKind};
 use super::resolve::{
     IfmlFrameworkTarget, ResolvedProfile, ResolvedSection, default_framework_target,
 };
-use super::types::{DependencyStrategy, DeploymentTopology, PersistenceProvider};
+use super::types::{
+    CaseWorkflowsRuntime, DependencyStrategy, DeploymentTopology, PersistenceProvider,
+};
 
 // ── Build Plan ───────────────────────────────────────────────────────────────
 
@@ -86,6 +88,10 @@ pub struct BuildPlan {
     /// engine is a stub until `cases-core` lands (#930, blocked on #936), so
     /// the flag defaults OFF.
     pub case_workflows_preview: bool,
+    /// The edge case runtime (issue #971): `"compiled"` (default) compiles
+    /// each case plan to native Workflow code; `"interpreted"` keeps the
+    /// #917 cmmn-rs run loop. Unknown values are a configuration error.
+    pub case_workflows_runtime: CaseWorkflowsRuntime,
     /// Event archive + replay substrate (issue #615): when true, the
     /// drain archives delivered envelopes into `platform.event_archive`
     /// (with a retention sweep) and the ops harness gains the replay
@@ -344,6 +350,12 @@ impl BuildPlan {
             })?,
             None => false,
         };
+        let case_workflows_runtime = match profile.features.get("case_workflows_runtime") {
+            Some(v) => CaseWorkflowsRuntime::from_config(v.as_str().ok_or_else(|| {
+                Error::Config("feature \"case_workflows_runtime\" must be a string".to_string())
+            })?)?,
+            None => CaseWorkflowsRuntime::default(),
+        };
         let event_archive = match profile.features.get("event_archive") {
             Some(v) => v.as_bool().ok_or_else(|| {
                 Error::Config("feature \"event_archive\" must be a boolean".to_string())
@@ -548,6 +560,7 @@ impl BuildPlan {
             api_key_authz,
             event_idempotency,
             case_workflows_preview,
+            case_workflows_runtime,
             event_archive,
             events_producer,
             namespace_layout,
@@ -622,6 +635,7 @@ impl BuildPlan {
             api_key_authz: ApiKeyAuthz::default(),
             event_idempotency: false,
             case_workflows_preview: false,
+            case_workflows_runtime: CaseWorkflowsRuntime::default(),
             event_archive: false,
             events_producer: false,
             namespace_layout: false,

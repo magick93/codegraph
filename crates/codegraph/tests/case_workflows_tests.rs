@@ -31,7 +31,7 @@ fn fixture_dir() -> PathBuf {
 
 /// The workers profile the edge run uses (appended to the fixture's
 /// `profiles.toml`).
-fn edge_profile(preview: bool) -> String {
+fn edge_profile(preview: bool, runtime: &str) -> String {
     format!(
         r#"
 
@@ -56,6 +56,7 @@ persistence_provider = "cornucopia"
 deployment_topology = "workers"
 dependency_strategy = "path"
 case_workflows_preview = {preview}
+case_workflows_runtime = "{runtime}"
 
 [profiles.edge.api]
 generators = ["ddl", "cornucopia_queries", "dto", "errors", "command", "worker_scaffold"]
@@ -97,6 +98,8 @@ deployment edgeLive for SupportDesk {
 }
 "#;
 
+/// The #917 interpreter plane (the support case is outside the compiler's
+/// subset, issue #971: its `when` guards ride plan-item on-parts).
 fn prepare(root: &Path, preview: bool) {
     prepare_with_listener(root, preview);
     // The edge does not raise host-raised listeners yet (pherolang#452):
@@ -105,6 +108,24 @@ fn prepare(root: &Path, preview: bool) {
 }
 
 fn prepare_with_listener(root: &Path, preview: bool) {
+    prepare_runtime(root, preview, "interpreted");
+}
+
+/// The compiled runtime (issue #971) over the support case brought inside
+/// the compiler's subset: its plan-item entry criteria lose the `when`
+/// guards (an if-part with no case-file on-part is refused by name) and the
+/// host-raised listener is gone.
+fn prepare_compiled(root: &Path) {
+    prepare_runtime(root, true, "compiled");
+    case_runtime_support::strip_refund_raised(root);
+    let path = root.join("support.cmmn");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let patched = source.replace(" when (decision == null);", ";");
+    assert_ne!(patched, source, "the support.cmmn `when` strip applies");
+    std::fs::write(&path, patched).unwrap();
+}
+
+fn prepare_runtime(root: &Path, preview: bool, runtime: &str) {
     for file in [
         "support.mox",
         "support.ddd",
@@ -124,7 +145,7 @@ fn prepare_with_listener(root: &Path, preview: bool) {
     .unwrap();
     case_runtime_support::patch_support_only_for_generation(root);
     let mut profiles = std::fs::read_to_string(fixture_dir().join("profiles.toml")).unwrap();
-    profiles.push_str(&edge_profile(preview));
+    profiles.push_str(&edge_profile(preview, runtime));
     std::fs::write(root.join("profiles.toml"), profiles).unwrap();
     std::fs::write(root.join("support.deploy"), EDGE_DEPLOY).unwrap();
 }
@@ -175,9 +196,15 @@ fn on_big_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) ->
 }
 
 fn generate(preview: bool) -> (tempfile::TempDir, Result<PathBuf, String>) {
+    generate_with(move |root| prepare(root, preview))
+}
+
+fn generate_with(
+    prepare: impl FnOnce(&Path) + Send + 'static,
+) -> (tempfile::TempDir, Result<PathBuf, String>) {
     on_big_stack(move || {
         let root = tempfile::tempdir().unwrap();
-        prepare(root.path(), preview);
+        prepare(root.path());
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -454,6 +481,139 @@ fn a_host_raised_listener_is_refused_at_the_edge() {
 
 /// `npm install` the worker's pinned toolchain and `tsc --noEmit` the emitted
 /// source. Needs node + npm and registry access.
+/// Issue #971: under `case_workflows_runtime = "compiled"` (the default)
+/// the case plan compiles to the Workflow — the plan module is the case,
+/// with no interpreter loop and no full projection; the read model is the
+/// task index, and the wasm core keeps only Cedar and the task planners.
+#[test]
+fn the_compiled_runtime_emits_the_plan_as_the_workflow() {
+    let (_root, result) = generate_with(prepare_compiled);
+    let output = result.expect("the compiled run generates");
+    let worker = output.join("workers/api-cases");
+    let plans = walk(&worker.join("src/plans"));
+    assert_eq!(plans.len(), 1, "{plans:?}");
+    let plan = std::fs::read_to_string(&plans[0]).unwrap();
+    for named in [
+        "rt.human(\"Assessment/ReviewTicket\", \"ReviewTicket\", \"triage\")",
+        "rt.automated(\"Assessment/AssessRefund\", \"AssessRefund\")",
+        "await rt.milestone(\"Assessment/RefundSettled\");",
+        "export const MANIFEST = {",
+    ] {
+        assert!(plan.contains(named), "{named} missing:\n{plan}");
+    }
+    let classes = walk(&worker.join("src/workflows"));
+    let class = std::fs::read_to_string(&classes[0]).unwrap();
+    assert!(
+        class.contains("\"RefundSettled\": [\"RefundApproved\"]"),
+        "{class}"
+    );
+    assert!(class.contains("caseEmits: [\"TicketResolved\"]"), "{class}");
+    assert!(worker.join("src/runtime/compiled.ts").is_file());
+    assert!(!worker.join("src/runtime/loop.ts").exists());
+    assert!(!worker.join("src/projection").exists());
+    assert!(worker.join("migrations/0001_case_task_index.sql").is_file());
+    assert!(!worker.join("migrations/0001_case_projection.sql").exists());
+    let index = read(&worker, "src/index.ts");
+    assert!(index.contains("type: completeEvent(task.path)"), "{index}");
+    let core = read(&output, "workers/cases-core/src/lib.rs");
+    assert!(core.contains("pub fn compiled_task("), "{core}");
+}
+
+/// A case outside the compiler's subset is a named refusal under the
+/// compiled runtime — never a silent fallback to the interpreter — and the
+/// run writes no tree.
+#[test]
+fn the_compiled_runtime_refuses_a_case_outside_its_subset_by_name() {
+    let (root, result) = generate_with(|root| {
+        prepare_runtime(root, true, "compiled");
+        case_runtime_support::strip_refund_raised(root);
+    });
+    let error = result.expect_err("the support case keeps its `when` guards");
+    assert!(error.contains("Validation"), "{error}");
+    assert!(!root.path().join("out/workers").exists(), "no tree written");
+    // Doctor runs the run path's predicate and names the refusal.
+    let config =
+        codegraph_config::config::parse_domain_config(&root.path().join("domains.toml")).unwrap();
+    let lines = on_big_stack(move || {
+        codegraph::doctor_cases::case_deployment_diagnostics(
+            &[root.path().join("support.ddd")],
+            &[root.path().join("support.deploy")],
+            &config,
+            true,
+            codegraph_generate::db::dialect::DatabaseTarget::Postgres,
+            true,
+            codegraph::profile::CaseWorkflowsRuntime::Compiled,
+        )
+    });
+    let refusal = lines
+        .iter()
+        .find(|line| line.contains("does not compile to a native Cloudflare Workflow"))
+        .unwrap_or_else(|| panic!("no compile refusal in {lines:?}"));
+    assert!(
+        refusal.starts_with("FAIL case deployment — case `RefundDesk`"),
+        "{refusal}"
+    );
+    assert!(
+        refusal.contains("an if-part without a case-file on-part"),
+        "{refusal}"
+    );
+    assert!(
+        refusal.contains("case_workflows_runtime = \"interpreted\""),
+        "{refusal}"
+    );
+}
+
+/// Issue #971: the compiled cases worker typechecks (D1 task index).
+#[test]
+#[ignore = "needs node, npm and the npm registry"]
+fn generated_compiled_cases_worker_typechecks() {
+    let (_root, result) = generate_with(prepare_compiled);
+    let output = result.expect("the compiled run generates");
+    typecheck(&output.join("workers/api-cases"));
+}
+
+/// Issue #971, the oracle: every C8 witness runs on the cmmn-rs engine (in
+/// process, the wasm core) AND on the compiled Workflow; each human task and
+/// milestone the engine completes must close/occur on the Workflow. Needs
+/// node + npm, the wasm32 target and `wasm-bindgen-cli` at the crate pin.
+#[test]
+#[ignore = "builds the wasm core and runs the vitest Workflows runtime"]
+fn compiled_scenario_specs_conform_to_the_cmmn_oracle() {
+    let bindgen = codegraph_generate::cases::workflows_core::WASM_BINDGEN_VERSION;
+    if let Some(reason) = live_gate_missing_tools(bindgen) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the compiled oracle cannot run under CI: {reason}"
+        );
+        eprintln!("SKIPPING compiled_scenario_specs_conform_to_the_cmmn_oracle: {reason}");
+        return;
+    }
+    let (_root, result) = generate_with(prepare_compiled);
+    let output = result.expect("the compiled run generates");
+    let worker = output.join("workers/api-cases");
+    let scratch = tempfile::tempdir().unwrap();
+    let npm = Command::new("npm")
+        .args(["install", "--no-audit", "--no-fund", "--loglevel=error"])
+        .current_dir(&worker)
+        .status()
+        .expect("npm runs");
+    assert!(npm.success(), "npm install failed");
+    // The generated build command produces the wasm core the oracle runs.
+    let dry_run = Command::new(worker.join("node_modules/.bin/wrangler"))
+        .args(["deploy", "--dry-run", "--outdir"])
+        .arg(scratch.path().join("dist"))
+        .current_dir(&worker)
+        .output()
+        .expect("wrangler runs");
+    assert!(
+        dry_run.status.success(),
+        "wrangler deploy --dry-run failed:\n{}{}",
+        String::from_utf8_lossy(&dry_run.stdout),
+        String::from_utf8_lossy(&dry_run.stderr)
+    );
+    run_scenario_specs(&worker, scratch.path());
+}
+
 #[test]
 #[ignore = "needs node, npm and the npm registry"]
 fn generated_cases_worker_typechecks() {
@@ -474,6 +634,7 @@ fn generated_postgres_projection_worker_typechecks() {
     let mut project = codegraph_generate::ProjectConfig::default();
     project.identity.app_name = "case-runtime".into();
     project.identity.api_version = "v1".into();
+    project.codegen.case_workflows_runtime = "interpreted".into();
     let definition = std::fs::read_to_string(fixture_dir().join("support.case.json")).unwrap();
     let entries = vec![CaseEntry {
         domain: "api".into(),
@@ -593,6 +754,36 @@ fn generated_cases_core_compiles_and_runs() {
     };
     cargo(&["test", "--quiet"]);
     cargo(&["check", "--lib", "--target", "wasm32-unknown-unknown"]);
+}
+
+/// The #551 compile pin for the compiled runtime's `cases-core` (issue
+/// #971): the snapshot-free task planners (`compiledTask`,
+/// `compiledVerdict`, `compiledDecision`) render only under the compiled
+/// runtime, so this leg `cargo check`s that crate natively and for wasm32.
+#[test]
+#[ignore = "builds cmmn-rs and cedar (native + wasm32)"]
+fn generated_compiled_cases_core_compiles() {
+    let (_root, result) = generate_with(prepare_compiled);
+    let output = result.expect("the compiled run generates");
+    let core = output.join("workers/cases-core");
+    let target = std::env::temp_dir().join("case-core-compile-target");
+    for args in [
+        &["check", "--lib"][..],
+        &["check", "--lib", "--target", "wasm32-unknown-unknown"][..],
+    ] {
+        let out = Command::new("cargo")
+            .args(args)
+            .current_dir(&core)
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+            .expect("cargo runs");
+        assert!(
+            out.status.success(),
+            "cargo {args:?} failed:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 /// The Workflows live gate (issue #933): the generated cases worker under

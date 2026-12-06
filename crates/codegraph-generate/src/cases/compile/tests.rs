@@ -71,7 +71,7 @@ fn offboarding_compiles() {
     // The Exit stage completes on its required items.
     assert!(
         plan.module
-            .contains("// Completes when its required items have.")
+            .contains("// Completes when its required items have; its open tasks then close.")
     );
 }
 

@@ -231,6 +231,7 @@ ops-wasm-compile:
     cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
     cargo test -p codegraph --test case_core_wasm_compile_tests -- --ignored --nocapture
     cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture generated_cases_core_compiles_and_runs
+    cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture generated_compiled_cases_core_compiles
 
 ops-case-workflows-live:
     #!/usr/bin/env bash
@@ -238,6 +239,9 @@ ops-case-workflows-live:
     # The Workflows live gate (#933): node + wasm-bindgen-cli + Postgres; it
     # skips loudly locally when one is missing (and fails closed under CI).
     cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture case_workflows_live_gate
+    # The compiled runtime's oracle (#971): every C8 witness on cmmn-rs AND
+    # on the compiled Workflow (node + wasm-bindgen-cli).
+    cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture compiled_scenario_specs_conform_to_the_cmmn_oracle
 
 ops-service-ops-compile:
     #!/usr/bin/env bash

@@ -1,0 +1,60 @@
+-- Cases on Cloudflare Workflows, compiled runtime (issue #971): the task
+-- index. The Workflow instance IS the case (its step log is the history);
+-- these thin rows serve what Workflows cannot query across instances — the
+-- worklist, the instances holding an aggregate, and who closed each task
+-- (separation of duties). Written by the steps that start an instance, open
+-- and close each human task, and complete the instance. Tenant RLS like the
+-- rest of the case plane. Static band 024700. Idempotent.
+CREATE SCHEMA IF NOT EXISTS platform;
+
+CREATE TABLE IF NOT EXISTS platform.case_instance_index (
+    id UUID PRIMARY KEY,
+    tenant_id UUID NOT NULL,
+    case_name TEXT NOT NULL,
+    definition_version TEXT NOT NULL,
+    case_state TEXT NOT NULL DEFAULT 'Active',
+    case_file JSONB NOT NULL DEFAULT '{}'::jsonb,
+    started_by TEXT,
+    -- By-identity case-file items: item → the aggregate id it holds.
+    held JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    closed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS ix_case_instance_index_tenant
+    ON platform.case_instance_index (tenant_id, case_name, case_state);
+
+CREATE TABLE IF NOT EXISTS platform.case_task (
+    instance_id UUID NOT NULL REFERENCES platform.case_instance_index(id) ON DELETE CASCADE,
+    tenant_id UUID NOT NULL,
+    path TEXT NOT NULL,
+    item TEXT NOT NULL,
+    role TEXT,
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'claimed', 'closed')),
+    claimed_by TEXT,
+    closed_by TEXT,
+    opened_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    closed_at TIMESTAMPTZ,
+    PRIMARY KEY (instance_id, path)
+);
+CREATE INDEX IF NOT EXISTS ix_case_task_worklist
+    ON platform.case_task (tenant_id, opened_at) WHERE state <> 'closed';
+
+ALTER TABLE platform.case_instance_index ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation_case_instance_index ON platform.case_instance_index;
+CREATE POLICY tenant_isolation_case_instance_index ON platform.case_instance_index
+    USING (tenant_id = public.get_current_org_id())
+    WITH CHECK (tenant_id = public.get_current_org_id());
+
+ALTER TABLE platform.case_task ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation_case_task ON platform.case_task;
+CREATE POLICY tenant_isolation_case_task ON platform.case_task
+    USING (tenant_id = public.get_current_org_id())
+    WITH CHECK (tenant_id = public.get_current_org_id());
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_instance_index TO app_user;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON platform.case_task TO app_user;
+    END IF;
+END $$;

@@ -289,7 +289,21 @@ pub fn render_workflows_plane(
         "worker_name": cases_worker_name(app_name, component),
         "api_version": project.identity.api_version,
         "workers": workers,
+        "compiled": super::workflows_core::is_compiled(project),
     });
+    if super::workflows_core::is_compiled(project) {
+        return super::workflows_compiled::render_compiled_plane(
+            tera,
+            project,
+            component,
+            entries,
+            store,
+            events,
+            &ctx,
+            root_dir,
+            migrations_dir,
+        );
+    }
     let worker = root_dir.join(cases_worker_dir(component));
     let src = worker.join("src");
     let render = |template: &str| -> Result<String, Error> {
@@ -463,7 +477,7 @@ pub fn scenarios_spec(
     )
 }
 
-fn file(path: PathBuf, content: String) -> GeneratedFile {
+pub(super) fn file(path: PathBuf, content: String) -> GeneratedFile {
     GeneratedFile { path, content }
 }
 
@@ -509,6 +523,9 @@ mod tests {
         let mut project = ProjectConfig::default();
         project.identity.app_name = "desk".into();
         project.identity.api_version = "v1".into();
+        // These tests pin the #917 interpreter plane; the compiled runtime
+        // (issue #971) has its own tests in `workflows_compiled`.
+        project.codegen.case_workflows_runtime = "interpreted".into();
         project
     }
 

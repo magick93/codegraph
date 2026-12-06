@@ -175,7 +175,24 @@ export interface CaseCore {
   blockers(definition: CaseDefinitionRef, snapshot: string): string[];
   /** The discretionary items offered for planning now (a probe; issue #933). */
   planningOptions(definition: CaseDefinitionRef, snapshot: string): PlanningOption[];
-  /**
+{% endraw %}{% if compiled %}{% raw %}  /** Plan an automated task over the case file (issue #971, compiled runtime). */
+  compiledTask(
+    definition: CaseDefinitionRef,
+    item: string,
+    file: Record<string, unknown>,
+    launcher: string | null,
+    idempotencyKey: string,
+  ): TaskPlan;
+  /** Judge an operation call's answer for a named task (issue #971). */
+  compiledVerdict(definition: CaseDefinitionRef, item: string, response: OperationResponse): TaskSettlement;
+  /** Evaluate a decision task over the case file (issue #971). */
+  compiledDecision(
+    definition: CaseDefinitionRef,
+    item: string,
+    file: Record<string, unknown>,
+    now: string,
+  ): TaskSettlement;
+{% endraw %}{% endif %}{% raw %}  /**
    * Cedar: may `principal` perform `verb` (on `item`) over `view`? A start
    * has no view; its facts are the case file it seeds (`seed`).
    */

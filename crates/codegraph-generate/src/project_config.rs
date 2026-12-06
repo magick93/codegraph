@@ -271,6 +271,10 @@ pub struct CodegenConfig {
     /// Threaded from `BuildPlan.case_workflows_preview`; default false.
     #[serde(default)]
     pub case_workflows_preview: bool,
+    /// The edge case runtime (issue #971): `"compiled"` (default) or
+    /// `"interpreted"`. Threaded from `BuildPlan.case_workflows_runtime`.
+    #[serde(default = "default_case_workflows_runtime")]
+    pub case_workflows_runtime: String,
     /// Event archive + replay substrate (issue #615): the drain archives
     /// delivered envelopes into `platform.event_archive` with a retention
     /// sweep; the ops harness gains the replay verb. Default false —
@@ -309,6 +313,10 @@ pub struct CodegenConfig {
     pub types_import_prefix: String,
 }
 
+fn default_case_workflows_runtime() -> String {
+    "compiled".into()
+}
+
 impl Default for CodegenConfig {
     fn default() -> Self {
         Self {
@@ -330,6 +338,7 @@ impl Default for CodegenConfig {
             events_transport: "pgmq".into(),
             event_idempotency: false,
             case_workflows_preview: false,
+            case_workflows_runtime: default_case_workflows_runtime(),
             event_archive: false,
             events_producer: false,
             types_import_prefix: "codegraph_type_contracts".into(),
@@ -623,6 +632,7 @@ mod tests {
             ("events_transport", serde_json::json!("pgmq")),
             ("event_idempotency", serde_json::json!(false)),
             ("case_workflows_preview", serde_json::json!(false)),
+            ("case_workflows_runtime", serde_json::json!("compiled")),
             ("event_archive", serde_json::json!(false)),
             ("events_producer", serde_json::json!(false)),
             ("public_operations_rls", serde_json::json!(false)),

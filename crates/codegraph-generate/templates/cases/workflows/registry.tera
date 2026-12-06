@@ -3,7 +3,27 @@
 
 import type { CaseDefinitionRef } from "./core/types";
 import type { Env } from "./env";
-import type { CaseParams } from "./runtime/loop";
+{% if compiled %}import type { CaseParams } from "./runtime/compiled_case";
+{% for case in cases %}
+import { MANIFEST as {{ case.const_name }}_MANIFEST } from "./plans/{{ case.file_stem }}";
+import { {{ case.const_name }} } from "./workflows/{{ case.file_stem }}";
+{% endfor %}
+
+/** A compiled plan's addressable surface (issue #971). */
+export interface PlanManifest {
+  tasks: readonly { item: string; path: string; role: string | null; discretionary: boolean }[];
+  planning: readonly { stage: string; options: readonly string[] }[];
+  milestones: readonly { item: string; path: string }[];
+  automated: readonly { item: string; path: string }[];
+  case_file: readonly { item: string; transition: string }[];
+}
+
+export interface CaseVersion {
+  definition: CaseDefinitionRef;
+  manifest: PlanManifest;
+  workflow(env: Env): Workflow<CaseParams>;
+}
+{% else %}import type { CaseParams } from "./runtime/loop";
 {% for case in cases %}
 import { {{ case.const_name }} } from "./workflows/{{ case.file_stem }}";
 {% endfor %}
@@ -12,7 +32,7 @@ export interface CaseVersion {
   definition: CaseDefinitionRef;
   workflow(env: Env): Workflow<CaseParams>;
 }
-
+{% endif %}
 export interface RegisteredCase {
   name: string;
   /** The version new instances start on. */
@@ -29,6 +49,9 @@ export const CASES: Record<string, RegisteredCase> = {
 {%- for case in entry.versions %}
       "{{ case.version }}": {
         definition: {{ case.const_name }},
+{%- if compiled %}
+        manifest: {{ case.const_name }}_MANIFEST,
+{%- endif %}
         workflow: (env: Env) => env.{{ case.binding }},
       },
 {%- endfor %}

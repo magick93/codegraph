@@ -31,6 +31,9 @@ pub(super) async fn run_validation_gates(
                 .map(|plan| plan.events_transport)
                 .unwrap_or_default(),
             case_workflows_preview: build_plan.is_some_and(|plan| plan.case_workflows_preview),
+            case_workflows_runtime: build_plan
+                .map(|plan| plan.case_workflows_runtime)
+                .unwrap_or_default(),
             persistence_provider: build_plan
                 .map(|plan| plan.persistence_provider)
                 .unwrap_or_default(),
