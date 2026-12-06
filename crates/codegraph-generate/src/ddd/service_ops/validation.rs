@@ -359,9 +359,13 @@ pub async fn body_refusals(
     // body-only gate would skip the very plane whose refusals must fail the
     // run BEFORE any tree is written. Any op carrying a modeled-boundary
     // parameter is relevant too (body params, the create body, the child
-    // planes), and a child op's payload maps through the same code.
+    // planes), and a child op's payload maps through the same code. An op
+    // that `invokes` a decision service is relevant too (issue #987): its
+    // binding refusals (#671/#980/#987) must fail the run before any tree,
+    // never drop the handler silently.
     let relevant = |op: &codegraph_core::types::DddServiceOperation| {
         !op.bodies.is_empty()
+            || !op.decision_refs.is_empty()
             || op.params.iter().any(|param| {
                 crate::ddd::signature::signature_type(&param.type_json)
                     .dto_name()

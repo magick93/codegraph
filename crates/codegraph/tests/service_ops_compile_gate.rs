@@ -1112,15 +1112,43 @@ decision_model PayrollRules {
     }
 }
 "#;
+    // Issue #987: a second model whose service reads `note` — the field the
+    // first service decides — so `shout` chains the two in one op. Its
+    // anonymous output binds the field named like the decision (`total`).
+    const SHOUT_DMN: &str = r#"
+decision_model Measure {
+    inputs {
+        note: string;
+    }
+    decisions {
+        decision total {
+            output int;
+            logic expression "string length(note)"
+        }
+    }
+    requirements {
+        information {
+            total requires note;
+        }
+    }
+    services {
+        service MeasureNote {
+            inputs { note }
+            outputs { total }
+            encapsulates { total }
+        }
+    }
+}
+"#;
     let ddd = PAYROLL_DDD
         .replacen(
             "import \"pay_run.mox\";\n",
-            "import \"pay_run.mox\";\nimport \"payroll.dmn\";\n",
+            "import \"pay_run.mox\";\nimport \"payroll.dmn\";\nimport \"shout.dmn\";\n",
             1,
         )
         .replacen(
             "            archive => PayRunRepository.save;\n",
-            "            archive => PayRunRepository.save;\n            annotate => PayRunRepository.save invokes NoteForTotal;\n",
+            "            archive => PayRunRepository.save;\n            annotate => PayRunRepository.save invokes NoteForTotal;\n            shout => PayRunRepository.save invokes NoteForTotal, MeasureNote;\n",
             1,
         );
     assert!(
@@ -1133,6 +1161,7 @@ decision_model PayrollRules {
         PAYROLL_DMN,
     )
     .unwrap();
+    fs::write(fixture.ddd.parent().unwrap().join("shout.dmn"), SHOUT_DMN).unwrap();
     let _engine = ingest(&fixture).await;
 
     let out_dir = gate_tempdir();
@@ -1187,9 +1216,17 @@ decision_model PayrollRules {
         handler.contains(expected_call),
         "the annotate arm splices the decision call:\n{handler}"
     );
+    // Issue #987: `shout` lays `NoteForTotal`'s decided `note` into the
+    // context before `MeasureNote` reads it.
+    assert!(
+        handler.contains(
+            "        crate::domain::payroll::decisions::export(&mut decision_context, &evaluated, &[(\"note\", \"note\", \"note\")], true);\n"
+        ),
+        "the shout arm exports between its calls:\n{handler}"
+    );
     let decisions_rs = output.join("src/domain/payroll/decisions.rs");
     let module = fs::read_to_string(&decisions_rs).expect("the domain decisions module emits");
-    assert!(module.contains("pub const MODEL_KEYS: &[&str] = &[\"payroll.dmn\"];"));
+    assert!(module.contains("pub const MODEL_KEYS: &[&str] = &[\"payroll.dmn\", \"shout.dmn\"];"));
     assert!(
         output
             .join("src/domain/payroll/decisions/model_0.dmn.json")
@@ -1235,10 +1272,45 @@ fn note(total: i64) -> serde_json::Value {{
     patch
 }}
 
+/// The `shout` op's chain (issue #987): `MeasureNote` reads the `note`
+/// `NoteForTotal` decided, through the decision context — never the
+/// record's stale one.
+fn shouted(total: i64) -> serde_json::Value {{
+    let mut patch = serde_json::json!({{}});
+    let mut context = serde_json::json!({{"total": total, "note": "stale"}});
+    let evaluated = decisions::apply(
+        &mut patch,
+        &context,
+        "payroll.dmn",
+        "NoteForTotal",
+        &[("total", "total")],
+        &[("note", "note", "note")],
+        true,
+    )
+    .expect("the first decision evaluates");
+    decisions::export(&mut context, &evaluated, &[("note", "note", "note")], true);
+    decisions::apply(
+        &mut patch,
+        &context,
+        "shout.dmn",
+        "MeasureNote",
+        &[("note", "note")],
+        &[("total", "total", "total")],
+        true,
+    )
+    .expect("the chained decision evaluates");
+    patch
+}}
+
 fn main() {{
     decisions::validate().expect("every embedded model builds");
     assert_eq!(note(5000), serde_json::json!({{"note": "large run"}}));
     assert_eq!(note(10), serde_json::json!({{"note": "small run"}}));
+    // The chain persists what `annotate` then a second op would.
+    // "large run" is 9 characters, "small run" 9 too — so the record's
+    // stale "stale" (5) would show through if the chain read it.
+    assert_eq!(shouted(5000), serde_json::json!({{"note": "large run", "total": 9}}));
+    assert_eq!(shouted(10), serde_json::json!({{"note": "small run", "total": 9}}));
     println!("gate_eval: NoteForTotal evaluated through the embedded model");
 }}
 "#

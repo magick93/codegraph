@@ -836,6 +836,35 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   boundary `input` unless it has a `derive` member). Gate:
   `ddd_sql_query_tests ::
   a_decision_input_reads_a_checked_sql_model_and_an_evaluation_is_a_query_route`.
+  **Chained `invokes` and multi-input read models (issue #987, items 1 + 3)**:
+  - The `invokes` entries of one op evaluate in declaration order, and a
+    later entry sees what earlier ones decided. A DMN input binds, in
+    order, to:
+    1. a field;
+    2. an earlier entry's output, by output name (or by decision name for a
+       single output);
+    3. a checked-SQL read model;
+    4. a manual function.
+  - Every entry but the last binds its evaluation
+    (`let evaluated = …apply(…)?;`, since `apply` returns the result) and
+    calls the generated `decisions::export`. That lays its field-bound
+    outputs, plus the outputs later entries read, into `decision_context`.
+    A field an earlier entry decided therefore carries the decided value.
+  - A single-`invokes` op renders byte-identically.
+  - An entry whose outputs bind no field is not an error when a later entry
+    reads them.
+  - A single-row read model now supplies EVERY unbound input named like one
+    of its DTO members; its own name need not match. The #980 by-name,
+    one-member rule still binds.
+  - The read model is planned once per op, attached to the first entry that
+    needs it with the union of its members, so it runs once per evaluation.
+    No row means every member is null.
+  - Two read models supplying one input is a named generation error.
+  - Gates: the `ddd::decisions` KATs, `ddd_decision_chain_tests` (with the
+    rule-13 chain: one service, one `apply`), and
+    `service_ops_compile_gate -- --ignored
+    generated_app_with_design_decisions_compiles_and_evaluates` (the chained
+    `shout` op evaluated through the embedded engine).
   Declared ops WITHOUT a query block keep the **deprecated equality
   finder** path (`findByX(x)` Sculptor semantics: equality
   on the snake_cased param, single → `Option<E>`, multiplicity → `Vec<E>`)
@@ -9973,7 +10002,8 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.11.4` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.2` (0.6.3 is BLOCKED: `grafeo-common` 0.6.3 requires `bumpalo ^3.20.4` while restingstate's `xstate-parser` — pulled in by `phero-driver` — pins `oxc_allocator 0.77`, which requires `bumpalo =3.19.0`; it moves once restingstate bumps oxc. 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ b0a84e2 (yestechgroup/pherolang main, pherolang#509 closing pherolang#508; was 668f964) — `.dmn` decision-table cells are now checked at compile time: a FEEL name outside the decision's scope (information-required inputs/decisions, knowledge-required models, built-ins) is E0216 (table, rule, column), an unparsable cell is E0208; list-filter names (`orders[amount > 10]`) are not checked. Breaking for models carrying such cells (they used to evaluate to null). No IR, driver signature or FORMAT_VERSION moved. Gate: `pherolang_fixture_sweep` + the case/decision suites (every `.dmn` fixture still compiles).
+  - `phero-*` @ 658997f (yestechgroup/pherolang main, pherolang#511 closing pherolang#498 — rule 13; was b0a84e2) — a `logic table` decision may read an information-required decision's result as an input column: `<decision>` for a single-output decision, `<decision>.<output>` for a multi-output one (optional columns; misreads are a precise E0211). The engine evaluates the whole requirement chain in ONE service call; the evaluation value carries only the SERVICE's declared outputs, so an intermediate decision reaches a record field only when the service lists it in `outputs`. No IR, driver signature or FORMAT_VERSION moved. Gate: `pherolang_fixture_sweep` + `ddd_decision_chain_tests` (#987 item 9).
+  - Previous pin: `phero-*` @ b0a84e2 (yestechgroup/pherolang main, pherolang#509 closing pherolang#508; was 668f964) — `.dmn` decision-table cells are now checked at compile time: a FEEL name outside the decision's scope (information-required inputs/decisions, knowledge-required models, built-ins) is E0216 (table, rule, column), an unparsable cell is E0208; list-filter names (`orders[amount > 10]`) are not checked. Breaking for models carrying such cells (they used to evaluate to null). No IR, driver signature or FORMAT_VERSION moved. Gate: `pherolang_fixture_sweep` + the case/decision suites (every `.dmn` fixture still compiles).
   - Previous pin: `phero-*` @ 668f964 (yestechgroup/pherolang main, the pherolang#507 squash-merge for #505; was ff6dd74, then the PR branch head f6325e8) — DD10 checked SQL repository queries (`RepositoryOperation.sql`, `DDD_MODEL_FORMAT_VERSION` 3 → 4) plus the eight Studio/v0.5.0-prep commits past ff6dd74, whose one API move here is `DomainImports.vocab` (filled by `workspace_imports::collect_vocab_imports` at every compile site). `GRAPH_FORMAT_VERSION` 26 → 27 (`DddRepositoryOperation.sql_json`). Gate: `ddd_sql_query_tests` + the DDD golden re-bless (the format stamp).
   - Previous pin: `phero-*` @ ff6dd74 (yestechgroup/pherolang; was b5a14b1) — six commits: #452 external case on-parts lower to host-raised `User` listeners (`external_listeners_owned`; `GenerateError::EventOnPart`/`LifecycleOnPart` deleted — mirrored as `CaseNode.listeners`, each a named `case_events` refusal until the runtime raises it); #462 strict event versions (E0650), `publish X as Y` mappings (refused by name at evt ingest), `.deploy` imports `.evt` + profile `transports` (ingested; a binding the run's `events_transport` cannot honour is the `event_transport_binding` refusal); #478/#479 `cloudflare.workflows` hosts a case alone and postgres over Hyperdrive is admitted at the edge; Epic RN close-out — `import sigil` → `import rune` (alias kept), `SigilImports` → `RuneImports`, `DomainImports.sigil` → `.rune`, **`phero_rune_model` drops serde and `Expr::to_json`**: the rosetta ingest persists every expression as the wire `phero_ir::rune::RuneExpr` (`phero_rune_resolve::wire::expr`) and reads annotations/labels/rule and doc refs from the compilation's wire model (`rosetta_ingest/wire.rs::WireIndex`), and `rosetta_expr` (plus functions/functions_sql/rules/validations) consumes the typed `RuneExpr` with the historical PascalCase rejection kinds (no generated code moved). `sigil-diag`/`sigil-syntax` leave both locks. `GRAPH_FORMAT_VERSION` 24 → 25. Gates: `pherolang_fixture_sweep` + the rosetta/case/deploy/evt suites.
   - Previous pin: `phero-*` @ b5a14b1 (yestechgroup/pherolang; was 04dad98) — dsntk-rs moves to a7352b9 (pherolang#477): wasm32 support, a pure-Rust decimal128 `FeelNumber` backend on wasm32 (native keeps Intel's library), 32-bit-safe conversions, a pinnable clock for `now()`/`today()`, and no uuid/reqwest in dsntk. Also carried: #475 (site only). No IR, driver signature or FORMAT_VERSION moved. The workspace lock and the committed `workers_gate` fixture lock moved together. Gate: `case_core_wasm_compile_tests` (ignored; the `live-a` shard) + the case suites.
