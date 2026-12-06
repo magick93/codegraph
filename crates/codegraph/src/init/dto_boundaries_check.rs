@@ -30,8 +30,12 @@ pub fn implied_dto_boundaries(designs: &[GraphFile<DddModel>], plan: &BuildPlan)
 }
 
 /// Print one WARN (+ hint) when the gap exists; returns the soft-warning count.
-pub fn report_implied_dto_boundaries(designs: &[GraphFile<DddModel>], plan: &BuildPlan) -> usize {
-    let Some(shapes) = implied_dto_boundaries(designs, plan) else {
+/// Quiet (0) when no profile resolved.
+pub fn report_implied_dto_boundaries(
+    designs: &[GraphFile<DddModel>],
+    plan: Option<&BuildPlan>,
+) -> usize {
+    let Some(shapes) = plan.and_then(|plan| implied_dto_boundaries(designs, plan)) else {
         return 0;
     };
     println!(
