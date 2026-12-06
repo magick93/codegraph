@@ -764,7 +764,9 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   (`SELECT q."f"::<cast> AS "f", … FROM (<sql>) AS q("f", …)`, positional
   aliases, placeholders renamed snake_case and cast where the bind needs
   it), so the row type follows the DTO; the adapter builds the DTO field by
-  field (`numeric`/codelists parse from text). Wraps-datatype params bind
+  field (`numeric`/codelists parse from text); a one-column statement makes
+  cornucopia return the bare scalar, so a single-member DTO is built from the
+  row value itself (`amount: row`, issue #984). Wraps-datatype params bind
   the type the ingest recorded under `sql_json.bindTypes` (the evt
   `DatatypeLowering`, sole-identity → `uuid::Uuid`). SeaORM refuses by name
   (`ValidationOptions.persistence_provider`); its impl carries an erroring

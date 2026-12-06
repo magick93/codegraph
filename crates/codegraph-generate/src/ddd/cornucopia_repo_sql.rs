@@ -13,14 +13,17 @@ use super::cornucopia_repo::qmod;
 /// Emit one DD10 checked SQL read model's adapter method: bind the
 /// parameters in placeholder order and build the DTO from each row. The
 /// statement (rendered by `db::cornucopia_queries`) already casts every
-/// column to its member's type, so the row fields map one to one.
+/// column to its member's type, so the row fields map one to one. A
+/// one-column statement returns the bare scalar (cornucopia's single-column
+/// rule), so a single-member DTO is built from the row value itself
+/// (issue #984).
 pub(crate) fn emit_adapter_sql_query(
     tree: &EntityTree,
     finder: &crate::ddd::design::DesignFinder,
     plan: &SqlPlan,
     code: &mut CodeWriter,
 ) {
-    use crate::ddd::repository_sql::{bind_expr, field_expr};
+    use crate::ddd::repository_sql::{bind_expr, field_expr, value_expr};
 
     let qmod = qmod(tree);
     let fn_name = format!(
@@ -65,13 +68,14 @@ pub(crate) fn emit_adapter_sql_query(
     };
     let build = |code: &mut CodeWriter, pad: &str| {
         wln!(code, "{pad}{} {{", plan.dto);
+        let scalar = plan.columns.len() == 1;
         for column in &plan.columns {
-            wln!(
-                code,
-                "{pad}    {}: {},",
-                column.field,
+            let value = if scalar {
+                value_expr(column, "row")
+            } else {
                 field_expr(column, "row")
-            );
+            };
+            wln!(code, "{pad}    {}: {value},", column.field);
         }
         wln!(code, "{pad}}}");
     };

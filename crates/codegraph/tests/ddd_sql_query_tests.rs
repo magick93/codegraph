@@ -713,6 +713,22 @@ async fn a_decision_input_reads_a_checked_sql_model_and_an_evaluation_is_a_query
         !rate.contains("_commands."),
         "an evaluation writes nothing: {rate}"
     );
+    // Issue #984: a one-column statement returns the bare scalar, so the
+    // single-member DTO is built from the row value itself.
+    let queries = read(&output, "queries/crew/worker.sql");
+    assert!(
+        queries.contains(" : (hours_worked)\n"),
+        "the single-member read model hints one column: {queries}"
+    );
+    let impl_src = read(
+        &output,
+        "src/domain/crew/worker/cornucopia_repository_impl.rs",
+    );
+    assert!(
+        impl_src.contains("WorkerHours {\n                hours_worked: row,\n"),
+        "the member reads the scalar row: {impl_src}"
+    );
+    assert!(!impl_src.contains("row.hours_worked"), "{impl_src}");
     let router = read(&output, "src/api/crew/router.rs");
     assert!(
         router.contains(

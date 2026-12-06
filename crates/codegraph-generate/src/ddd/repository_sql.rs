@@ -716,9 +716,16 @@ pub fn render_cornucopia_query(plan: &SqlPlan, fn_name: &str, operation: &str) -
 /// The Rust expression the adapter fills one DTO field with from row
 /// `row`.
 pub fn field_expr(column: &SqlColumnPlan, row: &str) -> String {
-    let access = format!("{row}.{}", column.field);
+    value_expr(column, &format!("{row}.{}", column.field))
+}
+
+/// The DTO member expression over an already-resolved column value
+/// `access`. A one-column statement makes cornucopia return the bare
+/// scalar instead of a row struct (issue #984), so the adapter passes the
+/// row itself; every wider statement passes `row.<field>`.
+pub fn value_expr(column: &SqlColumnPlan, access: &str) -> String {
     match (column.parse, column.optional) {
-        (false, _) => access,
+        (false, _) => access.to_string(),
         (true, true) => format!("{access}.and_then(|v| v.parse().ok())"),
         (true, false) => format!(
             "{access}.parse().map_err(|_| format!(\"column `{}` holds a value `{}` cannot parse\"))?",
@@ -1430,5 +1437,25 @@ mod tests {
         assert_eq!(at("x = mycast(:p AS t)"), None);
         assert_eq!(at("x = CAST(:p + 1 AS int)"), None);
         assert_eq!(at("x = CAST(:p AS numeric(10,2))"), None);
+    }
+
+    fn amount(optional: bool, parse: bool) -> SqlColumnPlan {
+        SqlColumnPlan {
+            parse,
+            ..column("amount", "amount", "f64", optional, "float8")
+        }
+    }
+
+    /// Issue #984: a single-column statement returns the bare scalar, so
+    /// the member is read from the row value itself.
+    #[test]
+    fn value_expr_reads_the_row_value_and_field_expr_its_field() {
+        assert_eq!(value_expr(&amount(false, false), "row"), "row");
+        assert_eq!(field_expr(&amount(false, false), "row"), "row.amount");
+        assert_eq!(
+            value_expr(&amount(true, true), "row"),
+            "row.and_then(|v| v.parse().ok())"
+        );
+        assert!(value_expr(&amount(false, true), "row").starts_with("row.parse()"));
     }
 }

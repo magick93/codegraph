@@ -289,12 +289,9 @@ pub mod compensation {
 
         // --! labels_for_pay_run (prefix) : (label)
         // Issue #977: the DD10 checked-SQL read model the `labels` service op
-        // delegates to.
-        #[derive(Debug)]
-        pub struct LabelsForPayRun {
-            pub label: String,
-        }
-
+        // delegates to. A one-column statement returns the bare scalar (real
+        // cornucopia's single-column rule, issue #984), so `all()` yields
+        // `Vec<String>` and the adapter builds `label: row`.
         pub struct LabelsForPayRunStmt;
 
         pub fn labels_for_pay_run() -> LabelsForPayRunStmt {
@@ -318,7 +315,7 @@ pub mod compensation {
         }
 
         impl<'c, 'a, 's, C: GenericClient> LabelsForPayRunQuery<'c, 'a, 's, C> {
-            pub async fn all(&self) -> Result<Vec<LabelsForPayRun>, Error> {
+            pub async fn all(&self) -> Result<Vec<String>, Error> {
                 unreachable!("check stub never executes")
             }
         }
