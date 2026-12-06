@@ -85,12 +85,12 @@ postgres = { version = "0.19", features = ["with-chrono-0_4", "with-uuid-1", "wi
 cedar-policy = "~4.15"{% if has_case_decisions %}
 # Case decision tasks (issue #875): the embedded `.dmn` models evaluate
 # through pherolang's DecisionEngine over the dsntk fork it pins.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }{% endif %}{% endif %}{% if has_ddd_decisions and not has_case_decisions %}
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "b0a84e280dab42b0917b7857899ee1462205ed6e" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "b0a84e280dab42b0917b7857899ee1462205ed6e" }{% endif %}{% endif %}{% if has_ddd_decisions and not has_case_decisions %}
 # Design decisions (issue #671): the embedded `.dmn` models the service ops
 # invoke evaluate through pherolang's DecisionEngine over the dsntk fork it pins.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "668f964111df1a63090b0bbe2515c391355fc643" }{% endif %}
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "b0a84e280dab42b0917b7857899ee1462205ed6e" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "b0a84e280dab42b0917b7857899ee1462205ed6e" }{% endif %}
 garde = { version = "0.23", features = ["derive", "regex"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
