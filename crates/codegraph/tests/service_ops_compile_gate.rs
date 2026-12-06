@@ -1113,28 +1113,29 @@ decision_model PayrollRules {
 }
 "#;
     // Issue #987: a second model whose service reads `note` — the field the
-    // first service decides — so `shout` chains the two in one op.
+    // first service decides — so `shout` chains the two in one op. Its
+    // anonymous output binds the field named like the decision (`total`).
     const SHOUT_DMN: &str = r#"
-decision_model Shout {
+decision_model Measure {
     inputs {
         note: string;
     }
     decisions {
-        decision loud {
-            outputs { note: string; }
-            logic expression "{ note: note + \"!\" }"
+        decision total {
+            output int;
+            logic expression "string length(note)"
         }
     }
     requirements {
         information {
-            loud requires note;
+            total requires note;
         }
     }
     services {
-        service ShoutNote {
+        service MeasureNote {
             inputs { note }
-            outputs { loud }
-            encapsulates { loud }
+            outputs { total }
+            encapsulates { total }
         }
     }
 }
@@ -1147,7 +1148,7 @@ decision_model Shout {
         )
         .replacen(
             "            archive => PayRunRepository.save;\n",
-            "            archive => PayRunRepository.save;\n            annotate => PayRunRepository.save invokes NoteForTotal;\n            shout => PayRunRepository.save invokes NoteForTotal, ShoutNote;\n",
+            "            archive => PayRunRepository.save;\n            annotate => PayRunRepository.save invokes NoteForTotal;\n            shout => PayRunRepository.save invokes NoteForTotal, MeasureNote;\n",
             1,
         );
     assert!(
@@ -1216,7 +1217,7 @@ decision_model Shout {
         "the annotate arm splices the decision call:\n{handler}"
     );
     // Issue #987: `shout` lays `NoteForTotal`'s decided `note` into the
-    // context before `ShoutNote` reads it.
+    // context before `MeasureNote` reads it.
     assert!(
         handler.contains(
             "        crate::domain::payroll::decisions::export(&mut decision_context, &evaluated, &[(\"note\", \"note\", \"note\")], true);\n"
@@ -1271,8 +1272,9 @@ fn note(total: i64) -> serde_json::Value {{
     patch
 }}
 
-/// The `shout` op's chain (issue #987): `ShoutNote` reads the `note`
-/// `NoteForTotal` decided, through the decision context.
+/// The `shout` op's chain (issue #987): `MeasureNote` reads the `note`
+/// `NoteForTotal` decided, through the decision context — never the
+/// record's stale one.
 fn shouted(total: i64) -> serde_json::Value {{
     let mut patch = serde_json::json!({{}});
     let mut context = serde_json::json!({{"total": total, "note": "stale"}});
@@ -1291,9 +1293,9 @@ fn shouted(total: i64) -> serde_json::Value {{
         &mut patch,
         &context,
         "shout.dmn",
-        "ShoutNote",
+        "MeasureNote",
         &[("note", "note")],
-        &[("loud", "note", "note")],
+        &[("total", "total", "total")],
         true,
     )
     .expect("the chained decision evaluates");
@@ -1304,10 +1306,11 @@ fn main() {{
     decisions::validate().expect("every embedded model builds");
     assert_eq!(note(5000), serde_json::json!({{"note": "large run"}}));
     assert_eq!(note(10), serde_json::json!({{"note": "small run"}}));
-    // The chain persists what `annotate` then a second op would: the
-    // decided `note` (never the record's stale one) with the suffix.
-    assert_eq!(shouted(5000), serde_json::json!({{"note": "large run!"}}));
-    assert_eq!(shouted(10), serde_json::json!({{"note": "small run!"}}));
+    // The chain persists what `annotate` then a second op would.
+    // "large run" is 9 characters, "small run" 9 too — so the record's
+    // stale "stale" (5) would show through if the chain read it.
+    assert_eq!(shouted(5000), serde_json::json!({{"note": "large run", "total": 9}}));
+    assert_eq!(shouted(10), serde_json::json!({{"note": "small run", "total": 9}}));
     println!("gate_eval: NoteForTotal evaluated through the embedded model");
 }}
 "#
