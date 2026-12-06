@@ -50,6 +50,26 @@ pub(super) struct OpLeg {
 
 /// The action-body JSON one leg sends: one minimal value per declared
 /// parameter (`{}` when the op declares none). Empty string ⇒ no body line.
+/// A sample JSON body for a checked-SQL read (issue #977): one well-typed
+/// value per parameter, keyed by its authored name.
+fn sql_read_sample_body(plan: &crate::ddd::service_ops::SqlReadPlan) -> String {
+    let mut body = serde_json::Map::new();
+    for param in &plan.params {
+        let value = match param.rust_type.as_str() {
+            "i16" | "i32" | "i64" | "u32" | "u64" => serde_json::json!(1),
+            "f32" | "f64" => serde_json::json!(1.0),
+            "bool" => serde_json::json!(true),
+            "chrono::NaiveDate" | "NaiveDate" => serde_json::json!("2024-01-01"),
+            "chrono::DateTime<chrono::Utc>" => serde_json::json!("2024-01-01T00:00:00Z"),
+            "uuid::Uuid" | "Uuid" => serde_json::json!("00000000-0000-0000-0000-000000000000"),
+            "rust_decimal::Decimal" | "Decimal" => serde_json::json!("1"),
+            _ => serde_json::json!("contract"),
+        };
+        body.insert(param.wire.clone(), value);
+    }
+    serde_json::to_string_pretty(&serde_json::Value::Object(body)).unwrap_or_default()
+}
+
 pub(super) fn op_body_json(route: &crate::ddd::service_ops::ServiceOpRoute) -> String {
     use crate::ddd::service_ops::ExecutionKind;
     // Issue #767: a create-shaped op's body IS the modeled boundary object.
@@ -313,6 +333,65 @@ pub(super) fn state_aware_legs(
                     ..Default::default()
                 });
             }
+            continue;
+        }
+        // A checked-SQL read (issue #977): a collection-level `QUERY`. A
+        // `Dto[]` read answers 200 with a collection whatever the data; a
+        // single-row read's status depends on the rows (200 or 404), so only
+        // its deterministic failure leg is pinned — a body missing a
+        // parameter answers 422 naming it.
+        if let ExecutionKind::SqlRead { plan } = &op.execution {
+            if plan.returns_many {
+                legs.push(OpLeg {
+                    op_name: op.op_name.clone(),
+                    service: op.service.clone(),
+                    snake: op.snake.clone(),
+                    expect: 200,
+                    method: "QUERY".to_string(),
+                    collection: true,
+                    body: sql_read_sample_body(plan),
+                    asserts: vec!["jsonpath \"$.data\" isCollection".to_string()],
+                    note: format!(
+                        "checked SQL read `{}.{}` (QUERY)",
+                        plan.repository, plan.operation
+                    ),
+                    ..Default::default()
+                });
+            }
+            if let Some(first) = plan.params.first() {
+                legs.push(OpLeg {
+                    op_name: op.op_name.clone(),
+                    service: op.service.clone(),
+                    snake: op.snake.clone(),
+                    expect: 422,
+                    method: "QUERY".to_string(),
+                    collection: true,
+                    body: "{}".to_string(),
+                    asserts: vec![format!(
+                        "jsonpath \"$.error.details[0].field\" == \"{}\"",
+                        first.wire
+                    )],
+                    note: "a missing query parameter is refused by name".to_string(),
+                    ..Default::default()
+                });
+            }
+            continue;
+        }
+        // A decision evaluation (issue #980): whether the decisions succeed
+        // depends on the seeded row, so no 200 is guessed — the load-or-404
+        // is the route's deterministic contract.
+        if let ExecutionKind::Evaluate { .. } = &op.execution {
+            legs.push(OpLeg {
+                op_name: op.op_name.clone(),
+                service: op.service.clone(),
+                snake: op.snake.clone(),
+                expect: 404,
+                method: "QUERY".to_string(),
+                url: format!("/00000000-0000-0000-0000-000000000000/actions/{}", op.snake),
+                body: "{}".to_string(),
+                note: "decision evaluation (QUERY): an unknown record answers 404".to_string(),
+                ..Default::default()
+            });
             continue;
         }
         let leg = match &op.execution {

@@ -354,6 +354,17 @@ feed history into a decision table. The handler awaits it before
 `decisions::apply`; a failure answers 422 `DECISION_INPUT_FAILED` naming
 the function. `crates/codegraph/tests/ddd_decisions_live_gate.rs` proves
 this against Postgres.
+
+An input can also read a checked SQL read model directly (codegraph#980):
+when the entity's repository declares a same-named `sql "<path>"` operation
+that returns one row of a one-member DTO, and each of its parameters names
+a field of the entity, the handler runs that query inside the request's RLS
+session and feeds the member's value to the decision. It wins over a manual
+function of the same name. An op that only wants the answer — no `save` —
+can be declared abstract and return a DTO:
+`WorkerRating rate(Worker worker) invokes RateWorker;` becomes
+`QUERY …/worker/{id}/actions/rate`, which evaluates over the loaded record
+and writes nothing.
 **manual.rs is write-once**: the generator emits it only when absent, so
 hand edits survive regeneration; the trait is re-emitted every run, so a
 model change that alters a signature fails to compile in the hand file

@@ -73,6 +73,10 @@ pub struct InputProvider {
     pub fn_name: String,
     /// `(parameter, wire key, Rust type)`, bound from the record by name.
     pub args: Vec<(String, String, String)>,
+    /// `Some` when a DD10 checked-SQL read model supplies the input instead
+    /// of a manual function (issue #980): `fn_name` is then the entity's
+    /// query-plane method, and this names the returned DTO's one member.
+    pub sql_member: Option<String>,
 }
 
 /// A manual-bound function of the op's domain a DMN input may bind to.
@@ -165,6 +169,93 @@ fn provider_for(
         function: function.name.clone(),
         fn_name: function.fn_name.clone(),
         args,
+        sql_member: None,
+    }))
+}
+
+/// Bind an unmatched DMN input to the same-named DD10 checked-SQL read
+/// model of the entity's repository (issue #980): one row of a DTO with one
+/// scalar member, every parameter bound to an entity field by name. The
+/// whole history path then stays model-only and schema-checked — no
+/// hand-written function body.
+fn sql_provider_for(
+    op: &str,
+    service: &str,
+    input: &str,
+    entity: &str,
+    model: &DddModelGraph,
+    fields: &HashMap<String, FieldInfo>,
+    casing: DtoKeyCasing,
+) -> Result<Option<InputProvider>, String> {
+    let Some(class) = model
+        .designs
+        .iter()
+        .find(|d| d.resolved_title.as_deref() == Some(entity))
+        .map(|d| d.class.as_str())
+    else {
+        return Ok(None);
+    };
+    let Some((repo, repo_op)) = model
+        .repositories
+        .iter()
+        .filter(|r| r.design_class == class)
+        .flat_map(|r| r.operations.iter().map(move |o| (r, o)))
+        .find(|(_, o)| o.sql_json.is_some() && to_snake_case(&o.name) == to_snake_case(input))
+    else {
+        return Ok(None);
+    };
+    let label = format!("{}.{}", repo.name, repo_op.name);
+    let refuse = |why: String| {
+        format!(
+            "op `{op}` invokes `{service}`: its input `{input}` binds to the checked SQL read \
+             model `{label}`, but {why} (#980)"
+        )
+    };
+    let shapes: HashMap<String, codegraph_core::types::DddDtoShapeNode> = model
+        .dto_shapes
+        .iter()
+        .map(|shape| (shape.name.clone(), shape.clone()))
+        .collect();
+    let finder = crate::ddd::repository_sql::lower_sql_op(repo_op, &repo.name, entity, &shapes)
+        .map_err(|e| refuse(format!("it does not lower ({e})")))?;
+    if finder.returns_many {
+        return Err(refuse(
+            "it returns many rows — a decision input takes one value, so declare a \
+             single-row return"
+                .to_string(),
+        ));
+    }
+    let Some(plan) = finder.sql.as_ref() else {
+        return Err(refuse("it carries no SQL plan".to_string()));
+    };
+    let [column] = plan.columns.as_slice() else {
+        return Err(refuse(format!(
+            "its DTO `{}` has {} members — a decision input takes one scalar member",
+            plan.dto,
+            plan.columns.len()
+        )));
+    };
+    let mut args = Vec::new();
+    for (authored, lowered) in repo_op.params.iter().zip(&finder.params) {
+        let Some(field) = field_for(fields, &authored.name) else {
+            return Err(refuse(format!(
+                "its parameter `{}` matches no field of `{entity}` — read-model parameters \
+                 bind to entity fields by name",
+                authored.name
+            )));
+        };
+        args.push((
+            authored.name.clone(),
+            dto_wire_key(&field.rust_name, casing),
+            lowered.rust_type.clone(),
+        ));
+    }
+    Ok(Some(InputProvider {
+        input: input.to_string(),
+        function: label,
+        fn_name: finder.method_name.clone(),
+        args,
+        sql_member: Some(column.field.clone()),
     }))
 }
 
@@ -183,6 +274,7 @@ pub(crate) fn decision_calls_for(
     fields: &HashMap<String, FieldInfo>,
     functions: &[ManualFn],
     casing: DtoKeyCasing,
+    output_members: &[String],
 ) -> Result<Vec<DecisionCall>, String> {
     let mut calls = Vec::new();
     for reference in &op.decision_refs {
@@ -220,6 +312,15 @@ pub(crate) fn decision_calls_for(
                 inputs.push((input.clone(), dto_wire_key(&field.rust_name, casing)));
                 continue;
             }
+            // A checked SQL read model of the same name (issue #980) wins
+            // over a manual function: it is model-only and schema-checked.
+            if let Some(provider) =
+                sql_provider_for(&op.name, service_name, input, entity, model, fields, casing)?
+            {
+                inputs.push((input.clone(), input.clone()));
+                providers.push(provider);
+                continue;
+            }
             match provider_for(
                 &op.name,
                 service_name,
@@ -238,9 +339,10 @@ pub(crate) fn decision_calls_for(
                 None => {
                     return Err(format!(
                         "op `{}` invokes `{service_name}` (`{key}`): its input `{input}` matches \
-                         no field of `{entity}` and no manual function of its domain — DMN \
-                         inputs bind to entity fields, or to a hand-owned Rune function, by \
-                         name (#671)",
+                         no field of `{entity}`, no checked SQL read model of its repository \
+                         and no manual function of its domain — DMN inputs bind to entity \
+                         fields, to a single-row checked SQL read model (#980), or to a \
+                         hand-owned Rune function, by name (#671)",
                         op.name
                     ));
                 }
@@ -275,6 +377,23 @@ pub(crate) fn decision_calls_for(
                         decision_name.clone(),
                         output.clone(),
                         dto_wire_key(&field.rust_name, casing),
+                    ));
+                    continue;
+                }
+                // An evaluation (issue #980) also binds the returned DTO's
+                // members by name.
+                let member = |name: &str| {
+                    output_members
+                        .iter()
+                        .find(|m| to_snake_case(m) == to_snake_case(name))
+                };
+                if let Some(member) =
+                    member(&output).or_else(|| single.then(|| member(decision_name)).flatten())
+                {
+                    outputs.push((
+                        decision_name.clone(),
+                        output.clone(),
+                        dto_wire_key(&to_snake_case(member), casing),
                     ));
                 }
             }
@@ -314,7 +433,11 @@ pub(crate) fn route_decision_calls(
     execution: &crate::ddd::service_ops::ExecutionKind,
     record_load: bool,
 ) -> Result<Vec<DecisionCall>, String> {
-    let calls = decision_calls_for(op, model, entity, fields, functions, casing)?;
+    let output_members: &[String] = match execution {
+        crate::ddd::service_ops::ExecutionKind::Evaluate { plan } => &plan.members,
+        _ => &[],
+    };
+    let calls = decision_calls_for(op, model, entity, fields, functions, casing, output_members)?;
     check_route(service, &op.name, entity, &calls, execution, record_load)?;
     Ok(calls)
 }
@@ -335,7 +458,7 @@ pub(crate) fn check_route(
         return Ok(());
     }
     let kind = match execution {
-        ExecutionKind::Update { .. } => None,
+        ExecutionKind::Update { .. } | ExecutionKind::Evaluate { .. } => None,
         ExecutionKind::Delete => Some("delete"),
         ExecutionKind::Read => Some("read"),
         ExecutionKind::Create { .. } => Some("create"),
@@ -347,7 +470,8 @@ pub(crate) fn check_route(
     if let Some(kind) = kind {
         return Err(format!(
             "service op `{service}.{op}` invokes {} but lowers as a {kind} route; decision \
-             invocation is supported on `save` (update) ops only (#671)",
+             invocation is supported on `save` (update) ops (#671) and on abstract ops \
+             returning an output DTO, which evaluate without writing (#980)",
             calls
                 .iter()
                 .map(|call| format!("`{}`", call.service))
@@ -366,7 +490,7 @@ pub(crate) fn check_route(
 
 /// The update arm's decision splice: one `apply` per call, glued after the
 /// patch accumulator. Empty for an op that invokes nothing.
-pub(crate) fn render_decision_block(domain: &str, calls: &[DecisionCall]) -> String {
+pub(crate) fn render_decision_block(domain: &str, table: &str, calls: &[DecisionCall]) -> String {
     if calls.is_empty() {
         return String::new();
     }
@@ -384,7 +508,11 @@ pub(crate) fn render_decision_block(domain: &str, calls: &[DecisionCall]) -> Str
     ));
     for call in calls {
         for provider in &call.providers {
-            block.push_str(&render_provider(domain, provider));
+            block.push_str(&if provider.sql_member.is_some() {
+                render_sql_provider(domain, table, provider)
+            } else {
+                render_provider(domain, provider)
+            });
         }
         let inputs = call
             .inputs
@@ -432,6 +560,76 @@ pub(crate) fn render_decision_block(domain: &str, calls: &[DecisionCall]) -> Str
 /// One awaited manual-function call: its parameters decode from the
 /// decision context, its result joins the context under the DMN input's
 /// name. A failure is a 422 naming the function.
+/// One awaited checked-SQL read (issue #980): its parameters decode from
+/// the decision context, the entity's query plane runs the read model
+/// inside the request's RLS session, and the returned row's one member
+/// joins the context under the DMN input's name (`null` for no row). A
+/// failure is a 422 naming the read model.
+fn render_sql_provider(domain: &str, table: &str, provider: &InputProvider) -> String {
+    let member = provider.sql_member.as_deref().unwrap_or_default();
+    let fail = |what: &str| {
+        format!(
+            concat!(
+                ".map_err(|e| AppError {{\n",
+                "                status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,\n",
+                "                code: \"DECISION_INPUT_FAILED\",\n",
+                "                message: format!(\"{what}: {{e}}\"),\n",
+                "                details: None,\n",
+                "                correlation_id: Some(correlation_id),\n",
+                "            }})?"
+            ),
+            what = what,
+        )
+    };
+    let mut out = format!(
+        concat!(
+            "        // `{input}`: supplied by the checked SQL read model `{function}` (issue #980).\n",
+            "        {{\n",
+        ),
+        input = provider.input,
+        function = provider.function,
+    );
+    let mut args = Vec::new();
+    for (index, (param, wire, ty)) in provider.args.iter().enumerate() {
+        let local = format!("arg_{index}");
+        out.push_str(&format!(
+            "            let {local}: {ty} = serde_json::from_value(decision_context.get({wire:?}).cloned().unwrap_or_default()){};\n",
+            fail(&format!("read model `{}` parameter `{param}`", provider.function)),
+        ));
+        args.push(local);
+    }
+    let call_args = args
+        .into_iter()
+        .chain(
+            [
+                "api_key_info.api_key_id",
+                "api_key_info.organization_id",
+                "api_key_info.user_id",
+                "api_key_info.role.clone()",
+            ]
+            .map(str::to_string),
+        )
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push_str(&format!(
+        "            let row = state.{domain}_{table}_queries.{fn_name}({call_args}).await{};\n",
+        fail(&format!("read model `{}`", provider.function)),
+        fn_name = provider.fn_name,
+    ));
+    out.push_str(&format!(
+        concat!(
+            "            let supplied = row.map(|row| row.{member});\n",
+            "            if let Some(context) = decision_context.as_object_mut() {{\n",
+            "                context.insert({input:?}.to_string(), serde_json::to_value(supplied).unwrap_or_default());\n",
+            "            }}\n",
+            "        }}\n",
+        ),
+        member = member,
+        input = provider.input,
+    ));
+    out
+}
+
 fn render_provider(domain: &str, provider: &InputProvider) -> String {
     let mut out = format!(
         concat!(
@@ -705,6 +903,7 @@ mod tests {
             &fields(&["cents", "tier", "discount"]),
             &[],
             DtoKeyCasing::Snake,
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -732,6 +931,7 @@ mod tests {
             &fields(&["cents", "flag", "tier"]),
             &[],
             DtoKeyCasing::Camel,
+            &[],
         )
         .unwrap();
         // `discount` has no field and is dropped; the single-output `Flag`
@@ -755,6 +955,7 @@ mod tests {
             &fields(&["tier"]),
             &[],
             DtoKeyCasing::Snake,
+            &[],
         )
         .unwrap_err();
         assert!(
@@ -772,6 +973,7 @@ mod tests {
             &fields(&["cents"]),
             &[],
             DtoKeyCasing::Snake,
+            &[],
         )
         .unwrap_err();
         assert!(err.contains("would be discarded"), "{err}");
@@ -786,6 +988,7 @@ mod tests {
             &fields(&["cents", "tier"]),
             &[],
             DtoKeyCasing::Snake,
+            &[],
         )
         .unwrap_err();
         assert!(err.contains("resolved to no `.dmn` model"), "{err}");
@@ -796,6 +999,7 @@ mod tests {
             &fields(&["cents", "tier"]),
             &[],
             DtoKeyCasing::Snake,
+            &[],
         )
         .unwrap_err();
         assert!(err.contains("does not declare"), "{err}");
@@ -823,6 +1027,7 @@ mod tests {
                 args: history_fn().args,
             }],
             DtoKeyCasing::Camel,
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -836,9 +1041,10 @@ mod tests {
                 function: "cents".into(),
                 fn_name: "cents".into(),
                 args: vec![("worker_id".into(), "workerId".into(), "String".into())],
+                sql_member: None,
             }]
         );
-        let block = render_decision_block("shop", &calls);
+        let block = render_decision_block("shop", "order", &calls);
         assert!(
             block.contains("crate::domain::shop::functions::provide::manual_impls()"),
             "{block}"
@@ -862,6 +1068,7 @@ mod tests {
                 args: history_fn().args,
             }],
             DtoKeyCasing::Snake,
+            &[],
         )
         .unwrap_err();
         assert!(err.contains("parameter `worker_id`"), "{err}");
@@ -869,7 +1076,7 @@ mod tests {
 
     #[test]
     fn no_invokes_renders_nothing() {
-        assert_eq!(render_decision_block("shop", &[]), "");
+        assert_eq!(render_decision_block("shop", "order", &[]), "");
         let calls = decision_calls_for(
             &bare_op(Vec::new()),
             &graph(),
@@ -877,6 +1084,7 @@ mod tests {
             &fields(&["cents"]),
             &[],
             DtoKeyCasing::Snake,
+            &[],
         )
         .unwrap();
         assert!(calls.is_empty());
@@ -886,6 +1094,7 @@ mod tests {
     fn the_block_calls_the_domain_module_and_maps_failure_to_422() {
         let block = render_decision_block(
             "shop",
+            "order",
             &[DecisionCall {
                 key: "rules/pricing.dmn".into(),
                 service: "PriceTier".into(),

@@ -16,7 +16,7 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
 {% for op in service_ops %}
 {{ op.authorize_fn | default(value="") }}
 /// Service operation `{{ op.op_name }}` (service `{{ op.service }}`, issue
-/// #590): `POST …/{id}/actions/{{ op.snake }}` — the IFML action button's
+/// #590): `{% if op.execution.kind == "sql_read" %}QUERY …/actions/{% elif op.execution.kind == "evaluate" %}QUERY …/{id}/actions/{% else %}POST …/{id}/actions/{% endif %}{{ op.snake }}` — the IFML action button's
 /// wire shape (#559) with the actor policy enforced server-side. Child
 /// entities nest the route under the parent and load the record through
 /// the parent-scoped read (WS4).{% if op.execution.kind == "child_op" %}
@@ -54,12 +54,18 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
         ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
     ),
 {% endif %}
-{% elif op.execution.kind == "create" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}
+{% elif op.execution.kind == "create" or op.execution.kind == "sql_read" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}
     path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/actions/{{ op.snake }}",
-{% else %}
+{% if op.execution.kind == "sql_read" %}    // Served on the HTTP QUERY method (issue #977); OpenAPI 3.1 has no
+    // `query` operation, so the path documents `post` plus the extension.
+    extensions(("x-http-method" = json!("QUERY"))),
+    request_body(content = serde_json::Value, description = "The checked SQL read model's parameters, by name"),
+{% endif %}{% else %}
     path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }/actions/{{ op.snake }}",
     params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
-{% endif %}
+{% if op.execution.kind == "evaluate" %}    // A decision evaluation is served on the HTTP QUERY method (issue #980).
+    extensions(("x-http-method" = json!("QUERY"))),
+{% endif %}{% endif %}
 {% if op.execution.kind == "child_op" and op.execution.action == "add" %}
 {% if op.execution.payload %}
     request_body(content = {{ op.execution.payload.request_body | default(value="serde_json::Value") }}, description = "The modeled DTO boundary payload"),
@@ -87,7 +93,23 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
 {% endif %}
         (status = 403, description = "Denied by the actor policy"),
 {% if not op.execution.plan.collection %}        (status = 404, description = "Not found"),
-{% endif %}{% else %}
+{% endif %}{% elif op.execution.kind == "sql_read" %}
+{% if op.execution.plan.returns_many %}
+        (status = 200, description = "The checked SQL read model's rows", body = [{{ project.domain_types_crate }}::dto::{{ op.execution.plan.module }}::{{ op.execution.plan.dto }}]),
+{% else %}
+        (status = 200, description = "The checked SQL read model's row", body = {{ project.domain_types_crate }}::dto::{{ op.execution.plan.module }}::{{ op.execution.plan.dto }}),
+        (status = 404, description = "The query returned no row"),
+{% endif %}
+        (status = 403, description = "Denied by the actor policy"),
+        (status = 405, description = "Not the QUERY method"),
+        (status = 422, description = "A missing or mistyped parameter"),
+{% elif op.execution.kind == "evaluate" %}
+        (status = 200, description = "The decision outputs, evaluated without writing", body = {{ project.domain_types_crate }}::dto::{{ op.execution.plan.module }}::{{ op.execution.plan.dto }}),
+        (status = 403, description = "Denied by the actor policy"),
+        (status = 404, description = "Not found"),
+        (status = 405, description = "Not the QUERY method"),
+        (status = 422, description = "A decision failed, or its outputs do not fill the DTO"),
+{% else %}
         (status = 200, description = "Accepted"),
         (status = 403, description = "Denied by the actor policy"),
         (status = 404, description = "Not found"),
@@ -125,12 +147,35 @@ pub async fn {{ op.fn_name }}(
 {% endif %}
 {% elif op.execution.kind == "projection_read" and op.execution.plan.collection %}
     body: Option<Json<serde_json::Value>>,
+{% elif op.execution.kind == "sql_read" %}
+    method: axum::http::Method,
+    body: Option<Json<serde_json::Value>>,
 {% else %}
-{{ path_extractor_item_named }}
+{% if op.execution.kind == "evaluate" %}    method: axum::http::Method,
+{% endif %}{{ path_extractor_item_named }}
     body: Option<Json<serde_json::Value>>,
 {% endif %}
 ) -> Result<axum::response::Response, AppError> {
-    {{ op.fn_name }}_exec(state, api_key_info, headers{% if op.execution.kind == "child_op" and op.execution.action == "add" %}{{ exec_add_args }}{% elif op.execution.kind == "create" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}{% else %}{{ exec_item_args }}{% endif %}, body).await
+{% if op.execution.kind == "sql_read" or op.execution.kind == "evaluate" %}    // A checked SQL read (issue #977) or a decision evaluation (#980) is
+    // served on the HTTP QUERY method only: the router mounts it for every
+    // method, so refuse the rest. A
+    // POST carrying `X-HTTP-Method-Override: QUERY` is the same request
+    // relayed by a hop that cannot spell QUERY (the workers gateway).
+    let overridden = method == axum::http::Method::POST
+        && headers
+            .get("x-http-method-override")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("QUERY"));
+    if method.as_str() != "QUERY" && !overridden {
+        return Err(AppError {
+            status: axum::http::StatusCode::METHOD_NOT_ALLOWED,
+            code: "METHOD_NOT_ALLOWED",
+            message: format!("`{{ op.snake }}` is a read served on the QUERY method, not {method}"),
+            details: None,
+            correlation_id: Some(extract_correlation_id(&headers)),
+        });
+    }
+{% endif %}    {{ op.fn_name }}_exec(state, api_key_info, headers{% if op.execution.kind == "child_op" and op.execution.action == "add" %}{{ exec_add_args }}{% elif op.execution.kind == "create" or op.execution.kind == "sql_read" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}{% else %}{{ exec_item_args }}{% endif %}, body).await
 }
 
 /// The callable body of service operation `{{ op.op_name }}` (issue #875):
@@ -144,7 +189,7 @@ pub async fn {{ op.fn_name }}_exec(
     headers: HeaderMap,
 {% if op.execution.kind == "child_op" and op.execution.action == "add" %}{{ exec_add_params }}{% if op.execution.payload %}    body: Option<Json<serde_json::Value>>,
 {% else %}    body: Create{{ entity_name }}Body,
-{% endif %}{% elif op.execution.kind == "create" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}    body: Option<Json<serde_json::Value>>,
+{% endif %}{% elif op.execution.kind == "create" or op.execution.kind == "sql_read" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}    body: Option<Json<serde_json::Value>>,
 {% else %}{{ exec_item_params }}    body: Option<Json<serde_json::Value>>,
 {% endif %}) -> Result<axum::response::Response, AppError> {
     use axum::response::IntoResponse;

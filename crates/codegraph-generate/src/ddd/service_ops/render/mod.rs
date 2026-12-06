@@ -27,6 +27,7 @@ mod basic;
 mod child_op;
 mod create;
 mod projection;
+mod sql_read;
 mod update;
 
 use super::types::{ExecutionKind, ExecutionRenderFacts, ServiceOpRoute};
@@ -78,6 +79,8 @@ pub fn render_execution_block(op: &ServiceOpRoute) -> String {
         } => child_op::child_op_block(op, *action, feature, parent_load.as_ref(), payload.as_ref()),
         ExecutionKind::Create { plan } => create::create_block(op, plan),
         ExecutionKind::ProjectionRead { plan } => projection::projection_block(op, plan),
+        ExecutionKind::SqlRead { plan } => sql_read::sql_read_block(op, plan),
+        ExecutionKind::Evaluate { plan } => sql_read::evaluate_block(op, plan),
     }
 }
 

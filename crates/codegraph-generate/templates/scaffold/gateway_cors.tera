@@ -71,7 +71,7 @@ pub fn cors_headers(
         out.push((header::VARY, HeaderValue::from_static("Origin")));
         out.push((
             header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+            HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS, QUERY"),
         ));
         out.push((
             header::ACCESS_CONTROL_ALLOW_HEADERS,

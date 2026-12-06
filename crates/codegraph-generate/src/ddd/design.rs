@@ -180,6 +180,31 @@ impl DddDesignSurface {
         )
     }
 
+    /// The DD10 checked-SQL finders of the entity's repository (issue
+    /// #977), in declaration order — the same lowering `finders_for` runs
+    /// for them, without the equality-finder plane.
+    pub(crate) fn sql_finders_for(
+        &self,
+        schema_title: &str,
+        entity_name: &str,
+    ) -> Result<Vec<DesignFinder>> {
+        let Some(repo) = self.repository_for(schema_title) else {
+            return Ok(Vec::new());
+        };
+        repo.operations
+            .iter()
+            .filter(|op| op.builtin.is_none() && op.sql_json.is_some())
+            .map(|op| {
+                crate::ddd::repository_sql::lower_sql_op(
+                    op,
+                    &repo.name,
+                    entity_name,
+                    &self.dto_shapes,
+                )
+            })
+            .collect()
+    }
+
     /// Index constructor over already-fetched models (unit-testable).
     pub fn from_models(models: &[codegraph_core::types::DddModelGraph]) -> Self {
         let mut surface = Self::default();

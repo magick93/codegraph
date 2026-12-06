@@ -1586,6 +1586,17 @@ pub(super) async fn plan_action_legs(
             }
             return vec![(ActionActKind::Ok, None)];
         }
+        // A checked-SQL read (issue #977) is a collection-level `QUERY` —
+        // the POM action surface is item-addressed POST, so it stays unbuilt
+        // (the hurl contract covers the route).
+        ExecutionKind::SqlRead { .. } => {
+            return Vec::new();
+        }
+        // A decision evaluation (issue #980) is a `QUERY` — the POM action
+        // surface posts, so it stays unbuilt (the hurl contract covers it).
+        ExecutionKind::Evaluate { .. } => {
+            return Vec::new();
+        }
         // Aggregate child operations (issue #661). `remove`/`save` address an
         // element the parent-scoped seed fixture already created → 200. `add`
         // is a COLLECTION-level action (issue #692): the collection-add POM

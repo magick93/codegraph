@@ -287,6 +287,42 @@ pub mod compensation {
             }
         }
 
+        // --! labels_for_pay_run (prefix) : (label)
+        // Issue #977: the DD10 checked-SQL read model the `labels` service op
+        // delegates to.
+        #[derive(Debug)]
+        pub struct LabelsForPayRun {
+            pub label: String,
+        }
+
+        pub struct LabelsForPayRunStmt;
+
+        pub fn labels_for_pay_run() -> LabelsForPayRunStmt {
+            LabelsForPayRunStmt
+        }
+
+        pub struct LabelsForPayRunQuery<'c, 'a, 's, C: GenericClient> {
+            _marker: PhantomData<(&'c C, &'a String, &'s ())>,
+        }
+
+        impl LabelsForPayRunStmt {
+            pub fn bind<'c, 'a, 's, C: GenericClient>(
+                &'s self,
+                _client: &'c C,
+                _prefix: &'a String,
+            ) -> LabelsForPayRunQuery<'c, 'a, 's, C> {
+                LabelsForPayRunQuery {
+                    _marker: PhantomData,
+                }
+            }
+        }
+
+        impl<'c, 'a, 's, C: GenericClient> LabelsForPayRunQuery<'c, 'a, 's, C> {
+            pub async fn all(&self) -> Result<Vec<LabelsForPayRun>, Error> {
+                unreachable!("check stub never executes")
+            }
+        }
+
         // --! count_pay_run : (count)
         pub struct CountPayRunStmt;
 
@@ -1541,6 +1577,32 @@ fn fixture_pay_run_repository() -> codegraph_core::types::DddRepositoryNode {
                 sql_json: None,
                 capabilities: Vec::new(),
             },
+            // Issue #977: a DD10 checked-SQL read model; the `labels`
+            // service op delegates to it and lowers to a QUERY route.
+            codegraph_core::types::DddRepositoryOperation {
+                name: "labelsFor".to_string(),
+                builtin: None,
+                return_type: Some(serde_json::json!({"dto": "PayRunLabel"})),
+                return_multiplicity: Some(serde_json::to_value(phero_ir::Multiplicity::MANY).unwrap()),
+                params: vec![codegraph_core::types::DddParam {
+                    name: "prefix".to_string(),
+                    type_json: serde_json::json!({"type": "primitive", "value": "string"}),
+                    multiplicity: None,
+                }],
+                ordinal: 0,
+                is_protected: false,
+                query_json: None,
+                sql_json: Some(
+                    serde_json::to_value(phero_ir::ddd::SqlQuerySpec::new(
+                        "queries/labels.sql",
+                        "SELECT p.name AS label FROM compensation.pay_run p WHERE p.name LIKE :prefix",
+                        vec!["prefix".to_string()],
+                        vec!["label".to_string()],
+                    ))
+                    .unwrap(),
+                ),
+                capabilities: Vec::new(),
+            },
             codegraph_core::types::DddRepositoryOperation {
                 name: "findAll".to_string(),
                 builtin: Some("findAll".to_string()),
@@ -1686,6 +1748,29 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
             dependencies: vec!["PayRunRepository".to_string()],
             decision_dependencies: Vec::new(),
             operations: vec![
+                // Issue #977: a delegation to the checked-SQL `labelsFor` —
+                // a collection-level QUERY route over the query plane.
+                codegraph_core::types::DddServiceOperation {
+                    name: "labels".to_string(),
+                    return_type: None,
+                    return_multiplicity: None,
+                    params: Vec::new(),
+                    delegation_target: Some("PayRunRepository".to_string()),
+                    delegation_operation: Some("labelsFor".to_string()),
+                    capabilities: vec!["ApprovePayRun".to_string()],
+                    is_protected: false,
+                    condition: None,
+                    emits: Vec::new(),
+                    invokes: Vec::new(),
+                    decision_refs: Vec::new(),
+                    throws: Vec::new(),
+                    bodies: Default::default(),
+                    body_receiver: None,
+                    transition: None,
+                    child_scope: None,
+                    condition_paths: Vec::new(),
+                    ordinal: 0,
+                },
                 // Issue #671: a `save` op invoking a decision service — the
                 // update arm splices `decisions::apply`.
                 codegraph_core::types::DddServiceOperation {
@@ -1909,7 +1994,23 @@ fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
         ],
         services: fixture_services(),
         searches: Vec::new(),
-        dto_shapes: Vec::new(),
+        // Issue #977: the checked-SQL read model's returned DTO.
+        dto_shapes: vec![codegraph_core::types::DddDtoShapeNode {
+            application: "Compilecheck".to_string(),
+            module: "compensation".to_string(),
+            name: "PayRunLabel".to_string(),
+            source_json: None,
+            direction: "output".to_string(),
+            members: vec![codegraph_core::types::DddDtoMember {
+                name: "label".to_string(),
+                kind: "declared".to_string(),
+                type_json: serde_json::json!({"type": "primitive", "value": "string"}),
+                multiplicity_json: None,
+                path: Vec::new(),
+                expression: None,
+            }],
+            ordinal: 0,
+        }],
     }
 }
 
@@ -2277,6 +2378,13 @@ fn assert_generated_surface(output_dir: &Path) {
             "async fn line_count(&self, ctx: &FunctionContext, name: String) -> Result<i64, String>"
         ),
         "{functions_text}"
+    );
+    // Issue #977: the checked-SQL service op is a QUERY route over the
+    // query plane, not a 501 seam.
+    assert!(
+        !codegraph_files_containing(&worker_src, ".labels_for(prefix, api_key_info.api_key_id")
+            .is_empty(),
+        "a worker handler runs the checked-SQL read through the query plane"
     );
     let handlers =
         codegraph_files_containing(&worker_src, "provider.line_count(&ctx, arg_0).await");
