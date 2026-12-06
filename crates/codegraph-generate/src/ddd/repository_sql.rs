@@ -85,6 +85,12 @@ pub struct SqlBind {
     /// `true` when the argument binds as text (`numeric` reads and writes as
     /// `String` in the generated cornucopia crate).
     pub stringify: bool,
+    /// The Postgres type the Rust argument binds as (`text` for a `String`,
+    /// `date` for a `NaiveDate`, …). An authored cast around the placeholder
+    /// (`CAST(:p AS interval)`, `:p::interval`) would otherwise make Postgres
+    /// infer the CAST TARGET as the parameter type — one cornucopia cannot
+    /// bind (issue #978) — so the emitted query casts to this type first.
+    pub declared: Option<String>,
 }
 
 /// One output column of a checked-SQL statement.
@@ -218,6 +224,7 @@ pub(crate) fn lower_sql_op(
             param: param.name.clone(),
             cast: cast.map(str::to_string),
             stringify,
+            declared: declared_pg_type(&param.rust_type).map(str::to_string),
         });
     }
 
@@ -331,6 +338,87 @@ fn bind_cast(rust_type: &str) -> (Option<&'static str>, bool) {
         "rust_decimal::Decimal" | "Decimal" => (Some("numeric"), true),
         _ => (None, false),
     }
+}
+
+/// The Postgres type a parameter's Rust type binds as through cornucopia.
+fn declared_pg_type(rust_type: &str) -> Option<&'static str> {
+    Some(match rust_type {
+        "String" => "text",
+        "uuid::Uuid" | "Uuid" => "uuid",
+        "chrono::NaiveDate" | "NaiveDate" => "date",
+        "chrono::DateTime<chrono::Utc>" => "timestamptz",
+        "i64" => "int8",
+        "i32" => "int4",
+        "f64" => "float8",
+        "f32" => "float4",
+        "bool" => "bool",
+        "rust_decimal::Decimal" | "Decimal" => "numeric",
+        _ => return None,
+    })
+}
+
+/// The type an authored cast directly around the placeholder at
+/// `[start, end)` names: `CAST(:p AS <type>)` or `:p::<type>`, lowercased
+/// (`None` when the placeholder is not the whole operand of a cast).
+fn authored_cast_target(body: &str, start: usize, end: usize) -> Option<String> {
+    let normalize = |raw: &str| -> Option<String> {
+        let raw = raw.trim();
+        (!raw.is_empty()
+            && raw
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c.is_whitespace()))
+        .then(|| {
+            raw.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase()
+        })
+    };
+    let after = &body[end..];
+    if let Some(rest) = after.strip_prefix("::") {
+        let word: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        return normalize(&word);
+    }
+    let before = body[..start].trim_end();
+    let head = before.len().checked_sub(5)?;
+    if !before.is_char_boundary(head)
+        || !before[head..].eq_ignore_ascii_case("cast(")
+        || before[..head]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let rest = after.trim_start();
+    let keyword = rest.get(..2)?;
+    if !keyword.eq_ignore_ascii_case("as") || !rest[2..].starts_with(char::is_whitespace) {
+        return None;
+    }
+    let inner = rest[2..].trim_start();
+    normalize(&inner[..inner.find(')')?])
+}
+
+/// Whether an authored cast target names the type a bind already has.
+fn same_pg_type(declared: &str, target: &str) -> bool {
+    fn canonical(t: &str) -> &str {
+        match t {
+            "text" | "varchar" | "character varying" | "char" | "character" | "bpchar" => "text",
+            "int8" | "bigint" => "int8",
+            "int4" | "int" | "integer" => "int4",
+            "int2" | "smallint" => "int2",
+            "float8" | "double precision" => "float8",
+            "float4" | "real" => "float4",
+            "bool" | "boolean" => "bool",
+            "numeric" | "decimal" => "numeric",
+            "timestamptz" | "timestamp with time zone" => "timestamptz",
+            other => other,
+        }
+    }
+    canonical(declared) == canonical(target)
 }
 
 /// How one DTO member travels through the statement, plus whether it is
@@ -549,11 +637,18 @@ fn rewritten_body(plan: &SqlPlan) -> String {
     for placeholder in scan(body).placeholders {
         out.push_str(&body[last..placeholder.start]);
         let snake = codegraph_naming::to_snake_case(&placeholder.name);
-        let cast = plan
-            .binds
-            .iter()
-            .find(|bind| bind.param == snake)
-            .and_then(|bind| bind.cast.as_deref());
+        let bind = plan.binds.iter().find(|bind| bind.param == snake);
+        // An authored cast to another type would make Postgres infer the
+        // cast target as the parameter type (issue #978): bind the declared
+        // type first, then let the authored cast convert it.
+        let declared_first = bind.and_then(|bind| {
+            let declared = bind.declared.as_deref()?;
+            let target = authored_cast_target(body, placeholder.start, placeholder.end)?;
+            (!same_pg_type(declared, &target)).then_some(declared)
+        });
+        let cast = bind
+            .and_then(|bind| bind.cast.as_deref())
+            .or(declared_first);
         match cast {
             Some(cast) => out.push_str(&format!("CAST(:{snake} AS {cast})")),
             None => out.push_str(&format!(":{snake}")),
@@ -875,7 +970,11 @@ fn check_against_schema_inner(
     label: &str,
     schema: &ValidationSchema,
 ) -> Vec<String> {
-    let body = statement_body(&plan.source);
+    // polyglot mistypes `date - date` (issue #978): validate the copy that
+    // spells Postgres' integer result, never the emitted text.
+    let checked =
+        super::repository_sql_check_text::check_text(statement_body(&plan.source), schema);
+    let body = checked.as_str();
     let prefix = format!("{label} ({})", plan.path);
     let mut refusals = Vec::new();
     let options = SchemaValidationOptions {
@@ -1081,11 +1180,13 @@ mod tests {
                     param: "worker_id".to_string(),
                     cast: None,
                     stringify: false,
+                    declared: Some("text".to_string()),
                 },
                 SqlBind {
                     param: "min_grade".to_string(),
                     cast: Some("int8".to_string()),
                     stringify: false,
+                    declared: Some("int8".to_string()),
                 },
             ],
             columns: vec![
@@ -1229,5 +1330,105 @@ mod tests {
             refusals[0].contains("`effective_to` can be NULL"),
             "{refusals:?}"
         );
+    }
+
+    /// Issue #978 (1): polyglot types `date - date` as `date`; the check
+    /// validates Postgres' integer day count instead.
+    #[test]
+    fn date_minus_date_is_an_integer_day_count() {
+        let mut plan = plan();
+        plan.source = plan.source.replace(
+            "e.hourly_rate\n",
+            "floor((e.effective_from - e.effective_from + 1) / 7.0) AS hourly_rate\n",
+        );
+        // Teeth: polyglot alone refuses the authored text.
+        let raw = polyglot_sql::validate_with_schema(
+            statement_body(&plan.source),
+            DialectType::PostgreSQL,
+            &schema(),
+            &SchemaValidationOptions {
+                check_types: true,
+                check_references: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            raw.errors
+                .iter()
+                .any(|e| e.severity == ValidationSeverity::Error),
+            "polyglot refuses the authored text on its own: {:?}",
+            raw.errors
+        );
+        assert_eq!(
+            check_against_schema(&plan, "sql query `R.op`", &schema()),
+            Vec::<String>::new()
+        );
+        // The emitted query keeps the authored text.
+        assert!(
+            render_cornucopia_query(&plan, "q", "op")
+                .contains("floor((e.effective_from - e.effective_from + 1) / 7.0)")
+        );
+    }
+
+    /// Issue #978 (1): only `date - date` is rewritten — other temporal
+    /// arithmetic is still judged by the check.
+    #[test]
+    fn date_plus_text_is_still_refused() {
+        let mut plan = plan();
+        plan.source = plan.source.replace(
+            "e.hourly_rate\n",
+            "(e.effective_from + e.title) AS hourly_rate\n",
+        );
+        assert!(!check_against_schema(&plan, "sql query `R.op`", &schema()).is_empty());
+    }
+
+    /// Issue #978 (2): an authored cast to a type other than the declared
+    /// bind type binds the declared type first, so cornucopia never sees an
+    /// `interval` parameter.
+    #[test]
+    fn an_authored_cast_binds_the_declared_type_first() {
+        let mut plan = plan();
+        plan.source = plan.source.replace(
+            "AND e.grade >= :minGrade;",
+            "AND e.effective_from > CURRENT_DATE - CAST(:workerId AS interval) \
+             AND e.grade >= :minGrade::int8 AND e.title = CAST(:workerId AS text) \
+             AND e.effective_to > CURRENT_DATE - :workerId::interval;",
+        );
+        let body = rewritten_body(&plan);
+        assert!(
+            body.contains("CURRENT_DATE - CAST(CAST(:worker_id AS text) AS interval)"),
+            "{body}"
+        );
+        assert!(
+            body.contains("CAST(:worker_id AS text)::interval"),
+            "{body}"
+        );
+        assert!(
+            body.contains("e.title = CAST(:worker_id AS text)")
+                && !body.contains("CAST(CAST(:worker_id AS text) AS text)"),
+            "a cast to the declared type is left alone: {body}"
+        );
+        assert!(body.contains("CAST(:min_grade AS int8)::int8"), "{body}");
+    }
+
+    #[test]
+    fn authored_cast_targets_are_read_exactly() {
+        let at = |sql: &str| {
+            let p = scan(sql).placeholders.remove(0);
+            authored_cast_target(sql, p.start, p.end)
+        };
+        assert_eq!(
+            at("x = CAST( :p AS Interval )"),
+            Some("interval".to_string())
+        );
+        assert_eq!(
+            at("x = cast(:p as double precision)"),
+            Some("double precision".to_string())
+        );
+        assert_eq!(at("x = :p::date"), Some("date".to_string()));
+        assert_eq!(at("x = :p"), None);
+        assert_eq!(at("x = mycast(:p AS t)"), None);
+        assert_eq!(at("x = CAST(:p + 1 AS int)"), None);
+        assert_eq!(at("x = CAST(:p AS numeric(10,2))"), None);
     }
 }

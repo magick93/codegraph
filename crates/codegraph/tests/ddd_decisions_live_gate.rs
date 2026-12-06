@@ -90,7 +90,10 @@ implementation = "manual"
 "#;
 
 /// The hand implementation the gate writes over the write-once stub: a
-/// real query over the line table (the monolith carries the SeaORM handle).
+/// real query over the line table, read through the request-scoped session
+/// (codegraph#976) — `ctx.scoped()` installs the caller's organization, so
+/// another tenant's lines are invisible. The query pins NO organization by
+/// hand; row-level security does it.
 const MANUAL_RS: &str = r#"//! Hand-owned implementations for the payroll domain (gate-authored).
 use super::{FunctionContext, ManualImpls};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
@@ -100,8 +103,8 @@ pub struct DefaultManualImpls;
 #[async_trait::async_trait]
 impl ManualImpls for DefaultManualImpls {
     async fn line_count(&self, ctx: &FunctionContext, pay_run_id: String) -> Result<i64, String> {
-        let row = ctx
-            .db
+        let tx = ctx.scoped().await?;
+        let row = tx
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "SELECT count(*)::bigint AS n FROM payroll.pay_run_line l \
@@ -112,7 +115,9 @@ impl ManualImpls for DefaultManualImpls {
             .await
             .map_err(|e| e.to_string())?
             .ok_or("no row")?;
-        row.try_get::<i64>("", "n").map_err(|e| e.to_string())
+        let n = row.try_get::<i64>("", "n").map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(n)
     }
 }
 "#;
@@ -159,6 +164,7 @@ fn assert_emitted_surface(output: &Path) -> Result<(), String> {
     for needle in [
         "crate::domain::payroll::functions::provide::manual_impls()",
         "provider.line_count(&ctx, arg_0).await",
+        "FunctionContext::from_request(&state, &api_key_info)",
         "crate::domain::payroll::decisions::apply(",
         "&[(\"line_count\", \"line_count\")]",
     ] {
@@ -328,6 +334,10 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
         // 3. Seed: run A with one line, run B with three.
         // Rows belong to the API key's organization (RLS tenancy).
         let org = "00000000-0000-0000-0000-000000000001";
+        // Another tenant's run with the SAME business id and two lines
+        // (codegraph#976): an unscoped read would count 3 lines for
+        // `run-a` and the decision would answer "multi-line run".
+        let other = "00000000-0000-0000-0000-000000000002";
         let seed = format!(
             "INSERT INTO payroll.pay_run (id, platform_organization_id, pay_run_id, pay_run_status, total) VALUES \
                ('00000000-0000-0000-0000-00000000000a', '{org}', 'run-a', 'Draft', 1), \
@@ -336,7 +346,12 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
                ('{org}', 'a1', '00000000-0000-0000-0000-00000000000a'), \
                ('{org}', 'b1', '00000000-0000-0000-0000-00000000000b'), \
                ('{org}', 'b2', '00000000-0000-0000-0000-00000000000b'), \
-               ('{org}', 'b3', '00000000-0000-0000-0000-00000000000b');"
+               ('{org}', 'b3', '00000000-0000-0000-0000-00000000000b'); \
+             INSERT INTO payroll.pay_run (id, platform_organization_id, pay_run_id, pay_run_status, total) VALUES \
+               ('00000000-0000-0000-0000-0000000000c1', '{other}', 'run-a', 'Draft', 1); \
+             INSERT INTO payroll.pay_run_line (platform_organization_id, line_id, pay_run_id) VALUES \
+               ('{other}', 'c1', '00000000-0000-0000-0000-0000000000c1'), \
+               ('{other}', 'c2', '00000000-0000-0000-0000-0000000000c1');"
         );
         codegraph_ops::db::psql_exec(&scratch, &seed)
             .await
@@ -389,15 +404,18 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
         // 6. psql proof: the decision's output landed on each row.
         let notes = codegraph_ops::db::psql_query(
             &scratch,
-            "SELECT string_agg(pay_run_id || '=' || coalesce(note, '<null>'), ',' ORDER BY pay_run_id) \
-             FROM payroll.pay_run;",
+            &format!(
+                "SELECT string_agg(pay_run_id || '=' || coalesce(note, '<null>'), ',' ORDER BY pay_run_id) \
+                 FROM payroll.pay_run WHERE platform_organization_id = '{org}';"
+            ),
         )
         .await
         .map_err(|e| format!("note proof failed: {e}"))?;
         assert_eq!(
             notes.trim(),
             "run-a=single-line run,run-b=multi-line run",
-            "the decision must read the line count through the manual function"
+            "the decision must read the line count through the manual function, \
+             scoped to the caller's organization (codegraph#976)"
         );
         println!("gate: decision proof — {}", notes.trim());
         Ok::<(), String>(())

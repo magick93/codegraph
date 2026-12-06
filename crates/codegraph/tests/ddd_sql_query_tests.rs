@@ -50,6 +50,23 @@ generators = [
 ]
 output = "generated/"
 
+[profiles.predto.meta]
+name = "predto"
+version = "1.0.0"
+description = "a profile written before the dto_boundaries generator (issue #979)"
+
+[profiles.predto.features]
+persistence_provider = "cornucopia"
+deployment_topology = "monolith"
+
+[profiles.predto.api]
+generators = [
+    "ddl", "cornucopia_queries", "cornucopia_repo", "dto", "repository",
+    "command", "query", "handler", "domain_types_dto", "errors", "router",
+    "cornucopia_config", "domain_types_scaffold", "codelist",
+]
+output = "generated/"
+
 [profiles.seaorm.meta]
 name = "seaorm"
 version = "1.0.0"
@@ -348,4 +365,141 @@ async fn the_sea_orm_provider_refuses_a_checked_sql_read_model() {
         error.to_string().contains("validation errors found"),
         "{error}"
     );
+}
+
+/// The inputs `collect_run_inputs` hashes for one root design.
+fn design_inputs(root: &Path, ddd: &Path) -> Vec<codegraph::artifact::InputFile> {
+    codegraph::artifact::collect_run_inputs(
+        None,
+        None,
+        &root.join("domains.toml"),
+        &[root.join("crew.mox")],
+        &[],
+        std::slice::from_ref(&ddd.to_path_buf()),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap()
+}
+
+/// Issue #975: a checked-SQL query file is a graph-cache input, so editing
+/// only the `.sql` busts a warm cache instead of reusing the old query.
+#[test]
+fn checked_sql_query_file_is_a_graph_cache_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("domains.toml"), DOMAINS_TOML).unwrap();
+    fs::copy(fixture("crew.mox"), root.join("crew.mox")).unwrap();
+    fs::copy(fixture("crew.ddd"), root.join("crew.ddd")).unwrap();
+    fs::create_dir_all(root.join("queries")).unwrap();
+    let history = fs::read_to_string(fixture("queries/history.sql")).unwrap();
+    fs::write(root.join("queries/history.sql"), &history).unwrap();
+
+    let ddd = root.join("crew.ddd");
+    let inputs = design_inputs(root, &ddd);
+    assert!(
+        inputs
+            .iter()
+            .any(|f| f.path.ends_with("queries/history.sql")),
+        "the query file rides the inputs: {:?}",
+        inputs.iter().map(|f| &f.path).collect::<Vec<_>>()
+    );
+    let before = codegraph::artifact::inputs_hash(&inputs);
+    fs::write(
+        root.join("queries/history.sql"),
+        format!("{history}\n-- edited\n"),
+    )
+    .unwrap();
+    assert_ne!(
+        before,
+        codegraph::artifact::inputs_hash(&design_inputs(root, &ddd)),
+        "editing only the .sql must change the inputs hash"
+    );
+}
+
+/// Issue #975: a `.ddd` FRAGMENT and the query files it names (resolved
+/// against the fragment's own directory) are inputs too.
+#[test]
+fn fragment_and_its_query_files_are_graph_cache_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("domains.toml"), DOMAINS_TOML).unwrap();
+    fs::copy(fixture("crew.mox"), root.join("crew.mox")).unwrap();
+    fs::create_dir_all(root.join("more")).unwrap();
+    fs::write(
+        root.join("app.ddd"),
+        "import \"crew.mox\";\nimport \"more/more.ddd\";\n\napplication Crew {\n    base demo.crew\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("more/more.ddd"),
+        "module employment {\n    entity Employment repository EmploymentRepository {\n        findById;\n        EmploymentHistory[] historyFor(WorkerId workerId) sql \"q/history.sql\";\n    }\n}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("more/q")).unwrap();
+    fs::write(root.join("more/q/history.sql"), "SELECT 1 AS x").unwrap();
+
+    let ddd = root.join("app.ddd");
+    let inputs = design_inputs(root, &ddd);
+    for tail in ["more/more.ddd", "more/q/history.sql"] {
+        assert!(
+            inputs.iter().any(|f| f.path.ends_with(tail)),
+            "{tail} rides the inputs: {:?}",
+            inputs.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
+    }
+    let before = codegraph::artifact::inputs_hash(&inputs);
+    fs::write(root.join("more/q/history.sql"), "SELECT 2 AS x").unwrap();
+    assert_ne!(
+        before,
+        codegraph::artifact::inputs_hash(&design_inputs(root, &ddd))
+    );
+}
+
+/// Issue #979: a profile that lists `domain_types_scaffold` but predates the
+/// `dto_boundaries` generator still gets the boundary module files the
+/// scaffold's `pub mod dto;` declares — the generator is implied — so the
+/// domain-types crate cannot fail with E0583.
+#[tokio::test]
+async fn dto_boundaries_is_implied_by_the_scaffold_for_an_older_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let output = generate(root.path(), "predto", None)
+        .await
+        .expect("the crew design generates under the older profile");
+    let declaring: Vec<PathBuf> = walk(&output)
+        .into_iter()
+        .filter(|p| p.ends_with("src/lib.rs"))
+        .filter(|p| fs::read_to_string(p).unwrap().contains("pub mod dto;"))
+        .collect();
+    assert!(
+        !declaring.is_empty(),
+        "the domain-types crate index declares the boundary module"
+    );
+    for lib in declaring {
+        let dto_mod = lib.parent().unwrap().join("dto/mod.rs");
+        assert!(
+            dto_mod.is_file(),
+            "`pub mod dto;` in {} needs its files: {}",
+            lib.display(),
+            dto_mod.display()
+        );
+    }
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in fs::read_dir(&d).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
 }

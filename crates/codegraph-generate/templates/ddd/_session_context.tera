@@ -20,14 +20,14 @@
 /// session or a delegated key (which carries its creator's role). Policies
 /// key on it, never on the `app.role` literal.
 {% endif %}{% if project.persistence_provider == "cornucopia" %}
-async fn set_rls_session_vars(
+{% if session_pub is defined and session_pub %}pub(super) {% endif %}async fn set_rls_session_vars(
     tx: &impl crate::db_client::TypedClient,
     api_key_id: Uuid,
     organization_id: Uuid,
 {% if session_correlation %}    correlation_id: Uuid,
 {% endif %}    user_id: Uuid,
     role: &str,
-) -> Result<(), {{ domain | pascal_case }}Error> {
+) -> Result<(), {% if session_error is defined %}{{ session_error }}{% else %}{{ domain | pascal_case }}Error{% endif %}> {
     tx.execute_typed(
 {% if session_correlation %}        "SELECT set_config($1, $2, true), set_config($3, $4, true), \
                 set_config($5, $6, true), set_config($7, $8, true), \
@@ -54,18 +54,19 @@ async fn set_rls_session_vars(
             (&(if role == "api_key" { "agent" } else { "human" }), tokio_postgres::types::Type::TEXT),
 {% endif %}        ],
     )
-    .await?;
+    .await{% if session_error is defined %}
+    .map_err(|e| e.to_string()){% endif %}?;
     Ok(())
 }
 {% else %}
-async fn set_rls_session_vars(
+{% if session_pub is defined and session_pub %}pub(super) {% endif %}async fn set_rls_session_vars(
     tx: &impl ConnectionTrait,
     api_key_id: Uuid,
     organization_id: Uuid,
 {% if session_correlation %}    correlation_id: Uuid,
 {% endif %}    user_id: Uuid,
     role: &str,
-) -> Result<(), {{ domain | pascal_case }}Error> {
+) -> Result<(), {% if session_error is defined %}{{ session_error }}{% else %}{{ domain | pascal_case }}Error{% endif %}> {
     let sql = format!(
         "SELECT set_config('app.current_api_key', '{}', true), \
                 set_config('app.current_api_key_id', '{}', true), \
@@ -83,7 +84,7 @@ async fn set_rls_session_vars(
         role.replace('\'', "''"),
 {% if project.api_key_mode != "bypass" or project.session_kind_rls %}        (if role == "api_key" { "agent" } else { "human" }),
 {% endif %}    );
-    tx.execute_unprepared(&sql).await?;
+    tx.execute_unprepared(&sql).await{% if session_error is defined %}.map_err(|e| e.to_string()){% endif %}?;
     Ok(())
 }
 {% endif %}

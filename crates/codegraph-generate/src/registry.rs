@@ -425,13 +425,22 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
         ),
     ) as Box<dyn GlobalGenerator>);
     // Modeled DTO boundaries (DD3, issue #667) — presence-gated on the graph:
-    // no `dto` designs ⇒ no files.
+    // no `dto` designs ⇒ no files. Implied by `domain_types_scaffold`
+    // (issue #979): the scaffold declares `pub mod dto;` from the graph alone,
+    // so a profile that predates this generator must not drop it (E0583).
+    let dto_boundaries_implied = match ctx.build_plan {
+        Some(bp) => {
+            !bp.has_global_gen("dto_boundaries") && bp.has_global_gen("domain_types_scaffold")
+        }
+        None => false,
+    };
     global_gens.push(Box::new(
         ddd::dto_boundaries::DddDtoBoundariesGenerator::new_with_base(
             ctx.domain_types_base
                 .map(|b| b.to_path_buf())
                 .unwrap_or_else(|| output_dir.to_path_buf()),
-        ),
+        )
+        .implied(dto_boundaries_implied),
     ) as Box<dyn GlobalGenerator>);
     global_gens.push(
         Box::new(cli::scaffold::CliScaffoldGenerator::new(output_dir)) as Box<dyn GlobalGenerator>,
@@ -622,6 +631,7 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
                     binding.exposure == codegraph_config::FunctionExposure::Event
                 });
                 generator.name() == "evt_events" && evt_events_implied
+                    || generator.name() == "dto_boundaries" && dto_boundaries_implied
                     || generator.name() == "functions_sql"
                     || generator.name() == "media_storage"
                     || generator.name() == "machine_kernel"

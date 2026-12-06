@@ -1236,7 +1236,18 @@ async fn http_exposed_functions_emit_routes_openapi_and_501_for_partial() {
         api.contains("provider.hand_set(&ctx, body.amount).await"),
         "{api}"
     );
-    assert!(api.contains("FunctionContext::from_state(&state)"), "{api}");
+    // The context carries the request identity (codegraph#976): the
+    // handler extracts the authenticated session and hands it on.
+    assert!(
+        api.contains("FunctionContext::from_request(&state, &api_key_info)"),
+        "{api}"
+    );
+    assert!(
+        api.contains(
+            "axum::extract::Extension(api_key_info): axum::extract::Extension<crate::middleware::ApiKeyInfo>,"
+        ),
+        "{api}"
+    );
     assert!(api.contains("ManualImpls"), "{api}");
 
     // Route registration.

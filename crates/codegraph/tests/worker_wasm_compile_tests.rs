@@ -2210,6 +2210,47 @@ fn worker_build_plan() -> BuildPlan {
     }
 }
 
+/// codegraph#976: a hand implementation that reads through the
+/// request-scoped session — a fresh client, a transaction, `ctx.scope`
+/// (the query plane's RLS bundle), then a typed query — written over the
+/// write-once stub so the scoping surface compiles natively AND on wasm32.
+fn write_scoped_manual_impl(worker_src: &Path) {
+    let manual = worker_src
+        .join("domain")
+        .join(DOMAIN)
+        .join("functions")
+        .join("manual.rs");
+    fs::write(
+        &manual,
+        r#"//! Hand-owned implementations (gate-authored, codegraph#976).
+use super::{FunctionContext, ManualImpls};
+use crate::db_client::TypedClient;
+
+pub struct DefaultManualImpls;
+
+#[async_trait::async_trait]
+impl ManualImpls for DefaultManualImpls {
+    async fn line_count(&self, ctx: &FunctionContext, name: String) -> Result<i64, String> {
+        let mut client = ctx.client().await?;
+        let tx = client.transaction().await.map_err(|e| e.to_string())?;
+        ctx.scope(&tx).await?;
+        let row = tx
+            .query_typed_one(
+                "SELECT count(*)::bigint FROM compensation.pay_run WHERE name = $1",
+                &[(&name, tokio_postgres::types::Type::TEXT)],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let n: i64 = row.get(0);
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(n)
+    }
+}
+"#,
+    )
+    .unwrap_or_else(|e| panic!("write {}: {e}", manual.display()));
+}
+
 fn assert_generated_surface(output_dir: &Path) {
     // The issue's minimum surface must be on disk: the per-worker module
     // tree (integration_dispatch, app_state, the command modules) plus the
@@ -2596,6 +2637,7 @@ async fn generated_worker_wasm_check_is_in_ci() {
     assert_staging_wrangler(&output_dir);
 
     let worker_src = output_dir.join("workers").join(DOMAIN).join("src");
+    write_scoped_manual_impl(&worker_src);
 
     install_cornucopia_stub(&output_dir);
     assert_stub_tripwire(&output_dir);

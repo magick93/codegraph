@@ -2348,6 +2348,13 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
     let config_ref = domain_config.as_ref().ok();
     soft_warnings += report_for_run(args, config_ref, &cross, build_plan.as_ref());
 
+    // Modeled DTO shapes need `dto_boundaries` beside `domain_types_scaffold`
+    // (issue #979): the run path implies it; doctor names the profile gap.
+    if let Some(plan) = build_plan.as_ref() {
+        soft_warnings +=
+            crate::init::dto_boundaries_check::report_implied_dto_boundaries(&cross.designs, plan);
+    }
+
     // Case deployment projection parity (issue #921): the run path's
     // `check_case_deployment` refusals, over a scratch graph of the same
     // `.ddd` + `.deploy` sources — identical text, hard failures.

@@ -2,6 +2,7 @@
 
 pub mod commands;
 pub mod context;
+pub mod dto_boundaries_check;
 pub mod model_starter;
 pub mod retired_generators;
 pub mod rosetta_model;

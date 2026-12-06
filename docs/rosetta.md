@@ -318,6 +318,32 @@ handle: `client_source` (cornucopia, workers topology) or `db`
 (SeaORM). A hand `manual.rs` written against the old sync signatures stops
 compiling and needs `async`, the `ctx` parameter and a `Result` return.
 
+**Scope your queries (codegraph#976).** The raw handle is *unscoped*: a
+query through `ctx.db` / `ctx.client_source` runs as the pool's login role,
+outside row-level security, and sees every organization's rows. The
+generated call sites build the context from the authenticated request
+(`FunctionContext::from_request` — `ctx.identity` carries the API key or
+JWT session's `api_key_id`, `organization_id`, `user_id` and `role`), and
+`ctx.scope(&tx)` installs the same RLS session on a transaction you opened
+that the generated query plane installs. SeaORM layouts also get
+`ctx.scoped()`, which opens and scopes the transaction in one call:
+
+```rust
+// SeaORM
+let tx = ctx.scoped().await?;
+let row = tx.query_one_raw(/* … */).await.map_err(|e| e.to_string())?;
+tx.commit().await.map_err(|e| e.to_string())?;
+
+// cornucopia (workers)
+let mut client = ctx.client().await?;
+let tx = client.transaction().await.map_err(|e| e.to_string())?;
+ctx.scope(&tx).await?;
+```
+
+Read through a scoped transaction unless the function deliberately needs a
+cross-tenant view. A context built with `from_state` carries no identity,
+and `scope` refuses on it.
+
 **Feeding decisions.** When a `.ddd` op `invokes` a `.dmn` service, an
 input that matches no record or body field binds to the manual function
 of the same name. The function's own parameters bind by name from the
