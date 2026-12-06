@@ -127,7 +127,7 @@ impl DomainGenerator for FunctionsGenerator {
         domain: &str,
         _entity_titles: &[String],
         config: &DomainConfig,
-        _tera: &tera::Tera,
+        tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
         // list_functions orders by (domain, name); the per-domain filter
@@ -413,6 +413,13 @@ impl DomainGenerator for FunctionsGenerator {
                 ),
             });
         }
+        // The RLS session bundle manual functions scope their queries with
+        // (codegraph#976): the SAME template the query plane renders.
+        let session = if manual.is_empty() {
+            String::new()
+        } else {
+            render_function_session(tera, project, domain)?
+        };
         files.push(GeneratedFile {
             path: module_dir.join("functions").join("mod.rs"),
             content: emit_functions_module(
@@ -426,6 +433,7 @@ impl DomainGenerator for FunctionsGenerator {
                     manual_present,
                     has_generated: !generated.is_empty(),
                 },
+                &session,
             ),
         });
 
@@ -649,6 +657,37 @@ struct ModuleFlags {
     has_generated: bool,
 }
 
+/// Render `ddd/_session_context.tera` — the query plane's RLS session
+/// bundle — as the functions plane's `set_rls_session_vars` (codegraph#976):
+/// `pub(super)`, returning `String` errors, on the persistence leg the
+/// [`FunctionContext`] handle uses (cornucopia only on the workers
+/// topology; SeaORM everywhere else).
+fn render_function_session(
+    tera: &tera::Tera,
+    project: &ProjectConfig,
+    domain: &str,
+) -> Result<String> {
+    let mut project_value = serde_json::to_value(project)?;
+    let cornucopia = project.is_workers_topology() && project.is_cornucopia();
+    if let Some(map) = project_value.as_object_mut() {
+        map.insert(
+            "persistence_provider".to_string(),
+            serde_json::Value::String(
+                if cornucopia { "cornucopia" } else { "sea_orm" }.to_string(),
+            ),
+        );
+    }
+    let context = serde_json::json!({
+        "project": project_value,
+        "domain": domain,
+        "session_correlation": false,
+        "session_pub": true,
+        "session_error": "String",
+    });
+    crate::output::render_template(tera, "ddd/_session_context.tera", &context)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_functions_module(
     domain: &str,
     manual: &[FunctionSurface],
@@ -657,6 +696,7 @@ fn emit_functions_module(
     external: &[FunctionSurface],
     project: &ProjectConfig,
     flags: ModuleFlags,
+    session: &str,
 ) -> String {
     let ModuleFlags {
         manual_present,
@@ -714,7 +754,7 @@ fn emit_functions_module(
     );
     wln!(code, "pub use manual::*;");
     wln!(code);
-    emit_function_context(&mut code, project);
+    emit_function_context(&mut code, project, session);
     wln!(code);
     wln!(
         code,
@@ -1526,12 +1566,25 @@ fn emit_function_endpoint(
     wln!(code, ")]");
     wln!(
         code,
-        "#[tracing::instrument(skip(state, body), fields(domain = \"{domain}\", function = \"{name}\"))]",
+        "#[tracing::instrument(skip(state, body{skip_identity}), fields(domain = \"{domain}\", function = \"{name}\"))]",
+        skip_identity = if manual && !partial && !(sql && sql_gap) {
+            ", api_key_info"
+        } else {
+            ""
+        },
         domain = domain,
         name = function.node.name,
     );
     wln!(code, "pub async fn {endpoint}(");
     wln!(code, "    State(state): State<AppState>,");
+    if manual && !partial && !(sql && sql_gap) {
+        // The request identity a manual function's scoped session runs
+        // under (codegraph#976).
+        wln!(
+            code,
+            "    axum::extract::Extension(api_key_info): axum::extract::Extension<crate::middleware::ApiKeyInfo>,"
+        );
+    }
     wln!(code, "    Json(body): Json<{request}>,");
     wln!(
         code,
@@ -1592,7 +1645,7 @@ fn emit_function_endpoint(
         wln!(code, "        Some(provider) => {{");
         wln!(
             code,
-            "            let ctx = crate::domain::{domain}::functions::FunctionContext::from_state(&state);",
+            "            let ctx = crate::domain::{domain}::functions::FunctionContext::from_request(&state, &api_key_info);",
             domain = domain,
         );
         let call_args = if arg_list.is_empty() {

@@ -340,6 +340,23 @@ errors non-fatally — a broken binding must never half-generate.
   same-named manual function (its params bind by name), awaited before
   `decisions::apply`; errors → 422 `DECISION_INPUT_FAILED`. The functions
   plane is worker-routed. An all-manual domain emits no `generated.rs`.
+  **Request-scoped sessions (codegraph#976):** `FunctionContext` also
+  carries `identity: Option<RequestIdentity>` (`api_key_id`,
+  `organization_id`, `user_id`, `role`); both call sites (the functions
+  HTTP handler — which now extracts `Extension<ApiKeyInfo>` for manual
+  endpoints only — and the decision input provider) build it with
+  `from_request(&state, &api_key_info)`. `ctx.scope(&tx)` installs the
+  query plane's RLS bundle on a transaction the function opened (SeaORM:
+  `ctx.scoped()` opens + scopes; cornucopia: `ctx.client()` then
+  `transaction()` + `scope`). The bundle is the SAME template,
+  `ddd/_session_context.tera`, rendered into `functions/mod.rs`'s private
+  `mod session` with `session_pub` / `session_error = "String"` (unset
+  variables keep the query/command render byte-identical). The raw
+  `db`/`client_source` stays and is documented UNSCOPED; `from_state`
+  carries no identity and `scope` refuses on it. Gates: the
+  `ddd_decisions_live_gate` cross-tenant leg (another org's same-named
+  run with two lines does not reach the count), the wasm worker gate's
+  scoped `manual.rs`, and the E2 functions compile gate.
   `manual.rs` = **write-once** `DefaultManualImpls` stubs (generator
   emits only when absent — hand edits survive regen; the trait re-emits,
   so signature drift fails to compile in the hand file). Layout
@@ -755,7 +772,25 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   check runs on a 32 MiB thread (the `compiler_stack` rationale). Gate:
   `ddd_sql_query_tests` (+ `repository_sql` unit tests). Follow-up:
   pherolang#506 moves the class→table mapping upstream so the LSP can run
-  the schema half too.
+  the schema half too. **Checker hardening (issue #978)**: polyglot
+  (`=0.14.4`, the latest release) types `temporal - temporal` as the left
+  operand, so the check validates a COPY of the statement in which every
+  `date - date` (operand types from polyglot's own `annotate_types` over the
+  same schema) is wrapped in `CAST(… AS INT)` — Postgres' integer day count
+  (`ddd/repository_sql_check_text.rs`); the emitted query keeps the authored
+  text. An authored cast around a placeholder whose target differs from the
+  declared bind type (`CAST(:window AS interval)` / `:window::interval` with
+  `String window`) would make Postgres infer the cast target as the
+  parameter type, which cornucopia cannot bind; the emitted query binds the
+  declared type first (`CAST(CAST(:window AS text) AS interval)`,
+  `SqlBind.declared`). An UNCAST placeholder whose context forces another
+  type is still caught only by cornucopia's live build (recorded limit).
+  **`dto_boundaries` is implied (issue #979)**: `domain_types_scaffold`
+  declares `pub mod dto;` from the graph alone, so a plan carrying the
+  scaffold but not `dto_boundaries` still runs it (WARN naming the
+  generator; the `evt_events` "implied beats omitted" precedent in
+  `registry.rs`), and `codegraph doctor --ddd-files` prints `WARN dto
+  boundaries — …` (`init/dto_boundaries_check.rs`).
   Declared ops WITHOUT a query block keep the **deprecated equality
   finder** path (`findByX(x)` Sculptor semantics: equality
   on the snake_cased param, single → `Option<E>`, multiplicity → `Vec<E>`)
@@ -7762,6 +7797,16 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   upgrades the format). Note the trait queries (`list_schemas` etc.) do
   NOT expose duplication — they dedupe by title; the artifact export is
   the honest count (its content-keyed identity also fails on duplicates).
+- **Design-application companions are inputs (issue #975)**: through each
+  root `.ddd`, `collect_run_inputs` hashes its `.ddd` FRAGMENTS
+  (`phero_driver::project::gather_ddd_fragments`, parse-only) and, for the
+  root AND every fragment (each resolved against its own declaring file),
+  every `ddd_machine_ref_paths` companion — the DD10 `sql "<path>"` query
+  files and the `machine … from "<path>"` references — plus the owned-case
+  and design-decision inputs (`cmmn_ingest::design_application_input_files`).
+  Editing only a `.sql` file busts a warm cache. Gates:
+  `ddd_sql_query_tests :: checked_sql_query_file_is_a_graph_cache_input`
+  + `fragment_and_its_query_files_are_graph_cache_inputs`.
 - **Generator-only changes don't invalidate the hash** (inputs are the
   model/config files): when iterating on generators against a consumer
   model, a warm cache makes each edit→generate→check cycle ~1 min.

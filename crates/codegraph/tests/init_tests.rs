@@ -3443,3 +3443,65 @@ fn doctor_ifml_broken_policy_import_stays_hard_failure() {
         "a broken policy import must stay a hard failure: {err}"
     );
 }
+
+/// Issue #979: a design that declares DTO shapes, under a profile listing
+/// `domain_types_scaffold` but not `dto_boundaries`, gets exactly one doctor
+/// WARN naming the missing generator; listing it silences the warning.
+#[test]
+fn doctor_warns_when_dto_shapes_lack_the_dto_boundaries_generator() {
+    let dir = TempDir::new().unwrap();
+    let fixture = repo_root().join("crates/codegraph/tests/fixtures/ddd/sql");
+    fs::copy(fixture.join("crew.mox"), dir.path().join("crew.mox")).unwrap();
+    fs::copy(fixture.join("crew.ddd"), dir.path().join("crew.ddd")).unwrap();
+    fs::create_dir_all(dir.path().join("queries")).unwrap();
+    fs::copy(
+        fixture.join("queries/history.sql"),
+        dir.path().join("queries/history.sql"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("domains.toml"),
+        "[defaults]\noperations = [\"create\", \"read\", \"update\", \"delete\", \"list\"]\n\n\
+         [domains.crew]\nlabel = \"Crew\"\nschema_dir = \"crew\"\npostgres_schema = \"crew\"\n",
+    )
+    .unwrap();
+    let doctor = |generators: &str| {
+        let profiles = dir.path().join("profiles.toml");
+        fs::write(
+            &profiles,
+            format!(
+                "[profiles.default.meta]\nname = \"crew\"\nversion = \"0.1.0\"\ndescription = \"\"\n\n\
+                 [profiles.default.features]\npersistence_provider = \"cornucopia\"\n\n\
+                 [profiles.default.api]\ngenerators = [{generators}]\n"
+            ),
+        )
+        .unwrap();
+        cmd_doctor(&DoctorArgs {
+            config: dir.path().join("domains.toml"),
+            schemas: None,
+            classifier: None,
+            profiles_config: Some(profiles),
+            mox_files: vec![dir.path().join("crew.mox")],
+            rosetta_files: vec![],
+            ddd_files: vec![dir.path().join("crew.ddd")],
+            evt_files: vec![],
+            deploy_files: vec![],
+            actor_files: Vec::new(),
+            ifml_files: vec![],
+            extension_points: None,
+            fail_on_findings: false,
+            graph_artifact: None,
+            emit_graph: None,
+            graph_reachability: vec![],
+        })
+        .unwrap()
+        .soft_warnings
+    };
+    let without = doctor(r#""ddl", "domain_types_scaffold""#);
+    let with = doctor(r#""ddl", "domain_types_scaffold", "dto_boundaries""#);
+    assert_eq!(
+        without,
+        with + 1,
+        "the missing dto_boundaries generator adds exactly one soft warning"
+    );
+}

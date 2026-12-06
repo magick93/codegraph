@@ -167,6 +167,58 @@ pub fn design_decision_input_files(ddd: &Path, source: &str) -> Vec<PathBuf> {
     files
 }
 
+/// Every file a `.ddd` design application pulls in beyond its own text:
+/// its `.ddd` FRAGMENTS (transitively), and for the root and each fragment
+/// (each resolved against its own declaring file) the companion files —
+/// the checked-SQL query files of `sql "<path>"` repository operations
+/// (DD10, issue #975), the `machine … from "<path>"` TypeScript references
+/// (pherolang#388) — plus the owned-case and design-decision inputs of
+/// [`owned_case_input_files`] and [`design_decision_input_files`]. These are
+/// graph-cache inputs: editing any of them must invalidate a warm cache,
+/// or the next run silently generates from the old text.
+///
+/// The walk is compile-free (a parse of each design file); a file that does
+/// not exist is skipped — the compile reports it.
+pub fn design_application_input_files(ddd: &Path, source: &str) -> Vec<PathBuf> {
+    let root_key = ddd.display().to_string();
+    let fragments = crate::ingest::compiler_stack::with_compiler_stack(|| {
+        phero_driver::project::gather_ddd_fragments(&root_key, source, &mut |resolved| {
+            std::fs::read_to_string(resolved).ok()
+        })
+        .fragments
+    });
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut push = |path: PathBuf| {
+        if path.is_file() && path != ddd && !files.contains(&path) {
+            files.push(path);
+        }
+    };
+    let designs: Vec<(PathBuf, String)> = std::iter::once((ddd.to_path_buf(), source.to_string()))
+        .chain(
+            fragments
+                .into_iter()
+                .map(|(key, text)| (PathBuf::from(key), text)),
+        )
+        .collect();
+    for (file, text) in &designs {
+        push(file.clone());
+        let dir = parent_dir(file).to_path_buf();
+        let companions = crate::ingest::compiler_stack::with_compiler_stack(|| {
+            phero_driver::project::ddd_machine_ref_paths(text)
+        });
+        for written in companions {
+            push(dir.join(written));
+        }
+        for owned in owned_case_input_files(file, text) {
+            push(owned);
+        }
+        for decision in design_decision_input_files(file, text) {
+            push(decision);
+        }
+    }
+    files
+}
+
 /// The directory a file's relative imports resolve against.
 fn parent_dir(path: &Path) -> &Path {
     path.parent()

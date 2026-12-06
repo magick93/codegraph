@@ -523,6 +523,11 @@ impl BoundaryIndexCache {
 /// Generates the modeled DTO boundaries into the domain-types crate.
 pub struct DddDtoBoundariesGenerator {
     src_dir: PathBuf,
+    /// The plan omits `dto_boundaries` but carries `domain_types_scaffold`,
+    /// so this generator runs as IMPLIED (issue #979): the scaffold declares
+    /// `pub mod dto;` whenever the graph carries dto shapes, and the module
+    /// files come only from here. Warns once when it emits anything.
+    implied: bool,
 }
 
 impl DddDtoBoundariesGenerator {
@@ -531,7 +536,15 @@ impl DddDtoBoundariesGenerator {
     pub fn new_with_base(base_dir: PathBuf) -> Self {
         Self {
             src_dir: base_dir.join("src"),
+            implied: false,
         }
+    }
+
+    /// Marks the generator as implied by the plan (see the field doc).
+    #[must_use]
+    pub fn implied(mut self, implied: bool) -> Self {
+        self.implied = implied;
+        self
     }
 }
 
@@ -554,6 +567,15 @@ impl GlobalGenerator for DddDtoBoundariesGenerator {
             models.iter().flat_map(|m| m.dto_shapes.iter()).collect();
         if shapes.is_empty() {
             return Ok(Vec::new());
+        }
+        if self.implied {
+            eprintln!(
+                "warning: dto_boundaries: the graph carries {} modeled DTO shape(s) but the \
+                 profile does not list the `dto_boundaries` generator; running it anyway \
+                 because `domain_types_scaffold` declares `pub mod dto;` (issue #979) — add \
+                 \"dto_boundaries\" to the profile's generator list",
+                shapes.len()
+            );
         }
 
         // DD3: boundary names are application-unique upstream and must not

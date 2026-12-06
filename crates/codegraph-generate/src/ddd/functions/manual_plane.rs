@@ -28,46 +28,223 @@ pub(super) fn manual_signature(function: &FunctionSurface) -> String {
     )
 }
 
-/// The data handle manual functions read through (codegraph#671). Workers
-/// on cornucopia get the per-request client source (deadpool natively, a
-/// Hyperdrive client on wasm32); every other layout gets the SeaORM handle.
-pub(super) fn emit_function_context(code: &mut CodeWriter, project: &ProjectConfig) {
+/// The data handle manual functions read through (codegraph#671), with the
+/// calling request's identity (codegraph#976). Workers on cornucopia get the
+/// per-request client source (deadpool natively, a Hyperdrive client on
+/// wasm32); every other layout gets the SeaORM handle. The raw handle is
+/// UNSCOPED; `scope`/`scoped` apply the query plane's RLS session bundle
+/// (`session` — the rendered `ddd/_session_context.tera`).
+pub(super) fn emit_function_context(code: &mut CodeWriter, project: &ProjectConfig, session: &str) {
+    let cornucopia = project.is_workers_topology() && project.is_cornucopia();
+    wln!(code);
+    wln!(
+        code,
+        "/// The identity of the request a manual function runs for (codegraph#976):"
+    );
+    wln!(
+        code,
+        "/// the API key or JWT session the generated route authenticated."
+    );
+    wln!(code, "#[derive(Clone, Debug)]");
+    wln!(code, "pub struct RequestIdentity {{");
+    wln!(code, "    pub api_key_id: uuid::Uuid,");
+    wln!(code, "    pub organization_id: uuid::Uuid,");
+    wln!(code, "    pub user_id: uuid::Uuid,");
+    wln!(code, "    pub role: String,");
+    wln!(code, "}}");
     wln!(code);
     wln!(
         code,
         "/// Data access for hand-owned functions (codegraph#671): built per call"
     );
-    wln!(code, "/// from the app state by the generated call sites.");
+    wln!(
+        code,
+        "/// by the generated call sites from the app state and the request."
+    );
+    wln!(code, "///");
+    wln!(
+        code,
+        "/// The raw handle is UNSCOPED: a query through it runs as the pool's login"
+    );
+    wln!(
+        code,
+        "/// role, outside row-level security, and sees every organization's rows."
+    );
+    wln!(
+        code,
+        "/// Read through a transaction scoped with [`FunctionContext::scope`]{}",
+        if cornucopia { "" } else { " (or" }
+    );
+    if cornucopia {
+        wln!(
+            code,
+            "/// instead — the same session the generated query plane installs (codegraph#976)."
+        );
+    } else {
+        wln!(
+            code,
+            "/// [`FunctionContext::scoped`]) instead — the same session the generated query"
+        );
+        wln!(code, "/// plane installs (codegraph#976).");
+    }
     wln!(code, "#[derive(Clone)]");
     wln!(code, "pub struct FunctionContext {{");
-    if project.is_workers_topology() && project.is_cornucopia() {
+    if cornucopia {
+        wln!(code, "    /// UNSCOPED client source (see the type docs).");
         wln!(
             code,
             "    pub client_source: std::sync::Arc<dyn crate::db_client::ClientSource>,"
         );
-        wln!(code, "}}");
-        wln!(code);
-        wln!(code, "impl FunctionContext {{");
-        wln!(
-            code,
-            "    pub fn from_state(state: &crate::app_state::AppState) -> Self {{"
-        );
-        wln!(
-            code,
-            "        Self {{ client_source: state.client_source.clone() }}"
-        );
     } else {
+        wln!(code, "    /// UNSCOPED connection (see the type docs).");
         wln!(code, "    pub db: sea_orm::DatabaseConnection,");
-        wln!(code, "}}");
-        wln!(code);
-        wln!(code, "impl FunctionContext {{");
+    }
+    wln!(
+        code,
+        "    /// The calling request; `None` for a context built with `from_state`."
+    );
+    wln!(code, "    pub identity: Option<RequestIdentity>,");
+    wln!(code, "}}");
+    wln!(code);
+    wln!(code, "impl FunctionContext {{");
+    let handle = if cornucopia {
+        "client_source: state.client_source.clone()"
+    } else {
+        "db: state.db.clone()"
+    };
+    wln!(
+        code,
+        "    /// A context with no request identity: `scope` refuses on it."
+    );
+    wln!(
+        code,
+        "    pub fn from_state(state: &crate::app_state::AppState) -> Self {{"
+    );
+    wln!(code, "        Self {{ {handle}, identity: None }}");
+    wln!(code, "    }}");
+    wln!(code);
+    wln!(
+        code,
+        "    /// A context for the authenticated request `info` (an API key or a JWT session)."
+    );
+    wln!(code, "    pub fn from_request(");
+    wln!(code, "        state: &crate::app_state::AppState,");
+    wln!(code, "        info: &crate::middleware::ApiKeyInfo,");
+    wln!(code, "    ) -> Self {{");
+    wln!(code, "        Self {{");
+    wln!(code, "            {handle},");
+    wln!(code, "            identity: Some(RequestIdentity {{");
+    wln!(code, "                api_key_id: info.api_key_id,");
+    wln!(
+        code,
+        "                organization_id: info.organization_id,"
+    );
+    wln!(code, "                user_id: info.user_id,");
+    wln!(code, "                role: info.role.clone(),");
+    wln!(code, "            }}),");
+    wln!(code, "        }}");
+    wln!(code, "    }}");
+    wln!(code);
+    wln!(
+        code,
+        "    /// Install the request's RLS session on a transaction you opened: the"
+    );
+    wln!(
+        code,
+        "    /// organization, user, role and API-key GUCs plus `app_user`, exactly as"
+    );
+    wln!(
+        code,
+        "    /// the generated query plane does. Every query on that transaction is then"
+    );
+    wln!(code, "    /// tenant-scoped by the database.");
+    let tx_bound = if cornucopia {
+        "impl crate::db_client::TypedClient"
+    } else {
+        "impl sea_orm::ConnectionTrait"
+    };
+    wln!(
+        code,
+        "    pub async fn scope(&self, tx: &{tx_bound}) -> Result<(), String> {{"
+    );
+    wln!(
+        code,
+        "        let identity = self.identity.as_ref().ok_or_else(|| {{"
+    );
+    wln!(
+        code,
+        "            \"this FunctionContext carries no request identity (built with \\"
+    );
+    wln!(
+        code,
+        "             `from_state`), so it cannot be scoped to an organization\".to_string()"
+    );
+    wln!(code, "        }})?;");
+    wln!(code, "        session::set_rls_session_vars(");
+    wln!(code, "            tx,");
+    wln!(code, "            identity.api_key_id,");
+    wln!(code, "            identity.organization_id,");
+    wln!(code, "            identity.user_id,");
+    wln!(code, "            &identity.role,");
+    wln!(code, "        )");
+    wln!(code, "        .await");
+    wln!(code, "    }}");
+    wln!(code);
+    if cornucopia {
         wln!(
             code,
-            "    pub fn from_state(state: &crate::app_state::AppState) -> Self {{"
+            "    /// A fresh client: open a transaction on it, then [`Self::scope`] it."
         );
-        wln!(code, "        Self {{ db: state.db.clone() }}");
+        wln!(
+            code,
+            "    pub async fn client(&self) -> Result<crate::db_client::DbClient, String> {{"
+        );
+        wln!(
+            code,
+            "        self.client_source.client().await.map_err(|e| e.to_string())"
+        );
+        wln!(code, "    }}");
+    } else {
+        wln!(
+            code,
+            "    /// A transaction already scoped with [`Self::scope`]; commit it (or let it"
+        );
+        wln!(
+            code,
+            "    /// roll back on drop) when the function is done."
+        );
+        wln!(
+            code,
+            "    pub async fn scoped(&self) -> Result<sea_orm::DatabaseTransaction, String> {{"
+        );
+        wln!(code, "        use sea_orm::TransactionTrait;");
+        wln!(
+            code,
+            "        let tx = self.db.begin().await.map_err(|e| e.to_string())?;"
+        );
+        wln!(code, "        self.scope(&tx).await?;");
+        wln!(code, "        Ok(tx)");
+        wln!(code, "    }}");
     }
-    wln!(code, "    }}");
+    wln!(code, "}}");
+    wln!(code);
+    wln!(
+        code,
+        "/// The query plane's RLS session bundle (`ddd/_session_context.tera`)."
+    );
+    wln!(code, "mod session {{");
+    wln!(code, "    #[allow(unused_imports)]");
+    wln!(code, "    use uuid::Uuid;");
+    if !cornucopia {
+        wln!(code, "    use sea_orm::ConnectionTrait;");
+    }
+    for line in session.trim_matches('\n').lines() {
+        if line.is_empty() {
+            wln!(code);
+        } else {
+            wln!(code, "    {line}");
+        }
+    }
     wln!(code, "}}");
 }
 

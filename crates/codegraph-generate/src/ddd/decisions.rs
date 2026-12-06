@@ -438,7 +438,7 @@ fn render_provider(domain: &str, provider: &InputProvider) -> String {
             "        // `{input}`: supplied by the hand-owned function `{function}`.\n",
             "        {{\n",
             "            let provider = crate::domain::{domain}::functions::provide::manual_impls();\n",
-            "            let ctx = crate::domain::{domain}::functions::FunctionContext::from_state(&state);\n",
+            "            let ctx = crate::domain::{domain}::functions::FunctionContext::from_request(&state, &api_key_info);\n",
         ),
         input = provider.input,
         function = provider.function,

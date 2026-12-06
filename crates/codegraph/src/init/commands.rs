@@ -2044,47 +2044,11 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
         }
     }
 
-    // Media storage (issue #625 PR-A): the provider capability matrix and
-    // the key template need no graph — doctor runs the same check the run
-    // path runs (generate::media::validate_media_matrix_and_template), so
-    // doctor and generation cannot drift. Structural `[media]` checks ride
-    // the domains.toml parse above. Hard failure on mismatch; an INFO line
-    // per configured domain keeps the plane visible.
+    // Media storage (issue #625): the same checks the run path runs.
     if let Ok(config) = &domain_config {
-        for (name, entry) in &config.domains {
-            let Some(media) = &entry.media else {
-                continue;
-            };
-            // Issue #795: a plain-http s3 endpoint ships credentials-signed
-            // requests (and the bytes) in clear text. Fine for a loopback
-            // dev store; anything else is a WARN, never silent.
-            if let Some(endpoint) = codegraph_generate::media::plan::insecure_s3_endpoint(media) {
-                soft_warnings += 1;
-                println!(
-                    "WARN media — {name}: media.s3.endpoint {endpoint:?} is plain http:// on a \
-                     non-loopback host — object bytes and signed requests travel unencrypted"
-                );
-                println!("     hint: use an https:// endpoint outside local development");
-            }
-            match codegraph_generate::media::plan::validate_media_matrix_and_template(name, media) {
-                Ok(()) => println!(
-                    "INFO media — {name}: {} / {} (bucket \"{}\")",
-                    media.provider.as_str(),
-                    media.upload_mode.as_str(),
-                    media.bucket
-                ),
-                Err(e) => {
-                    hard_failures += 1;
-                    println!("FAIL media — {e}");
-                }
-            }
-        }
-        // One provider per app in v1 (issue #625 PR-B): the SAME check the
-        // run path runs, so doctor and generation cannot drift.
-        if let Err(e) = codegraph_generate::media::validate_media_provider_consistency(config) {
-            hard_failures += 1;
-            println!("FAIL media — {e}");
-        }
+        let (hard, soft) = check_media(config);
+        hard_failures += hard;
+        soft_warnings += soft;
     }
 
     // Scan the schemas dir (when provided) up front: the classifier verdict
@@ -2348,6 +2312,12 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
     let config_ref = domain_config.as_ref().ok();
     soft_warnings += report_for_run(args, config_ref, &cross, build_plan.as_ref());
 
+    // DTO shapes with no `dto_boundaries` in the profile (issue #979).
+    soft_warnings += crate::init::dto_boundaries_check::report_implied_dto_boundaries(
+        &cross.designs,
+        build_plan.as_ref(),
+    );
+
     // Case deployment projection parity (issue #921): the run path's
     // `check_case_deployment` refusals, over a scratch graph of the same
     // `.ddd` + `.deploy` sources — identical text, hard failures.
@@ -2518,6 +2488,53 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
             model_warnings,
         })
     }
+}
+
+/// The doctor's `[media]` checks; returns `(hard_failures, soft_warnings)`.
+///
+/// Media storage (issue #625 PR-A): the provider capability matrix and
+/// the key template need no graph — doctor runs the same check the run
+/// path runs (generate::media::validate_media_matrix_and_template), so
+/// doctor and generation cannot drift. Structural `[media]` checks ride
+/// the domains.toml parse in `cmd_doctor`. Hard failure on mismatch; an INFO line
+/// per configured domain keeps the plane visible.
+fn check_media(config: &codegraph_config::DomainConfig) -> (usize, usize) {
+    let mut counts = (0, 0);
+    for (name, entry) in &config.domains {
+        let Some(media) = &entry.media else {
+            continue;
+        };
+        // Issue #795: a plain-http s3 endpoint ships credentials-signed
+        // requests (and the bytes) in clear text. Fine for a loopback
+        // dev store; anything else is a WARN, never silent.
+        if let Some(endpoint) = codegraph_generate::media::plan::insecure_s3_endpoint(media) {
+            counts.1 += 1;
+            println!(
+                "WARN media — {name}: media.s3.endpoint {endpoint:?} is plain http:// on a \
+                 non-loopback host — object bytes and signed requests travel unencrypted"
+            );
+            println!("     hint: use an https:// endpoint outside local development");
+        }
+        match codegraph_generate::media::plan::validate_media_matrix_and_template(name, media) {
+            Ok(()) => println!(
+                "INFO media — {name}: {} / {} (bucket \"{}\")",
+                media.provider.as_str(),
+                media.upload_mode.as_str(),
+                media.bucket
+            ),
+            Err(e) => {
+                counts.0 += 1;
+                println!("FAIL media — {e}");
+            }
+        }
+    }
+    // One provider per app in v1 (issue #625 PR-B): the SAME check the
+    // run path runs, so doctor and generation cannot drift.
+    if let Err(e) = codegraph_generate::media::validate_media_provider_consistency(config) {
+        counts.0 += 1;
+        println!("FAIL media — {e}");
+    }
+    counts
 }
 
 /// Append a `[domains.<name>]` entry to `config_path` and create the

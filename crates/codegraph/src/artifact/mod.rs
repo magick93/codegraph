@@ -121,11 +121,13 @@ fn collect_schema_dir_into(
 /// targets, `.ddd`/`.evt` imported `.mox` domains,
 /// `.deploy` imported designs/flows) are NOT tracked yet — editing one of
 /// those invalidates the cache only when its importing file changes too.
-/// The one exception is a `.ddd` file's OWNED cases (CM1): every
-/// `case "<path>";` member's `.cmmn` source is an input, since cases reach
-/// the graph only through their owning design (issue #872 B1). Likewise
-/// every `.dmn` a `.ddd` imports for `invokes`, with its decision tables
-/// (issue #671).
+/// The exception is a `.ddd` design application, whose companions all join
+/// (issue #975): its fragments, every checked-SQL `sql "<path>"` query file
+/// and `machine … from "<path>"` reference, its OWNED cases (CM1: every
+/// `case "<path>";` member's `.cmmn` source, since cases reach the graph
+/// only through their owning design, issue #872 B1), and every `.dmn` it
+/// imports for `invokes` with its decision tables (issue #671) — for the
+/// root and each fragment.
 #[allow(clippy::too_many_arguments)]
 pub fn collect_run_inputs(
     schemas: Option<&Path>,
@@ -166,19 +168,18 @@ pub fn collect_run_inputs(
             files.push(read_input_file(path)?);
         }
     }
-    // Owned cases (CM1): the owned `.cmmn` files, their direct imports and
-    // their decision tables join through the owning `.ddd` — see
-    // `owned_case_input_files` for the recorded limits (fragments, one
-    // import level).
+    // A design application's other files join through its root `.ddd`:
+    // fragments, checked-SQL query files (#975), machine references, owned
+    // cases (CM1) with their direct imports and tables, and the `.dmn`
+    // decision models its ops invoke (#671) with their tables — for the root
+    // AND every fragment. See `design_application_input_files` (imports are
+    // still followed one level).
     for ddd in ddd_files {
         let source = std::fs::read_to_string(ddd)?;
-        for owned in crate::ingest::cmmn_ingest::owned_case_input_files(ddd, &source) {
-            files.push(read_input_file(&owned)?);
-        }
-        // Design decisions (issue #671): the `.dmn` models the design
-        // imports for its ops' `invokes`, and their tables.
-        for decision in crate::ingest::cmmn_ingest::design_decision_input_files(ddd, &source) {
-            files.push(read_input_file(&decision)?);
+        for extra in crate::ingest::cmmn_ingest::design_application_input_files(ddd, &source) {
+            if !ddd_files.contains(&extra) {
+                files.push(read_input_file(&extra)?);
+            }
         }
     }
     Ok(files)
