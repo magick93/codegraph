@@ -36,6 +36,9 @@ pub struct ValidationOptions {
     /// The Cloudflare Workflows case backend preview (issue #917, W3): a
     /// resolved Workflows hosting is refused by name unless it is on.
     pub case_workflows_preview: bool,
+    /// The edge case runtime (issue #971): under `Compiled` a Workflows-hosted
+    /// case the compiler refuses fails validation by name.
+    pub case_workflows_runtime: codegraph_generate::profile::CaseWorkflowsRuntime,
     /// The persistence provider (DD10, pherolang#505): checked SQL read
     /// models emit for cornucopia only, so the SeaORM default refuses them
     /// by name — the same provider a plan-less run generates with.
@@ -264,6 +267,7 @@ impl ValidationPass {
             options.workers_topology,
             options.database_target,
             options.case_workflows_preview,
+            options.case_workflows_runtime,
         )
         .await
         else {

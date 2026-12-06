@@ -82,6 +82,47 @@ impl fmt::Display for DeploymentTopology {
     }
 }
 
+/// The case runtime on the Cloudflare Workflows edge (issue #971): the
+/// case plan compiled to native Workflow code, OR the cmmn-rs engine
+/// interpreted inside a generic run loop (#917) — never both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaseWorkflowsRuntime {
+    /// Each case version compiles to a Workflow whose steps, waits and
+    /// sleeps are the plan items; cmmn-rs stays the validator and oracle.
+    #[default]
+    Compiled,
+    /// The #917 shell: cmmn-rs in wasm, one generic loop, full projection.
+    Interpreted,
+}
+
+impl CaseWorkflowsRuntime {
+    /// Parse the profiles.toml `case_workflows_runtime` feature value.
+    pub fn from_config(s: &str) -> Result<Self> {
+        match s {
+            "compiled" => Ok(Self::Compiled),
+            "interpreted" => Ok(Self::Interpreted),
+            other => Err(Error::Config(format!(
+                "unknown case_workflows_runtime \"{other}\" in profile features; \
+                 expected \"compiled\" (default) or \"interpreted\""
+            ))),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Compiled => "compiled",
+            Self::Interpreted => "interpreted",
+        }
+    }
+}
+
+impl fmt::Display for CaseWorkflowsRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// How the generated app's Cargo.toml references codegraph crates (issue #347).
 ///
 /// `Rev` (default) pins `git = "…/magick93/codegraph.git"` + `rev` deps;

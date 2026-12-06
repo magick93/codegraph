@@ -135,6 +135,12 @@ pub fn emissions(entries: &[CaseEntry]) -> Result<Vec<Emission>, Error> {
 }
 
 /// Render the crate.
+/// Whether the edge runs compiled Workflows (issue #971) rather than the
+/// #917 interpreter loop.
+pub fn is_compiled(project: &ProjectConfig) -> bool {
+    project.codegen.case_workflows_runtime != "interpreted"
+}
+
 pub fn render_cases_core(
     tera: &tera::Tera,
     project: &ProjectConfig,
@@ -152,6 +158,7 @@ pub fn render_cases_core(
         "wasm_bindgen_version": WASM_BINDGEN_VERSION,
         "routes": operation_routes(&gate.executors),
         "has_decisions": gate.executors.has_decisions(),
+        "compiled": is_compiled(project),
     });
     let root = root_dir.join(CASES_CORE_DIR);
     let src = root.join("src");

@@ -54,6 +54,68 @@ pub struct CompiledPlan {
     /// Every named wait/step the plan can reach, in emission order (the
     /// readable Workflows introspection surface).
     pub steps: Vec<String>,
+    /// What the host (the case API, the task index) needs to address the
+    /// plan's typed events.
+    pub manifest: PlanManifest,
+}
+
+/// The addressable surface of a compiled plan (issue #971): the case API
+/// routes commands to these paths and event types.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PlanManifest {
+    /// Every human task (discretionary ones included), by plan item.
+    pub tasks: Vec<ManifestTask>,
+    /// Planning stage → the discretionary items it offers.
+    pub planning: Vec<ManifestPlanning>,
+    /// Every milestone, by plan item.
+    pub milestones: Vec<ManifestItem>,
+    /// Every automated (service / decision) task, by plan item.
+    pub automated: Vec<ManifestItem>,
+    /// `(item, transition)` case-file keys the plan listens to.
+    pub case_file: Vec<ManifestCaseFile>,
+}
+
+/// One human task.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ManifestTask {
+    pub item: String,
+    /// The step/wait path (`<Stage>/<Task>`; a discretionary task's runtime
+    /// path appends `#<n>`).
+    pub path: String,
+    pub role: Option<String>,
+    pub discretionary: bool,
+}
+
+/// A planning table.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ManifestPlanning {
+    pub stage: String,
+    pub options: Vec<String>,
+}
+
+/// A plan item and its path.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ManifestItem {
+    pub item: String,
+    pub path: String,
+}
+
+/// A case-file event key.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ManifestCaseFile {
+    pub item: String,
+    pub transition: String,
+}
+
+impl CompiledPlan {
+    /// The manifest as a TypeScript export appended to the plan module.
+    pub fn manifest_ts(&self) -> String {
+        format!(
+            "\n/** The plan's addressable surface: the case API routes commands to these\n \
+             * paths and typed events (codegraph #971). */\nexport const MANIFEST = {} as const;\n",
+            serde_json::to_string_pretty(&self.manifest).expect("a manifest serializes")
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,10 +199,12 @@ pub fn compile_case(case: &str, definition_json: &str) -> Result<CompiledPlan, V
         &format!("import {{ {} }}", names.join(", ")),
         1,
     );
+    let manifest = emitter.manifest();
     Ok(CompiledPlan {
         module,
         case_file_keys: emitter.keys.into_iter().collect(),
         steps: emitter.steps,
+        manifest,
     })
 }
 
@@ -802,6 +866,44 @@ impl Emitter<'_> {
         }
     }
 
+    fn manifest(&self) -> PlanManifest {
+        let plan = self.plan;
+        let mut manifest = PlanManifest::default();
+        for (id, item) in &plan.items {
+            let path = self.path(id);
+            match &item.kind {
+                Kind::Human { role } => manifest.tasks.push(ManifestTask {
+                    item: id.clone(),
+                    path,
+                    role: role.clone(),
+                    discretionary: plan.discretionary.contains(id),
+                }),
+                Kind::Milestone => manifest.milestones.push(ManifestItem {
+                    item: id.clone(),
+                    path,
+                }),
+                Kind::Automated => manifest.automated.push(ManifestItem {
+                    item: id.clone(),
+                    path,
+                }),
+                Kind::Stage { .. } | Kind::Timer { .. } => {}
+            }
+        }
+        for (stage, options) in &plan.planning {
+            manifest.planning.push(ManifestPlanning {
+                stage: stage.clone(),
+                options: options.clone(),
+            });
+        }
+        for (item, transition) in &self.keys {
+            manifest.case_file.push(ManifestCaseFile {
+                item: item.clone(),
+                transition: transition.clone(),
+            });
+        }
+        manifest
+    }
+
     fn path(&self, item: &str) -> String {
         // `<Stage>/<Item>`, the readable step name; the root stage is the case.
         let parent = self.plan.items.iter().find_map(|(id, i)| match &i.kind {
@@ -888,10 +990,13 @@ impl Emitter<'_> {
         } else {
             required
         };
+        self.steps.push(format!("{}:closed", stage.id));
         let _ = writeln!(
             self.out,
-            "  // Completes when its {rule} items have.\n  await Promise.all([{list}]);\n  \
+            "  // Completes when its {rule} items have; its open tasks then close.\n  \
+             await Promise.all([{list}]);\n  await rt.stageClosed({stage});\n  \
              return \"completed\";\n}}",
+            stage = js_string(&stage.id),
             rule = if gate.iter().any(|c| self.plan.items[*c].required) {
                 "required"
             } else {
@@ -926,6 +1031,7 @@ impl Emitter<'_> {
                 )
             }
             Kind::Automated => {
+                self.steps.push(format!("{path}:launcher"));
                 self.steps.push(path.clone());
                 format!(
                     "rt.automated({}, {})",
@@ -953,7 +1059,10 @@ impl Emitter<'_> {
             }
             Kind::Stage { .. } => format!("stage_{name}(rt, sig, file)"),
         };
-        if item.exit.is_empty() {
+        if item.exit.is_empty() && matches!(item.kind, Kind::Automated) {
+            // The task's own outcome: a fault never fires `Complete`.
+            let _ = writeln!(self.out, "{inner}return {work};\n{indent}}});");
+        } else if item.exit.is_empty() {
             let _ = writeln!(
                 self.out,
                 "{inner}await {work};\n{inner}return \"completed\";\n{indent}}});"

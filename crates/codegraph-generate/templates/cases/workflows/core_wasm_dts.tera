@@ -22,7 +22,17 @@ export function fireTimers(caseName: string, snapshot: string, now: string): str
 export function nextDue(caseName: string, snapshot: string): string;
 export function blockers(caseName: string, snapshot: string): string;
 export function planningOptions(caseName: string, snapshot: string): string;
-export function authorize(
+{% if compiled %}export function compiledTask(
+  caseName: string,
+  version: string,
+  item: string,
+  file: string,
+  launcher: string,
+  idempotencyKey: string,
+): string;
+export function compiledVerdict(caseName: string, version: string, item: string, response: string): string;
+export function compiledDecision(caseName: string, version: string, item: string, file: string, now: string): string;
+{% endif %}export function authorize(
   caseName: string,
   verb: string,
   item: string,

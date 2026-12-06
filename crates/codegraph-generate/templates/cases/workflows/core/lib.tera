@@ -110,7 +110,54 @@ pub mod json {
         serde_json::to_string(&engine::planning_options(case, snapshot)?).map_err(|error| error.to_string())
     }
 
-    /// `CaseCore.authorize`: `item`, `view` and `seed` are empty for none.
+{% if compiled %}    /// `CaseCore.compiledTask` (issue #971): `launcher` is empty for none.
+    pub fn compiled_task(
+        case: &str,
+        version: &str,
+        item: &str,
+        file: &str,
+        launcher: &str,
+        idempotency_key: &str,
+    ) -> Result<String, String> {
+        let file: Value = parse("file", file)?;
+        let launcher = (!launcher.is_empty()).then_some(launcher);
+        serde_json::to_string(&engine::compiled_task(
+            case,
+            version,
+            item,
+            &file,
+            launcher,
+            idempotency_key,
+        ))
+        .map_err(|error| error.to_string())
+    }
+
+    /// `CaseCore.compiledVerdict` (issue #971).
+    pub fn compiled_verdict(
+        case: &str,
+        version: &str,
+        item: &str,
+        response: &str,
+    ) -> Result<String, String> {
+        let response: engine::OperationResponse = parse("response", response)?;
+        serde_json::to_string(&engine::compiled_verdict(case, version, item, &response)?)
+            .map_err(|error| error.to_string())
+    }
+
+    /// `CaseCore.compiledDecision` (issue #971).
+    pub fn compiled_decision(
+        case: &str,
+        version: &str,
+        item: &str,
+        file: &str,
+        now: &str,
+    ) -> Result<String, String> {
+        let file: Value = parse("file", file)?;
+        serde_json::to_string(&engine::compiled_decision(case, version, item, &file, now)?)
+            .map_err(|error| error.to_string())
+    }
+
+{% endif %}    /// `CaseCore.authorize`: `item`, `view` and `seed` are empty for none.
     pub fn authorize(
         case: &str,
         verb: &str,
@@ -218,7 +265,40 @@ mod exports {
         js(crate::json::planning_options(case, snapshot))
     }
 
-    #[wasm_bindgen]
+{% if compiled %}    #[wasm_bindgen(js_name = compiledTask)]
+    pub fn compiled_task(
+        case: &str,
+        version: &str,
+        item: &str,
+        file: &str,
+        launcher: &str,
+        idempotency_key: &str,
+    ) -> Result<String, JsError> {
+        js(crate::json::compiled_task(case, version, item, file, launcher, idempotency_key))
+    }
+
+    #[wasm_bindgen(js_name = compiledVerdict)]
+    pub fn compiled_verdict(
+        case: &str,
+        version: &str,
+        item: &str,
+        response: &str,
+    ) -> Result<String, JsError> {
+        js(crate::json::compiled_verdict(case, version, item, response))
+    }
+
+    #[wasm_bindgen(js_name = compiledDecision)]
+    pub fn compiled_decision(
+        case: &str,
+        version: &str,
+        item: &str,
+        file: &str,
+        now: &str,
+    ) -> Result<String, JsError> {
+        js(crate::json::compiled_decision(case, version, item, file, now))
+    }
+
+{% endif %}    #[wasm_bindgen]
     pub fn authorize(
         case: &str,
         verb: &str,

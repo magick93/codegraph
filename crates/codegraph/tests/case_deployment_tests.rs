@@ -142,6 +142,11 @@ async fn deployment_refusals_with(
             database_target,
             workers_topology,
             case_workflows_preview,
+            // The verbatim support case is outside the compiler's subset
+            // (issue #971); these tests pin the hosting projection, so they
+            // run the interpreter. The compiled refusal is pinned in
+            // `case_workflows_tests`.
+            case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Interpreted,
             ..Default::default()
         },
     )
@@ -314,6 +319,7 @@ async fn doctor_reports_the_run_paths_case_deployment_refusals() {
         false,
         postgres,
         false,
+        codegraph::profile::CaseWorkflowsRuntime::Interpreted,
     );
     let expected: Vec<String> = run_path
         .iter()
@@ -335,6 +341,7 @@ async fn doctor_reports_the_run_paths_case_deployment_refusals() {
         false,
         postgres,
         false,
+        codegraph::profile::CaseWorkflowsRuntime::Interpreted,
     );
     assert!(doctor.is_empty(), "{doctor:?}");
 }

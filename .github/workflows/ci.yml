@@ -159,6 +159,7 @@ jobs:
               cargo test -p codegraph --test worker_wasm_compile_tests -- --ignored --nocapture
               cargo test -p codegraph --test case_core_wasm_compile_tests -- --ignored --nocapture
               cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture generated_cases_core_compiles_and_runs
+              cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture generated_compiled_cases_core_compiles
               cargo test -p codegraph --test events_producer_live_gate -- --ignored --nocapture
               cargo test -p codegraph --test boot_migration_tests -- --ignored --nocapture
           # The service-ops hurl gate (lifecycle hardening WS1) and the
@@ -170,6 +171,7 @@ jobs:
               cargo test -p codegraph --test service_ops_hurl_gate -- --ignored --nocapture
               cargo test -p codegraph --test ddd_invariants_live_gate -- --ignored --nocapture
               cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture case_workflows_live_gate
+              cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture compiled_scenario_specs_conform_to_the_cmmn_oracle
     # Issue #708: the job exists to exercise the full generated platform
     # band (basejump + pgmq + extensions), so the service must BE the
     # Supabase postgres image — the same image ifml-gate.yml /

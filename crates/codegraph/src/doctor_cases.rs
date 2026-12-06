@@ -44,6 +44,7 @@ pub fn case_deployment_diagnostics(
     workers_topology: bool,
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
     workflows_preview: bool,
+    workflows_runtime: codegraph_generate::profile::CaseWorkflowsRuntime,
 ) -> Vec<String> {
     let ddd = ddd.to_vec();
     let deploy = deploy.to_vec();
@@ -56,6 +57,7 @@ pub fn case_deployment_diagnostics(
             workers_topology,
             database_target,
             workflows_preview,
+            workflows_runtime,
         ) {
             Ok((refusals, infos)) => refusals
                 .into_iter()
@@ -100,6 +102,9 @@ fn case_deployment_lines(
             .map(|plan| plan.database_target())
             .unwrap_or_default(),
         build_plan.is_some_and(|plan| plan.case_workflows_preview),
+        build_plan
+            .map(|plan| plan.case_workflows_runtime)
+            .unwrap_or_default(),
     )
 }
 
@@ -113,6 +118,7 @@ fn analyze(
     workers_topology: bool,
     database_target: codegraph_generate::db::dialect::DatabaseTarget,
     workflows_preview: bool,
+    workflows_runtime: codegraph_generate::profile::CaseWorkflowsRuntime,
 ) -> Result<(Refusals, Vec<String>), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -142,6 +148,7 @@ fn analyze(
                 workers_topology,
                 database_target,
                 workflows_preview,
+                workflows_runtime,
             )
             .await
             .map_err(|e| e.to_string())?
@@ -199,8 +206,18 @@ fn analyze(
                             case.name,
                             plan.steps.len()
                         ),
+                        // Under the compiled runtime the refusal is a FAIL
+                        // above; under the interpreter it is informational.
+                        Err(_)
+                            if workflows_preview
+                                && workflows_runtime
+                                    == codegraph_generate::profile::CaseWorkflowsRuntime::Compiled =>
+                        {
+                            continue;
+                        }
                         Err(refusals) => format!(
-                            "case workflows — `{}` does not compile to a native Workflow yet: {}",
+                            "case workflows — `{}` does not compile to a native Workflow yet \
+                             (it runs on the cmmn-rs interpreter): {}",
                             case.name,
                             refusals
                                 .iter()

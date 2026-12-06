@@ -4500,6 +4500,53 @@ The edge target for cases. It replaces the Durable Objects plan.
     holds that the doctor list equals the run path's refusals, text
     included.
 
+- **#971: the compiled runtime (Workflows *or* cmmn-rs, never both).** Decision record:
+  `docs/tdd/971-compiled-case-workflows.tdd.md`.
+  - **Selection.** `case_workflows_runtime = "compiled" | "interpreted"` under
+    `[features]` (strict string, default `compiled`; `profile::CaseWorkflowsRuntime` →
+    `CodegenConfig.case_workflows_runtime` → `ValidationOptions`; read only with
+    `case_workflows_preview`). `interpreted` emits the #917 plane above, unchanged.
+  - **The compiler.** `cases/compile/` turns each version's lowered definition into a TS
+    plan module whose stages, human tasks, milestones and timers are named Workflow
+    steps, waits and sleeps; if-parts compile from FEEL to TS. `CompiledPlan.manifest`
+    (tasks with paths and roles, planning tables, milestones, automated items, case-file
+    keys) is appended as `export const MANIFEST`.
+  - **Runtime.** `compile/runtime.ts` is hand-written and emitted verbatim as
+    `src/runtime/compiled.ts`; the spike fixture holds a golden copy
+    (`CASES_COMPILE_BLESS=1`).
+  - **Emission** (`cases/workflows_compiled.rs`, entered from
+    `render_workflows_plane` when compiled):
+    - per version, `src/plans/<v>.ts` and a Workflow class (`workflow_class_compiled.tera`
+      → `runtime/compiled_case.ts`);
+    - the task index `src/index/` (`task_index*.tera`): `024700_case_task_index.sql` on
+      Postgres, the worker's `migrations/0001_case_task_index.sql` on D1;
+    - the case API `index_compiled.tera`: Cedar over `gateView(instance, tasks)`, then
+      the typed event, answering 202;
+    - `runtime/tasks.ts` from `compiled_tasks.tera`;
+    - the drain's compiled branch (`casefile-<item>-update` events).
+    - No loop, no projection, no `024000`/`024500`.
+  - **The wasm core** keeps Cedar and gains the snapshot-free `compiledTask` /
+    `compiledVerdict` / `compiledDecision` (`core/engine/compiled.tera`, rendered only
+    when compiled; interpreted output is byte-identical).
+  - **Refusals.** A case outside the compiler's subset is a named hard error under
+    `compiled`: `cases::compiled_refusal`, run by `case_deployment_refusals` (validation
+    + doctor `FAIL case deployment`). The message names the `interpreted` escape. The
+    verbatim support case refuses (an if-part on a plan-item on-part, a host-raised
+    listener); tests that exercise it pin `interpreted`.
+  - **The oracle.** `scenario_runtime_compiled.tera` runs each C8 witness on the cmmn-rs
+    engine in process (it answers every assertion) and mirrors each command onto the
+    compiled Workflow as its typed event. Each task the engine completes must close
+    there (`<path>:closed`), and each milestone must occur (`<path>`).
+  - **Gates.**
+    - Unit: `cargo test -p codegraph-generate --lib -- cases::compile cases::workflows_compiled`.
+    - Node-free: `case_workflows_tests::{the_compiled_runtime_emits_the_plan_as_the_workflow,
+      the_compiled_runtime_refuses_a_case_outside_its_subset_by_name}` (the support
+      fixture with its `when` guards stripped).
+    - Ignored: `generated_compiled_cases_worker_typechecks`;
+      `generated_compiled_cases_core_compiles` (`live-a`, native + wasm32);
+      `compiled_scenario_specs_conform_to_the_cmmn_oracle` (`live-b`). The last one has
+      teeth: skipping milestone steps fails 7 of 9 witnesses by name.
+
 **Gates.**
 - `cargo test -p codegraph-generate --lib -- cases::deploy`
 - `cargo test -p codegraph-generate --lib -- cases::workflows`

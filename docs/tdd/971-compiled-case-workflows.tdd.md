@@ -151,15 +151,57 @@ What is given up:
 
 ## Status
 
-Landed with this record:
-- the compiler (`crates/codegraph-generate/src/cases/compile/`) and its runtime
-  (`compile/runtime.ts`);
-- unit tests over Onboarding and Offboarding;
-- the spike.
+**Emitted (second slice).** The runtime is chosen per deployment, like the persistence
+provider: `case_workflows_runtime = "compiled" | "interpreted"` under `[features]`
+(strict; default `compiled`; read only with `case_workflows_preview = true`).
 
-Not yet emitted into consumer trees. The case worker still runs the #917 loop until the
-following land, all under `case_workflows_preview`:
-1. emitting `src/workflows/<file_stem>.ts` from the compiled plan, with `runtime/compiled.ts`;
-2. the task-index migration replacing the projection band;
-3. typed-event commands in the case API and the drain;
-4. oracle traces in `scenarios.spec.ts`.
+- **`compiled`** emits, per case version, `src/plans/<version>.ts` (the compiled plan plus
+  its `MANIFEST`), a Workflow class calling `runtime/compiled_case.ts`, and the
+  hand-written `runtime/compiled.ts`. There is no `runtime/loop.ts`, no `projection/`,
+  and no `024000`/`024500` band.
+  - **Read model**: the task index: `024700_case_task_index.sql`
+    (`platform.case_instance_index`, `platform.case_task`, tenant RLS) or, on D1, the
+    worker's `migrations/0001_case_task_index.sql`.
+  - **Commands**: the case API authorizes with Cedar over a view synthesized from the
+    index (`gateView`: who started the case, who closed each task), checks the task row
+    (open, not claimed by another session), then sends `complete-<path>` /
+    `plan-<stage>` with the acting session and answers **202**. Claim/start/activate are
+    index transitions; `terminate` is a 409 (an exit criterion terminates).
+  - **Drain**: finds holders through the index's `held` map and delivers
+    `casefile-<item>-update` with the re-read row, after authorizing the System
+    principal's `case_file_update`.
+  - **Automated tasks**: `runtime/tasks.ts` runs them in the task's own named steps
+    (`<path>:plan`, `<path>:invoke:<n>`, `<path>:backoff:<n>`, `<path>:decide`). The
+    wasm core plans and judges them over the case file (`compiledTask`,
+    `compiledVerdict`, `compiledDecision`, rendered only under `compiled`); the launcher
+    is the session whose action enabled the task (pinned in `<path>:launcher`).
+  - **Emits**: a milestone's `emits` publish inside its step; the case's on completion.
+  - **Stage termination**: a completing stage closes its open task rows
+    (`<stage>:closed`), so the API refuses them.
+- **A case outside the subset** is a named hard error under `compiled`, in validation
+  (`case_deployment`) and doctor (`FAIL case deployment`); the message names
+  `case_workflows_runtime = "interpreted"` as the escape. Under `interpreted` doctor
+  reports it as INFO.
+- **`interpreted`** emits the #917 plane unchanged.
+
+**The oracle.** The compiled worker's `test/scenario_runtime.ts` runs every C8 witness on
+the cmmn-rs engine in process (the wasm core, which decides the drive and answers every
+assertion) and mirrors each command onto the compiled Workflow as its typed event. Every
+human task the engine completes must close on the Workflow (`<path>:closed`), and every
+milestone it reaches must occur there (`<path>`). The divergence names the step.
+- Gate: `case_workflows_tests::compiled_scenario_specs_conform_to_the_cmmn_oracle`
+  (ignored, `live-b`). 9/9 witnesses pass over the support case brought into the subset.
+- Teeth: a runtime whose milestones skip their step fails 7 of 9 witnesses, each naming
+  `the compiled Workflow never ran \`Assessment/RefundSettled\``.
+- Conformance is one-directional: an item the Workflow runs that the engine never
+  reached is not detected.
+
+**Recorded follow-ups.**
+- Widen the subset; the verbatim support case still refuses: an if-part over a
+  plan-item on-part, a host-raised listener.
+- An automated task's outputs update the compiled case file but do not dispatch case-file
+  sentries.
+- A faulted automated task ends its item `faulted`; there is no retry/reactivation route.
+- Re-run the spike against a deployed Workflow before the preview flag goes.
+- The `cases-core` engine surface (`apply`, snapshots) is still compiled into the compiled
+  worker's wasm; trimming it is a size optimization.

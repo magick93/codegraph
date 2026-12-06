@@ -16,7 +16,9 @@ type Env = Record<string, unknown>;
  * stages, tasks and milestones are this instance's named steps and waits. */
 export class OnboardingCompiled extends WorkflowEntrypoint<Env, { file: CaseFile }> {
   override async run(event: WorkflowEvent<{ file: CaseFile }>, step: WorkflowStep) {
-    const rt = new CaseRun(step, { ...event.payload.file }, { automated: async () => null });
+    const rt = new CaseRun(step, { ...event.payload.file }, {
+      automated: async () => ({ kind: "complete", outputs: [] }),
+    });
     await onboarding(rt);
     return { file: rt.file };
   }

@@ -1,0 +1,194 @@
+
+// ── Compiled runtime (issue #971) ────────────────────────────────────────
+//
+// Under `case_workflows_runtime = "compiled"` the Workflow IS the case: no
+// engine snapshot exists, so an automated task is planned, judged and (for
+// a decision) evaluated over the case file the compiled plan holds. The
+// rules are the snapshot path's ([`prepare_task`], [`task_verdict`],
+// [`evaluate_decision`]) with the plan item named instead of instantiated.
+
+/// The binding of `item` in the deployed version's surface.
+fn compiled_binding(
+    case: &str,
+    version: &str,
+    item: &str,
+) -> Option<&'static executor::TaskBinding> {
+    executor::TASK_BINDINGS
+        .iter()
+        .find(|binding| binding.case == surface(case, version) && binding.item == item)
+}
+
+/// An available case-file value (absent and `null` are the same).
+fn file_value<'a>(file: &'a Value, item: &str) -> Option<&'a Value> {
+    file.get(item).filter(|value| !value.is_null())
+}
+
+/// Plan an automated task over the case file: the operation call, a
+/// decision evaluation, or the fault it settles with.
+pub fn compiled_task(
+    case: &str,
+    version: &str,
+    item: &str,
+    file: &Value,
+    launcher: Option<&str>,
+    idempotency_key: &str,
+) -> TaskPlan {
+    let Some(binding) = compiled_binding(case, version, item) else {
+        return TaskPlan::fault(
+            "UNBOUND_TASK",
+            format!("case `{case}`: task `{item}` is bound to no generated executor"),
+        );
+    };
+    if launcher.is_none()
+        && let Err(reason) =
+            authz::authorize_system(SystemAction::Invoke, surface(case, version), binding.item)
+    {
+        return TaskPlan::fault("SYSTEM_FORBIDDEN", reason);
+    }
+    let target = match binding.target {
+        executor::TaskTarget::Decision(_) => return TaskPlan::Decision,
+        executor::TaskTarget::Operation(target) => target,
+    };
+    let Some(user_id) = launcher.and_then(|actor| actor.strip_prefix("user:")) else {
+        let who = launcher.unwrap_or("the case plane's System principal");
+        return TaskPlan::fault(
+            "EDGE_PRINCIPAL_UNSUPPORTED",
+            format!(
+                "`{}.{}` was launched by {who}, which holds no credential the Cloudflare \
+                 Workflows case backend can present to the domain worker — only a user's \
+                 session runs an operation on the edge",
+                target.service, target.operation
+            ),
+        );
+    };
+    let record_id = match target.addressing {
+        executor::Addressing::Item { record_item } => {
+            match file_value(file, record_item).and_then(executor::record_id) {
+                Some(id) => Some(id),
+                None => {
+                    return TaskPlan::fault(
+                        "CASE_FILE_UNAVAILABLE",
+                        format!(
+                            "case-file item `{record_item}` holds no record id for `{}.{}`",
+                            target.service, target.operation
+                        ),
+                    );
+                }
+            }
+        }
+        executor::Addressing::Collection => None,
+    };
+    let mut body = serde_json::Map::new();
+    for (key, source, field) in target.params {
+        let value = file_value(file, source).and_then(|value| match field {
+            Some(field) => value.get(*field),
+            None => Some(value),
+        });
+        if let Some(value) = value {
+            body.insert((*key).to_string(), value.clone());
+        }
+    }
+    let Some((_, _, service, base, snake, _)) = ROUTES
+        .iter()
+        .find(|route| route.0 == surface(case, version) && route.1 == binding.reference)
+    else {
+        return TaskPlan::fault(
+            "UNBOUND_OPERATION",
+            format!("`{}.{}` has no route on the edge", target.service, target.operation),
+        );
+    };
+    let path = match record_id {
+        Some(id) => format!("{base}/{id}/actions/{snake}"),
+        None => format!("{base}/actions/{snake}"),
+    };
+    TaskPlan::Operation {
+        binding: (*service).to_string(),
+        path,
+        body: (!body.is_empty()).then_some(Value::Object(body)),
+        user_id: user_id.to_string(),
+        idempotency_key: idempotency_key.to_string(),
+    }
+}
+
+/// Judge an operation call's answer — [`task_verdict`] over a named item.
+pub fn compiled_verdict(
+    case: &str,
+    version: &str,
+    item: &str,
+    response: &OperationResponse,
+) -> Result<TaskSettlement, String> {
+    let target = match compiled_binding(case, version, item).map(|binding| binding.target) {
+        Some(executor::TaskTarget::Operation(target)) => target,
+        _ => return Err(format!("case `{case}`: `{item}` is not a bound operation task")),
+    };
+    let result = if response.status < 300 {
+        Ok(())
+    } else {
+        Err(executor::OperationFailure {
+            status: response.status,
+            code: response.code.clone(),
+            message: response.message.clone(),
+        })
+    };
+    let pii = item.to_string();
+    Ok(match executor::operation_verdict(&target, result) {
+        executor::OperationVerdict::Settle(executor::TaskOutcome::Completed { outputs }) => {
+            TaskSettlement::Complete {
+                plan_item_instance: pii,
+                outputs,
+            }
+        }
+        executor::OperationVerdict::Settle(executor::TaskOutcome::Faulted { error, message, .. }) => {
+            TaskSettlement::Fault {
+                plan_item_instance: pii,
+                error_name: error,
+                message,
+            }
+        }
+        executor::OperationVerdict::Retry(message) => TaskSettlement::Retry {
+            plan_item_instance: pii,
+            message,
+        },
+    })
+}
+
+/// Evaluate a decision task over the case file — [`evaluate_decision`]
+/// over a named item.
+pub fn compiled_decision(
+    case: &str,
+    version: &str,
+    item: &str,
+    file: &Value,
+    now: &str,
+) -> Result<TaskSettlement, String> {
+    let target = match compiled_binding(case, version, item).map(|binding| binding.target) {
+        Some(executor::TaskTarget::Decision(target)) => target,
+        _ => return Err(format!("case `{case}`: `{item}` is not a bound decision task")),
+    };
+    let pii = item.to_string();
+{% if has_decisions %}    let mut inputs = serde_json::Map::new();
+    for name in target.inputs {
+        if let Some(value) = file_value(file, name) {
+            inputs.insert((*name).to_string(), value.clone());
+        }
+    }
+    Ok(
+        match crate::cases::decisions::evaluate(target.model, target.service, &Value::Object(inputs), now) {
+            Ok(result) => TaskSettlement::Complete {
+                plan_item_instance: pii,
+                outputs: executor::decision_outputs(&target, &result),
+            },
+            Err(message) => TaskSettlement::Fault {
+                plan_item_instance: pii,
+                error_name: "DecisionFailed".to_string(),
+                message,
+            },
+        },
+    )
+{% else %}    let _ = (file, now);
+    Ok(TaskSettlement::Fault {
+        plan_item_instance: pii,
+        error_name: "DecisionUnavailable".to_string(),
+        message: format!("decision service `{}` is not embedded", target.service),
+    })
+{% endif %}}

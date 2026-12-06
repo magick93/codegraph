@@ -18,11 +18,16 @@ import type { Client } from "pg";
 import { core } from "../core/index";
 import { withClient } from "../db";
 import type { Env } from "../env";
-import { projectionFor } from "../projection/index";
+{% endraw %}{% if compiled %}{% raw %}import { gateView, taskIndexFor } from "../index/index";
+import { CASES, caseVersion } from "../registry";
+import { caseFileEvent } from "./compiled";
+import type { CaseParams } from "./compiled_case";
+import { AGGREGATES, eventPrincipal, rereadAggregate } from "./events";
+{% endraw %}{% else %}{% raw %}import { projectionFor } from "../projection/index";
 import { CASES, caseVersion } from "../registry";
 import { AGGREGATES, eventPrincipal, rereadAggregate } from "./events";
 import { COMMAND_EVENT, type CaseParams } from "./loop";
-{% endraw %}
+{% endraw %}{% endif %}
 /** The aggregate-change queue and its dead letters. */
 export const EVENTS_QUEUE = "{{ events_queue }}";
 export const EVENTS_DLQ = "{{ dlq }}";
@@ -113,7 +118,60 @@ async function startCases(env: Env, change: Change): Promise<void> {
   }
 }
 
-/** Ask every active instance holding the aggregate to re-read it. */
+{% endraw %}{% if compiled %}{% raw %}/**
+ * Deliver the aggregate's current row to every active instance holding it,
+ * as a typed case-file event (issue #971). The drain re-reads the row and
+ * authorizes the System principal's `case_file_update` before it sends.
+ */
+async function refreshHolders(env: Env, _msgId: string, change: Change): Promise<void> {
+  const observed = AGGREGATES[change.aggregate];
+  if (observed === undefined) {
+    return;
+  }
+  const index = taskIndexFor(env);
+  const principal = eventPrincipal(change.tenant_id, change.aggregate);
+  let value: Record<string, unknown> | null | undefined;
+  for (const [caseName, item] of observed.items) {
+    const holders = await index.holding(change.tenant_id, caseName, item, change.id);
+    for (const holder of holders) {
+      const version = caseVersion(caseName, holder.definitionVersion);
+      if (version === undefined) {
+        throw new DeadLetter(`${caseName} ${holder.id} is pinned to ${holder.definitionVersion}, which is not deployed`);
+      }
+      const view = gateView(
+        {
+          id: holder.id,
+          caseName,
+          definitionVersion: holder.definitionVersion,
+          organizationId: change.tenant_id,
+          state: "Active",
+          caseFile: {},
+          startedBy: null,
+          createdAt: new Date(0).toISOString(),
+          closedAt: null,
+        },
+        [],
+      );
+      const decision = core.authorize(version.definition, "case_file_update", item, principal, view);
+      if (!decision.ok) {
+        throw new DeadLetter(`updating ${caseName} ${holder.id}: ${decision.message}`);
+      }
+      if (value === undefined) {
+        value = await rereadAggregate(env, change.tenant_id, change.aggregate, change.id);
+      }
+      if (value === null) {
+        // Gone, soft-deleted, or not the tenant's: nothing to deliver.
+        return;
+      }
+      const instance = await version.workflow(env).get(holder.id);
+      await instance.sendEvent({
+        type: caseFileEvent(item, "update"),
+        payload: { value, actor: principal.actor },
+      });
+    }
+  }
+}
+{% endraw %}{% else %}{% raw %}/** Ask every active instance holding the aggregate to re-read it. */
 async function refreshHolders(env: Env, msgId: string, change: Change): Promise<void> {
   const observed = AGGREGATES[change.aggregate];
   if (observed === undefined) {
@@ -138,7 +196,7 @@ async function refreshHolders(env: Env, msgId: string, change: Change): Promise<
     }
   }
 }
-
+{% endraw %}{% endif %}{% raw %}
 /** A message that can never succeed: dead-lettered at once. */
 class DeadLetter extends Error {}
 
