@@ -118,7 +118,7 @@ fn pick<'a>(
 /// it), reading `inputs` as `(DMN input name, wire key)`, and write every
 /// output into `patch` under its wire key. A missing or null output (no
 /// rule matched) is an error naming it: a compliance rule never silently
-/// leaves a field unset.
+/// leaves a field unset. Returns the evaluation, for [`export`].
 pub fn apply(
     patch: &mut serde_json::Value,
     context: &serde_json::Value,
@@ -127,7 +127,7 @@ pub fn apply(
     inputs: &[(&str, &str)],
     outputs: &[OutputMap],
     sole_decision: bool,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
     let index = MODEL_KEYS
         .iter()
         .position(|known| *known == key)
@@ -154,6 +154,25 @@ pub fn apply(
             }
         }
     }
-    Ok(())
+    Ok(result)
+}
+
+/// Lay outputs of an evaluated service into the decision `context` under
+/// `(decision, output, context key)`, so the op's later `invokes` entries
+/// read what it decided (issue #987). A missing or null output stays unset.
+pub fn export(
+    context: &mut serde_json::Value,
+    result: &serde_json::Value,
+    exports: &[OutputMap],
+    sole_decision: bool,
+) {
+    let Some(context) = context.as_object_mut() else {
+        return;
+    };
+    for (decision, output, key) in exports {
+        if let Some(value) = pick(result, decision, output, sole_decision).filter(|v| !v.is_null()) {
+            context.insert((*key).to_string(), value.clone());
+        }
+    }
 }
 {% endif %}

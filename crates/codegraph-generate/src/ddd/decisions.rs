@@ -31,6 +31,15 @@
 //! aggregate such as 12-month gross earnings (`FunctionContext` gives the
 //! function its data access). A `.dmn` cannot call a function itself: FEEL
 //! is stored, not resolved.
+//!
+//! Chains and read models (issue #987):
+//! - The `invokes` entries of one op evaluate in declaration order, and a
+//!   later entry reads an earlier entry's outputs through the decision
+//!   context (`decisions::export`).
+//! - A single-row checked-SQL read model feeds every input named like one
+//!   of its DTO members, with one statement per evaluation.
+//! - Binding precedence: field > earlier output > read model > manual
+//!   function.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -58,8 +67,15 @@ pub struct DecisionCall {
     /// The service exposes exactly one decision (its value is returned
     /// unwrapped).
     pub sole_decision: bool,
-    /// Inputs a manual function supplies, awaited before the evaluation.
+    /// Inputs a manual function or read model supplies, awaited before the
+    /// evaluation.
     pub providers: Vec<InputProvider>,
+    /// `(decision, output, context key)` laid into the decision context after
+    /// this call, for the op's later calls (issue #987). Empty for the last
+    /// call.
+    pub exports: Vec<(String, String, String)>,
+    /// The service's output decisions, for messages.
+    pub output_names: Vec<String>,
 }
 
 /// A DMN input supplied by a hand-owned Rune function (history inputs).
@@ -73,10 +89,11 @@ pub struct InputProvider {
     pub fn_name: String,
     /// `(parameter, wire key, Rust type)`, bound from the record by name.
     pub args: Vec<(String, String, String)>,
-    /// `Some` when a DD10 checked-SQL read model supplies the input instead
-    /// of a manual function (issue #980): `fn_name` is then the entity's
-    /// query-plane method, and this names the returned DTO's one member.
-    pub sql_member: Option<String>,
+    /// Non-empty when a DD10 checked-SQL read model supplies inputs instead
+    /// of a manual function (issues #980, #987): `fn_name` is then the
+    /// entity's query-plane method, and each `(DTO member field, DMN input)`
+    /// joins the decision context under the input's name.
+    pub sql_members: Vec<(String, String)>,
 }
 
 /// A manual-bound function of the op's domain a DMN input may bind to.
@@ -169,94 +186,196 @@ fn provider_for(
         function: function.name.clone(),
         fn_name: function.fn_name.clone(),
         args,
-        sql_member: None,
+        sql_members: Vec::new(),
     }))
 }
 
-/// Bind an unmatched DMN input to the same-named DD10 checked-SQL read
-/// model of the entity's repository (issue #980): one row of a DTO with one
-/// scalar member, every parameter bound to an entity field by name. The
-/// whole history path then stays model-only and schema-checked — no
-/// hand-written function body.
-fn sql_provider_for(
-    op: &str,
-    service: &str,
-    input: &str,
-    entity: &str,
-    model: &DddModelGraph,
-    fields: &HashMap<String, FieldInfo>,
-    casing: DtoKeyCasing,
-) -> Result<Option<InputProvider>, String> {
+/// A DD10 checked-SQL read model of the entity's repository a decision
+/// input may bind to (issues #980, #987).
+struct ReadModel {
+    /// `Repository.op`, for messages and the emitted comment.
+    label: String,
+    /// The authored operation name (the #980 by-name rule).
+    op_name: String,
+    /// The lowered finder, or why it does not lower / cannot supply.
+    lowered: Result<ReadModelPlan, String>,
+}
+
+struct ReadModelPlan {
+    method_name: String,
+    /// `(authored parameter, lowered Rust type)`.
+    params: Vec<(String, String)>,
+    /// `(authored member, Rust field)` of the returned DTO.
+    members: Vec<(String, String)>,
+}
+
+/// The single-row checked-SQL read models of the entity's repository (empty
+/// when the entity has no design or no `sql` operation).
+fn read_models(model: &DddModelGraph, entity: &str) -> Vec<ReadModel> {
     let Some(class) = model
         .designs
         .iter()
         .find(|d| d.resolved_title.as_deref() == Some(entity))
         .map(|d| d.class.as_str())
     else {
-        return Ok(None);
-    };
-    let Some((repo, repo_op)) = model
-        .repositories
-        .iter()
-        .filter(|r| r.design_class == class)
-        .flat_map(|r| r.operations.iter().map(move |o| (r, o)))
-        .find(|(_, o)| o.sql_json.is_some() && to_snake_case(&o.name) == to_snake_case(input))
-    else {
-        return Ok(None);
-    };
-    let label = format!("{}.{}", repo.name, repo_op.name);
-    let refuse = |why: String| {
-        format!(
-            "op `{op}` invokes `{service}`: its input `{input}` binds to the checked SQL read \
-             model `{label}`, but {why} (#980)"
-        )
+        return Vec::new();
     };
     let shapes: HashMap<String, codegraph_core::types::DddDtoShapeNode> = model
         .dto_shapes
         .iter()
         .map(|shape| (shape.name.clone(), shape.clone()))
         .collect();
-    let finder = crate::ddd::repository_sql::lower_sql_op(repo_op, &repo.name, entity, &shapes)
-        .map_err(|e| refuse(format!("it does not lower ({e})")))?;
-    if finder.returns_many {
-        return Err(refuse(
-            "it returns many rows — a decision input takes one value, so declare a \
-             single-row return"
-                .to_string(),
-        ));
-    }
-    let Some(plan) = finder.sql.as_ref() else {
-        return Err(refuse("it carries no SQL plan".to_string()));
+    model
+        .repositories
+        .iter()
+        .filter(|r| r.design_class == class)
+        .flat_map(|r| r.operations.iter().map(move |o| (r, o)))
+        .filter(|(_, o)| o.sql_json.is_some())
+        .map(|(repo, repo_op)| {
+            let lowered =
+                crate::ddd::repository_sql::lower_sql_op(repo_op, &repo.name, entity, &shapes)
+                    .map_err(|e| format!("it does not lower ({e})"))
+                    .and_then(|finder| {
+                        if finder.returns_many {
+                            return Err(
+                                "it returns many rows — a decision input takes one value, so \
+                                    declare a single-row return"
+                                    .to_string(),
+                            );
+                        }
+                        let plan = finder
+                            .sql
+                            .as_ref()
+                            .ok_or_else(|| "it carries no SQL plan".to_string())?;
+                        Ok(ReadModelPlan {
+                            method_name: finder.method_name.clone(),
+                            params: repo_op
+                                .params
+                                .iter()
+                                .zip(&finder.params)
+                                .map(|(authored, lowered)| {
+                                    (authored.name.clone(), lowered.rust_type.clone())
+                                })
+                                .collect(),
+                            members: plan
+                                .columns
+                                .iter()
+                                .map(|c| (c.member.clone(), c.field.clone()))
+                                .collect(),
+                        })
+                    });
+            ReadModel {
+                label: format!("{}.{}", repo.name, repo_op.name),
+                op_name: repo_op.name.clone(),
+                lowered,
+            }
+        })
+        .collect()
+}
+
+/// The read model that supplies DMN input `input`, and the member it reads
+/// (issue #987): a single-row read model whose DTO member is named after
+/// the input, or — the #980 rule — the read model named after the input
+/// when its DTO has exactly one member. Two read models supplying the same
+/// input is an error naming both.
+fn read_model_for<'a>(
+    op: &str,
+    service: &str,
+    input: &str,
+    read_models: &'a [ReadModel],
+) -> Result<Option<(&'a ReadModel, String)>, String> {
+    let refuse = |label: &str, why: &str| {
+        format!(
+            "op `{op}` invokes `{service}`: its input `{input}` binds to the checked SQL read \
+             model `{label}`, but {why} (#980)"
+        )
     };
-    let [column] = plan.columns.as_slice() else {
-        return Err(refuse(format!(
-            "its DTO `{}` has {} members — a decision input takes one scalar member",
-            plan.dto,
-            plan.columns.len()
-        )));
+    let wanted = to_snake_case(input);
+    let mut found: Vec<(&ReadModel, String)> = Vec::new();
+    for read_model in read_models {
+        let by_name = to_snake_case(&read_model.op_name) == wanted;
+        match &read_model.lowered {
+            Ok(plan) => {
+                if let Some((_, field)) = plan
+                    .members
+                    .iter()
+                    .find(|(m, _)| to_snake_case(m) == wanted)
+                {
+                    found.push((read_model, field.clone()));
+                } else if by_name {
+                    let [(_, field)] = plan.members.as_slice() else {
+                        return Err(refuse(
+                            &read_model.label,
+                            &format!(
+                                "its DTO has {} members and none is named `{input}` — a decision \
+                                 input takes one scalar member (#987: or name a member after \
+                                 the input)",
+                                plan.members.len()
+                            ),
+                        ));
+                    };
+                    found.push((read_model, field.clone()));
+                }
+            }
+            // A read model that cannot supply is refused only when it is
+            // named after the input (the #980 rule); a non-lowering one
+            // fails the run in the checked-SQL validation pass anyway.
+            Err(why) if by_name => return Err(refuse(&read_model.label, why)),
+            Err(_) => {}
+        }
+    }
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.pop()),
+        _ => Err(format!(
+            "op `{op}` invokes `{service}`: its input `{input}` is supplied by several checked \
+             SQL read models ({}) — keep one (#987)",
+            found
+                .iter()
+                .map(|(r, _)| format!("`{}`", r.label))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// Build the provider for a read model: every parameter binds to an entity
+/// field by name.
+fn read_model_provider(
+    op: &str,
+    service: &str,
+    input: &str,
+    entity: &str,
+    read_model: &ReadModel,
+    fields: &HashMap<String, FieldInfo>,
+    casing: DtoKeyCasing,
+) -> Result<InputProvider, String> {
+    let Ok(plan) = &read_model.lowered else {
+        unreachable!("read_model_for only returns lowered read models");
     };
     let mut args = Vec::new();
-    for (authored, lowered) in repo_op.params.iter().zip(&finder.params) {
-        let Some(field) = field_for(fields, &authored.name) else {
-            return Err(refuse(format!(
-                "its parameter `{}` matches no field of `{entity}` — read-model parameters \
-                 bind to entity fields by name",
-                authored.name
-            )));
+    for (param, ty) in &plan.params {
+        let Some(field) = field_for(fields, param) else {
+            return Err(format!(
+                "op `{op}` invokes `{service}`: its input `{input}` binds to the checked SQL read \
+                 model `{}`, but its parameter `{param}` matches no field of `{entity}` — \
+                 read-model parameters bind to entity fields by name (#980)",
+                read_model.label
+            ));
         };
         args.push((
-            authored.name.clone(),
+            param.clone(),
             dto_wire_key(&field.rust_name, casing),
-            lowered.rust_type.clone(),
+            ty.clone(),
         ));
     }
-    Ok(Some(InputProvider {
+    Ok(InputProvider {
         input: input.to_string(),
-        function: label,
-        fn_name: finder.method_name.clone(),
+        function: read_model.label.clone(),
+        fn_name: plan.method_name.clone(),
         args,
-        sql_member: Some(column.field.clone()),
-    }))
+        sql_members: Vec::new(),
+    })
 }
 
 fn field_for<'a>(fields: &'a HashMap<String, FieldInfo>, name: &str) -> Option<&'a FieldInfo> {
@@ -265,8 +384,69 @@ fn field_for<'a>(fields: &'a HashMap<String, FieldInfo>, name: &str) -> Option<&
         .or_else(|| fields.get(&to_snake_case(name)))
 }
 
+/// `(decision, output)` of every value a decision service produces: a
+/// compound decision's members, else the decision's own value (named by its
+/// output, or the decision when the output is anonymous).
+fn service_output_names(
+    dmn: &phero_ir::dmn::DmnModel,
+    service: &phero_ir::dmn::DecisionService,
+) -> Vec<(String, Vec<String>)> {
+    service
+        .outputs
+        .iter()
+        .map(|decision_name| {
+            let decision = dmn.decisions.iter().find(|d| &d.name == decision_name);
+            let names: Vec<String> = match decision {
+                Some(d) if d.outputs.len() > 1 => {
+                    d.outputs.iter().map(|o| o.name.clone()).collect()
+                }
+                // An unnamed `output T;` compiles to an empty name: the
+                // value is the decision's own.
+                Some(d) => vec![
+                    d.outputs
+                        .first()
+                        .map(|o| o.name.clone())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| decision_name.clone()),
+                ],
+                None => vec![decision_name.clone()],
+            };
+            (decision_name.clone(), names)
+        })
+        .collect()
+}
+
+/// An output an earlier call of the same op produced (issue #987).
+struct Produced {
+    call: usize,
+    decision: String,
+    output: String,
+    /// A single output also answers to its decision's name.
+    single: bool,
+}
+
+impl Produced {
+    fn answers(&self, input: &str) -> bool {
+        let wanted = to_snake_case(input);
+        to_snake_case(&self.output) == wanted
+            || (self.single && to_snake_case(&self.decision) == wanted)
+    }
+}
+
 /// Resolve an op's `decision_refs` against the stored models and the bound
 /// entity's fields. Empty when the op invokes nothing.
+///
+/// The calls evaluate in declaration order, and a later call sees what the
+/// earlier ones decided (issue #987): a DMN input binds, in order, to
+/// - an entity field of the same name (a field an earlier call decided
+///   carries the decided value);
+/// - an output of an earlier call of the op;
+/// - a single-row checked SQL read model of the entity's repository, by a
+///   DTO member named after the input or (#980) by the read model's name;
+/// - a hand-owned Rune function of the domain.
+///
+/// A read model runs once per evaluation, however many inputs and calls it
+/// feeds.
 pub(crate) fn decision_calls_for(
     op: &DddServiceOperation,
     model: &DddModelGraph,
@@ -276,8 +456,13 @@ pub(crate) fn decision_calls_for(
     casing: DtoKeyCasing,
     output_members: &[String],
 ) -> Result<Vec<DecisionCall>, String> {
-    let mut calls = Vec::new();
+    let mut calls: Vec<DecisionCall> = Vec::new();
+    let mut produced: Vec<Produced> = Vec::new();
+    // `(call index, provider index)` of every planned read model, by label.
+    let mut planned_reads: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut models_cache: Option<Vec<ReadModel>> = None;
     for reference in &op.decision_refs {
+        let index = calls.len();
         let service_name = &reference.service;
         let Some(key) = reference.contract.as_deref() else {
             return Err(format!(
@@ -306,19 +491,65 @@ pub(crate) fn decision_calls_for(
             ));
         };
         let mut inputs = Vec::new();
-        let mut providers = Vec::new();
+        let mut providers: Vec<InputProvider> = Vec::new();
         for input in &service.inputs {
             if let Some(field) = field_for(fields, input) {
                 inputs.push((input.clone(), dto_wire_key(&field.rust_name, casing)));
                 continue;
             }
-            // A checked SQL read model of the same name (issue #980) wins
-            // over a manual function: it is model-only and schema-checked.
-            if let Some(provider) =
-                sql_provider_for(&op.name, service_name, input, entity, model, fields, casing)?
+            // An earlier call's output (issue #987): its value rides the
+            // decision context under the output's own name.
+            if let Some(source) = produced.iter().rev().find(|p| p.answers(input)) {
+                let call: &mut DecisionCall = &mut calls[source.call];
+                let export = (
+                    source.decision.clone(),
+                    source.output.clone(),
+                    input.clone(),
+                );
+                if !call.exports.contains(&export) {
+                    call.exports.push(export);
+                }
+                inputs.push((input.clone(), input.clone()));
+                continue;
+            }
+            // A checked SQL read model (issues #980, #987) wins over a
+            // manual function: it is model-only and schema-checked.
+            let read_models = models_cache.get_or_insert_with(|| read_models(model, entity));
+            if let Some((read_model, member)) =
+                read_model_for(&op.name, service_name, input, read_models)?
             {
                 inputs.push((input.clone(), input.clone()));
-                providers.push(provider);
+                let pair = (member, input.clone());
+                match planned_reads.get(&read_model.label).copied() {
+                    // Already read by an earlier call: add the member there,
+                    // so the statement runs once.
+                    Some((call, slot)) if call < index => {
+                        let members = &mut calls[call].providers[slot].sql_members;
+                        if !members.contains(&pair) {
+                            members.push(pair);
+                        }
+                    }
+                    Some((_, slot)) => {
+                        let members: &mut Vec<(String, String)> = &mut providers[slot].sql_members;
+                        if !members.contains(&pair) {
+                            members.push(pair);
+                        }
+                    }
+                    None => {
+                        let mut provider = read_model_provider(
+                            &op.name,
+                            service_name,
+                            input,
+                            entity,
+                            read_model,
+                            fields,
+                            casing,
+                        )?;
+                        provider.sql_members.push(pair);
+                        planned_reads.insert(read_model.label.clone(), (index, providers.len()));
+                        providers.push(provider);
+                    }
+                }
                 continue;
             }
             match provider_for(
@@ -339,39 +570,30 @@ pub(crate) fn decision_calls_for(
                 None => {
                     return Err(format!(
                         "op `{}` invokes `{service_name}` (`{key}`): its input `{input}` matches \
-                         no field of `{entity}`, no checked SQL read model of its repository \
-                         and no manual function of its domain — DMN inputs bind to entity \
-                         fields, to a single-row checked SQL read model (#980), or to a \
-                         hand-owned Rune function, by name (#671)",
+                         no field of `{entity}`, no output of an earlier `invokes` entry, no \
+                         checked SQL read model of its repository and no manual function of its \
+                         domain — DMN inputs bind to entity fields, to an earlier decision's \
+                         output (#987), to a single-row checked SQL read model (#980, #987), or \
+                         to a hand-owned Rune function, by name (#671)",
                         op.name
                     ));
                 }
             }
         }
         let mut outputs = Vec::new();
-        for decision_name in &service.outputs {
-            let decision = dmn.decisions.iter().find(|d| &d.name == decision_name);
-            let names: Vec<String> = match decision {
-                Some(d) if d.outputs.len() > 1 => {
-                    d.outputs.iter().map(|o| o.name.clone()).collect()
-                }
-                // An unnamed `output T;` compiles to an empty name: the
-                // value is the decision's own.
-                Some(d) => vec![
-                    d.outputs
-                        .first()
-                        .map(|o| o.name.clone())
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| decision_name.clone()),
-                ],
-                None => vec![decision_name.clone()],
-            };
+        for (decision_name, names) in service_output_names(&dmn, service) {
             let single = names.len() == 1;
             for output in names {
+                produced.push(Produced {
+                    call: index,
+                    decision: decision_name.clone(),
+                    output: output.clone(),
+                    single,
+                });
                 // A single output may bind the decision's own name; a
                 // compound decision's members bind their own names only.
                 let field = field_for(fields, &output)
-                    .or_else(|| single.then(|| field_for(fields, decision_name)).flatten());
+                    .or_else(|| single.then(|| field_for(fields, &decision_name)).flatten());
                 if let Some(field) = field {
                     outputs.push((
                         decision_name.clone(),
@@ -388,7 +610,7 @@ pub(crate) fn decision_calls_for(
                         .find(|m| to_snake_case(m) == to_snake_case(name))
                 };
                 if let Some(member) =
-                    member(&output).or_else(|| single.then(|| member(decision_name)).flatten())
+                    member(&output).or_else(|| single.then(|| member(&decision_name)).flatten())
                 {
                     outputs.push((
                         decision_name.clone(),
@@ -398,14 +620,6 @@ pub(crate) fn decision_calls_for(
                 }
             }
         }
-        if outputs.is_empty() {
-            return Err(format!(
-                "op `{}` invokes `{service_name}` (`{key}`): none of its outputs ({}) matches a \
-                 field of `{entity}`, so its result would be discarded (#671)",
-                op.name,
-                service.outputs.join(", ")
-            ));
-        }
         calls.push(DecisionCall {
             key: key.to_string(),
             service: service_name.clone(),
@@ -413,7 +627,35 @@ pub(crate) fn decision_calls_for(
             outputs,
             sole_decision: service.outputs.len() == 1,
             providers,
+            exports: Vec::new(),
+            output_names: service.outputs.clone(),
         });
+    }
+    // A decided field must win for the later calls (issue #987): every call
+    // but the last lays its field-bound outputs into the decision context.
+    let last = calls.len().saturating_sub(1);
+    for call in calls.iter_mut().take(last) {
+        let mut exports: Vec<(String, String, String)> = call.outputs.clone();
+        for export in call.exports.drain(..) {
+            if !exports.contains(&export) {
+                exports.push(export);
+            }
+        }
+        call.exports = exports;
+    }
+    // A result nothing reads is a discarded result: an error.
+    for call in &calls {
+        if call.outputs.is_empty() && call.exports.is_empty() {
+            return Err(format!(
+                "op `{}` invokes `{}` (`{}`): none of its outputs ({}) matches a field of \
+                 `{entity}` or an input of a later `invokes` entry, so its result would be \
+                 discarded (#671)",
+                op.name,
+                call.service,
+                call.key,
+                call.output_names.join(", ")
+            ));
+        }
     }
     Ok(calls)
 }
@@ -508,7 +750,7 @@ pub(crate) fn render_decision_block(domain: &str, table: &str, calls: &[Decision
     ));
     for call in calls {
         for provider in &call.providers {
-            block.push_str(&if provider.sql_member.is_some() {
+            block.push_str(&if !provider.sql_members.is_empty() {
                 render_sql_provider(domain, table, provider)
             } else {
                 render_provider(domain, provider)
@@ -526,9 +768,17 @@ pub(crate) fn render_decision_block(domain: &str, table: &str, calls: &[Decision
             .map(|(decision, output, wire)| format!("({decision:?}, {output:?}, {wire:?})"))
             .collect::<Vec<_>>()
             .join(", ");
+        // A call whose outputs later calls read binds the evaluation and lays
+        // them into the context (issue #987); any other call keeps the
+        // statement form.
+        let bind = if call.exports.is_empty() {
+            ""
+        } else {
+            "let evaluated = "
+        };
         block.push_str(&format!(
             concat!(
-                "        crate::domain::{domain}::decisions::apply(\n",
+                "        {bind}crate::domain::{domain}::decisions::apply(\n",
                 "            &mut value,\n",
                 "            &decision_context,\n",
                 "            {key:?},\n",
@@ -545,6 +795,7 @@ pub(crate) fn render_decision_block(domain: &str, table: &str, calls: &[Decision
                 "            correlation_id: Some(correlation_id),\n",
                 "        }})?;\n",
             ),
+            bind = bind,
             domain = domain,
             key = call.key,
             service = call.service,
@@ -552,6 +803,24 @@ pub(crate) fn render_decision_block(domain: &str, table: &str, calls: &[Decision
             outputs = outputs,
             sole = call.sole_decision,
         ));
+        if !call.exports.is_empty() {
+            let exports = call
+                .exports
+                .iter()
+                .map(|(decision, output, key)| format!("({decision:?}, {output:?}, {key:?})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            block.push_str(&format!(
+                concat!(
+                    "        // Later `invokes` entries see what `{service}` decided (issue #987).\n",
+                    "        crate::domain::{domain}::decisions::export(&mut decision_context, &evaluated, &[{exports}], {sole});\n",
+                ),
+                service = call.service,
+                domain = domain,
+                exports = exports,
+                sole = call.sole_decision,
+            ));
+        }
     }
     block.push_str("    }\n");
     block
@@ -566,7 +835,6 @@ pub(crate) fn render_decision_block(domain: &str, table: &str, calls: &[Decision
 /// joins the context under the DMN input's name (`null` for no row). A
 /// failure is a 422 naming the read model.
 fn render_sql_provider(domain: &str, table: &str, provider: &InputProvider) -> String {
-    let member = provider.sql_member.as_deref().unwrap_or_default();
     let fail = |what: &str| {
         format!(
             concat!(
@@ -583,10 +851,15 @@ fn render_sql_provider(domain: &str, table: &str, provider: &InputProvider) -> S
     };
     let mut out = format!(
         concat!(
-            "        // `{input}`: supplied by the checked SQL read model `{function}` (issue #980).\n",
+            "        // {inputs}: supplied by the checked SQL read model `{function}` (issue #980).\n",
             "        {{\n",
         ),
-        input = provider.input,
+        inputs = provider
+            .sql_members
+            .iter()
+            .map(|(_, input)| format!("`{input}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
         function = provider.function,
     );
     let mut args = Vec::new();
@@ -616,17 +889,29 @@ fn render_sql_provider(domain: &str, table: &str, provider: &InputProvider) -> S
         fail(&format!("read model `{}`", provider.function)),
         fn_name = provider.fn_name,
     ));
-    out.push_str(&format!(
-        concat!(
-            "            let supplied = row.map(|row| row.{member});\n",
-            "            if let Some(context) = decision_context.as_object_mut() {{\n",
-            "                context.insert({input:?}.to_string(), serde_json::to_value(supplied).unwrap_or_default());\n",
-            "            }}\n",
-            "        }}\n",
-        ),
-        member = member,
-        input = provider.input,
-    ));
+    if let [(member, input)] = provider.sql_members.as_slice() {
+        out.push_str(&format!(
+            concat!(
+                "            let supplied = row.map(|row| row.{member});\n",
+                "            if let Some(context) = decision_context.as_object_mut() {{\n",
+                "                context.insert({input:?}.to_string(), serde_json::to_value(supplied).unwrap_or_default());\n",
+                "            }}\n",
+                "        }}\n",
+            ),
+            member = member,
+            input = input,
+        ));
+        return out;
+    }
+    // One statement feeding several inputs (issue #987): no row leaves every
+    // member null.
+    out.push_str("            if let Some(context) = decision_context.as_object_mut() {\n");
+    for (member, input) in &provider.sql_members {
+        out.push_str(&format!(
+            "                context.insert({input:?}.to_string(), serde_json::to_value(row.as_ref().map(|row| row.{member}.clone())).unwrap_or_default());\n",
+        ));
+    }
+    out.push_str("            }\n        }\n");
     out
 }
 
@@ -804,7 +1089,11 @@ mod tests {
         serde_json::json!({
             "formatVersion": phero_ir::dmn::DMN_MODEL_FORMAT_VERSION,
             "name": "Pricing",
-            "inputs": [{ "name": "cents", "typeRef": prim("int") }],
+            "inputs": [
+                { "name": "cents", "typeRef": prim("int") },
+                { "name": "discount", "typeRef": prim("int") },
+                { "name": "Flag", "typeRef": prim("boolean") }
+            ],
             "decisions": [
                 {
                     "name": "Tier",
@@ -813,11 +1102,13 @@ mod tests {
                         { "name": "discount", "typeRef": prim("int") }
                     ]
                 },
-                { "name": "Flag", "outputs": [{ "name": "Flag", "typeRef": prim("boolean") }] }
+                { "name": "Flag", "outputs": [{ "name": "Flag", "typeRef": prim("boolean") }] },
+                { "name": "Grade", "outputs": [{ "name": "grade", "typeRef": prim("string") }] }
             ],
             "services": [
                 { "name": "PriceTier", "inputs": ["cents"], "outputs": ["Tier"] },
-                { "name": "Both", "inputs": ["cents"], "outputs": ["Tier", "Flag"] }
+                { "name": "Both", "inputs": ["cents"], "outputs": ["Tier", "Flag"] },
+                { "name": "GradeIt", "inputs": ["discount", "Flag"], "outputs": ["Grade"] }
             ]
         })
         .to_string()
@@ -918,6 +1209,8 @@ mod tests {
                 ],
                 sole_decision: true,
                 providers: Vec::new(),
+                output_names: vec!["Tier".to_string()],
+                ..Default::default()
             }]
         );
     }
@@ -1041,7 +1334,7 @@ mod tests {
                 function: "cents".into(),
                 fn_name: "cents".into(),
                 args: vec![("worker_id".into(), "workerId".into(), "String".into())],
-                sql_member: None,
+                sql_members: Vec::new(),
             }]
         );
         let block = render_decision_block("shop", "order", &calls);
@@ -1102,6 +1395,7 @@ mod tests {
                 outputs: vec![("Tier".into(), "tier".into(), "tier".into())],
                 sole_decision: true,
                 providers: Vec::new(),
+                ..Default::default()
             }],
         );
         assert!(block.contains("crate::domain::shop::decisions::apply("));
@@ -1110,5 +1404,141 @@ mod tests {
         assert!(block.contains("&[(\"Tier\", \"tier\", \"tier\")],"));
         assert!(block.contains("StatusCode::UNPROCESSABLE_ENTITY"));
         assert!(block.contains("serde_json::to_value(&response)"));
+    }
+
+    fn chain(services: &[&str]) -> DddServiceOperation {
+        bare_op(
+            services
+                .iter()
+                .map(|service| DddDecisionRef {
+                    service: (*service).to_string(),
+                    contract: Some("rules/pricing.dmn".to_string()),
+                    version: None,
+                })
+                .collect(),
+        )
+    }
+
+    /// Issue #987: a later `invokes` entry reads an earlier entry's output
+    /// that no field holds — through the decision context, under the
+    /// output's own name — and a single output answers to its decision's
+    /// name. The earlier entry exports its field-bound outputs too, so a
+    /// decided field wins for the later entries.
+    #[test]
+    fn a_later_invokes_reads_an_earlier_output() {
+        let calls = decision_calls_for(
+            &chain(&["Both", "GradeIt"]),
+            &graph(),
+            "Product",
+            &fields(&["cents", "tier", "grade"]),
+            &[],
+            DtoKeyCasing::Snake,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            calls[1].inputs,
+            vec![
+                ("discount".to_string(), "discount".to_string()),
+                ("Flag".to_string(), "Flag".to_string()),
+            ]
+        );
+        assert_eq!(
+            calls[0].exports,
+            vec![
+                ("Tier".into(), "tier".into(), "tier".into()),
+                ("Tier".into(), "discount".into(), "discount".into()),
+                ("Flag".into(), "Flag".into(), "Flag".into()),
+            ]
+        );
+        assert!(calls[1].exports.is_empty(), "the last call exports nothing");
+    }
+
+    /// Issue #987: an input that matches a field reads the field — which
+    /// carries an earlier entry's decided value, because the earlier entry
+    /// exports its field-bound outputs.
+    #[test]
+    fn a_field_input_reads_the_decided_value() {
+        let calls = decision_calls_for(
+            &chain(&["Both", "GradeIt"]),
+            &graph(),
+            "Product",
+            &fields(&["cents", "tier", "discount", "flag", "grade"]),
+            &[],
+            DtoKeyCasing::Snake,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            calls[1].inputs,
+            vec![
+                ("discount".to_string(), "discount".to_string()),
+                ("Flag".to_string(), "flag".to_string()),
+            ]
+        );
+        assert!(
+            calls[0]
+                .exports
+                .contains(&("Tier".into(), "discount".into(), "discount".into())),
+            "{:?}",
+            calls[0].exports
+        );
+    }
+
+    /// Issue #987: an entry whose outputs no field holds is not discarded
+    /// when a later entry reads them; with nothing reading them it still is.
+    #[test]
+    fn an_output_read_downstream_is_not_discarded() {
+        decision_calls_for(
+            &chain(&["PriceTier", "GradeIt"]),
+            &graph(),
+            "Product",
+            &fields(&["cents", "flag", "grade"]),
+            &[],
+            DtoKeyCasing::Snake,
+            &[],
+        )
+        .expect("PriceTier feeds GradeIt's discount");
+        let err = decision_calls_for(
+            &chain(&["PriceTier"]),
+            &graph(),
+            "Product",
+            &fields(&["cents"]),
+            &[],
+            DtoKeyCasing::Snake,
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.contains("would be discarded"), "{err}");
+    }
+
+    /// Issue #987: an exporting call binds its evaluation and lays it into
+    /// the context; the last call keeps the plain statement form.
+    #[test]
+    fn the_block_exports_between_calls() {
+        let calls = decision_calls_for(
+            &chain(&["Both", "GradeIt"]),
+            &graph(),
+            "Product",
+            &fields(&["cents", "tier", "grade"]),
+            &[],
+            DtoKeyCasing::Snake,
+            &[],
+        )
+        .unwrap();
+        let block = render_decision_block("shop", "product", &calls);
+        assert_eq!(block.matches("let evaluated = ").count(), 1, "{block}");
+        assert!(
+            block.contains(
+                "crate::domain::shop::decisions::export(&mut decision_context, &evaluated, \
+                 &[(\"Tier\", \"tier\", \"tier\"), (\"Tier\", \"discount\", \"discount\"), \
+                 (\"Flag\", \"Flag\", \"Flag\")], false);"
+            ),
+            "{block}"
+        );
+        let first = block.find("\"Both\"").unwrap();
+        let export = block.find("decisions::export(").unwrap();
+        let second = block.find("\"GradeIt\"").unwrap();
+        assert!(first < export && export < second, "{block}");
     }
 }
