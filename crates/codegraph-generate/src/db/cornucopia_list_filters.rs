@@ -50,6 +50,25 @@ pub(crate) fn filter_value_kind(rust_type: &str) -> &'static str {
     }
 }
 
+/// The range operators of `filter[x][op]` (issue #1001), with their SQL
+/// comparison, in parameter order.
+pub(crate) const RANGE_OPERATORS: [(&str, &str); 4] =
+    [("gte", ">="), ("lte", "<="), ("gt", ">"), ("lt", "<")];
+
+/// Whether a filter of value `kind` takes range operators: numbers, decimals,
+/// dates and datetimes. uuid, bool and text are equality-only.
+pub(crate) fn is_orderable_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "i32" | "i64" | "f32" | "f64" | "decimal" | "date" | "datetime"
+    )
+}
+
+/// The `filters` map key the handler sends for `filter[{field}][{op}]`.
+pub(crate) fn range_filter_key(field: &str, op: &str) -> String {
+    format!("{field}[{op}]")
+}
+
 /// Postgres cast target for a filter value of `rust_type` ("" = plain text).
 pub(crate) fn filter_value_cast(rust_type: &str) -> &'static str {
     match filter_value_kind(rust_type) {
@@ -113,6 +132,23 @@ pub(crate) fn list_filter_params(tree: &EntityTree) -> Vec<ListFilterParam> {
             filter_key: ff.field_name.clone(),
             param,
         });
+        // Range operators (issue #1001): `filter[x][gte]=v` reaches the
+        // repository as the key `x[gte]`, one more nullable parameter each.
+        if is_orderable_kind(filter_value_kind(&ff.rust_type)) {
+            let cast = filter_value_cast(&ff.rust_type);
+            for (op, sql_op) in RANGE_OPERATORS {
+                let param = format!("{}__{op}", param_name(&ff.field_name));
+                let value = value_expr(&param, cast);
+                out.push(ListFilterParam {
+                    predicate: format!(
+                        "(:{param}::text IS NULL OR \"{col}\" {sql_op} {value})",
+                        col = ff.pg_column_name
+                    ),
+                    filter_key: range_filter_key(&ff.field_name, op),
+                    param,
+                });
+            }
+        }
     }
 
     // The handler scopes a child-role list by inserting `filters[parent_ref]`.
@@ -145,6 +181,11 @@ pub(crate) fn list_filter_params(tree: &EntityTree) -> Vec<ListFilterParam> {
             continue;
         }
         let param = param_name(&nf.filter_key);
+        assert!(
+            out.iter().all(|p| p.param != param),
+            "nested filter `{}` collides with parameter `{param}`",
+            nf.filter_key
+        );
         let value = value_expr(&param, filter_value_cast(&nf.rust_type));
         let exists = match nf.intermediate_join {
             Some(ref ij) => format!(

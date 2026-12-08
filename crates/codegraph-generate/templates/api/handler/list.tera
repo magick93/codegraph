@@ -26,10 +26,18 @@ pub struct ListParams {
     #[serde(default)]
     pub q: Option<String>,
 {% endif %}
-    /// JSON:API field filters, e.g. `?filter[worker_id]=value`.
+    /// JSON:API field filters, e.g. `?filter[worker_id]=value`. Numeric,
+    /// decimal, date and datetime fields also take range operators:
+    /// `?filter[x][gte]=v` (`gte`, `lte`, `gt`, `lt`).
     #[serde(default)]
     #[param(ignore)]
-    pub filter: std::collections::HashMap<String, String>,
+    pub filter: std::collections::HashMap<String, crate::qs_query::FilterParam>,
+    /// JSON:API sparse fieldset, e.g. `?fields[{{ module_name }}]=a,b`: only
+    /// these members (and `id`) come back, and child collections not named
+    /// are not read (issue #1002).
+    #[serde(default)]
+    #[param(ignore)]
+    pub fields: std::collections::HashMap<String, String>,
 {% if has_include %}
 {{ include_doc | default(value="") }}
     /// Comma-separated relationship paths, max depth 3.
@@ -57,6 +65,14 @@ const ALLOWED_FILTER_KEYS: &[&str] = &[
 {% for nf in nested_filter_fields %}
     "{{ nf.filter_key }}",
 {% endfor %}
+];
+
+/// Filter keys that take range operators (`?filter[x][gte]=v`, issue #1001):
+/// the numeric, decimal, date and datetime direct fields.
+const ORDERABLE_FILTER_KEYS: &[&str] = &[
+{%- for c in filter_value_checks %}{% if c.orderable %}
+    "{{ c.key }}",
+{%- endif %}{% endfor %}
 ];
 {%- if filter_value_checks %}
 /// Whether a filter value fails its key's type (issue #999): such a request
@@ -96,10 +112,14 @@ const ALLOWED_INCLUDE_KEYS: &[&str] = &[
     params(
         ("{{ parent_param_name }}" = Uuid, Path, description = "{{ parent_entity }} ID"),
         ListParams,
+        ("fields[{{ module_name }}]" = Option<String>, Query, description = "Sparse fieldset: comma-separated {{ entity_name }} members to return (`id` is always returned). Child collections not named are not loaded."),
     ),
 {% else %}
     path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}",
-    params(ListParams),
+    params(
+        ListParams,
+        ("fields[{{ module_name }}]" = Option<String>, Query, description = "Sparse fieldset: comma-separated {{ entity_name }} members to return (`id` is always returned). Child collections not named are not loaded."),
+    ),
 {% endif %}
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_list",
@@ -116,6 +136,19 @@ pub async fn list(
     crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ListParams>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers);{{ include_deleted_guard_block }}
+    // JSON:API sparse fieldset (issue #1002): validate `?fields[type]=`
+    // against the response's members; children it leaves out are not read.
+    let sparse_fields = sparse_fieldset(&params.fields).map_err(|msg| {
+        AppError::bad_request(msg).with_correlation_id(correlation_id)
+    })?;
+    let hydrate_children: Option<std::collections::HashSet<String>> =
+        sparse_fields.as_ref().map(|set| {
+            {{ entity_name }}Response::CHILD_FIELDS
+                .iter()
+                .filter(|(member, _)| set.contains(*member))
+                .map(|(_, field)| field.to_string())
+                .collect()
+        });
 {% if ux_sort_fields %}
     // Validate ?sort=/?order= against the entity's sortable-field
     // allow-list (issue #306). No params ⇒ the repository's default
@@ -161,6 +194,7 @@ pub async fn list(
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to search {{ entity_name }}")
                         .with_correlation_id(correlation_id)
                 })?;
+            let results = sparse_data(&results, sparse_fields.as_ref());
             return Ok(Json(serde_json::json!({
                 "data": results,
                 "total": total,
@@ -173,18 +207,42 @@ pub async fn list(
 {% endif %}
     // Validate filter keys and build typed filter map.
     let mut filters = std::collections::HashMap::new();
-    for (key, value) in &params.filter {
+    for (key, param) in &params.filter {
         if !ALLOWED_FILTER_KEYS.contains(&key.as_str()) {
             return Err(AppError::bad_request(format!("Unknown filter key: {key}"))
                 .with_correlation_id(correlation_id));
         }
+        let entries: Vec<(String, &String)> = match param {
+            crate::qs_query::FilterParam::Eq(value) => vec![(key.clone(), value)],
+            crate::qs_query::FilterParam::Ops(ops) => {
+                if !ORDERABLE_FILTER_KEYS.contains(&key.as_str()) {
+                    return Err(AppError::bad_request(format!(
+                        "Filter '{key}' does not support range operators"
+                    ))
+                    .with_correlation_id(correlation_id));
+                }
+                let mut entries = Vec::with_capacity(ops.len());
+                for (op, value) in ops {
+                    if !matches!(op.as_str(), "gte" | "lte" | "gt" | "lt") {
+                        return Err(AppError::bad_request(format!(
+                            "Unknown filter operator '{op}' for '{key}'. Valid operators: gte, lte, gt, lt"
+                        ))
+                        .with_correlation_id(correlation_id));
+                    }
+                    entries.push((format!("{key}[{op}]"), value));
+                }
+                entries
+            }
+        };
+        for (filter_key, value) in entries {
 {%- if filter_value_checks %}
-        if invalid_filter_value(key, value) {
-            return Err(AppError::bad_request(format!("Invalid value for filter '{key}'"))
-                .with_correlation_id(correlation_id));
-        }
+            if invalid_filter_value(key, value) {
+                return Err(AppError::bad_request(format!("Invalid value for filter '{key}'"))
+                    .with_correlation_id(correlation_id));
+            }
 {%- endif %}
-        filters.insert(key.clone(), value.clone());
+            filters.insert(filter_key, value.clone());
+        }
     }
 {% if status_field %}
     if let Some(ref status) = params.status {
@@ -195,7 +253,7 @@ pub async fn list(
     // Scope results to the parent entity
     filters.insert("{{ parent_ref }}".to_string(), parent_id.to_string());
 {% endif %}
-    let (results, total) = state.{{ domain }}_{{ module_name }}_queries.list_filtered(params.page, params.page_size, &filters{% if is_auditable %}, params.include_deleted.unwrap_or(false){% endif %}{% if ux_sort_fields %}, ux_sort{% endif %}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+    let (results, total) = state.{{ domain }}_{{ module_name }}_queries.list_filtered_sparse(params.page, params.page_size, &filters{% if is_auditable %}, params.include_deleted.unwrap_or(false){% endif %}{% if ux_sort_fields %}, ux_sort{% endif %}, hydrate_children.as_ref(), api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
         .map_err(|e: {{ domain | pascal_case }}Error| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to list {{ entity_name }}")
                         .with_correlation_id(correlation_id)
@@ -216,6 +274,7 @@ pub async fn list(
         }
     }
 {{ include_list_block | default(value="") }}
+    let results = sparse_data(&results, sparse_fields.as_ref());
     Ok(Json(serde_json::json!({
         "data": results,
         "total": total,
@@ -225,6 +284,7 @@ pub async fn list(
         "meta": { "correlation_id": correlation_id.to_string() }
     })))
 {% else %}
+    let results = sparse_data(&results, sparse_fields.as_ref());
     Ok(Json(serde_json::json!({
         "data": results,
         "total": total,
@@ -233,5 +293,47 @@ pub async fn list(
         "meta": { "correlation_id": correlation_id.to_string() }
     })))
 {% endif %}
+}
+
+/// Parse `?fields[{{ module_name }}]=a,b` (issue #1002): `None` when absent;
+/// an unknown type or member is an error message for a 400.
+fn sparse_fieldset(
+    fields: &std::collections::HashMap<String, String>,
+) -> Result<Option<std::collections::HashSet<String>>, String> {
+    let mut out = None;
+    for (ty, members) in fields {
+        if ty != "{{ module_name }}" {
+            return Err(format!("Unknown fieldset type: {ty}. Valid types: {{ module_name }}"));
+        }
+        let mut set = std::collections::HashSet::new();
+        for member in members.split(',').map(str::trim).filter(|m| !m.is_empty()) {
+            if !{{ entity_name }}Response::FIELD_NAMES.contains(&member) {
+                return Err(format!(
+                    "Unknown field '{member}' for {{ module_name }}. Valid fields: {}",
+                    {{ entity_name }}Response::FIELD_NAMES.join(", ")
+                ));
+            }
+            set.insert(member.to_string());
+        }
+        out = Some(set);
+    }
+    Ok(out)
+}
+
+/// The list's `data`: every row as is, or (with a sparse fieldset) only the
+/// requested members and `id`.
+fn sparse_data(
+    results: &[{{ entity_name }}Response],
+    fields: Option<&std::collections::HashSet<String>>,
+) -> serde_json::Value {
+    let mut data = serde_json::to_value(results).unwrap_or_default();
+    if let (Some(fields), serde_json::Value::Array(rows)) = (fields, &mut data) {
+        for row in rows {
+            if let serde_json::Value::Object(map) = row {
+                map.retain(|k, _| k == "id" || fields.contains(k));
+            }
+        }
+    }
+    data
 }
 {% endif %}{% endif %}

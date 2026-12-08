@@ -832,6 +832,10 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
     }
     wln!(
         code,
+        "        children: Option<&std::collections::HashSet<String>>,"
+    );
+    wln!(
+        code,
         "    ) -> Result<(Vec<{entity_name}Response>, u64), Box<dyn std::error::Error + Send + Sync>> {{"
     );
     if ux_sort {
@@ -1464,7 +1468,8 @@ fn emit_list_page_loop_head(
         code,
         "{pad}let rows = {qmod}::list_{snake}{suffix}().bind(db{filter_binds}, &page_size_i, &offset).all().await.map_err(db_err)?;"
     );
-    emit_rows_prefetch(tree, code, "rows", pad);
+    // Issue #1002: the list's sparse fieldset gates each child read.
+    super::cornucopia_repo_hydrate::emit_rows_prefetch_gated(tree, code, "rows", pad, "children");
     wln!(code, "{pad}for row in rows {{");
 }
 

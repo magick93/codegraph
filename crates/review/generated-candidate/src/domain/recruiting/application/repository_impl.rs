@@ -127,6 +127,7 @@ impl ApplicationRepository<sea_orm::DatabaseTransaction> for ApplicationReposito
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<ApplicationResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut condition = sea_orm::Condition::all();
         if let Some(val) = filters.get("application_id") {
@@ -152,6 +153,7 @@ impl ApplicationRepository<sea_orm::DatabaseTransaction> for ApplicationReposito
 
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
+            let _ = children;
             results.push(ApplicationResponse {
                 id: row.id,
                 application_id: row.application_id,

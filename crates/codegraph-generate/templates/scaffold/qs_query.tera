@@ -46,3 +46,13 @@ where
         Ok(QsQuery(value))
     }
 }
+
+/// One `filter[key]` entry (issue #1001): `?filter[x]=v` is an equality,
+/// `?filter[x][gte]=v` (`gte`, `lte`, `gt`, `lt`) a range operator. The list
+/// handler flattens operators into the repository's filter map as `x[gte]`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+pub enum FilterParam {
+    Eq(String),
+    Ops(std::collections::HashMap<String, String>),
+}

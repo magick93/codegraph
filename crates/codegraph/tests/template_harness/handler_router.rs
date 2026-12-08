@@ -52,8 +52,8 @@ async fn candidate_handler() {
     );
     // list handler should reference ListParams in utoipa params
     assert!(
-        content.contains("params(ListParams)"),
-        "list handler should use params(ListParams)"
+        content.contains("params(\n        ListParams,"),
+        "list handler should use params(ListParams, …)"
     );
     // Handler should use AppError, not StatusCode errors
     assert!(

@@ -87,7 +87,10 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         include_deleted: bool,
 {% endif %}
 {% if ux_sort %}        sort: Option<(String, bool)>,
-{% endif %}    ) -> Result<(Vec<{{ entity_name }}Response>, u64), Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}        // Child collections to hydrate (`None` = all): the list's sparse
+        // fieldset, issue #1002.
+        children: Option<&std::collections::HashSet<String>>,
+    ) -> Result<(Vec<{{ entity_name }}Response>, u64), Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}
 {% if has_fts %}
 

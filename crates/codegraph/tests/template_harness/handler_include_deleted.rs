@@ -101,7 +101,7 @@ fts_rest_mode = "both"
 
     assert!(
         content.contains(
-            "list_filtered(params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false)"
+            "list_filtered_sparse(params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false)"
         ),
         "auditable LIST must forward the resolved toggle into list_filtered. Got:\n{content}"
     );

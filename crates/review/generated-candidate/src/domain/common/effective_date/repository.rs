@@ -69,6 +69,9 @@ pub trait EffectiveDateRepository<C>: Send + Sync {
 
         include_deleted: bool,
 
+        // Child collections to hydrate (`None` = all): the list's sparse
+        // fieldset, issue #1002.
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<EffectiveDateResponse>, u64), Box<dyn std::error::Error + Send + Sync>>;
 
 

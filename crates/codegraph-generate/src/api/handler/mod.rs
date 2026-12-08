@@ -61,6 +61,10 @@ pub struct MoxOpRoute {
 pub struct FilterValueCheck {
     pub key: String,
     pub kind: &'static str,
+    /// Whether the key takes range operators (`?filter[x][gte]=v`, issue
+    /// #1001): an orderable kind on a direct field (nested keys are
+    /// equality-only).
+    pub orderable: bool,
 }
 
 /// The typed checks for an entity's filter keys (text keys are skipped).
@@ -69,19 +73,21 @@ pub fn filter_value_checks(
     nested_filter_fields: &[NestedFilterFieldInfo],
 ) -> Vec<FilterValueCheck> {
     use crate::db::cornucopia_list_filters::filter_value_kind;
+    use crate::db::cornucopia_list_filters::is_orderable_kind;
     filter_fields
         .iter()
-        .map(|f| (f.field_name.as_str(), f.rust_type.as_str()))
+        .map(|f| (f.field_name.as_str(), f.rust_type.as_str(), true))
         .chain(
             nested_filter_fields
                 .iter()
-                .map(|n| (n.filter_key.as_str(), n.rust_type.as_str())),
+                .map(|n| (n.filter_key.as_str(), n.rust_type.as_str(), false)),
         )
-        .filter_map(|(key, ty)| {
+        .filter_map(|(key, ty, direct)| {
             let kind = filter_value_kind(ty);
             (kind != "text").then(|| FilterValueCheck {
                 key: key.to_string(),
                 kind,
+                orderable: direct && is_orderable_kind(kind),
             })
         })
         .collect()
@@ -1630,7 +1636,7 @@ mod ux_sort_handler_template_tests {
         assert!(out.contains("let ux_sort: Option<(String, bool)>"), "{out}");
         assert!(
             out.contains(
-                "list_filtered(params.page, params.page_size, &filters, ux_sort, api_key_info"
+                "list_filtered_sparse(params.page, params.page_size, &filters, ux_sort, hydrate_children.as_ref(), api_key_info"
             ),
             "{out}"
         );
@@ -1653,9 +1659,9 @@ mod ux_sort_handler_template_tests {
                 "flag-off handler must not contain {needle:?}:\n{out}"
             );
         }
-        // The pre-#306 call shape stays intact.
+        // The pre-#306 call shape stays intact (plus the #1002 sparse fieldset).
         assert!(
-            out.contains("list_filtered(params.page, params.page_size, &filters, api_key_info"),
+            out.contains("list_filtered_sparse(params.page, params.page_size, &filters, hydrate_children.as_ref(), api_key_info"),
             "{out}"
         );
     }
@@ -1712,6 +1718,56 @@ mod ux_sort_handler_template_tests {
                 !out.contains(needle),
                 "read-only handler must not emit {needle:?}:\n{out}"
             );
+        }
+    }
+
+    /// Issue #1001: orderable keys take `filter[x][gte|lte|gt|lt]`, which the
+    /// handler flattens into the repository filter map as `x[op]`; an
+    /// operator on any other key, an unknown operator, or an unparseable
+    /// operand is a 400.
+    #[test]
+    fn range_filters_are_validated_and_flattened() {
+        let mut ctx = base_ctx(Vec::new());
+        ctx["filter_fields"] = json!([{"field_name": "due_on"}, {"field_name": "owner_id"}]);
+        ctx["filter_value_checks"] = json!([
+            {"key": "due_on", "kind": "date", "orderable": true},
+            {"key": "owner_id", "kind": "uuid", "orderable": false},
+        ]);
+        let out = render(&ctx);
+        assert!(
+            out.contains("const ORDERABLE_FILTER_KEYS: &[&str] = &[\n    \"due_on\",\n];"),
+            "{out}"
+        );
+        for needle in [
+            "pub filter: std::collections::HashMap<String, crate::qs_query::FilterParam>,",
+            "if !ORDERABLE_FILTER_KEYS.contains(&key.as_str()) {",
+            "does not support range operators",
+            "matches!(op.as_str(), \"gte\" | \"lte\" | \"gt\" | \"lt\")",
+            "entries.push((format!(\"{key}[{op}]\"), value));",
+            "if invalid_filter_value(key, value) {",
+            "filters.insert(filter_key, value.clone());",
+        ] {
+            assert!(out.contains(needle), "missing {needle:?}:\n{out}");
+        }
+    }
+
+    /// Issue #1002: `?fields[task]=a,b` is validated against the response's
+    /// members, gates child hydration and strips the rows; absent, the
+    /// rows go out unchanged.
+    #[test]
+    fn sparse_fieldset_is_validated_gated_and_applied() {
+        let out = render(&base_ctx(Vec::new()));
+        for needle in [
+            "pub fields: std::collections::HashMap<String, String>,",
+            "(\"fields[task]\" = Option<String>, Query,",
+            "let sparse_fields = sparse_fieldset(&params.fields)",
+            "TaskResponse::CHILD_FIELDS",
+            "if ty != \"task\" {",
+            "if !TaskResponse::FIELD_NAMES.contains(&member) {",
+            "map.retain(|k, _| k == \"id\" || fields.contains(k));",
+            "let results = sparse_data(&results, sparse_fields.as_ref());",
+        ] {
+            assert!(out.contains(needle), "missing {needle:?}:\n{out}");
         }
     }
 }

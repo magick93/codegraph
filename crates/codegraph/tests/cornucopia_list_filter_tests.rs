@@ -17,8 +17,9 @@
 //!   nullable parameters and that the adapter filters nothing in memory.
 //! * `filtered_pages_partition_the_filtered_set` (`#[ignore]`, Postgres):
 //!   applies the emitted DDL, seeds 3 workers × 25 shifts, and asserts for
-//!   every filter combination that `count` is the true filtered count and
-//!   that pages 0..n of 10 partition exactly the filtered rows:
+//!   every filter combination (equality × date / integer range windows,
+//!   issue #1001) that `count` is the true filtered count and that pages
+//!   0..n of 10 partition exactly the filtered rows:
 //!
 //! ```bash
 //! cargo test -p codegraph --test cornucopia_list_filter_tests -- --ignored --nocapture
@@ -42,8 +43,12 @@ class WorkerType {
     String name
 }
 
+type Date wraps String { format "date" }
+
 class ShiftType {
     String status
+    Date day
+    Long minutes
     refers WorkerType [1..1] worker
     contains ShiftBreakType[0..*] breaks
 }
@@ -64,7 +69,7 @@ postgres_schema = "roster"
 
 [domains.roster.entity_config.ShiftType]
 role = "root"
-filter_fields = ["status", "worker_id"]
+filter_fields = ["status", "worker_id", "day", "minutes"]
 
 [domains.roster.entity_config.WorkerType]
 role = "root"
@@ -178,7 +183,24 @@ fn adapter_method(adapter: &str, method: &str) -> String {
     rest[..end].to_string()
 }
 
-const FILTER_PARAMS: [&str; 3] = ["f_status", "f_worker_id", "f_breaks__cover_id"];
+/// Every list/count filter parameter, in placeholder order: equality per
+/// filter field, `__gte/__lte/__gt/__lt` after each orderable one (issue
+/// #1001), then the nested child filter.
+const FILTER_PARAMS: [&str; 13] = [
+    "f_day",
+    "f_day__gte",
+    "f_day__lte",
+    "f_day__gt",
+    "f_day__lt",
+    "f_minutes",
+    "f_minutes__gte",
+    "f_minutes__lte",
+    "f_minutes__gt",
+    "f_minutes__lt",
+    "f_status",
+    "f_worker_id",
+    "f_breaks__cover_id",
+];
 
 /// The text of the `--! {name} ...` statement: its annotation line and body.
 fn statement<'a>(sql: &'a str, name: &str) -> &'a str {
@@ -216,6 +238,13 @@ async fn list_and_count_carry_every_filter() {
             list.contains("EXISTS (SELECT 1 FROM \"roster\".\"shift_breaks\" _c"),
             "the nested filter is an EXISTS on the child table:\n{list}"
         );
+        assert!(
+            list.contains("(:f_day__gte::text IS NULL OR \"day\" >= :f_day__gte::text::date)")
+                && list.contains(
+                    "(:f_minutes__lt::text IS NULL OR \"minutes\" < :f_minutes__lt::text::int8)"
+                ),
+            "orderable filters take range operators (issue #1001):\n{list}"
+        );
     }
     assert!(
         !sql.contains("--! filter_"),
@@ -227,7 +256,7 @@ async fn list_and_count_carry_every_filter() {
         "domain/roster/shift/cornucopia_repository_impl.rs",
     ));
     let list = adapter_method(&adapter, "list");
-    let binds = "&f_status, &f_worker_id, &f_breaks__cover_id";
+    let binds = FILTER_PARAMS.map(|p| format!("&{p}")).join(", ");
     assert!(
         list.contains(&format!("count_shift().bind(db, {binds})")),
         "the count binds every filter:\n{list}"
@@ -237,6 +266,10 @@ async fn list_and_count_carry_every_filter() {
             "list_shift().bind(db, {binds}, &page_size_i, &offset)"
         )),
         "the list binds every filter, then page_size and offset:\n{list}"
+    );
+    assert!(
+        list.contains("let f_day__gte: Option<String> = filters.get(\"day[gte]\").cloned();"),
+        "a range operator reaches the adapter as `field[op]`:\n{list}"
     );
     assert!(
         list.contains("page.saturating_mul(page_size)"),
@@ -349,24 +382,49 @@ struct Shift {
     id: Uuid,
     status: &'static str,
     worker: Uuid,
+    /// ISO `YYYY-MM-DD`, so string order is date order.
+    day: String,
+    minutes: i64,
     covers: Vec<Uuid>,
 }
 
-fn matches(shift: &Shift, filter: &[Option<String>; 3]) -> bool {
-    let [status, worker, cover] = filter;
-    status.as_deref().is_none_or(|s| s == shift.status)
-        && worker
-            .as_deref()
-            .is_none_or(|w| w == shift.worker.to_string())
-        && cover
-            .as_deref()
-            .is_none_or(|c| shift.covers.iter().any(|v| v.to_string() == c))
+/// A filter combination: parameter name → value (absent = NULL bind).
+type Filter = std::collections::BTreeMap<&'static str, String>;
+
+fn matches(shift: &Shift, filter: &Filter) -> bool {
+    filter.iter().all(|(param, v)| {
+        let minutes = || v.parse::<i64>().expect("numeric operand");
+        match *param {
+            "f_status" => v == shift.status,
+            "f_worker_id" => *v == shift.worker.to_string(),
+            "f_breaks__cover_id" => shift.covers.iter().any(|c| c.to_string() == *v),
+            "f_day" => shift.day == *v,
+            "f_day__gte" => shift.day >= *v,
+            "f_day__lte" => shift.day <= *v,
+            "f_day__gt" => shift.day > *v,
+            "f_day__lt" => shift.day < *v,
+            "f_minutes" => shift.minutes == minutes(),
+            "f_minutes__gte" => shift.minutes >= minutes(),
+            "f_minutes__lte" => shift.minutes <= minutes(),
+            "f_minutes__gt" => shift.minutes > minutes(),
+            "f_minutes__lt" => shift.minutes < minutes(),
+            other => panic!("unknown filter parameter `{other}`"),
+        }
+    })
 }
 
-/// Bind `filter` (by parameter name) plus paging in the statement's order.
+/// The filter's value per [`FILTER_PARAMS`] entry (None = NULL bind).
+fn filter_values(filter: &Filter) -> Vec<Option<String>> {
+    FILTER_PARAMS
+        .iter()
+        .map(|p| filter.get(p).cloned())
+        .collect()
+}
+
+/// Bind `values` (by parameter name) plus paging in the statement's order.
 fn args<'a>(
     order: &[String],
-    filter: &'a [Option<String>; 3],
+    values: &'a [Option<String>],
     page_size: &'a i64,
     offset: &'a i64,
 ) -> Vec<&'a (dyn ToSql + Sync)> {
@@ -381,7 +439,7 @@ fn args<'a>(
                         .iter()
                         .position(|p| *p == other)
                         .unwrap_or_else(|| panic!("unexpected parameter `{other}`"));
-                    &filter[at]
+                    &values[at]
                 }
             }
         })
@@ -399,15 +457,10 @@ async fn filtered_pages_partition_the_filtered_set() {
     let sql = read(&output.join("queries/roster/shift.sql"));
     let (list_sql, list_order) = positional(statement(&sql, "list_shift"));
     let (count_sql, count_order) = positional(statement(&sql, "count_shift"));
+    let mut expected_list_order: Vec<&str> = FILTER_PARAMS.to_vec();
+    expected_list_order.extend(["page_size", "offset"]);
     assert_eq!(
-        list_order,
-        [
-            "f_status",
-            "f_worker_id",
-            "f_breaks__cover_id",
-            "page_size",
-            "offset"
-        ],
+        list_order, expected_list_order,
         "first-occurrence order of the list placeholders"
     );
     assert_eq!(count_order, FILTER_PARAMS, "count placeholders");
@@ -443,6 +496,8 @@ async fn filtered_pages_partition_the_filtered_set() {
                 id: Uuid::new_v4(),
                 status: if s % 2 == 0 { "open" } else { "closed" },
                 worker: *worker,
+                day: format!("2026-01-{:02}", s + 1),
+                minutes: 30 * (s as i64 % 6),
                 covers: if s % 3 == 0 {
                     vec![workers[(w + 1) % WORKERS]]
                 } else {
@@ -451,8 +506,8 @@ async fn filtered_pages_partition_the_filtered_set() {
             };
             client
                 .execute(
-                    "INSERT INTO \"roster\".\"shift\" (id, platform_organization_id, status, worker_id) VALUES ($1, $2, $3, $4)",
-                    &[&shift.id, &org, &shift.status, worker],
+                    "INSERT INTO \"roster\".\"shift\" (id, platform_organization_id, status, worker_id, day, minutes) VALUES ($1, $2, $3, $4, $5::text::date, $6::int8)",
+                    &[&shift.id, &org, &shift.status, worker, &shift.day, &shift.minutes],
                 )
                 .await
                 .expect("seed shift");
@@ -469,61 +524,94 @@ async fn filtered_pages_partition_the_filtered_set() {
         }
     }
 
-    // ── Every combination of: no filter / a value per filter ──
-    let statuses = [None, Some("open".to_string()), Some("closed".to_string())];
+    // ── Every combination of: no filter / a value per equality filter ×
+    // a range window (issue #1001) ──
+    let statuses = [None, Some("open"), Some("closed")];
     let refs: Vec<Option<String>> = std::iter::once(None)
         .chain(workers.iter().map(|w| Some(w.to_string())))
         .collect();
+    let windows: [&[(&'static str, &str)]; 5] = [
+        &[],
+        &[("f_day__gte", "2026-01-05"), ("f_day__lt", "2026-01-15")],
+        &[("f_minutes__gt", "30"), ("f_minutes__lte", "90")],
+        &[("f_day__lte", "2026-01-05"), ("f_minutes__gte", "90")],
+        &[("f_day", "2026-01-07")],
+    ];
     let mut combinations = 0;
     for status in &statuses {
         for worker in &refs {
             for cover in &refs {
-                let filter = [status.clone(), worker.clone(), cover.clone()];
-                let expected: BTreeSet<Uuid> = shifts
-                    .iter()
-                    .filter(|s| matches(s, &filter))
-                    .map(|s| s.id)
-                    .collect();
-
-                let zero = 0i64;
-                let count_args = args(&count_order, &filter, &PAGE_SIZE, &zero);
-                let count: i64 = client
-                    .query_one(&count_sql, &count_args)
-                    .await
-                    .expect("count")
-                    .get("count");
-                assert_eq!(
-                    count as usize,
-                    expected.len(),
-                    "count is the filtered count for {filter:?}"
-                );
-
-                let mut seen = BTreeSet::new();
-                let mut page = 0i64;
-                loop {
-                    let offset = page * PAGE_SIZE;
-                    let list_args = args(&list_order, &filter, &PAGE_SIZE, &offset);
-                    let rows = client.query(&list_sql, &list_args).await.expect("list");
-                    assert!(rows.len() as i64 <= PAGE_SIZE);
-                    for row in &rows {
-                        let id: Uuid = row.get("id");
-                        assert!(seen.insert(id), "page {page} repeats {id} for {filter:?}");
+                for window in &windows {
+                    let mut filter = Filter::new();
+                    if let Some(v) = status {
+                        filter.insert("f_status", v.to_string());
                     }
-                    if (rows.len() as i64) < PAGE_SIZE {
-                        break;
+                    if let Some(v) = worker {
+                        filter.insert("f_worker_id", v.clone());
                     }
-                    page += 1;
+                    if let Some(v) = cover {
+                        filter.insert("f_breaks__cover_id", v.clone());
+                    }
+                    for (param, v) in window.iter() {
+                        filter.insert(param, v.to_string());
+                    }
+                    let values = filter_values(&filter);
+                    let expected: BTreeSet<Uuid> = shifts
+                        .iter()
+                        .filter(|s| matches(s, &filter))
+                        .map(|s| s.id)
+                        .collect();
+
+                    let zero = 0i64;
+                    let count_args = args(&count_order, &values, &PAGE_SIZE, &zero);
+                    let count: i64 = client
+                        .query_one(&count_sql, &count_args)
+                        .await
+                        .expect("count")
+                        .get("count");
+                    assert_eq!(
+                        count as usize,
+                        expected.len(),
+                        "count is the filtered count for {filter:?}"
+                    );
+
+                    let mut seen = BTreeSet::new();
+                    let mut page = 0i64;
+                    loop {
+                        let offset = page * PAGE_SIZE;
+                        let list_args = args(&list_order, &values, &PAGE_SIZE, &offset);
+                        let rows = client.query(&list_sql, &list_args).await.expect("list");
+                        assert!(rows.len() as i64 <= PAGE_SIZE);
+                        for row in &rows {
+                            let id: Uuid = row.get("id");
+                            assert!(seen.insert(id), "page {page} repeats {id} for {filter:?}");
+                        }
+                        if (rows.len() as i64) < PAGE_SIZE {
+                            break;
+                        }
+                        page += 1;
+                    }
+                    assert_eq!(
+                        seen, expected,
+                        "pages 0..={page} partition exactly the filtered rows for {filter:?}"
+                    );
+                    combinations += 1;
                 }
-                assert_eq!(
-                    seen, expected,
-                    "pages 0..={page} partition exactly the filtered rows for {filter:?}"
-                );
-                combinations += 1;
             }
         }
     }
-    let all = [None, None, None];
-    assert!(shifts.iter().all(|s| matches(s, &all)));
+    assert!(shifts.iter().all(|s| matches(s, &Filter::new())));
+    for window in &windows[1..] {
+        let mut filter = Filter::new();
+        for (param, v) in window.iter() {
+            filter.insert(param, v.to_string());
+        }
+        let n = shifts.iter().filter(|s| matches(s, &filter)).count();
+        assert!(
+            n > 0 && n < shifts.len(),
+            "range window {window:?} must select a strict subset ({n})"
+        );
+    }
     println!(
         "[filters] {combinations} filter combinations over {} shifts: counts and pages match",
         shifts.len()

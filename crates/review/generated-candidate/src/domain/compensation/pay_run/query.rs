@@ -96,10 +96,16 @@ impl PayRunQueryHandler {
 
 
     pub async fn list_filtered(&self, page: u64, page_size: u64, filters: &std::collections::HashMap<String, String>, include_deleted: bool, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(Vec<PayRunResponse>, u64), CompensationError> {
+        self.list_filtered_sparse(page, page_size, filters, include_deleted, None, api_key_id, organization_id, user_id, role).await
+    }
+
+    /// [`Self::list_filtered`] that hydrates only the child collections in
+    /// `children` (`None` = all): a sparse-fieldset list (issue #1002).
+    pub async fn list_filtered_sparse(&self, page: u64, page_size: u64, filters: &std::collections::HashMap<String, String>, include_deleted: bool, children: Option<&std::collections::HashSet<String>>, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(Vec<PayRunResponse>, u64), CompensationError> {
 
         let tx = self.db.begin().await?;
         set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let result = self.repo.list(&tx, page, page_size, filters, include_deleted).await
+        let result = self.repo.list(&tx, page, page_size, filters, include_deleted, children).await
             .map_err(|e| CompensationError::from_repo_err(e))?;
         tx.commit().await?;
 

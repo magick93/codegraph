@@ -121,6 +121,7 @@ impl ProcessHistoryRepository<sea_orm::DatabaseTransaction> for ProcessHistoryRe
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<ProcessHistoryResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut query = crate::entity::common_process_history::Entity::find()
 ;
@@ -135,6 +136,7 @@ impl ProcessHistoryRepository<sea_orm::DatabaseTransaction> for ProcessHistoryRe
 
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
+            let _ = children;
             results.push(ProcessHistoryResponse {
                 id: row.id,
                 action_date: row.action_date,

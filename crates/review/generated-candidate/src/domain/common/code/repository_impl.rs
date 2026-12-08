@@ -115,6 +115,7 @@ impl CodeRepository<sea_orm::DatabaseTransaction> for CodeRepositoryImpl {
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<CodeResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut query = crate::entity::common_code::Entity::find()
 ;
@@ -129,6 +130,7 @@ impl CodeRepository<sea_orm::DatabaseTransaction> for CodeRepositoryImpl {
 
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
+            let _ = children;
             results.push(CodeResponse {
                 id: row.id,
                 created_at: row.created_at,

@@ -339,6 +339,7 @@ where
         _page_size: u64,
         _filters: &HashMap<String, String>,
         _include_deleted: bool,
+        _children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<RsvpResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         Ok((Vec::new(), 0))
     }

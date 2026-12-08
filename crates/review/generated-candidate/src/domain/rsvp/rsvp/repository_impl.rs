@@ -175,6 +175,7 @@ impl RsvpRepository<sea_orm::DatabaseTransaction> for RsvpRepositoryImpl {
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<RsvpResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut condition = sea_orm::Condition::all();
         if let Some(val) = filters.get("status") {
@@ -194,7 +195,7 @@ impl RsvpRepository<sea_orm::DatabaseTransaction> for RsvpRepositoryImpl {
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
 
-            let event_rows = {
+            let event_rows = if children.is_none_or(|c| c.contains("event")) {
                 let stmt = Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "SELECT id, capacity, title, birth_date, family_name, given_name FROM rsvp.rsvp_event WHERE rsvp_id = $1 ORDER BY created_at",
@@ -214,6 +215,8 @@ impl RsvpRepository<sea_orm::DatabaseTransaction> for RsvpRepositoryImpl {
                     });
                 }
                 items
+            } else {
+                Default::default()
             };
             results.push(RsvpResponse {
                 id: row.id,

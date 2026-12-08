@@ -115,6 +115,7 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<EffectiveDateResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut query = crate::entity::common_effective_date::Entity::find()
 ;
@@ -129,6 +130,7 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
 
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
+            let _ = children;
             results.push(EffectiveDateResponse {
                 id: row.id,
                 created_at: row.created_at,

@@ -352,3 +352,81 @@ fn nothing_filters_in_memory_and_page_is_zero_based() {
         "{body}"
     );
 }
+
+/// Issue #1001: an orderable direct filter (number, decimal, date,
+/// datetime) takes `gte`/`lte`/`gt`/`lt`, one nullable parameter each,
+/// keyed `x[op]` in the filter map; uuid/text/bool and nested filters stay
+/// equality-only.
+fn ranged_tree() -> EntityTree {
+    tree(
+        vec![
+            filter("worker_id", "Uuid"),
+            filter("work_date", "NaiveDate"),
+            filter("hours", "Option<Decimal>"),
+        ],
+        vec![nested(
+            "items.note",
+            "timecard_items",
+            "timecard_id",
+            "note",
+            "String",
+            None,
+        )],
+        None,
+        true,
+    )
+}
+
+#[test]
+fn orderable_filters_take_range_parameters() {
+    let sql = list_sql(&ranged_tree());
+    for name in ["list_timecard", "count_timecard"] {
+        let stmt = statement(&sql, name);
+        for (op, sql_op) in [("gte", ">="), ("lte", "<="), ("gt", ">"), ("lt", "<")] {
+            for (field, cast) in [("work_date", "date"), ("hours", "numeric")] {
+                let predicate = format!(
+                    "(:f_{field}__{op}::text IS NULL OR \"{field}\" {sql_op} :f_{field}__{op}::text::{cast})"
+                );
+                assert!(
+                    stmt.contains(&predicate),
+                    "`{name}` lacks `{predicate}`:\n{stmt}"
+                );
+            }
+        }
+        assert!(
+            !stmt.contains("f_worker_id__"),
+            "uuid is equality-only:\n{stmt}"
+        );
+        assert!(
+            !stmt.contains("f_items__note__"),
+            "nested is equality-only:\n{stmt}"
+        );
+    }
+    assert!(
+        sql.contains(
+            "--! count_timecard (f_worker_id?, f_work_date?, f_work_date__gte?, f_work_date__lte?, \
+         f_work_date__gt?, f_work_date__lt?, f_hours?, f_hours__gte?, f_hours__lte?, f_hours__gt?, \
+         f_hours__lt?, f_items__note?) : (count)"
+        ),
+        "{sql}"
+    );
+    let body = list_body(&ranged_tree());
+    assert!(
+        body.contains(
+            "let f_work_date__gte: Option<String> = filters.get(\"work_date[gte]\").cloned();"
+        ),
+        "{body}"
+    );
+    for name in [
+        "list_timecard",
+        "count_timecard",
+        "list_timecard_including_deleted",
+        "count_timecard_including_deleted",
+    ] {
+        assert_eq!(
+            bind_args(&body, name),
+            placeholder_order(statement(&sql, name)),
+            "`{name}` binds out of order:\n{body}"
+        );
+    }
+}

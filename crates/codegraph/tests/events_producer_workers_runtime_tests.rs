@@ -575,6 +575,7 @@ where
         page_size: u64,
         _filters: &HashMap<String, String>,
         _include_deleted: bool,
+        _children: Option<&std::collections::HashSet<String>>,
     ) -> RepoResult<(Vec<PayRunResponse>, u64)> {
         let count: i64 = db
             .query_one(

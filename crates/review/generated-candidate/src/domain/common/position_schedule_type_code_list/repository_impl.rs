@@ -124,6 +124,7 @@ impl PositionScheduleTypeCodeListRepository<sea_orm::DatabaseTransaction> for Po
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<PositionScheduleTypeCodeListResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut query = crate::entity::common_position_schedule_type_code_list::Entity::find()
 ;
@@ -138,6 +139,7 @@ impl PositionScheduleTypeCodeListRepository<sea_orm::DatabaseTransaction> for Po
 
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
+            let _ = children;
             results.push(PositionScheduleTypeCodeListResponse {
                 id: row.id,
                 code: row.code,
