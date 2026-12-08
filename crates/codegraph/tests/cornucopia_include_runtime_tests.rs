@@ -765,8 +765,8 @@ async fn query_scoped(client: &mut Client, org: Uuid, sql: &str, bind: Bind<'_>)
     rows
 }
 
-/// Run one generated CRUD list/count statement — `(offset, page_size)` binds
-/// positionally — under an `app_user` session scoped to `org`, the same
+/// Run one generated CRUD list statement — `(offset, page_size, f_org_id)`
+/// bind positionally, the list filter left NULL (issue #999) — under an `app_user` session scoped to `org`, the same
 /// transaction shape the generated query wrapper owns (issue #788).
 async fn query_list_scoped(
     client: &mut Client,
@@ -778,7 +778,7 @@ async fn query_list_scoped(
     let tx = client.transaction().await.expect("begin scoped tx");
     set_rls_session_vars(&tx, org).await;
     let rows = tx
-        .query(sql, &[&offset, &page_size])
+        .query(sql, &[&offset, &page_size, &None::<String>])
         .await
         .unwrap_or_else(|e| panic!("list statement failed under app_user:\n{sql}\n{e}"));
     tx.commit().await.expect("commit scoped tx");
@@ -1263,7 +1263,10 @@ async fn cornucopia_includes_hydrate_under_rls() {
     // third, the twin must return it, and org B's customer must be absent
     // from both (RLS still owns tenancy — no tenant predicate was added).
     let crud = table_queries(&output, "customer");
-    let page_binds = &[("offset", "$1"), ("page_size", "$2")];
+    // The list's filter parameters (issue #999: `org_id` is an auto-discovered
+    // filter of `customer`) bind NULL — no filter — so this leg still sees
+    // every live row of the tenant.
+    let page_binds = &[("offset", "$1"), ("page_size", "$2"), ("f_org_id", "$3")];
     let list_default = bind_named_params(&crud["list_customer"], page_binds);
     let list_all = bind_named_params(&crud["list_customer_including_deleted"], page_binds);
 

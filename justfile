@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-param-types ops-error-mapping ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-cornucopia-param-types ops-error-mapping ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -152,6 +152,18 @@ ops-cornucopia-batch:
         exit 0
     fi
     cargo test -p codegraph --test cornucopia_batch_hydration_tests -- --ignored --nocapture
+
+ops-cornucopia-filters:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # List filters run in SQL (issue #999): for every filter combination the
+    # emitted count is the filtered count and 0-based pages partition it.
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+        echo "WARN ops — Postgres unreachable ($DB_URL); skipping cornucopia_list_filter_tests"
+        exit 0
+    fi
+    cargo test -p codegraph --test cornucopia_list_filter_tests -- --ignored --nocapture
 
 ops-cornucopia-param-types:
     #!/usr/bin/env bash

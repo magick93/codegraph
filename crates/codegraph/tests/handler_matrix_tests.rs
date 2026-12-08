@@ -89,6 +89,7 @@ fn root_base() -> Value {
         "has_embeddings": false,
         "filter_fields": [],
         "nested_filter_fields": [],
+        "filter_value_checks": [],
         "max_bulk_size": 100,
         "ancestor_path_params": 0,
         "hierarchy_field": null,
@@ -862,6 +863,8 @@ fn cases() -> Vec<Case> {
             "intermediate_join": null,
         },
     ]);
+    // Issue #999: a typed filter key answers 400 on an unparseable value.
+    ctx["filter_value_checks"] = json!([{ "key": "assignee_id", "kind": "uuid" }]);
     ctx["children"] = json!([
         { "entity_name": "TaskNote", "module_name": "task_note", "path_segment": "notes" },
     ]);

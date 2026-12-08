@@ -255,7 +255,7 @@ fn render_entity_sql(
         soft_delete_col,
         &row_cols,
         pg_types,
-        tree.append_only,
+        tree,
     );
 
     // ── get by id ──────────────────────────────────────────────────────
@@ -307,8 +307,8 @@ fn render_entity_sql(
         write_junction_queries(&mut sql, tree, j);
     }
 
-    // ── nested filter helpers (child/grandchild EXISTS equivalents) ─────
-    write_nested_filter_queries(&mut sql, tree);
+    // Nested filters are `EXISTS` predicates of the list/count statements
+    // (issue #999) — no per-filter helper queries.
 
     // ── FTS / embeddings / tree ────────────────────────────────────────
     if tree.has_fts {
@@ -768,46 +768,54 @@ fn row_hints(cols: &[&TreeColumn], append_only: bool) -> String {
     hints.join(", ")
 }
 
-fn write_list_queries(
+pub(crate) fn write_list_queries(
     sql: &mut String,
     table: &str,
     entity_name: &str,
     soft_delete_col: Option<&str>,
     row_cols: &[&TreeColumn],
     pg_types: &std::collections::HashMap<String, String>,
-    append_only: bool,
+    tree: &EntityTree,
 ) {
+    let append_only = tree.append_only;
     let cols = row_col_list(row_cols, pg_types, append_only);
     let hints = row_hints(row_cols, append_only);
+    // Issue #999: filters are optional parameters of the list AND the count,
+    // so paging and `total` describe the filtered set.
+    let filters = super::cornucopia_list_filters::list_filter_params(tree);
+    let annotations = super::cornucopia_list_filters::param_annotations(&filters);
+    let list_params = annotations
+        .iter()
+        .cloned()
+        .chain(["offset".to_string(), "page_size".to_string()])
+        .collect::<Vec<_>>()
+        .join(", ");
+    let count_params = if annotations.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", annotations.join(", "))
+    };
 
     for (suffix, include_deleted) in [("", false), ("_including_deleted", true)] {
-        let where_clause = if !include_deleted {
-            soft_delete_col
-                .map(|sd| format!("\n  WHERE \"{sd}\" IS NULL"))
-                .unwrap_or_default()
+        let marker = if include_deleted {
+            None
         } else {
-            String::new()
+            soft_delete_col
         };
+        let where_clause = super::cornucopia_list_filters::list_where_clause(marker, &filters);
         sql.push_str(&format!(
-            "--! list_{entity_name}{suffix} (offset, page_size) : ({hints})\n\
+            "--! list_{entity_name}{suffix} ({list_params}) : ({hints})\n\
              --- List {entity_name} records.\n\
              SELECT {cols}\n\
              FROM {table}{where_clause}\n\
              ORDER BY \"created_at\" DESC\n\
              LIMIT :page_size OFFSET :offset;\n\n",
         ));
-        let count_where_clause = if include_deleted {
-            String::new()
-        } else {
-            soft_delete_col
-                .map(|sd| format!("\n  WHERE \"{sd}\" IS NULL"))
-                .unwrap_or_default()
-        };
         sql.push_str(&format!(
-            "--! count_{entity_name}{suffix} : (count)\n\
+            "--! count_{entity_name}{suffix}{count_params} : (count)\n\
              --- Count of {entity_name} records.\n\
              SELECT COUNT(*) AS \"count\"\n\
-             FROM {table}{count_where_clause};\n\n",
+             FROM {table}{where_clause};\n\n",
         ));
     }
 }
@@ -1727,100 +1735,6 @@ fn write_junction_queries(sql: &mut String, tree: &EntityTree, j: &JunctionTable
             String::new()
         },
     ));
-}
-
-/// Emit one helper query per nested (dot-notation) filter. The adapter uses
-/// these to filter rows in memory by parent-id membership — the equivalent of
-/// the SeaORM EXISTS subqueries.
-/// Collect all (recursive) child-table SQL names for an entity.
-fn collect_child_table_names(
-    children: &[ChildTableInfo],
-    out: &mut std::collections::HashSet<String>,
-) {
-    for child in children {
-        out.insert(child.sql_table_name.clone());
-        collect_child_table_names(&child.child_tables, out);
-    }
-}
-
-fn write_nested_filter_queries(sql: &mut String, tree: &EntityTree) {
-    // The nested-filter resolver over-generates VO child tables (the DDL may
-    // flatten a VO into a scalar column instead). Only emit helper queries for
-    // tables that actually exist:
-    //   - VO children the DDL materialized (present in tree.child_tables), or
-    //   - child-entity filters (parent FK is not the plain {parent_table}_id).
-    let vo_pattern = format!("{}_id", tree.table_name);
-    let real_vo_tables: std::collections::HashSet<String> = {
-        let mut set = std::collections::HashSet::new();
-        collect_child_table_names(&tree.child_tables, &mut set);
-        set
-    };
-    for nf in &tree.nested_filter_fields {
-        let is_vo_style = nf.parent_fk_column == vo_pattern;
-        let is_child_entity = nf.intermediate_join.is_none() && !is_vo_style;
-        let is_real_table = real_vo_tables.contains(&nf.sql_table_name);
-        if !is_real_table && !is_child_entity {
-            continue;
-        }
-        let qname = nf.filter_key.replace('.', "_");
-        let leaf_cast = nested_filter_cast(&nf.rust_type);
-        let val_param = if leaf_cast.is_empty() {
-            ":val".to_string()
-        } else {
-            format!(":val::text::{leaf_cast}")
-        };
-        if let Some(ref ij) = nf.intermediate_join {
-            sql.push_str(&format!(
-                "--! filter_{qname} (val) : ({fk})\n\
-                 --- Nested filter helper: parent ids with a matching grandchild.\n\
-                 SELECT _i.\"{fk}\"\n\
-                 FROM \"{ij_schema}\".\"{ij_table}\" _i\n\
-                 WHERE EXISTS (SELECT 1 FROM \"{schema}\".\"{table}\" _gc\n\
-                 \x20       WHERE _gc.\"{gc_fk}\" = _i.\"id\" AND _gc.\"{col}\" = {val_param});\n\n",
-                fk = ij.parent_fk_column,
-                ij_schema = ij.sql_schema,
-                ij_table = ij.sql_table_name,
-                schema = nf.sql_schema,
-                table = nf.sql_table_name,
-                gc_fk = nf.parent_fk_column,
-                col = nf.pg_column_name,
-            ));
-        } else {
-            sql.push_str(&format!(
-                "--! filter_{qname} (val) : ({fk})\n\
-                 --- Nested filter helper: parent ids with a matching child.\n\
-                 SELECT \"{fk}\"\n\
-                 FROM \"{schema}\".\"{table}\"\n\
-                 WHERE \"{col}\" = {val_param};\n\n",
-                fk = nf.parent_fk_column,
-                schema = nf.sql_schema,
-                table = nf.sql_table_name,
-                col = nf.pg_column_name,
-            ));
-        }
-    }
-}
-
-/// Postgres cast target for a nested-filter value ("" = plain text compare).
-fn nested_filter_cast(rust_type: &str) -> &'static str {
-    let base = rust_type
-        .strip_prefix("Option<")
-        .and_then(|s| s.strip_suffix('>'))
-        .unwrap_or(rust_type);
-    match base {
-        "Uuid" | "uuid::Uuid" => "uuid",
-        // Entity reference types (e.g. "OrganizationType") are always UUID FK columns.
-        ty if ty.ends_with("Type") && ty.chars().next().is_some_and(|c| c.is_uppercase()) => "uuid",
-        "i32" => "int4",
-        "i64" => "int8",
-        "f32" => "float4",
-        "f64" => "float8",
-        "bool" => "bool",
-        "Decimal" | "rust_decimal::Decimal" => "numeric",
-        "NaiveDate" | "chrono::NaiveDate" => "date",
-        "DateTime<Utc>" | "chrono::DateTime<chrono::Utc>" => "timestamptz",
-        _ => "",
-    }
 }
 
 fn write_search_queries(

@@ -840,39 +840,57 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
         // matches the includes precedent on this provider.
         wln!(code, "        let _ = sort;");
     }
+    // Issue #999: `page` is 0-based (the handler's default, and SeaORM's
+    // `fetch_page`) — page 0 is the first page.
     wln!(
         code,
-        "        let offset = ((page.saturating_sub(1)).saturating_mul(page_size)) as i64;"
+        "        let offset = page.saturating_mul(page_size) as i64;"
     );
     wln!(code, "        let page_size_i = page_size as i64;");
+    // Issue #999: every filter is an optional parameter of the list AND the
+    // count, so paging and `total` describe the filtered set. One derivation
+    // gives the SQL and these binds (cornucopia binds in first-occurrence
+    // order: the WHERE parameters, then `page_size`, `offset`).
+    let filters = crate::db::cornucopia_list_filters::list_filter_params(tree);
+    for f in &filters {
+        wln!(
+            code,
+            "        let {param}: Option<String> = filters.get(\"{key}\").cloned();",
+            param = f.param,
+            key = f.filter_key,
+        );
+    }
+    if filters.is_empty() {
+        wln!(code, "        let _ = filters;");
+    }
+    let filter_binds: String = filters.iter().map(|f| format!(", &{}", f.param)).collect();
+    let snake = &tree.table_name;
+    let count_call = |suffix: &str| {
+        format!(
+            "{qmod}::count_{snake}{suffix}().bind(db{filter_binds}).one().await.map_err(db_err)? as u64"
+        )
+    };
     // Append-only (#284): no deleted_at column — no include_deleted param,
     // single count/list query, no audit columns in the response.
     if tree.is_auditable {
         wln!(code, "        let total = if include_deleted {{");
-        wln!(
-            code,
-            "            {qmod}::count_{snake}_including_deleted().bind(db).one().await.map_err(db_err)? as u64",
-            snake = tree.table_name
-        );
+        wln!(code, "            {}", count_call("_including_deleted"));
         wln!(code, "        }} else {{");
-        wln!(
-            code,
-            "            {qmod}::count_{snake}().bind(db).one().await.map_err(db_err)? as u64",
-            snake = tree.table_name
-        );
+        wln!(code, "            {}", count_call(""));
         wln!(code, "        }};");
     } else {
-        wln!(
-            code,
-            "        let total = {qmod}::count_{snake}().bind(db).one().await.map_err(db_err)? as u64;",
-            snake = tree.table_name
-        );
+        wln!(code, "        let total = {};", count_call(""));
     }
     wln!(code, "        let mut items = Vec::new();");
     if tree.is_auditable {
         wln!(code, "        if include_deleted {{");
-        emit_list_page_loop_head(tree, code, "_including_deleted", "            ");
-        emit_filter_checks(code, tree, "                ");
+        emit_list_page_loop_head(
+            tree,
+            code,
+            "_including_deleted",
+            &filter_binds,
+            "            ",
+        );
         emit_response_expr_prefetched(
             tree,
             code,
@@ -881,12 +899,10 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
             "                    let resp = ",
         );
         wln!(code, "                    ;");
-        emit_nested_filter_checks(code, tree);
         wln!(code, "                    items.push(resp);");
         wln!(code, "            }}");
         wln!(code, "        }} else {{");
-        emit_list_page_loop_head(tree, code, "", "            ");
-        emit_filter_checks(code, tree, "                ");
+        emit_list_page_loop_head(tree, code, "", &filter_binds, "            ");
         emit_response_expr_prefetched(
             tree,
             code,
@@ -895,13 +911,11 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
             "                    let resp = ",
         );
         wln!(code, "                    ;");
-        emit_nested_filter_checks(code, tree);
         wln!(code, "                    items.push(resp);");
         wln!(code, "            }}");
         wln!(code, "        }}");
     } else {
-        emit_list_page_loop_head(tree, code, "", "        ");
-        emit_filter_checks(code, tree, "            ");
+        emit_list_page_loop_head(tree, code, "", &filter_binds, "        ");
         emit_response_expr_prefetched(
             tree,
             code,
@@ -910,101 +924,11 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
             "                let resp = ",
         );
         wln!(code, "                ;");
-        emit_nested_filter_checks(code, tree);
         wln!(code, "                items.push(resp);");
         wln!(code, "            }}");
     }
-    // Nested filters (dot-notation, e.g. deployment.organization_id) cannot
-    // be expressed in the static list SQL — apply them on the hydrated
-    // responses (matches the SeaORM EXISTS semantics: keep the row when ANY
-    // matching child exists).
-    // Nested filters are applied in memory after pagination, so the DB count
-    // no longer reflects the filtered total — use the filtered page size.
-    if !tree.nested_filter_fields.is_empty() {
-        wln!(code, "        let total = items.len() as u64;");
-    }
     wln!(code, "        Ok((items, total))");
     wln!(code, "    }}");
-}
-
-/// Emit nested-filter checks on the hydrated response `items`.
-fn emit_nested_filter_checks(code: &mut CodeWriter, tree: &EntityTree) {
-    for nf in &tree.nested_filter_fields {
-        let mut path: Vec<(String, bool)> = Vec::new();
-        if !find_child_path(&tree.child_tables, &nf.sql_table_name, &mut path) {
-            continue;
-        }
-        let leaf_col = &nf.pg_column_name;
-        let expr = nested_nav_expr(&path, leaf_col, nf.is_nullable, "resp");
-        wln!(
-            code,
-            "        if let Some(val) = filters.get(\"{key}\") {{\n\
-             \x20           if !({expr}) {{ continue; }}\n\
-             \x20       }}",
-            key = nf.filter_key,
-            expr = expr,
-        );
-    }
-}
-
-/// Find the response field path from the entity to the child table with the
-/// given SQL table name. Each entry is (response field name, is_array).
-fn find_child_path(
-    children: &[ChildTableInfo],
-    target_table: &str,
-    out: &mut Vec<(String, bool)>,
-) -> bool {
-    for child in children {
-        if child.sql_table_name == target_table {
-            out.push((child.field_name.clone(), child.is_array));
-            return true;
-        }
-        let mut sub = vec![(child.field_name.clone(), child.is_array)];
-        if find_child_path(&child.child_tables, target_table, &mut sub) {
-            out.append(&mut sub);
-            return true;
-        }
-    }
-    false
-}
-
-/// Build a Rust expression that navigates from the list item to the leaf
-/// child column and compares it to the filter value (bound as `val`).
-///
-/// `path` lists the response field names from the entity root to the leaf
-/// child table, each with its array-ness. The expression returns `true` when
-/// ANY descendant matches, mirroring the SeaORM EXISTS semantics.
-fn nested_nav_expr(
-    path: &[(String, bool)],
-    leaf_col: &str,
-    leaf_nullable: bool,
-    var: &str,
-) -> String {
-    if path.len() == 1 {
-        let (field, is_array) = &path[0];
-        let container = format!("{var}.{field}");
-        let leaf_check = if leaf_nullable {
-            format!(
-                "leaf.{leaf_col}.as_ref().map(|v| v.to_string()).as_deref() == Some(val.as_str())"
-            )
-        } else {
-            format!("leaf.{leaf_col}.to_string() == *val")
-        };
-        if *is_array {
-            format!("{container}.iter().any(|leaf| {leaf_check})")
-        } else {
-            format!("{container}.as_ref().map_or(false, |leaf| {leaf_check})")
-        }
-    } else {
-        let (field, is_array) = &path[0];
-        let inner = nested_nav_expr(&path[1..], leaf_col, leaf_nullable, "c");
-        let sub = format!("{var}.{field}");
-        if *is_array {
-            format!("{sub}.iter().any(|c| {inner})")
-        } else {
-            format!("{sub}.as_ref().map_or(false, |c| {inner})")
-        }
-    }
 }
 
 /// Emit FTS search: ranked ids + count.
@@ -1524,95 +1448,24 @@ fn emit_adapter_design_finder(
     wln!(code, "    }}");
 }
 
-/// Emit in-memory filter checks for a list row (continue-on-mismatch).
-fn emit_filter_checks(code: &mut CodeWriter, tree: &EntityTree, pad: &str) {
-    for ff in &tree.filter_fields {
-        let field = &ff.field_name;
-        if ff.is_nullable {
-            wln!(
-                code,
-                "{pad}if let Some(val) = filters.get(\"{field}\") {{\n\
-                 {pad}    if row.{field}.as_ref().map(|v| v.to_string()).as_deref() != Some(val.as_str()) {{ continue; }}\n\
-                 {pad}}}"
-            );
-        } else {
-            wln!(
-                code,
-                "{pad}if let Some(val) = filters.get(\"{field}\") {{\n\
-                 {pad}    if row.{field}.to_string() != *val {{ continue; }}\n\
-                 {pad}}}"
-            );
-        }
-    }
-    // Child-ENTITY nested filters (dot-notation referencing a real child
-    // entity table, e.g. deployment.organization_id) cannot be expressed via
-    // the response navigation — apply parent-id membership via the helper
-    // query. VO-child nested filters are handled on the hydrated response.
-    for nf in child_entity_nested_filters(tree) {
-        let qname = nf.filter_key.replace('.', "_");
-        // Issue #997: the membership set is loaded ONCE per page by
-        // `emit_list_page_loop_head`, never once per row.
-        wln!(
-            code,
-            "{pad}if let Some(ref ids) = filter_{qname}_ids {{\n\
-             {pad}    if !ids.contains(&row.id) {{ continue; }}\n\
-             {pad}}}",
-        );
-    }
-}
-
-/// The child-ENTITY nested filters `emit_filter_checks` applies through the
-/// `filter_{key}` helper query (VO-child filters ride the hydrated response).
-fn child_entity_nested_filters(
+/// Open a list page loop (issues #997/#999): load the FILTERED page and
+/// every child level ONCE, then `for row in rows {`. The page's statement
+/// count is constant in its row count.
+fn emit_list_page_loop_head(
     tree: &EntityTree,
-) -> Vec<&crate::filter_fields::NestedFilterFieldInfo> {
-    let vo_pattern = format!("{}_id", tree.table_name);
-    let mut real_vo_tables = std::collections::HashSet::new();
-    collect_child_table_names(&tree.child_tables, &mut real_vo_tables);
-    tree.nested_filter_fields
-        .iter()
-        .filter(|nf| {
-            let is_vo_style = nf.parent_fk_column == vo_pattern;
-            let is_child_entity = nf.intermediate_join.is_none() && !is_vo_style;
-            !real_vo_tables.contains(&nf.sql_table_name) && is_child_entity
-        })
-        .collect()
-}
-
-/// Open a list page loop (issue #997): load the page, the nested-filter
-/// membership sets and every child level ONCE, then `for row in rows {`.
-/// The page's statement count is constant in its row count.
-fn emit_list_page_loop_head(tree: &EntityTree, code: &mut CodeWriter, suffix: &str, pad: &str) {
+    code: &mut CodeWriter,
+    suffix: &str,
+    filter_binds: &str,
+    pad: &str,
+) {
     let qmod = qmod(tree);
     let snake = &tree.table_name;
-    for nf in child_entity_nested_filters(tree) {
-        let qname = nf.filter_key.replace('.', "_");
-        wln!(
-            code,
-            "{pad}let filter_{qname}_ids: Option<std::collections::HashSet<Uuid>> = match filters.get(\"{key}\") {{\n\
-             {pad}    Some(val) => Some({qmod}::filter_{qname}().bind(db, val).all().await.map_err(db_err)?.into_iter().collect()),\n\
-             {pad}    None => None,\n\
-             {pad}}};",
-            key = nf.filter_key,
-        );
-    }
     wln!(
         code,
-        "{pad}let rows = {qmod}::list_{snake}{suffix}().bind(db, &page_size_i, &offset).all().await.map_err(db_err)?;"
+        "{pad}let rows = {qmod}::list_{snake}{suffix}().bind(db{filter_binds}, &page_size_i, &offset).all().await.map_err(db_err)?;"
     );
     emit_rows_prefetch(tree, code, "rows", pad);
     wln!(code, "{pad}for row in rows {{");
-}
-
-/// Collect all (recursive) child-table SQL names for an entity.
-fn collect_child_table_names(
-    children: &[ChildTableInfo],
-    out: &mut std::collections::HashSet<String>,
-) {
-    for child in children {
-        out.insert(child.sql_table_name.clone());
-        collect_child_table_names(&child.child_tables, out);
-    }
 }
 
 /// Emit child replacement code for update (delete then insert).
@@ -1788,3 +1641,8 @@ mod update_lock_tests;
 #[cfg(test)]
 #[path = "cornucopia_repo_batch_hydration_tests.rs"]
 mod batch_hydration_tests;
+
+// Issue #999: list filters pushed down into the list/count SQL.
+#[cfg(test)]
+#[path = "cornucopia_repo_list_filter_tests.rs"]
+mod list_filter_tests;
