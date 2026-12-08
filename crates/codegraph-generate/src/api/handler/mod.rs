@@ -51,6 +51,42 @@ pub struct MoxOpRoute {
     pub return_type: String,
 }
 
+/// A typed `?filter[key]=value` check (issue #999): the handler parses the
+/// value by `kind` and answers 400 when it does not parse, so neither
+/// provider sees an unparseable value (SeaORM used to 500, cornucopia to
+/// silently match nothing). `kind` is
+/// `db::cornucopia_list_filters::filter_value_kind` — the same mapping the
+/// cornucopia SQL casts by. Text filters carry no check.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FilterValueCheck {
+    pub key: String,
+    pub kind: &'static str,
+}
+
+/// The typed checks for an entity's filter keys (text keys are skipped).
+pub fn filter_value_checks(
+    filter_fields: &[FilterFieldInfo],
+    nested_filter_fields: &[NestedFilterFieldInfo],
+) -> Vec<FilterValueCheck> {
+    use crate::db::cornucopia_list_filters::filter_value_kind;
+    filter_fields
+        .iter()
+        .map(|f| (f.field_name.as_str(), f.rust_type.as_str()))
+        .chain(
+            nested_filter_fields
+                .iter()
+                .map(|n| (n.filter_key.as_str(), n.rust_type.as_str())),
+        )
+        .filter_map(|(key, ty)| {
+            let kind = filter_value_kind(ty);
+            (kind != "text").then(|| FilterValueCheck {
+                key: key.to_string(),
+                kind,
+            })
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MoxOpParam {
     pub name: String,
@@ -206,6 +242,8 @@ pub struct HandlerContext {
     pub filter_fields: Vec<FilterFieldInfo>,
     /// Nested (child/grandchild) fields exposed as `?filter[child.column]=value`.
     pub nested_filter_fields: Vec<NestedFilterFieldInfo>,
+    /// Typed value checks for the filter keys (issue #999).
+    pub filter_value_checks: Vec<FilterValueCheck>,
     /// Maximum number of items allowed in a bulk create request.
     pub max_bulk_size: usize,
     /// Number of ancestor path parameters captured before this handler's own routes.
@@ -888,6 +926,7 @@ impl EntityGenerator for HandlerGenerator {
             has_fts,
             fts_rest_mode,
             has_embeddings,
+            filter_value_checks: filter_value_checks(&filter_fields, &nested_filter_fields),
             filter_fields,
             nested_filter_fields,
             max_bulk_size,
@@ -1522,6 +1561,7 @@ mod ux_sort_handler_template_tests {
             "has_embeddings": false,
             "filter_fields": [],
             "nested_filter_fields": [],
+            "filter_value_checks": [],
             "max_bulk_size": 100,
             "ancestor_path_params": 0,
             "hierarchy_field": null,

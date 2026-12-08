@@ -8052,10 +8052,9 @@ grow with the row count.
   `emit_response_expr` (single row) does the same with `[row.id]`, so a get
   costs one statement per child table, not one per child row. Row loops
   (list, design finders, lineage, tree, include batches) hoist the prefetch
-  above `for row in rows {`; the list also loads child-entity nested-filter
-  membership sets (`filter_{key}_ids`) once per page.
+  above `for row in rows {`.
 - **Cost**: a list page is count + page + one statement per child table at
-  any depth + one per junction (+ one per active nested filter).
+  any depth + one per junction.
 - Tests: `ddd/cornucopia_repo_batch_hydration_tests.rs` (no statement in a
   row loop), `db/cornucopia_batch_queries_tests.rs`,
   `cornucopia_batch_hydration_tests` (generated two-level model; the
@@ -8063,6 +8062,32 @@ grow with the row count.
   per-parent reads, 200 × 5 × 3, ops `runtime` shard). Any test stub of
   `cornucopia-queries` that compiles an adapter with child tables must
   declare the `_batch` functions (see `worker_wasm_compile_tests`).
+
+### List filters run in SQL (issue #999)
+
+- **SQL** (`db/cornucopia_list_filters.rs::list_filter_params`, the single
+  source for both the statements and the adapter binds): every direct
+  filter field, the `parent_ref` FK (child-role lists are scoped by it), and
+  every nested filter is a nullable parameter `f_{key}?` (`.` → `__`) of
+  `list_{e}`, `count_{e}` and both `_including_deleted` variants:
+  `(:f_x::text IS NULL OR "col" = :f_x::text::{cast})`, nested filters as
+  `EXISTS` (grandchildren through the intermediate table). There are no
+  `filter_{key}` statements and no in-memory filtering, so `total` is the
+  filtered count and pages are full.
+- **Bind order**: cornucopia numbers `$n` by FIRST OCCURRENCE of `:name` in
+  the body, not by the annotation order. The adapter binds the filters in
+  predicate order, then `&page_size_i, &offset`
+  (`cornucopia_repo_list_filter_tests::adapter_binds_follow_the_placeholder_order`).
+- **Pages are 0-based** on both providers: `OFFSET page * page_size`.
+- **Handler**: a non-text filter value that does not parse as its type
+  (uuid, integer, float, bool, decimal, date, datetime) is a 400
+  (`invalid_filter_value`, `api/handler/mod.rs::filter_value_checks`), never
+  a 500 or a silent miss.
+- Tests: `ddd/cornucopia_repo_list_filter_tests.rs`, and
+  `cornucopia_list_filter_tests` (the `#[ignore]` leg checks against
+  Postgres that for every filter combination `count` is the filtered count
+  and 0-based pages partition it; ops `runtime` shard). Test stubs of
+  `list_{e}` / `count_{e}` take one `&Option<String>` per filter parameter.
 
 ## Template Overrides
 

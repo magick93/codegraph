@@ -222,7 +222,9 @@ pub mod compensation {
             }
         }
 
-        // --! list_pay_run (offset, page_size) : (id, name, notes?, ...)
+        // --! list_pay_run (f_compensation_id?, offset, page_size) : (id, name, notes?, ...)
+        // Issue #999: the list filters run in SQL as nullable params, bound
+        // in first-occurrence order ahead of `page_size` / `offset`.
         pub struct ListPayRunStmt;
 
         pub fn list_pay_run() -> ListPayRunStmt {
@@ -241,6 +243,7 @@ pub mod compensation {
             pub fn bind<'c, 'a, 's, C: GenericClient>(
                 &'s self,
                 _client: &'c C,
+                _f_compensation_id: &'a Option<String>,
                 _page_size: &'a i64,
                 _offset: &'a i64,
             ) -> ListPayRunQuery<'c, 'a, 's, C> {
@@ -320,7 +323,7 @@ pub mod compensation {
             }
         }
 
-        // --! count_pay_run : (count)
+        // --! count_pay_run (f_compensation_id?) : (count)
         pub struct CountPayRunStmt;
 
         pub fn count_pay_run() -> CountPayRunStmt {
@@ -339,6 +342,7 @@ pub mod compensation {
             pub fn bind<'c, 'a, 's, C: GenericClient>(
                 &'s self,
                 _client: &'c C,
+                _f_compensation_id: &'a Option<String>,
             ) -> CountPayRunQuery<'c, 'a, 's, C> {
                 CountPayRunQuery {
                     _marker: PhantomData,
@@ -794,7 +798,7 @@ pub mod compensation {
             }
         }
 
-        // --! list_pay_run_line (offset, page_size) : (…same row…)
+        // --! list_pay_run_line (f_line_id?, f_pay_run_id?, offset, page_size) : (…same row…)
         pub struct ListPayRunLineStmt;
 
         pub fn list_pay_run_line() -> ListPayRunLineStmt {
@@ -813,6 +817,8 @@ pub mod compensation {
             pub fn bind<'c, 'a, 's, C: GenericClient>(
                 &'s self,
                 _client: &'c C,
+                _f_line_id: &'a Option<String>,
+                _f_pay_run_id: &'a Option<String>,
                 _page_size: &'a i64,
                 _offset: &'a i64,
             ) -> ListPayRunLineQuery<'c, 'a, 's, C> {
@@ -828,7 +834,7 @@ pub mod compensation {
             }
         }
 
-        // --! count_pay_run_line : (count)
+        // --! count_pay_run_line (f_line_id?, f_pay_run_id?) : (count)
         pub struct CountPayRunLineStmt;
 
         pub fn count_pay_run_line() -> CountPayRunLineStmt {
@@ -847,6 +853,8 @@ pub mod compensation {
             pub fn bind<'c, 'a, 's, C: GenericClient>(
                 &'s self,
                 _client: &'c C,
+                _f_line_id: &'a Option<String>,
+                _f_pay_run_id: &'a Option<String>,
             ) -> CountPayRunLineQuery<'c, 'a, 's, C> {
                 CountPayRunLineQuery {
                     _marker: PhantomData,

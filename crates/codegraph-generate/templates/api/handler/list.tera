@@ -58,6 +58,18 @@ const ALLOWED_FILTER_KEYS: &[&str] = &[
     "{{ nf.filter_key }}",
 {% endfor %}
 ];
+{%- if filter_value_checks %}
+/// Whether a filter value fails its key's type (issue #999): such a request
+/// is a 400 — never a 500, never a silent miss.
+fn invalid_filter_value(key: &str, value: &str) -> bool {
+    match key {
+{%- for c in filter_value_checks %}
+        "{{ c.key }}" => {% if c.kind == "uuid" %}value.parse::<uuid::Uuid>().is_err(){% elif c.kind == "decimal" %}value.parse::<f64>().is_err(){% elif c.kind == "date" %}chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_err(){% elif c.kind == "datetime" %}value.parse::<chrono::DateTime<chrono::Utc>>().is_err(){% else %}value.parse::<{{ c.kind }}>().is_err(){% endif %},
+{%- endfor %}
+        _ => false,
+    }
+}
+{%- endif %}
 {% if ux_sort_fields %}
 /// Sortable fields for this entity (issue #306): the `?sort=` allow-list,
 /// derived from the ux plan (`Quantity`/`Money`/`TimePoint`/`Text`
@@ -166,6 +178,12 @@ pub async fn list(
             return Err(AppError::bad_request(format!("Unknown filter key: {key}"))
                 .with_correlation_id(correlation_id));
         }
+{%- if filter_value_checks %}
+        if invalid_filter_value(key, value) {
+            return Err(AppError::bad_request(format!("Invalid value for filter '{key}'"))
+                .with_correlation_id(correlation_id));
+        }
+{%- endif %}
         filters.insert(key.clone(), value.clone());
     }
 {% if status_field %}
