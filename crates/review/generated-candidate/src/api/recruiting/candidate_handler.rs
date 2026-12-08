@@ -488,6 +488,14 @@ const ALLOWED_FILTER_KEYS: &[&str] = &[
     "compensation_expectation.currency",
 
 ];
+/// Whether a filter value fails its key's type (issue #999): such a request
+/// is a 400 — never a 500, never a silent miss.
+fn invalid_filter_value(key: &str, value: &str) -> bool {
+    match key {
+        "referred_by_application_id" => value.parse::<uuid::Uuid>().is_err(),
+        _ => false,
+    }
+}
 
 /// Allowed include paths for eager-loading related entities.
 const ALLOWED_INCLUDE_KEYS: &[&str] = &[
@@ -534,6 +542,10 @@ pub async fn list(
     for (key, value) in &params.filter {
         if !ALLOWED_FILTER_KEYS.contains(&key.as_str()) {
             return Err(AppError::bad_request(format!("Unknown filter key: {key}"))
+                .with_correlation_id(correlation_id));
+        }
+        if invalid_filter_value(key, value) {
+            return Err(AppError::bad_request(format!("Invalid value for filter '{key}'"))
                 .with_correlation_id(correlation_id));
         }
         filters.insert(key.clone(), value.clone());
