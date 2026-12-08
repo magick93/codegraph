@@ -5,6 +5,7 @@ pub mod boundary_derive;
 pub mod boundary_map;
 pub mod command;
 pub mod cornucopia_repo;
+mod cornucopia_repo_hydrate;
 pub mod cornucopia_repo_include;
 mod cornucopia_repo_lineage;
 mod cornucopia_repo_sql;

@@ -596,6 +596,44 @@ pub mod compensation {
             }
         }
 
+        // --! list_pay_run_pay_run_annotations_batch (parent_ids) : (id, batch_parent_id, text)
+        // Issue #997: the adapter reads a contained collection for EVERY
+        // parent of a page (or the one parent of a get) in one statement.
+        #[derive(Debug)]
+        pub struct ListPayRunPayRunAnnotationsBatch {
+            pub id: uuid::Uuid,
+            pub batch_parent_id: uuid::Uuid,
+            pub text: String,
+        }
+
+        pub struct ListPayRunPayRunAnnotationsBatchStmt;
+
+        pub fn list_pay_run_pay_run_annotations_batch() -> ListPayRunPayRunAnnotationsBatchStmt {
+            ListPayRunPayRunAnnotationsBatchStmt
+        }
+
+        pub struct ListPayRunPayRunAnnotationsBatchQuery<'c, 'a, 's, C: GenericClient> {
+            _marker: PhantomData<(&'c C, &'a [uuid::Uuid], &'s ())>,
+        }
+
+        impl ListPayRunPayRunAnnotationsBatchStmt {
+            pub fn bind<'c, 'a, 's, C: GenericClient>(
+                &'s self,
+                _client: &'c C,
+                _parent_ids: &'a [uuid::Uuid],
+            ) -> ListPayRunPayRunAnnotationsBatchQuery<'c, 'a, 's, C> {
+                ListPayRunPayRunAnnotationsBatchQuery {
+                    _marker: PhantomData,
+                }
+            }
+        }
+
+        impl<'c, 'a, 's, C: GenericClient> ListPayRunPayRunAnnotationsBatchQuery<'c, 'a, 's, C> {
+            pub async fn all(&self) -> Result<Vec<ListPayRunPayRunAnnotationsBatch>, Error> {
+                unreachable!("check stub never executes")
+            }
+        }
+
         // --! insert_pay_run_pay_run_annotations (id, pay_run_id, text) — exec:
         // the adapter generates the child id and binds the parent id, then
         // the column (text columns stringify — the SQL casts `::text`).
@@ -1465,7 +1503,7 @@ fn fixture_mock() -> codegraph_core::mock::MockEngine {
         .with_properties(SCALAR_TARGET_TITLE, scalar_props)
         // Issue #813: the contained value-object collection's target. One
         // text column, so the child table has a column to read and the
-        // adapter emits the `list_pay_run_pay_run_annotations` read.
+        // adapter emits the `list_pay_run_pay_run_annotations_batch` read.
         .with_schema(annotation_schema())
         .with_ref_target(CONTAINED_CHILD_FIELD, ENTITY_TITLE, annotation_schema())
         .with_properties(CONTAINED_VO_TITLE, vec![fixture_text_prop("text", false)])
@@ -2515,6 +2553,7 @@ fn assert_contained_child_read_crosses_the_find_by_id_load(output_dir: &Path) {
         .expect("pay_run query SQL emits");
     for annotation in [
         "--! list_pay_run_pay_run_annotations (pay_run_id) : (id, text)",
+        "--! list_pay_run_pay_run_annotations_batch (parent_ids) : (id, batch_parent_id, text)",
         "--! insert_pay_run_pay_run_annotations (",
         "--! delete_pay_run_pay_run_annotations (pay_run_id)",
     ] {
@@ -2536,7 +2575,8 @@ fn assert_contained_child_read_crosses_the_find_by_id_load(output_dir: &Path) {
     let load_at = find_by_id.find(load).unwrap_or_else(|| {
         panic!("`find_by_id` must load its row in an `if let` scrutinee:\n{find_by_id}")
     });
-    let child_read = "pay_run::list_pay_run_pay_run_annotations().bind(db, &row.id).all().await.map_err(db_err)?;";
+    // Issue #997: the read is the batched statement keyed on the loaded row.
+    let child_read = "pay_run::list_pay_run_pay_run_annotations_batch().bind(db, &hydrate_ids).all().await.map_err(db_err)?;";
     let child_at = find_by_id.find(child_read).unwrap_or_else(|| {
         panic!("`find_by_id` must read the contained child collection:\n{find_by_id}")
     });

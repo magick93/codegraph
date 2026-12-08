@@ -9,13 +9,16 @@ use crate::error::Result;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
+pub(crate) use super::cornucopia_repo_hydrate::{
+    emit_response_expr, emit_response_expr_prefetched, emit_rows_prefetch,
+};
 use super::cornucopia_repo_include::{
     IncludeAdapterPlan, IncludeLeafPlan, emit_include_adapter, emit_include_imports,
     resolve_cornucopia_include_targets,
 };
 use super::repository_emitter::{
-    ChildColumn, ChildTableInfo, EntityTree, RepositoryImplEmitter, emit_child_field_population,
-    emit_entity_to_dto_field, finder_columns, finder_param_binds_as_text,
+    ChildColumn, ChildTableInfo, EntityTree, RepositoryImplEmitter, finder_columns,
+    finder_param_binds_as_text,
 };
 
 /// Generates the Cornucopia repository adapter implementing the entity's
@@ -868,13 +871,9 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
     wln!(code, "        let mut items = Vec::new();");
     if tree.is_auditable {
         wln!(code, "        if include_deleted {{");
-        wln!(
-            code,
-            "            for row in {qmod}::list_{snake}_including_deleted().bind(db, &page_size_i, &offset).all().await.map_err(db_err)? {{",
-            snake = tree.table_name
-        );
+        emit_list_page_loop_head(tree, code, "_including_deleted", "            ");
         emit_filter_checks(code, tree, "                ");
-        emit_response_expr(
+        emit_response_expr_prefetched(
             tree,
             code,
             "row",
@@ -886,13 +885,9 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
         wln!(code, "                    items.push(resp);");
         wln!(code, "            }}");
         wln!(code, "        }} else {{");
-        wln!(
-            code,
-            "            for row in {qmod}::list_{snake}().bind(db, &page_size_i, &offset).all().await.map_err(db_err)? {{",
-            snake = tree.table_name
-        );
+        emit_list_page_loop_head(tree, code, "", "            ");
         emit_filter_checks(code, tree, "                ");
-        emit_response_expr(
+        emit_response_expr_prefetched(
             tree,
             code,
             "row",
@@ -905,13 +900,9 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
         wln!(code, "            }}");
         wln!(code, "        }}");
     } else {
-        wln!(
-            code,
-            "        for row in {qmod}::list_{snake}().bind(db, &page_size_i, &offset).all().await.map_err(db_err)? {{",
-            snake = tree.table_name
-        );
+        emit_list_page_loop_head(tree, code, "", "        ");
         emit_filter_checks(code, tree, "            ");
-        emit_response_expr(
+        emit_response_expr_prefetched(
             tree,
             code,
             "row",
@@ -1186,8 +1177,9 @@ pub(super) fn emit_adapter_tree(tree: &EntityTree, code: &mut CodeWriter) {
         code,
         "        let mut items = Vec::with_capacity(rows.len());"
     );
+    emit_rows_prefetch(tree, code, "rows", "        ");
     wln!(code, "        for row in rows {{");
-    emit_response_expr(tree, code, "row", "            ", "            let resp = ");
+    emit_response_expr_prefetched(tree, code, "row", "            ", "            let resp = ");
     wln!(code, "            ;");
     if as_json {
         wln!(
@@ -1354,9 +1346,11 @@ fn emit_adapter_design_query(
         wln!(code, "        let mut items = Vec::new();");
         wln!(
             code,
-            "        for row in {qmod}::{fn_name}().bind(db{bind_args}).all().await.map_err(db_err)? {{"
+            "        let rows = {qmod}::{fn_name}().bind(db{bind_args}).all().await.map_err(db_err)?;"
         );
-        emit_response_expr(tree, code, "row", "            ", "            let resp = ");
+        emit_rows_prefetch(tree, code, "rows", "        ");
+        wln!(code, "        for row in rows {{");
+        emit_response_expr_prefetched(tree, code, "row", "            ", "            let resp = ");
         wln!(code, "            ;");
         wln!(code, "            items.push(resp);");
         wln!(code, "        }}");
@@ -1484,9 +1478,11 @@ fn emit_adapter_design_finder(
         wln!(code, "        let mut items = Vec::new();");
         wln!(
             code,
-            "        for row in {qmod}::{fn_name}().bind(db{bind_args}).all().await.map_err(db_err)? {{"
+            "        let rows = {qmod}::{fn_name}().bind(db{bind_args}).all().await.map_err(db_err)?;"
         );
-        emit_response_expr(tree, code, "row", "            ", "            let resp = ");
+        emit_rows_prefetch(tree, code, "rows", "        ");
+        wln!(code, "        for row in rows {{");
+        emit_response_expr_prefetched(tree, code, "row", "            ", "            let resp = ");
         wln!(code, "            ;");
         wln!(code, "            items.push(resp);");
         wln!(code, "        }}");
@@ -1552,29 +1548,60 @@ fn emit_filter_checks(code: &mut CodeWriter, tree: &EntityTree, pad: &str) {
     // entity table, e.g. deployment.organization_id) cannot be expressed via
     // the response navigation — apply parent-id membership via the helper
     // query. VO-child nested filters are handled on the hydrated response.
-    let qmod = qmod(tree);
+    for nf in child_entity_nested_filters(tree) {
+        let qname = nf.filter_key.replace('.', "_");
+        // Issue #997: the membership set is loaded ONCE per page by
+        // `emit_list_page_loop_head`, never once per row.
+        wln!(
+            code,
+            "{pad}if let Some(ref ids) = filter_{qname}_ids {{\n\
+             {pad}    if !ids.contains(&row.id) {{ continue; }}\n\
+             {pad}}}",
+        );
+    }
+}
+
+/// The child-ENTITY nested filters `emit_filter_checks` applies through the
+/// `filter_{key}` helper query (VO-child filters ride the hydrated response).
+fn child_entity_nested_filters(
+    tree: &EntityTree,
+) -> Vec<&crate::filter_fields::NestedFilterFieldInfo> {
     let vo_pattern = format!("{}_id", tree.table_name);
     let mut real_vo_tables = std::collections::HashSet::new();
     collect_child_table_names(&tree.child_tables, &mut real_vo_tables);
-    for nf in &tree.nested_filter_fields {
-        let is_vo_style = nf.parent_fk_column == vo_pattern;
-        let is_child_entity = nf.intermediate_join.is_none() && !is_vo_style;
-        if real_vo_tables.contains(&nf.sql_table_name) || !is_child_entity {
-            continue;
-        }
+    tree.nested_filter_fields
+        .iter()
+        .filter(|nf| {
+            let is_vo_style = nf.parent_fk_column == vo_pattern;
+            let is_child_entity = nf.intermediate_join.is_none() && !is_vo_style;
+            !real_vo_tables.contains(&nf.sql_table_name) && is_child_entity
+        })
+        .collect()
+}
+
+/// Open a list page loop (issue #997): load the page, the nested-filter
+/// membership sets and every child level ONCE, then `for row in rows {`.
+/// The page's statement count is constant in its row count.
+fn emit_list_page_loop_head(tree: &EntityTree, code: &mut CodeWriter, suffix: &str, pad: &str) {
+    let qmod = qmod(tree);
+    let snake = &tree.table_name;
+    for nf in child_entity_nested_filters(tree) {
         let qname = nf.filter_key.replace('.', "_");
         wln!(
             code,
-            "{pad}if let Some(val) = filters.get(\"{key}\") {{\n\
-             {pad}    let ids = {qmod}::filter_{qname}().bind(db, val).all().await.map_err(db_err)?;\n\
-             {pad}    if !ids.contains(&row.id) {{ continue; }}\n\
-             {pad}}}",
+            "{pad}let filter_{qname}_ids: Option<std::collections::HashSet<Uuid>> = match filters.get(\"{key}\") {{\n\
+             {pad}    Some(val) => Some({qmod}::filter_{qname}().bind(db, val).all().await.map_err(db_err)?.into_iter().collect()),\n\
+             {pad}    None => None,\n\
+             {pad}}};",
             key = nf.filter_key,
-            qmod = qmod,
-            qname = qname,
-            pad = pad,
         );
     }
+    wln!(
+        code,
+        "{pad}let rows = {qmod}::list_{snake}{suffix}().bind(db, &page_size_i, &offset).all().await.map_err(db_err)?;"
+    );
+    emit_rows_prefetch(tree, code, "rows", pad);
+    wln!(code, "{pad}for row in rows {{");
 }
 
 /// Collect all (recursive) child-table SQL names for an entity.
@@ -1585,216 +1612,6 @@ fn collect_child_table_names(
     for child in children {
         out.insert(child.sql_table_name.clone());
         collect_child_table_names(&child.child_tables, out);
-    }
-}
-
-/// Emit a response construction expression: child-table reads + the
-/// `{Entity}Response { ... }` struct literal. The caller supplies the prefix
-/// (`Ok(Some(`, `items.push(`, `let resp = `) and closing punctuation.
-pub(crate) fn emit_response_expr(
-    tree: &EntityTree,
-    code: &mut CodeWriter,
-    row_var: &str,
-    pad: &str,
-    prefix: &str,
-) {
-    emit_child_reads_cornucopia(
-        tree,
-        code,
-        &tree.child_tables,
-        &format!("{row_var}.id"),
-        true,
-        pad,
-    );
-    // Junction reads (issue #539): linked ids hydrate the same array field
-    // the create/update DTO accepts. The cornucopia junction list query
-    // selects ONE column, so its row type is the bare `uuid::Uuid` (no
-    // struct to project a `{child_fk}` field from) — collect directly.
-    for j in &tree.junction_tables {
-        wln!(
-            code,
-            "{pad}let {field}_rows: Vec<uuid::Uuid> = {qmod}::list_{snake}_{junction}().bind(db, &{pid}).all().await.map_err(db_err)?.into_iter().collect();",
-            field = j.field_name,
-            qmod = qmod(tree),
-            snake = tree.table_name,
-            junction = j.sql_table_name,
-            pid = format!("{row_var}.id"),
-        );
-    }
-    wln!(code);
-    wln!(code, "{pad}{prefix}{}Response {{", tree.entity_name);
-    wln!(code, "{pad}    id: {row_var}.id,");
-    for col in &tree.direct_columns {
-        if col.is_composite_range {
-            continue;
-        }
-        if col.dto_rust_type.is_none()
-            && (col.rust_type == "Decimal" || col.rust_type.ends_with("::Decimal"))
-            && !col.is_structured_wrapper
-        {
-            // Numeric columns travel as String through the SQL layer (see the
-            // `pg_catalog.numeric` entry in the generated cornucopia.toml)
-            // and are parsed back at the DTO boundary.
-            let dto_field = col.dto_name();
-            if col.is_nullable {
-                wln!(
-                    code,
-                    "{pad}    {dto_field}: {row_var}.{field}.and_then(|v| v.parse().ok()),",
-                    field = col.field_name,
-                );
-            } else {
-                wln!(
-                    code,
-                    "{pad}    {dto_field}: {row_var}.{field}.parse().unwrap_or_default(),",
-                    field = col.field_name,
-                );
-            }
-        } else {
-            emit_entity_to_dto_field(code, col, row_var, &format!("{pad}    "));
-        }
-    }
-    emit_child_field_population(code, &tree.child_tables, &format!("{pad}    "));
-    for j in &tree.junction_tables {
-        if j.is_required {
-            wln!(
-                code,
-                "{pad}    {field}: {field}_rows,",
-                field = j.field_name
-            );
-        } else {
-            wln!(
-                code,
-                "{pad}    {field}: Some({field}_rows),",
-                field = j.field_name
-            );
-        }
-    }
-    if tree.has_workflow {
-        wln!(code, "{pad}    workflow_state: None,");
-    }
-    wln!(code, "{pad}    created_at: {row_var}.created_at,");
-    // Append-only entities (#284) carry no updated_at column.
-    if !tree.append_only {
-        wln!(code, "{pad}    updated_at: {row_var}.updated_at,");
-    }
-    // DTO fields the tree does not load (e.g. base-inherited junction arrays
-    // under nested composition nodes) default to None instead of failing E0063.
-    wln!(code, "{pad}    ..Default::default()");
-    wln!(code, "{pad}}}");
-}
-
-/// Emit Cornucopia child-table reads (typed query functions instead of raw SQL).
-fn emit_child_reads_cornucopia(
-    tree: &EntityTree,
-    code: &mut CodeWriter,
-    children: &[ChildTableInfo],
-    parent_id_expr: &str,
-    _parent_has_cols: bool,
-    pad: &str,
-) {
-    let qmod = qmod(tree);
-    let snake = &tree.table_name;
-    for child in children {
-        if child.columns.is_empty() && child.child_tables.is_empty() {
-            wln!(
-                code,
-                "{pad}let {field}_rows: Vec<{struct_name}Response> = Vec::new();",
-                field = child.field_name,
-                struct_name = child.struct_name,
-            );
-            continue;
-        }
-        wln!(code, "{pad}let {field}_rows = {{", field = child.field_name);
-        wln!(
-            code,
-            "{pad}    let rows = {qmod}::list_{snake}_{child_table}().bind(db, &{parent_id_expr}).all().await.map_err(db_err)?;",
-            child_table = child.sql_table_name,
-        );
-        wln!(
-            code,
-            "{pad}    let mut items = Vec::with_capacity(rows.len());"
-        );
-        wln!(code, "{pad}    for child_row in rows {{");
-        // Nested grandchildren.
-        if !child.child_tables.is_empty() {
-            let grandchild_id_expr = if child.columns.is_empty() {
-                "child_row".to_string()
-            } else {
-                "child_row.id".to_string()
-            };
-            emit_child_reads_cornucopia(
-                tree,
-                code,
-                &child.child_tables,
-                &grandchild_id_expr,
-                !child.columns.is_empty(),
-                &format!("{pad}    "),
-            );
-        }
-        wln!(
-            code,
-            "{pad}        items.push({}Response {{",
-            child.struct_name
-        );
-        for col in &child.columns {
-            emit_child_col_read_value_cornucopia(code, col, &format!("{pad}            "));
-        }
-        emit_child_field_population(code, &child.child_tables, &format!("{pad}            "));
-        // Child DTO fields the cornucopia read does not load (nested junction
-        // arrays etc.) default to None instead of failing E0063.
-        wln!(code, "{pad}            ..Default::default()");
-        wln!(code, "{pad}        }});");
-        wln!(code, "{pad}    }}");
-        wln!(code, "{pad}    items");
-        wln!(code, "{pad}}};");
-    }
-}
-
-/// Emit a single child column mapping from a typed Cornucopia row.
-fn emit_child_col_read_value_cornucopia(code: &mut CodeWriter, col: &ChildColumn, pad: &str) {
-    // Decimal columns travel as String through the SQL layer (see the
-    // `pg_catalog.numeric` entry in the generated cornucopia.toml) and are
-    // parsed back at the DTO boundary, same as codelist/typed columns.
-    let needs_parse = col.dto_rust_type.is_some()
-        || col.rust_type == "Decimal"
-        || col.rust_type.ends_with("::Decimal");
-    if needs_parse {
-        if col.is_nullable {
-            wln!(
-                code,
-                "{pad}{field}: child_row.{field}.and_then(|v| v.parse().ok()),",
-                field = col.field_name,
-            );
-        } else {
-            wln!(
-                code,
-                "{pad}{field}: child_row.{field}.parse().unwrap_or_default(),",
-                field = col.field_name,
-            );
-        }
-    } else if col.rust_type == "serde_json::Value" {
-        // The DTO types this field as a structured wrapper; the DB column may
-        // be JSONB (identity) or a scalar such as UUID (serialize to a JSON
-        // string). serde_json::to_value handles both uniformly.
-        if col.is_nullable {
-            wln!(
-                code,
-                "{pad}{field}: child_row.{field}.map(|v| serde_json::to_value(v).ok()).flatten(),",
-                field = col.field_name,
-            );
-        } else {
-            wln!(
-                code,
-                "{pad}{field}: serde_json::to_value(child_row.{field}).unwrap_or(serde_json::Value::Null),",
-                field = col.field_name,
-            );
-        }
-    } else {
-        wln!(
-            code,
-            "{pad}{field}: child_row.{field},",
-            field = col.field_name,
-        );
     }
 }
 
@@ -1966,3 +1783,8 @@ fn update_bind_args(tree: &EntityTree) -> Vec<String> {
 #[cfg(test)]
 #[path = "cornucopia_repo_update_lock_tests.rs"]
 mod update_lock_tests;
+
+// Issue #997: batched child hydration (statement count constant in rows).
+#[cfg(test)]
+#[path = "cornucopia_repo_batch_hydration_tests.rs"]
+mod batch_hydration_tests;

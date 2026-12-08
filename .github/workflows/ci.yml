@@ -127,7 +127,8 @@ jobs:
               cargo test -p codegraph --test service_ops_compile_gate -- --ignored --nocapture --exact --skip generated_app_with_service_ops_compiles --skip generated_app_with_authored_transition_bindings_compiles --skip generated_app_with_aggregate_child_operations_compiles --skip generated_app_with_design_invariants_compiles --skip generated_app_with_injected_guard_compiles
           # Events-producer workers/cornucopia leg (#842), the media runtime
           # gate over RustFS (#695/#795, r2 + s3), the cornucopia include
-          # runtime pin (#781 P1), the cornucopia build script's parameter
+          # runtime pin (#781 P1), batched child hydration (#997), the
+          # cornucopia build script's parameter
           # types over the typed protocol (#964), SQLSTATE error mapping
           # (#828/#810).
           - shard: runtime
@@ -136,6 +137,7 @@ jobs:
               cargo test -p codegraph --test events_producer_workers_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test media_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_include_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test cornucopia_batch_hydration_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_param_types_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test error_mapping_runtime_tests -- --ignored --nocapture
           # The case plane: outbox RLS + SECURITY DEFINER (#875), lifecycle

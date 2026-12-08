@@ -8,7 +8,10 @@
 use crate::code_writer::{CodeWriter, wln};
 use crate::ddd::repository_emitter::{EntityTree, Lineage};
 
-use super::cornucopia_repo::{emit_adapter_create_like, emit_response_expr, qmod};
+use super::cornucopia_repo::{
+    emit_adapter_create_like, emit_response_expr, emit_response_expr_prefetched,
+    emit_rows_prefetch, qmod,
+};
 
 pub(crate) fn emit_adapter_lineage(tree: &EntityTree, code: &mut CodeWriter) {
     let Some(Lineage { root }) = tree.lineage() else {
@@ -36,9 +39,11 @@ pub(crate) fn emit_adapter_lineage(tree: &EntityTree, code: &mut CodeWriter) {
     wln!(code, "        let mut items = Vec::new();");
     wln!(
         code,
-        "        for row in {qmod}::successors_of_{snake}().bind(db, &predecessor_id).all().await.map_err(db_err)? {{"
+        "        let rows = {qmod}::successors_of_{snake}().bind(db, &predecessor_id).all().await.map_err(db_err)?;"
     );
-    emit_response_expr(tree, code, "row", "            ", "            let resp = ");
+    emit_rows_prefetch(tree, code, "rows", "        ");
+    wln!(code, "        for row in rows {{");
+    emit_response_expr_prefetched(tree, code, "row", "            ", "            let resp = ");
     wln!(code, "            ;");
     wln!(code, "            items.push(resp);");
     wln!(code, "        }}");
