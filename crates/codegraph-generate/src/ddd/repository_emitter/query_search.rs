@@ -62,9 +62,15 @@ pub(crate) fn emit_sort_ordering(
 /// Covers the same type surface as `typed_value_expr()` used for direct-column filters:
 /// Uuid, i32, i64, f32, f64, bool, Decimal, NaiveDate, DateTime<Utc>, and String fallback.
 fn emit_nested_filter_parse(code: &mut CodeWriter, nf: &NestedFilterFieldInfo) -> &'static str {
-    let key = &nf.filter_key;
+    emit_typed_filter_parse(code, &nf.filter_key, &nf.rust_type)
+}
+
+/// Emit type-safe parsing of `val` (the filter value for `key`, of the
+/// column's `rust_type`) and return the expression holding the parsed value.
+/// Shared by direct, range (issue #1001) and nested filters, so every one of
+/// them binds a typed value — never a string compared to a date column.
+fn emit_typed_filter_parse(code: &mut CodeWriter, key: &str, rust_type: &str) -> &'static str {
     // Strip Option<> wrapper for type matching — all FK columns are nullable.
-    let rust_type = nf.rust_type.as_str();
     let base_type = rust_type
         .strip_prefix("Option<")
         .and_then(|s| s.strip_suffix('>'))
@@ -187,6 +193,10 @@ impl RepositoryImplEmitter {
         }
         wln!(
             code,
+            "        children: Option<&std::collections::HashSet<String>>,"
+        );
+        wln!(
+            code,
             "    ) -> Result<(Vec<{}Response>, u64), Box<dyn std::error::Error + Send + Sync>> {{",
             tree.entity_name
         );
@@ -212,95 +222,39 @@ impl RepositoryImplEmitter {
                     "        if let Some(val) = filters.get(\"{}\") {{",
                     ff.field_name
                 );
-                // Generate type-appropriate parsing. Optional (`Option<T>`) types
-                // are handled via their base type — the column still stores a
-                // concrete value, and filter values are never null.
-                let base_type = ff
-                    .rust_type
-                    .trim_start_matches("Option<")
-                    .trim_end_matches('>')
-                    .to_string();
-                match base_type.as_str() {
-                    "Uuid" | "uuid::Uuid" => {
-                        wln!(
-                            code,
-                            "            let parsed = uuid::Uuid::parse_str(val).map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(format!(\"Invalid UUID for filter '{}': {{e}}\")))?;",
-                            ff.field_name
+                // Type-appropriate parsing (Optional types via their base type —
+                // the column still stores a concrete value, filter values are
+                // never null).
+                let parsed = emit_typed_filter_parse(code, &ff.field_name, &ff.rust_type);
+                wln!(
+                    code,
+                    "            condition = condition.add(crate::entity::{}::Column::{}.eq({parsed}));",
+                    tree.entity_module,
+                    pascal_col
+                );
+                wln!(code, "        }}");
+                // Range operators (issue #1001): the handler sends
+                // `filter[x][gte]=v` as the key `x[gte]`, only for orderable
+                // kinds (numbers, decimals, dates, datetimes).
+                if crate::db::cornucopia_list_filters::is_orderable_kind(
+                    crate::db::cornucopia_list_filters::filter_value_kind(&ff.rust_type),
+                ) {
+                    for (op, _) in crate::db::cornucopia_list_filters::RANGE_OPERATORS {
+                        let key = crate::db::cornucopia_list_filters::range_filter_key(
+                            &ff.field_name,
+                            op,
                         );
+                        wln!(code, "        if let Some(val) = filters.get(\"{key}\") {{");
+                        let parsed = emit_typed_filter_parse(code, &key, &ff.rust_type);
                         wln!(
                             code,
-                            "            condition = condition.add(crate::entity::{}::Column::{}.eq(parsed));",
+                            "            condition = condition.add(crate::entity::{}::Column::{}.{op}({parsed}));",
                             tree.entity_module,
                             pascal_col
                         );
-                    }
-                    "i32" => {
-                        wln!(
-                            code,
-                            "            let parsed: i32 = val.parse().map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(format!(\"Invalid i32 for filter '{}': {{e}}\")))?;",
-                            ff.field_name
-                        );
-                        wln!(
-                            code,
-                            "            condition = condition.add(crate::entity::{}::Column::{}.eq(parsed));",
-                            tree.entity_module,
-                            pascal_col
-                        );
-                    }
-                    "i64" => {
-                        wln!(
-                            code,
-                            "            let parsed: i64 = val.parse().map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(format!(\"Invalid i64 for filter '{}': {{e}}\")))?;",
-                            ff.field_name
-                        );
-                        wln!(
-                            code,
-                            "            condition = condition.add(crate::entity::{}::Column::{}.eq(parsed));",
-                            tree.entity_module,
-                            pascal_col
-                        );
-                    }
-                    "bool" => {
-                        wln!(
-                            code,
-                            "            let parsed: bool = val.parse().map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(format!(\"Invalid bool for filter '{}': {{e}}\")))?;",
-                            ff.field_name
-                        );
-                        wln!(
-                            code,
-                            "            condition = condition.add(crate::entity::{}::Column::{}.eq(parsed));",
-                            tree.entity_module,
-                            pascal_col
-                        );
-                    }
-                    // Entity reference types (e.g. "ConsultationType") — FK columns
-                    // are always UUIDs, even when the DTO wraps them in Option<>.
-                    ty if ty.ends_with("Type")
-                        && ty.chars().next().is_some_and(|c| c.is_uppercase()) =>
-                    {
-                        wln!(
-                            code,
-                            "            let parsed = uuid::Uuid::parse_str(val).map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(format!(\"Invalid UUID for filter '{}': {{e}}\")))?;",
-                            ff.field_name
-                        );
-                        wln!(
-                            code,
-                            "            condition = condition.add(crate::entity::{}::Column::{}.eq(parsed));",
-                            tree.entity_module,
-                            pascal_col
-                        );
-                    }
-                    _ => {
-                        // String and everything else — exact match.
-                        wln!(
-                            code,
-                            "            condition = condition.add(crate::entity::{}::Column::{}.eq(val.clone()));",
-                            tree.entity_module,
-                            pascal_col
-                        );
+                        wln!(code, "        }}");
                     }
                 }
-                wln!(code, "        }}");
             }
 
             // --- Parent ref filter (child entity scoped to a parent) ---
@@ -452,9 +406,11 @@ impl RepositoryImplEmitter {
         );
         wln!(code, "        for row in rows {{");
 
-        // Query child tables for each parent row (recursively handles nested children).
-        emit_child_reads(code, &tree.child_tables, "row.id", 3);
-        emit_junction_reads(code, &tree.junction_tables, "row.id", 3);
+        // Query child tables for each parent row (recursively handles nested
+        // children). Issue #1002: each top-level read is gated by the list's
+        // sparse fieldset (`children`, `None` = all); a skipped collection
+        // stays empty.
+        emit_gated_list_reads(code, tree);
 
         wln!(
             code,
@@ -654,5 +610,49 @@ impl RepositoryImplEmitter {
         wln!(code);
         wln!(code, "        Ok(ids)");
         wln!(code, "    }}");
+    }
+}
+
+/// Turn a `let {field}_rows = { … };` read block into
+/// `let {field}_rows = if children.is_none_or(..) { … } else { Default::default() };`.
+fn gate_read_block(block: &str, field: &str, pad: &str) -> String {
+    let open = format!("let {field}_rows = {{");
+    let close = format!("\n{pad}}};");
+    let (Some(o), Some(c)) = (block.find(&open), block.rfind(&close)) else {
+        return block.to_string();
+    };
+    let gate = format!(
+        "let {field}_rows = if children.is_none_or(|c| c.contains(\"{}\")) {{",
+        field.trim_start_matches("r#")
+    );
+    format!(
+        "{}{gate}{}\n{pad}}} else {{\n{pad}    Default::default()\n{pad}}};{}",
+        &block[..o],
+        &block[o + open.len()..c],
+        &block[c + close.len()..]
+    )
+}
+
+/// The SeaORM list's per-row child and junction reads, each top-level one
+/// gated by the sparse fieldset (issue #1002).
+fn emit_gated_list_reads(code: &mut CodeWriter, tree: &EntityTree) {
+    let pad = "    ".repeat(3);
+    let mut gated_any = false;
+    for child in &tree.child_tables {
+        let mut block = CodeWriter::new();
+        emit_child_reads(&mut block, std::slice::from_ref(child), "row.id", 3);
+        let gated = gate_read_block(block.as_str(), &child.field_name, &pad);
+        gated_any |= gated != block.as_str();
+        code.push_str(&gated);
+    }
+    for j in &tree.junction_tables {
+        let mut block = CodeWriter::new();
+        emit_junction_reads(&mut block, std::slice::from_ref(j), "row.id", 3);
+        let gated = gate_read_block(block.as_str(), &j.field_name, &pad);
+        gated_any |= gated != block.as_str();
+        code.push_str(&gated);
+    }
+    if !gated_any {
+        wln!(code, "{pad}let _ = children;");
     }
 }

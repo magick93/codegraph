@@ -1224,3 +1224,94 @@ fn raw_bind_is_the_same_mapping_for_request_and_child_columns() {
         ", sea_orm::Value::Json(Some(Box::new(serde_json::to_value(&cmd.address).unwrap_or_default())))"
     );
 }
+
+fn ranged_list_tree() -> EntityTree {
+    let mut tree = sort_test_tree(false);
+    tree.filter_fields = vec![
+        crate::filter_fields::FilterFieldInfo {
+            field_name: "due_on".into(),
+            pg_column_name: "due_on".into(),
+            rust_type: "Option<NaiveDate>".into(),
+            is_nullable: true,
+        },
+        crate::filter_fields::FilterFieldInfo {
+            field_name: "owner_id".into(),
+            pg_column_name: "owner_id".into(),
+            rust_type: "Uuid".into(),
+            is_nullable: false,
+        },
+    ];
+    tree.child_tables = vec![ChildTableInfo {
+        field_name: "notes".into(),
+        struct_name: "TaskNote".into(),
+        sql_table_name: "task_notes".into(),
+        sql_schema_name: "common".into(),
+        parent_fk_column: "task_id".into(),
+        is_array: true,
+        columns: vec![ChildColumn {
+            field_name: "body".into(),
+            pg_column_name: "body".into(),
+            rust_type: "String".into(),
+            is_nullable: true,
+            dto_rust_type: None,
+            pg_cast: None,
+        }],
+        child_tables: vec![],
+        is_back_ref: false,
+        is_media: false,
+        collection: Default::default(),
+    }];
+    tree
+}
+
+fn seaorm_list(tree: &EntityTree) -> String {
+    let mut code = CodeWriter::new();
+    RepositoryImplEmitter.emit_list_fn(tree, false, &[], &mut code);
+    code.as_str().to_string()
+}
+
+/// Issue #1001: an orderable filter binds a TYPED value for equality and
+/// each range operator (`x[gte]` → `.gte(parsed)`); a uuid filter stays
+/// equality-only.
+#[test]
+fn seaorm_list_emits_typed_range_filters() {
+    let out = seaorm_list(&ranged_list_tree());
+    assert!(
+        out.contains("crate::entity::common_task::Column::DueOn.eq(parsed)"),
+        "equality on a date binds a parsed NaiveDate:\n{out}"
+    );
+    for op in ["gte", "lte", "gt", "lt"] {
+        assert!(
+            out.contains(&format!(
+                "if let Some(val) = filters.get(\"due_on[{op}]\") {{"
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("Column::DueOn.{op}(parsed)")),
+            "{out}"
+        );
+    }
+    assert!(!out.contains("owner_id["), "{out}");
+}
+
+/// Issue #1002: each top-level child read of the list is gated by the
+/// sparse fieldset; a skipped collection is empty.
+#[test]
+fn seaorm_list_gates_child_reads_by_the_sparse_fieldset() {
+    let out = seaorm_list(&ranged_list_tree());
+    assert!(
+        out.contains("children: Option<&std::collections::HashSet<String>>,"),
+        "{out}"
+    );
+    assert!(
+        out.contains("let notes_rows = if children.is_none_or(|c| c.contains(\"notes\")) {"),
+        "{out}"
+    );
+    assert!(
+        out.contains("} else {\n                Default::default()\n            };"),
+        "{out}"
+    );
+    let childless = seaorm_list(&sort_test_tree(false));
+    assert!(childless.contains("let _ = children;"), "{childless}");
+}

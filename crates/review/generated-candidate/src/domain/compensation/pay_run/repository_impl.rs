@@ -127,6 +127,7 @@ impl PayRunRepository<sea_orm::DatabaseTransaction> for PayRunRepositoryImpl {
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<PayRunResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut condition = sea_orm::Condition::all();
         if let Some(val) = filters.get("pay_run_id") {
@@ -151,6 +152,7 @@ impl PayRunRepository<sea_orm::DatabaseTransaction> for PayRunRepositoryImpl {
 
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
+            let _ = children;
             results.push(PayRunResponse {
                 id: row.id,
                 pay_run_id: row.pay_run_id,

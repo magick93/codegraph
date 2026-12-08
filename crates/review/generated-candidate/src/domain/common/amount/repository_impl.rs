@@ -121,6 +121,7 @@ impl AmountRepository<sea_orm::DatabaseTransaction> for AmountRepositoryImpl {
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<AmountResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut condition = sea_orm::Condition::all();
         if let Some(val) = filters.get("currency") {
@@ -139,6 +140,7 @@ impl AmountRepository<sea_orm::DatabaseTransaction> for AmountRepositoryImpl {
 
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
+            let _ = children;
             results.push(AmountResponse {
                 id: row.id,
                 currency: row.currency.and_then(|v| v.parse().ok()),

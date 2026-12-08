@@ -145,6 +145,7 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<CandidateResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut query = crate::entity::recruiting_candidate::Entity::find()
 ;
@@ -160,7 +161,7 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
 
-            let person_name_rows = {
+            let person_name_rows = if children.is_none_or(|c| c.contains("person_name")) {
                 let stmt = Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "SELECT id, first_name, last_name FROM recruiting.candidate_person_name WHERE candidate_id = $1 ORDER BY created_at",
@@ -177,6 +178,8 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
                     });
                 }
                 items
+            } else {
+                Default::default()
             };
             results.push(CandidateResponse {
                 id: row.id,

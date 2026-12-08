@@ -369,6 +369,7 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<CandidateResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut condition = sea_orm::Condition::all();
         if let Some(val) = filters.get("candidate_id") {
@@ -404,7 +405,7 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
 
-            let application_process_history_rows = {
+            let application_process_history_rows = if children.is_none_or(|c| c.contains("application_process_history")) {
                 let stmt = Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "SELECT id, action_date, descriptions FROM recruiting.candidate_application_process_history WHERE candidate_id = $1 ORDER BY created_at",
@@ -421,9 +422,11 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
                     });
                 }
                 items
+            } else {
+                Default::default()
             };
 
-            let distribution_guidelines_rows = {
+            let distribution_guidelines_rows = if children.is_none_or(|c| c.contains("distribution_guidelines")) {
                 let stmt = Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "SELECT id, description, do_not_redistribute_indicator, end_date, scope, start_date FROM recruiting.candidate_distribution_guidelines WHERE candidate_id = $1 ORDER BY created_at",
@@ -443,9 +446,11 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
                     });
                 }
                 items
+            } else {
+                Default::default()
             };
 
-            let person_name_rows = {
+            let person_name_rows = if children.is_none_or(|c| c.contains("person_name")) {
                 let stmt = Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "SELECT id, family_name, formatted_name, given_name FROM recruiting.candidate_person_name WHERE candidate_id = $1 ORDER BY created_at",
@@ -463,9 +468,11 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
                     });
                 }
                 items
+            } else {
+                Default::default()
             };
 
-            let position_schedule_type_codes_rows = {
+            let position_schedule_type_codes_rows = if children.is_none_or(|c| c.contains("position_schedule_type_codes")) {
                 let stmt = Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "SELECT id, code FROM recruiting.candidate_position_schedule_type_codes WHERE candidate_id = $1 ORDER BY created_at",
@@ -481,9 +488,11 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
                     });
                 }
                 items
+            } else {
+                Default::default()
             };
 
-            let qualifications_rows = {
+            let qualifications_rows = if children.is_none_or(|c| c.contains("qualifications")) {
                 let stmt = Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "SELECT id, date_awarded, issuer, qualification_name FROM recruiting.candidate_qualifications WHERE candidate_id = $1 ORDER BY created_at",
@@ -501,6 +510,8 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
                     });
                 }
                 items
+            } else {
+                Default::default()
             };
             results.push(CandidateResponse {
                 id: row.id,

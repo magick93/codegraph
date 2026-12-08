@@ -8089,6 +8089,45 @@ grow with the row count.
   and 0-based pages partition it; ops `runtime` shard). Test stubs of
   `list_{e}` / `count_{e}` take one `&Option<String>` per filter parameter.
 
+### Range filters (issue #1001)
+
+- **Syntax**: `?filter[x][gte|lte|gt|lt]=v` on every ORDERABLE direct filter
+  field (`filter_value_kind` i32/i64/f32/f64/decimal/date/datetime,
+  `db/cornucopia_list_filters.rs::is_orderable_kind`). uuid, bool, text and
+  nested `a.b` keys are equality-only. No config: numeric/date fields only
+  become filters through an explicit `filter_fields` list.
+- **Handler**: `ListParams.filter` is `HashMap<String, qs_query::FilterParam>`
+  (`Eq(String)` | `Ops(HashMap)`, serde untagged over serde_qs). Operators are
+  flattened into the repository filter map as the key `x[op]`; an operator
+  on a non-orderable key (`ORDERABLE_FILTER_KEYS`), an unknown operator, or
+  an unparseable operand (`invalid_filter_value`) is a 400.
+- **Cornucopia**: `list_filter_params` appends `f_{x}__{op}` after each
+  orderable field's equality parameter, `(:f_x__gte::text IS NULL OR "col"
+  >= :f_x__gte::text::{cast})`, so the SQL and the binds stay in lockstep.
+  Orderable filters therefore add 4 parameters each to list/count (and the
+  test stubs).
+- **SeaORM**: `query_search.rs::emit_typed_filter_parse` (shared by direct,
+  range and nested filters) parses every value to its column type, then
+  `.eq/.gte/.lte/.gt/.lt(parsed)`.
+
+### Sparse fieldsets on list (issue #1002)
+
+- `?fields[{module_name}]=a,b` (JSON:API sparse fieldset) on list endpoints:
+  only those members plus `id` are returned, and child collections not named
+  are NOT read. Absent = today's output. An unknown type or member is a 400.
+  The allow-lists are `{E}Response::FIELD_NAMES` / `CHILD_FIELDS`
+  (`domain_types/dto_response.tera`, JSON member names honour
+  `dto_key_casing`).
+- The repository `list` takes a trailing `children:
+  Option<&HashSet<String>>` (`None` = hydrate all; query service
+  `list_filtered_sparse`, `list_filtered` passes `None`). Cornucopia
+  (`cornucopia_repo_hydrate.rs::emit_rows_prefetch_gated`) and SeaORM
+  (`query_search.rs::emit_gated_list_reads`) gate each top-level child and
+  junction read on it; a skipped child's grandchildren are skipped with it.
+  Get, design finders, lineage and include stay ungated.
+- We follow JSON:API parameter NAMES only; responses keep the plain
+  `{data, total, page, page_size, meta}` shape (no JSON:API crate).
+
 ## Template Overrides
 
 ### The `--template-dir` flag

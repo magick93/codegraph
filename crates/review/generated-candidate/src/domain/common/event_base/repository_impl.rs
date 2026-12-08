@@ -130,6 +130,7 @@ impl EventBaseRepository<sea_orm::DatabaseTransaction> for EventBaseRepositoryIm
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<EventBaseResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut query = crate::entity::common_event_base::Entity::find()
 ;
@@ -144,6 +145,7 @@ impl EventBaseRepository<sea_orm::DatabaseTransaction> for EventBaseRepositoryIm
 
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
+            let _ = children;
             results.push(EventBaseResponse {
                 id: row.id,
                 capacity: row.capacity,

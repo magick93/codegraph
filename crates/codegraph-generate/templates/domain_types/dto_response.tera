@@ -72,6 +72,41 @@ pub struct {{ entity_name }}Response {
 {%- endif %}
 {%- endfor %}
 }
+{%- set camel = project.dto_key_casing == "camel" %}
+
+impl {{ entity_name }}Response {
+    /// The JSON member names of this response: the `?fields[{{ module_name }}]=`
+    /// sparse-fieldset allow-list of the list endpoint (issue #1002).
+    pub const FIELD_NAMES: &'static [&'static str] = &[
+        "id",
+{%- for field in fields %}{% if field.name != "id" %}
+        "{% if camel %}{{ field.name | replace(from="r#", to="") | lower_camel }}{% else %}{{ field.name | replace(from="r#", to="") }}{% endif %}",
+{%- endif %}{% endfor %}
+{%- for child in child_dtos %}
+        "{% if camel %}{{ child.field_name | replace(from="r#", to="") | lower_camel }}{% else %}{{ child.field_name | replace(from="r#", to="") }}{% endif %}",
+{%- endfor %}
+{%- if has_workflow %}
+        "{% if camel %}workflowState{% else %}workflow_state{% endif %}",
+{%- endif %}
+        "{% if camel %}createdAt{% else %}created_at{% endif %}",
+        "{% if camel %}updatedAt{% else %}updated_at{% endif %}",
+{%- for extra in mox_derived_extras %}{% if extra.rust_type %}
+        "{% if camel %}{{ extra.name | replace(from="r#", to="") | lower_camel }}{% else %}{{ extra.name | replace(from="r#", to="") }}{% endif %}",
+{%- endif %}{% endfor %}
+    ];
+
+    /// The collections the repository hydrates with extra reads (child
+    /// tables and linked-id arrays), as (JSON member, repository field): a
+    /// sparse fieldset that names none of them costs no child statement.
+    pub const CHILD_FIELDS: &'static [(&'static str, &'static str)] = &[
+{%- for child in child_dtos %}
+        ("{% if camel %}{{ child.field_name | replace(from="r#", to="") | lower_camel }}{% else %}{{ child.field_name | replace(from="r#", to="") }}{% endif %}", "{{ child.field_name | replace(from="r#", to="") }}"),
+{%- endfor %}
+{%- for field in fields %}{% if field.is_entity_ref and field.is_array %}
+        ("{% if camel %}{{ field.name | replace(from="r#", to="") | lower_camel }}{% else %}{{ field.name | replace(from="r#", to="") }}{% endif %}", "{{ field.name | replace(from="r#", to="") }}"),
+{%- endif %}{% endfor %}
+    ];
+}
 {%- for child in all_child_dtos %}
 
 #[derive(Debug, Clone, Default{% if child.is_set %}, PartialEq, Eq, PartialOrd, Ord{% endif %}, Serialize, Deserialize, ToSchema)]

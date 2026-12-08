@@ -124,6 +124,7 @@ impl PersonBaseRepository<sea_orm::DatabaseTransaction> for PersonBaseRepository
         page_size: u64,
         filters: &std::collections::HashMap<String, String>,
         include_deleted: bool,
+        children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<PersonBaseResponse>, u64), Box<dyn std::error::Error + Send + Sync>> {
         let mut query = crate::entity::common_person_base::Entity::find()
 ;
@@ -138,6 +139,7 @@ impl PersonBaseRepository<sea_orm::DatabaseTransaction> for PersonBaseRepository
 
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
+            let _ = children;
             results.push(PersonBaseResponse {
                 id: row.id,
                 birth_date: row.birth_date,

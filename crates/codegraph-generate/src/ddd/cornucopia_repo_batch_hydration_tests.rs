@@ -205,3 +205,38 @@ fn childless_entity_emits_no_prefetch() {
         );
     }
 }
+
+/// Issue #1002: a sparse-fieldset list reads only the child collections the
+/// fieldset names. Each top-level batch is gated on `children` (`None` =
+/// all); a grandchild level runs inside its parent's gate, so skipping
+/// `items` skips `allowances` too. A get stays ungated.
+#[test]
+fn list_child_reads_are_gated_by_the_sparse_fieldset() {
+    let list = list_body(&two_level_tree());
+    assert!(
+        list.contains("children: Option<&std::collections::HashSet<String>>,"),
+        "{list}"
+    );
+    for field in ["items", "rates"] {
+        let gate = format!(
+            "if !hydrate_ids.is_empty() && children.is_none_or(|c| c.contains(\"{field}\")) {{"
+        );
+        assert_eq!(list.matches(&gate).count(), 1, "`{gate}`:\n{list}");
+    }
+    assert!(
+        list.contains("if !child_ids.is_empty() {"),
+        "the grandchild level is gated by its parent only:\n{list}"
+    );
+    let get = find_by_id_body(&two_level_tree());
+    assert!(
+        !get.contains("children"),
+        "a get hydrates everything:\n{get}"
+    );
+}
+
+/// A childless list has nothing to gate but still takes the parameter.
+#[test]
+fn childless_list_ignores_the_sparse_fieldset() {
+    let list = list_body(&tree(vec![]));
+    assert!(list.contains("let _ = children;"), "{list}");
+}

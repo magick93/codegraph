@@ -448,10 +448,18 @@ pub struct ListParams {
     pub page_size: u64,
 
 
-    /// JSON:API field filters, e.g. `?filter[worker_id]=value`.
+    /// JSON:API field filters, e.g. `?filter[worker_id]=value`. Numeric,
+    /// decimal, date and datetime fields also take range operators:
+    /// `?filter[x][gte]=v` (`gte`, `lte`, `gt`, `lt`).
     #[serde(default)]
     #[param(ignore)]
-    pub filter: std::collections::HashMap<String, String>,
+    pub filter: std::collections::HashMap<String, crate::qs_query::FilterParam>,
+    /// JSON:API sparse fieldset, e.g. `?fields[process_history_item]=a,b`: only
+    /// these members (and `id`) come back, and child collections not named
+    /// are not read (issue #1002).
+    #[serde(default)]
+    #[param(ignore)]
+    pub fields: std::collections::HashMap<String, String>,
 
     /// Include soft-deleted rows in the results (`?include_deleted=true`).
     /// Requires a `manager`-or-better role; under-privileged requests
@@ -470,13 +478,21 @@ const ALLOWED_FILTER_KEYS: &[&str] = &[
 
 ];
 
+/// Filter keys that take range operators (`?filter[x][gte]=v`, issue #1001):
+/// the numeric, decimal, date and datetime direct fields.
+const ORDERABLE_FILTER_KEYS: &[&str] = &[
+];
+
 
 /// List ProcessHistoryItem with pagination and JSON:API filters.
 #[utoipa::path(
     get,
 
     path = "/api/v1/common/process-history-item",
-    params(ListParams),
+    params(
+        ListParams,
+        ("fields[process_history_item]" = Option<String>, Query, description = "Sparse fieldset: comma-separated ProcessHistoryItem members to return (`id` is always returned). Child collections not named are not loaded."),
+    ),
 
     tag = "ProcessHistoryItem",
     operation_id = "common_process_history_item_list",
@@ -502,24 +518,62 @@ pub async fn list(
         )
         .with_correlation_id(correlation_id));
     }
+    // JSON:API sparse fieldset (issue #1002): validate `?fields[type]=`
+    // against the response's members; children it leaves out are not read.
+    let sparse_fields = sparse_fieldset(&params.fields).map_err(|msg| {
+        AppError::bad_request(msg).with_correlation_id(correlation_id)
+    })?;
+    let hydrate_children: Option<std::collections::HashSet<String>> =
+        sparse_fields.as_ref().map(|set| {
+            ProcessHistoryItemResponse::CHILD_FIELDS
+                .iter()
+                .filter(|(member, _)| set.contains(*member))
+                .map(|(_, field)| field.to_string())
+                .collect()
+        });
 
     // Validate filter keys and build typed filter map.
     let mut filters = std::collections::HashMap::new();
-    for (key, value) in &params.filter {
+    for (key, param) in &params.filter {
         if !ALLOWED_FILTER_KEYS.contains(&key.as_str()) {
             return Err(AppError::bad_request(format!("Unknown filter key: {key}"))
                 .with_correlation_id(correlation_id));
         }
-        filters.insert(key.clone(), value.clone());
+        let entries: Vec<(String, &String)> = match param {
+            crate::qs_query::FilterParam::Eq(value) => vec![(key.clone(), value)],
+            crate::qs_query::FilterParam::Ops(ops) => {
+                if !ORDERABLE_FILTER_KEYS.contains(&key.as_str()) {
+                    return Err(AppError::bad_request(format!(
+                        "Filter '{key}' does not support range operators"
+                    ))
+                    .with_correlation_id(correlation_id));
+                }
+                let mut entries = Vec::with_capacity(ops.len());
+                for (op, value) in ops {
+                    if !matches!(op.as_str(), "gte" | "lte" | "gt" | "lt") {
+                        return Err(AppError::bad_request(format!(
+                            "Unknown filter operator '{op}' for '{key}'. Valid operators: gte, lte, gt, lt"
+                        ))
+                        .with_correlation_id(correlation_id));
+                    }
+                    entries.push((format!("{key}[{op}]"), value));
+                }
+                entries
+            }
+        };
+        for (filter_key, value) in entries {
+            filters.insert(filter_key, value.clone());
+        }
     }
 
 
-    let (results, total) = state.common_process_history_item_queries.list_filtered(params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false), api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+    let (results, total) = state.common_process_history_item_queries.list_filtered_sparse(params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false), hydrate_children.as_ref(), api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
         .map_err(|e: CommonError| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to list ProcessHistoryItem")
                         .with_correlation_id(correlation_id)
                 })?;
 
+    let results = sparse_data(&results, sparse_fields.as_ref());
     Ok(Json(serde_json::json!({
         "data": results,
         "total": total,
@@ -528,6 +582,48 @@ pub async fn list(
         "meta": { "correlation_id": correlation_id.to_string() }
     })))
 
+}
+
+/// Parse `?fields[process_history_item]=a,b` (issue #1002): `None` when absent;
+/// an unknown type or member is an error message for a 400.
+fn sparse_fieldset(
+    fields: &std::collections::HashMap<String, String>,
+) -> Result<Option<std::collections::HashSet<String>>, String> {
+    let mut out = None;
+    for (ty, members) in fields {
+        if ty != "process_history_item" {
+            return Err(format!("Unknown fieldset type: {ty}. Valid types: process_history_item"));
+        }
+        let mut set = std::collections::HashSet::new();
+        for member in members.split(',').map(str::trim).filter(|m| !m.is_empty()) {
+            if !ProcessHistoryItemResponse::FIELD_NAMES.contains(&member) {
+                return Err(format!(
+                    "Unknown field '{member}' for process_history_item. Valid fields: {}",
+                    ProcessHistoryItemResponse::FIELD_NAMES.join(", ")
+                ));
+            }
+            set.insert(member.to_string());
+        }
+        out = Some(set);
+    }
+    Ok(out)
+}
+
+/// The list's `data`: every row as is, or (with a sparse fieldset) only the
+/// requested members and `id`.
+fn sparse_data(
+    results: &[ProcessHistoryItemResponse],
+    fields: Option<&std::collections::HashSet<String>>,
+) -> serde_json::Value {
+    let mut data = serde_json::to_value(results).unwrap_or_default();
+    if let (Some(fields), serde_json::Value::Array(rows)) = (fields, &mut data) {
+        for row in rows {
+            if let serde_json::Value::Object(map) = row {
+                map.retain(|k, _| k == "id" || fields.contains(k));
+            }
+        }
+    }
+    data
 }
 
 

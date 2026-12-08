@@ -115,7 +115,7 @@ impl<R: CandidateRepository + 'static> CandidateService for CandidateGrpcService
             .map(|f| (f.field, f.value))
             .collect();
         let (entities, total) = self.repo
-            .list(&db, req.page_token.parse().unwrap_or(1), req.page_size as u64, &filters)
+            .list(&db, req.page_token.parse().unwrap_or(1), req.page_size as u64, &filters, None)
             .await
             .map_err(|e| Status::internal(e.to_string()))?;
         let data: Vec<Candidate> = entities.into_iter().map(Into::into).collect();

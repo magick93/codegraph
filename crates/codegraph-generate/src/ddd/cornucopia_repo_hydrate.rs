@@ -34,7 +34,7 @@ pub(crate) fn emit_response_expr(
             code,
             "{pad}let hydrate_ids: Vec<Uuid> = Vec::from([{row_var}.id]);"
         );
-        emit_children_prefetch(tree, code, "hydrate_ids", pad);
+        emit_children_prefetch(tree, code, "hydrate_ids", pad, None);
     }
     emit_response_expr_prefetched(tree, code, row_var, pad, prefix);
 }
@@ -65,7 +65,43 @@ pub(crate) fn emit_rows_prefetch(
         code,
         "{pad}let hydrate_ids: Vec<Uuid> = {rows_var}.iter().map(|r| r.id).collect();"
     );
-    emit_children_prefetch(tree, code, "hydrate_ids", pad);
+    emit_children_prefetch(tree, code, "hydrate_ids", pad, None);
+}
+
+/// [`emit_rows_prefetch`] for a list page whose sparse fieldset (issue
+/// #1002, `?fields[{type}]=…`) names the child collections to hydrate: each
+/// top-level child table and junction is read only when `{gate_var}`
+/// (`Option<&HashSet<String>>`, `None` = all) admits its field, so a
+/// root-only page costs count + page and nothing else. Grandchild levels of
+/// a skipped child are skipped with it; a skipped field stays empty.
+pub(crate) fn emit_rows_prefetch_gated(
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+    rows_var: &str,
+    pad: &str,
+    gate_var: &str,
+) {
+    if !needs_child_prefetch(tree) {
+        wln!(code, "{pad}let _ = {gate_var};");
+        return;
+    }
+    wln!(
+        code,
+        "{pad}let hydrate_ids: Vec<Uuid> = {rows_var}.iter().map(|r| r.id).collect();"
+    );
+    emit_children_prefetch(tree, code, "hydrate_ids", pad, Some(gate_var));
+}
+
+/// The guard of one top-level batch read: non-empty parents, and (when
+/// gated) the sparse fieldset admits `field`.
+fn batch_guard(ids_var: &str, gate: Option<&str>, field: &str) -> String {
+    match gate {
+        Some(g) => format!(
+            "!{ids_var}.is_empty() && {g}.is_none_or(|c| c.contains(\"{}\"))",
+            field.trim_start_matches("r#")
+        ),
+        None => format!("!{ids_var}.is_empty()"),
+    }
 }
 
 /// The response literal for one row whose children were prefetched into the
@@ -178,8 +214,14 @@ fn emit_take_child_rows(
 
 /// Emit the batched prefetch for the root's children and junctions keyed by
 /// the `Vec<Uuid>` named `ids_var`.
-fn emit_children_prefetch(tree: &EntityTree, code: &mut CodeWriter, ids_var: &str, pad: &str) {
-    emit_child_level_prefetch(tree, code, &tree.child_tables, ids_var, pad);
+fn emit_children_prefetch(
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+    ids_var: &str,
+    pad: &str,
+    gate: Option<&str>,
+) {
+    emit_child_level_prefetch(tree, code, &tree.child_tables, ids_var, pad, gate);
     let qmod = qmod(tree);
     let snake = &tree.table_name;
     for j in &tree.junction_tables {
@@ -188,7 +230,11 @@ fn emit_children_prefetch(tree: &EntityTree, code: &mut CodeWriter, ids_var: &st
             "{pad}let mut {field}_by_parent: std::collections::HashMap<Uuid, Vec<uuid::Uuid>> = std::collections::HashMap::new();",
             field = j.field_name,
         );
-        wln!(code, "{pad}if !{ids_var}.is_empty() {{");
+        wln!(
+            code,
+            "{pad}if {} {{",
+            batch_guard(ids_var, gate, &j.field_name)
+        );
         wln!(
             code,
             "{pad}    for link in {qmod}::list_{snake}_{junction}_batch().bind(db, &{ids_var}).all().await.map_err(db_err)? {{",
@@ -215,6 +261,7 @@ fn emit_child_level_prefetch(
     children: &[ChildTableInfo],
     ids_var: &str,
     pad: &str,
+    gate: Option<&str>,
 ) {
     let qmod = qmod(tree);
     let snake = &tree.table_name;
@@ -228,7 +275,7 @@ fn emit_child_level_prefetch(
             code,
             "{pad}let mut {field}_by_parent: std::collections::HashMap<Uuid, Vec<{struct_name}Response>> = std::collections::HashMap::new();"
         );
-        wln!(code, "{pad}if !{ids_var}.is_empty() {{");
+        wln!(code, "{pad}if {} {{", batch_guard(ids_var, gate, field));
         wln!(
             code,
             "{pad}    let rows = {qmod}::list_{snake}_{child_table}_batch().bind(db, &{ids_var}).all().await.map_err(db_err)?;",
@@ -240,7 +287,7 @@ fn emit_child_level_prefetch(
                 code,
                 "{inner}let child_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();"
             );
-            emit_child_level_prefetch(tree, code, &child.child_tables, "child_ids", &inner);
+            emit_child_level_prefetch(tree, code, &child.child_tables, "child_ids", &inner, None);
         }
         wln!(code, "{inner}for child_row in rows {{");
         emit_take_child_rows(
