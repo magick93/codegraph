@@ -19,7 +19,7 @@ use crate::code_writer::{CodeWriter, wln};
 use crate::ddd::repository_emitter::{EntityTree, RepositoryImplEmitter};
 use codegraph_config::DomainConfig;
 
-use super::cornucopia_repo::{emit_response_expr, qmod};
+use super::cornucopia_repo::{emit_response_expr_prefetched, emit_rows_prefetch, qmod};
 
 /// One implemented `?include=` path plus the trees its emission needs (issue
 /// #781 P1).
@@ -334,8 +334,9 @@ fn emit_include_adapter_scalar(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &
         query_fn = inc.query_fn
     );
     wln!(code, "        let mut out: Option<{resp}> = None;");
+    emit_rows_prefetch(inc.target, code, "rows", "        ");
     wln!(code, "        for row in rows {{");
-    emit_response_expr(
+    emit_response_expr_prefetched(
         inc.target,
         code,
         "row",
@@ -371,8 +372,9 @@ fn emit_include_adapter_scalar(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &
     wln!(code, "        for id in source_ids {{");
     wln!(code, "            result.insert(*id, None);");
     wln!(code, "        }}");
+    emit_rows_prefetch(inc.target, code, "rows", "        ");
     wln!(code, "        for row in rows {{");
-    emit_response_expr(
+    emit_response_expr_prefetched(
         inc.target,
         code,
         "row",
@@ -412,8 +414,9 @@ fn emit_include_adapter_array(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &m
         code,
         "        let mut out: Vec<{resp}> = Vec::with_capacity(rows.len());"
     );
+    emit_rows_prefetch(inc.target, code, "rows", "        ");
     wln!(code, "        for row in rows {{");
-    emit_response_expr(
+    emit_response_expr_prefetched(
         inc.target,
         code,
         "row",
@@ -452,6 +455,7 @@ fn emit_include_adapter_array(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &m
         "            result.entry(*id).or_insert_with(Vec::new);"
     );
     wln!(code, "        }}");
+    emit_rows_prefetch(inc.target, code, "rows", "        ");
     wln!(code, "        for row in rows {{");
     if inc.reverse_fk_is_required {
         // Required genuine EntityReference: the reverse FK is a plain Uuid.
@@ -465,7 +469,7 @@ fn emit_include_adapter_array(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &m
         wln!(code, "                None => continue,");
         wln!(code, "            }};");
     }
-    emit_response_expr(
+    emit_response_expr_prefetched(
         inc.target,
         code,
         "row",
@@ -527,8 +531,9 @@ fn emit_include_adapter_dot(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &mut
         query_fn = inc.query_fn
     );
     wln!(code, "        let mut combined = {combined}::default();");
+    emit_rows_prefetch(leaf.tree, code, "rows", "        ");
     wln!(code, "        for row in rows {{");
-    emit_response_expr(
+    emit_response_expr_prefetched(
         leaf.tree,
         code,
         "row",
@@ -571,8 +576,9 @@ fn emit_include_adapter_dot(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &mut
         "        let rows = {qmod}::{batch_query_fn}().bind(db, source_ids).all().await.map_err(|e| e.to_string())?;",
         batch_query_fn = inc.batch_query_fn
     );
+    emit_rows_prefetch(leaf.tree, code, "rows", "        ");
     wln!(code, "        for row in rows {{");
-    emit_response_expr(
+    emit_response_expr_prefetched(
         leaf.tree,
         code,
         "row",

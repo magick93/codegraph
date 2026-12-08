@@ -8034,6 +8034,36 @@ tokio-postgres's named prepare. Rules for worker templates (details in
 - The test stub `test_framework/cornucopia_queries_stub.rs` carries a
   `param_types` module that returns `None`.
 
+## Batched child hydration on cornucopia (issue #997)
+
+On Workers + Hyperdrive every statement is a remote round trip, so the
+cornucopia repository plane must issue a number of statements that does NOT
+grow with the row count.
+
+- **SQL** (`db/cornucopia_queries.rs::write_child_queries`): every child
+  table, at any depth, emits `list_{e}_{child}_batch (parent_ids) : (id,
+  batch_parent_id, …)` with `WHERE "{fk}" = ANY(:parent_ids::uuid[])`,
+  beside the unchanged per-parent `list_{e}_{child}`. Junctions emit
+  `list_{e}_{junction}_batch` the same way (`ORDER BY "created_at"`).
+- **Adapter** (`ddd/cornucopia_repo_hydrate.rs`): `emit_rows_prefetch` loads
+  each child level ONCE for a page (`hydrate_ids`, then `child_ids` for the
+  next level) into `{field}_by_parent` maps, and
+  `emit_response_expr_prefetched` takes each row's slice out of them.
+  `emit_response_expr` (single row) does the same with `[row.id]`, so a get
+  costs one statement per child table, not one per child row. Row loops
+  (list, design finders, lineage, tree, include batches) hoist the prefetch
+  above `for row in rows {`; the list also loads child-entity nested-filter
+  membership sets (`filter_{key}_ids`) once per page.
+- **Cost**: a list page is count + page + one statement per child table at
+  any depth + one per junction (+ one per active nested filter).
+- Tests: `ddd/cornucopia_repo_batch_hydration_tests.rs` (no statement in a
+  row loop), `db/cornucopia_batch_queries_tests.rs`,
+  `cornucopia_batch_hydration_tests` (generated two-level model; the
+  `#[ignore]` leg checks against Postgres that the batched reads equal the
+  per-parent reads, 200 × 5 × 3, ops `runtime` shard). Any test stub of
+  `cornucopia-queries` that compiles an adapter with child tables must
+  declare the `_batch` functions (see `worker_wasm_compile_tests`).
+
 ## Template Overrides
 
 ### The `--template-dir` flag

@@ -354,21 +354,36 @@ async fn refers_links_persist_through_create_and_update() {
         "update unlinks before re-linking: {adapter}"
     );
 
-    // Responses hydrate the same field the create/update DTO accepts.
+    // Responses hydrate the same field the create/update DTO accepts. Issue
+    // #997: the ids are read for every parent at once (`_batch`, keyed by
+    // `batch_parent_id`) and each response takes its own slice.
     assert!(
-        adapter
-            .contains("let pay_runs_rows: Vec<uuid::Uuid> = filing::list_filing_filing_pay_runs()"),
-        "response reads junction ids: {adapter}"
+        sql.contains(
+            "--! list_filing_filing_pay_runs_batch (parent_ids) : (batch_parent_id, pay_run_id)"
+        ),
+        "the junction carries a batched read: {sql}"
     );
-    // The junction list query selects one column, so cornucopia's row type
-    // is the bare `uuid::Uuid` — the hydration collects the rows directly
-    // (a `.map(|r| r.pay_run_id)` projection is an E0609 on the generated
-    // crate; caught by the crewbase workers compile).
     assert!(
         adapter.contains(
-            "list_filing_filing_pay_runs().bind(db, &row.id).all().await.map_err(db_err)?.into_iter().collect();"
+            "for link in filing::list_filing_filing_pay_runs_batch().bind(db, &hydrate_ids).all().await.map_err(db_err)? {"
         ),
-        "single-column junction rows collect directly (no struct projection): {adapter}"
+        "response reads junction ids in one batched statement: {adapter}"
+    );
+    assert!(
+        adapter.contains(
+            "pay_runs_by_parent.entry(link.batch_parent_id).or_default().push(link.pay_run_id);"
+        ),
+        "batched junction rows group by parent: {adapter}"
+    );
+    assert!(
+        adapter.contains(
+            "let pay_runs_rows: Vec<uuid::Uuid> = pay_runs_by_parent.remove(&row.id).unwrap_or_default();"
+        ),
+        "each response takes its parent's ids: {adapter}"
+    );
+    assert!(
+        !adapter.contains("list_filing_filing_pay_runs().bind(db"),
+        "no per-row junction read remains (issue #997): {adapter}"
     );
     assert!(
         adapter.contains("pay_runs: pay_runs_rows,"),

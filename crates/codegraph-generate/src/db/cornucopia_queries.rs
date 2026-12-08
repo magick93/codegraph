@@ -1570,6 +1570,17 @@ fn write_child_queries(
             child = child.sql_table_name,
             table = child_table,
         ));
+        // Issue #997: one statement per child table for a whole page of
+        // parents (the adapter groups by `batch_parent_id` in memory).
+        sql.push_str(&format!(
+            "--! list_{entity_name}_{child}_batch (parent_ids) : (id, batch_parent_id)\n\
+             --- Child rows for many {entity_name} parents in one round trip.\n\
+             SELECT \"id\", \"{fk}\" AS \"batch_parent_id\"\n\
+             FROM {table}\n\
+             WHERE \"{fk}\" = ANY(:parent_ids::uuid[]);\n\n",
+            child = child.sql_table_name,
+            table = child_table,
+        ));
     } else {
         let hints: Vec<String> = data_cols
             .iter()
@@ -1588,6 +1599,18 @@ fn write_child_queries(
              SELECT \"id\", {cols}\n\
              FROM {table}\n\
              WHERE \"{fk}\" = :{fk};\n\n",
+            child = child.sql_table_name,
+            hints = hints.join(", "),
+            cols = col_names.join(", "),
+            table = child_table,
+        ));
+        // Issue #997: the batched twin — same columns, keyed by parent.
+        sql.push_str(&format!(
+            "--! list_{entity_name}_{child}_batch (parent_ids) : (id, batch_parent_id, {hints})\n\
+             --- Child rows for many {entity_name} parents in one round trip.\n\
+             SELECT \"id\", \"{fk}\" AS \"batch_parent_id\", {cols}\n\
+             FROM {table}\n\
+             WHERE \"{fk}\" = ANY(:parent_ids::uuid[]);\n\n",
             child = child.sql_table_name,
             hints = hints.join(", "),
             cols = col_names.join(", "),
@@ -1676,6 +1699,12 @@ fn write_junction_queries(sql: &mut String, tree: &EntityTree, j: &JunctionTable
          SELECT \"{cfk}\"\n\
          FROM {table}\n\
          WHERE \"{pfk}\" = :{pfk}\n\
+         ORDER BY \"created_at\";\n\n\
+         --! list_{entity}_{junction}_batch (parent_ids) : (batch_parent_id, {cfk})\n\
+         --- Linked ids for many {entity} rows in one round trip (issue #997).\n\
+         SELECT \"{pfk}\" AS \"batch_parent_id\", \"{cfk}\"\n\
+         FROM {table}\n\
+         WHERE \"{pfk}\" = ANY(:parent_ids::uuid[])\n\
          ORDER BY \"created_at\";\n\n\
          --! link_{entity}_{junction} ({pfk}, {cfk})\n\
          --- Link one {cfk} to a {entity} row.\n\
@@ -1940,3 +1969,8 @@ mod crud_soft_delete_tests;
 #[cfg(test)]
 #[path = "cornucopia_update_lock_tests.rs"]
 mod update_lock_tests;
+
+// Issue #997: batched child reads (one statement per child table per page).
+#[cfg(test)]
+#[path = "cornucopia_batch_queries_tests.rs"]
+mod batch_queries_tests;
