@@ -1,9 +1,18 @@
 //! Generated-CLI e2e suite (port of hr-platform/test-cli.sh, genericised:
 //! the harness cannot know a consumer's CLI shape, so all checks are driven
-//! by the manifest's smoke entity plus generic flag conventions).
+//! by the manifest's smoke entity, the generated `cli/docs/help.txt`, and
+//! generic flag conventions).
+//!
+//! Every invocation runs in an isolated home (`HOME`, `XDG_CONFIG_HOME`) with
+//! `{APP}_NO_KEYRING=1` and the CLI's own env variables removed, so the
+//! suite never reads or writes the developer's profiles or keychain. The
+//! connect lifecycle (issue #996): `login --with-key-stdin` → `whoami` →
+//! `profile list` → `keys create/list/revoke` (the revoked key exits 3) →
+//! domain CRUD and modeled commands on the stored key → `logout` (exits 3
+//! after).
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use crate::config::OpsConfig;
@@ -17,6 +26,9 @@ const CLI_LOG: &str = "/tmp/codegraph-ops-cli.log";
 pub struct CliArgs {
     pub skip_build: bool,
     pub verbose: bool,
+    /// The key the suite signs in with; `None` reads or provisions one
+    /// (`ui::read_or_provision_api_key`).
+    pub api_key: Option<String>,
 }
 
 /// Pass/fail counters for the CLI suite (private copy of the api suite's
@@ -65,6 +77,138 @@ impl CliCounters {
     }
 }
 
+/// How an invocation authenticates.
+#[derive(Clone, Copy)]
+enum Auth<'a> {
+    /// `--api-key <key>`.
+    Key(&'a str),
+    /// No flag: the profile's stored key (after `login`).
+    Stored,
+}
+
+/// The generated CLI, run in an isolated home.
+struct CliRunner {
+    binary: PathBuf,
+    url: String,
+    home: ScratchHome,
+    env_prefix: String,
+}
+
+/// A home directory removed when the suite ends.
+struct ScratchHome(PathBuf);
+
+impl ScratchHome {
+    fn new() -> std::io::Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("codegraph-ops-cli-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl CliRunner {
+    fn new(binary: PathBuf, url: String, app_name: &str) -> OpsResult<Self> {
+        let home = ScratchHome::new()
+            .map_err(|e| OpsError::Command(format!("cannot create the CLI home: {e}")))?;
+        Ok(Self {
+            binary,
+            url,
+            home,
+            env_prefix: env_prefix(app_name),
+        })
+    }
+
+    /// Run `{binary} --url {url} [auth] [--output json] {args...}` with
+    /// optional stdin. Returns (stdout, stderr, exit code); both streams are
+    /// appended to the suite log.
+    fn run(
+        &self,
+        auth: Auth<'_>,
+        args: &[&str],
+        json_output: bool,
+        stdin: Option<&str>,
+    ) -> (String, String, i32) {
+        let mut cmd = Command::new(&self.binary);
+        cmd.env("HOME", self.home.path())
+            .env("XDG_CONFIG_HOME", self.home.path().join(".config"))
+            .env(format!("{}_NO_KEYRING", self.env_prefix), "1");
+        for name in ["API_KEY", "API_URL", "PROFILE", "TIMEOUT_SECS"] {
+            cmd.env_remove(format!("{}_{name}", self.env_prefix));
+        }
+        cmd.env_remove("API_TOKEN").env_remove("API_URL");
+        cmd.arg("--url").arg(&self.url);
+        if let Auth::Key(key) = auth {
+            cmd.arg("--api-key").arg(key);
+        }
+        if json_output {
+            cmd.arg("--output").arg("json");
+        }
+        cmd.args(args);
+        cmd.stdin(if stdin.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+        let result = cmd.spawn().and_then(|mut child| {
+            if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+                let _ = writeln!(pipe, "{text}");
+            }
+            child.wait_with_output()
+        });
+        let (out, err, code) = match result {
+            Ok(out) => (
+                String::from_utf8_lossy(&out.stdout).to_string(),
+                String::from_utf8_lossy(&out.stderr).to_string(),
+                out.status.code().unwrap_or(1),
+            ),
+            Err(e) => (String::new(), format!("spawn failed: {e}"), 127),
+        };
+        append_log(&format!("$ {} (exit {code})\n{out}{err}", args.join(" ")));
+        (out, err, code)
+    }
+
+    /// `run` with stdout and stderr combined.
+    fn call(&self, auth: Auth<'_>, args: &[&str], json_output: bool) -> (String, i32) {
+        let (out, err, code) = self.run(auth, args, json_output, None);
+        (format!("{out}{err}"), code)
+    }
+}
+
+/// The generated CLI's environment-variable prefix: the app name in upper
+/// snake case (`my-app` reads `MY_APP_API_KEY`). Mirrors
+/// `codegraph_generate::cli::scaffold::env_prefix`.
+fn env_prefix(app_name: &str) -> String {
+    let mut prefix: String = app_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if prefix.is_empty() || prefix.starts_with(|c: char| c.is_ascii_digit()) {
+        prefix.insert(0, '_');
+    }
+    prefix
+}
+
 /// Run the generated CLI e2e suite. Requires the API running (callers check).
 /// CLI binary: `{app_dir}/cli/target/{release|debug}/{app_name}` (from
 /// config.app_binary_name()). If capabilities.has_cli is false, warn + Ok.
@@ -86,20 +230,19 @@ pub async fn run_cli(config: &OpsConfig, args: &CliArgs) -> OpsResult<()> {
     }
     counters.pass("API server reachable");
 
-    let binary = match prepare_cli_binary(config, args.skip_build) {
-        Ok(b) => b,
-        Err(e) => return Err(e),
+    let binary = prepare_cli_binary(config, args.skip_build)?;
+    let cli = CliRunner::new(binary, api_url.clone(), &config.app_binary_name())?;
+    let api_key = match args.api_key.clone() {
+        Some(key) => Some(key),
+        None => super::ui::read_or_provision_api_key(config).await?,
     };
-
-    let api_key = super::ui::read_or_provision_api_key(config).await?;
-    let token = api_key.as_deref().unwrap_or("test-token");
     output::info(format!(
-        "CLI: {} (token: {})",
-        binary.display(),
+        "CLI: {} (key: {})",
+        cli.binary.display(),
         if api_key.is_some() {
             "provisioned"
         } else {
-            "test-token"
+            "none"
         }
     ));
 
@@ -108,25 +251,31 @@ pub async fn run_cli(config: &OpsConfig, args: &CliArgs) -> OpsResult<()> {
 
     // 2. Help & version
     output::section("Help & version");
-    let (help_out, code) = invoke_cli(&binary, &api_url, token, &["--help"], false);
+    let (help_out, code) = cli.call(Auth::Stored, &["--help"], false);
     if code == 0 && contains_any(&help_out, &["usage", "commands"]) {
         counters.pass("--help shows usage info");
     } else {
         counters.fail("--help output unexpected");
     }
-
-    let (version_out, code) = invoke_cli(&binary, &api_url, token, &["--version"], false);
-    if code == 0 && !version_out.trim().is_empty() {
-        counters.pass("--version returns version string");
+    let (version_out, code) = cli.call(Auth::Stored, &["--version"], false);
+    if code == 0 && version_out.contains(&config.app_binary_name()) {
+        counters.pass("--version names the binary");
     } else {
-        counters.fail("--version returned empty");
+        counters.fail(format!("--version unexpected: {}", version_out.trim()));
     }
-
-    // Domain subcommand help, derived from the smoke entity route.
-    if let Some(smoke) = &config.manifest.smoke
-        && let Some(domain) = domain_from_entity(&smoke.entity)
+    let (_, code) = cli.call(Auth::Stored, &["version"], false);
+    if code == 0 {
+        counters.pass("version");
+    } else {
+        counters.fail("version");
+    }
+    if let Some(domain) = config
+        .manifest
+        .smoke
+        .as_ref()
+        .and_then(|smoke| domain_from_entity(&smoke.entity))
     {
-        let (sub_out, code) = invoke_cli(&binary, &api_url, token, &[domain, "--help"], false);
+        let (sub_out, code) = cli.call(Auth::Stored, &[domain, "--help"], false);
         if code == 0 && !sub_out.trim().is_empty() {
             counters.pass(format!("{domain} --help lists subcommands"));
         } else {
@@ -134,114 +283,275 @@ pub async fn run_cli(config: &OpsConfig, args: &CliArgs) -> OpsResult<()> {
         }
     }
 
-    // 3. Config commands
-    output::section("Config commands");
-    let (_, code) = invoke_cli(&binary, &api_url, token, &["config", "show"], false);
-    if code == 0 {
-        counters.pass("config show");
-    } else {
-        counters.fail("config show");
-    }
-    let (_, code) = invoke_cli(
-        &binary,
-        &api_url,
-        token,
-        &["config", "set-url", api_url.as_str()],
-        false,
-    );
-    if code == 0 {
-        counters.pass("config set-url");
-    } else {
-        counters.fail("config set-url");
-    }
-    let (_, code) = invoke_cli(
-        &binary,
-        &api_url,
-        token,
-        &["config", "set-token", "test-token"],
-        false,
-    );
-    if code == 0 {
-        counters.pass("config set-token");
-    } else {
-        counters.fail("config set-token");
-    }
-
-    // 4. CRUD lifecycle (driven by the manifest smoke entity).
-    let Some(smoke) = &config.manifest.smoke else {
-        output::info("no smoke entity configured — skipping CRUD lifecycle");
-        return finish(config, counters, binary);
+    let Some(key) = api_key else {
+        output::warn("no API key — skipping the connect lifecycle, CRUD and modeled commands");
+        return finish(config, counters);
     };
-    let Some(domain) = domain_from_entity(&smoke.entity) else {
-        output::warn(format!(
-            "smoke.entity {:?} has no domain — skipping CRUD",
-            smoke.entity
-        ));
-        return finish(config, counters, binary);
-    };
-    let Some(entity) = entity_from_path(&smoke.entity) else {
-        output::warn(format!(
-            "smoke.entity {:?} has no entity — skipping CRUD",
-            smoke.entity
-        ));
-        return finish(config, counters, binary);
-    };
-    output::section("CRUD lifecycle");
-    crud_cycle(
-        &mut counters,
-        &binary,
-        &api_url,
-        token,
-        domain,
-        entity,
-        &smoke.create_body,
-    );
 
-    // 5. Error handling
-    output::section("Error handling");
-    let (_, code) = invoke_cli(
-        &binary,
-        &api_url,
-        token,
-        &[
-            domain,
-            entity,
-            "get",
-            "00000000-0000-0000-0000-000000000000",
-        ],
-        true,
-    );
-    if code != 0 {
-        counters.pass("404 for non-existent id");
-    } else {
-        counters.fail("should fail for non-existent id");
-    }
-    let (_, code) = invoke_cli(
-        &binary,
-        &api_url,
-        token,
-        &[domain, entity, "create", "--json", "not-valid-json"],
-        true,
-    );
-    if code != 0 {
-        counters.pass("rejects invalid JSON input");
-    } else {
-        counters.fail("should reject invalid JSON");
+    // 3. Connect lifecycle
+    output::section("Connect lifecycle");
+    connect_lifecycle(&mut counters, &cli, &key);
+
+    // 4. CRUD lifecycle on the stored key (driven by the smoke entity).
+    match config.manifest.smoke.as_ref().and_then(|smoke| {
+        Some((
+            domain_from_entity(&smoke.entity)?,
+            entity_from_path(&smoke.entity)?,
+            smoke.create_body.as_str(),
+        ))
+    }) {
+        Some((domain, entity, body)) => {
+            output::section("CRUD lifecycle");
+            crud_cycle(&mut counters, &cli, domain, entity, body);
+            output::section("Error handling");
+            let (_, code) = cli.call(
+                Auth::Stored,
+                &[
+                    domain,
+                    entity,
+                    "get",
+                    "00000000-0000-0000-0000-000000000000",
+                ],
+                true,
+            );
+            expect_code(&mut counters, "a missing id", code, 5);
+            let (_, code) = cli.call(
+                Auth::Stored,
+                &[domain, entity, "create", "--json", "not-valid-json"],
+                true,
+            );
+            if code != 0 {
+                counters.pass("rejects invalid JSON input");
+            } else {
+                counters.fail("should reject invalid JSON");
+            }
+        }
+        None => output::info("no smoke entity with a domain — skipping CRUD lifecycle"),
     }
 
-    // 6. Subcommand listing (generic cross-domain proxy).
-    output::section("Subcommand listing");
-    let (out, code) = invoke_cli(&binary, &api_url, token, &["--help"], false);
-    if code == 0 && contains_any(&out, &["usage", "commands"]) {
-        counters.pass("--help lists subcommands");
-    } else {
-        counters.fail("--help does not list subcommands");
+    // 5. Modeled commands, read from the generated docs.
+    let help_txt = config.app_dir.join("cli").join("docs").join("help.txt");
+    match std::fs::read_to_string(&help_txt) {
+        Ok(text) => {
+            output::section("Modeled commands");
+            modeled_commands(&mut counters, &cli, &parse_help_txt(&text));
+        }
+        Err(_) => output::info("no cli/docs/help.txt — the model declares no commands"),
     }
 
-    finish(config, counters, binary)
+    // 6. Sign out: the stored key is gone.
+    output::section("Sign out");
+    let (_, code) = cli.call(Auth::Stored, &["logout"], false);
+    expect_code(&mut counters, "logout", code, 0);
+    let (_, code) = cli.call(Auth::Stored, &["whoami"], false);
+    expect_code(&mut counters, "whoami after logout", code, 3);
+
+    finish(config, counters)
 }
 
-fn finish(config: &OpsConfig, counters: CliCounters, _binary: PathBuf) -> OpsResult<()> {
+fn expect_code(counters: &mut CliCounters, what: &str, code: i32, expected: i32) {
+    if code == expected {
+        counters.pass(format!("{what} exits {expected}"));
+    } else {
+        counters.fail(format!("{what} exits {code}, expected {expected}"));
+    }
+}
+
+/// login → whoami → profile list → a malformed key → keys create/list →
+/// the new key works → revoke → the revoked key exits 3.
+fn connect_lifecycle(counters: &mut CliCounters, cli: &CliRunner, key: &str) {
+    let (_, err, code) = cli.run(
+        Auth::Stored,
+        &["login", "--with-key-stdin"],
+        false,
+        Some(key),
+    );
+    if code == 0 {
+        counters.pass("login --with-key-stdin");
+    } else {
+        counters.fail(format!("login exits {code}: {}", err.trim()));
+        return;
+    }
+    let (out, code) = cli.call(Auth::Stored, &["whoami"], true);
+    let identity = serde_json::from_str::<serde_json::Value>(&out).ok();
+    if code == 0
+        && identity
+            .as_ref()
+            .and_then(|v| v.get("organization_id"))
+            .is_some()
+    {
+        counters.pass("whoami on the stored key");
+    } else {
+        counters.fail(format!("whoami exits {code}: {}", out.trim()));
+    }
+    let (out, code) = cli.call(Auth::Stored, &["profile", "list"], false);
+    if code == 0 && out.contains("default") {
+        counters.pass("profile list shows the default profile");
+    } else {
+        counters.fail(format!("profile list exits {code}: {}", out.trim()));
+    }
+    let (_, _, code) = cli.run(
+        Auth::Stored,
+        &["login", "--with-key-stdin", "--profile", "bad"],
+        false,
+        Some("not-a-key"),
+    );
+    expect_code(counters, "login with a malformed key", code, 2);
+
+    let (out, code) = cli.call(
+        Auth::Stored,
+        &["keys", "create", "--name", "testkit-cli", "--scope", "*"],
+        true,
+    );
+    let created = serde_json::from_str::<serde_json::Value>(&out).ok();
+    let minted = created.as_ref().and_then(|v| {
+        Some((
+            v.get("id")?.as_str()?.to_string(),
+            v.get("key")?.as_str()?.to_string(),
+        ))
+    });
+    let Some((id, minted)) = minted.filter(|_| code == 0) else {
+        counters.fail(format!("keys create exits {code}: {}", out.trim()));
+        return;
+    };
+    counters.pass("keys create prints the key once");
+    let (out, code) = cli.call(Auth::Stored, &["keys", "list"], true);
+    if code == 0 && out.contains(&id) && !out.contains(&minted) {
+        counters.pass("keys list shows the key, never its plaintext");
+    } else {
+        counters.fail(format!("keys list exits {code}: {}", out.trim()));
+    }
+    let (_, code) = cli.call(Auth::Key(&minted), &["whoami"], false);
+    expect_code(counters, "whoami on the minted key", code, 0);
+    let (_, code) = cli.call(Auth::Stored, &["keys", "revoke", &id], false);
+    expect_code(counters, "keys revoke", code, 0);
+    let (_, code) = cli.call(Auth::Key(&minted), &["whoami"], false);
+    expect_code(counters, "the revoked key", code, 3);
+}
+
+/// One modeled command, as `cli/docs/help.txt` describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DocumentedCommand {
+    /// The words after the program name.
+    path: Vec<String>,
+    /// `(name, type)` per positional argument.
+    arguments: Vec<(String, String)>,
+    /// `--flag` per prompt without a default (a confirm switch included).
+    required_prompts: Vec<String>,
+}
+
+/// Read the commands back out of `help.txt`: a block starts with
+/// `usage: <program> <path…> [<arg>…] [options] [command]`.
+fn parse_help_txt(text: &str) -> Vec<DocumentedCommand> {
+    let mut commands: Vec<DocumentedCommand> = Vec::new();
+    let mut section = "";
+    for line in text.lines() {
+        if let Some(usage) = line.strip_prefix("usage: ") {
+            let path = usage
+                .split_whitespace()
+                .skip(1)
+                .take_while(|w| !w.starts_with('<') && !w.starts_with('['))
+                .map(str::to_string)
+                .collect();
+            commands.push(DocumentedCommand {
+                path,
+                arguments: Vec::new(),
+                required_prompts: Vec::new(),
+            });
+            section = "";
+            continue;
+        }
+        let Some(command) = commands.last_mut() else {
+            continue;
+        };
+        if !line.starts_with(' ') {
+            section = line.trim_end_matches(':');
+            continue;
+        }
+        let item = line.trim();
+        match section {
+            "Arguments" => {
+                if let Some((name, ty)) = item.split_once(' ') {
+                    let name = name.trim_start_matches('<').trim_end_matches('>');
+                    command.arguments.push((name.to_string(), ty.to_string()));
+                }
+            }
+            "Prompts" if !item.contains("(default:") => {
+                if let Some(flag) = item.split_whitespace().next() {
+                    command.required_prompts.push(flag.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    commands
+}
+
+/// A value clap accepts for a positional of this documented type without
+/// reaching the API: a uuid for an id or entity reference, a word for a
+/// string. `None` for the types a placeholder could fail to parse.
+fn placeholder(ty: &str) -> Option<&'static str> {
+    match ty {
+        "String" | "Text" => Some("testkit"),
+        "Int" | "Integer" | "Long" | "Float" | "Double" | "Decimal" | "Number" | "Bool"
+        | "Boolean" | "Date" | "DateTime" => None,
+        _ => Some("00000000-0000-0000-0000-000000000000"),
+    }
+}
+
+/// Every documented command answers `--help`; a command with a prompt that
+/// has no default refuses `--no-input` with exit 2 naming the flag, before
+/// any request.
+fn modeled_commands(counters: &mut CliCounters, cli: &CliRunner, commands: &[DocumentedCommand]) {
+    if commands.is_empty() {
+        counters.fail("cli/docs/help.txt documents no command");
+        return;
+    }
+    for command in commands {
+        let mut words: Vec<&str> = command.path.iter().map(String::as_str).collect();
+        words.push("--help");
+        let (out, code) = cli.call(Auth::Stored, &words, false);
+        if code == 0 && contains_any(&out, &["usage"]) {
+            counters.pass(format!("{} --help", command.path.join(" ")));
+        } else {
+            counters.fail(format!("{} --help exits {code}", command.path.join(" ")));
+        }
+    }
+    let probe = commands.iter().find_map(|command| {
+        if command.required_prompts.is_empty() {
+            return None;
+        }
+        let values: Option<Vec<&str>> = command
+            .arguments
+            .iter()
+            .map(|(_, ty)| placeholder(ty))
+            .collect();
+        Some((command, values?))
+    });
+    let Some((command, values)) = probe else {
+        output::info("no modeled command has a prompt without a default — skipping --no-input");
+        return;
+    };
+    let mut words = vec!["--no-input"];
+    words.extend(command.path.iter().map(String::as_str));
+    words.extend(values);
+    let (_, err, code) = cli.run(Auth::Stored, &words, false, None);
+    let named = err.contains("missing --") || err.contains("not confirmed (pass --");
+    if code == 2 && named {
+        counters.pass(format!(
+            "--no-input {} refuses a missing prompt",
+            command.path.join(" ")
+        ));
+    } else {
+        counters.fail(format!(
+            "--no-input {} exits {code}: {}",
+            command.path.join(" "),
+            err.trim()
+        ));
+    }
+}
+
+fn finish(config: &OpsConfig, counters: CliCounters) -> OpsResult<()> {
     output::section("=== CLI E2E Summary ===");
     output::info(counters.summary());
     config.metrics.print_summary();
@@ -255,84 +565,52 @@ fn finish(config: &OpsConfig, counters: CliCounters, _binary: PathBuf) -> OpsRes
     Ok(())
 }
 
-/// CRUD lifecycle for one entity: create → get → list → delete → get-after-
-/// delete (must fail). All driven by the manifest's smoke entity.
+/// CRUD lifecycle for one entity on the stored key: create → get → list →
+/// delete → get-after-delete (exits 5).
 fn crud_cycle(
     counters: &mut CliCounters,
-    binary: &Path,
-    api_url: &str,
-    token: &str,
+    cli: &CliRunner,
     domain: &str,
     entity: &str,
     create_body: &str,
 ) {
-    let (out, code) = invoke_cli(
-        binary,
-        api_url,
-        token,
+    let (out, code) = cli.call(
+        Auth::Stored,
         &[domain, entity, "create", "--json", create_body],
         true,
     );
-    let id = extract_id(&out);
-    if code == 0 && id.is_some() {
-        counters.pass("create");
-    } else {
-        counters.fail("create");
+    let Some(id) = extract_id(&out).filter(|_| code == 0) else {
+        counters.fail(format!("create exits {code}: {}", out.trim()));
         return;
-    }
-    let id = id.expect("id is Some after successful create");
+    };
+    counters.pass("create");
 
-    let (out, code) = invoke_cli(
-        binary,
-        api_url,
-        token,
-        &[domain, entity, "get", id.as_str()],
-        true,
-    );
+    let (out, code) = cli.call(Auth::Stored, &[domain, entity, "get", id.as_str()], true);
     if code == 0 && extract_id(&out).as_deref() == Some(id.as_str()) {
         counters.pass("get by id");
     } else {
         counters.fail("get by id");
     }
 
-    let (out, code) = invoke_cli(
-        binary,
-        api_url,
-        token,
-        &[domain, entity, "list", "--limit", "10"],
+    let (out, code) = cli.call(
+        Auth::Stored,
+        &[domain, entity, "list", "--page-size", "10"],
         true,
     );
     if code == 0 && data_is_array(&out) {
         counters.pass("list returns data array");
     } else {
-        counters.fail("list should return a data array");
+        counters.fail(format!("list exits {code}: {}", out.trim()));
     }
 
-    let (_, code) = invoke_cli(
-        binary,
-        api_url,
-        token,
+    let (_, code) = cli.call(
+        Auth::Stored,
         &[domain, entity, "delete", id.as_str()],
         false,
     );
-    if code == 0 {
-        counters.pass("delete");
-    } else {
-        counters.fail("delete");
-    }
-
-    let (_, code) = invoke_cli(
-        binary,
-        api_url,
-        token,
-        &[domain, entity, "get", id.as_str()],
-        true,
-    );
-    if code != 0 {
-        counters.pass("get after delete fails (expected)");
-    } else {
-        counters.fail("get after delete should fail");
-    }
+    expect_code(counters, "delete", code, 0);
+    let (_, code) = cli.call(Auth::Stored, &[domain, entity, "get", id.as_str()], true);
+    expect_code(counters, "get after delete", code, 5);
 }
 
 /// Locate the generated CLI binary: `{app_dir}/cli/target/{release|debug}/{name}`.
@@ -383,36 +661,6 @@ fn prepare_cli_binary(config: &OpsConfig, skip_build: bool) -> OpsResult<PathBuf
             cli_dir.display()
         ))
     })
-}
-
-/// Run `{binary} --url {url} --token {token} [--output json] {args...}`,
-/// appending combined output to the suite log. Returns (output, exit code).
-fn invoke_cli(
-    binary: &Path,
-    url: &str,
-    token: &str,
-    args: &[&str],
-    json_output: bool,
-) -> (String, i32) {
-    let mut cmd = Command::new(binary);
-    cmd.arg("--url").arg(url).arg("--token").arg(token);
-    if json_output {
-        cmd.arg("--output").arg("json");
-    }
-    cmd.args(args);
-    let (text, code) = match cmd.output() {
-        Ok(out) => (
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-            out.status.code().unwrap_or(1),
-        ),
-        Err(e) => (format!("spawn failed: {e}"), 127),
-    };
-    append_log(&text);
-    (text, code)
 }
 
 fn append_log(text: &str) {
@@ -529,6 +777,68 @@ mod tests {
         assert_eq!(domain_from_entity(""), None);
         assert_eq!(entity_from_path(""), None);
         assert_eq!(domain_from_entity("/candidate"), None);
+    }
+
+    /// The shape `cli_commands` writes (codegraph-generate
+    /// `cli/modeled/testdata/docs/help.txt`).
+    const HELP_TXT: &str = r#"Generated by codegraph from the IFML commands of `app`.
+
+usage: app tickets [options] [command]
+
+Options:
+  --state <TicketState> (default: open)
+
+Commands:
+  refund
+
+usage: app tickets refund <ticketNo> [options]
+
+Arguments:
+  <ticketNo> String
+
+Prompts:
+  --amount <number> (default: 0)
+  --reason <text>
+  --confirm <confirm>
+
+Condition: amount > 0
+"#;
+
+    #[test]
+    fn help_txt_reads_back_paths_arguments_and_required_prompts() {
+        let commands = parse_help_txt(HELP_TXT);
+        assert_eq!(
+            commands,
+            vec![
+                DocumentedCommand {
+                    path: vec!["tickets".into()],
+                    arguments: vec![],
+                    required_prompts: vec![],
+                },
+                DocumentedCommand {
+                    path: vec!["tickets".into(), "refund".into()],
+                    arguments: vec![("ticketNo".into(), "String".into())],
+                    required_prompts: vec!["--reason".into(), "--confirm".into()],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn placeholders_only_for_types_a_word_or_uuid_satisfies() {
+        assert_eq!(placeholder("String"), Some("testkit"));
+        assert_eq!(
+            placeholder("PayRun"),
+            Some("00000000-0000-0000-0000-000000000000")
+        );
+        assert_eq!(placeholder("Int"), None);
+        assert_eq!(placeholder("Date"), None);
+    }
+
+    #[test]
+    fn env_prefix_is_upper_snake() {
+        assert_eq!(env_prefix("my-app"), "MY_APP");
+        assert_eq!(env_prefix("9lives"), "_9LIVES");
     }
 
     #[test]

@@ -389,3 +389,154 @@ async fn modeled_command_sends_the_bound_request() {
         "{requests:?}"
     );
 }
+
+/// A stateful stub of the generated API's session surface (issue #996):
+/// `/health`, `GET /api/v1/auth/whoami` (401 for no key or a revoked one),
+/// `GET|POST /api/v1/api-keys`, `DELETE /api/v1/api-keys/{id}`; anything
+/// else answers 200 with a pay run.
+fn spawn_session_stub() -> (String, u16) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let revoked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let minted: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            let _ = reader.read_line(&mut request_line);
+            let (mut length, mut key) = (0, None::<String>);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                let lower = line.to_ascii_lowercase();
+                if let Some(v) = lower.strip_prefix("content-length: ") {
+                    length = v.trim().parse().unwrap_or(0);
+                }
+                if lower.starts_with("authorization: bearer ") {
+                    key = Some(line["authorization: bearer ".len()..].trim().to_string());
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let mut parts = request_line.split_whitespace();
+            let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let signed_in = key
+                .as_ref()
+                .is_some_and(|k| !revoked.lock().unwrap().contains(k));
+            let (status, reply) = match (method, path) {
+                ("GET", "/health") => ("200 OK", r#"{"status":"ok"}"#.to_string()),
+                (_, p) if p.starts_with("/api/v1/") && !signed_in => (
+                    "401 Unauthorized",
+                    r#"{"error":{"code":"UNAUTHORIZED","message":"invalid API key"}}"#.into(),
+                ),
+                ("GET", "/api/v1/auth/whoami") => (
+                    "200 OK",
+                    r#"{"data":{"auth_mode":"api_key","organization_id":"00000000-0000-0000-0000-000000000001","role":"api_key","api_key":{"id":"k0","name":"ops","prefix":"sk_ops"}}}"#.into(),
+                ),
+                ("GET", "/api/v1/api-keys") => {
+                    let rows: Vec<String> = minted
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|(id, _)| format!(r#"{{"id":"{id}","name":"testkit-cli","key_prefix":"sk_min"}}"#))
+                        .collect();
+                    ("200 OK", format!(r#"{{"data":[{}]}}"#, rows.join(",")))
+                }
+                ("POST", "/api/v1/api-keys") => {
+                    let mut minted = minted.lock().unwrap();
+                    let id = format!("7d7c0c70-8c4c-4a8e-9a4e-{:012}", minted.len() + 10);
+                    let key = format!("sk_minted_{}", minted.len());
+                    minted.push((id.clone(), key.clone()));
+                    (
+                        "201 Created",
+                        format!(r#"{{"data":{{"id":"{id}","name":"testkit-cli","key":"{key}","key_prefix":"sk_min","scopes":["*"],"expires_at":null,"created_at":"2026-12-09T00:00:00Z"}}}}"#),
+                    )
+                }
+                ("DELETE", p) if p.starts_with("/api/v1/api-keys/") => {
+                    let id = &p["/api/v1/api-keys/".len()..];
+                    let found = minted.lock().unwrap().iter().find(|(i, _)| i == id).cloned();
+                    if let Some((_, key)) = found {
+                        revoked.lock().unwrap().push(key);
+                    }
+                    ("204 No Content", String::new())
+                }
+                _ => (
+                    "200 OK",
+                    r#"{"data":{"id":"7d7c0c70-8c4c-4a8e-9a4e-000000000001","total":42}}"#.into(),
+                ),
+            };
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), port)
+}
+
+/// The testkit `cli` suite (issue #996) over the generated CLI and a stub
+/// API: the connect lifecycle (login, whoami, profiles, a malformed key,
+/// keys create/list/revoke, the revoked key's exit 3), every modeled
+/// command's `--help`, the `--no-input` refusal, and logout.
+#[tokio::test]
+#[ignore = "builds the generated CLI (cargo build, network for crates)"]
+async fn testkit_cli_suite_drives_the_connect_lifecycle() {
+    let (output, outcome) = generate(Some(CLI_IFML)).await;
+    outcome.expect("generation");
+    let target = std::env::temp_dir().join("codegraph-cli-modeled-target");
+    let status = Command::new("cargo")
+        .args(["build", "--quiet"])
+        .current_dir(output.join("cli"))
+        .env("CARGO_TARGET_DIR", &target)
+        .status()
+        .expect("cargo build");
+    assert!(status.success(), "the generated CLI must build");
+    // The suite looks for the binary under `{app_dir}/cli/target`.
+    let installed = output.join("cli/target/debug/app");
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    fs::copy(target.join("debug").join("app"), &installed).unwrap();
+
+    let (_, port) = spawn_session_stub();
+    let manifest: codegraph_config::OpsManifest = toml::from_str(&format!(
+        r#"
+app_name = "app"
+output_dir = "{}"
+
+[servers]
+api_port = {port}
+ui_port = 5173
+bind_addr = "127.0.0.1"
+
+[database.api]
+host = "localhost"
+port = 5432
+user = "postgres"
+password = "postgres"
+database = "unused"
+
+[capabilities]
+has_cli = true
+has_ui = false
+has_admin_cli = false
+has_grpc = false
+database_target = "postgres"
+persistence_provider = "sea_orm"
+"#,
+        output.display()
+    ))
+    .expect("a minimal ops manifest");
+    let config = codegraph_ops::config::OpsConfig::from_manifest(manifest, output.clone())
+        .expect("ops config");
+    let args = codegraph_ops::suites::cli::CliArgs {
+        skip_build: true,
+        verbose: true,
+        api_key: Some("sk_ops_key".to_string()),
+    };
+    codegraph_ops::suites::cli::run_cli(&config, &args)
+        .await
+        .expect("the testkit cli suite passes against the stub API");
+}

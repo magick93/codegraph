@@ -435,6 +435,7 @@ pub async fn main() -> i32 {
             let args = CliArgs {
                 skip_build: cli.skip_build,
                 verbose: cli.verbose,
+                api_key: None,
             };
             run_cli(&config, &args).await
         }

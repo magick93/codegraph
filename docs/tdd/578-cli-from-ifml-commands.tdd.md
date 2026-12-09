@@ -358,6 +358,21 @@ Produce the four deterministic files (`commands.md`, `help.txt`, `completions.ba
 
 ## Phase 6: Ops e2e (`crates/codegraph-ops/src/suites/cli.rs`)
 
+### As built (#996)
+
+- The suite runs the CLI in an isolated home with `{APP}_NO_KEYRING=1` and
+  the CLI env variables removed, so a developer's profiles and keychain are
+  never read or written.
+- Modeled commands are read back from the generated `cli/docs/help.txt`
+  (#735): the harness cannot know a consumer's commands otherwise. The
+  `--no-input` probe uses the first command with a prompt without a default
+  whose arguments a placeholder satisfies (a word or a nil uuid), and
+  requires exit 2 plus the named flag, so a clap parse error cannot pass.
+- `list --limit` became `--page-size` (the generated flag).
+- Gate: `testkit_cli_suite_drives_the_connect_lifecycle`, `run_cli` over the
+  built CLI and a stateful stub API; a live run against a generated API
+  (`testkit api --keep` then `testkit cli`) is the consumer lane.
+
 **Fixture.** Ship a fixture that includes `commands.ifml` (based on support/tickets), with matching service operations in its `.mox`.
 
 **Fix the existing drift**

@@ -6219,7 +6219,18 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     the bash function driven for real), and `cli_modeled_commands_tests`
     (emission, sweep, and — ignored — every flag a completion offers is in
     the built binary's `--help`).
-- **Not yet**: the testkit `cli` suite (#996).
+- **testkit `cli` (#996, landed)**: `codegraph-ops/src/suites/cli.rs`
+  drives the generated CLI in an isolated home (`{APP}_NO_KEYRING=1`, the
+  CLI env variables removed): help/version, the connect lifecycle (login
+  `--with-key-stdin`, whoami, profile list, a malformed key exits 2, keys
+  create/list/revoke, the revoked key exits 3), CRUD on the stored key
+  (`list --page-size`, a missing id exits 5), every modeled command's
+  `--help` plus the `--no-input` refusal (commands read back from
+  `cli/docs/help.txt`), and logout (whoami then exits 3). Gate:
+  `cli_modeled_commands_tests -- --ignored
+  testkit_cli_suite_drives_the_connect_lifecycle` runs `run_cli` over the
+  built CLI and a stateful stub API (ops-core shard); a stub that stops
+  revoking fails it.
 
 ## Generated integration testing (#463)
 
