@@ -48,8 +48,8 @@ codegraph-type-contracts = { workspace = true }
 {% if has_decisions %}# Design decisions (issue #671): the embedded `.dmn` models this domain's
 # service ops invoke evaluate through pherolang's DecisionEngine (dsntk,
 # wasm-clean since pherolang#477).
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "658997f150532f60fb2c82d21749818b074c7c74" }
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "658997f150532f60fb2c82d21749818b074c7c74" }
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "74369cc928d6e78df4fef7516d2c1da994e2081d" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "74369cc928d6e78df4fef7516d2c1da994e2081d" }
 {% endif %}{% if domain_types_path %}{{ project.domain_types_crate | replace(from="_", to="-") }} = { path = "{{ domain_types_path }}" }{% endif %}
 {% if hooks_api_path %}{{ project.hooks_api_crate | replace(from="_", to="-") }} = { path = "{{ hooks_api_path }}" }{% endif %}
 {% if project.persistence_provider == "cornucopia" %}

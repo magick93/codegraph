@@ -6,6 +6,7 @@ pub mod chart_ingest;
 pub mod cmmn_ingest;
 pub mod compiler_stack;
 pub mod ddd_ingest;
+pub mod ddd_invokes;
 pub mod dependencies;
 pub mod deploy_ingest;
 pub mod evt_ingest;

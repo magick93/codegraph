@@ -136,6 +136,15 @@ pub async fn ingest_ddd_files(
                 reason: "compilation produced no design artifact".to_string(),
             });
         };
+        // pherolang#512 `invokes` clauses the graph does not mirror yet
+        // (issue #987): refused by name, never silently dropped.
+        let unlowered = crate::ingest::ddd_invokes::unlowered_invokes_clauses(model);
+        if !unlowered.is_empty() {
+            return Err(Error::DddModel {
+                file: compiled.path.clone(),
+                reason: unlowered.join("\n"),
+            });
+        }
 
         // Class/entity resolution warns and counts on miss; the design
         // node keeps `resolved_title: None` for the mapping plane to

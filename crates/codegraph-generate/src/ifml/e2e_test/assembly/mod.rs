@@ -15,7 +15,6 @@ use machine::{
 use codegraph_config::DomainConfig;
 use codegraph_config::ux::{Display, UxRules};
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::IfmlManifestNode;
 use codegraph_naming::{to_kebab_case, to_pascal_case, to_snake_case};
 use phero_ifml::ComponentSpec;
 
@@ -1239,14 +1238,12 @@ impl IfmlE2eTestGenerator {
         config: &DomainConfig,
         api_version: &str,
         vc: &IfmlViewContainer,
-        manifest: Option<&IfmlManifestNode>,
+        manifest: Option<&phero_ir::ifml_manifest::IfmlManifest>,
     ) -> Option<(Vec<super::pom::PomAction>, super::spec_payload::ActionSpec)> {
         use super::spec_payload::{ActionAct, ActionTest};
         use phero_ir::ifml_manifest::{ManifestEdgeKind, ManifestEdgeSource};
 
         let manifest = manifest?;
-        let manifest: phero_ir::ifml_manifest::IfmlManifest =
-            serde_json::from_str(&manifest.model_json).ok()?;
         let id_param = id_param_from(&vc.params)?;
 
         // The view's action edges, deterministic (manifest order — the

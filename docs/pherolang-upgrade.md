@@ -1,3 +1,8 @@
+> **Current pin (2026-12-09).** `phero-*` @ `74369cc` (pherolang#515: IFML
+> manifest v3 with typed command `output:` kinds, plus #512's `invokes`
+> clauses, which codegraph refuses by name until #987). See AGENTS.md
+> "Dependency policy" and epic #578.
+
 > **Later pin (2026-11-17).** This document records the 0.3 bump. The live
 > pin is now `phero-*` @ `4f497e1` (v0.4.0 + shared surface kernel SK1–SK6).
 > That move is API-only for us and re-blesses only the `pheroVersion` line in
