@@ -14,6 +14,8 @@
 //!   route and its parameters, or explains why it cannot.
 //! - [`emit`] + [`generator`]: the `cli_commands` generator renders the
 //!   resolved plan into the generated CLI (issue #995).
+//! - [`docs`]: reference docs, help and shell completions rendered from the
+//!   same plan (issue #735).
 //!
 //! Every failure is a [`CommandRejection`] naming the command path, the
 //! action, the entity and what was tried. A generator collects all of them
@@ -21,6 +23,7 @@
 //!
 //! [`IfmlManifest`]: phero_ir::ifml_manifest::IfmlManifest
 
+pub mod docs;
 pub mod emit;
 pub mod facts;
 pub mod generator;

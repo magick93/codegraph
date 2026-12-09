@@ -116,6 +116,20 @@ impl GlobalGenerator for CliModeledCommandsGenerator {
                 content,
             });
         }
+        // Reference docs, help and completions (issue #735).
+        let docs = super::docs::render_docs(&plan, &project.identity.app_name);
+        let docs_dir = self.output_dir.join("cli").join("docs");
+        for (name, content) in [
+            ("commands.md", docs.commands_md),
+            ("help.txt", docs.help_txt),
+            ("completions.bash", docs.completions_bash),
+            ("completions.zsh", docs.completions_zsh),
+        ] {
+            files.push(GeneratedFile {
+                path: docs_dir.join(name),
+                content,
+            });
+        }
         Ok(files)
     }
 }
@@ -145,5 +159,27 @@ pub(crate) fn sweep_unemitted_modules(
     let empty = std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none());
     if empty {
         let _ = std::fs::remove_dir(&dir);
+    }
+    // The docs (issue #735): the four file names the generator owns, each
+    // carrying its marker within its first lines.
+    let docs = output_dir.join("cli").join("docs");
+    for name in super::docs::DOC_FILES {
+        let path = docs.join(name);
+        if emitted.contains(&path) {
+            continue;
+        }
+        let generated = std::fs::read_to_string(&path).is_ok_and(|content| {
+            content
+                .lines()
+                .take(6)
+                .any(|l| l.contains(super::docs::GENERATED_MARKER))
+        });
+        if generated {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    let empty = std::fs::read_dir(&docs).is_ok_and(|mut entries| entries.next().is_none());
+    if empty {
+        let _ = std::fs::remove_dir(&docs);
     }
 }

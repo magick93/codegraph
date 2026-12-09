@@ -167,6 +167,24 @@ async fn modeled_commands_mount_in_the_generated_cli() {
     }
     let modeled = read(&output, "cli/src/modeled/mod.rs");
     assert!(modeled.contains("pub mod payrun;"));
+
+    // The reference docs, help and completions (issue #735).
+    let commands = read(&output, "cli/docs/commands.md");
+    assert!(commands.contains("## `payrun apply`"), "{commands}");
+    assert!(
+        commands.contains("| `--total` | `Int` | `100` |"),
+        "{commands}"
+    );
+    assert!(
+        commands.contains("| `note` | `text` | - | `--note` |"),
+        "{commands}"
+    );
+    let help = read(&output, "cli/docs/help.txt");
+    assert!(help.contains("Condition: total > 0"), "{help}");
+    assert!(help.contains("Requires: SubmitPayRun"), "{help}");
+    let bash = read(&output, "cli/docs/completions.bash");
+    assert!(bash.contains(r#""payrun apply") COMPREPLY"#), "{bash}");
+    assert!(read(&output, "cli/docs/completions.zsh").starts_with("#compdef "));
 }
 
 #[tokio::test]
@@ -203,6 +221,10 @@ async fn dropping_the_commands_sweeps_the_modeled_modules() {
         !output.join("cli/src/modeled").exists(),
         "the modeled modules of the previous run are swept"
     );
+    assert!(
+        !output.join("cli/docs").exists(),
+        "the docs of the previous run are swept"
+    );
 }
 
 #[tokio::test]
@@ -210,6 +232,7 @@ async fn no_ifml_commands_means_no_modeled_surface() {
     let (output, outcome) = generate(None).await;
     outcome.expect("generation without IFML must succeed");
     assert!(!output.join("cli/src/modeled").exists());
+    assert!(!output.join("cli/docs").exists());
     let main = read(&output, "cli/src/main.rs");
     assert!(
         !main.contains("modeled") && !main.contains("no_input"),
@@ -295,6 +318,23 @@ async fn modeled_command_sends_the_bound_request() {
 
     let (code, help, _) = run(&["payrun", "apply", "--help"]);
     assert_eq!(code, 0);
+    // The generated completions offer exactly flags the binary accepts.
+    let bash = read(&output, "cli/docs/completions.bash");
+    let apply = bash
+        .lines()
+        .find(|l| l.contains(r#""payrun apply")"#))
+        .expect("a completion state for payrun apply");
+    let offered: Vec<&str> = apply
+        .split(['\'', ' '])
+        .filter(|w| w.starts_with("--") && !w.ends_with('='))
+        .collect();
+    assert!(!offered.is_empty(), "{apply}");
+    for flag in offered {
+        assert!(
+            help.contains(flag),
+            "completion offers {flag}, help lacks it:\n{help}"
+        );
+    }
     for needle in [
         "--note",
         "--confirm",

@@ -378,6 +378,21 @@ Produce the four deterministic files (`commands.md`, `help.txt`, `completions.ba
 
 ## Phase 7: Docs and gates
 
+### As built (#735)
+
+- `cli/modeled/docs.rs` renders the four files from the resolved
+  `CliCommandPlan`; the `cli_commands` generator writes them to `cli/docs/`.
+- They describe the emitted binary rather than the IFML: synopses start with
+  the program name, prompts appear as flags, and `requires`/`if` guards from
+  the command and its `on run` handler are merged.
+- Completions offer only declared words. Value flags are skipped when the
+  function walks the command path; confirm prompts are switches.
+- Review fixes: zsh's `path` is tied to `$PATH`, so the walk uses
+  `cmd_path`; and an option's value (`--state open`) was being read as a
+  subcommand.
+- Golden tests over the upstream `cli.manifest.json`; the ignored build gate
+  holds the completions to the real `--help`.
+
 - In `AGENTS.md`, add an IFML commands section (manifest v3 input, resolution precedence, rejections, prompts policy) and a CLI auth lifecycle section.
 - Update the CLI section of `README.md`.
 - In `docs/systems-and-generators.md`, correct the claim that the CLI already has profiles and key storage.
