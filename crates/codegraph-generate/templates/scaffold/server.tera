@@ -610,7 +610,9 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 {% endif %}
 {% endfor %}
         .route("/integrations", axum::routing::get(crate::integrations::get_integrations))
-{% if has_reports %}
+{% if has_auth_routes %}        // Identity + API-key administration (issue #993).
+        .merge(crate::api::auth_routes::auth_routes())
+{% endif %}{% if has_reports %}
         .nest("/reports", crate::api::report_router::report_routes())
 {% endif %}
 {% if has_cases %}        // The case API (issue #874): start / read / history / worklist /

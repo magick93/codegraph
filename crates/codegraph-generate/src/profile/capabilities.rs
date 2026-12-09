@@ -253,6 +253,7 @@ pub(crate) fn base_capabilities() -> HashMap<String, GeneratorCapability> {
         cap("dto_boundaries",       Global, Common, &[], &[]),
         cap("report_views",         Global, Common, &[], &[]),
         cap("cli_scaffold",         Global, Cli,   &[], &[]),
+        cap("cli_commands",         Global, Cli,   &[], &[]),
         cap("playwright-global",    Global, Ui,    &[], &[]),
         cap("integration_tables",   Global, Common, &[], &[]),
         cap("integration_config",   Global, Common, &[], &[]),

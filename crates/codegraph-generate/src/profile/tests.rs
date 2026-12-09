@@ -1005,6 +1005,16 @@ generators = ["ddl"]
         assert!(!plan.event_archive);
     }
 
+    /// Issue #993: the identity + API-key routes ship by default; a profile
+    /// opts out, and a non-bool value is refused by name.
+    #[test]
+    fn build_plan_auth_api_routes_defaults_on_and_parses_bool_values() {
+        assert!(plan_with_features("").unwrap().auth_api_routes);
+        assert!(!plan_with_features("auth_api_routes = false").unwrap().auth_api_routes);
+        let err = plan_with_features("auth_api_routes = \"no\"").unwrap_err();
+        assert!(err.to_string().contains("auth_api_routes"), "{err}");
+    }
+
     #[test]
     fn build_plan_event_idempotency_parses_bool_values() {
         let plan = plan_with_features("event_idempotency = true").unwrap();

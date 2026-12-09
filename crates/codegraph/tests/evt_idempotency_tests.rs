@@ -142,6 +142,7 @@ async fn run_monolith(idempotency: bool) -> BTreeMap<String, String> {
         events_transport: codegraph::generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: idempotency,
+        auth_api_routes: true,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,

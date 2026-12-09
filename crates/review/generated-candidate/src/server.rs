@@ -593,6 +593,8 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 
 
         .route("/integrations", axum::routing::get(crate::integrations::get_integrations))
+        // Identity + API-key administration (issue #993).
+        .merge(crate::api::auth_routes::auth_routes())
 
 
         .nest("/webhooks", crate::webhook_router::webhook_routes())

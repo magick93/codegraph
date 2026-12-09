@@ -113,6 +113,7 @@ pub(super) fn resolve_run_profile(
                 event_envelope: plan.event_envelope.as_str().to_string(),
                 events_transport: plan.events_transport.as_str().to_string(),
                 event_idempotency: plan.event_idempotency,
+                auth_api_routes: plan.auth_api_routes,
                 case_workflows_preview: plan.case_workflows_preview,
                 case_workflows_runtime: plan.case_workflows_runtime.as_str().to_string(),
                 event_archive: plan.event_archive,
@@ -289,6 +290,7 @@ pub(super) fn resolve_ifml_profile(
         project_config.codegen.event_envelope = plan.event_envelope.as_str().to_string();
         project_config.codegen.events_transport = plan.events_transport.as_str().to_string();
         project_config.codegen.event_idempotency = plan.event_idempotency;
+        project_config.codegen.auth_api_routes = plan.auth_api_routes;
         project_config.codegen.case_workflows_preview = plan.case_workflows_preview;
         project_config.codegen.case_workflows_runtime =
             plan.case_workflows_runtime.as_str().to_string();

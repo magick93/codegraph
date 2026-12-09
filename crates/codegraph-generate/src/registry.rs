@@ -442,8 +442,16 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
         )
         .implied(dto_boundaries_implied),
     ) as Box<dyn GlobalGenerator>);
+    // The modeled commands (issue #995) mount in the scaffold's `main.rs`
+    // only when the plan also runs the `cli_commands` generator.
+    let cli_commands = ctx.plan_has_global("cli_commands");
+    global_gens.push(Box::new(
+        cli::scaffold::CliScaffoldGenerator::new(output_dir).with_modeled_commands(cli_commands),
+    ) as Box<dyn GlobalGenerator>);
     global_gens.push(
-        Box::new(cli::scaffold::CliScaffoldGenerator::new(output_dir)) as Box<dyn GlobalGenerator>,
+        Box::new(cli::modeled::generator::CliModeledCommandsGenerator::new(
+            output_dir,
+        )) as Box<dyn GlobalGenerator>,
     );
     global_gens.push(Box::new(
         db::report_view::ReportViewGenerator::new(output_dir)
@@ -852,6 +860,7 @@ mod charts_capability_audit {
             events_transport: crate::events::EventsTransport::Pgmq,
             api_key_authz: crate::profile::ApiKeyAuthz::default(),
             event_idempotency: false,
+            auth_api_routes: true,
             case_workflows_preview: false,
             case_workflows_runtime: crate::profile::CaseWorkflowsRuntime::Compiled,
             event_archive: false,

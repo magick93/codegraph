@@ -6099,9 +6099,138 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     rejection message pinned verbatim) + `cargo test -p codegraph --test
     cli_command_catalog_tests` (the catalog over the ingested payroll
     service-ops fixture).
-- **Not yet**: the generator that emits the commands (#995), the
-  whoami/api-keys endpoints (#993), the connect lifecycle (#994), the
-  testkit `cli` suite (#996), docs and completions (#735).
+- **Identity + API-key routes (#993, landed)**: the generated monolith
+  serves `GET /api/{v}/auth/whoami`, `GET`/`POST /api/{v}/api-keys` and
+  `DELETE /api/{v}/api-keys/{id}` (`templates/api/auth_routes.tera`, merged
+  into the authenticated `/api/{v}` stack).
+  - **Flag.** `auth_api_routes` under `[features]`, default ON. It applies
+    to a Postgres monolith without atproto
+    (`ProjectConfig::auth_api_routes_enabled`); the workers gateway is a
+    recorded follow-up.
+  - **SQL.** `migrations/0002_api_keys_admin.sql`
+    (`db/api_key_admin_migration.tera`; 0002 itself is an applied file).
+    `list_api_keys()`, `revoke_api_key(id)` and `mint_api_key(name, scopes,
+    expires_at)` are `SECURITY DEFINER`, scoped by `get_current_org_id()`,
+    and EXECUTE is granted to `app_user` only.
+  - **Subset rule (SQL).** An API-key session mints only scopes its own
+    scopes cover (the `enforce_api_key_scope` reading: `*` parts, `write`
+    covers `create`/`update`) and no key that outlives it. Otherwise P0403
+    `INSUFFICIENT_SCOPE`, answered 403.
+  - **Route gate (handler).** A JWT role at or above `admin` in `[rbac]
+    roles_hierarchy` (the top role when there is no `admin`). An API key
+    needs `*`, `platform.api_keys.*` or `platform.api_keys.<read|create|delete>`.
+  - **Responses.** `whoami` reports `auth_mode`, org, user, role and the
+    authenticating key (id, name, prefix, scopes, expiry). The list never
+    carries the hash, and the plaintext is returned once, by the mint.
+  - **Gates.** `cargo test -p codegraph --test auth_api_routes_tests`
+    (emission, the opt-out, the #551 compile pin with an OpenAPI probe),
+    `hurl_contract_tests` (the `05_api_keys.hurl` contract: whoami, list,
+    mint, a broader mint refused 403, revoke then 401), `cargo test -p
+    codegraph-generate --lib -- api_key_admin_migration` (the fixture drift
+    pin, re-bless `API_KEY_ADMIN_BLESS=1`), and `cargo test -p codegraph-ops
+    --test authz_contract -- --ignored api_key_admin_functions_in_db` (live).
+  - **Recorded.** Minting a `per_key` agent/human kind over REST, and the
+    workers gateway.
+- **Connect lifecycle (#994, landed)**: the generated CLI (`cli_scaffold`,
+  `templates/cli/`) signs in like `gh`/`wrangler`.
+  - **Profiles.** `config.toml` holds `{ current_profile, profiles: { name:
+    { api_url, key_ref } } }`, written owner-only (0600). A pre-profile
+    file (`api_url`/`api_token`) migrates on load into `default`, and its
+    token moves to the credential store.
+  - **Keys.** `credentials.tera` stores keys in the OS keychain (`keyring`
+    4: Keychain, Credential Manager, Secret Service over pure-Rust zbus,
+    service = app, account = profile). It falls back to an owner-only
+    `credentials.toml` when the keychain refuses, or with
+    `--insecure-storage` / `{APP}_NO_KEYRING`. Key material is held in
+    `Zeroizing`.
+  - **Precedence.** Key: `--api-key` / `{APP}_API_KEY` (hidden alias
+    `--token` / `API_TOKEN`), then the stored key. URL: `--url` /
+    `{APP}_API_URL` (legacy `API_URL`), then the profile, then
+    `http://localhost:3000`. Profile: `--profile` / `{APP}_PROFILE`.
+    `{APP}` is the app name in upper snake case
+    (`cli::scaffold::env_prefix`).
+  - **Commands** (`session.tera`).
+    - `login` reads the key with hidden input on a TTY, else from stdin. It
+      checks `sk_`, calls `GET /auth/whoami`, and stores the key only on a 200.
+    - `logout`, `whoami`, and `profile list|use|show|remove`.
+    - `keys list|create|revoke`. `create` prints the plaintext key alone on
+      stdout.
+    - `completions <shell>`, `#[command(version)]`, and the kept
+      `config set-url|set-token|show`.
+  - **Exit codes.** `client::ApiError` maps 401 → 3, 403 → 4, 404 → 5,
+    other 4xx → 6, 5xx/network → 7. Usage errors exit 2 and anything else
+    exits 1. They are listed in `--help`.
+  - **Gates.** `cargo test -p codegraph --test cli_connect_lifecycle_tests
+    -- --ignored` (the `ops-core` shard) builds the review fixture's CLI and
+    drives it against a stub API: migration, login/whoami/logout, the
+    malformed (2), revoked (3), forbidden (4) and missing (5) exits, keys and
+    completions. Plus `cli_generator_tests` and the review-fixture drift pin.
+- **Modeled commands (#995, landed)**: the `cli_commands` global generator
+  (`cli/modeled/generator.rs` + `emit.rs`, in the default/cli/ci profiles and
+  the init scaffold) emits `cli/src/modeled/{mod,<root>}.rs` from the
+  resolved plan.
+  - **Shape.** Every command node is a clap `Args` struct. A node with
+    children also gets a `Subcommand` enum (optional when the node runs
+    itself, with `args_conflicts_with_subcommands`). The tree is emitted in
+    Rust because it nests to any depth; `modeled_mod.tera` holds the shared
+    runtime.
+  - **Inputs.** Arguments are typed positionals. Options are `--kebab` flags
+    with their declared default. Prompts are flags too: when one is missing,
+    a TTY asks (hidden input for `secret`), else the default applies, else
+    exit 2 (`missing --x`). `--no-input` forces the non-interactive path. An
+    unbound `confirm` prompt gates the call ("not confirmed (pass
+    --confirm)", exit 2). Enum values are a `value_parser` list. Dates
+    travel as strings.
+  - **Run.** The call uses the resolved method (`POST` or `QUERY`) on the
+    route, with `{id}` taken from the id source. The body holds the bound
+    fields (literals rendered as JSON).
+  - **Output.** `table`, `details` (key/value) or raw JSON per the declared
+    `output:`. A non-table `--output` always prints JSON.
+  - **Help.** `long_about` carries `Requires:` and `Only when:` (the guard),
+    on the variant, since clap ignores it on an `Args` struct.
+  - **Mounting.** `main.rs` mounts the roots
+    (`CliScaffoldGenerator::with_modeled_commands`, set when the plan runs
+    `cli_commands`) and adds `--no-input`. Without commands the CLI is
+    byte-identical.
+  - **Failure.** An unresolvable command fails generation once, listing
+    every rejection. A dropped root or command set is swept
+    (`sweep_unemitted_modules`; generated files only).
+  - **Gates.** `cargo test -p codegraph --test cli_modeled_commands_tests`
+    (mount and emission pins, the named rejection, the no-IFML twin, the
+    sweep) and `-- --ignored` (the `ops-core` shard: builds the CLI, checks
+    `--help` for the prompt flags and the guard, the `--no-input` and
+    unconfirmed exits, and the exact request sent to a stub API).
+- **Docs and completions (#735, landed)**: `cli_commands` also writes
+  `cli/docs/{commands.md,help.txt,completions.bash,completions.zsh}`
+  (`cli/modeled/docs.rs::render_docs`) from the same resolved plan, so they
+  describe the generated binary (program = `app_name`; prompts are flags).
+  - Deterministic: manifest order, no timestamps or paths, `\n` only, one
+    trailing newline.
+  - Completions offer declared words only: subcommand names and flags
+    (`--x` and `--x=` for a value flag, `--x` for a confirm switch). The
+    path walk skips the word after a value flag. zsh uses `cmd_path`, since
+    `path` is tied to `$PATH`. They never enumerate values. `app
+    completions <shell>` (clap) still completes the whole CLI.
+  - The sweep removes the four files (they carry `Generated by codegraph`)
+    once a model has no commands.
+  - Gates: `cargo test -p codegraph-generate --lib -- cli::modeled::docs`
+    (goldens under `cli/modeled/testdata/docs/`, re-bless
+    `CLI_DOCS_BLESS=1`; `bash -n`/`zsh -n`, a missing shell skips loudly;
+    the bash function driven for real), and `cli_modeled_commands_tests`
+    (emission, sweep, and — ignored — every flag a completion offers is in
+    the built binary's `--help`).
+- **testkit `cli` (#996, landed)**: `codegraph-ops/src/suites/cli.rs`
+  drives the generated CLI in an isolated home (`{APP}_NO_KEYRING=1`, the
+  CLI env variables removed): help/version, the connect lifecycle (login
+  `--with-key-stdin`, whoami, profile list, a malformed key exits 2, keys
+  create/list/revoke, the revoked key exits 3), CRUD on the stored key
+  (`list --page-size`, a missing id exits 5), every modeled command's
+  `--help` plus the `--no-input` refusal (commands read back from
+  `cli/docs/help.txt`), and logout (whoami then exits 3). Gate:
+  `cli_modeled_commands_tests -- --ignored
+  testkit_cli_suite_drives_the_connect_lifecycle` runs `run_cli` over the
+  built CLI and a stateful stub API (ops-core shard); a stub that stops
+  revoking fails it.
 
 ## Generated integration testing (#463)
 

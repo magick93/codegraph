@@ -154,7 +154,7 @@ a profile section.
 | `hook_registry` | Common | — | `src/hooks/` | Hook registry collecting all lifecycle hook implementations. |
 | `domain_types_scaffold` | Common | — | domain-types crate | Cargo.toml + mod scaffold for the domain-types crate. |
 | `report_views` | Common | — | migration | SQL report views (incl. HR Open ProcessHistory-compatible views over workflow transitions). |
-| `cli_scaffold` | Cli | — | `cli/` crate | CLI crate scaffold: Cargo.toml, main, config, commands mod, typed HTTP client, output formatting, util, build.rs. |
+| `cli_scaffold` | Cli | — | `cli/` crate | CLI crate scaffold: Cargo.toml, main, profiles config, keychain credentials, the login/whoami/keys session commands, commands mod, typed HTTP client, output formatting, util, build.rs. |
 | `playwright-global` | Ui | — | Rust Playwright crate | Global files for the Rust Playwright E2E crate. |
 | `playwright_ts_global` | Ui | — | `ui/tests/e2e/` | Global TS Playwright config + search specs. |
 | `integration_tables` | Common | — | migration | Integration extension-point tables + RLS + seed. |
@@ -245,13 +245,15 @@ variants.
 | Template | Purpose |
 |----------|---------|
 | `cargo_toml.tera` | CLI crate manifest. |
-| `main.tera` | CLI entrypoint (clap parser, auth, base URL). |
-| `config.tera` | CLI config (profiles, API key storage). |
+| `main.tera` | CLI entrypoint: global flags (`--url`, `--api-key`, `--profile`, `--insecure-storage`, `--output`), the connect commands (`login`, `logout`, `whoami`, `profile`, `keys`, `completions`, `version`, `config`), and the documented exit codes. |
+| `config.tera` | `config.toml` (owner-only): named profiles with their API URL; migrates the pre-profile `api_url`/`api_token` file. Keys are not stored here. |
+| `credentials.tera` | API-key storage per profile: the OS keychain (`keyring`), else an owner-only `credentials.toml` (`--insecure-storage`, `{APP}_NO_KEYRING`, or no keychain). |
+| `session.tera` | The connect lifecycle: `login` (verifies the key with `GET /auth/whoami` before storing it), `logout`, `whoami`, `profile list/use/show/remove`, `keys list/create/revoke`. |
 | `commands_mod.tera` | Commands module registry. |
 | `entity_command.tera` | Per-entity CRUD subcommands. |
 | `domain_command.tera` | Per-domain command group. |
-| `client.tera` | Typed HTTP client (reqwest) with auth headers. |
-| `output.tera` | Output formatting (table/json/yaml). |
+| `client.tera` | HTTP client (reqwest): bearer key, `User-Agent`, timeout (`{APP}_TIMEOUT_SECS`), and a typed `ApiError` that maps 401/403/404/4xx/5xx to exit codes 3–7. |
+| `output.tera` | Output formatting (table, json, json-pretty). |
 | `util.tera` | CLI helpers. |
 | `build_rs.tera` | build.rs for the CLI crate. |
 

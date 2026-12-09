@@ -55,6 +55,50 @@ pherolang#514. Compared with the design below:
   records by key (`ticketNo: String`) while the design's operations are
   item-addressed; the unit tests pin the exact rejection list for it.
 
+### Phase 3 as built (#993)
+
+- **On a Postgres monolith only.** `ProjectConfig::auth_api_routes_enabled`
+  also excludes atproto apps (their auth stack is cosmos-extensions) and the
+  workers topology (the gateway would need its own copy; recorded).
+- **Minting goes through `public.mint_api_key`**, a new definer function
+  over `create_api_key`. It reads the organization and the minting key from
+  the request bundle, so the subset check cannot be skipped by a caller that
+  names another organization.
+- **A key cannot outlive its parent.** Besides the scope subset, an
+  expiring key may only mint a key that expires no later.
+- **`admin` falls back to the top role.** BaseJump's default hierarchy has
+  no `admin`, so the gate admits the roles down to `admin` when it exists,
+  else only the top role.
+- **Not done: choosing a key's kind.** Under `api_key_mode = "per_key"` a
+  REST-minted key takes the column default (`agent`).
+
+### Phase 4 as built (#994)
+
+- **`keyring` 4** (the `v1` feature: Keychain, Credential Manager, and the
+  Secret Service over pure-Rust zbus) needs no system library. A refused
+  write falls back to the owner-only file with a warning on stderr.
+- **Entity commands are untouched.** The client keeps `anyhow::Result`; its
+  errors carry a typed `ApiError` that `main` downcasts for the exit code.
+- **`version` without a URL** still reports "not configured" instead of
+  probing the default URL.
+- **The live API leg moves to #996.** `cli_connect_lifecycle_tests` drives
+  the built CLI against a stub of the #993 routes. Running it against the
+  generated API belongs with the testkit `cli` suite.
+
+### Phase 5 as built (#995)
+
+- **Rust emitter, not Tera.** The command tree nests to any depth, so
+  `cli/modeled/emit.rs` writes it. The per-node pieces (an `Args` struct, an
+  optional `Subcommand` enum, an `execute_*` function) are flat; the shared
+  runtime is `templates/cli/modeled_mod.tera`.
+- **No `dialoguer`.** Select prompts carry no choices in the manifest (they
+  read a string), so a terminal prompt is a line on stdin, or `rpassword` for
+  secrets. That adds no dependency.
+- **Clap help attributes live on the variant.** `long_about` on an `Args`
+  struct is ignored, so `Requires:` and `Only when:` ride the subcommand's
+  `#[command(...)]` and the root's attributes in `main.rs`.
+- **Docs and completions are #735's.** They will be built from the same plan.
+
 ## Context
 
 #578 was written in the rexlang era. Several things have changed since:
@@ -314,6 +358,21 @@ Produce the four deterministic files (`commands.md`, `help.txt`, `completions.ba
 
 ## Phase 6: Ops e2e (`crates/codegraph-ops/src/suites/cli.rs`)
 
+### As built (#996)
+
+- The suite runs the CLI in an isolated home with `{APP}_NO_KEYRING=1` and
+  the CLI env variables removed, so a developer's profiles and keychain are
+  never read or written.
+- Modeled commands are read back from the generated `cli/docs/help.txt`
+  (#735): the harness cannot know a consumer's commands otherwise. The
+  `--no-input` probe uses the first command with a prompt without a default
+  whose arguments a placeholder satisfies (a word or a nil uuid), and
+  requires exit 2 plus the named flag, so a clap parse error cannot pass.
+- `list --limit` became `--page-size` (the generated flag).
+- Gate: `testkit_cli_suite_drives_the_connect_lifecycle`, `run_cli` over the
+  built CLI and a stateful stub API; a live run against a generated API
+  (`testkit api --keep` then `testkit cli`) is the consumer lane.
+
 **Fixture.** Ship a fixture that includes `commands.ifml` (based on support/tickets), with matching service operations in its `.mox`.
 
 **Fix the existing drift**
@@ -333,6 +392,21 @@ Produce the four deterministic files (`commands.md`, `help.txt`, `completions.ba
 **Negative case:** a generation unit test confirms that a fixture with an unresolvable action fails with the named rejection.
 
 ## Phase 7: Docs and gates
+
+### As built (#735)
+
+- `cli/modeled/docs.rs` renders the four files from the resolved
+  `CliCommandPlan`; the `cli_commands` generator writes them to `cli/docs/`.
+- They describe the emitted binary rather than the IFML: synopses start with
+  the program name, prompts appear as flags, and `requires`/`if` guards from
+  the command and its `on run` handler are merged.
+- Completions offer only declared words. Value flags are skipped when the
+  function walks the command path; confirm prompts are switches.
+- Review fixes: zsh's `path` is tied to `$PATH`, so the walk uses
+  `cmd_path`; and an option's value (`--state open`) was being read as a
+  subcommand.
+- Golden tests over the upstream `cli.manifest.json`; the ignored build gate
+  holds the completions to the real `--help`.
 
 - In `AGENTS.md`, add an IFML commands section (manifest v3 input, resolution precedence, rejections, prompts policy) and a CLI auth lifecycle section.
 - Update the CLI section of `README.md`.

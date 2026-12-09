@@ -103,9 +103,25 @@ testkit cli
 ```
 
 Starts the API itself (`api --keep`) when `/health` does not answer, then
-exercises the generated admin CLI: Help & version, Config commands, CRUD
-lifecycle, Error handling, Subcommand listing. Skipped with a warning when
-the profile has no `has_cli` capability.
+exercises the generated CLI in an isolated home (`HOME`/`XDG_CONFIG_HOME`
+under the temp dir, `{APP}_NO_KEYRING=1`, the CLI's own env variables
+removed), so it never touches your profiles or keychain:
+
+- Help & version: `--help`, `--version` (names the binary), `version`.
+- Connect lifecycle: `login --with-key-stdin` with the provisioned key →
+  `whoami` → `profile list` → a malformed key exits 2 → `keys create`
+  (JSON: id + plaintext) → `keys list` (the id, never the plaintext) → the
+  minted key's `whoami` → `keys revoke` → the revoked key exits 3.
+- CRUD on the stored key (the manifest smoke entity): create, get,
+  `list --page-size 10`, delete, and exit 5 for a missing or deleted id.
+- Modeled commands, read from `cli/docs/help.txt`: every command answers
+  `--help`, and the first command with a prompt without a default refuses
+  `--no-input` with exit 2 naming the flag.
+- Sign out: `logout`, after which `whoami` exits 3.
+
+Skipped with a warning when the profile has no `has_cli` capability; the
+lifecycle, CRUD and modeled legs are skipped when no API key can be
+provisioned.
 
 ### ui
 

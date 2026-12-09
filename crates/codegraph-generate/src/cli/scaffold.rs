@@ -14,6 +14,14 @@ use codegraph_config::DomainConfig;
 #[derive(Debug, Serialize)]
 pub struct CliScaffoldContext {
     pub app_name: String,
+    /// The environment-variable prefix: the app name, upper snake case
+    /// (`{PREFIX}_API_URL`, `{PREFIX}_API_KEY`, …).
+    pub env_prefix: String,
+    /// The API URL used when no flag, environment or profile names one.
+    pub default_url: String,
+    /// The modeled commands' roots (issue #995), mounted beside the
+    /// domain commands. Empty without IFML commands.
+    pub modeled_roots: Vec<super::modeled::ModeledRoot>,
     pub domains: Vec<CliScaffoldDomain>,
 }
 
@@ -32,13 +40,23 @@ pub struct CliScaffoldEntity {
 
 pub struct CliScaffoldGenerator {
     output_dir: PathBuf,
+    modeled_commands: bool,
 }
 
 impl CliScaffoldGenerator {
     pub fn new(output_dir: &Path) -> Self {
         Self {
             output_dir: output_dir.to_path_buf(),
+            modeled_commands: false,
         }
+    }
+
+    /// Mount the modeled commands (issue #995): set when the plan runs the
+    /// `cli_commands` generator, which emits `cli/src/modeled/`.
+    #[must_use]
+    pub fn with_modeled_commands(mut self, on: bool) -> Self {
+        self.modeled_commands = on;
+        self
     }
 }
 
@@ -50,7 +68,7 @@ impl GlobalGenerator for CliScaffoldGenerator {
 
     async fn generate(
         &self,
-        _db: &dyn GraphQuerier,
+        db: &dyn GraphQuerier,
         config: &DomainConfig,
         generation_order: &[GenerationEntry],
         tera: &tera::Tera,
@@ -91,6 +109,13 @@ impl GlobalGenerator for CliScaffoldGenerator {
 
         let ctx = CliScaffoldContext {
             app_name: project.identity.app_name.clone(),
+            env_prefix: env_prefix(&project.identity.app_name),
+            default_url: "http://localhost:3000".to_string(),
+            modeled_roots: if self.modeled_commands {
+                super::modeled::generator::modeled_roots(db).await?
+            } else {
+                Vec::new()
+            },
             domains,
         };
 
@@ -132,6 +157,17 @@ impl GlobalGenerator for CliScaffoldGenerator {
             content: client_rs,
         });
 
+        for (template, file) in [
+            ("cli/credentials.tera", "credentials.rs"),
+            ("cli/session.tera", "session.rs"),
+        ] {
+            let content = render_template_with_project(tera, template, &ctx, project)?;
+            files.push(GeneratedFile {
+                path: self.output_dir.join("cli").join("src").join(file),
+                content,
+            });
+        }
+
         let util_rs = render_template_with_project(tera, "cli/util.tera", &ctx, project)?;
         files.push(GeneratedFile {
             path: self.output_dir.join("cli").join("src").join("util.rs"),
@@ -151,5 +187,37 @@ impl GlobalGenerator for CliScaffoldGenerator {
         });
 
         Ok(files)
+    }
+}
+
+/// The CLI's environment-variable prefix for an app: upper snake case, so
+/// `my-app` reads `MY_APP_API_KEY`.
+pub fn env_prefix(app_name: &str) -> String {
+    let mut prefix: String = app_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if prefix.is_empty() || prefix.starts_with(|c: char| c.is_ascii_digit()) {
+        prefix.insert(0, '_');
+    }
+    prefix
+}
+
+#[cfg(test)]
+mod tests {
+    use super::env_prefix;
+
+    #[test]
+    fn env_prefix_is_upper_snake_case() {
+        assert_eq!(env_prefix("app"), "APP");
+        assert_eq!(env_prefix("my-app"), "MY_APP");
+        assert_eq!(env_prefix("crew.base 2"), "CREW_BASE_2");
+        assert_eq!(env_prefix("9lives"), "_9LIVES");
     }
 }
