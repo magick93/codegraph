@@ -101,7 +101,7 @@ pub async fn resolve_entity_api(
 /// object with no top-level API surface. Resolution mirrors the router's
 /// role rules (config `role = "child"`, non-entity schemas, and graph parent
 /// candidates).
-async fn entity_is_non_root(
+pub(crate) async fn entity_is_non_root(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     domain: &str,
