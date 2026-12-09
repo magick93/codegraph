@@ -6099,9 +6099,41 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     rejection message pinned verbatim) + `cargo test -p codegraph --test
     cli_command_catalog_tests` (the catalog over the ingested payroll
     service-ops fixture).
-- **Not yet**: the generator that emits the commands (#995), the
-  whoami/api-keys endpoints (#993), the connect lifecycle (#994), the
-  testkit `cli` suite (#996), docs and completions (#735).
+- **Identity + API-key routes (#993, landed)**: the generated monolith
+  serves `GET /api/{v}/auth/whoami`, `GET`/`POST /api/{v}/api-keys` and
+  `DELETE /api/{v}/api-keys/{id}` (`templates/api/auth_routes.tera`, merged
+  into the authenticated `/api/{v}` stack).
+  - **Flag.** `auth_api_routes` under `[features]`, default ON. It applies
+    to a Postgres monolith without atproto
+    (`ProjectConfig::auth_api_routes_enabled`); the workers gateway is a
+    recorded follow-up.
+  - **SQL.** `migrations/0002_api_keys_admin.sql`
+    (`db/api_key_admin_migration.tera`; 0002 itself is an applied file).
+    `list_api_keys()`, `revoke_api_key(id)` and `mint_api_key(name, scopes,
+    expires_at)` are `SECURITY DEFINER`, scoped by `get_current_org_id()`,
+    and EXECUTE is granted to `app_user` only.
+  - **Subset rule (SQL).** An API-key session mints only scopes its own
+    scopes cover (the `enforce_api_key_scope` reading: `*` parts, `write`
+    covers `create`/`update`) and no key that outlives it. Otherwise P0403
+    `INSUFFICIENT_SCOPE`, answered 403.
+  - **Route gate (handler).** A JWT role at or above `admin` in `[rbac]
+    roles_hierarchy` (the top role when there is no `admin`). An API key
+    needs `*`, `platform.api_keys.*` or `platform.api_keys.<read|create|delete>`.
+  - **Responses.** `whoami` reports `auth_mode`, org, user, role and the
+    authenticating key (id, name, prefix, scopes, expiry). The list never
+    carries the hash, and the plaintext is returned once, by the mint.
+  - **Gates.** `cargo test -p codegraph --test auth_api_routes_tests`
+    (emission, the opt-out, the #551 compile pin with an OpenAPI probe),
+    `hurl_contract_tests` (the `05_api_keys.hurl` contract: whoami, list,
+    mint, a broader mint refused 403, revoke then 401), `cargo test -p
+    codegraph-generate --lib -- api_key_admin_migration` (the fixture drift
+    pin, re-bless `API_KEY_ADMIN_BLESS=1`), and `cargo test -p codegraph-ops
+    --test authz_contract -- --ignored api_key_admin_functions_in_db` (live).
+  - **Recorded.** Minting a `per_key` agent/human kind over REST, and the
+    workers gateway.
+- **Not yet**: the generator that emits the commands (#995), the connect
+  lifecycle (#994), the testkit `cli` suite (#996), docs and completions
+  (#735).
 
 ## Generated integration testing (#463)
 

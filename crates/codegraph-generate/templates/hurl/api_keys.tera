@@ -1,0 +1,78 @@
+# hurl_contract: identity + API-key administration (issue #993). The run's
+# wildcard key reads its own identity, mints a narrow key, the narrow key is
+# refused a broader one (403) but mints within its scopes, and a revoked key
+# answers 401. Generated once per run.
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/auth/whoami
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data.auth_mode" == "api_key"
+jsonpath "$.data.organization_id" exists
+jsonpath "$.data.api_key.prefix" exists
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/api-keys
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data" isCollection
+jsonpath "$.data[0].key_prefix" exists
+jsonpath "$.data[0].key_hash" not exists
+jsonpath "$.data[0].key" not exists
+
+POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/api-keys
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+{"name": "hurl-contract-narrow", "scopes": ["platform.api_keys.*"]}
+
+HTTP 201
+[Captures]
+narrow_key: jsonpath "$.data.key"
+narrow_key_id: jsonpath "$.data.id"
+[Asserts]
+jsonpath "$.data.key" startsWith "sk_"
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/auth/whoami
+Authorization: Bearer {% raw %}{{narrow_key}}{% endraw %}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data.api_key.id" == "{% raw %}{{narrow_key_id}}{% endraw %}"
+
+POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/api-keys
+Authorization: Bearer {% raw %}{{narrow_key}}{% endraw %}
+{"name": "hurl-contract-broader", "scopes": ["*"]}
+
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "FORBIDDEN"
+jsonpath "$.error.message" contains "INSUFFICIENT_SCOPE"
+
+POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/api-keys
+Authorization: Bearer {% raw %}{{narrow_key}}{% endraw %}
+{"name": "hurl-contract-subset", "scopes": ["platform.api_keys.read"]}
+
+HTTP 201
+[Captures]
+subset_key_id: jsonpath "$.data.id"
+
+DELETE {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/api-keys/{% raw %}{{narrow_key_id}}{% endraw %}
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 204
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/auth/whoami
+Authorization: Bearer {% raw %}{{narrow_key}}{% endraw %}
+
+HTTP 401
+
+DELETE {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/api-keys/{% raw %}{{subset_key_id}}{% endraw %}
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 204
+
+DELETE {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/api-keys/00000000-0000-0000-0000-000000000000
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 404

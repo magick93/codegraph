@@ -189,6 +189,7 @@ fn workers_plan() -> codegraph::profile::BuildPlan {
         events_transport: codegraph::generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: false,
+        auth_api_routes: true,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,

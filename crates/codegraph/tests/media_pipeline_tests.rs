@@ -3506,6 +3506,7 @@ async fn run_media_pipeline(
         events_transport: codegraph_generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph_generate::profile::ApiKeyAuthz::default(),
         event_idempotency: false,
+        auth_api_routes: true,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,

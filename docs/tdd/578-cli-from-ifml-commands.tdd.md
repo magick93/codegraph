@@ -55,6 +55,23 @@ pherolang#514. Compared with the design below:
   records by key (`ticketNo: String`) while the design's operations are
   item-addressed; the unit tests pin the exact rejection list for it.
 
+### Phase 3 as built (#993)
+
+- **On a Postgres monolith only.** `ProjectConfig::auth_api_routes_enabled`
+  also excludes atproto apps (their auth stack is cosmos-extensions) and the
+  workers topology (the gateway would need its own copy; recorded).
+- **Minting goes through `public.mint_api_key`**, a new definer function
+  over `create_api_key`. It reads the organization and the minting key from
+  the request bundle, so the subset check cannot be skipped by a caller that
+  names another organization.
+- **A key cannot outlive its parent.** Besides the scope subset, an
+  expiring key may only mint a key that expires no later.
+- **`admin` falls back to the top role.** BaseJump's default hierarchy has
+  no `admin`, so the gate admits the roles down to `admin` when it exists,
+  else only the top role.
+- **Not done: choosing a key's kind.** Under `api_key_mode = "per_key"` a
+  REST-minted key takes the column default (`agent`).
+
 ## Context
 
 #578 was written in the rexlang era. Several things have changed since:

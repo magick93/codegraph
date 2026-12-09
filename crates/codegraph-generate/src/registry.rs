@@ -852,6 +852,7 @@ mod charts_capability_audit {
             events_transport: crate::events::EventsTransport::Pgmq,
             api_key_authz: crate::profile::ApiKeyAuthz::default(),
             event_idempotency: false,
+            auth_api_routes: true,
             case_workflows_preview: false,
             case_workflows_runtime: crate::profile::CaseWorkflowsRuntime::Compiled,
             event_archive: false,

@@ -73,6 +73,9 @@ pub const ORG_ID_B: &str = "00000000-0000-0000-0000-000000000002";
 /// added anywhere in the model.
 const ENTITY_NN: &str = "20";
 
+/// The identity + API-key administration contract (issue #993).
+pub const API_KEYS_FILE: &str = "05_api_keys.hurl";
+
 pub struct HurlContractGenerator {
     output_dir: PathBuf,
     /// Whether the plan carries the `rules` domain generator: the
@@ -461,6 +464,16 @@ impl DomainGenerator for HurlContractGenerator {
                 Some((t, d)) if d == domain && t == title
             ) {
                 files.extend(self.auth_suite(tera, domain, api_version, &contract)?);
+                if project.auth_api_routes_enabled() {
+                    files.push(GeneratedFile {
+                        path: self.output_dir.join("hurl").join(API_KEYS_FILE),
+                        content: render_template(
+                            tera,
+                            "hurl/api_keys.tera",
+                            &serde_json::json!({ "api_version": api_version }),
+                        )?,
+                    });
+                }
             }
         }
 

@@ -38,9 +38,22 @@ use utoipa::OpenApi;
         crate::api::{{ domain.name }}::media_{{ entity.module_name }}_{{ mf }}::remove,
 {% endfor %}{% endfor %}
 {% endfor %}
-    ),
+{% if auth_routes %}        // Identity + API-key administration (issue #993).
+        crate::api::auth_routes::whoami,
+        crate::api::auth_routes::list_api_keys,
+        crate::api::auth_routes::create_api_key,
+        crate::api::auth_routes::revoke_api_key,
+{% endif %}    ),
     components(schemas(
-{% for domain in domains %}
+{% if auth_routes %}        crate::api::auth_routes::Whoami,
+        crate::api::auth_routes::WhoamiApiKey,
+        crate::api::auth_routes::WhoamiResponse,
+        crate::api::auth_routes::ApiKeyView,
+        crate::api::auth_routes::ApiKeyListResponse,
+        crate::api::auth_routes::CreateApiKeyRequest,
+        crate::api::auth_routes::CreatedApiKey,
+        crate::api::auth_routes::CreatedApiKeyResponse,
+{% endif %}{% for domain in domains %}
 {% for entity in domain.entities %}
 {% if entity.has_create %}
         crate::domain::{{ domain.name }}::{{ entity.module_name }}::dto_create::Create{{ entity.entity_name }}Request,
@@ -67,6 +80,7 @@ use utoipa::OpenApi;
         (name = "{{ entity.tag }}", description = "{{ domain.label }} / {{ entity.entity_name }} operations"),
 {% endfor %}
 {% endfor %}
-    )
+{% if auth_routes %}        (name = "auth", description = "The caller's identity and API-key administration"),
+{% endif %}    )
 )]
 pub struct AllApiDoc;

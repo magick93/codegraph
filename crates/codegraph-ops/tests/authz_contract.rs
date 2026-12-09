@@ -875,6 +875,207 @@ async fn api_key_kinds_stamp_the_creator(admin: PgTarget) {
     scratch.drop_best_effort().await;
 }
 
+/// Issue #993: the API-key admin functions behind `/api/{v}/api-keys` —
+/// listing is organization-scoped and never carries the hash; a key may mint
+/// only within its own scopes (`write` covers `create`); a JWT session mints
+/// freely; revoking is organization-scoped and the revoked key stops
+/// verifying; and only `app_user` may execute them.
+async fn api_key_admin_functions(admin: PgTarget) {
+    if skip_if_no_psql() {
+        return;
+    }
+    let _guard = DB_LOCK.lock().await;
+    let (scratch, full_a, write_only_a, read_only_a, full_b, _) = setup(&admin).await;
+    let owner = PgTarget {
+        db: scratch.db.clone(),
+        role: "fixture".into(),
+        ..admin.clone()
+    };
+    let migration = include_str!("fixtures/api_key_admin.sql");
+    for pass in ["first", "second"] {
+        psql_exec(&owner, migration)
+            .await
+            .unwrap_or_else(|e| panic!("{pass} apply of the API-key admin migration: {e}"));
+    }
+    let as_key = |org: &'static str, key: &(String, String), sql: String| {
+        let (admin, scratch, key) = (admin.clone(), &scratch, key.clone());
+        async move {
+            probe_session(
+                &admin,
+                scratch,
+                &Mode::AppUserPool,
+                org,
+                &key,
+                "",
+                "api_key",
+                "",
+                &sql,
+            )
+            .await
+        }
+    };
+
+    let listed = as_key(
+        ORG_A,
+        &full_a,
+        "SELECT count(*)::text FROM public.list_api_keys()".into(),
+    )
+    .await;
+    assert_ok(&listed, "4", "org A lists its own four keys");
+    let listed = as_key(
+        ORG_B,
+        &full_b,
+        "SELECT count(*)::text FROM public.list_api_keys()".into(),
+    )
+    .await;
+    assert_ok(&listed, "1", "org B lists only its own key");
+    let hash = as_key(
+        ORG_A,
+        &full_a,
+        "SELECT bool_or(to_jsonb(k) ? 'key_hash')::text FROM public.list_api_keys() k".into(),
+    )
+    .await;
+    assert_ok(&hash, "false", "a listed key never carries its hash");
+
+    let mint = |scopes: &str| {
+        format!("SELECT (public.mint_api_key('minted', '{scopes}'::jsonb) ? 'key')::text")
+    };
+    let read_code = r#"[{"entity_type": "code", "entity_id": "*", "action": "read"}]"#;
+    let create_code = r#"[{"entity_type": "code", "entity_id": "*", "action": "create"}]"#;
+    assert_ok(
+        &as_key(ORG_A, &read_only_a, mint(read_code)).await,
+        "true",
+        "a key mints within its own scopes",
+    );
+    assert_raised(
+        &as_key(ORG_A, &read_only_a, mint(r#"["*"]"#)).await,
+        "P0403",
+        "INSUFFICIENT_SCOPE",
+        "a read-only key may not mint a wildcard key",
+    );
+    assert_raised(
+        &as_key(ORG_A, &read_only_a, mint(create_code)).await,
+        "P0403",
+        "INSUFFICIENT_SCOPE",
+        "a read-only key may not mint a create key",
+    );
+    assert_ok(
+        &as_key(ORG_A, &write_only_a, mint(create_code)).await,
+        "true",
+        "`write` covers `create`",
+    );
+    // An expiring key may not mint a key that outlives it.
+    let expiring: serde_json::Value = serde_json::from_str(
+        psql_query(
+            &owner,
+            &format!(
+                "SELECT public.create_api_key('{ORG_A}', 'expiring', '[\"*\"]'::jsonb, \
+                 now() + interval '1 hour')::text;"
+            ),
+        )
+        .await
+        .expect("mint an expiring key")
+        .trim(),
+    )
+    .expect("create_api_key returns JSONB");
+    let expiring = (
+        expiring["id"].as_str().expect("id").to_string(),
+        expiring["key"].as_str().expect("key").to_string(),
+    );
+    assert_raised(
+        &as_key(ORG_A, &expiring, mint(read_code)).await,
+        "P0403",
+        "INSUFFICIENT_SCOPE",
+        "a never-expiring key outlives its expiring parent",
+    );
+    assert_ok(
+        &as_key(
+            ORG_A,
+            &expiring,
+            format!(
+                "SELECT (public.mint_api_key('m', '{read_code}'::jsonb, \
+                 now() + interval '1 minute') ? 'key')::text"
+            ),
+        )
+        .await,
+        "true",
+        "a key expiring before its parent may be minted",
+    );
+
+    // A JWT session (no key in the bundle) mints any scopes.
+    let jwt = probe_session(
+        &admin,
+        &scratch,
+        &Mode::AppUserPool,
+        ORG_A,
+        &(String::new(), String::new()),
+        USER_A,
+        "owner",
+        "",
+        &mint(r#"["*"]"#),
+    )
+    .await;
+    assert_ok(&jwt, "true", "a JWT session mints a wildcard key");
+
+    // Revoking is organization-scoped.
+    let revoke = |id: &str| format!("SELECT public.revoke_api_key('{id}')::text");
+    assert_ok(
+        &as_key(ORG_B, &full_b, revoke(&read_only_a.0)).await,
+        "false",
+        "org B cannot revoke an org-A key",
+    );
+    // A committed revoke: the key stops verifying.
+    let app_user = PgTarget {
+        db: scratch.db.clone(),
+        role: "probe".into(),
+        user: "app_user".into(),
+        password: "app_user_pass".into(),
+        ..admin.clone()
+    };
+    let revoked = psql_query(
+        &app_user,
+        &format!(
+            "BEGIN; SELECT set_config('app.organization_id', '{ORG_A}', true); \
+             SELECT public.revoke_api_key('{}')::text; COMMIT;",
+            read_only_a.0
+        ),
+    )
+    .await
+    .expect("revoke as app_user");
+    assert!(revoked.lines().any(|l| l.trim() == "true"), "{revoked}");
+    let verified = psql_query(
+        &app_user,
+        &format!(
+            "SELECT (public.verify_api_key('{}')->>'valid');",
+            read_only_a.1.replace('\'', "''")
+        ),
+    )
+    .await
+    .expect("verify as app_user");
+    assert_eq!(verified.trim(), "false", "a revoked key no longer verifies");
+
+    // Only app_user executes them.
+    for function in [
+        "public.list_api_keys()",
+        "public.revoke_api_key(uuid)",
+        "public.mint_api_key(text,jsonb,timestamptz)",
+    ] {
+        let grants = psql_query(
+            &owner,
+            &format!(
+                "SELECT has_function_privilege('app_user', '{function}', 'EXECUTE') \
+                 || ',' || coalesce((SELECT bool_or(has_function_privilege(rolname, '{function}', 'EXECUTE')) \
+                 FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'api_key')), false);"
+            ),
+        )
+        .await
+        .expect("privilege probe");
+        assert_eq!(grants.trim(), "true,false", "{function} execute privileges");
+    }
+
+    scratch.drop_best_effort().await;
+}
+
 // ─── Positive paths: in-scope access keeps working ┈────────────────────────
 
 async fn in_scope_access_still_works(admin: PgTarget) {
@@ -1001,4 +1202,10 @@ async fn role_gate_follows_the_api_key_mode_in_db() {
 #[ignore = "requires a running Postgres (set DATABASE_URL or default localhost:5432)"]
 async fn api_key_kinds_stamp_the_creator_in_db() {
     api_key_kinds_stamp_the_creator(admin_target()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a running Postgres (set DATABASE_URL or default localhost:5432)"]
+async fn api_key_admin_functions_in_db() {
+    api_key_admin_functions(admin_target()).await;
 }

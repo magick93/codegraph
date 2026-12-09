@@ -1,3 +1,4 @@
+pub mod auth_routes;
 pub mod common;
 pub mod compensation;
 pub mod events;

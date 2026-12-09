@@ -55,6 +55,8 @@ pub struct ScaffoldContext {
     /// `AppState::case_runtime` slot. Skipped when false (byte-identity).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub has_cases: bool,
+    /// The identity + API-key admin routes are mounted (issue #993).
+    pub has_auth_routes: bool,
     /// Whether a case decision task is bound (issue #875) — gates the
     /// `phero-ir`/`phero-backend-dmn` dependencies. Skipped when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -528,6 +530,7 @@ impl GlobalGenerator for ScaffoldGenerator {
             has_seed: self.has_seed,
             has_events,
             has_cases,
+            has_auth_routes: project.auth_api_routes_enabled() && !self.has_atproto,
             has_case_decisions,
             has_ddd_decisions,
             has_function_events,
@@ -741,6 +744,45 @@ impl GlobalGenerator for ScaffoldGenerator {
             path: crate::db::migrations_root(&self.output_dir).join("0002_api_key_management.sql"),
             content: api_key_migration,
         });
+        // Issue #993: the identity + API-key admin routes, and their SQL
+        // (list / revoke / mint with the scope-subset check) as their own
+        // migration — 0002 is an applied file.
+        if ctx.has_auth_routes {
+            let hierarchy = crate::authz::hierarchy(config.rbac.as_ref());
+            let floor = hierarchy
+                .iter()
+                .position(|role| role == "admin")
+                .unwrap_or(0);
+            let admin_roles: Vec<&str> = hierarchy
+                .iter()
+                .take(floor + 1)
+                .map(String::as_str)
+                .collect();
+            let routes = render_template_with_project(
+                tera,
+                "api/auth_routes.tera",
+                &serde_json::json!({ "admin_roles": admin_roles }),
+                project,
+            )?;
+            files.push(GeneratedFile {
+                path: self
+                    .output_dir
+                    .join("src")
+                    .join("api")
+                    .join("auth_routes.rs"),
+                content: routes,
+            });
+            let admin = render_template_with_project(
+                tera,
+                "db/api_key_admin_migration.tera",
+                &ctx,
+                project,
+            )?;
+            files.push(GeneratedFile {
+                path: crate::db::migrations_root(&self.output_dir).join("0002_api_keys_admin.sql"),
+                content: admin,
+            });
+        }
         // Issue #857: the key-kind stamp + delegated-principal resolution
         // ships as its OWN migration (0002 is an applied file), only for the
         // modes that need it — every other mode is byte-identical.
@@ -954,6 +996,7 @@ mod tests {
             has_seed: false,
             has_events: false,
             has_cases: false,
+            has_auth_routes: false,
             has_case_decisions: false,
             has_ddd_decisions: false,
             has_function_events: false,
@@ -1105,6 +1148,39 @@ mod tests {
             delegated,
             "the authz_contract key-kind fixture drifted from \
              db/api_key_kinds_migration.tera (re-bless with API_KEY_KINDS_BLESS=1)"
+        );
+    }
+
+    /// Issue #993: the API-key admin migration (list / revoke / mint with
+    /// the scope-subset check) is the file the `authz_contract` live lane
+    /// applies — the committed fixture cannot drift from the template.
+    #[test]
+    fn api_key_admin_migration_matches_the_live_fixture() {
+        let sql = render_template_with_project(
+            &tera(),
+            "db/api_key_admin_migration.tera",
+            &test_ctx(),
+            &crate::ProjectConfig::default(),
+        )
+        .unwrap();
+        for function in [
+            "FUNCTION public.list_api_keys()",
+            "FUNCTION public.revoke_api_key(p_id UUID)",
+            "FUNCTION public.mint_api_key(",
+            "FUNCTION api_keys_private.scope_covered(p_held JSONB, p_scope JSONB)",
+        ] {
+            assert!(sql.contains(function), "missing {function}");
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../codegraph-ops/tests/fixtures/api_key_admin.sql");
+        if std::env::var_os("API_KEY_ADMIN_BLESS").is_some() {
+            std::fs::write(&fixture, &sql).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&fixture).unwrap_or_default(),
+            sql,
+            "the authz_contract API-key admin fixture drifted from \
+             db/api_key_admin_migration.tera (re-bless with API_KEY_ADMIN_BLESS=1)"
         );
     }
 }

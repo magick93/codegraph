@@ -103,6 +103,7 @@ fn render<C: serde::Serialize>(template: &str, context: &C, project: &ProjectCon
 fn empty_scaffold_context(has_admin_cli: bool) -> ScaffoldContext {
     ScaffoldContext {
         has_cases: false,
+        has_auth_routes: false,
         has_case_decisions: false,
         has_ddd_decisions: false,
         app_name: "boot-app".into(),

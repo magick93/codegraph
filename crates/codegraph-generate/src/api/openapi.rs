@@ -29,6 +29,8 @@ pub struct OpenApiContext {
     /// parameter). Monolith only — the case plane is not emitted under the
     /// workers topology. (NO skip_serializing_if.)
     pub cases: Vec<OpenApiCase>,
+    /// The identity + API-key admin routes are mounted (issue #993).
+    pub auth_routes: bool,
 }
 
 /// One embedded case documented by the case API (issue #874).
@@ -505,6 +507,7 @@ impl GlobalGenerator for OpenApiGenerator {
             domains: domains.clone(),
             dto_boundaries: dto_boundaries.clone(),
             cases: cases.clone(),
+            auth_routes: project.auth_api_routes_enabled(),
         };
         let all_content =
             render_template_with_project(tera, "api/openapi_all.tera", &all_ctx, project)?;

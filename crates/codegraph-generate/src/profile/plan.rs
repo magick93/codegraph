@@ -82,6 +82,10 @@ pub struct BuildPlan {
     /// consumer) through `platform.event_consumption` — an at-least-once
     /// redelivery runs the handler once. Default OFF = byte-identical.
     pub event_idempotency: bool,
+    /// The generated identity + API-key admin routes (issue #993):
+    /// `GET /api/{v}/auth/whoami` and `/api/{v}/api-keys`. Default ON;
+    /// a profile opts out with `auth_api_routes = false`.
+    pub auth_api_routes: bool,
     /// Cloudflare Workflows case backend preview (issue #917, W3 #931):
     /// when true, a case hosted on `cloudflare.workflows` emits the
     /// TypeScript cases worker instead of the pending named refusal. Its
@@ -344,6 +348,12 @@ impl BuildPlan {
             })?,
             None => false,
         };
+        let auth_api_routes = match profile.features.get("auth_api_routes") {
+            Some(v) => v.as_bool().ok_or_else(|| {
+                Error::Config("feature \"auth_api_routes\" must be a boolean".to_string())
+            })?,
+            None => true,
+        };
         let case_workflows_preview = match profile.features.get("case_workflows_preview") {
             Some(v) => v.as_bool().ok_or_else(|| {
                 Error::Config("feature \"case_workflows_preview\" must be a boolean".to_string())
@@ -559,6 +569,7 @@ impl BuildPlan {
             events_transport,
             api_key_authz,
             event_idempotency,
+            auth_api_routes,
             case_workflows_preview,
             case_workflows_runtime,
             event_archive,
@@ -634,6 +645,7 @@ impl BuildPlan {
             events_transport: EventsTransport::default(),
             api_key_authz: ApiKeyAuthz::default(),
             event_idempotency: false,
+            auth_api_routes: true,
             case_workflows_preview: false,
             case_workflows_runtime: CaseWorkflowsRuntime::default(),
             event_archive: false,

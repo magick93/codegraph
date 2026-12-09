@@ -266,6 +266,9 @@ pub struct CodegenConfig {
     /// `platform.event_consumption`. Default false = byte-identical.
     #[serde(default)]
     pub event_idempotency: bool,
+    /// The generated identity + API-key admin routes (issue #993). Default
+    /// true; threaded from `BuildPlan.auth_api_routes`.
+    pub auth_api_routes: bool,
     /// Cloudflare Workflows case backend preview (issue #917, W3): a case
     /// hosted on `cloudflare.workflows` emits the TypeScript cases worker.
     /// Threaded from `BuildPlan.case_workflows_preview`; default false.
@@ -337,6 +340,7 @@ impl Default for CodegenConfig {
             event_envelope: "native".into(),
             events_transport: "pgmq".into(),
             event_idempotency: false,
+            auth_api_routes: true,
             case_workflows_preview: false,
             case_workflows_runtime: default_case_workflows_runtime(),
             event_archive: false,
@@ -526,6 +530,18 @@ impl ProjectConfig {
         )
     }
 
+    /// True when the generated monolith carries the identity + API-key admin
+    /// routes (issue #993): the `auth_api_routes` flag, on a Postgres
+    /// monolith whose auth stack is the generated middleware (atproto apps
+    /// authenticate through cosmos-extensions, and the workers gateway is a
+    /// recorded follow-up).
+    pub fn auth_api_routes_enabled(&self) -> bool {
+        self.codegen.auth_api_routes
+            && !self.is_workers_topology()
+            && !self.integration.has_atproto
+            && self.database.database_target == DatabaseTarget::Postgres
+    }
+
     /// True when the generated app is split into per-domain Cloudflare Workers.
     pub fn is_workers_topology(&self) -> bool {
         matches!(
@@ -631,6 +647,7 @@ mod tests {
             ("event_envelope", serde_json::json!("native")),
             ("events_transport", serde_json::json!("pgmq")),
             ("event_idempotency", serde_json::json!(false)),
+            ("auth_api_routes", serde_json::json!(true)),
             ("case_workflows_preview", serde_json::json!(false)),
             ("case_workflows_runtime", serde_json::json!("compiled")),
             ("event_archive", serde_json::json!(false)),
