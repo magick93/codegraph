@@ -72,6 +72,19 @@ pherolang#514. Compared with the design below:
 - **Not done: choosing a key's kind.** Under `api_key_mode = "per_key"` a
   REST-minted key takes the column default (`agent`).
 
+### Phase 4 as built (#994)
+
+- **`keyring` 4** (the `v1` feature: Keychain, Credential Manager, and the
+  Secret Service over pure-Rust zbus) needs no system library. A refused
+  write falls back to the owner-only file with a warning on stderr.
+- **Entity commands are untouched.** The client keeps `anyhow::Result`; its
+  errors carry a typed `ApiError` that `main` downcasts for the exit code.
+- **`version` without a URL** still reports "not configured" instead of
+  probing the default URL.
+- **The live API leg moves to #996.** `cli_connect_lifecycle_tests` drives
+  the built CLI against a stub of the #993 routes. Running it against the
+  generated API belongs with the testkit `cli` suite.
+
 ## Context
 
 #578 was written in the rexlang era. Several things have changed since:

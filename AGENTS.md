@@ -6131,9 +6131,42 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     --test authz_contract -- --ignored api_key_admin_functions_in_db` (live).
   - **Recorded.** Minting a `per_key` agent/human kind over REST, and the
     workers gateway.
-- **Not yet**: the generator that emits the commands (#995), the connect
-  lifecycle (#994), the testkit `cli` suite (#996), docs and completions
-  (#735).
+- **Connect lifecycle (#994, landed)**: the generated CLI (`cli_scaffold`,
+  `templates/cli/`) signs in like `gh`/`wrangler`.
+  - **Profiles.** `config.toml` holds `{ current_profile, profiles: { name:
+    { api_url, key_ref } } }`, written owner-only (0600). A pre-profile
+    file (`api_url`/`api_token`) migrates on load into `default`, and its
+    token moves to the credential store.
+  - **Keys.** `credentials.tera` stores keys in the OS keychain (`keyring`
+    4: Keychain, Credential Manager, Secret Service over pure-Rust zbus,
+    service = app, account = profile). It falls back to an owner-only
+    `credentials.toml` when the keychain refuses, or with
+    `--insecure-storage` / `{APP}_NO_KEYRING`. Key material is held in
+    `Zeroizing`.
+  - **Precedence.** Key: `--api-key` / `{APP}_API_KEY` (hidden alias
+    `--token` / `API_TOKEN`), then the stored key. URL: `--url` /
+    `{APP}_API_URL` (legacy `API_URL`), then the profile, then
+    `http://localhost:3000`. Profile: `--profile` / `{APP}_PROFILE`.
+    `{APP}` is the app name in upper snake case
+    (`cli::scaffold::env_prefix`).
+  - **Commands** (`session.tera`).
+    - `login` reads the key with hidden input on a TTY, else from stdin. It
+      checks `sk_`, calls `GET /auth/whoami`, and stores the key only on a 200.
+    - `logout`, `whoami`, and `profile list|use|show|remove`.
+    - `keys list|create|revoke`. `create` prints the plaintext key alone on
+      stdout.
+    - `completions <shell>`, `#[command(version)]`, and the kept
+      `config set-url|set-token|show`.
+  - **Exit codes.** `client::ApiError` maps 401 → 3, 403 → 4, 404 → 5,
+    other 4xx → 6, 5xx/network → 7. Usage errors exit 2 and anything else
+    exits 1. They are listed in `--help`.
+  - **Gates.** `cargo test -p codegraph --test cli_connect_lifecycle_tests
+    -- --ignored` (the `ops-core` shard) builds the review fixture's CLI and
+    drives it against a stub API: migration, login/whoami/logout, the
+    malformed (2), revoked (3), forbidden (4) and missing (5) exits, keys and
+    completions. Plus `cli_generator_tests` and the review-fixture drift pin.
+- **Not yet**: the generator that emits the commands (#995), the testkit
+  `cli` suite (#996), docs and completions (#735).
 
 ## Generated integration testing (#463)
 

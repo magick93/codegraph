@@ -14,6 +14,11 @@ use codegraph_config::DomainConfig;
 #[derive(Debug, Serialize)]
 pub struct CliScaffoldContext {
     pub app_name: String,
+    /// The environment-variable prefix: the app name, upper snake case
+    /// (`{PREFIX}_API_URL`, `{PREFIX}_API_KEY`, …).
+    pub env_prefix: String,
+    /// The API URL used when no flag, environment or profile names one.
+    pub default_url: String,
     pub domains: Vec<CliScaffoldDomain>,
 }
 
@@ -91,6 +96,8 @@ impl GlobalGenerator for CliScaffoldGenerator {
 
         let ctx = CliScaffoldContext {
             app_name: project.identity.app_name.clone(),
+            env_prefix: env_prefix(&project.identity.app_name),
+            default_url: "http://localhost:3000".to_string(),
             domains,
         };
 
@@ -132,6 +139,17 @@ impl GlobalGenerator for CliScaffoldGenerator {
             content: client_rs,
         });
 
+        for (template, file) in [
+            ("cli/credentials.tera", "credentials.rs"),
+            ("cli/session.tera", "session.rs"),
+        ] {
+            let content = render_template_with_project(tera, template, &ctx, project)?;
+            files.push(GeneratedFile {
+                path: self.output_dir.join("cli").join("src").join(file),
+                content,
+            });
+        }
+
         let util_rs = render_template_with_project(tera, "cli/util.tera", &ctx, project)?;
         files.push(GeneratedFile {
             path: self.output_dir.join("cli").join("src").join("util.rs"),
@@ -151,5 +169,37 @@ impl GlobalGenerator for CliScaffoldGenerator {
         });
 
         Ok(files)
+    }
+}
+
+/// The CLI's environment-variable prefix for an app: upper snake case, so
+/// `my-app` reads `MY_APP_API_KEY`.
+pub fn env_prefix(app_name: &str) -> String {
+    let mut prefix: String = app_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if prefix.is_empty() || prefix.starts_with(|c: char| c.is_ascii_digit()) {
+        prefix.insert(0, '_');
+    }
+    prefix
+}
+
+#[cfg(test)]
+mod tests {
+    use super::env_prefix;
+
+    #[test]
+    fn env_prefix_is_upper_snake_case() {
+        assert_eq!(env_prefix("app"), "APP");
+        assert_eq!(env_prefix("my-app"), "MY_APP");
+        assert_eq!(env_prefix("crew.base 2"), "CREW_BASE_2");
+        assert_eq!(env_prefix("9lives"), "_9LIVES");
     }
 }
