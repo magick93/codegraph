@@ -12,6 +12,8 @@
 //!   HTTP-exposed functions), so the resolver never re-derives a route.
 //! - [`resolve`]: [`resolve_command_endpoint`] binds one command to one
 //!   route and its parameters, or explains why it cannot.
+//! - [`emit`] + [`generator`]: the `cli_commands` generator renders the
+//!   resolved plan into the generated CLI (issue #995).
 //!
 //! Every failure is a [`CommandRejection`] naming the command path, the
 //! action, the entity and what was tried. A generator collects all of them
@@ -19,12 +21,15 @@
 //!
 //! [`IfmlManifest`]: phero_ir::ifml_manifest::IfmlManifest
 
+pub mod emit;
 pub mod facts;
+pub mod generator;
 pub mod plan;
 pub mod rejection;
 pub mod resolve;
 pub mod types;
 
+pub use emit::ModeledRoot;
 pub use facts::{ApiCatalog, EntityFacts, OpAddress, OpFacts, OpInput, OpKind, OpMethod};
 pub use plan::{CliCommandNode, CliCommandPlan, RunEdge};
 pub use rejection::{CommandRejection, RejectionReason};

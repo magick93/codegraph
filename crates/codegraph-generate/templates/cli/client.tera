@@ -109,6 +109,22 @@ impl ApiClient {
         handle_response(send(self.client.put(&url).json(body)).await?).await
     }
 
+    /// Any method, with an optional JSON body (modeled commands, `QUERY`).
+    #[allow(dead_code)]
+    pub async fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> anyhow::Result<Value> {
+        let url = format!("{}{path}", self.base_url);
+        let mut request = self.client.request(method, &url);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        handle_response(send(request).await?).await
+    }
+
     pub async fn delete(&self, path: &str) -> anyhow::Result<()> {
         let url = format!("{}{path}", self.base_url);
         handle_response(send(self.client.delete(&url)).await?).await?;

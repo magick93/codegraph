@@ -19,6 +19,9 @@ pub struct CliScaffoldContext {
     pub env_prefix: String,
     /// The API URL used when no flag, environment or profile names one.
     pub default_url: String,
+    /// The modeled commands' roots (issue #995), mounted beside the
+    /// domain commands. Empty without IFML commands.
+    pub modeled_roots: Vec<super::modeled::ModeledRoot>,
     pub domains: Vec<CliScaffoldDomain>,
 }
 
@@ -37,13 +40,23 @@ pub struct CliScaffoldEntity {
 
 pub struct CliScaffoldGenerator {
     output_dir: PathBuf,
+    modeled_commands: bool,
 }
 
 impl CliScaffoldGenerator {
     pub fn new(output_dir: &Path) -> Self {
         Self {
             output_dir: output_dir.to_path_buf(),
+            modeled_commands: false,
         }
+    }
+
+    /// Mount the modeled commands (issue #995): set when the plan runs the
+    /// `cli_commands` generator, which emits `cli/src/modeled/`.
+    #[must_use]
+    pub fn with_modeled_commands(mut self, on: bool) -> Self {
+        self.modeled_commands = on;
+        self
     }
 }
 
@@ -55,7 +68,7 @@ impl GlobalGenerator for CliScaffoldGenerator {
 
     async fn generate(
         &self,
-        _db: &dyn GraphQuerier,
+        db: &dyn GraphQuerier,
         config: &DomainConfig,
         generation_order: &[GenerationEntry],
         tera: &tera::Tera,
@@ -98,6 +111,11 @@ impl GlobalGenerator for CliScaffoldGenerator {
             app_name: project.identity.app_name.clone(),
             env_prefix: env_prefix(&project.identity.app_name),
             default_url: "http://localhost:3000".to_string(),
+            modeled_roots: if self.modeled_commands {
+                super::modeled::generator::modeled_roots(db).await?
+            } else {
+                Vec::new()
+            },
             domains,
         };
 

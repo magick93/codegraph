@@ -193,7 +193,7 @@ output = "review/generated-candidate/"
 scripts.post_gen = []
 
 [profiles.default.cli]
-generators = ["cli_command", "cli_domain", "cli_scaffold"]
+generators = ["cli_command", "cli_domain", "cli_scaffold", "cli_commands"]
 output = "review/generated-candidate/"
 scripts.post_gen = []
 
@@ -276,7 +276,7 @@ tags = ["cli", "devtools"]
 since = "2026-05-08"
 
 [profiles.cli.cli]
-generators = ["cli_command", "cli_domain", "cli_scaffold"]
+generators = ["cli_command", "cli_domain", "cli_scaffold", "cli_commands"]
 output = "review/generated-candidate/"
 scripts.post_gen = []
 
@@ -442,5 +442,5 @@ generators = [
 scripts.post_gen = []
 
 [profiles.ci.cli]
-generators = ["cli_command", "cli_domain", "cli_scaffold"]
+generators = ["cli_command", "cli_domain", "cli_scaffold", "cli_commands"]
 scripts.post_gen = []

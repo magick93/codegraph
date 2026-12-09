@@ -85,6 +85,20 @@ pherolang#514. Compared with the design below:
   the built CLI against a stub of the #993 routes. Running it against the
   generated API belongs with the testkit `cli` suite.
 
+### Phase 5 as built (#995)
+
+- **Rust emitter, not Tera.** The command tree nests to any depth, so
+  `cli/modeled/emit.rs` writes it. The per-node pieces (an `Args` struct, an
+  optional `Subcommand` enum, an `execute_*` function) are flat; the shared
+  runtime is `templates/cli/modeled_mod.tera`.
+- **No `dialoguer`.** Select prompts carry no choices in the manifest (they
+  read a string), so a terminal prompt is a line on stdin, or `rpassword` for
+  secrets. That adds no dependency.
+- **Clap help attributes live on the variant.** `long_about` on an `Args`
+  struct is ignored, so `Requires:` and `Only when:` ride the subcommand's
+  `#[command(...)]` and the root's attributes in `main.rs`.
+- **Docs and completions are #735's.** They will be built from the same plan.
+
 ## Context
 
 #578 was written in the rexlang era. Several things have changed since:

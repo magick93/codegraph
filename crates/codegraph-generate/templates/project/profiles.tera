@@ -98,6 +98,6 @@ output = "generated/"
 scripts.post_gen = []
 
 [profiles.default.cli]
-generators = ["cli_command", "cli_domain", "cli_scaffold"]
+generators = ["cli_command", "cli_domain", "cli_scaffold", "cli_commands"]
 output = "generated/"
 scripts.post_gen = []

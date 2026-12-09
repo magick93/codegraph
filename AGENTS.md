@@ -6165,8 +6165,42 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     drives it against a stub API: migration, login/whoami/logout, the
     malformed (2), revoked (3), forbidden (4) and missing (5) exits, keys and
     completions. Plus `cli_generator_tests` and the review-fixture drift pin.
-- **Not yet**: the generator that emits the commands (#995), the testkit
-  `cli` suite (#996), docs and completions (#735).
+- **Modeled commands (#995, landed)**: the `cli_commands` global generator
+  (`cli/modeled/generator.rs` + `emit.rs`, in the default/cli/ci profiles and
+  the init scaffold) emits `cli/src/modeled/{mod,<root>}.rs` from the
+  resolved plan.
+  - **Shape.** Every command node is a clap `Args` struct. A node with
+    children also gets a `Subcommand` enum (optional when the node runs
+    itself, with `args_conflicts_with_subcommands`). The tree is emitted in
+    Rust because it nests to any depth; `modeled_mod.tera` holds the shared
+    runtime.
+  - **Inputs.** Arguments are typed positionals. Options are `--kebab` flags
+    with their declared default. Prompts are flags too: when one is missing,
+    a TTY asks (hidden input for `secret`), else the default applies, else
+    exit 2 (`missing --x`). `--no-input` forces the non-interactive path. An
+    unbound `confirm` prompt gates the call ("not confirmed (pass
+    --confirm)", exit 2). Enum values are a `value_parser` list. Dates
+    travel as strings.
+  - **Run.** The call uses the resolved method (`POST` or `QUERY`) on the
+    route, with `{id}` taken from the id source. The body holds the bound
+    fields (literals rendered as JSON).
+  - **Output.** `table`, `details` (key/value) or raw JSON per the declared
+    `output:`. A non-table `--output` always prints JSON.
+  - **Help.** `long_about` carries `Requires:` and `Only when:` (the guard),
+    on the variant, since clap ignores it on an `Args` struct.
+  - **Mounting.** `main.rs` mounts the roots
+    (`CliScaffoldGenerator::with_modeled_commands`, set when the plan runs
+    `cli_commands`) and adds `--no-input`. Without commands the CLI is
+    byte-identical.
+  - **Failure.** An unresolvable command fails generation once, listing
+    every rejection. A dropped root or command set is swept
+    (`sweep_unemitted_modules`; generated files only).
+  - **Gates.** `cargo test -p codegraph --test cli_modeled_commands_tests`
+    (mount and emission pins, the named rejection, the no-IFML twin, the
+    sweep) and `-- --ignored` (the `ops-core` shard: builds the CLI, checks
+    `--help` for the prompt flags and the guard, the `--no-input` and
+    unconfirmed exits, and the exact request sent to a stub API).
+- **Not yet**: the testkit `cli` suite (#996), docs and completions (#735).
 
 ## Generated integration testing (#463)
 

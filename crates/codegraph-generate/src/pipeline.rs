@@ -431,6 +431,15 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
         crate::cases::scenarios::sweep_unemitted_case_scenarios(ctx.output_dir, &emitted);
     }
 
+    // Issue #995: `cli/src/modeled/` belongs to the `cli_commands`
+    // generator; a model that drops a root (or every command) leaves no
+    // stale module behind.
+    if ctx.plan_has_global("cli_commands") {
+        let emitted: std::collections::HashSet<std::path::PathBuf> =
+            report.files.iter().map(|file| file.path.clone()).collect();
+        crate::cli::modeled::generator::sweep_unemitted_modules(ctx.output_dir, &emitted);
+    }
+
     // Generate mod.rs files for all directories under src/.
     write_mod_files(&ctx, &domains_with_entities, &mut report)?;
 

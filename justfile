@@ -89,8 +89,10 @@ ops-authz-contract:
 ops-cli-lifecycle:
     #!/usr/bin/env bash
     set -euo pipefail
-    # The generated CLI's connect lifecycle (#994) against a stub API.
+    # The generated CLI's connect lifecycle (#994) and modeled commands
+    # (#995), each built and driven against a stub API.
     cargo test -p codegraph --test cli_connect_lifecycle_tests -- --ignored --nocapture
+    cargo test -p codegraph --test cli_modeled_commands_tests -- --ignored --nocapture
 
 ops-generator-tests:
     #!/usr/bin/env bash

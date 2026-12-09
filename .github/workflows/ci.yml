@@ -116,6 +116,7 @@ jobs:
               cargo test -p codegraph --test webhook_dispatch_pgmq_tests -- --ignored --nocapture
               cargo test -p codegraph-ops --test authz_contract -- --ignored --nocapture
               cargo test -p codegraph --test cli_connect_lifecycle_tests -- --ignored --nocapture
+              cargo test -p codegraph --test cli_modeled_commands_tests -- --ignored --nocapture
           # service_ops_compile_gate (#551 — the depth-2 grandchild surface
           # #629, design invariants #666, injected-scope when #663/#746, …)
           # is ~23 min alone, so it splits by test name. Shard b runs the

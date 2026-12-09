@@ -10,7 +10,8 @@ mod client;
 mod commands;
 mod config;
 mod credentials;
-mod output;
+{% if modeled_roots | length > 0 %}mod modeled;
+{% endif %}mod output;
 mod session;
 mod util;
 
@@ -66,7 +67,11 @@ struct Cli {
     /// Output format
     #[arg(long, global = true, default_value = "table")]
     output: OutputFormat,
-
+{% if modeled_roots | length > 0 %}
+    /// Never ask: a prompt without a flag or a default is an error (exit 2)
+    #[arg(long, global = true)]
+    no_input: bool,
+{% endif %}
     #[command(subcommand)]
     command: Commands,
 }
@@ -79,6 +84,9 @@ enum Commands {
         #[command(subcommand)]
         command: commands::{{ domain.name }}::{{ domain.name | pascal_case }}Command,
     },
+{% endfor %}{% for root in modeled_roots %}
+    #[command({{ root.command_attrs }})]
+    {{ root.pascal }}(modeled::{{ root.module }}::{{ root.pascal }}Args),
 {% endfor %}
     /// Sign in: verify an API key and store it for the profile
     Login {
@@ -217,6 +225,16 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 {% for domain in domains %}
         Commands::{{ domain.name | pascal_case }} { command } => {
             commands::{{ domain.name }}::execute(command, &client()?, cli.output).await
+        }
+{% endfor %}{% for root in modeled_roots %}
+        Commands::{{ root.pascal }}(args) => {
+            let client = client()?;
+            let ctx = modeled::Ctx {
+                client: &client,
+                format: cli.output,
+                no_input: cli.no_input,
+            };
+            modeled::{{ root.module }}::{{ root.execute }}(args, &ctx).await
         }
 {% endfor %}
         Commands::Login { with_key_stdin } => {
