@@ -44,13 +44,35 @@ cargo run -- init / doctor / add domain ...      # project lifecycle (see above)
 
 Common flags: `--template-dir` (repeatable; shadows built-in templates), `--profile`/`--profiles-config`, `--ifml-files`, `--mox-files`, `--rosetta-files`, `--no-post-gen`.
 
+## The generated app's CLI
+
+With `cli_scaffold` in the profile, every generated app ships a `cli/` crate whose binary is named after the app. It signs in like `gh` or `wrangler`:
+
+```bash
+app login                      # hidden prompt on a terminal; `--with-key-stdin` reads one line
+app whoami                     # org, role and key behind the session
+app profile list | use | show | remove
+app keys list | create --name ci --scope '*' | revoke <id>   # create prints the key once
+app logout
+app completions bash > /etc/bash_completion.d/app
+```
+
+- Keys live in the OS keychain (Keychain, Credential Manager, Secret Service), or in an owner-only `credentials.toml` when the keychain is unavailable, with `--insecure-storage`, or with `APP_NO_KEYRING=1`.
+- The key comes from `--api-key` / `APP_API_KEY`, else the profile's stored key. The URL comes from `--url` / `APP_API_URL`, else the profile, else `http://localhost:3000`. `APP` is the app name in upper snake case.
+- Exit codes: 0 ok, 1 other, 2 usage, 3 not signed in or key revoked (401), 4 forbidden (403), 5 not found (404), 6 other 4xx, 7 server or network.
+- Domain subcommands cover each entity's CRUD (`app <domain> <entity> list --page-size 20`, `get`, `create --json …`, `delete`).
+- IFML `command` declarations become their own subcommands (the `cli_commands` generator): each `on run` action calls the API route it resolves to, prompts are flags asked on a terminal when omitted (`--no-input` never asks and exits 2 instead), and `requires`/`if` guards show in `--help`. A command that resolves to no route fails generation with every rejection listed. Reference docs, help text and bash/zsh completions for these commands are written to `cli/docs/`.
+- The generated API serves the session surface: `GET /api/v1/auth/whoami`, `GET|POST /api/v1/api-keys`, `DELETE /api/v1/api-keys/{id}` (`auth_api_routes`, on by default for a Postgres monolith). A key mints only scopes its own scopes cover.
+
+`cargo run -p testkit -- cli` runs the lifecycle end to end against a running API.
+
 ## Ops harness (`codegraph-ops`)
 
 A Rust re-imagining of the hand-written bash test suite, shared by every consumer. The `ops` generator (enabled by `ops_backend = true` in `profiles.toml`) emits `codegraph-ops.toml` (seeded from your `ProjectConfig`) plus a thin `testkit/` crate into the generated output.
 
 ```
 cargo run -p testkit -- api        # preflight, migrate, hurl, curl smoke, RLS, shutdown
-cargo run -p testkit -- cli        # CLI e2e (starts API first)
+cargo run -p testkit -- cli        # CLI e2e: connect lifecycle, CRUD, modeled commands (starts API first)
 cargo run -p testkit -- e2e        # Supabase -> generate -> migrate -> build -> Playwright
 cargo run -p testkit -- ui         # Playwright only (API must be running)
 cargo run -p testkit -- full       # api then e2e
