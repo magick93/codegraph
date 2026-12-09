@@ -173,7 +173,12 @@
 /// `DddRepositoryOperation.sql_json` is a new nullable prop. A cached graph
 /// persisted by a pre-DD10 binary reads it as NULL, so a SQL read model
 /// would silently degrade to an equality finder — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 27;
+///
+/// Bumped to 28 for IFML manifest v3 (pherolang#514, epic #578): the stored
+/// `:IfmlManifest` blob gains `ManifestCommand.output`. A cached graph
+/// persisted by a pre-v3 binary holds a v2 blob, which reads every command's
+/// output kind as `None` — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 28;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

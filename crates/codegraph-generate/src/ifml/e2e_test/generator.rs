@@ -505,7 +505,10 @@ impl IfmlE2eTestGenerator {
         let ifml_manifest = db
             .get_ifml_manifest()
             .await
-            .map_err(crate::error::Error::Graph)?;
+            .map_err(crate::error::Error::Graph)?
+            .as_ref()
+            .map(crate::ifml::manifest::read_manifest)
+            .transpose()?;
         // WS6: the manifest-proven action ops per view + the action spec
         // payloads (empty ⇒ no action POM surface, no action specs).
         let mut actions_by_view: HashMap<String, Vec<super::pom::PomAction>> = HashMap::new();

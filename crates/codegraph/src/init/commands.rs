@@ -949,6 +949,16 @@ fn check_ddd_files(
                 }
                 soft += compiled.compilation.diagnostics.len();
                 if let Some(model) = &compiled.compilation.model {
+                    // pherolang#512 `invokes` clauses (issue #987): the run
+                    // path refuses them, so doctor does too.
+                    let unlowered = crate::ingest::ddd_invokes::unlowered_invokes_clauses(model);
+                    if !unlowered.is_empty() {
+                        hard += 1;
+                        for refusal in &unlowered {
+                            println!("FAIL ddd invokes — {}: {refusal}", path.display());
+                        }
+                        continue;
+                    }
                     let designs: usize = model.modules.iter().map(|m| m.designs.len()).sum();
                     let repositories: usize = model
                         .modules
