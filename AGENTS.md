@@ -6059,6 +6059,50 @@ Residue-of-the-pass notes that postdate the sections above:
   columns keep the omission (`ui/e2e_test/fixtures.rs`, unit-testable
   via the pub fixtures export).
 
+## Modeled CLI commands (epic #578)
+
+IFML `command` declarations become generated CLI subcommands wired to the
+generated REST API. The input is the ingested `IfmlManifest` (read through
+`codegraph_generate::ifml::manifest::read_manifest`, v2 and v3); no
+per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.md`.
+
+- **Plan and resolution (#992, landed)**: `codegraph-generate/src/cli/modeled/`.
+  - `CliCommandPlan::from_manifest` rebuilds the tree from `commands[].path`
+    (manifest order) and attaches each command's one `on run` edge
+    (`Command { path }`, custom trigger `run`, kind `action`).
+  - `ApiCatalog::from_graph` gathers the routes the server mounts: service
+    ops via `ddd::service_ops::routes_for_entity` (address and method follow
+    `templates/api/router.tera`: collection `POST …/actions/{op}` for
+    create-shaped, collection projection and checked-SQL `QUERY` reads; item
+    `…/{id}/actions/{op}` otherwise, `QUERY` for evaluations), mox ops
+    (`POST …/{id}/op/{op}`), HTTP functions (`POST /api/{v}/{domain}/{fn}`).
+    The base path is `ifml::api_paths::resolve_entity_api`. A nested
+    (child-role) entity's ops, and aggregate child ops, are parent-mounted
+    and refused. The issue's "reads are GET" row does not apply: every
+    service-op route is `POST` (or `QUERY`) in the router.
+  - `resolve_command_endpoint` binds an action to the ONE entity operation
+    whose name equals the action's, ignoring case (pherolang
+    `service_operations_named`). The record id comes from an explicit `id:`
+    binding or the single argument typed as the entity; body fields from
+    explicit bindings, then same-named arguments/options/prompts. A command
+    input that feeds nothing is refused, except a `confirm` prompt (a gate,
+    not data). A 501 seam still resolves and carries its reason.
+  - Every failure is a `CommandRejection` (exhaustive `RejectionReason`)
+    naming the command path, action, entity and the operations tried;
+    `resolve_plan` collects them all, plus `check_collisions` (root names vs
+    `login logout whoami profile keys config version completions` and the
+    domain subcommands, compared in kebab case).
+  - `CliValueType` maps `type_ref`: builtins, domain enums (`ValueEnum`,
+    exact then `+type_suffix`), entities (`Uuid`), prompt kinds.
+  - Gates: `cargo test -p codegraph-generate --lib -- cli::modeled` (32,
+    over pherolang's own `examples/artifacts/cli.manifest.json`, every
+    rejection message pinned verbatim) + `cargo test -p codegraph --test
+    cli_command_catalog_tests` (the catalog over the ingested payroll
+    service-ops fixture).
+- **Not yet**: the generator that emits the commands (#995), the
+  whoami/api-keys endpoints (#993), the connect lifecycle (#994), the
+  testkit `cli` suite (#996), docs and completions (#735).
+
 ## Generated integration testing (#463)
 
 Every generated app ships its integration tests: hurl API contracts +

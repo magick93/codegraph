@@ -36,6 +36,25 @@ pherolang#514. Compared with the design below:
   longer the target.
 
 
+### Phase 2 as built (#992)
+
+- **Routes follow the router, not a GET row.** Every service-op route the
+  router mounts is `POST`, except checked-SQL reads and decision
+  evaluations, which are `QUERY`. The resolver uses the router's shape for
+  each `ExecutionKind` (`cli::modeled::facts::service_route_shape`, pinned
+  against every kind).
+- **Seams resolve.** An abstract operation still has a route (it answers
+  501); the resolved call carries the seam's reason so the generator can say
+  so, instead of refusing a command the model declares.
+- **Parent-mounted operations are refused.** Aggregate child operations and
+  every operation of a nested (child-role) entity are mounted under the
+  parent's record, which a command cannot address.
+- **A `confirm` prompt may feed nothing.** It gates the call; every other
+  unused input is refused.
+- **The upstream example does not bind.** `examples/support/cli.ifml` names
+  records by key (`ticketNo: String`) while the design's operations are
+  item-addressed; the unit tests pin the exact rejection list for it.
+
 ## Context
 
 #578 was written in the rexlang era. Several things have changed since:
