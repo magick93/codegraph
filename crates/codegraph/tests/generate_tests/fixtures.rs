@@ -79,6 +79,7 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
         PropertyNode {
             is_id: false,
@@ -113,6 +114,7 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
     ]
 }
@@ -222,6 +224,7 @@ pub(crate) fn prop(
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 
@@ -273,5 +276,6 @@ pub(crate) fn prop_split(
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }

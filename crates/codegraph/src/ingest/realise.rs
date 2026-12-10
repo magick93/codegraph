@@ -9,18 +9,18 @@
 //! sufficient.
 
 use codegraph_core::types::PropertyNode;
-use codegraph_targets::{Conventions, NameTokens};
+use codegraph_targets::NameTokens;
 
-/// Realise `prop`'s legacy spellings from its `logical_type` under the
-/// ingest path's stored-spelling `conventions`. A property without a
+/// Realise `prop`'s legacy spellings from its `logical_type` and
+/// `stores_key`. A property without a
 /// logical type, or of a type the realisations do not cover yet, keeps the
 /// spelling its ingest path computed.
-pub(crate) fn realised(mut prop: PropertyNode, conventions: Conventions) -> PropertyNode {
+pub(crate) fn realised(mut prop: PropertyNode) -> PropertyNode {
     let Some(logical) = prop.logical_type.as_ref() else {
         return prop;
     };
     let name = NameTokens::from_identifier(&prop.name);
-    if let Some(spelling) = codegraph_targets::property::realise(&name, logical, conventions) {
+    if let Some(spelling) = codegraph_targets::property::realise(&name, logical, prop.stores_key) {
         debug_assert_path_parity(&prop, &spelling);
         prop.pg_column_name = spelling.pg_column_name;
         prop.pg_column_type = spelling.pg_column_type;
@@ -28,8 +28,8 @@ pub(crate) fn realised(mut prop: PropertyNode, conventions: Conventions) -> Prop
         prop.rust_field_type = spelling.rust_field_type;
         prop.sea_orm_type = spelling.sea_orm_type;
     } else {
-        prop.pg_column_name = codegraph_targets::Postgres.column_name(&name, logical, conventions);
-        prop.rust_field_name = codegraph_targets::Rust.field_name(&name, logical, conventions);
+        prop.pg_column_name = codegraph_targets::Postgres.column_name(&name, prop.stores_key);
+        prop.rust_field_name = codegraph_targets::Rust.field_name(&name, logical, prop.stores_key);
     }
     prop
 }

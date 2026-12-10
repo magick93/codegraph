@@ -237,6 +237,7 @@ async fn handler_filter_keys_use_stripped_codelist_names() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     let mock = MockEngine::builder()
@@ -355,6 +356,7 @@ async fn dot_include_list_handler_wires_batch_and_merge() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         }
     }
 
@@ -599,6 +601,7 @@ async fn person_include_hydrates_target_child_tables() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         }
     }
 
@@ -798,6 +801,7 @@ async fn person_include_hydrates_scoped_child_tables() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         }
     }
 

@@ -44,6 +44,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     let end_prop = PropertyNode {
@@ -79,6 +80,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     let title_prop = PropertyNode {
@@ -114,6 +116,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     let composite_range = CompositeRange {
@@ -220,15 +223,8 @@ async fn composite_range_collapses_start_end_into_daterange() {
 
 // === Recursive Child Table Tests ===
 
-#[tokio::test]
-async fn recursive_child_tables_with_full_classification() {
-    // 3-level hierarchy:
-    // PersonType (entity)
-    //   └─ communication (ValueObject → CommunicationType)
-    //        └─ address (ValueObject → AddressType)
-    //             ├─ city (PrimitiveWrapper TEXT)
-    //             └─ countryCode (CodelistReference)
-
+/// The three schemas of the recursive child-table hierarchy below.
+fn hierarchy_schemas() -> (SchemaNode, SchemaNode, SchemaNode) {
     let person_schema = SchemaNode {
         namespace: None,
         schema_id: "common/json/PersonType.json".to_string(),
@@ -312,6 +308,19 @@ async fn recursive_child_tables_with_full_classification() {
         access: None,
         annotations: None,
     };
+    (person_schema, communication_schema, address_schema)
+}
+
+#[tokio::test]
+async fn recursive_child_tables_with_full_classification() {
+    // 3-level hierarchy:
+    // PersonType (entity)
+    //   └─ communication (ValueObject → CommunicationType)
+    //        └─ address (ValueObject → AddressType)
+    //             ├─ city (PrimitiveWrapper TEXT)
+    //             └─ countryCode (CodelistReference)
+
+    let (person_schema, communication_schema, address_schema) = hierarchy_schemas();
 
     let country_codelist_schema = SchemaNode {
         namespace: None,
@@ -376,6 +385,7 @@ async fn recursive_child_tables_with_full_classification() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
         PropertyNode {
             is_id: false,
@@ -410,6 +420,7 @@ async fn recursive_child_tables_with_full_classification() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
     ];
 
@@ -448,6 +459,7 @@ async fn recursive_child_tables_with_full_classification() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
         PropertyNode {
             is_id: false,
@@ -482,6 +494,7 @@ async fn recursive_child_tables_with_full_classification() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
     ];
 
@@ -520,6 +533,7 @@ async fn recursive_child_tables_with_full_classification() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
         PropertyNode {
             is_id: false,
@@ -554,6 +568,7 @@ async fn recursive_child_tables_with_full_classification() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
     ];
 

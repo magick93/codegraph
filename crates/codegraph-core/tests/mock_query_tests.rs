@@ -65,6 +65,7 @@ async fn builder_creates_engine_with_preloaded_data() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     let tree = CompositionTree {

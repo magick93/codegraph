@@ -116,6 +116,7 @@ fn prop(name: &str, kind: RefClassificationKind, ref_target: Option<&str>) -> Pr
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 

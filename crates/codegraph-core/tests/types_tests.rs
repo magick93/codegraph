@@ -74,6 +74,7 @@ fn property_node_serde_round_trip() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
     let json = serde_json::to_string(&prop).unwrap();
     let deserialized: PropertyNode = serde_json::from_str(&json).unwrap();

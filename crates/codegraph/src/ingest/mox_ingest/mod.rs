@@ -1418,6 +1418,7 @@ pub(super) fn feature_property(
         collection,
         type_expr,
         logical_type,
+        stores_key: stored_fk_column,
     })
 }
 

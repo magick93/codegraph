@@ -239,6 +239,11 @@ impl GrafeoEngine {
         if let Some(tag) = prop.collection.as_tag() {
             params.insert("collection".into(), grafeo::Value::String(tag.into()));
         }
+        // Issue #1010 (M2.3): an owned key column is written only when set,
+        // so graphs without one carry the pre-M2.3 property map.
+        if prop.stores_key {
+            params.insert("stores_key".into(), bool_to_grafeo_value(true));
+        }
         // Issue #1010 (M1c): the target-neutral logical type rides as a JSON
         // string, written only when ingest computed one.
         if let Some(logical) = &prop.logical_type {

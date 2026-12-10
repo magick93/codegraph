@@ -104,6 +104,7 @@ fn worker_properties_with_person_ref() -> Vec<PropertyNode> {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }]
 }
 
@@ -254,6 +255,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                 collection: Default::default(),
                 type_expr: None,
                 logical_type: None,
+                stores_key: false,
             }],
         )
         .with_properties(
@@ -292,6 +294,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                     collection: Default::default(),
                     type_expr: None,
                     logical_type: None,
+                    stores_key: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -326,6 +329,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                     collection: Default::default(),
                     type_expr: None,
                     logical_type: None,
+                    stores_key: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -360,6 +364,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                     collection: Default::default(),
                     type_expr: None,
                     logical_type: None,
+                    stores_key: false,
                 },
             ],
         )
