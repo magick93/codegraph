@@ -101,7 +101,6 @@ fn node_props(i: usize) -> Vec<(String, String)> {
             ("description".into(), q(&format!("synthetic codelist {i}"))),
             ("pg_table_name".into(), q(&format!("clist_{i}"))),
             ("render_as".into(), q("enum")),
-            ("check_expression".into(), q("")),
             ("_codelist_name".into(), q(&format!("clist{}", i % 50))),
         ],
         _ => vec![("name".into(), q(&format!("domain{}", i % 9)))],

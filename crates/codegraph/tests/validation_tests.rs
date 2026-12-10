@@ -142,9 +142,8 @@ async fn validation_warns_on_empty_codelist() {
         .ingest_codelist(&CodeList {
             name: "GenderCodeList".to_string(),
             description: None,
-            pg_table_name: "gender_code".to_string(),
+            table_name: Some("gender_code".to_string()),
             render_as: "enum".to_string(),
-            check_expression: None,
         })
         .await
         .unwrap();

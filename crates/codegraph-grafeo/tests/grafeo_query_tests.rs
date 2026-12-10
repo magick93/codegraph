@@ -310,9 +310,8 @@ async fn test_get_codelist_and_enum_values() {
     let codelist = CodeList {
         name: "GenderCodeList".to_string(),
         description: None,
-        pg_table_name: "gender_code_list".to_string(),
+        table_name: None,
         render_as: "dropdown".to_string(),
-        check_expression: None,
     };
     engine.ingest_codelist(&codelist).await.unwrap();
 
@@ -404,9 +403,8 @@ async fn test_get_codelist_for_property() {
     let codelist = CodeList {
         name: "GenderCodeList".to_string(),
         description: None,
-        pg_table_name: "gender_code_list".to_string(),
+        table_name: None,
         render_as: "dropdown".to_string(),
-        check_expression: None,
     };
     engine.ingest_codelist(&codelist).await.unwrap();
 

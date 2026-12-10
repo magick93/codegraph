@@ -114,9 +114,8 @@ async fn test_domain_types_codelist_generates_enum_not_string_alias() {
     mock.ingest_codelist(&CodeList {
         name: "CountryCodeList".to_string(),
         description: Some("ISO country codes".to_string()),
-        pg_table_name: "country_code_list".to_string(),
+        table_name: None,
         render_as: "enum".to_string(),
-        check_expression: None,
     })
     .await
     .unwrap();

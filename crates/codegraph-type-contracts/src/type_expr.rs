@@ -97,7 +97,7 @@ impl From<crate::ScalarKind> for ScalarType {
 /// Lowerings to per-target types ([`PgType`], [`RustType`], proto) are pure
 /// functions that return a named [`TypeExprError`] for shapes a target
 /// cannot represent — never a silent fallback.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypeExpr {
     /// Reference to another schema type. `kind` carries the ingest-time
     /// classification; when absent, `target` may still resolve if it names a

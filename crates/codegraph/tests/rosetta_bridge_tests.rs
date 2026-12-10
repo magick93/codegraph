@@ -196,7 +196,7 @@ async fn enum_bridges_to_codelist_schema_codelist_and_values() {
 
     let codelists = q.list_codelists().await.unwrap();
     let currency_list = codelists.iter().find(|c| c.name == "Currency").unwrap();
-    assert_eq!(currency_list.pg_table_name, "currency");
+    assert_eq!(currency_list.pg_table_name(), "currency");
 
     let values = q.get_enum_values("Currency").await.unwrap();
     assert_eq!(values.len(), 2);

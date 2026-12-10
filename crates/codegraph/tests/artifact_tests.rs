@@ -120,9 +120,8 @@ async fn fixture_graph() -> GrafeoEngine {
         .ingest_codelist(&CodeList {
             name: "WidgetStatus".to_string(),
             description: Some("Widget lifecycle states.".to_string()),
-            pg_table_name: "widget_status".to_string(),
+            table_name: None,
             render_as: "check".to_string(),
-            check_expression: None,
         })
         .await
         .unwrap();

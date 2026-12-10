@@ -214,10 +214,13 @@ impl<'a> MoxBridge<'a> {
                 let codelist = CodeList {
                     name: enum_def.name.clone(),
                     description: enum_def.description.as_deref().map(sanitize_description),
-                    pg_table_name: to_snake_case(&strip_suffix(&enum_def.name, self.type_suffix)),
+                    table_name: Some(to_snake_case(&strip_suffix(
+                        &enum_def.name,
+                        self.type_suffix,
+                    ))),
                     render_as: "codelist".to_string(),
-                    check_expression: None,
-                };
+                }
+                .normalized();
                 self.ingestor
                     .ingest_codelist(&codelist)
                     .await
@@ -260,10 +263,10 @@ impl<'a> MoxBridge<'a> {
             let codelist = CodeList {
                 name: entry.class.name.clone(),
                 description: entry.class.description.as_deref().map(sanitize_description),
-                pg_table_name: class_table_name(entry.class, self.type_suffix),
+                table_name: Some(class_table_name(entry.class, self.type_suffix)),
                 render_as: "codelist".to_string(),
-                check_expression: None,
-            };
+            }
+            .normalized();
             self.ingestor
                 .ingest_codelist(&codelist)
                 .await
