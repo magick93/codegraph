@@ -691,7 +691,7 @@ fn field_kind_for(prop: &PropertyNode) -> FieldKind {
     ) {
         return FieldKind::Codelist;
     }
-    match prop.rust_field_type.as_str() {
+    match prop.rust_field_type().as_str() {
         "String" => FieldKind::String,
         "bool" => FieldKind::Bool,
         "chrono::NaiveDate" => FieldKind::Date,

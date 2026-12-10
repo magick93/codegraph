@@ -127,7 +127,9 @@ pub fn classify_ref(
             column_type: Some(ColumnType::from_pg(PgType::Jsonb)),
             projection,
             open_end: false,
-            logical: reference(&kind, ref_stem),
+            // A structured wrapper is a document of the configured record
+            // type: the reference names that record type.
+            logical: reference(&kind, &sw.rust),
         };
     }
 

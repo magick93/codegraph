@@ -398,7 +398,7 @@ impl DomainGenerator for MoxOpsGenerator {
                     .iter()
                     .find(|f| f.name == def.rust_field_name)
                     .map(|f| f.rust_type.clone())
-                    .unwrap_or_else(|| p.rust_field_type.clone());
+                    .unwrap_or_else(|| p.rust_field_type().clone());
                 let mut binding = FieldBinding::new(
                     format!("self.{}", def.rust_field_name),
                     !is_copy_rust_type(&ty),
@@ -470,8 +470,8 @@ fn binding_for(
 ) -> FieldBinding {
     let mut binding = FieldBinding::new(
         format!("self.{}", p.rust_field_name),
-        !is_copy_rust_type(&p.rust_field_type),
-        p.rust_field_type.clone(),
+        !is_copy_rust_type(&p.rust_field_type()),
+        p.rust_field_type().clone(),
     );
     if let Some(target) = &p.ref_target {
         for (title, mirror) in title_to_mirror {

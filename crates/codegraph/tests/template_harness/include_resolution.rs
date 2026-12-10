@@ -66,14 +66,7 @@ mod include_path_resolution_tests {
             minimum: None,
             maximum: None,
             pg_column_name: pg_column.to_string(),
-            pg_column_type: "UUID".to_string(),
             rust_field_name: pg_column.to_string(),
-            rust_field_type: if is_array {
-                "Vec<Uuid>".to_string()
-            } else {
-                "Uuid".to_string()
-            },
-            sea_orm_type: "Uuid".to_string(),
             render_strategy: if is_array {
                 "array_wrapper".to_string()
             } else {
@@ -93,7 +86,14 @@ mod include_path_resolution_tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "UUID",
+                &(if is_array {
+                    "Vec<Uuid>".to_string()
+                } else {
+                    "Uuid".to_string()
+                }),
+            ),
             stores_key: false,
         }
     }
@@ -329,9 +329,6 @@ entities = ["WorkerType"]
                     pg_column_name: "person".to_string(),
                     rust_field_name: "person".to_string(),
                     ref_target: Some("PersonLegalType".to_string()),
-                    rust_field_type: "Uuid".to_string(),
-                    sea_orm_type: "Uuid".to_string(),
-                    pg_column_type: "UUID".to_string(),
                     render_strategy: "entity_reference".to_string(),
                     classification_kind: Some(
                         codegraph_type_contracts::RefClassificationKind::ValueObject,
@@ -357,7 +354,9 @@ entities = ["WorkerType"]
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
-                    logical_type: None,
+                    logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                        "UUID", "Uuid",
+                    ),
                     stores_key: false,
                 }],
             )
@@ -451,9 +450,6 @@ operations = ["create", "read", "update", "list"]
                     pg_column_name: "person".to_string(),
                     rust_field_name: "person".to_string(),
                     ref_target: Some("PersonLegalType".to_string()),
-                    rust_field_type: "Uuid".to_string(),
-                    sea_orm_type: "Uuid".to_string(),
-                    pg_column_type: "UUID".to_string(),
                     render_strategy: "entity_reference".to_string(),
                     classification_kind: Some(
                         codegraph_type_contracts::RefClassificationKind::ValueObject,
@@ -479,7 +475,9 @@ operations = ["create", "read", "update", "list"]
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
-                    logical_type: None,
+                    logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                        "UUID", "Uuid",
+                    ),
                     stores_key: false,
                 }],
             )
@@ -668,10 +666,7 @@ operations = ["create", "read", "update", "list"]
             minimum: None,
             maximum: None,
             pg_column_name: String::new(),
-            pg_column_type: "TEXT".to_string(),
             rust_field_name: String::new(),
-            rust_field_type: "Option<String>".to_string(),
-            sea_orm_type: "Text".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: None,
@@ -683,7 +678,10 @@ operations = ["create", "read", "update", "list"]
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT",
+                "Option<String>",
+            ),
             stores_key: false,
         }
     }
@@ -882,14 +880,14 @@ operations = ["create", "read", "update", "list"]
                     name: "test_entity_id".to_string(),
                     rust_field_name: "test_entity_id".to_string(),
                     pg_column_name: "test_entity_id".to_string(),
-                    pg_column_type: "UUID".to_string(),
-                    rust_field_type: "Uuid".to_string(),
-                    sea_orm_type: "Uuid".to_string(),
                     ref_target: Some("TestEntityType".to_string()),
                     classification_kind: Some(
                         codegraph_type_contracts::RefClassificationKind::EntityReference,
                     ),
                     render_strategy: "entity_reference".to_string(),
+                    logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                        "UUID", "Uuid",
+                    ),
                     ..prop_defaults()
                 }],
             )
@@ -901,12 +899,15 @@ operations = ["create", "read", "update", "list"]
                         name: "language".to_string(),
                         rust_field_name: "language".to_string(),
                         pg_column_name: "language_code".to_string(),
-                        rust_field_type: "Option<String>".to_string(),
                         ref_target: Some("LanguageCodeList".to_string()),
                         classification_kind: Some(
                             codegraph_type_contracts::RefClassificationKind::CodelistReference,
                         ),
                         render_strategy: "codelist_reference".to_string(),
+                        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                            &(prop_defaults()).pg_column_type(),
+                            "Option<String>",
+                        ),
                         ..prop_defaults()
                     },
                     PropertyNode {
@@ -914,14 +915,15 @@ operations = ["create", "read", "update", "list"]
                         name: "package_id".to_string(),
                         rust_field_name: "package_id".to_string(),
                         pg_column_name: "package_id".to_string(),
-                        pg_column_type: "JSONB".to_string(),
-                        rust_field_type: "IdentifierType".to_string(),
-                        sea_orm_type: "Json".to_string(),
                         classification_kind: Some(
                             codegraph_type_contracts::RefClassificationKind::StructuredWrapper,
                         ),
                         render_strategy: "structured_wrapper".to_string(),
                         prop_type: "object".to_string(),
+                        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                            "JSONB",
+                            "IdentifierType",
+                        ),
                         ..prop_defaults()
                     },
                     PropertyNode {
@@ -929,7 +931,6 @@ operations = ["create", "read", "update", "list"]
                         name: "assessment_status".to_string(),
                         rust_field_name: "assessment_status".to_string(),
                         pg_column_name: "status_code".to_string(),
-                        rust_field_type: "String".to_string(),
                         ref_target: Some("AssessmentStatusCodeList".to_string()),
                         classification_kind: Some(
                             codegraph_type_contracts::RefClassificationKind::CodelistCheck,
@@ -937,6 +938,10 @@ operations = ["create", "read", "update", "list"]
                         render_strategy: "codelist_check".to_string(),
                         is_required: true,
                         is_nullable: false,
+                        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                            &(prop_defaults()).pg_column_type(),
+                            "String",
+                        ),
                         ..prop_defaults()
                     },
                     PropertyNode {
@@ -944,14 +949,14 @@ operations = ["create", "read", "update", "list"]
                         name: "person_id".to_string(),
                         rust_field_name: "person_id".to_string(),
                         pg_column_name: "person_id".to_string(),
-                        pg_column_type: "UUID".to_string(),
-                        rust_field_type: "Uuid".to_string(),
-                        sea_orm_type: "Uuid".to_string(),
                         ref_target: Some("PersonType".to_string()),
                         classification_kind: Some(
                             codegraph_type_contracts::RefClassificationKind::EntityReference,
                         ),
                         render_strategy: "entity_reference".to_string(),
+                        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                            "UUID", "Uuid",
+                        ),
                         ..prop_defaults()
                     },
                     PropertyNode {
@@ -959,8 +964,10 @@ operations = ["create", "read", "update", "list"]
                         name: "name".to_string(),
                         rust_field_name: "name".to_string(),
                         pg_column_name: "name".to_string(),
-                        pg_column_type: "TEXT".to_string(),
-                        rust_field_type: "Option<String>".to_string(),
+                        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                            "TEXT",
+                            "Option<String>",
+                        ),
                         ..prop_defaults()
                     },
                     PropertyNode {
@@ -968,14 +975,14 @@ operations = ["create", "read", "update", "list"]
                         name: "child_id".to_string(),
                         rust_field_name: "child_id".to_string(),
                         pg_column_name: "child_id".to_string(),
-                        pg_column_type: "UUID".to_string(),
-                        rust_field_type: "Uuid".to_string(),
-                        sea_orm_type: "Uuid".to_string(),
                         ref_target: Some("ChildType".to_string()),
                         classification_kind: Some(
                             codegraph_type_contracts::RefClassificationKind::EntityReference,
                         ),
                         render_strategy: "entity_reference".to_string(),
+                        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                            "UUID", "Uuid",
+                        ),
                         ..prop_defaults()
                     },
                 ],
@@ -1160,14 +1167,14 @@ operations = ["create", "read", "update", "list"]
                     name: "deployment_id".to_string(),
                     rust_field_name: "deployment_id".to_string(),
                     pg_column_name: "deployment_id".to_string(),
-                    pg_column_type: "UUID".to_string(),
-                    rust_field_type: "Uuid".to_string(),
-                    sea_orm_type: "Uuid".to_string(),
                     ref_target: Some("DeploymentType".to_string()),
                     classification_kind: Some(
                         codegraph_type_contracts::RefClassificationKind::EntityReference,
                     ),
                     render_strategy: "entity_reference".to_string(),
+                    logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                        "UUID", "Uuid",
+                    ),
                     ..prop_defaults()
                 }],
             )

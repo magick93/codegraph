@@ -81,15 +81,16 @@ async fn array_cardinality_dropped_from_graph() {
         members.is_required,
         "members should be ingested as required"
     );
-    assert_eq!(members.rust_field_type, "Vec<String>");
+    assert_eq!(members.rust_field_type(), "Vec<String>");
     assert!(
-        members.pg_column_type.ends_with("[]"),
+        members.pg_column_type().ends_with("[]"),
         "pg column should be a PG array type, got {}",
-        members.pg_column_type
+        members.pg_column_type()
     );
     println!(
         "members graph projection: rust={}, pg={}",
-        members.rust_field_type, members.pg_column_type
+        members.rust_field_type(),
+        members.pg_column_type()
     );
 
     // HISTORY: this probe originally pinned the representation gap — no
@@ -274,7 +275,9 @@ async fn scalar_bounds_survive_for_contrast() {
     assert_eq!(seat.maximum, Some(rust_decimal::Decimal::from(10)));
     println!(
         "seat_count after graph round-trip: minimum={:?} maximum={:?} rust={}",
-        seat.minimum, seat.maximum, seat.rust_field_type
+        seat.minimum,
+        seat.maximum,
+        seat.rust_field_type()
     );
 
     // DDL side: no numeric CHECK either.

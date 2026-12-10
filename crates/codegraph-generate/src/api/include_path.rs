@@ -1395,10 +1395,7 @@ mod tests {
             minimum: None,
             maximum: None,
             pg_column_name: pg_column.to_string(),
-            pg_column_type: "UUID".to_string(),
             rust_field_name: pg_column.to_string(),
-            rust_field_type: "Uuid".to_string(),
-            sea_orm_type: "Uuid".to_string(),
             render_strategy: "entity_reference".to_string(),
             ref_target: Some(ref_target.to_string()),
             classification: Some("entity_reference".to_string()),
@@ -1410,7 +1407,7 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
             stores_key: false,
         }
     }
@@ -1433,10 +1430,7 @@ mod tests {
             minimum: None,
             maximum: None,
             pg_column_name: pg_column.to_string(),
-            pg_column_type: "TEXT".to_string(),
             rust_field_name: pg_column.to_string(),
-            rust_field_type: "String".to_string(),
-            sea_orm_type: "Text".to_string(),
             render_strategy: "primitive_wrapper".to_string(),
             ref_target: None,
             classification: None,
@@ -1448,7 +1442,9 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT", "String",
+            ),
             stores_key: false,
         }
     }

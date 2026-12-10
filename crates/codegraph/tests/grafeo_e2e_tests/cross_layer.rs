@@ -283,9 +283,10 @@ async fn array_wrapper_ref_resolves_to_vec_string() {
         position_titles.render_strategy,
     );
     assert_eq!(
-        position_titles.rust_field_type, "Vec<String>",
+        position_titles.rust_field_type(),
+        "Vec<String>",
         "positionTitles should be Vec<String>, got '{}'",
-        position_titles.rust_field_type,
+        position_titles.rust_field_type(),
     );
 }
 

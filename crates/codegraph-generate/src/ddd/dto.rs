@@ -589,7 +589,7 @@ async fn collect_structured_imports(
     for p in props {
         if p.effective_kind() == Some(RefClassificationKind::StructuredWrapper) {
             // Strip Vec<> and Option<> wrappers for array and optional properties
-            let mut ty = strip_vec_wrapper(&p.rust_field_type);
+            let mut ty = strip_vec_wrapper(&p.rust_field_type());
             ty = strip_option_wrapper(&ty);
             if ty != "serde_json::Value" && !ty.is_empty() {
                 structured_type_names.insert(ty);
@@ -623,7 +623,7 @@ async fn collect_structured_imports(
             if let Ok(child_props) = db.get_properties(&ts.title).await {
                 for cp in &child_props {
                     if cp.effective_kind() == Some(RefClassificationKind::StructuredWrapper) {
-                        let mut ty = strip_vec_wrapper(&cp.rust_field_type);
+                        let mut ty = strip_vec_wrapper(&cp.rust_field_type());
                         ty = strip_option_wrapper(&ty);
                         if ty != "serde_json::Value" && !ty.is_empty() {
                             structured_type_names.insert(ty);
@@ -1261,7 +1261,7 @@ fn dot_field_type(prop: &PropertyNode, is_optional: bool) -> String {
             enum_type
         }
     } else {
-        let raw = prop.rust_field_type.clone();
+        let raw = prop.rust_field_type().clone();
         if is_optional && !raw.starts_with("Option<") && !raw.starts_with("Vec<Option<") {
             format!("Option<{}>", raw)
         } else {

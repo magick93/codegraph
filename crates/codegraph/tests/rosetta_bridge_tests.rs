@@ -129,30 +129,30 @@ async fn builtin_typed_attributes_map_to_json_path_primitives() {
 
     let product_id = by_name["productId"];
     assert_eq!(product_id.prop_type, "string");
-    assert_eq!(product_id.pg_column_type, "TEXT");
+    assert_eq!(product_id.pg_column_type(), "TEXT");
     assert!(product_id.is_required);
     assert!(!product_id.is_nullable);
 
     let price = by_name["price"];
     assert_eq!(price.prop_type, "number");
-    assert_eq!(price.pg_column_type, "DOUBLE PRECISION");
+    assert_eq!(price.pg_column_type(), "DOUBLE PRECISION");
 
     let quantity = by_name["quantity"];
     assert_eq!(quantity.prop_type, "integer");
-    assert_eq!(quantity.pg_column_type, "INTEGER");
+    assert_eq!(quantity.pg_column_type(), "INTEGER");
     assert!(!quantity.is_required);
     assert!(quantity.is_nullable);
 
     let active = by_name["active"];
     assert_eq!(active.prop_type, "boolean");
-    assert_eq!(active.pg_column_type, "BOOLEAN");
+    assert_eq!(active.pg_column_type(), "BOOLEAN");
 
     let available_from = by_name["availableFrom"];
-    assert_eq!(available_from.pg_column_type, "DATE");
+    assert_eq!(available_from.pg_column_type(), "DATE");
     assert_eq!(available_from.format.as_deref(), Some("date"));
 
     let created_on = by_name["createdOn"];
-    assert_eq!(created_on.pg_column_type, "TIMESTAMPTZ");
+    assert_eq!(created_on.pg_column_type(), "TIMESTAMPTZ");
     assert_eq!(created_on.format.as_deref(), Some("date-time"));
 }
 
@@ -174,7 +174,7 @@ async fn cardinality_maps_to_required_and_array_bits() {
     let tags = by_name["tags"];
     assert!(!tags.is_required);
     assert!(tags.is_array);
-    assert_eq!(tags.rust_field_type, "Vec<String>");
+    assert_eq!(tags.rust_field_type(), "Vec<String>");
 }
 
 #[tokio::test]

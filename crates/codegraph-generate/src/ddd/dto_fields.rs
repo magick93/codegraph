@@ -263,10 +263,10 @@ pub(super) async fn build_child_dto(
             | Some(RefClassificationKind::RangeWrapper)
             | Some(RefClassificationKind::InlineEnum) => {
                 let fd = codegraph_core::types::resolve_field(c);
-                let len_ok = supports_garde_length(&c.rust_field_type);
+                let len_ok = supports_garde_length(&c.rust_field_type());
                 child_fields.push(DtoField {
                     name: fd.rust_field_name.clone(),
-                    rust_type: c.rust_field_type.clone(),
+                    rust_type: c.rust_field_type().clone(),
                     is_required: c.is_required,
                     is_array: false,
                     description: String::new(),
@@ -283,7 +283,7 @@ pub(super) async fn build_child_dto(
                 });
             }
             None => {
-                let t = &c.rust_field_type;
+                let t = &c.rust_field_type();
                 if t.contains("::")
                     || t.starts_with("Vec<")
                     || matches!(
@@ -572,7 +572,7 @@ pub(super) async fn resolve_dto_fields(
             Some(RefClassificationKind::RangeWrapper) => {
                 // Range types mapped to JSONB; use the graph's rust_field_type
                 // (serde_json::Value) so DTOs match entity model types.
-                prop.rust_field_type.clone()
+                prop.rust_field_type().clone()
             }
             // Issue #459: a scalar entity reference's DTO type is ALWAYS the
             // FK uuid — matching `dot_field_type`'s include-plane hardcode and
@@ -581,7 +581,7 @@ pub(super) async fn resolve_dto_fields(
             // the Uuid FK column). Both producers already set `uuid::Uuid`,
             // so no reachable fixture output changes.
             Some(RefClassificationKind::EntityReference) => "uuid::Uuid".to_string(),
-            _ => prop.rust_field_type.clone(),
+            _ => prop.rust_field_type().clone(),
         };
         // When is_array is true, the template wraps the type in Vec<>.
         // The ingester already sets rust_field_type to Vec<T> for arrays,
@@ -652,10 +652,7 @@ mod tests {
             minimum: None,
             maximum: None,
             pg_column_name: "badge_ref".to_string(),
-            pg_column_type: String::new(),
             rust_field_name: "badge_ref".to_string(),
-            rust_field_type: "String".to_string(),
-            sea_orm_type: String::new(),
             render_strategy: "entity_reference".to_string(),
             ref_target: Some("BadgeType.json".to_string()),
             classification: None,
@@ -667,7 +664,7 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("", "String"),
             stores_key: false,
         };
         engine

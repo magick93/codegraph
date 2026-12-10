@@ -103,7 +103,7 @@ async fn property_level_x_annotations_dropped() {
 
     // The property itself is intact — the annotation was dropped silently,
     // without failing or degrading ingestion.
-    assert_eq!(name_prop.rust_field_type, "String");
+    assert_eq!(name_prop.rust_field_type(), "String");
     assert_eq!(name_prop.pg_column_name, "permit_name");
 
     // Serde view of the node (the exhaustive field accessor): no

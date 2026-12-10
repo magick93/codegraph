@@ -144,10 +144,7 @@ async fn workers_codelist_test_setup() -> (
         minimum: None,
         maximum: None,
         pg_column_name: "name".to_string(),
-        pg_column_type: "TEXT".to_string(),
         rust_field_name: "name".to_string(),
-        rust_field_type: "String".to_string(),
-        sea_orm_type: "Text".to_string(),
         render_strategy: "direct_column".to_string(),
         ref_target: None,
         classification: Some("primitive_wrapper".to_string()),
@@ -159,7 +156,7 @@ async fn workers_codelist_test_setup() -> (
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
     };
     let gender_prop = PropertyNode {
@@ -179,10 +176,7 @@ async fn workers_codelist_test_setup() -> (
         minimum: None,
         maximum: None,
         pg_column_name: "gender".to_string(),
-        pg_column_type: "TEXT".to_string(),
         rust_field_name: "gender".to_string(),
-        rust_field_type: "String".to_string(),
-        sea_orm_type: "Text".to_string(),
         render_strategy: "fk_lookup".to_string(),
         ref_target: Some("common/json/codelist/GenderCodeList.json".to_string()),
         classification: Some("codelist".to_string()),
@@ -194,7 +188,7 @@ async fn workers_codelist_test_setup() -> (
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
     };
     let pay_line_ref_prop = PropertyNode {
@@ -214,10 +208,7 @@ async fn workers_codelist_test_setup() -> (
         minimum: None,
         maximum: None,
         pg_column_name: "pay_line_id".to_string(),
-        pg_column_type: "UUID".to_string(),
         rust_field_name: "pay_line".to_string(),
-        rust_field_type: "Option<Uuid>".to_string(),
-        sea_orm_type: "Uuid".to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some("compensation/json/PayLineType.json".to_string()),
         classification: Some("entity_reference".to_string()),
@@ -229,7 +220,10 @@ async fn workers_codelist_test_setup() -> (
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "UUID",
+            "Option<Uuid>",
+        ),
         stores_key: false,
     };
     let code_ref_prop = PropertyNode {
@@ -249,10 +243,7 @@ async fn workers_codelist_test_setup() -> (
         minimum: None,
         maximum: None,
         pg_column_name: "code_id".to_string(),
-        pg_column_type: "UUID".to_string(),
         rust_field_name: "code".to_string(),
-        rust_field_type: "Option<Uuid>".to_string(),
-        sea_orm_type: "Uuid".to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some("common/json/CodeType.json".to_string()),
         classification: Some("entity_reference".to_string()),
@@ -264,7 +255,10 @@ async fn workers_codelist_test_setup() -> (
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "UUID",
+            "Option<Uuid>",
+        ),
         stores_key: false,
     };
     let work_item_ref_prop = PropertyNode {
@@ -284,10 +278,7 @@ async fn workers_codelist_test_setup() -> (
         minimum: None,
         maximum: None,
         pg_column_name: "work_item_id".to_string(),
-        pg_column_type: "UUID".to_string(),
         rust_field_name: "work_item".to_string(),
-        rust_field_type: "Option<Uuid>".to_string(),
-        sea_orm_type: "Uuid".to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some("compensation/json/WorkItemType.json".to_string()),
         classification: Some("entity_reference".to_string()),
@@ -299,7 +290,10 @@ async fn workers_codelist_test_setup() -> (
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "UUID",
+            "Option<Uuid>",
+        ),
         stores_key: false,
     };
 

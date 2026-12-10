@@ -19,7 +19,6 @@ pub fn inject_codelist_properties(props: &mut Vec<PropertyNode>, is_codelist: bo
     let make = |name: &str,
                 rust_field: &str,
                 rust_type: &str,
-                sea_orm_type: &str,
                 pg_column: &str,
                 pg_type: &str,
                 is_required: bool| {
@@ -40,10 +39,7 @@ pub fn inject_codelist_properties(props: &mut Vec<PropertyNode>, is_codelist: bo
             minimum: None,
             maximum: None,
             pg_column_name: pg_column.to_string(),
-            pg_column_type: pg_type.to_string(),
             rust_field_name: rust_field.to_string(),
-            rust_field_type: rust_type.to_string(),
-            sea_orm_type: sea_orm_type.to_string(),
             render_strategy: "scalar".to_string(),
             ref_target: None,
             classification: None,
@@ -55,17 +51,16 @@ pub fn inject_codelist_properties(props: &mut Vec<PropertyNode>, is_codelist: bo
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                pg_type, rust_type,
+            ),
             stores_key: false,
         }
     };
-    props.push(make(
-        "code", "code", "String", "String", "code", "TEXT", true,
-    ));
+    props.push(make("code", "code", "String", "code", "TEXT", true));
     props.push(make(
         "display_name",
         "display_name",
-        "String",
         "String",
         "display_name",
         "TEXT",
@@ -75,7 +70,6 @@ pub fn inject_codelist_properties(props: &mut Vec<PropertyNode>, is_codelist: bo
         "sort_order",
         "sort_order",
         "i32",
-        "Integer",
         "sort_order",
         "INTEGER",
         false,
@@ -114,10 +108,7 @@ pub struct PropertyNode {
     #[serde(default)]
     pub maximum: Option<rust_decimal::Decimal>,
     pub pg_column_name: String,
-    pub pg_column_type: String,
     pub rust_field_name: String,
-    pub rust_field_type: String,
-    pub sea_orm_type: String,
     pub render_strategy: String,
     pub ref_target: Option<String>,
     pub classification: Option<String>,
@@ -228,6 +219,41 @@ impl CollectionKind {
 }
 
 impl PropertyNode {
+    /// The property's realised (Postgres column type, Rust field type,
+    /// SeaORM type) — computed from the neutral `logical_type` and
+    /// `stores_key` by `codegraph-targets` (issue #1010, M3a). A reference
+    /// whose logical type carries no kind takes the property's effective
+    /// classification kind. A property without a realisable logical type
+    /// spells as empty strings.
+    pub fn type_spelling(&self) -> (String, String, String) {
+        let Some(logical) = &self.logical_type else {
+            return Default::default();
+        };
+        let mut ty = logical.clone();
+        if let Some(kind) = self.effective_kind() {
+            fill_ref_kind(&mut ty, kind);
+        }
+        let name = codegraph_targets::NameTokens::from_identifier(&self.name);
+        codegraph_targets::property::realise(&name, &ty, self.stores_key)
+            .map(|s| (s.pg_column_type, s.rust_field_type, s.sea_orm_type))
+            .unwrap_or_default()
+    }
+
+    /// The Postgres column type (see [`PropertyNode::type_spelling`]).
+    pub fn pg_column_type(&self) -> String {
+        self.type_spelling().0
+    }
+
+    /// The Rust field type (see [`PropertyNode::type_spelling`]).
+    pub fn rust_field_type(&self) -> String {
+        self.type_spelling().1
+    }
+
+    /// The SeaORM column type (see [`PropertyNode::type_spelling`]).
+    pub fn sea_orm_type(&self) -> String {
+        self.type_spelling().2
+    }
+
     /// Returns the typed classification kind, falling back to parsing the
     /// `classification` string, then `render_strategy` string if neither
     /// typed field has been populated yet.
@@ -299,6 +325,16 @@ pub fn ref_target_candidate_title(ref_target: &str) -> &str {
     candidate.strip_suffix(".json").unwrap_or(candidate)
 }
 
+/// Give a kind-less reference (directly or as a list / optional element)
+/// the property's classification kind.
+fn fill_ref_kind(ty: &mut TypeExpr, new_kind: RefClassificationKind) {
+    match ty {
+        TypeExpr::Ref { kind, .. } if kind.is_none() => *kind = Some(new_kind),
+        TypeExpr::List(inner) | TypeExpr::Optional(inner) => fill_ref_kind(inner, new_kind),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,10 +357,7 @@ mod tests {
             minimum: None,
             maximum: None,
             pg_column_name: "test".into(),
-            pg_column_type: "TEXT".into(),
             rust_field_name: "test".into(),
-            rust_field_type: "String".into(),
-            sea_orm_type: "String".into(),
             render_strategy: "flat".into(),
             ref_target: None,
             classification: None,
@@ -336,7 +369,9 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT", "String",
+            ),
             stores_key: false,
         }
     }

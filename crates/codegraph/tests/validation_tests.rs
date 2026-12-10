@@ -90,10 +90,7 @@ fn make_entity_ref_property(name: &str, ref_target: &str) -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: name.to_string(),
-        pg_column_type: "UUID".to_string(),
         rust_field_name: name.to_string(),
-        rust_field_type: "Uuid".to_string(),
-        sea_orm_type: "Uuid".to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some(ref_target.to_string()),
         classification: Some("entity_reference".to_string()),
@@ -105,7 +102,7 @@ fn make_entity_ref_property(name: &str, ref_target: &str) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
         stores_key: false,
     }
 }
@@ -640,10 +637,7 @@ async fn mock_engine_does_not_produce_phantom_fk_for_array_entity_ref() {
         minimum: None,
         maximum: None,
         pg_column_name: "profiles".into(),
-        pg_column_type: "UUID".into(),
         rust_field_name: "profiles".into(),
-        rust_field_type: "Vec<Uuid>".into(),
-        sea_orm_type: "Uuid".into(),
         render_strategy: "entity_reference".into(),
         ref_target: Some("CandidateProfileType".into()),
         classification: Some("entity_reference".into()),
@@ -655,7 +649,7 @@ async fn mock_engine_does_not_produce_phantom_fk_for_array_entity_ref() {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Vec<Uuid>"),
         stores_key: false,
     };
 

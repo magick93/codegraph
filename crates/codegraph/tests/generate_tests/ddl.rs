@@ -199,10 +199,7 @@ async fn generate_policy_driven_ddl_with_soft_delete() {
                 minimum: None,
                 maximum: None,
                 pg_column_name: "name".to_string(),
-                pg_column_type: "TEXT".to_string(),
                 rust_field_name: "name".to_string(),
-                rust_field_type: "String".to_string(),
-                sea_orm_type: "Text".to_string(),
                 render_strategy: "direct_column".to_string(),
                 ref_target: None,
                 classification: Some("primitive_wrapper".to_string()),
@@ -214,7 +211,9 @@ async fn generate_policy_driven_ddl_with_soft_delete() {
                 ui_override_inline: None,
                 collection: Default::default(),
                 type_expr: None,
-                logical_type: None,
+                logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                    "TEXT", "String",
+                ),
                 stores_key: false,
             }],
         )

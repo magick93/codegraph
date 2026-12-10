@@ -158,8 +158,8 @@ pub(super) fn resolve_column_ux(
             column_is_codelist(prop),
             &[],
             &[],
-            &prop.pg_column_type,
-            prop.pg_column_type.contains("RANGE"),
+            &prop.pg_column_type(),
+            prop.pg_column_type().contains("RANGE"),
             false,
         ),
         None => ux_synth_field(binding, fields_with_types),
@@ -344,8 +344,8 @@ fn ux_entity_input<'a>(
                 column_is_codelist(prop),
                 &[],
                 &[],
-                &prop.pg_column_type,
-                prop.pg_column_type.contains("RANGE"),
+                &prop.pg_column_type(),
+                prop.pg_column_type().contains("RANGE"),
                 false,
             ));
         } else {

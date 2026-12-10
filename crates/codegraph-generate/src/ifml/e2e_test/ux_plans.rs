@@ -145,8 +145,8 @@ pub(crate) fn ux_ui_field(prop: &PropertyNode) -> crate::ui::page::UiField {
         column_is_codelist(prop),
         &[],
         &[],
-        &prop.pg_column_type,
-        prop.pg_column_type.contains("RANGE"),
+        &prop.pg_column_type(),
+        prop.pg_column_type().contains("RANGE"),
         false,
     )
 }

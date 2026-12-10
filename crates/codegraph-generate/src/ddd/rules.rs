@@ -82,7 +82,7 @@ impl FieldKnowledge {
     fn build(props: &[PropertyNode]) -> Self {
         let mut knowledge = FieldKnowledge::default();
         for p in props {
-            let (numeric, integer) = numeric_class(&p.prop_type, &p.rust_field_type);
+            let (numeric, integer) = numeric_class(&p.prop_type, &p.rust_field_type());
             if p.is_nullable {
                 knowledge.optional_fields.insert(p.rust_field_name.clone());
             }

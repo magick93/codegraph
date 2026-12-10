@@ -71,10 +71,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: name.into(),
-        pg_column_type: pg_type.into(),
         rust_field_name: name.into(),
-        rust_field_type: "String".into(),
-        sea_orm_type: "Text".into(),
         render_strategy: "direct_column".into(),
         ref_target: None,
         classification: Some("primitive_wrapper".into()),
@@ -86,7 +83,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, "String"),
         stores_key: false,
     }
 }
@@ -113,14 +110,7 @@ fn entity_ref(name: &str, ref_target: &str, is_array: bool, is_required: bool) -
         minimum: None,
         maximum: None,
         pg_column_name: name.into(),
-        pg_column_type: "UUID".into(),
         rust_field_name: name.into(),
-        rust_field_type: if is_array {
-            "Vec<Uuid>".into()
-        } else {
-            "Uuid".into()
-        },
-        sea_orm_type: "Uuid".into(),
         render_strategy: "entity_reference".into(),
         ref_target: Some(ref_target.into()),
         classification: Some("entity_reference".into()),
@@ -132,7 +122,10 @@ fn entity_ref(name: &str, ref_target: &str, is_array: bool, is_required: bool) -
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "UUID",
+            if is_array { "Vec<Uuid>" } else { "Uuid" },
+        ),
         stores_key: false,
     }
 }
@@ -229,11 +222,14 @@ role = "root"
 fn numeric(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
     PropertyNode {
         is_id: false,
-        rust_field_type: if pg_type.starts_with("NUMERIC") {
-            "Decimal".into()
-        } else {
-            "i32".into()
-        },
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            pg_type,
+            if pg_type.starts_with("NUMERIC") {
+                "Decimal"
+            } else {
+                "i32"
+            },
+        ),
         ..scalar(name, pg_type, is_required)
     }
 }
@@ -242,7 +238,10 @@ fn numeric(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
 fn timestamp(name: &str, is_required: bool) -> PropertyNode {
     PropertyNode {
         is_id: false,
-        rust_field_type: "DateTime<Utc>".into(),
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "TIMESTAMPTZ",
+            "DateTime<Utc>",
+        ),
         ..scalar(name, "TIMESTAMPTZ", is_required)
     }
 }
@@ -266,17 +265,14 @@ fn codelist(name: &str, ref_target: &str, is_required: bool) -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: name.into(),
-        pg_column_type: "TEXT".into(),
         rust_field_name: name.into(),
-        rust_field_type: "String".into(),
-        sea_orm_type: "Text".into(),
         render_strategy: "direct_column".into(),
         ref_target: Some(ref_target.into()),
         classification: Some("codelist_reference".into()),
         projection: None,
         classification_kind: Some(RefClassificationKind::CodelistReference),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
         ui_override_detail: None,
         ui_override_list_cell: None,
@@ -300,8 +296,7 @@ fn canonical_ux_spec_snapshot() {
     let plain_uuid = |name: &str, is_required: bool| PropertyNode {
         is_id: false,
         format: Some("uuid".into()),
-        rust_field_type: "Uuid".into(),
-        sea_orm_type: "Uuid".into(),
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
         ..scalar(name, "UUID", is_required)
     };
     // The `id`-named uuid column must NOT resolve as a convention FK:

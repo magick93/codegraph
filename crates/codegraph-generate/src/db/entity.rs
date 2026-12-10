@@ -549,7 +549,7 @@ fn wrapper_entity_column(prop: &PropertyNode, field_def: FieldDefinition) -> Ent
     let base_type = if is_structured {
         "serde_json::Value".to_string()
     } else {
-        prop.rust_field_type.clone()
+        prop.rust_field_type().clone()
     };
     let rust_type = if is_nullable {
         format!("Option<{base_type}>")
@@ -557,7 +557,7 @@ fn wrapper_entity_column(prop: &PropertyNode, field_def: FieldDefinition) -> Ent
         base_type
     };
     let pg_cast = if prop.effective_kind() == Some(RefClassificationKind::RangeWrapper) {
-        pg_cast_for_type(&prop.pg_column_type)
+        pg_cast_for_type(&prop.pg_column_type())
     } else {
         None
     };
@@ -573,7 +573,7 @@ fn wrapper_entity_column(prop: &PropertyNode, field_def: FieldDefinition) -> Ent
         sea_orm_type: if is_structured {
             "JsonBinary".to_string()
         } else {
-            prop.sea_orm_type.clone()
+            prop.sea_orm_type().clone()
         },
         column_name: field_def.column_name,
         is_primary_key: false,

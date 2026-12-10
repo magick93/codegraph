@@ -121,10 +121,7 @@ pub(crate) fn candidate_properties() -> Vec<PropertyNode> {
             minimum: None,
             maximum: None,
             pg_column_name: "given_name".to_string(),
-            pg_column_type: "TEXT".to_string(),
             rust_field_name: "given_name".to_string(),
-            rust_field_type: "String".to_string(),
-            sea_orm_type: "Text".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: Some("primitive_wrapper".to_string()),
@@ -136,7 +133,9 @@ pub(crate) fn candidate_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT", "String",
+            ),
             stores_key: false,
         },
         PropertyNode {
@@ -156,10 +155,7 @@ pub(crate) fn candidate_properties() -> Vec<PropertyNode> {
             minimum: None,
             maximum: None,
             pg_column_name: "family_name".to_string(),
-            pg_column_type: "TEXT".to_string(),
             rust_field_name: "family_name".to_string(),
-            rust_field_type: "String".to_string(),
-            sea_orm_type: "Text".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: Some("primitive_wrapper".to_string()),
@@ -171,7 +167,9 @@ pub(crate) fn candidate_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT", "String",
+            ),
             stores_key: false,
         },
     ]
@@ -269,10 +267,7 @@ pub(crate) fn parent_child_mock() -> (MockEngine, Vec<codegraph_core::types::Par
         minimum: None,
         maximum: None,
         pg_column_name: "compensation_type_id".to_string(),
-        pg_column_type: "UUID".to_string(),
         rust_field_name: "compensation_type".to_string(),
-        rust_field_type: "Option<Uuid>".to_string(),
-        sea_orm_type: "Uuid".to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some("CompensationType".to_string()),
         classification: Some("entity_reference".to_string()),
@@ -284,7 +279,10 @@ pub(crate) fn parent_child_mock() -> (MockEngine, Vec<codegraph_core::types::Par
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "UUID",
+            "Option<Uuid>",
+        ),
         stores_key: false,
     };
 
@@ -375,10 +373,7 @@ pub(crate) fn worker_properties_with_person_ref() -> Vec<PropertyNode> {
         minimum: None,
         maximum: None,
         pg_column_name: "person_id".to_string(),
-        pg_column_type: "UUID".to_string(),
         rust_field_name: "person".to_string(),
-        rust_field_type: "Option<Uuid>".to_string(),
-        sea_orm_type: "Uuid".to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some("PersonType".to_string()),
         classification: Some("entity_reference".to_string()),
@@ -390,7 +385,10 @@ pub(crate) fn worker_properties_with_person_ref() -> Vec<PropertyNode> {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "UUID",
+            "Option<Uuid>",
+        ),
         stores_key: false,
     }]
 }

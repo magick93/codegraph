@@ -724,7 +724,7 @@ pub async fn design_filter_fields(
             fields.push(crate::filter_fields::FilterFieldInfo {
                 field_name: fd.rust_field_name,
                 pg_column_name: fd.column_name,
-                rust_type: prop.rust_field_type.clone(),
+                rust_type: prop.rust_field_type().clone(),
                 is_nullable: !prop.is_required,
             });
         }
@@ -1057,7 +1057,7 @@ impl EntityFeatures {
         let props = db.get_properties(schema_title).await?;
         let mut features = Self::default();
         for prop in &props {
-            let rust_type = prop.rust_field_type.clone();
+            let rust_type = prop.rust_field_type().clone();
             let is_scalar = matches!(
                 prop.effective_kind(),
                 None | Some(RefClassificationKind::PrimitiveWrapper)
@@ -1148,7 +1148,7 @@ fn query_columns_from_properties(
             rust_type: if prop.is_id {
                 "Uuid".to_string()
             } else {
-                prop.rust_field_type.clone()
+                prop.rust_field_type().clone()
             },
             is_nullable: prop.is_nullable || !prop.is_required,
             kind,
@@ -1189,7 +1189,7 @@ async fn collect_contained_features(
         }
         out.push((
             codegraph_naming::to_snake_case(&prop.rust_field_name),
-            prop.rust_field_type.clone(),
+            prop.rust_field_type().clone(),
         ));
     }
     for prop in &props {

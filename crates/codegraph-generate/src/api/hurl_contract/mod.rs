@@ -903,8 +903,8 @@ async fn payload_fields(
 
 /// Deterministic create/update fixture values for a scalar property.
 fn fixture_pair(module: &str, prop: &PropertyNode) -> (String, String) {
-    let pg = prop.pg_column_type.to_uppercase();
-    let rust = prop.rust_field_type.to_uppercase();
+    let pg = prop.pg_column_type().to_uppercase();
+    let rust = prop.rust_field_type().to_uppercase();
     if pg.contains("BOOL") || rust.contains("BOOL") {
         return ("true".into(), "false".into());
     }
@@ -1373,10 +1373,7 @@ mod tests {
             minimum: None,
             maximum: None,
             pg_column_name: codegraph_naming::to_snake_case(name),
-            pg_column_type: "TEXT".to_string(),
             rust_field_name: codegraph_naming::to_snake_case(name),
-            rust_field_type: "String".to_string(),
-            sea_orm_type: "Text".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: Some("primitive_wrapper".to_string()),
@@ -1388,7 +1385,9 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT", "String",
+            ),
             stores_key: false,
         }
     }
@@ -1508,8 +1507,9 @@ entities = ["TaskType"]
         event_ref.ref_target = Some("../../common/json/EventBaseType.json".to_string());
         event_ref.classification_kind =
             Some(codegraph_type_contracts::RefClassificationKind::ValueObject);
-        event_ref.rust_field_type = "uuid::Uuid".to_string();
-        event_ref.pg_column_type = "UUID".to_string();
+        event_ref.logical_type = Some(codegraph_type_contracts::TypeExpr::Scalar(
+            codegraph_type_contracts::ScalarType::Uuid,
+        ));
 
         let db = MockEngine::builder()
             .with_schema(rsvp.clone())
@@ -1777,8 +1777,8 @@ entities = ["TaskType"]
 
         // The FK as the model declares it: a plain required column, no `$ref`.
         let mut vendor_ref = text_prop("vendorId", true);
-        vendor_ref.rust_field_type = "String".to_string();
-        vendor_ref.pg_column_type = "TEXT".to_string();
+        vendor_ref.logical_type =
+            codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String");
         let mut title = text_prop("purpose", true);
 
         let db = MockEngine::builder()

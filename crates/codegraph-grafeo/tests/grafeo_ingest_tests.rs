@@ -50,10 +50,7 @@ fn test_property_node() -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: "given_name".to_string(),
-        pg_column_type: "TEXT".to_string(),
         rust_field_name: "given_name".to_string(),
-        rust_field_type: "String".to_string(),
-        sea_orm_type: "String".to_string(),
         render_strategy: "scalar".to_string(),
         ref_target: None,
         classification: None,
@@ -65,7 +62,7 @@ fn test_property_node() -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
     }
 }

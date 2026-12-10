@@ -695,7 +695,14 @@ mod tests {
             is_nullable: !required,
             is_id: false,
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                if rust_type.contains("Uuid") {
+                    "UUID"
+                } else {
+                    "TEXT"
+                },
+                rust_type,
+            ),
             stores_key: false,
             is_array: false,
             min_items: None,
@@ -706,14 +713,7 @@ mod tests {
             minimum: None,
             maximum: None,
             pg_column_name: codegraph_naming::to_snake_case(name),
-            pg_column_type: if rust_type.contains("Uuid") {
-                "UUID".into()
-            } else {
-                "TEXT".into()
-            },
             rust_field_name: codegraph_naming::to_snake_case(name),
-            rust_field_type: rust_type.to_string(),
-            sea_orm_type: rust_type.to_string(),
             render_strategy: "scalar".into(),
             ref_target: None,
             classification: None,
