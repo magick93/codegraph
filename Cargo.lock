@@ -1058,6 +1058,8 @@ name = "codegraph-naming"
 version = "0.1.0"
 dependencies = [
  "heck 0.5.0",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

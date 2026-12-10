@@ -5,7 +5,7 @@
 use codegraph_core::types::PropertyNode;
 use codegraph_type_contracts::{
     ColumnType, DddFieldProjection, DomainProjection, DtoFieldType, DtoProjections,
-    EntityProjection, PgType, RefClassificationKind, RustType, TypeExpr,
+    EntityProjection, PgType, RefClassificationKind, RustType, ScalarType, TypeExpr,
 };
 
 fn base_property() -> PropertyNode {
@@ -128,9 +128,7 @@ fn precedence_accessor_prefers_type_expr_then_projection_then_strings() {
     prop.projection = Some(text_projection());
     assert_eq!(
         prop.effective_type_expr(),
-        Some(TypeExpr::Primitive {
-            name: "string".to_string()
-        })
+        Some(TypeExpr::Scalar(ScalarType::String { max_length: None }))
     );
 
     // Priority 3: neither present → None (generators keep legacy strings).

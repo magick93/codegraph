@@ -1,3 +1,6 @@
+mod tokens;
+pub use tokens::NameTokens;
+
 /// Strip a configurable suffix from schema titles for cleaner generated names.
 ///
 /// HR Open Standards schema titles universally end in "Type" (e.g. "PersonType",

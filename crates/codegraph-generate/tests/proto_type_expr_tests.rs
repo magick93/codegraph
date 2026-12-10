@@ -60,9 +60,7 @@ fn with_expr(mut p: PropertyNode, expr: TypeExpr) -> PropertyNode {
 }
 
 fn primitive(name: &str) -> TypeExpr {
-    TypeExpr::Primitive {
-        name: name.to_string(),
-    }
+    TypeExpr::from_primitive_name(name).expect("known primitive name")
 }
 
 fn r#ref(target: &str, kind: RefClassificationKind) -> TypeExpr {

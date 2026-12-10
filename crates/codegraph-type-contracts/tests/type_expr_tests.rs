@@ -5,7 +5,9 @@
 //! Rust type), and the proto scalar names via the canonical Rust string
 //! (the proto lowering itself lives in the generate crate).
 
-use codegraph_type_contracts::{PgType, RefClassificationKind, RustType, TypeExpr, TypeExprError};
+use codegraph_type_contracts::{
+    PgType, RefClassificationKind, RustType, ScalarType, TypeExpr, TypeExprError,
+};
 
 fn r#ref(target: &str, kind: Option<RefClassificationKind>) -> TypeExpr {
     TypeExpr::Ref {
@@ -16,9 +18,7 @@ fn r#ref(target: &str, kind: Option<RefClassificationKind>) -> TypeExpr {
 }
 
 fn primitive(name: &str) -> TypeExpr {
-    TypeExpr::Primitive {
-        name: name.to_string(),
-    }
+    TypeExpr::from_primitive_name(name).expect("known primitive name")
 }
 
 // ── Ref without args lowers to all targets ─────────────────────────────
@@ -105,9 +105,8 @@ fn unsupported_expr_is_a_named_error() {
     let vo_has_no_scalar_column = r#ref("AddressType", Some(RefClassificationKind::ValueObject));
     assert!(vo_has_no_scalar_column.lower_pg().is_err());
 
-    let unknown_primitive = primitive("wibble");
     assert!(matches!(
-        unknown_primitive.lower_pg(),
+        TypeExpr::from_primitive_name("wibble"),
         Err(TypeExprError::UnknownPrimitive { .. })
     ));
 }
@@ -362,4 +361,220 @@ fn from_projection_returns_none_for_ambiguous_shapes() {
         DtoFieldType::Scalar(RustType::String),
     );
     assert_eq!(TypeExpr::from_projection(&range), None);
+}
+
+// ── Neutral scalars (issue #1010) ───────────────────────────────────────
+
+/// The pre-#1010 primitive table, verbatim: every legacy name must lower to
+/// exactly the Postgres type, Rust type and frozen Rust spelling it always
+/// did, so moving from `Primitive{name}` to `Scalar(ScalarType)` changes no
+/// output.
+#[test]
+fn every_legacy_primitive_name_lowers_exactly_as_before() {
+    let decimal = PgType::Numeric {
+        precision: 19,
+        scale: 4,
+    };
+    let table: &[(&str, PgType, RustType, &str)] = &[
+        ("string", PgType::Text, RustType::String, "String"),
+        ("text", PgType::Text, RustType::String, "String"),
+        ("uuid", PgType::Uuid, RustType::Uuid, "Uuid"),
+        ("boolean", PgType::Boolean, RustType::Bool, "bool"),
+        ("bool", PgType::Boolean, RustType::Bool, "bool"),
+        ("int16", PgType::SmallInt, RustType::I16, "i16"),
+        ("smallint", PgType::SmallInt, RustType::I16, "i16"),
+        ("int32", PgType::Integer, RustType::I32, "i32"),
+        ("integer", PgType::Integer, RustType::I32, "i32"),
+        ("int", PgType::Integer, RustType::I32, "i32"),
+        ("int64", PgType::BigInt, RustType::I64, "i64"),
+        ("bigint", PgType::BigInt, RustType::I64, "i64"),
+        ("long", PgType::BigInt, RustType::I64, "i64"),
+        ("float32", PgType::Real, RustType::F32, "f32"),
+        ("float", PgType::Real, RustType::F32, "f32"),
+        ("float64", PgType::DoublePrecision, RustType::F64, "f64"),
+        ("double", PgType::DoublePrecision, RustType::F64, "f64"),
+        ("number", PgType::DoublePrecision, RustType::F64, "f64"),
+        (
+            "decimal",
+            decimal.clone(),
+            RustType::Decimal,
+            "rust_decimal::Decimal",
+        ),
+        (
+            "date",
+            PgType::Date,
+            RustType::NaiveDate,
+            "chrono::NaiveDate",
+        ),
+        (
+            "datetime",
+            PgType::Timestamptz,
+            RustType::DateTimeUtc,
+            "chrono::DateTime<chrono::Utc>",
+        ),
+        (
+            "date-time",
+            PgType::Timestamptz,
+            RustType::DateTimeUtc,
+            "chrono::DateTime<chrono::Utc>",
+        ),
+        (
+            "timestamp",
+            PgType::Timestamptz,
+            RustType::DateTimeUtc,
+            "chrono::DateTime<chrono::Utc>",
+        ),
+        ("json", PgType::Jsonb, RustType::Json, "serde_json::Value"),
+    ];
+    for (name, pg, rust, rust_str) in table {
+        let expr = primitive(name);
+        assert_eq!(expr.lower_pg().as_ref(), Ok(pg), "{name} pg");
+        assert_eq!(expr.lower_rust().as_ref(), Ok(rust), "{name} rust");
+        assert_eq!(
+            expr.canonical_rust_str().as_deref(),
+            Ok(*rust_str),
+            "{name} rust_str"
+        );
+        // The ref-to-primitive path agrees with the scalar path.
+        assert_eq!(
+            r#ref(name, None).lower_pg().as_ref(),
+            Ok(pg),
+            "{name} ref pg"
+        );
+    }
+}
+
+#[test]
+fn decimal_precision_and_scale_are_explicit() {
+    let money = TypeExpr::Scalar(ScalarType::Decimal {
+        precision: 10,
+        scale: 2,
+    });
+    assert_eq!(
+        money.lower_pg(),
+        Ok(PgType::Numeric {
+            precision: 10,
+            scale: 2
+        })
+    );
+    assert_eq!(money.lower_rust(), Ok(RustType::Decimal));
+    assert_eq!(
+        ScalarType::from_name("decimal"),
+        Some(ScalarType::DEFAULT_DECIMAL)
+    );
+    assert_eq!(
+        ScalarType::Decimal {
+            precision: 10,
+            scale: 2
+        }
+        .canonical_name(),
+        None,
+        "a non-default decimal has no legacy name"
+    );
+}
+
+#[test]
+fn canonical_names_are_the_first_listed_alias() {
+    assert_eq!(ScalarType::Int { bits: 64 }.canonical_name(), Some("int64"));
+    assert_eq!(
+        ScalarType::Float { bits: 64 }.canonical_name(),
+        Some("float64")
+    );
+    assert_eq!(
+        ScalarType::Timestamp {
+            with_time_zone: true
+        }
+        .canonical_name(),
+        Some("datetime")
+    );
+    assert_eq!(ScalarType::Document.canonical_name(), Some("json"));
+}
+
+#[test]
+fn bounded_strings_store_as_text() {
+    let code = TypeExpr::Scalar(ScalarType::String {
+        max_length: Some(3),
+    });
+    assert_eq!(code.lower_pg(), Ok(PgType::Text));
+    assert_eq!(code.lower_rust(), Ok(RustType::String));
+}
+
+#[test]
+fn bytes_lower_to_bytea_and_vec_u8() {
+    let blob = TypeExpr::Scalar(ScalarType::Bytes);
+    assert_eq!(blob.lower_pg(), Ok(PgType::Bytea));
+    assert_eq!(blob.lower_rust(), Ok(RustType::Bytes));
+    assert_eq!(blob.canonical_rust_str().as_deref(), Ok("Vec<u8>"));
+}
+
+#[test]
+fn zoneless_timestamps_and_odd_widths_are_named_errors() {
+    for scalar in [
+        ScalarType::Timestamp {
+            with_time_zone: false,
+        },
+        ScalarType::Int { bits: 8 },
+        ScalarType::Float { bits: 16 },
+    ] {
+        let expr = TypeExpr::Scalar(scalar);
+        assert!(
+            matches!(
+                expr.lower_pg(),
+                Err(TypeExprError::Unsupported { target: "pg", .. })
+            ),
+            "{scalar:?}"
+        );
+        assert!(
+            matches!(
+                expr.lower_rust(),
+                Err(TypeExprError::Unsupported { target: "rust", .. })
+            ),
+            "{scalar:?}"
+        );
+    }
+}
+
+#[test]
+fn ranges_lower_to_the_closed_range_variants() {
+    let cases = [
+        ("int32", PgType::Int4Range, RustType::RangeI32),
+        ("int64", PgType::Int8Range, RustType::RangeI64),
+        ("date", PgType::DateRange, RustType::RangeNaiveDate),
+        ("datetime", PgType::TstzRange, RustType::RangeDateTimeUtc),
+    ];
+    for (name, pg, rust) in cases {
+        let range = TypeExpr::Range(Box::new(primitive(name)));
+        assert_eq!(range.lower_pg(), Ok(pg), "{name}");
+        assert_eq!(range.lower_rust(), Ok(rust), "{name}");
+    }
+    let text_range = TypeExpr::Range(Box::new(primitive("string")));
+    assert!(text_range.lower_pg().is_err());
+    assert!(text_range.lower_rust().is_err());
+}
+
+#[test]
+fn scalar_serialises_with_a_kind_tag() {
+    let expr = TypeExpr::List(Box::new(TypeExpr::Scalar(ScalarType::Decimal {
+        precision: 12,
+        scale: 2,
+    })));
+    let json = serde_json::to_string(&expr).unwrap();
+    assert_eq!(
+        json,
+        r#"{"List":{"Scalar":{"kind":"decimal","precision":12,"scale":2}}}"#
+    );
+    assert_eq!(serde_json::from_str::<TypeExpr>(&json).unwrap(), expr);
+}
+
+#[test]
+fn from_frozen_yields_scalars() {
+    let expr = TypeExpr::from_frozen(&RefClassificationKind::PrimitiveWrapper, None, "Uuid");
+    assert_eq!(expr, Some(TypeExpr::Scalar(ScalarType::Uuid)));
+    let list = TypeExpr::from_frozen(&RefClassificationKind::ArrayWrapper, None, "Vec<i64>");
+    assert_eq!(
+        list,
+        Some(TypeExpr::List(Box::new(TypeExpr::Scalar(
+            ScalarType::Int { bits: 64 }
+        ))))
+    );
 }

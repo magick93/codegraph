@@ -17,4 +17,4 @@ pub use projection::*;
 pub use resolved::{FieldClassification, RefClassificationKind, ResolvedField};
 pub use rust_type::RustType;
 pub use structured::IdentifierType;
-pub use type_expr::{TypeExpr, TypeExprError};
+pub use type_expr::{ScalarType, TypeExpr, TypeExprError};
