@@ -217,9 +217,8 @@ async fn representative_engine() -> GrafeoEngine {
         .ingest_codelist(&CodeList {
             name: "StatusCodeList".to_string(),
             description: None,
-            pg_table_name: "status_code_list".to_string(),
+            table_name: None,
             render_as: "dropdown".to_string(),
-            check_expression: None,
         })
         .await
         .unwrap();

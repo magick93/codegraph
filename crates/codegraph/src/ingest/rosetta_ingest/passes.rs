@@ -695,10 +695,10 @@ pub(super) async fn bridge_codelist_schemas(
         let codelist = CodeList {
             name: enumeration.name.clone(),
             description: enumeration.definition.as_deref().map(sanitize_description),
-            pg_table_name: to_snake_case(&strip_suffix(&enumeration.name, type_suffix)),
+            table_name: Some(to_snake_case(&strip_suffix(&enumeration.name, type_suffix))),
             render_as: "codelist".to_string(),
-            check_expression: None,
-        };
+        }
+        .normalized();
         ingestor
             .ingest_codelist(&codelist)
             .await

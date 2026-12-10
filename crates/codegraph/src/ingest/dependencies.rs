@@ -319,10 +319,10 @@ async fn load_one(
         let codelist = CodeList {
             name,
             description: prop_str(node, "description"),
-            pg_table_name: prop_str(node, "pg_table_name").unwrap_or_default(),
+            table_name: Some(prop_str(node, "pg_table_name").unwrap_or_default()),
             render_as: prop_str(node, "render_as").unwrap_or_default(),
-            check_expression: prop_str(node, "check_expression"),
-        };
+        }
+        .normalized();
         ingestor
             .ingest_codelist(&codelist)
             .await

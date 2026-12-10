@@ -103,9 +103,8 @@ async fn test_ingest_codelist() {
     let codelist = CodeList {
         name: "GenderCodeList".to_string(),
         description: Some("Gender codes".to_string()),
-        pg_table_name: "gender_code_list".to_string(),
+        table_name: None,
         render_as: "dropdown".to_string(),
-        check_expression: None,
     };
     engine.ingest_codelist(&codelist).await.unwrap();
 
@@ -123,9 +122,8 @@ async fn test_ingest_enum_value() {
     let codelist = CodeList {
         name: "GenderCodeList".to_string(),
         description: None,
-        pg_table_name: "gender_code_list".to_string(),
+        table_name: None,
         render_as: "dropdown".to_string(),
-        check_expression: None,
     };
     engine.ingest_codelist(&codelist).await.unwrap();
 
@@ -196,9 +194,8 @@ async fn test_finalize_stats() {
     let codelist = CodeList {
         name: "GenderCodeList".to_string(),
         description: None,
-        pg_table_name: "gender_code_list".to_string(),
+        table_name: None,
         render_as: "dropdown".to_string(),
-        check_expression: None,
     };
     engine.ingest_codelist(&codelist).await.unwrap();
 

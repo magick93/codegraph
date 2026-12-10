@@ -643,10 +643,10 @@ async fn ingest_properties_from_schema(
                 let codelist = CodeList {
                     name: synthetic_name.clone(),
                     description: Some(format!("Inline enum values for {}.{}", schema_title, name)),
-                    pg_table_name: to_snake_case(synthetic_name),
+                    table_name: Some(to_snake_case(synthetic_name)),
                     render_as: "enum".to_string(),
-                    check_expression: None,
-                };
+                }
+                .normalized();
                 db.ingest_codelist(&codelist).await.map_err(Error::Graph)?;
                 for (i, val) in clf.inline_enum_values.iter().enumerate() {
                     let ev = EnumValue {
@@ -965,10 +965,10 @@ async fn ingest_codelist_values(
     let codelist = CodeList {
         name: title.to_string(),
         description,
-        pg_table_name,
+        table_name: Some(pg_table_name),
         render_as: "codelist".to_string(),
-        check_expression: None,
-    };
+    }
+    .normalized();
 
     db.ingest_codelist(&codelist).await.map_err(Error::Graph)?;
 

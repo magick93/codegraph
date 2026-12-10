@@ -165,9 +165,8 @@ async fn mock_with_payrun_codelist() -> MockEngine {
     mock.ingest_codelist(&CodeList {
         name: "PayRunStatus".to_string(),
         description: None,
-        pg_table_name: "pay_run_status".to_string(),
+        table_name: None,
         render_as: "codelist".to_string(),
-        check_expression: None,
     })
     .await
     .unwrap();
@@ -523,9 +522,8 @@ async fn a_ts_authored_machine_ingests_with_ir_and_provenance() {
     mock.ingest_codelist(&CodeList {
         name: "PayRunStatus".to_string(),
         description: None,
-        pg_table_name: "pay_run_status".to_string(),
+        table_name: None,
         render_as: "codelist".to_string(),
-        check_expression: None,
     })
     .await
     .unwrap();

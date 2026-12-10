@@ -82,9 +82,8 @@ async fn list_codelists_returns_name_sorted_total_order() {
         let codelist = CodeList {
             name: name.to_string(),
             description: None,
-            pg_table_name: name.to_lowercase(),
+            table_name: Some(name.to_lowercase()),
             render_as: "dropdown".to_string(),
-            check_expression: None,
         };
         engine.ingest_codelist(&codelist).await.unwrap();
     }

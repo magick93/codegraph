@@ -185,7 +185,8 @@ async fn trade_state_lands_as_a_namespaced_schema_and_closed_state_as_a_codelist
         .find(|c| c.name == "ClosedStateEnum")
         .expect("ClosedStateEnum codelist missing");
     assert_eq!(
-        closed_state.pg_table_name, "closed_state_enum",
+        closed_state.pg_table_name(),
+        "closed_state_enum",
         "pg table name is the bare title (the domain-schema prefix is applied at DDL emission)"
     );
 
