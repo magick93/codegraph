@@ -43,7 +43,9 @@ pub fn realise(name: &NameTokens, ty: &TypeExpr, stores_key: bool) -> Option<Pro
     })
 }
 
-fn types(ty: &TypeExpr, stores_key: bool) -> Option<(String, String, String)> {
+/// The Postgres column type, Rust field type and SeaORM column type a
+/// property of this type is stored as (the type half of [`realise`]).
+pub fn types(ty: &TypeExpr, stores_key: bool) -> Option<(String, String, String)> {
     let (element, _) = crate::element(ty);
     match element {
         TypeExpr::Scalar(_) | TypeExpr::Range(_) | TypeExpr::Codelist { .. } => {

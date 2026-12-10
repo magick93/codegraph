@@ -109,7 +109,7 @@ pub use namespace::{
 };
 pub use persistence::{
     AuditTimestampKind, AuditUserKind, PersistenceChildTable, PersistenceColumn,
-    PersistenceColumnRole, PersistenceEntity, PersistenceEntityRelation,
+    PersistenceColumnRole, PersistenceColumnType, PersistenceEntity, PersistenceEntityRelation,
 };
 pub use property::{
     CollectionKind, PropertyNode, inject_codelist_properties, ref_target_candidate_title,
