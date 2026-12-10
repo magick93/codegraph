@@ -20,14 +20,17 @@
 //! proof that realising changed nothing is the byte-identical output gates
 //! (snapshots, goldens, canaries and the review tree).
 //!
+//! Since M2.2 `codegraph_targets::property::realise` covers references
+//! too, and ingest asserts (in debug builds, so in every test that ingests
+//! anything) that the realised spelling equals the one its path computed.
+//!
 //! Parity rules:
-//! - scalar, range and codelist properties: exact string parity for the
-//!   Postgres column type, the Rust field type and the SeaORM type;
-//! - references (`Ref`): structural parity — the classification kind and
-//!   the reference target agree, because the legacy strings of a reference
-//!   depend on the reference kind and the stored-key convention, which the
-//!   realisation layer (M2) owns;
-//! - every property carries a `logical_type`.
+//! - every property carries a `logical_type`;
+//! - every realised property's five stored spellings (column name and type,
+//!   Rust field name and type, SeaORM type) equal the realisation exactly;
+//! - only a type with a configured projection (a structured wrapper) is
+//!   left to its ingest path;
+//! - schema table and type names realise from the title's tokens.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,9 +39,8 @@ use codegraph_core::mock::MockEngine;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{PropertyNode, SchemaNode};
 use codegraph_grafeo::GrafeoEngine;
-use codegraph_targets::{
-    Conventions, NameKind, NameTokens, Postgres, Rust, SeaOrm, TargetRealization,
-};
+use codegraph_targets::property::{self, PropertySpelling};
+use codegraph_targets::{Conventions, NameKind, NameTokens, Postgres, Rust, TargetRealization};
 use codegraph_type_contracts::TypeExpr;
 
 const FIXTURES: &str = "tests/fixtures";
@@ -133,22 +135,6 @@ fn element(logical: &TypeExpr) -> (&TypeExpr, bool) {
     }
 }
 
-/// The legacy (pg, rust, sea) strings a scalar/range/codelist property must
-/// carry, realised from the neutral type alone (M2.0 realisations).
-fn expected_strings(logical: &TypeExpr) -> Option<(String, String, String)> {
-    if !matches!(
-        element(logical).0,
-        TypeExpr::Scalar(_) | TypeExpr::Range(_) | TypeExpr::Codelist { .. }
-    ) {
-        return None;
-    }
-    Some((
-        Postgres.column_ddl(logical).ok()?,
-        Rust.field_type(logical).ok()?,
-        SeaOrm.map_type(logical).ok()?,
-    ))
-}
-
 /// Which ingest path produced a property.
 #[derive(Clone, Copy)]
 enum Source {
@@ -173,6 +159,7 @@ struct Tally {
     exact: usize,
     refs: usize,
     mismatches: Vec<String>,
+    unrealised: Vec<String>,
     schemas: usize,
 }
 
@@ -181,55 +168,29 @@ impl Tally {
         self.checked += 1;
         let at = format!("{corpus}:{schema}.{}", prop.name);
         let name = NameTokens::from_identifier(&prop.name);
-        let ty = prop
-            .logical_type
-            .clone()
-            .unwrap_or(TypeExpr::Record { fields: vec![] });
-        let names = (
-            Postgres.column_name(&name, &ty, source.conventions()),
-            Rust.field_name(&name, &ty, source.conventions()),
-        );
-        if names != (prop.pg_column_name.clone(), prop.rust_field_name.clone()) {
-            self.mismatches.push(format!(
-                "{at}: names realise to {names:?} but stored ({}, {})",
-                prop.pg_column_name, prop.rust_field_name
-            ));
-        }
         let Some(logical) = prop.logical_type.as_ref() else {
             self.mismatches.push(format!("{at}: no logical_type"));
             return;
         };
-        let (elem, _) = element(logical);
-        if let TypeExpr::Ref { target, .. } = elem {
+        if matches!(element(logical).0, TypeExpr::Ref { .. }) {
             self.refs += 1;
-            let target_ok = prop
-                .ref_target
-                .as_deref()
-                .is_some_and(|r| r.contains(target.as_str()))
-                || prop.rust_field_type.contains(target.as_str());
-            if !target_ok {
-                self.mismatches.push(format!(
-                    "{at}: Ref target {target} not in ref_target {:?} / rust {}",
-                    prop.ref_target, prop.rust_field_type
-                ));
-            }
-            return;
         }
-        let Some((pg, rust, sea)) = expected_strings(logical) else {
-            self.mismatches
-                .push(format!("{at}: cannot lower {logical:?}"));
+        let Some(spelling) = property::realise(&name, logical, source.conventions()) else {
+            self.unrealised.push(format!("{at}: {logical:?}"));
             return;
         };
-        let got = (
-            prop.pg_column_type.clone(),
-            prop.rust_field_type.clone(),
-            prop.sea_orm_type.clone(),
-        );
-        if got == (pg.clone(), rust.clone(), sea.clone()) {
+        let stored = PropertySpelling {
+            pg_column_name: prop.pg_column_name.clone(),
+            pg_column_type: prop.pg_column_type.clone(),
+            rust_field_name: prop.rust_field_name.clone(),
+            rust_field_type: prop.rust_field_type.clone(),
+            sea_orm_type: prop.sea_orm_type.clone(),
+        };
+        if stored == spelling {
             self.exact += 1;
         } else {
             self.mismatches.push(format!(
-                "{at}: {logical:?} lowers to ({pg}, {rust}, {sea}) but stored {got:?}"
+                "{at}: realises to {spelling:?} but stored {stored:?}"
             ));
         }
     }
@@ -397,9 +358,16 @@ async fn neutral_logical_types_lower_to_the_stored_legacy_strings() {
     );
     assert!(ingested >= 25, "only {ingested} model batches ingested");
     assert!(
-        tally.exact >= 300,
+        tally.exact >= 1200,
         "only {} exact-parity properties",
         tally.exact
+    );
+    // Only types the realisations do not cover yet (a structured wrapper's
+    // configured projection) keep their ingest path's spelling.
+    assert!(
+        tally.unrealised.len() <= 1,
+        "unrealised properties:\n{}",
+        tally.unrealised.join("\n")
     );
     assert!(tally.schemas >= 100, "only {} schemas", tally.schemas);
     assert!(tally.refs >= 20, "only {} reference properties", tally.refs);

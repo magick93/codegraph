@@ -137,3 +137,70 @@ fn identifier_policies() {
     assert!(!Postgres.identifier_policy().case_sensitive);
     assert!(Rust.identifier_policy().case_sensitive);
 }
+
+#[test]
+fn references_without_an_owning_column_store_empty_types_and_the_target() {
+    use codegraph_targets::property::realise;
+
+    let name = NameTokens::from_identifier("customer");
+    let vo = TypeExpr::Ref {
+        target: "Address".into(),
+        kind: Some(RefClassificationKind::ValueObject),
+        args: vec![],
+    };
+    for (ty, conventions) in [
+        (vo.clone(), Conventions::MOX),
+        (list(vo), Conventions::MOX),
+        (entity_ref("Customer"), Conventions::JSON_SCHEMA),
+        (list(entity_ref("Customer")), Conventions::MOX),
+    ] {
+        let s = realise(&name, &ty, conventions).unwrap();
+        assert_eq!(s.pg_column_type, "");
+        assert_eq!(s.sea_orm_type, "");
+        assert!(["Address", "Customer"].contains(&s.rust_field_type.as_str()));
+        assert_eq!(s.pg_column_name, "customer");
+    }
+}
+
+#[test]
+fn mox_stored_foreign_keys_are_uuid_columns() {
+    use codegraph_targets::property::realise;
+
+    let s = realise(
+        &NameTokens::from_identifier("customer"),
+        &entity_ref("Customer"),
+        Conventions::MOX,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            s.pg_column_name.as_str(),
+            s.pg_column_type.as_str(),
+            s.rust_field_name.as_str(),
+            s.rust_field_type.as_str(),
+            s.sea_orm_type.as_str()
+        ),
+        ("customer_id", "UUID", "customer_id", "uuid::Uuid", "Uuid")
+    );
+}
+
+#[test]
+fn types_with_configured_projections_are_not_realised_yet() {
+    use codegraph_targets::property::realise;
+
+    let structured = TypeExpr::Ref {
+        target: "IdentifierType".into(),
+        kind: Some(RefClassificationKind::StructuredWrapper),
+        args: vec![],
+    };
+    let name = NameTokens::from_identifier("id");
+    assert!(realise(&name, &structured, Conventions::default()).is_none());
+    assert!(
+        realise(
+            &name,
+            &TypeExpr::Record { fields: vec![] },
+            Conventions::default()
+        )
+        .is_none()
+    );
+}
