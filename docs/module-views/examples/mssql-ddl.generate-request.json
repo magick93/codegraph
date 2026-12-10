@@ -1,0 +1,67 @@
+{
+  "abi": "codegraph-module/1",
+  "views": {
+    "codegraph.types": {
+      "view": "codegraph.types/1",
+      "codelists": [
+        {
+          "id": "codelist:sales/OrderStatus",
+          "name": { "tokens": ["order", "status"] },
+          "values": [
+            { "code": "OPEN", "name": { "tokens": ["open"] } },
+            { "code": "SHIPPED", "name": { "tokens": ["shipped"] } }
+          ]
+        }
+      ]
+    },
+    "codegraph.persistence": {
+      "view": "codegraph.persistence/1",
+      "tables": [
+        {
+          "id": "table:sales/Order",
+          "entity": "entity:sales/Order",
+          "name": { "tokens": ["order"] },
+          "namespace": { "tokens": ["sales"] },
+          "columns": [
+            {
+              "id": "column:sales/Order/id",
+              "property": "prop:sales/Order/id",
+              "name": { "tokens": ["id"] },
+              "type": { "kind": "uuid" },
+              "nullable": false,
+              "role": { "kind": "primaryKey" }
+            },
+            {
+              "id": "column:sales/Order/total",
+              "property": "prop:sales/Order/total",
+              "name": { "tokens": ["total"] },
+              "type": { "kind": "decimal", "precision": 19, "scale": 4 },
+              "nullable": false,
+              "role": { "kind": "data" }
+            },
+            {
+              "id": "column:sales/Order/status",
+              "property": "prop:sales/Order/status",
+              "name": { "tokens": ["status"] },
+              "type": { "kind": "codelist", "codelist": "codelist:sales/OrderStatus" },
+              "nullable": false,
+              "role": { "kind": "data" }
+            },
+            {
+              "id": "column:sales/Order/createdAt",
+              "property": "prop:sales/Order/createdAt",
+              "name": { "tokens": ["created", "at"] },
+              "type": { "kind": "timestamp", "withTimeZone": true },
+              "nullable": false,
+              "role": { "kind": "auditTimestamp", "timestamp": "created" }
+            }
+          ],
+          "primaryKey": ["column:sales/Order/id"]
+        }
+      ]
+    }
+  },
+  "config": { "defaultSchema": "dbo" },
+  "project": { "name": { "tokens": ["acme", "shop"] }, "namespaces": [{ "tokens": ["sales"] }] },
+  "outputRoot": "generated"
+}

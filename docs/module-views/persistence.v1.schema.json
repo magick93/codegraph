@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codegraph.yestech.group/views/persistence/1.schema.json",
+  "title": "codegraph.persistence/1",
+  "description": "DRAFT. Logical storage model: tables, columns, keys, column roles and relations, fully resolved and target-neutral. Seeded from codegraph-core types/persistence.rs with rust_type_name, rust_type, pg_type and pg_cast removed (ADR 0001 D5).",
+  "type": "object",
+  "required": ["view", "tables"],
+  "properties": {
+    "view": { "const": "codegraph.persistence/1" },
+    "tables": { "type": "array", "items": { "$ref": "#/$defs/Table" } }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Table": {
+      "type": "object",
+      "required": ["id", "entity", "name", "namespace", "columns", "primaryKey"],
+      "properties": {
+        "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "entity": { "$ref": "types.v1.schema.json#/$defs/Id", "description": "The domain entity this table stores (codegraph.domain/1)." },
+        "name": { "$ref": "types.v1.schema.json#/$defs/Name" },
+        "namespace": { "$ref": "types.v1.schema.json#/$defs/Name", "description": "Logical schema/namespace (a Postgres schema, an MSSQL schema, a SQLite file prefix…)." },
+        "parentTable": { "$ref": "types.v1.schema.json#/$defs/Id", "description": "Set for child tables owned by an aggregate." },
+        "columns": { "type": "array", "items": { "$ref": "#/$defs/Column" }, "minItems": 1 },
+        "primaryKey": { "type": "array", "items": { "$ref": "types.v1.schema.json#/$defs/Id" }, "minItems": 1 },
+        "relations": { "type": "array", "items": { "$ref": "#/$defs/Relation" } }
+      },
+      "additionalProperties": false
+    },
+    "Column": {
+      "type": "object",
+      "required": ["id", "property", "name", "type", "nullable", "role"],
+      "properties": {
+        "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "property": { "$ref": "types.v1.schema.json#/$defs/Id", "description": "The domain property this column stores." },
+        "name": { "$ref": "types.v1.schema.json#/$defs/Name" },
+        "type": { "$ref": "types.v1.schema.json#/$defs/TypeExpr" },
+        "nullable": { "type": "boolean" },
+        "role": { "$ref": "#/$defs/ColumnRole" }
+      },
+      "additionalProperties": false
+    },
+    "ColumnRole": {
+      "description": "Semantic role, unchanged in meaning from PersistenceColumnRole.",
+      "oneOf": [
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["data", "primaryKey", "tenantScope", "softDeleteMarker", "auditFlag", "hierarchyParent"] } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "timestamp"], "properties": { "kind": { "const": "auditTimestamp" }, "timestamp": { "enum": ["created", "updated", "deleted"] } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "user"], "properties": { "kind": { "const": "auditUser" }, "user": { "enum": ["createdBy", "updatedBy", "deletedBy"] } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "references"], "properties": { "kind": { "const": "foreignKey" }, "references": { "$ref": "types.v1.schema.json#/$defs/Id" } }, "additionalProperties": false }
+      ]
+    },
+    "Relation": {
+      "type": "object",
+      "required": ["id", "name", "kind", "target", "columns"],
+      "properties": {
+        "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "name": { "$ref": "types.v1.schema.json#/$defs/Name" },
+        "kind": { "enum": ["manyToOne", "oneToOne", "oneToMany", "manyToMany"] },
+        "target": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "columns": { "type": "array", "items": { "$ref": "types.v1.schema.json#/$defs/Id" } },
+        "onDelete": { "enum": ["restrict", "cascade", "setNull", "noAction"] }
+      },
+      "additionalProperties": false
+    }
+  }
+}
