@@ -41,6 +41,8 @@ pub struct OpsConfig {
     pub api_db: PgTarget,
     /// Post-migration app-role grant options for the api suite (role + strict).
     pub grant_options: crate::migrate::GrantOptions,
+    /// Schema drift policy of the migrate (`database.api.allow_schema_drift`).
+    pub drift_policy: crate::migrate::DriftPolicy,
     /// Supabase postgres target (e2e).
     pub e2e_db: Option<PgTarget>,
     /// App-role target (e2e).
@@ -98,6 +100,11 @@ impl OpsConfig {
                 .unwrap_or_else(|| "app_user".to_string()),
             strict: manifest.database.api.grant_strict.unwrap_or(false),
         };
+        let drift_policy = if manifest.database.api.allow_schema_drift.unwrap_or(false) {
+            crate::migrate::DriftPolicy::Warn
+        } else {
+            crate::migrate::DriftPolicy::Fail
+        };
         let e2e_db = manifest.database.e2e.as_ref().map(|t| pg_target(t, "e2e"));
         let e2e_app_db = manifest
             .database
@@ -131,6 +138,7 @@ impl OpsConfig {
             log_file: PathBuf::from("/tmp/codegraph-ops-app.log"),
             api_db,
             grant_options,
+            drift_policy,
             e2e_db,
             e2e_app_db,
             metrics,
@@ -259,6 +267,7 @@ mod tests {
                     seed_sql: None,
                     grant_role: None,
                     grant_strict: None,
+                    allow_schema_drift: None,
                 },
                 e2e: None,
                 e2e_app: None,
@@ -394,6 +403,7 @@ mod tests {
                     seed_sql: None,
                     grant_role: None,
                     grant_strict: None,
+                    allow_schema_drift: None,
                 },
                 e2e: None,
                 e2e_app: None,

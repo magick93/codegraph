@@ -15,9 +15,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use std::collections::BTreeSet;
+
 use crate::error::{OpsError, OpsResult};
 use crate::output;
 use crate::pg::PgTarget;
+use crate::schema_drift::{self, DeclaredTable, FkDecl, GENERATED_TABLE_MARKER};
 
 /// Advisory lock key shared by all migration runs against a target, so
 /// concurrent invocations do not interleave phases.
@@ -28,10 +31,6 @@ pub const MIGRATION_LOCK_KEY: i64 = 73287328;
 /// admin-CLI `src/migration.rs`). `name` is the full migration filename and
 /// `checksum` the FNV-1a 64-bit hex digest of the ORIGINAL file bytes.
 const TRACKING_TABLE: &str = "platform._migrations";
-
-/// Max SQL lines per FK-phase `psql -c` batch. Keeps the argv well below
-/// the OS limit even with hundreds of migration files.
-const FK_CHUNK_LINES: usize = 200;
 
 /// Which phase a migration file belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +56,12 @@ struct MigrationPhases {
     tables: Vec<PathBuf>,
     /// Phase 2: FK constraint lines, in file order.
     fk_lines: Vec<String>,
+    /// Phase 1b / 5: the `CREATE TABLE` blocks of the generated table files
+    /// (those carrying [`GENERATED_TABLE_MARKER`]), evolved and drift-checked.
+    declared_tables: Vec<DeclaredTable>,
+    /// `(schema, table, column)` added by `ADD COLUMN` statements anywhere in
+    /// the set — declared outside a `CREATE TABLE` body, so never stale.
+    added_columns: BTreeSet<(String, String, String)>,
     /// Phase 3: `*_fts.sql`, `*_embedding.sql`, `*_process_history_view.sql`.
     aux: Vec<PathBuf>,
     /// Phase 4: `*_rls.sql`, `*_trigger.sql`.
@@ -105,19 +110,6 @@ fn phase1_content(content: &str) -> String {
         .filter(|line| !is_fk_line(line))
         .collect::<Vec<&str>>()
         .join("\n")
-}
-
-/// Split SQL lines into chunks of at most `max_lines` lines each, joined by
-/// newlines. Large `psql -c` payloads overflow the OS argv limit
-/// ("Argument list too long"), so long inputs are applied in batches.
-fn chunk_sql(lines: &[String], max_lines: usize) -> Vec<String> {
-    if max_lines == 0 {
-        return vec![lines.join("\n")];
-    }
-    lines
-        .chunks(max_lines)
-        .map(|chunk| chunk.join("\n"))
-        .collect()
 }
 
 /// Last `max` chars of `s` for error messages (UTF-8 safe).
@@ -178,6 +170,8 @@ fn migration_phases(dir: &Path) -> OpsResult<MigrationPhases> {
     let mut aux = Vec::new();
     let mut rls_triggers = Vec::new();
     let mut ignored = Vec::new();
+    let mut declared_tables = Vec::new();
+    let mut added_columns = BTreeSet::new();
 
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(|entry| entry.ok())
@@ -205,9 +199,21 @@ fn migration_phases(dir: &Path) -> OpsResult<MigrationPhases> {
                 .filter(|line| is_fk_line(line))
                 .map(|line| line.to_string()),
         );
+        added_columns.extend(schema_drift::parse_added_columns(&content));
         match classify_file(&name) {
             FileKind::Skip => ignored.push(path.clone()),
-            FileKind::Tables => tables.push(path.clone()),
+            FileKind::Tables => {
+                if content
+                    .lines()
+                    .any(|l| l.starts_with(GENERATED_TABLE_MARKER))
+                {
+                    declared_tables.extend(schema_drift::parse_create_tables(
+                        &phase1_content(&content),
+                        &name,
+                    ));
+                }
+                tables.push(path.clone());
+            }
             FileKind::Aux => aux.push(path.clone()),
             FileKind::RlsTriggers => rls_triggers.push(path.clone()),
         }
@@ -220,6 +226,8 @@ fn migration_phases(dir: &Path) -> OpsResult<MigrationPhases> {
         schemas,
         tables,
         fk_lines,
+        declared_tables,
+        added_columns,
         aux,
         rls_triggers,
         ignored,
@@ -362,9 +370,30 @@ const GRANT_SKIP_SCHEMAS: &[&str] = &[
     "realtime",
 ];
 
+/// What to do when the live schema still differs from the migration set
+/// after every phase ran (issue #990).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DriftPolicy {
+    /// Fail the run with the per-table diff (default): a green migrate means
+    /// the schema matches. Nothing is recorded in `platform._migrations`.
+    #[default]
+    Fail,
+    /// Warn with the diff and continue.
+    Warn,
+}
+
+/// Options of [`run_api_migrations_with`].
+#[derive(Debug, Clone, Default)]
+pub struct MigrateOptions {
+    /// Post-migration app-role grant sweep.
+    pub grant: GrantOptions,
+    /// Final schema drift check.
+    pub drift: DriftPolicy,
+}
+
 /// Apply generated SQL migrations to a plain-Postgres target in dependency
 /// order, then grant the API role DML on domain tables and verify the grants
-/// (default [`GrantOptions`]). Generated migrations have cross-schema deps,
+/// (default [`MigrateOptions`]). Generated migrations have cross-schema deps,
 /// hence phases:
 ///
 /// * Phase 0: `CREATE SCHEMA` — "platform" + "api_keys_private" plus every
@@ -373,24 +402,49 @@ const GRANT_SKIP_SCHEMAS: &[&str] = &[
 /// * Phase 1: `CREATE TABLE` + codelists — every table file with its FK
 ///   constraint lines removed, applied tolerantly (`psql_exec_file_ok`);
 ///   per-file errors are collected and warned, not fatal.
-/// * Phase 2: FK constraints — all `ALTER TABLE ... ADD CONSTRAINT ... FOREIGN
-///   KEY` lines, chunked into bounded batches and applied via `psql_exec`;
-///   per-chunk failure is a warning (the run continues).
+/// * Phase 1b: evolve existing tables (issue #990) — every generated table
+///   is compared with its declaration ([`schema_drift::inspect`]) and the
+///   ADDITIVE differences are applied one statement at a time: new columns
+///   (`ADD COLUMN IF NOT EXISTS` with the declared type, default and
+///   nullability), new or changed CHECK/UNIQUE constraints, nullability and
+///   defaults. Destructive differences (stale columns, type changes) are
+///   never applied; the drift check reports them with the SQL to hand-write.
+/// * Phase 2: FK constraints — every `ALTER TABLE ... ADD CONSTRAINT ...
+///   FOREIGN KEY` line, each in its own idempotent `DO` block (skipped when
+///   the constraint exists); a failure names the constraint and never
+///   affects its neighbours.
 /// * Phase 3: aux files (`*_fts.sql`, `*_embedding.sql`,
 ///   `*_process_history_view.sql`) via `psql_exec_file_ok`.
 /// * Phase 4: `*_rls.sql` + `*_trigger.sql` via `psql_exec_file_ok`.
+/// * Phase 5 (after the grant sweep): drift check — the comparison of
+///   phase 1b plus FK existence is repeated; any remaining difference fails
+///   the run under [`DriftPolicy::Fail`], and the band is not recorded.
 ///
 /// An advisory lock (key 73287328) is acquired before phase 0 and released
 /// afterwards, on both success and failure paths.
 pub async fn run_api_migrations(migration_dir: &Path, target: &PgTarget) -> OpsResult<()> {
-    run_api_migrations_with_options(migration_dir, target, &GrantOptions::default()).await
+    run_api_migrations_with(migration_dir, target, &MigrateOptions::default()).await
 }
 
-/// [`run_api_migrations`] with explicit [`GrantOptions`].
+/// [`run_api_migrations`] with explicit [`GrantOptions`] (drift check fails
+/// the run).
 pub async fn run_api_migrations_with_options(
     migration_dir: &Path,
     target: &PgTarget,
     grant: &GrantOptions,
+) -> OpsResult<()> {
+    let options = MigrateOptions {
+        grant: grant.clone(),
+        drift: DriftPolicy::Fail,
+    };
+    run_api_migrations_with(migration_dir, target, &options).await
+}
+
+/// [`run_api_migrations`] with explicit [`MigrateOptions`].
+pub async fn run_api_migrations_with(
+    migration_dir: &Path,
+    target: &PgTarget,
+    options: &MigrateOptions,
 ) -> OpsResult<()> {
     let phases = migration_phases(migration_dir)?;
 
@@ -408,9 +462,12 @@ pub async fn run_api_migrations_with_options(
     }
 
     let result = match apply_phases(&phases, target).await {
-        Ok(()) => {
+        Ok(failures) => {
             output::section("Granting API role access");
-            grant_app_user_access(&phases, target, grant).await
+            match grant_app_user_access(&phases, target, &options.grant).await {
+                Ok(()) => check_drift(&phases, target, options.drift, &failures).await,
+                Err(e) => Err(e),
+            }
         }
         Err(e) => Err(e),
     };
@@ -428,6 +485,103 @@ pub async fn run_api_migrations_with_options(
         Err(e) => output::warn(format!("advisory unlock failed: {e}")),
     }
     result
+}
+
+/// Phase 5: compare the live schema with the migration set once every phase
+/// ran. `failures` are the evolve/FK statements that failed earlier, quoted
+/// in the failure message for context.
+async fn check_drift(
+    phases: &MigrationPhases,
+    target: &PgTarget,
+    policy: DriftPolicy,
+    failures: &[String],
+) -> OpsResult<()> {
+    output::section("Schema drift check");
+    let mut report =
+        schema_drift::inspect(target, &phases.declared_tables, &phases.added_columns).await?;
+    report.missing_fks = schema_drift::missing_fks(target, &fk_decls(phases)).await?;
+    if report.is_clean() {
+        output::ok(format!(
+            "Live schema matches the migration set ({} table(s), {} FK(s))",
+            report.tables_checked,
+            phases.fk_lines.len()
+        ));
+        return Ok(());
+    }
+    let mut msg = format!(
+        "schema drift: the live database does not match the migration set ({} issue(s)):\n{}",
+        report.issue_count(),
+        report.render()
+    );
+    if !failures.is_empty() {
+        msg.push_str(&format!(
+            "\nstatements that failed during this run:\n  {}",
+            failures.join("\n  ")
+        ));
+    }
+    match policy {
+        DriftPolicy::Fail => Err(OpsError::Command(msg)),
+        DriftPolicy::Warn => {
+            output::warn(msg);
+            Ok(())
+        }
+    }
+}
+
+/// The FK-phase statements, parsed.
+fn fk_decls(phases: &MigrationPhases) -> Vec<FkDecl> {
+    phases
+        .fk_lines
+        .iter()
+        .map(|l| schema_drift::parse_fk_line(l))
+        .collect()
+}
+
+/// Phase 1b: apply the additive differences between the live tables and
+/// their declaration. Returns the failed statements (`table: what: error`).
+async fn evolve_tables(phases: &MigrationPhases, target: &PgTarget) -> OpsResult<Vec<String>> {
+    let report =
+        schema_drift::inspect(target, &phases.declared_tables, &phases.added_columns).await?;
+    let mut failures = Vec::new();
+    for change in &report.changes {
+        match crate::db::psql_exec(target, &change.sql).await {
+            Ok(()) => output::ok(format!("  {}: {}", change.table, change.what)),
+            Err(e) => {
+                let hint = change
+                    .hint
+                    .as_deref()
+                    .map(|h| format!(" ({h})"))
+                    .unwrap_or_default();
+                let line = format!(
+                    "{}: {}{hint}: {}",
+                    change.table,
+                    change.what,
+                    error_tail(&e.to_string(), 300)
+                );
+                output::warn(format!("  {line}"));
+                failures.push(line);
+            }
+        }
+    }
+    let applied = report.changes.len() - failures.len();
+    if report.changes.is_empty() {
+        output::ok(format!(
+            "Existing tables match their declaration ({} table(s))",
+            report.tables_checked
+        ));
+    } else {
+        output::info(format!(
+            "Evolved existing tables: {applied}/{} additive change(s) applied",
+            report.changes.len()
+        ));
+    }
+    for r in &report.refusals {
+        output::warn(format!(
+            "  {}: {} — not applied (destructive); hand-write: {}",
+            r.table, r.what, r.suggestion
+        ));
+    }
+    Ok(failures)
 }
 
 /// Domain schemas the app role needs DML on: every schema discovered from the
@@ -644,7 +798,9 @@ async fn record_tracking(phases: &MigrationPhases, target: &PgTarget) -> OpsResu
     Ok(())
 }
 
-async fn apply_phases(phases: &MigrationPhases, target: &PgTarget) -> OpsResult<()> {
+/// Phases 0–4. Returns the evolve/FK statements that failed (already
+/// warned), for the drift check's message.
+async fn apply_phases(phases: &MigrationPhases, target: &PgTarget) -> OpsResult<Vec<String>> {
     // Phase 0: CREATE SCHEMA upfront so cross-schema references resolve.
     let schema_sql = phases
         .schemas
@@ -697,33 +853,30 @@ async fn apply_phases(phases: &MigrationPhases, target: &PgTarget) -> OpsResult<
         }
     }
 
-    // Phase 2: FK constraints, chunked into bounded batches so the argv
-    // limit is never hit (669 migration files join to >128KB of SQL).
+    // Phase 1b (issue #990): evolve tables that already existed.
+    let mut failures = evolve_tables(phases, target).await?;
+
+    // Phase 2: FK constraints, one idempotent DO block each (skipped when the
+    // constraint exists), applied as one script so a failure names its
+    // constraint and never takes its neighbours down with it.
     if !phases.fk_lines.is_empty() {
-        let chunks = chunk_sql(&phases.fk_lines, FK_CHUNK_LINES);
-        let mut failed = 0usize;
-        for chunk in &chunks {
-            match crate::db::psql_exec(target, chunk).await {
-                Ok(()) => {}
-                Err(e) => {
-                    failed += 1;
-                    output::warn(format!(
-                        "FK constraint batch failed (continuing): {}",
-                        error_tail(&e.to_string(), 400)
-                    ));
-                }
-            }
-        }
-        if failed == 0 {
+        let fks = fk_decls(phases);
+        let failed = schema_drift::apply_fks(target, &fks).await?;
+        if failed.is_empty() {
             output::ok(format!(
-                "FK constraints applied ({} chunk(s))",
-                chunks.len()
+                "FK constraints applied ({} statement(s))",
+                fks.len()
             ));
         } else {
             output::warn(format!(
-                "FK constraints: {failed}/{} chunk(s) failed",
-                chunks.len()
+                "FK constraints: {}/{} failed",
+                failed.len(),
+                fks.len()
             ));
+            for (fk, err) in &failed {
+                output::warn(format!("  {fk}: {err}"));
+                failures.push(format!("FK {fk}: {err}"));
+            }
         }
     }
 
@@ -769,7 +922,7 @@ async fn apply_phases(phases: &MigrationPhases, target: &PgTarget) -> OpsResult<
             names.join(", ")
         ));
     }
-    Ok(())
+    Ok(failures)
 }
 
 #[cfg(test)]
@@ -941,39 +1094,6 @@ mod tests {
         assert!(!is_fk_line(
             "ALTER TABLE a ADD CONSTRAINT a_pk PRIMARY KEY (id);"
         ));
-    }
-
-    #[test]
-    fn chunk_sql_splits_into_bounded_batches() {
-        let lines: Vec<String> = (0..5)
-            .map(|i| {
-                format!("ALTER TABLE x{i} ADD CONSTRAINT c{i} FOREIGN KEY (b) REFERENCES y(id);")
-            })
-            .collect();
-        let chunks = chunk_sql(&lines, 2);
-        assert_eq!(chunks.len(), 3);
-        assert_eq!(
-            chunks[0],
-            "ALTER TABLE x0 ADD CONSTRAINT c0 FOREIGN KEY (b) REFERENCES y(id);\nALTER TABLE x1 ADD CONSTRAINT c1 FOREIGN KEY (b) REFERENCES y(id);"
-        );
-        assert_eq!(chunks[1].lines().count(), 2);
-        assert_eq!(chunks[2].lines().count(), 1);
-        for chunk in &chunks {
-            assert!(chunk.lines().count() <= 2);
-        }
-    }
-
-    #[test]
-    fn chunk_sql_fits_small_input_in_one_chunk() {
-        let lines: Vec<String> = vec!["ALTER TABLE a ADD CONSTRAINT c1;".to_string()];
-        let chunks = chunk_sql(&lines, 200);
-        assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0], "ALTER TABLE a ADD CONSTRAINT c1;");
-    }
-
-    #[test]
-    fn chunk_sql_empty_input_yields_empty() {
-        assert!(chunk_sql(&[], 200).is_empty());
     }
 
     /// The tracking checksum (issue #756) must be the SAME FNV-1a 64-bit hex

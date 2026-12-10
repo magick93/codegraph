@@ -8627,7 +8627,9 @@ db targets, capabilities, api version). Consumers extend:
 `database.*.reset_sql`/`seed_sql`, `database.api.grant_role` (default
 `app_user`) / `database.api.grant_strict` (default `false`; when `true` the
 api suite hard-fails if the grant role is missing DML on any domain table
-after migration instead of warning), `supabase` dir + keys,
+after migration instead of warning), `database.api.allow_schema_drift`
+(default `false`; when `true` the migrate's final drift check warns instead
+of failing — issue #990), `supabase` dir + keys,
 `hurl.dir`/`skip`/org ids, `smoke.entity` (entity used for the api suite's
 curl CRUD checks) + `api_version` (route prefix, default `v1`), `ui_dir`
 override (for monorepo sync setups), `[doctor]` (`min_free_gb`, default 2 /
@@ -8646,6 +8648,56 @@ gateway 8787 and worker base 8791 needs no manifest edits. Absent
 + `codegraph-ops` `worker_plan_supports_a_ten_domain_default_profile_consumer`.
 The live 10-domain boot gate is a recorded follow-up (it needs a full
 workers fixture + Postgres).
+
+### Migrations evolve an existing database (issue #990)
+
+`codegraph-ops/src/migrate.rs::run_api_migrations*` (the `testkit api`
+migrate) builds a fresh database AND evolves one migrated by an older
+release. `CREATE TABLE IF NOT EXISTS` alone never changes an existing table,
+so the phases are: 0 schemas → 1 tables (FK lines stripped) → **1b evolve** →
+2 FKs → 3 FTS/embeddings/views → 4 RLS/triggers → grant sweep → **5 drift
+check** → `platform._migrations` record.
+
+- **Declared shape without type normalisation** (`schema_drift.rs`): every
+  `CREATE TABLE` block of a GENERATED table file (one carrying the
+  `table.tera` `-- Table: ` marker; hand-maintained platform files evolve
+  themselves with explicit `ADD COLUMN IF NOT EXISTS`) is replayed in ONE
+  psql session as `CREATE TEMP TABLE pg_temp.<same name> (<body>)` (inline
+  `REFERENCES` / table FKs stripped), and the catalog rows of the temp and
+  live tables are compared (`format_type`, `attnotnull`, `pg_get_expr`,
+  `pg_get_constraintdef`; same table name ⇒ same automatic constraint
+  names). Columns added by any `ALTER TABLE … ADD COLUMN` in the set (FTS
+  `search_vector`, embeddings, RLS user scope) are never stale.
+- **1b evolve** applies only ADDITIVE differences, one statement each: new
+  columns (`ADD COLUMN IF NOT EXISTS` with the declared type, default and
+  nullability), new CHECK/UNIQUE/PK constraints, a changed same-name
+  constraint (`DROP CONSTRAINT …, ADD CONSTRAINT …` in one ALTER), relaxed
+  or tightened nullability, defaults. A new NOT NULL column without a
+  default fails on a populated table and is reported naming the column
+  ("declare a default, or backfill it in a hand-written migration").
+- **Destructive differences are never applied**: a live column the model no
+  longer declares, a type change, a generation change. They are reported
+  with the SQL to review and hand-write (`ALTER TABLE … DROP COLUMN …;`, or
+  `RENAME COLUMN` — a rename is indistinguishable from drop+add), e.g. as a
+  `9xxxxx_*.sql` file in the migration set.
+- **2 FKs**: every `ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY` line runs in
+  its own `DO` block, skipped when `pg_constraint` already has it, with a
+  per-constraint `WARNING` (`codegraph_fk_failed|<table> <name>|<error>`) on
+  failure — no more 200-line batches failing as a whole on a re-run.
+- **5 drift check**: the comparison is repeated plus every declared FK's
+  existence; any difference fails the run with a per-table diff (plus the
+  statements that failed earlier) and records nothing. `MigrateOptions {
+  grant, drift: DriftPolicy::{Fail (default), Warn} }` via
+  `run_api_migrations_with`; manifest `database.api.allow_schema_drift = true`
+  selects `Warn`.
+- Gates: `codegraph-ops` `schema_drift::tests` (scanner, diff, FK script) +
+  `db_integration -- --ignored migrations_evolve_an_existing_database` (v1 →
+  rows → v2 with new optional/required-with-default/FK/CHECK/widened CHECK
+  and a dropped field → refused → hand-written drop → clean → re-run no-op
+  → NOT NULL without default refused).
+- Follow-ups: versioned per-release forward migrations (issue item 5); the
+  generated app's boot runner (`boot_migrate.rs`) still applies files
+  whole-file and does not evolve tables.
 
 ### `[hurl].skip` matches the unnumbered contract (issue #899)
 
@@ -8703,8 +8755,9 @@ an already-migrated database (ops-harness band, admin-CLI run, boot, or a
   `codegraph-ops` (no new dependency; the `codegraph-ext-points` helper
   pattern).
 - **The three writers**: the ops band (`codegraph-ops/src/migrate.rs::
-  run_api_migrations_with_options`, records after every phase AND the app-role
-  grant sweep succeed — a partial band records nothing), the admin-CLI engine
+  run_api_migrations_with_options`, records after every phase, the app-role
+  grant sweep AND the schema drift check (issue #990) succeed — a partial or
+  drifted band records nothing), the admin-CLI engine
   (`templates/scaffold/migration.tera` → `src/migration.rs`), and the CLI-less
   boot runner (`templates/scaffold/boot_migrate.tera` →
   `src/boot_migrate.rs`, emitted only when `has_admin_cli = false`;

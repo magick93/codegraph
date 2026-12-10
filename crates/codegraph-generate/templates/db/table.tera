@@ -86,9 +86,13 @@ GRANT SELECT, INSERT ON TABLE {{ child.schema_name }}.{{ child.table_name | quot
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {{ child.schema_name }}.{{ child.table_name | quote_pg }} TO app_user;
 {% endif %}
 
-ALTER TABLE {{ child.schema_name }}.{{ child.table_name | quote_pg }} ADD CONSTRAINT {{ ("fk_" ~ child.table_name ~ "_parent") | truncate_pg }} FOREIGN KEY ({{ child.parent_fk_column }}) REFERENCES {{ child.parent_schema }}.{{ child.parent_table | quote_pg }}(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE {{ child.schema_name }}.{{ child.table_name | quote_pg }} ADD CONSTRAINT {{ ("fk_" ~ child.table_name ~ "_parent") | truncate_pg }} FOREIGN KEY ({{ child.parent_fk_column }}) REFERENCES {{ child.parent_schema }}.{{ child.parent_table | quote_pg }}(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX {{ ("idx_" ~ child.table_name ~ "_parent") | truncate_pg }} ON {{ child.schema_name }}.{{ child.table_name | quote_pg }}({{ child.parent_fk_column }});{% if child.media_reference and not is_tenant_scoped %}
+CREATE INDEX IF NOT EXISTS {{ ("idx_" ~ child.table_name ~ "_parent") | truncate_pg }} ON {{ child.schema_name }}.{{ child.table_name | quote_pg }}({{ child.parent_fk_column }});{% if child.media_reference and not is_tenant_scoped %}
 
 -- Media overwrite-in-place (issue #701), GLOBAL parent (no RLS migration):
 -- collapse pre-#701 duplicates to the newest row per parent (`id DESC`, the
