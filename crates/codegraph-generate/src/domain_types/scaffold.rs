@@ -275,7 +275,8 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
                     if prop.effective_kind() == Some(RefClassificationKind::StructuredWrapper)
                         || prop.effective_kind() == Some(RefClassificationKind::PrimitiveWrapper)
                     {
-                        let mut ty = prop.rust_field_type.as_str();
+                        let ty_owned = prop.rust_field_type();
+                        let mut ty = ty_owned.as_str();
                         if let Some(s) = ty.strip_prefix("Vec<").and_then(|s| s.strip_suffix('>')) {
                             ty = s;
                         }

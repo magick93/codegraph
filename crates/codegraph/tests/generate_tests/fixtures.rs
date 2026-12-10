@@ -63,10 +63,7 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
             minimum: None,
             maximum: None,
             pg_column_name: "given_name".to_string(),
-            pg_column_type: "TEXT".to_string(),
             rust_field_name: "given_name".to_string(),
-            rust_field_type: "String".to_string(),
-            sea_orm_type: "Text".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: Some("primitive_wrapper".to_string()),
@@ -78,7 +75,9 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT", "String",
+            ),
             stores_key: false,
         },
         PropertyNode {
@@ -98,10 +97,7 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
             minimum: None,
             maximum: None,
             pg_column_name: "family_name".to_string(),
-            pg_column_type: "TEXT".to_string(),
             rust_field_name: "family_name".to_string(),
-            rust_field_type: "String".to_string(),
-            sea_orm_type: "Text".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: Some("primitive_wrapper".to_string()),
@@ -113,7 +109,9 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT", "String",
+            ),
             stores_key: false,
         },
     ]
@@ -208,10 +206,7 @@ pub(crate) fn prop(
         minimum: None,
         maximum: None,
         pg_column_name: name.to_string(),
-        pg_column_type: pg_type.to_string(),
         rust_field_name: name.to_string(),
-        rust_field_type: rust_type.to_string(),
-        sea_orm_type: "Text".to_string(),
         render_strategy: classification.unwrap_or("direct_column").to_string(),
         ref_target: ref_target.map(|s| s.to_string()),
         classification: classification.map(|s| s.to_string()),
@@ -223,7 +218,7 @@ pub(crate) fn prop(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, rust_type),
         stores_key: false,
     }
 }
@@ -260,10 +255,7 @@ pub(crate) fn prop_split(
         minimum: None,
         maximum: None,
         pg_column_name: pg_column_name.to_string(),
-        pg_column_type: pg_type.to_string(),
         rust_field_name: rust_field_name.to_string(),
-        rust_field_type: rust_type.to_string(),
-        sea_orm_type: "Text".to_string(),
         render_strategy: "direct_column".to_string(),
         ref_target: ref_target.map(|s| s.to_string()),
         classification: None,
@@ -275,7 +267,7 @@ pub(crate) fn prop_split(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, rust_type),
         stores_key: false,
     }
 }

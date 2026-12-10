@@ -412,6 +412,55 @@ impl TypeExpr {
         }
     }
 
+    /// Read a neutral type back from a legacy (Postgres column type, Rust
+    /// field type) spelling — the inverse of the realisations.
+    ///
+    /// For hand-built and synthetic properties only (fixtures, generator
+    /// scaffolding) that historically spelled a property by its Postgres and
+    /// Rust strings (issue #1010, M3a). Ingest never uses it: every ingest
+    /// path builds its `TypeExpr` from neutral inputs. An empty column type
+    /// reads as a reference to the Rust type (the stored spelling of a
+    /// reference without an owning column); a JSONB column of a named Rust
+    /// type reads as a structured wrapper of that record type.
+    pub fn from_legacy_spelling(pg: &str, rust: &str) -> Option<TypeExpr> {
+        let target = rust
+            .strip_prefix("Vec<")
+            .and_then(|r| r.strip_suffix('>'))
+            .unwrap_or(rust);
+        if pg.trim().is_empty() {
+            // A bare Rust scalar spelling (test literals often give only
+            // the Rust type) names a scalar, not a reference.
+            if let Some(scalar_pg) = rust_scalar_pg(target) {
+                let pg = if target.len() == rust.len() {
+                    scalar_pg.to_string()
+                } else {
+                    format!("{scalar_pg}[]")
+                };
+                return Self::from_legacy_spelling(&pg, rust);
+            }
+            return (!target.is_empty()).then(|| TypeExpr::Ref {
+                target: target.to_string(),
+                kind: None,
+                args: vec![],
+            });
+        }
+        // A bare `NUMERIC` is the default decimal.
+        let pg = if pg.trim().eq_ignore_ascii_case("NUMERIC") {
+            "NUMERIC(19,4)"
+        } else {
+            pg
+        };
+        let pg_type = PgType::from_pg_str(pg)?;
+        if pg_type == PgType::Jsonb && rust != "serde_json::Value" && !rust.is_empty() {
+            return Some(TypeExpr::Ref {
+                target: target.to_string(),
+                kind: Some(RefClassificationKind::StructuredWrapper),
+                args: vec![],
+            });
+        }
+        TypeExpr::from_configured_pg(&pg_type)
+    }
+
     /// Lower to the Postgres column type. Nullability is column-level
     /// metadata (never part of the column type), so `Optional` is
     /// type-preserving here.
@@ -667,4 +716,24 @@ impl TypeExpr {
             other => pg_inverse(other).map(TypeExpr::Scalar),
         }
     }
+}
+
+/// The Postgres spelling of a bare Rust scalar type, for
+/// [`TypeExpr::from_legacy_spelling`].
+fn rust_scalar_pg(rust: &str) -> Option<&'static str> {
+    Some(match rust {
+        "String" => "TEXT",
+        "i16" => "SMALLINT",
+        "i32" => "INTEGER",
+        "i64" => "BIGINT",
+        "f32" => "REAL",
+        "f64" => "DOUBLE PRECISION",
+        "bool" => "BOOLEAN",
+        "Uuid" | "uuid::Uuid" => "UUID",
+        "NaiveDate" | "chrono::NaiveDate" => "DATE",
+        "DateTime<Utc>" | "chrono::DateTime<chrono::Utc>" => "TIMESTAMPTZ",
+        "Decimal" | "rust_decimal::Decimal" => "NUMERIC(19,4)",
+        "serde_json::Value" => "JSONB",
+        _ => return None,
+    })
 }

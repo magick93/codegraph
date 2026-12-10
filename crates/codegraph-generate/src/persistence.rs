@@ -296,7 +296,7 @@ fn wrapper_column(
     let base_type = if is_structured {
         "serde_json::Value".into()
     } else {
-        prop.rust_field_type.clone()
+        prop.rust_field_type().clone()
     };
     let rust_type = if is_nullable {
         format!("Option<{base_type}>")
@@ -304,7 +304,7 @@ fn wrapper_column(
         base_type
     };
     let pg_cast = if prop.effective_kind() == Some(RefClassificationKind::RangeWrapper) {
-        pg_cast_for_type(&prop.pg_column_type)
+        pg_cast_for_type(&prop.pg_column_type())
     } else {
         None
     };
@@ -314,7 +314,7 @@ fn wrapper_column(
         field_name: field_def.rust_field_name,
         column_name: field_def.column_name,
         rust_type,
-        pg_type: prop.pg_column_type.clone(),
+        pg_type: prop.pg_column_type().clone(),
         is_primary_key: false,
         is_nullable,
         is_jsonb: is_structured,
@@ -368,7 +368,7 @@ fn entity_ref_column(
         is_range: false,
         pg_cast: None,
         role: PersistenceColumnRole::ForeignKey {
-            ref_entity: prop.rust_field_type.clone(),
+            ref_entity: prop.rust_field_type().clone(),
         },
     }
 }

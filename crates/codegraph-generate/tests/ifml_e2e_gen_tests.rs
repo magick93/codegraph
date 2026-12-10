@@ -105,10 +105,7 @@ fn property(name: &str, rust_type: &str) -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: name.to_string(),
-        pg_column_type: "TEXT".to_string(),
         rust_field_name: name.to_string(),
-        rust_field_type: rust_type.to_string(),
-        sea_orm_type: "String".to_string(),
         render_strategy: "scalar".to_string(),
         ref_target: None,
         classification: None,
@@ -120,9 +117,23 @@ fn property(name: &str, rust_type: &str) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: scalar_type(rust_type),
         stores_key: false,
     }
+}
+
+/// The neutral type a Rust scalar spelling names (`Option<..>` and spacing
+/// ignored); anything else is plain text, as the JSON path stores it.
+fn scalar_type(rust_type: &str) -> Option<codegraph_type_contracts::TypeExpr> {
+    use codegraph_type_contracts::TypeExpr;
+    let bare: String = rust_type.chars().filter(|c| !c.is_whitespace()).collect();
+    let bare = bare
+        .strip_prefix("Option<")
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(&bare);
+    TypeExpr::from_legacy_spelling("", bare)
+        .filter(|t| !matches!(t, TypeExpr::Ref { .. }))
+        .or_else(|| TypeExpr::from_legacy_spelling("TEXT", "String"))
 }
 
 async fn ingest_customer_schema(db: &MockEngine) {
@@ -1459,10 +1470,12 @@ async fn ingest_status_codelist(db: &MockEngine) {
             name: "status".into(),
             rust_field_name: "status".into(),
             pg_column_name: "status".into(),
-            pg_column_type: "TEXT".into(),
-            rust_field_type: "RequestStatusKind".into(),
             ref_target: Some("sales/RequestStatusKind.json".into()),
             is_required: true,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT",
+                "RequestStatusKind",
+            ),
             ..property("status", "String")
         },
     )
@@ -1526,11 +1539,12 @@ async fn fixture_bodies_are_type_valid_for_uuid_date_and_codelist_fields() {
                 name: "externalRef".into(),
                 rust_field_name: "externalRef".into(),
                 pg_column_name: "external_ref".into(),
-                pg_column_type: "UUID".into(),
-                rust_field_type: "Uuid".into(),
                 format: Some("uuid".into()),
                 is_required: false,
                 is_nullable: true,
+                logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                    "UUID", "Uuid",
+                ),
                 ..property("externalRef", "Uuid")
             },
         )
@@ -1544,10 +1558,12 @@ async fn fixture_bodies_are_type_valid_for_uuid_date_and_codelist_fields() {
                 name: "dueDate".into(),
                 rust_field_name: "dueDate".into(),
                 pg_column_name: "due_date".into(),
-                pg_column_type: "DATE".into(),
-                rust_field_type: "NaiveDate".into(),
                 is_required: false,
                 is_nullable: true,
+                logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                    "DATE",
+                    "NaiveDate",
+                ),
                 ..property("dueDate", "NaiveDate")
             },
         )

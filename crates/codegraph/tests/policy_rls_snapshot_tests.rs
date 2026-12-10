@@ -36,10 +36,7 @@ fn property(name: &str, pg_type: &str) -> codegraph_core::types::PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: name.to_string(),
-        pg_column_type: pg_type.to_string(),
         rust_field_name: name.to_string(),
-        rust_field_type: "String".to_string(),
-        sea_orm_type: "String".to_string(),
         render_strategy: "flat".to_string(),
         ref_target: None,
         classification: None,
@@ -51,7 +48,7 @@ fn property(name: &str, pg_type: &str) -> codegraph_core::types::PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, "String"),
         stores_key: false,
     }
 }

@@ -255,7 +255,7 @@ async fn resolve_include_segments(
                             Some(RefClassificationKind::StructuredWrapper) => {
                                 "serde_json::Value".to_string()
                             }
-                            _ => prop.rust_field_type.clone(),
+                            _ => prop.rust_field_type().clone(),
                         };
                         // The DTO field type the Response template renders:
                         // entity refs are uuid::Uuid, codelists the enum name,
@@ -272,7 +272,8 @@ async fn resolve_include_segments(
                                 Some("Uuid".to_string())
                             }
                             _ => {
-                                let raw = prop.rust_field_type.as_str();
+                                let raw_owned = prop.rust_field_type();
+                                let raw = raw_owned.as_str();
                                 let bare = raw
                                     .strip_prefix("Option<")
                                     .and_then(|r| r.strip_suffix('>'))

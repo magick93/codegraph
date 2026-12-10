@@ -753,7 +753,7 @@ pub(super) async fn structured_wrapper_value(
         let key = wire_key_for(&resolve_field(member).rust_field_name, casing);
         let value = match codelist_first_value(db, member).await {
             Some(code) => format!("'{}'", js_string(&code)),
-            None => js_value_for_type(&member.name, &member.rust_field_type),
+            None => js_value_for_type(&member.name, &member.rust_field_type()),
         };
         members.push(format!("'{key}': {value}"));
     }
@@ -1050,15 +1050,15 @@ fn primitive_fixture_value(prop: &PropertyNode) -> String {
     if let Some(sample) = format_sample(prop.format.as_deref()) {
         return sample.to_string();
     }
-    if let Some(sample) = name_sample(&prop.rust_field_name, &prop.rust_field_type) {
+    if let Some(sample) = name_sample(&prop.rust_field_name, &prop.rust_field_type()) {
         return sample;
     }
     if let Some(sample) = pattern_sample(prop.pattern.as_deref()) {
         return sample.to_string();
     }
-    let mut sample = sample_for_column(&prop.rust_field_name, &prop.rust_field_type);
+    let mut sample = sample_for_column(&prop.rust_field_name, &prop.rust_field_type());
     if sample == format!("'Test {}'", prop.rust_field_name)
-        && prop.pg_column_type.to_uppercase().starts_with("NUMERIC")
+        && prop.pg_column_type().to_uppercase().starts_with("NUMERIC")
     {
         // A DECIMAL column takes a numeric literal, not prose.
         sample = "'4200'".to_string();
@@ -1370,7 +1370,9 @@ mod typed_fixture_tests {
             is_nullable: !required,
             is_id: false,
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT", "String",
+            ),
             stores_key: false,
             is_array: false,
             min_items: None,
@@ -1381,10 +1383,7 @@ mod typed_fixture_tests {
             minimum: None,
             maximum: None,
             pg_column_name: codegraph_naming::to_snake_case(name),
-            pg_column_type: "TEXT".into(),
             rust_field_name: codegraph_naming::to_snake_case(name),
-            rust_field_type: "String".into(),
-            sea_orm_type: "String".into(),
             render_strategy: "scalar".into(),
             ref_target: None,
             classification: None,

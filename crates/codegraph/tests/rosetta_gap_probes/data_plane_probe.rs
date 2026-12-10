@@ -189,9 +189,9 @@ async fn data_entity_round_trips_through_graph() {
     assert_eq!(id.format.as_deref(), Some("uuid"));
     assert!(id.is_required && !id.is_nullable && !id.is_array);
     assert_eq!(id.pg_column_name, "id");
-    assert_eq!(id.pg_column_type, "UUID");
-    assert_eq!(id.rust_field_type, "uuid::Uuid");
-    assert_eq!(id.sea_orm_type, "Uuid");
+    assert_eq!(id.pg_column_type(), "UUID");
+    assert_eq!(id.rust_field_type(), "uuid::Uuid");
+    assert_eq!(id.sea_orm_type(), "Uuid");
     assert_eq!(
         id.classification_kind,
         Some(RefClassificationKind::PrimitiveWrapper)
@@ -201,46 +201,46 @@ async fn data_entity_round_trips_through_graph() {
     assert_eq!(title.prop_type, "string");
     assert_eq!(title.format, None);
     assert!(title.is_required && !title.is_nullable);
-    assert_eq!(title.pg_column_type, "TEXT");
-    assert_eq!(title.rust_field_type, "String");
-    assert_eq!(title.sea_orm_type, "Text");
+    assert_eq!(title.pg_column_type(), "TEXT");
+    assert_eq!(title.rust_field_type(), "String");
+    assert_eq!(title.sea_orm_type(), "Text");
 
     let quantity = &props["quantity"];
     assert_eq!(quantity.prop_type, "integer");
     assert!(!quantity.is_required && quantity.is_nullable);
-    assert_eq!(quantity.pg_column_type, "BIGINT");
-    assert_eq!(quantity.rust_field_type, "i64");
-    assert_eq!(quantity.sea_orm_type, "BigInteger");
+    assert_eq!(quantity.pg_column_type(), "BIGINT");
+    assert_eq!(quantity.rust_field_type(), "i64");
+    assert_eq!(quantity.sea_orm_type(), "BigInteger");
 
     let price = &props["price"];
     assert_eq!(price.prop_type, "number");
     assert_eq!(price.format.as_deref(), Some("double"));
-    assert_eq!(price.pg_column_type, "DOUBLE PRECISION");
-    assert_eq!(price.rust_field_type, "f64");
-    assert_eq!(price.sea_orm_type, "Double");
+    assert_eq!(price.pg_column_type(), "DOUBLE PRECISION");
+    assert_eq!(price.rust_field_type(), "f64");
+    assert_eq!(price.sea_orm_type(), "Double");
 
     let active = &props["active"];
     assert_eq!(active.prop_type, "boolean");
-    assert_eq!(active.pg_column_type, "BOOLEAN");
-    assert_eq!(active.rust_field_type, "bool");
-    assert_eq!(active.sea_orm_type, "Boolean");
+    assert_eq!(active.pg_column_type(), "BOOLEAN");
+    assert_eq!(active.rust_field_type(), "bool");
+    assert_eq!(active.sea_orm_type(), "Boolean");
 
     let due_date = &props["due_date"];
     assert_eq!(due_date.prop_type, "string");
     assert_eq!(due_date.format.as_deref(), Some("date"));
-    assert_eq!(due_date.pg_column_type, "DATE");
-    assert_eq!(due_date.rust_field_type, "chrono::NaiveDate");
-    assert_eq!(due_date.sea_orm_type, "Date");
+    assert_eq!(due_date.pg_column_type(), "DATE");
+    assert_eq!(due_date.rust_field_type(), "chrono::NaiveDate");
+    assert_eq!(due_date.sea_orm_type(), "Date");
 
     let completed_at = &props["completed_at"];
     assert_eq!(completed_at.prop_type, "string");
     assert_eq!(completed_at.format.as_deref(), Some("date-time"));
-    assert_eq!(completed_at.pg_column_type, "TIMESTAMPTZ");
+    assert_eq!(completed_at.pg_column_type(), "TIMESTAMPTZ");
     assert_eq!(
-        completed_at.rust_field_type,
+        completed_at.rust_field_type(),
         "chrono::DateTime<chrono::Utc>"
     );
-    assert_eq!(completed_at.sea_orm_type, "TimestampWithTimeZone");
+    assert_eq!(completed_at.sea_orm_type(), "TimestampWithTimeZone");
 
     // refers → CustomerType: the $ref property carries the ref path on
     // ref_target and an EntityReference classification. The raw prop_type
@@ -255,15 +255,15 @@ async fn data_entity_round_trips_through_graph() {
         customer.classification_kind,
         Some(RefClassificationKind::EntityReference)
     );
-    assert_eq!(customer.rust_field_type, "CustomerType");
-    assert_eq!(customer.pg_column_type, "");
+    assert_eq!(customer.rust_field_type(), "CustomerType");
+    assert_eq!(customer.pg_column_type(), "");
 
     // tags: array of primitive → TEXT[] + Vec<String>, no ref.
     let tags = &props["tags"];
     assert_eq!(tags.prop_type, "array");
     assert!(tags.is_array);
-    assert_eq!(tags.pg_column_type, "TEXT[]");
-    assert_eq!(tags.rust_field_type, "Vec<String>");
+    assert_eq!(tags.pg_column_type(), "TEXT[]");
+    assert_eq!(tags.rust_field_type(), "Vec<String>");
     assert_eq!(tags.ref_target, None);
 
     // status: scalar $ref to a codelist → CodelistReference (pinned fully
@@ -279,7 +279,7 @@ async fn data_entity_round_trips_through_graph() {
         detail.classification_kind,
         Some(RefClassificationKind::ValueObject)
     );
-    assert_eq!(detail.rust_field_type, "OrderDetailType");
+    assert_eq!(detail.rust_field_type(), "OrderDetailType");
 
     // The VO schema itself round-trips as a non-entity SchemaNode.
     let vo = q
@@ -452,9 +452,9 @@ async fn codelist_round_trips() {
         status.ref_target.as_deref(),
         Some("codelist/OrderStatus.json#")
     );
-    assert_eq!(status.pg_column_type, "TEXT");
-    assert_eq!(status.rust_field_type, "String");
-    assert_eq!(status.sea_orm_type, "Text");
+    assert_eq!(status.pg_column_type(), "TEXT");
+    assert_eq!(status.rust_field_type(), "String");
+    assert_eq!(status.sea_orm_type(), "Text");
     assert_eq!(status.render_strategy, "codelist");
 
     // SURPRISE (recorded in findings): get_codelist_for_property walks a

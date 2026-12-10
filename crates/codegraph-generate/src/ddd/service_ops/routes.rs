@@ -427,7 +427,7 @@ pub async fn routes_for_entity(
                 } else {
                     p.rust_field_name.clone()
                 },
-                uuid: p.rust_field_type.contains("Uuid"),
+                uuid: p.rust_field_type().contains("Uuid"),
             })
     });
     let mox_ops = if any_body {

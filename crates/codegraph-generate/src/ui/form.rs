@@ -32,7 +32,7 @@ pub fn ui_field_from_property(
     open_end: bool,
 ) -> UiField {
     let resolved = resolve_field(prop);
-    let ts_type = rust_type_to_ts(&prop.rust_field_type, is_entity_ref);
+    let ts_type = rust_type_to_ts(&prop.rust_field_type(), is_entity_ref);
     let input_type = classify_input_type(prop, is_entity_ref, is_codelist);
 
     // Strip the Rust `r#` prefix — it is only needed for Rust identifiers,
@@ -100,7 +100,7 @@ pub fn classify_input_type(prop: &PropertyNode, is_entity_ref: bool, is_codelist
         return "text".to_string();
     }
     // Range types: TSTZRANGE, DATERANGE, INT4RANGE, INT8RANGE
-    if prop.pg_column_type.contains("RANGE") {
+    if prop.pg_column_type().contains("RANGE") {
         return "date-range".to_string();
     }
     // Array types (non-codelist)
@@ -109,14 +109,14 @@ pub fn classify_input_type(prop: &PropertyNode, is_entity_ref: bool, is_codelist
     }
     match prop.effective_kind() {
         Some(RefClassificationKind::InlineEnum) => "select".to_string(),
-        _ => match prop.rust_field_type.as_str() {
+        _ => match prop.rust_field_type().as_str() {
             "bool" => "checkbox".to_string(),
             t if t.contains("NaiveDate") => "date".to_string(),
             t if t.contains("DateTime") => "datetime-local".to_string(),
             "i16" | "i32" | "i64" | "f32" | "f64" | "u32" | "u64" => "number".to_string(),
             t if t.contains("Decimal") => "number".to_string(),
-            _ if prop.pg_column_type.contains("geometry")
-                || prop.pg_column_type.contains("GEOMETRY") =>
+            _ if prop.pg_column_type().contains("geometry")
+                || prop.pg_column_type().contains("GEOMETRY") =>
             {
                 "geometry".to_string()
             }

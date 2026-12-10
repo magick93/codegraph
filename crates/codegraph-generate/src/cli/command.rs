@@ -112,7 +112,7 @@ impl EntityGenerator for CliCommandGenerator {
             .filter(|p| p.render_strategy == "direct_column")
             .map(|p| CliFieldInfo {
                 name: p.rust_field_name.clone(),
-                rust_type: p.rust_field_type.clone(),
+                rust_type: p.rust_field_type().clone(),
                 is_required: p.is_required,
                 description: p.description.clone(),
             })

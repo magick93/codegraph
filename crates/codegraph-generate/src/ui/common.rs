@@ -147,7 +147,7 @@ pub async fn collect_ui_fields(
                     is_range: false,
                     codelist_values: vec![],
                     description: prop.description.clone().unwrap_or_default(),
-                    pg_type: prop.pg_column_type.clone(),
+                    pg_type: prop.pg_column_type().clone(),
                     open_end: false,
                     ref_api_path: None,
                     structured_sub_fields: sub_fields,
@@ -265,7 +265,7 @@ pub async fn collect_ui_fields(
                 false, // is_codelist
                 &[],   // codelist_values
                 immutable_fields,
-                &prop.pg_column_type,
+                &prop.pg_column_type(),
                 false, // is_range
                 false, // open_end
             );
@@ -284,7 +284,7 @@ pub async fn collect_ui_fields(
         let codelist_values = resolve_codelist_values(db, prop, is_codelist).await;
 
         // Determine pg_type, is_range, open_end from PropertyNode and composite range
-        let pg_type = prop.pg_column_type.clone();
+        let pg_type = prop.pg_column_type().clone();
         let is_range = pg_type.contains("RANGE");
         let open_end = if is_range {
             composite_range

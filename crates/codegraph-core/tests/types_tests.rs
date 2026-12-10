@@ -58,10 +58,7 @@ fn property_node_serde_round_trip() {
         minimum: None,
         maximum: None,
         pg_column_name: "given_name".into(),
-        pg_column_type: "TEXT".into(),
         rust_field_name: "given_name".into(),
-        rust_field_type: "String".into(),
-        sea_orm_type: "String".into(),
         render_strategy: "flat".into(),
         ref_target: None,
         classification: None,
@@ -73,7 +70,7 @@ fn property_node_serde_round_trip() {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
     };
     let json = serde_json::to_string(&prop).unwrap();

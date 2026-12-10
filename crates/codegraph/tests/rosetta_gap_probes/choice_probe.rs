@@ -355,9 +355,9 @@ async fn entity_with_oneof_branches_loses_branches() {
         value.prop_type, "object",
         "oneOf carries no type; defaulted"
     );
-    assert_eq!(value.pg_column_type, "JSONB");
-    assert_eq!(value.rust_field_type, "serde_json::Value");
-    assert_eq!(value.sea_orm_type, "JsonBinary");
+    assert_eq!(value.pg_column_type(), "JSONB");
+    assert_eq!(value.rust_field_type(), "serde_json::Value");
+    assert_eq!(value.sea_orm_type(), "JsonBinary");
     assert_eq!(value.render_strategy, "value_object");
     assert!(
         value.ref_target.is_none(),
@@ -438,8 +438,8 @@ async fn anyof_flag_only() {
         .iter()
         .find(|p| p.name == "payload")
         .expect("payload property");
-    assert_eq!(payload.pg_column_type, "JSONB");
-    assert_eq!(payload.rust_field_type, "serde_json::Value");
+    assert_eq!(payload.pg_column_type(), "JSONB");
+    assert_eq!(payload.rust_field_type(), "serde_json::Value");
     assert!(
         !props.iter().any(|p| p.name == "kind" || p.name == "detail"),
         "anyOf branch fields leaked into properties"

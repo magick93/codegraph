@@ -1402,10 +1402,7 @@ pub(super) fn feature_property(
         minimum: feature.constraints.minimum.map(rust_decimal::Decimal::from),
         maximum: feature.constraints.maximum.map(rust_decimal::Decimal::from),
         pg_column_name,
-        pg_column_type: pg_type,
         rust_field_name,
-        rust_field_type: rust_type,
-        sea_orm_type: sea_base,
         render_strategy,
         ref_target,
         classification: None,
@@ -1430,7 +1427,8 @@ pub fn unordered_set_element_refusal(prop: &PropertyNode, class: &str) -> Option
     if !prop.collection.is_set() {
         return None;
     }
-    let element = prop.pg_column_type.trim_end_matches("[]");
+    let pg = prop.pg_column_type();
+    let element = pg.trim_end_matches("[]");
     let element_type = match element {
         "REAL" => "float",
         "DOUBLE PRECISION" => "double",

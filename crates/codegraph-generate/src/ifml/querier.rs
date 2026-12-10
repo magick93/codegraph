@@ -292,7 +292,7 @@ impl<'a> IfmlGraphQuerier<'a> {
         let props = self.db.get_properties(&title).await?;
         let props_by_name: HashMap<String, String> = props
             .iter()
-            .map(|p| (p.name.clone(), p.rust_field_type.clone()))
+            .map(|p| (p.name.clone(), p.rust_field_type().clone()))
             .collect();
         // Typed form specs declare fields outside `fields`; fall back to the
         // spec's field names so fixtures and payload typing resolve too.

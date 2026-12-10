@@ -57,7 +57,7 @@ pub async fn resolve_filter_fields(
         if prop.is_array {
             continue;
         }
-        if prop.rust_field_type.starts_with("Vec<") {
+        if prop.rust_field_type().starts_with("Vec<") {
             continue;
         }
 
@@ -78,7 +78,7 @@ pub async fn resolve_filter_fields(
             fields.push(FilterFieldInfo {
                 field_name: field_def.rust_field_name,
                 pg_column_name: field_def.column_name,
-                rust_type: prop.rust_field_type.clone(),
+                rust_type: prop.rust_field_type().clone(),
                 is_nullable: !prop.is_required,
             });
         }
@@ -235,7 +235,7 @@ pub async fn resolve_nested_filter_fields(
             if EXCLUDED_COLUMNS.contains(&cprop_def.rust_field_name.as_str()) {
                 continue;
             }
-            if cprop.is_array || cprop.rust_field_type.starts_with("Vec<") {
+            if cprop.is_array || cprop.rust_field_type().starts_with("Vec<") {
                 continue;
             }
 
@@ -275,7 +275,7 @@ pub async fn resolve_nested_filter_fields(
                         if EXCLUDED_COLUMNS.contains(&gprop_def.rust_field_name.as_str()) {
                             continue;
                         }
-                        if gprop.is_array || gprop.rust_field_type.starts_with("Vec<") {
+                        if gprop.is_array || gprop.rust_field_type().starts_with("Vec<") {
                             continue;
                         }
                         if !is_auto_filterable(&gprop) {
@@ -293,7 +293,7 @@ pub async fn resolve_nested_filter_fields(
                             sql_table_name: gc_table_name.clone(),
                             parent_fk_column: gc_fk.clone(),
                             pg_column_name: gprop_def.column_name,
-                            rust_type: gprop.rust_field_type.clone(),
+                            rust_type: gprop.rust_field_type().clone(),
                             is_nullable: !gprop.is_required,
                             intermediate_join: Some(IntermediateJoin {
                                 sql_schema: schema_name.to_string(),
@@ -317,7 +317,7 @@ pub async fn resolve_nested_filter_fields(
                 sql_table_name: child_table_name.clone(),
                 parent_fk_column: child_fk.clone(),
                 pg_column_name: cprop_def.column_name,
-                rust_type: cprop.rust_field_type.clone(),
+                rust_type: cprop.rust_field_type().clone(),
                 is_nullable: !cprop.is_required,
                 intermediate_join: None,
             });

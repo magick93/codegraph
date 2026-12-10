@@ -219,10 +219,7 @@ async fn handler_filter_keys_use_stripped_codelist_names() {
         minimum: None,
         maximum: None,
         pg_column_name: "assignment_reason_code".to_string(),
-        pg_column_type: "TEXT".to_string(),
         rust_field_name: "assignment_reason".to_string(),
-        rust_field_type: "AssignmentReasonCodeList".to_string(),
-        sea_orm_type: "Text".to_string(),
         render_strategy: "codelist_reference".to_string(),
         ref_target: None,
         classification: Some("codelist_reference".to_string()),
@@ -236,7 +233,10 @@ async fn handler_filter_keys_use_stripped_codelist_names() {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "TEXT",
+            "AssignmentReasonCodeList",
+        ),
         stores_key: false,
     };
 
@@ -340,10 +340,7 @@ async fn dot_include_list_handler_wires_batch_and_merge() {
             minimum: None,
             maximum: None,
             pg_column_name: String::new(),
-            pg_column_type: "UUID".to_string(),
             rust_field_name: String::new(),
-            rust_field_type: "Uuid".to_string(),
-            sea_orm_type: "Uuid".to_string(),
             render_strategy: "entity_reference".to_string(),
             ref_target: None,
             classification: None,
@@ -355,7 +352,7 @@ async fn dot_include_list_handler_wires_batch_and_merge() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
             stores_key: false,
         }
     }
@@ -366,14 +363,12 @@ async fn dot_include_list_handler_wires_batch_and_merge() {
             name: name.to_string(),
             rust_field_name: name.to_string(),
             pg_column_name: name.to_string(),
-            pg_column_type: "UUID".to_string(),
-            rust_field_type: "Uuid".to_string(),
-            sea_orm_type: "Uuid".to_string(),
             ref_target: Some(target.to_string()),
             classification_kind: Some(
                 codegraph_type_contracts::RefClassificationKind::EntityReference,
             ),
             render_strategy: "entity_reference".to_string(),
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
             ..prop_defaults()
         }
     }
@@ -585,10 +580,7 @@ async fn person_include_hydrates_target_child_tables() {
             minimum: None,
             maximum: None,
             pg_column_name: String::new(),
-            pg_column_type: "UUID".to_string(),
             rust_field_name: String::new(),
-            rust_field_type: "Uuid".to_string(),
-            sea_orm_type: "Uuid".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: None,
@@ -600,7 +592,7 @@ async fn person_include_hydrates_target_child_tables() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
             stores_key: false,
         }
     }
@@ -785,10 +777,7 @@ async fn person_include_hydrates_scoped_child_tables() {
             minimum: None,
             maximum: None,
             pg_column_name: String::new(),
-            pg_column_type: "UUID".to_string(),
             rust_field_name: String::new(),
-            rust_field_type: "Uuid".to_string(),
-            sea_orm_type: "Uuid".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: None,
@@ -800,7 +789,7 @@ async fn person_include_hydrates_scoped_child_tables() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
             stores_key: false,
         }
     }
@@ -809,7 +798,10 @@ async fn person_include_hydrates_scoped_child_tables() {
         PropertyNode {
             is_id: false,
             prop_type: "object".to_string(),
-            rust_field_type: "String".to_string(),
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                &(prop_defaults()).pg_column_type(),
+                "String",
+            ),
             ..prop_defaults()
         }
         .with_overrides(|p| {

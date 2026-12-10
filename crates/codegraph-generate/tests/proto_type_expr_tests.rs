@@ -30,10 +30,7 @@ fn prop(
         minimum: None,
         maximum: None,
         pg_column_name: "salary".to_string(),
-        pg_column_type: String::new(),
         rust_field_name: "salary".to_string(),
-        rust_field_type: rust_field_type.to_string(),
-        sea_orm_type: String::new(),
         render_strategy: String::new(),
         ref_target: ref_target.map(str::to_string),
         classification: None,
@@ -45,7 +42,7 @@ fn prop(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("", rust_field_type),
         stores_key: false,
     }
 }
@@ -99,14 +96,14 @@ fn grpc_message_from_type_expr_matches_string_path() {
 
     // Expr-fed field resolves through the expr, not the (empty) frozen strings.
     let mut expr_fed = named("amount");
-    expr_fed.rust_field_type = String::new();
+    expr_fed.logical_type = None;
     expr_fed.type_expr = Some(primitive("decimal"));
     let field = proto_type_from_field(&expr_fed, &db, "Candidate");
     assert_eq!(field.proto_type, "string");
     assert_eq!(field.rust_type, "String");
 
     let mut expr_fed = named("count");
-    expr_fed.rust_field_type = String::new();
+    expr_fed.logical_type = None;
     expr_fed.type_expr = Some(primitive("int64"));
     assert_eq!(
         proto_type_from_field(&expr_fed, &db, "Candidate").proto_type,

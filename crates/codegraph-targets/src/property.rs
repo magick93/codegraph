@@ -21,9 +21,9 @@ pub struct PropertySpelling {
 
 /// Realise a property's stored spelling.
 ///
-/// Returns `None` for a type this layer does not realise yet (records, and
-/// references of a kind with a configured projection such as a structured
-/// wrapper); the ingest path's own spelling stands for those.
+/// Returns `None` for a type this layer does not realise (free-form
+/// records, parameterised references, and reference kinds no ingest path
+/// produces); the ingest path's own spelling stands for those.
 ///
 /// A reference that stores a key column on its owner (`stores_key`) is a
 /// `UUID` column under an `_id`-suffixed name. Any other reference — a
@@ -46,11 +46,25 @@ pub fn realise(name: &NameTokens, ty: &TypeExpr, stores_key: bool) -> Option<Pro
 fn types(ty: &TypeExpr, stores_key: bool) -> Option<(String, String, String)> {
     let (element, _) = crate::element(ty);
     match element {
-        TypeExpr::Scalar(_) | TypeExpr::Range(_) | TypeExpr::Codelist { .. } => Some((
-            Postgres.column_ddl(ty).ok()?,
-            Rust.field_type(ty).ok()?,
-            SeaOrm.map_type(ty).ok()?,
-        )),
+        TypeExpr::Scalar(_) | TypeExpr::Range(_) | TypeExpr::Codelist { .. } => {
+            match (
+                Postgres.column_ddl(ty),
+                Rust.field_type(ty),
+                SeaOrm.map_type(ty),
+            ) {
+                (Ok(pg), Ok(rust), Ok(sea)) => Some((pg, rust, sea)),
+                // A list of a scalar Postgres has no array column type for
+                // (e.g. `REAL[]`): the element's spelling with `[]` /
+                // `Vec<..>`, and the element's SeaORM type, as every ingest
+                // path spelled it.
+                _ if matches!(ty, TypeExpr::List(_)) => Some((
+                    format!("{}[]", Postgres.column_ddl(element).ok()?),
+                    format!("Vec<{}>", Rust.field_type(element).ok()?),
+                    SeaOrm.map_type(element).ok()?,
+                )),
+                _ => None,
+            }
+        }
         TypeExpr::Ref { target, kind, args } if args.is_empty() => {
             if stores_key {
                 let uuid = PgType::Uuid;
@@ -61,6 +75,12 @@ fn types(ty: &TypeExpr, stores_key: bool) -> Option<(String, String, String)> {
                 ));
             }
             match kind {
+                // A structured wrapper is stored as a JSON document of the
+                // named record type.
+                Some(RefClassificationKind::StructuredWrapper) if !crate::element(ty).1 => {
+                    let doc = PgType::Jsonb;
+                    Some((doc.pg_ddl(), target.clone(), doc.sea_orm_type().to_owned()))
+                }
                 Some(
                     RefClassificationKind::EntityReference
                     | RefClassificationKind::ValueObject

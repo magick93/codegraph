@@ -26,10 +26,7 @@ fn base_property() -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: "gender_code".into(),
-        pg_column_type: "TEXT".into(),
         rust_field_name: "gender".into(),
-        rust_field_type: "String".into(),
-        sea_orm_type: "Text".into(),
         render_strategy: "codelist".into(),
         ref_target: Some("GenderType".into()),
         classification: None,
@@ -41,7 +38,7 @@ fn base_property() -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
     }
 }
