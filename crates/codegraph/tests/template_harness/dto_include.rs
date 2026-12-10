@@ -26,9 +26,11 @@ fn prop_split(
     ref_target: Option<&str>,
     is_array: bool,
 ) -> PropertyNode {
-    // A split spelling is a codelist whose `_code` column the Rust field
-    // drops: the property is named for the column, typed as the codelist.
-    let codelist_split = rust_field_name != pg_column_name;
+    // A split spelling is either a codelist whose `_code` column the Rust
+    // field drops (the property is named for the column, typed as the
+    // codelist) or a reference stored as its `<name>_id` key column.
+    let stores_key = pg_column_name == format!("{rust_field_name}_id");
+    let codelist_split = rust_field_name != pg_column_name && !stores_key;
     let name = if codelist_split { pg_column_name } else { name };
     let logical_type = if codelist_split {
         Some(codegraph_type_contracts::TypeExpr::Codelist {
@@ -65,7 +67,7 @@ fn prop_split(
         collection: Default::default(),
         type_expr: None,
         logical_type,
-        stores_key: false,
+        stores_key,
     }
 }
 
