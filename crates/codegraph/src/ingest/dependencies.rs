@@ -518,7 +518,9 @@ fn property_node_from_record(node: &NodeRecord) -> Result<PropertyNode> {
             .as_deref()
             .and_then(parse_classification_kind),
         type_expr: None,
-        logical_type: None,
+        logical_type: prop_str(node, "logical_type")
+            .as_deref()
+            .and_then(|json| serde_json::from_str(json).ok()),
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,

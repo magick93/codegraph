@@ -21,8 +21,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use codegraph_core::mock::MockEngine;
-use codegraph_core::traits::GraphQuerier;
+use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::PropertyNode;
+use codegraph_grafeo::GrafeoEngine;
 use codegraph_type_contracts::{RustType, TypeExpr};
 
 const FIXTURES: &str = "tests/fixtures";
@@ -100,7 +101,7 @@ fn batches(dir: &Path, ext: &str) -> Vec<Vec<PathBuf>> {
     }
 }
 
-async fn all_properties(engine: &MockEngine) -> BTreeMap<String, Vec<PropertyNode>> {
+async fn all_properties(engine: &dyn GraphQuerier) -> BTreeMap<String, Vec<PropertyNode>> {
     engine
         .list_all_properties()
         .await
@@ -226,8 +227,7 @@ impl Tally {
     }
 }
 
-async fn json_corpus(tally: &mut Tally) {
-    let engine = MockEngine::new();
+async fn ingest_json(engine: &dyn GraphIngestor) {
     let config = domain_config(Path::new(FIXTURES));
     let classifier =
         codegraph_classifier::config::parse_classifier_config(&fixture("classifier.toml")).unwrap();
@@ -237,7 +237,7 @@ async fn json_corpus(tally: &mut Tally) {
         .flat_map(|d| d.entities.iter().cloned())
         .collect();
     codegraph::ingest::async_ingest::ingest_schemas(
-        &engine,
+        engine,
         &fixture("schemas"),
         &classifier,
         &entity_names,
@@ -246,17 +246,63 @@ async fn json_corpus(tally: &mut Tally) {
     )
     .await
     .unwrap();
-    tally.check_all(
-        Source::JsonSchema,
-        "schemas",
-        &all_properties(&engine).await,
+}
+
+async fn ingest_model(
+    ingestor: &dyn GraphIngestor,
+    querier: &dyn GraphQuerier,
+    ext: &str,
+    paths: &[PathBuf],
+    config: &codegraph_config::config::DomainConfig,
+) -> Result<(), String> {
+    let suffix = &config.defaults.type_suffix;
+    let result = if ext == "mox" {
+        codegraph::ingest::mox_ingest::ingest_mox_files(ingestor, querier, paths, config, suffix)
+            .await
+            .map(|_| ())
+    } else {
+        codegraph::ingest::rosetta_ingest::ingest_rosetta_files(
+            ingestor, querier, paths, config, suffix,
+        )
+        .await
+        .map(|_| ())
+    };
+    result.map_err(|e| e.to_string())
+}
+
+/// `(schema, property) → logical_type`, for comparing two graphs.
+type LogicalTypes = BTreeMap<(String, String), Option<TypeExpr>>;
+
+fn logical_types(props: &BTreeMap<String, Vec<PropertyNode>>) -> LogicalTypes {
+    props
+        .iter()
+        .flat_map(|(schema, list)| {
+            list.iter()
+                .map(|p| ((schema.clone(), p.name.clone()), p.logical_type.clone()))
+        })
+        .collect()
+}
+
+/// M1c: the neutral type survives the Grafeo graph — what the in-memory
+/// ingest computed is exactly what the persisted graph reads back.
+async fn assert_grafeo_round_trip(label: &str, mock: &LogicalTypes, grafeo: &GrafeoEngine) {
+    let persisted = logical_types(&all_properties(grafeo).await);
+    assert_eq!(
+        mock, &persisted,
+        "{label}: logical types differ after the Grafeo round trip"
     );
 }
 
 #[tokio::test]
 async fn neutral_logical_types_lower_to_the_stored_legacy_strings() {
     let mut tally = Tally::default();
-    json_corpus(&mut tally).await;
+    let mock = MockEngine::new();
+    ingest_json(&mock).await;
+    let json_props = all_properties(&mock).await;
+    tally.check_all(Source::JsonSchema, "schemas", &json_props);
+    let grafeo = GrafeoEngine::in_memory().unwrap();
+    ingest_json(&grafeo).await;
+    assert_grafeo_round_trip("schemas", &logical_types(&json_props), &grafeo).await;
 
     let mut ingested = 0usize;
     for (corpora, ext) in [(MOX_CORPORA, "mox"), (ROSETTA_CORPORA, "rosetta")] {
@@ -264,34 +310,19 @@ async fn neutral_logical_types_lower_to_the_stored_legacy_strings() {
             let dir = fixture(corpus);
             let config = domain_config(&dir);
             for paths in batches(&dir, ext) {
-                let engine = MockEngine::new();
-                let result = if ext == "mox" {
-                    codegraph::ingest::mox_ingest::ingest_mox_files(
-                        &engine,
-                        &engine,
-                        &paths,
-                        &config,
-                        &config.defaults.type_suffix,
-                    )
-                    .await
-                    .map(|_| ())
-                } else {
-                    codegraph::ingest::rosetta_ingest::ingest_rosetta_files(
-                        &engine,
-                        &engine,
-                        &paths,
-                        &config,
-                        &config.defaults.type_suffix,
-                    )
-                    .await
-                    .map(|_| ())
-                };
-                if let Err(err) = result {
+                let mock = MockEngine::new();
+                if let Err(err) = ingest_model(&mock, &mock, ext, &paths, &config).await {
                     eprintln!("skip {paths:?}: {err}");
                     continue;
                 }
                 ingested += 1;
-                tally.check_all(Source::Model, corpus, &all_properties(&engine).await);
+                let props = all_properties(&mock).await;
+                tally.check_all(Source::Model, corpus, &props);
+                let grafeo = GrafeoEngine::in_memory().unwrap();
+                ingest_model(&grafeo, &grafeo, ext, &paths, &config)
+                    .await
+                    .unwrap();
+                assert_grafeo_round_trip(corpus, &logical_types(&props), &grafeo).await;
             }
         }
     }
@@ -316,4 +347,41 @@ async fn neutral_logical_types_lower_to_the_stored_legacy_strings() {
         tally.exact
     );
     assert!(tally.refs >= 20, "only {} reference properties", tally.refs);
+}
+
+/// M1c: reclassifying a reference after ingest (entity vs value object)
+/// keeps the reference kind inside the persisted neutral type in step.
+#[tokio::test]
+async fn reclassification_updates_the_persisted_reference_kind() {
+    use codegraph_type_contracts::RefClassificationKind;
+
+    let grafeo = GrafeoEngine::in_memory().unwrap();
+    ingest_json(&grafeo).await;
+    let props = all_properties(&grafeo).await;
+    let (schema, prop) = props
+        .iter()
+        .flat_map(|(s, list)| list.iter().map(move |p| (s, p)))
+        .find(|(_, p)| matches!(p.logical_type, Some(TypeExpr::Ref { .. })))
+        .expect("the JSON fixture corpus has a reference property");
+    // Flip to whichever reference kind the property does not have now, so
+    // the assertion below cannot pass by accident.
+    let (tag, expected) = match &prop.logical_type {
+        Some(TypeExpr::Ref {
+            kind: Some(RefClassificationKind::EntityReference),
+            ..
+        }) => ("value_object", RefClassificationKind::ValueObject),
+        _ => ("entity_reference", RefClassificationKind::EntityReference),
+    };
+    grafeo
+        .update_property_classification(schema, &prop.name, tag)
+        .await
+        .unwrap();
+    let reread = all_properties(&grafeo).await;
+    let updated = reread[schema].iter().find(|p| p.name == prop.name).unwrap();
+    match &updated.logical_type {
+        Some(TypeExpr::Ref { kind, .. }) => {
+            assert_eq!(kind, &Some(expected));
+        }
+        other => panic!("expected a reference, got {other:?}"),
+    }
 }
