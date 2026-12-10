@@ -1,0 +1,35 @@
+{
+  "id": "pkg:phero/nz.co.yestech/mssql-ddl",
+  "version": "0.1.0",
+  "abi": "codegraph-module/1",
+  "targets": [
+    "db.mssql"
+  ],
+  "views": {
+    "codegraph.types": "^1",
+    "codegraph.persistence": "^1"
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "defaultSchema": {
+        "type": "string",
+        "default": "dbo"
+      },
+      "collation": {
+        "type": "string"
+      },
+      "codelistStrategy": {
+        "enum": [
+          "check",
+          "table"
+        ],
+        "default": "check"
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputRoots": [
+    "db/mssql"
+  ]
+}

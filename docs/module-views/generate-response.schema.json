@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codegraph.yestech.group/module/1/generate-response.schema.json",
+  "title": "GenerateResponse (codegraph-module/1)",
+  "description": "DRAFT. Output of a module's `generate` export. The host applies the output policy (ADR 0001 D4) before anything is written.",
+  "type": "object",
+  "required": ["files", "diagnostics"],
+  "properties": {
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "content"],
+        "properties": {
+          "path": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$))[A-Za-z0-9._/-]+$" },
+          "content": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "code", "message"],
+        "properties": {
+          "severity": { "enum": ["error", "warning", "info"] },
+          "code": { "type": "string", "pattern": "^[A-Z][A-Z0-9]*-[0-9]{3,}$" },
+          "message": { "type": "string" },
+          "elementId": { "$ref": "types.v1.schema.json#/$defs/Id" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

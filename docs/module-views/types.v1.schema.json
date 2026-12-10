@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codegraph.yestech.group/views/types/1.schema.json",
+  "title": "codegraph.types/1",
+  "description": "DRAFT. The target-neutral logical type vocabulary and shared building blocks (ids, name tokens, codelists) used by every other view. Contains no Rust, Postgres, SeaORM or TypeScript spelling.",
+  "type": "object",
+  "required": ["view", "codelists"],
+  "properties": {
+    "view": { "const": "codegraph.types/1" },
+    "codelists": { "type": "array", "items": { "$ref": "#/$defs/Codelist" } }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Id": {
+      "description": "Stable element id, shared across all views of one run (e.g. 'entity:sales/Order', 'prop:sales/Order/total').",
+      "type": "string",
+      "pattern": "^[a-z]+:[^\\s]+$"
+    },
+    "Name": {
+      "description": "A neutral name: lower-case word tokens, plus an optional physical name pinned by the model. Casing, pluralisation, length limits, reserved words and quoting are target policy.",
+      "type": "object",
+      "required": ["tokens"],
+      "properties": {
+        "tokens": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9]+$" }, "minItems": 1 },
+        "display": { "type": "string", "description": "Human label, if the model gives one." },
+        "physicalName": { "type": "string", "description": "Exact identifier pinned by the model; a realisation must use it verbatim or report a diagnostic." }
+      },
+      "additionalProperties": false
+    },
+    "TypeExpr": {
+      "description": "Logical type. Parameters that today hide inside Postgres defaults (decimal precision/scale, string length, integer width, time zone) are explicit.",
+      "oneOf": [
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "bool" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "bits"], "properties": { "kind": { "const": "int" }, "bits": { "enum": [16, 32, 64] } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "bits"], "properties": { "kind": { "const": "float" }, "bits": { "enum": [32, 64] } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "precision", "scale"], "properties": { "kind": { "const": "decimal" }, "precision": { "type": "integer", "minimum": 1 }, "scale": { "type": "integer", "minimum": 0 } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "string" }, "maxLength": { "type": "integer", "minimum": 1 } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "uuid" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "date" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "withTimeZone"], "properties": { "kind": { "const": "timestamp" }, "withTimeZone": { "type": "boolean" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "bytes" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "document" } }, "additionalProperties": false, "description": "Opaque structured value stored whole (replaces the Postgres-specific is_jsonb flag)." },
+        { "type": "object", "required": ["kind", "codelist"], "properties": { "kind": { "const": "codelist" }, "codelist": { "$ref": "#/$defs/Id" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "target"], "properties": { "kind": { "const": "ref" }, "target": { "$ref": "#/$defs/Id" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "of"], "properties": { "kind": { "const": "list" }, "of": { "$ref": "#/$defs/TypeExpr" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "of"], "properties": { "kind": { "const": "range" }, "of": { "$ref": "#/$defs/TypeExpr" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "of"], "properties": { "kind": { "const": "optional" }, "of": { "$ref": "#/$defs/TypeExpr" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "fields"], "properties": { "kind": { "const": "record" }, "fields": { "type": "array", "items": { "type": "object", "required": ["name", "type"], "properties": { "name": { "$ref": "#/$defs/Name" }, "type": { "$ref": "#/$defs/TypeExpr" } }, "additionalProperties": false } } }, "additionalProperties": false }
+      ]
+    },
+    "Codelist": {
+      "type": "object",
+      "required": ["id", "name", "values"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "name": { "$ref": "#/$defs/Name" },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["code", "name"],
+            "properties": {
+              "code": { "type": "string" },
+              "name": { "$ref": "#/$defs/Name" },
+              "description": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

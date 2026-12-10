@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codegraph.yestech.group/module/1/descriptor.schema.json",
+  "title": "ModuleDescriptor (codegraph-module/1)",
+  "description": "DRAFT. Returned by a module's `describe` export (ADR 0001 D3).",
+  "type": "object",
+  "required": ["id", "version", "abi", "targets", "views", "outputRoots"],
+  "properties": {
+    "id": { "type": "string", "description": "Package PURL without version, e.g. pkg:phero/nz.co.yestech/mssql-ddl.", "pattern": "^pkg:phero/" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+([-+].*)?$" },
+    "abi": { "const": "codegraph-module/1" },
+    "targets": {
+      "description": "Profile target names this module provides.",
+      "type": "array", "minItems": 1,
+      "items": { "type": "string", "pattern": "^[a-z]+\\.[a-z0-9-]+$" }
+    },
+    "views": {
+      "description": "Views the module consumes, with a semver range for each. Unstable escape hatches: codegraph.graph/raw, phero.ir.<surface>/<n>.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^(codegraph\\.[a-z]+|codegraph\\.graph|phero\\.ir\\.[a-z]+)$" },
+      "additionalProperties": { "type": "string" }
+    },
+    "configSchema": { "type": "object", "description": "JSON Schema for this module's config block." },
+    "outputRoots": {
+      "description": "Relative directories under generated/ this module may write to. The host rejects any file outside them.",
+      "type": "array", "minItems": 1,
+      "items": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$))[A-Za-z0-9._/-]+$" }
+    }
+  },
+  "additionalProperties": false
+}

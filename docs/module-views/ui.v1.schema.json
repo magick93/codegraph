@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codegraph.yestech.group/views/ui/1.schema.json",
+  "title": "codegraph.ui/1",
+  "description": "DRAFT. Resolved IFML interaction model: view containers, components, events, actions, parameters, navigation and data flows, data bindings. Seeded from codegraph-core types/ifml.rs. The opaque *_json string fields there (inputs_json, outputs_json, properties_json, expr_json) become typed fields here.",
+  "type": "object",
+  "required": ["view", "containers", "flows"],
+  "properties": {
+    "view": { "const": "codegraph.ui/1" },
+    "modules": { "type": "array", "items": { "$ref": "#/$defs/InteractionModule" } },
+    "containers": { "type": "array", "items": { "$ref": "#/$defs/Container" } },
+    "actions": { "type": "array", "items": { "$ref": "#/$defs/Action" } },
+    "flows": { "type": "array", "items": { "$ref": "#/$defs/Flow" } }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Parameter": {
+      "type": "object",
+      "required": ["id", "name", "type"],
+      "properties": {
+        "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "name": { "$ref": "types.v1.schema.json#/$defs/Name" },
+        "type": { "$ref": "types.v1.schema.json#/$defs/TypeExpr" },
+        "direction": { "enum": ["in", "out"] }
+      },
+      "additionalProperties": false
+    },
+    "Expression": {
+      "description": "A guard or binding expression in phero-expr AST form. Modules translate it to the target language or report it unsupported.",
+      "type": "object",
+      "required": ["source", "ast"],
+      "properties": {
+        "source": { "type": "string" },
+        "ast": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "InteractionModule": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "name": { "$ref": "types.v1.schema.json#/$defs/Name" },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/Parameter" } },
+        "outputs": { "type": "array", "items": { "$ref": "#/$defs/Parameter" } }
+      },
+      "additionalProperties": false
+    },
+    "Container": {
+      "type": "object",
+      "required": ["id", "name", "kind", "components"],
+      "properties": {
+        "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "name": { "$ref": "types.v1.schema.json#/$defs/Name" },
+        "kind": { "enum": ["page", "xor", "modal"] },
+        "isDefault": { "type": "boolean" },
+        "isLandmark": { "type": "boolean" },
+        "parent": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "parameters": { "type": "array", "items": { "$ref": "#/$defs/Parameter" } },
+        "guard": { "$ref": "#/$defs/Expression" },
+        "roles": { "type": "array", "items": { "type": "string" } },
+        "requires": { "type": "array", "items": { "type": "string" } },
+        "components": { "type": "array", "items": { "$ref": "#/$defs/Component" } },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/Event" } }
+      },
+      "additionalProperties": false
+    },
+    "Component": {
+      "type": "object",
+      "required": ["id", "name", "kind"],
+      "properties": {
+        "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "name": { "$ref": "types.v1.schema.json#/$defs/Name" },
+        "kind": { "description": "IFML component kind (list, details, form, chart, …). Open set; modules report unknown kinds as diagnostics.", "type": "string" },
+        "mode": { "type": "string" },
+        "binding": { "$ref": "#/$defs/DataBinding" },
+        "guard": { "$ref": "#/$defs/Expression" },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/Event" } }
+      },
+      "additionalProperties": false
+    },
+    "DataBinding": {
+      "description": "Resolved binding to domain data (DataBindingResolution). Field ids point into codegraph.domain/1.",
+      "type": "object",
+      "required": ["entity", "fields"],
+      "properties": {
+        "entity": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "fields": { "type": "array", "items": { "$ref": "types.v1.schema.json#/$defs/Id" } },
+        "operation": { "$ref": "types.v1.schema.json#/$defs/Id", "description": "API operation in codegraph.api/1, when the binding is served by one." },
+        "filter": { "$ref": "#/$defs/Expression" }
+      },
+      "additionalProperties": false
+    },
+    "Event": {
+      "type": "object",
+      "required": ["id", "name", "kind"],
+      "properties": {
+        "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "name": { "$ref": "types.v1.schema.json#/$defs/Name" },
+        "kind": { "type": "string" },
+        "parameters": { "type": "array", "items": { "$ref": "#/$defs/Parameter" } },
+        "guard": { "$ref": "#/$defs/Expression" },
+        "requires": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "Action": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "name": { "$ref": "types.v1.schema.json#/$defs/Name" },
+        "operation": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "parameters": { "type": "array", "items": { "$ref": "#/$defs/Parameter" } }
+      },
+      "additionalProperties": false
+    },
+    "Flow": {
+      "type": "object",
+      "required": ["id", "kind", "event", "target"],
+      "properties": {
+        "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "kind": { "enum": ["navigation", "data"] },
+        "event": { "$ref": "types.v1.schema.json#/$defs/Id" },
+        "target": { "$ref": "types.v1.schema.json#/$defs/Id", "description": "Target container or action." },
+        "parameterBindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from", "to"],
+            "properties": { "from": { "$ref": "types.v1.schema.json#/$defs/Id" }, "to": { "$ref": "types.v1.schema.json#/$defs/Id" } },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

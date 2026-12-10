@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codegraph.yestech.group/module/1/generate-request.schema.json",
+  "title": "GenerateRequest (codegraph-module/1)",
+  "description": "DRAFT. Input to a module's `generate` export. `views` holds exactly the views the descriptor asked for.",
+  "type": "object",
+  "required": ["abi", "views", "config", "project", "outputRoot"],
+  "properties": {
+    "abi": { "const": "codegraph-module/1" },
+    "views": {
+      "type": "object",
+      "properties": {
+        "codegraph.types": { "$ref": "types.v1.schema.json" },
+        "codegraph.persistence": { "$ref": "persistence.v1.schema.json" },
+        "codegraph.ui": { "$ref": "ui.v1.schema.json" }
+      }
+    },
+    "config": { "type": "object", "description": "Validated against the descriptor's configSchema by the host before the call." },
+    "project": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "$ref": "types.v1.schema.json#/$defs/Name" },
+        "namespaces": { "type": "array", "items": { "$ref": "types.v1.schema.json#/$defs/Name" } }
+      },
+      "additionalProperties": false
+    },
+    "outputRoot": { "type": "string", "description": "Informational: where generated/ lives, relative to the project. Modules return paths relative to it." }
+  },
+  "additionalProperties": false
+}

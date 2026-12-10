@@ -74,6 +74,12 @@ and optional **feature gates** (`[features]` keys that must be true).
 Unknown/ungated generators below are registered when their name appears in
 a profile section.
 
+> **Out-of-tree targets.** Every generator listed here is native and compiled
+> in. Targets outside this repository (C#, Flutter, MSSQL, …) are planned as
+> sandboxed Extism generator modules that consume target-neutral Codegraph
+> Views. See [ADR 0001](adr/0001-generator-modules-via-extism.md) and
+> [module-views/](module-views/README.md).
+
 ### 3.1 Entity generators
 
 | Name | Target | Feature gate | Output | Description |
