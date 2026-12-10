@@ -122,8 +122,8 @@ impl GlobalGenerator for WorkflowSeedGenerator {
                 // the DDL never creates. Absent a graph schema (config-only
                 // entity) the derived name stays.
                 let entity_table = match db.get_schema_in_domain(entity_name, domain_name).await {
-                    Ok(Some(schema)) if !schema.pg_table_name.is_empty() => {
-                        schema.pg_table_name.clone()
+                    Ok(Some(schema)) if !schema.pg_table_name().is_empty() => {
+                        schema.pg_table_name().clone()
                     }
                     _ => {
                         codegraph_naming::to_snake_case(&config.defaults.strip_suffix(entity_name))

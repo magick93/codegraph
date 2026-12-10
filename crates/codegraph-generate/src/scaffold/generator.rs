@@ -311,7 +311,7 @@ pub async fn build_scaffold_domains(
             .await
             .ok()
             .flatten()
-            .map(|s| s.rust_type_name)
+            .map(|s| s.rust_type_name())
             .unwrap_or_else(|| codegraph_naming::to_pascal_case(&stripped));
         let entity_name = codegraph_naming::to_pascal_case(&stripped);
         let module_name = codegraph_naming::to_snake_case(&stripped);
@@ -338,7 +338,7 @@ pub async fn build_scaffold_domains(
             .await
             .ok()
             .flatten()
-            .map(|s| s.pg_table_name)
+            .map(|s| s.pg_table_name())
             .unwrap_or_else(|| module_name.clone());
         // The query handler's `new()` takes the hooks argument exactly when
         // it emits `find_by_id` (issue #869): the SAME derivation and the

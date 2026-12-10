@@ -47,8 +47,13 @@ pub struct SchemaNode {
     pub pg_type: String,
     pub rust_type: String,
     pub sea_orm_type: String,
-    pub rust_type_name: String,
-    pub pg_table_name: String,
+    /// The type's own name, PascalCase, the configured type suffix
+    /// stripped (issue #1010, M3c). Targets realise their names from it.
+    pub name: String,
+    /// A table name the model declares explicitly (mox `table "…"`); the
+    /// Postgres realisation otherwise derives it from [`SchemaNode::name`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_name: Option<String>,
     /// URL path segment for REST API routing.
     /// DEPRECATED: prefer using ApiResourceNode.path_segment from the API model instead.
     /// This field remains for backward compatibility during the transition.
@@ -82,6 +87,36 @@ pub struct SchemaNode {
 }
 
 impl SchemaNode {
+    fn name_tokens(&self) -> codegraph_targets::NameTokens {
+        codegraph_targets::NameTokens::from_identifier(&self.name)
+    }
+
+    /// The Rust type name, realised from [`SchemaNode::name`].
+    pub fn rust_type_name(&self) -> String {
+        use codegraph_targets::TargetRealization;
+        codegraph_targets::Rust.name(&self.name_tokens(), codegraph_targets::NameKind::Type)
+    }
+
+    /// The Postgres table name: the declared [`SchemaNode::table_name`], or
+    /// realised from [`SchemaNode::name`].
+    pub fn pg_table_name(&self) -> String {
+        use codegraph_targets::TargetRealization;
+        self.table_name.clone().unwrap_or_else(|| {
+            codegraph_targets::Postgres
+                .name(&self.name_tokens(), codegraph_targets::NameKind::Table)
+        })
+    }
+
+    /// Restore the declared table name from a stored table name: kept only
+    /// when it differs from the realised one.
+    pub fn with_stored_table_name(mut self, stored: String) -> Self {
+        self.table_name = None;
+        if !stored.is_empty() && stored != self.pg_table_name() {
+            self.table_name = Some(stored);
+        }
+        self
+    }
+
     /// `true` for a mox `register` class bridged onto the reference-data
     /// (codelist/seed-table) plane (issue #668). Register schemas carry the
     /// [`MOX_CLASS_KIND`] marker; generation ordering skips them so no
@@ -103,7 +138,8 @@ impl SchemaNode {
     /// `true` when the model DECLARED this schema's table name, i.e.
     /// `pg_table_name` is not the title-derived default (issue #668).
     pub fn declares_table_name(&self, type_suffix: &str) -> bool {
-        !self.pg_table_name.is_empty() && self.pg_table_name != self.derived_table_name(type_suffix)
+        !self.pg_table_name().is_empty()
+            && self.pg_table_name() != self.derived_table_name(type_suffix)
     }
 }
 
@@ -154,8 +190,8 @@ mod tests {
             pg_type: "JSONB".into(),
             rust_type: "candidate::Model".into(),
             sea_orm_type: "candidate".into(),
-            rust_type_name: "CandidateType".into(),
-            pg_table_name: "candidate".into(),
+            name: "CandidateType".into(),
+            table_name: Some("candidate".into()),
             api_path_segment: "candidates".into(),
             parent_schema: None,
             is_entity: true,
@@ -185,8 +221,8 @@ mod tests {
             pg_type: String::new(),
             rust_type: String::new(),
             sea_orm_type: String::new(),
-            rust_type_name: String::new(),
-            pg_table_name: String::new(),
+            name: String::new(),
+            table_name: Some(String::new()),
             api_path_segment: String::new(),
             parent_schema: None,
             is_entity: false,

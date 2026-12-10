@@ -143,7 +143,7 @@ impl EntityGenerator for GrpcServiceGenerator {
         let server_content =
             render_template_with_project(tera, "grpc/tonic/server_impl.tera", &ctx, project)?;
         files.push(GeneratedFile {
-            path: grpc_dir.join(format!("{}_grpc.rs", schema.pg_table_name)),
+            path: grpc_dir.join(format!("{}_grpc.rs", schema.pg_table_name())),
             content: server_content,
         });
 
@@ -151,7 +151,7 @@ impl EntityGenerator for GrpcServiceGenerator {
         let conv_content =
             render_template_with_project(tera, "grpc/tonic/conversions.tera", &ctx, project)?;
         files.push(GeneratedFile {
-            path: grpc_dir.join(format!("{}_conversions.rs", schema.pg_table_name)),
+            path: grpc_dir.join(format!("{}_conversions.rs", schema.pg_table_name())),
             content: conv_content,
         });
 

@@ -266,7 +266,7 @@ impl GlobalGenerator for OpenApiGenerator {
                     .await
                     .ok()
                     .flatten()
-                    .map(|schema| schema.pg_table_name)
+                    .map(|schema| schema.pg_table_name())
                     .unwrap_or_default();
                 service_ops_per_domain
                     .entry(entry.domain.clone())
@@ -336,7 +336,7 @@ impl GlobalGenerator for OpenApiGenerator {
                             {
                                 (
                                     Some(resolve_path_segment(None, &parent_schema)),
-                                    Some(parent_schema.rust_type_name.clone()),
+                                    Some(parent_schema.rust_type_name().clone()),
                                     parent_schema.domain.clone(),
                                 )
                             } else {
@@ -351,10 +351,10 @@ impl GlobalGenerator for OpenApiGenerator {
                         };
 
                     entities.push(OpenApiEntity {
-                        entity_name: schema.rust_type_name.clone(),
-                        module_name: schema.pg_table_name.clone(),
+                        entity_name: schema.rust_type_name().clone(),
+                        module_name: schema.pg_table_name().clone(),
                         path_segment: resolve_path_segment(entity_cfg, &schema),
-                        tag: schema.rust_type_name.clone(),
+                        tag: schema.rust_type_name().clone(),
                         has_create: operations.contains(&"create".to_string()),
                         has_read: operations.contains(&"read".to_string()),
                         has_update: operations.contains(&"update".to_string()),
@@ -408,10 +408,10 @@ impl GlobalGenerator for OpenApiGenerator {
                 let (media_fields, media_mode_presigned) =
                     resolve_media_surface(db, config, domain_name, title).await;
                 entities.push(OpenApiEntity {
-                    entity_name: schema.rust_type_name.clone(),
-                    module_name: schema.pg_table_name.clone(),
+                    entity_name: schema.rust_type_name().clone(),
+                    module_name: schema.pg_table_name().clone(),
                     path_segment: resolve_path_segment(None, &schema),
-                    tag: schema.rust_type_name.clone(),
+                    tag: schema.rust_type_name().clone(),
                     has_create: operations.contains(&"create".to_string()),
                     has_read: operations.contains(&"read".to_string()),
                     has_update: operations.contains(&"update".to_string()),

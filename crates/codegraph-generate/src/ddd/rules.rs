@@ -330,13 +330,13 @@ pub(crate) async fn record_type_for(
     let Some(schema) = db.get_schema_in_domain(title, domain).await? else {
         return Ok(None);
     };
-    if schema.pg_table_name.is_empty() {
+    if schema.pg_table_name().is_empty() {
         return Ok(None);
     }
-    let record_type = format!("{}Response", schema.rust_type_name);
+    let record_type = format!("{}Response", schema.rust_type_name());
     let import = format!(
         "use crate::domain::{domain}::{}::dto_response::{record_type};",
-        schema.pg_table_name
+        schema.pg_table_name()
     );
     Ok(Some((record_type, import)))
 }

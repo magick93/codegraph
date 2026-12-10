@@ -351,7 +351,7 @@ pub async fn resolve_nested_filter_fields(
                 continue;
             };
 
-            let child_module = &child_schema.pg_table_name;
+            let child_module = &child_schema.pg_table_name();
             let child_schema_name = domain_name;
             let child_fk = entity_cfg
                 .parent_ref

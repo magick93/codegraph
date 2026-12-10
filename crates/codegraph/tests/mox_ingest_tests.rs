@@ -514,7 +514,7 @@ async fn mox_class_bridges_to_entity_schema_node_with_provenance() {
     assert!(status.is_codelist);
     assert!(!status.is_entity);
     assert_eq!(status.classification, "codelist");
-    assert_eq!(status.pg_table_name, "status_kind");
+    assert_eq!(status.pg_table_name(), "status_kind");
     assert_eq!(
         status
             .custom_annotations
@@ -536,8 +536,8 @@ async fn mox_class_bridges_to_entity_schema_node_with_provenance() {
     let schema = engine.get_schema("CustomerType").await.unwrap().unwrap();
     assert!(schema.is_entity);
     assert_eq!(schema.domain.as_deref(), Some("recruiting"));
-    assert_eq!(schema.pg_table_name, "customer");
-    assert_eq!(schema.rust_type_name, "Customer");
+    assert_eq!(schema.pg_table_name(), "customer");
+    assert_eq!(schema.rust_type_name(), "Customer");
     assert_eq!(schema.api_path_segment, "customer");
     assert_eq!(schema.classification, "entity_reference");
     assert_eq!(schema.schema_id, "recruiting/CustomerType");
@@ -946,12 +946,12 @@ async fn class_table_override_becomes_the_effective_table_everywhere() {
         .unwrap()
         .expect("the class must bridge");
     // The declared table wins over the title-derived `pay_run`.
-    assert_eq!(schema.pg_table_name, "pay_run_rows");
+    assert_eq!(schema.pg_table_name(), "pay_run_rows");
     assert!(schema.declares_table_name(&config.defaults.type_suffix));
     // The URL segment still derives from the TITLE — table overrides never
     // move an API path.
     assert_eq!(schema.api_path_segment, "pay-run");
-    assert_eq!(schema.rust_type_name, "PayRun");
+    assert_eq!(schema.rust_type_name(), "PayRun");
 }
 
 #[tokio::test]
@@ -976,7 +976,7 @@ async fn class_without_a_table_override_keeps_the_derived_name() {
         .await
         .unwrap()
         .expect("the class must bridge");
-    assert_eq!(schema.pg_table_name, "pay_run_rows");
+    assert_eq!(schema.pg_table_name(), "pay_run_rows");
     assert!(!schema.declares_table_name(&config.defaults.type_suffix));
 }
 
@@ -1031,7 +1031,7 @@ async fn register_class_bridges_to_the_reference_data_plane() {
     assert!(role.is_codelist, "registers live on the codelist plane");
     assert!(!role.is_entity, "a register must never become an entity");
     assert_eq!(role.classification, "codelist");
-    assert_eq!(role.pg_table_name, "role");
+    assert_eq!(role.pg_table_name(), "role");
 
     // The codelist node is what the seed-migration generator keys on, so the
     // register has a real reference table (`common.role`) with no entity

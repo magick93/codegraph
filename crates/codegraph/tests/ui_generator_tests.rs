@@ -39,8 +39,8 @@ fn candidate_schema() -> SchemaNode {
         pg_type: "UUID".to_string(),
         rust_type: "Uuid".to_string(),
         sea_orm_type: "Uuid".to_string(),
-        rust_type_name: "Candidate".to_string(),
-        pg_table_name: "candidate".to_string(),
+        name: "Candidate".to_string(),
+        table_name: None,
         api_path_segment: "candidates".to_string(),
         parent_schema: None,
         is_entity: true,
@@ -322,8 +322,7 @@ async fn ui_form_escapes_template_literal_metacharacters_in_subfield_docs() {
     // the whole UI build.
     let phone_schema = SchemaNode {
         title: "PhoneType".into(),
-        rust_type_name: "Phone".into(),
-        pg_table_name: "phone".into(),
+        name: "Phone".into(),
         api_path_segment: "phones".into(),
         is_entity: false,
         is_primitive_wrapper: true,
@@ -348,8 +347,8 @@ async fn ui_form_escapes_template_literal_metacharacters_in_subfield_docs() {
                 ..candidate_schema()
             };
             s.title = "PhoneType".into();
-            s.rust_type_name = "Phone".into();
-            s.pg_table_name = "phone".into();
+            s.name = "Phone".into();
+            s.table_name = Some("phone".into());
             s.is_primitive_wrapper = true;
             s.classification = "structured_wrapper".into();
             s
@@ -1071,8 +1070,8 @@ async fn ui_form_generator_skips_when_no_create_or_update() {
         pg_type: "UUID".to_string(),
         rust_type: "Uuid".to_string(),
         sea_orm_type: "Uuid".to_string(),
-        rust_type_name: "ReadOnly".to_string(),
-        pg_table_name: "read_only".to_string(),
+        name: "ReadOnly".to_string(),
+        table_name: None,
         api_path_segment: "read-only".to_string(),
         parent_schema: None,
         is_entity: true,

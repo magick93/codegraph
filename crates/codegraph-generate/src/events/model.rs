@@ -952,7 +952,7 @@ impl EventArchitecture {
         {
             return EventFieldDef {
                 name: field.name.clone(),
-                rust_type: schema.rust_type_name,
+                rust_type: schema.rust_type_name(),
                 resolved_title,
                 is_primitive: false,
             };
@@ -1163,8 +1163,8 @@ mod tests {
             pg_type: "UUID".to_string(),
             rust_type: format!("{}Root", table), // unused by the model
             sea_orm_type: "Entity".to_string(),
-            rust_type_name: table.to_string(),
-            pg_table_name: table.to_string(),
+            name: table.to_string(),
+            table_name: Some(table.to_string()),
             api_path_segment: String::new(),
             parent_schema: None,
             is_entity: true,

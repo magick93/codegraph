@@ -38,8 +38,8 @@ fn candidate_schema() -> SchemaNode {
         pg_type: "UUID".to_string(),
         rust_type: "Uuid".to_string(),
         sea_orm_type: "Uuid".to_string(),
-        rust_type_name: "Candidate".to_string(),
-        pg_table_name: "candidate".to_string(),
+        name: "Candidate".to_string(),
+        table_name: None,
         api_path_segment: "candidates".to_string(),
         parent_schema: None,
         is_entity: true,
@@ -412,7 +412,7 @@ async fn cli_command_generator_includes_api_calls() {
 #[tokio::test]
 async fn cli_command_generator_skips_empty_table_name() {
     let mut schema = candidate_schema();
-    schema.pg_table_name = String::new();
+    schema.table_name = Some(String::new());
 
     let mock = MockEngine::builder()
         .with_schema(schema)
@@ -495,7 +495,7 @@ async fn cli_domain_generator_deduplicates_modules() {
     schema2.schema_id = "recruiting/json/CandidateType2.json".to_string();
     schema2.title = "CandidateType2".to_string();
     // Same table name - should be deduplicated
-    schema2.pg_table_name = "candidate".to_string();
+    schema2.table_name = Some("candidate".to_string());
 
     let mock = MockEngine::builder()
         .with_schema(candidate_schema())
@@ -817,8 +817,8 @@ async fn cli_scaffold_handles_multiple_domains() {
         pg_type: "UUID".to_string(),
         rust_type: "Uuid".to_string(),
         sea_orm_type: "Uuid".to_string(),
-        rust_type_name: "Name".to_string(),
-        pg_table_name: "name".to_string(),
+        name: "Name".to_string(),
+        table_name: None,
         api_path_segment: "names".to_string(),
         parent_schema: None,
         is_entity: true,

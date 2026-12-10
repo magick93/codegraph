@@ -168,8 +168,8 @@ impl EntityGenerator for MediaRouteGenerator {
             Some(s) => s,
             None => return Ok(Vec::new()),
         };
-        let entity_name = schema.rust_type_name.clone();
-        let entity_snake = schema.pg_table_name.clone();
+        let entity_name = schema.rust_type_name().clone();
+        let entity_snake = schema.pg_table_name().clone();
         let entity_module = format!("{}_{}", domain, entity_snake);
         if entity_snake.is_empty() {
             return Ok(Vec::new());

@@ -70,7 +70,7 @@ pub(super) async fn build_child_dto(
     let child_struct_name = format!(
         "{}{}",
         parent_struct_name,
-        codegraph_naming::strip_suffix(&target_schema.rust_type_name, suffix)
+        codegraph_naming::strip_suffix(&target_schema.rust_type_name(), suffix)
     );
 
     let mut child_fields: Vec<DtoField> = Vec::new();

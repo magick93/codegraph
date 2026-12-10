@@ -252,7 +252,7 @@ impl DomainGenerator for AtprotoXrpcEmitter {
                 _ => continue,
             };
 
-            let entity_module = format!("{}_{}", pg_schema, schema.pg_table_name);
+            let entity_module = format!("{}_{}", pg_schema, schema.pg_table_name());
 
             if lexicon.lex_type == "record" || lexicon.lex_type == "query" {
                 endpoints.push(RouterEndpoint {
@@ -364,8 +364,8 @@ mod tests {
             pg_type: "UUID".to_string(),
             rust_type: "Uuid".to_string(),
             sea_orm_type: "Uuid".to_string(),
-            rust_type_name: title.to_string(),
-            pg_table_name: codegraph_naming::to_snake_case(title),
+            name: title.to_string(),
+            table_name: None,
             api_path_segment: codegraph_naming::to_kebab_case(title),
             parent_schema: None,
             is_entity: true,

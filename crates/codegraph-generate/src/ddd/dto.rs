@@ -164,8 +164,8 @@ pub async fn build_dto_context(
         .await?
         .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
 
-    let entity_name = schema.rust_type_name.clone();
-    let module_name = schema.pg_table_name.clone();
+    let entity_name = schema.rust_type_name().clone();
+    let module_name = schema.pg_table_name().clone();
     let domain = domain.to_string();
 
     // Get entity config from domains.toml
@@ -969,8 +969,8 @@ impl DtoGenerator {
         let ns_rust = crate::namespace_rust_prefix(schema.namespace.as_deref(), project);
         let domain_dir_segment = ns_dir.clone().unwrap_or_else(|| domain.to_string());
 
-        let entity_name = schema.rust_type_name.clone();
-        let module_name = schema.pg_table_name.clone();
+        let entity_name = schema.rust_type_name().clone();
+        let module_name = schema.pg_table_name().clone();
 
         let has_includes = !include_paths.is_empty();
         let has_dot_paths = include_paths.iter().any(|p| p.segments.len() > 1);

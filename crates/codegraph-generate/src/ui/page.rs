@@ -364,8 +364,8 @@ impl EntityGenerator for UiPageGenerator {
             .await?
             .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
 
-        let entity_name = schema.rust_type_name.clone();
-        let module_name = schema.pg_table_name.clone();
+        let entity_name = schema.rust_type_name().clone();
+        let module_name = schema.pg_table_name().clone();
         let domain = domain.to_string();
         if module_name.is_empty() {
             return Ok(Vec::new());
@@ -818,8 +818,8 @@ async fn resolve_parent_info(
             ),
             domain: parent_domain,
             path_segment: resolve_path_segment_with_config(None, &parent_schema, config),
-            module_name: parent_schema.pg_table_name.clone(),
-            entity_name: parent_schema.rust_type_name.clone(),
+            module_name: parent_schema.pg_table_name().clone(),
+            entity_name: parent_schema.rust_type_name().clone(),
             grandparent: gp,
         });
     }
@@ -874,8 +874,8 @@ async fn resolve_parent_info(
                             &parent_schema,
                             config,
                         ),
-                        module_name: parent_schema.pg_table_name.clone(),
-                        entity_name: parent_schema.rust_type_name.clone(),
+                        module_name: parent_schema.pg_table_name().clone(),
+                        entity_name: parent_schema.rust_type_name().clone(),
                         grandparent: gp,
                     });
                 }

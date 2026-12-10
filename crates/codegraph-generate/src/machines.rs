@@ -818,7 +818,7 @@ async fn machine_read_model_loader_facts(
         .await
         .ok()
         .flatten()?;
-    let entity_name = schema.rust_type_name;
+    let entity_name = schema.rust_type_name();
     let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db)
         .await
         .ok()?;

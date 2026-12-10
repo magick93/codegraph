@@ -167,7 +167,7 @@ pub async fn compute_generation_order(
     let mut graph_entities_by_domain: HashMap<String, HashSet<String>> = HashMap::new();
     let mut all_entity_titles: HashSet<String> = HashSet::new();
     for schema in &all_schemas {
-        if schema.pg_table_name.is_empty() {
+        if schema.pg_table_name().is_empty() {
             continue;
         }
         if schema.parent_schema.is_some() {
@@ -511,10 +511,10 @@ pub async fn compute_generation_order(
         // The real module is `pg_table_name` (issue #668), so a declared
         // `table "…"` is honored here too; a title with no graph schema keeps
         // the derived name.
-        let table_by_title: HashMap<&str, &str> = all_schemas
+        let table_by_title: HashMap<&str, String> = all_schemas
             .iter()
-            .filter(|s| !s.pg_table_name.is_empty())
-            .map(|s| (s.title.as_str(), s.pg_table_name.as_str()))
+            .filter(|s| !s.pg_table_name().is_empty())
+            .map(|s| (s.title.as_str(), s.pg_table_name()))
             .collect();
         for e in &sorted_entries {
             let module = match table_by_title.get(e.schema_title.as_str()) {

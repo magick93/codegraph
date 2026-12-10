@@ -168,8 +168,8 @@ async fn data_entity_round_trips_through_graph() {
     assert!(!order.is_codelist);
     assert_eq!(order.schema_type, "object");
     assert_eq!(order.classification, "entity_reference");
-    assert_eq!(order.pg_table_name, "order");
-    assert_eq!(order.rust_type_name, "Order");
+    assert_eq!(order.pg_table_name(), "order");
+    assert_eq!(order.rust_type_name(), "Order");
     assert_eq!(order.api_path_segment, "order");
 
     // PropertyNodes: exact prop_type/format representation per fixture.
@@ -289,7 +289,7 @@ async fn data_entity_round_trips_through_graph() {
         .expect("VO schema missing");
     assert!(!vo.is_entity);
     assert_eq!(vo.classification, "value_object");
-    assert_eq!(vo.pg_table_name, "order_detail");
+    assert_eq!(vo.pg_table_name(), "order_detail");
     assert_eq!(vo.domain.as_deref(), Some(DOMAIN));
 }
 
@@ -310,7 +310,7 @@ async fn referenceschema_and_itemsof_edges_persisted() {
         .expect("customer ReferencesSchema edge missing");
     assert_eq!(customer.title, "CustomerType");
     assert!(customer.is_entity);
-    assert_eq!(customer.pg_table_name, "customer");
+    assert_eq!(customer.pg_table_name(), "customer");
     assert_eq!(customer.domain.as_deref(), Some(DOMAIN));
 
     // Scalar codelist ref also rides ReferencesSchema.
@@ -399,7 +399,7 @@ async fn codelist_round_trips() {
     assert!(!schema.is_entity);
     assert_eq!(schema.classification, "codelist");
     assert_eq!(schema.schema_type, "string");
-    assert_eq!(schema.pg_table_name, "order_status");
+    assert_eq!(schema.pg_table_name(), "order_status");
     assert_eq!(schema.domain.as_deref(), Some(DOMAIN));
 
     // CodeList node.

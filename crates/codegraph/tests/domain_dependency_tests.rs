@@ -40,8 +40,8 @@ fn schema(title: &str, classification: &str, domain: &str) -> SchemaNode {
             "Model"
         }
         .to_string(),
-        rust_type_name: title.to_string(),
-        pg_table_name: codegraph_naming::to_snake_case(title),
+        name: title.to_string(),
+        table_name: Some(codegraph_naming::to_snake_case(title)),
         api_path_segment: title.to_string(),
         parent_schema: None,
         is_entity: classification == "entity",
@@ -265,7 +265,7 @@ async fn local_title_wins_dedup_over_dependency() {
 
     let consumer = GrafeoEngine::in_memory().unwrap();
     let mut local = schema("PartyContact", "entity", "common");
-    local.pg_table_name = "local_party_contact".to_string();
+    local.table_name = Some("local_party_contact".to_string());
     consumer.ingest_schema(&local).await.unwrap();
 
     let config = consumer_config(artifact_path.to_str().unwrap(), "1.2.0");
@@ -292,7 +292,7 @@ async fn local_title_wins_dedup_over_dependency() {
         .collect::<Vec<_>>();
     assert_eq!(matches.len(), 1, "the title must exist exactly once");
     assert_eq!(matches[0].domain.as_deref(), Some("common"));
-    assert_eq!(matches[0].pg_table_name, "local_party_contact");
+    assert_eq!(matches[0].pg_table_name(), "local_party_contact");
     assert!(
         !matches[0]
             .custom_annotations

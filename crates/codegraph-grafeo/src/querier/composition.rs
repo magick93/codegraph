@@ -679,8 +679,8 @@ fn push_codelist_array_child(
     children: &mut Vec<CompositionNode>,
 ) {
     let child_table =
-        codegraph_naming::child_table_name(&schema.pg_table_name, &prop.pg_column_name());
-    let child_fk_col = codegraph_naming::child_parent_fk_column(&schema.pg_table_name);
+        codegraph_naming::child_table_name(&schema.pg_table_name(), &prop.pg_column_name());
+    let child_fk_col = codegraph_naming::child_parent_fk_column(&schema.pg_table_name());
 
     let codelist_title = prop
         .ref_target
@@ -911,7 +911,7 @@ impl GrafeoEngine {
             field_name: field_name.to_string(),
             schema_title: schema_title.to_string(),
             table_schema: default_schema,
-            table_name: schema.pg_table_name.clone(),
+            table_name: schema.pg_table_name().clone(),
             fk,
             is_collection,
             columns,
@@ -1044,7 +1044,7 @@ impl GrafeoEngine {
                                 .domain
                                 .clone()
                                 .unwrap_or_else(|| default_schema.to_string()),
-                            table: entity.pg_table_name.clone(),
+                            table: entity.pg_table_name().clone(),
                             column: "id".to_string(),
                             on_delete: "SET NULL".to_string(),
                         });
@@ -1076,7 +1076,7 @@ impl GrafeoEngine {
                     let child_fk = Some(FkDirection::OnChild {
                         column: format!(
                             "{}_id",
-                            codegraph_naming::truncate_pg_identifier(&schema.pg_table_name)
+                            codegraph_naming::truncate_pg_identifier(&schema.pg_table_name())
                         ),
                     });
                     let child_node = Box::pin(self.build_composition_node(
@@ -1116,7 +1116,7 @@ impl GrafeoEngine {
                     ps.iter().any(|p| {
                         codegraph_naming::is_back_ref_column(
                             &p.pg_column_name(),
-                            &schema.pg_table_name,
+                            &schema.pg_table_name(),
                             &schema.title,
                         )
                     })
@@ -1127,10 +1127,10 @@ impl GrafeoEngine {
 
         if !has_back_ref && let Some(target_schema) = target_title {
             let child_table =
-                codegraph_naming::child_table_name(&schema.pg_table_name, &prop.pg_column_name());
-            let child_fk_col = codegraph_naming::child_parent_fk_column(&schema.pg_table_name);
+                codegraph_naming::child_table_name(&schema.pg_table_name(), &prop.pg_column_name());
+            let child_fk_col = codegraph_naming::child_parent_fk_column(&schema.pg_table_name());
             let child_id_col =
-                codegraph_naming::child_parent_fk_column(&target_schema.pg_table_name);
+                codegraph_naming::child_parent_fk_column(&target_schema.pg_table_name());
 
             let child_col = ColumnInfo {
                 name: child_id_col.clone(),
@@ -1140,7 +1140,7 @@ impl GrafeoEngine {
                         .domain
                         .clone()
                         .unwrap_or_else(|| default_schema.to_string()),
-                    target_schema.pg_table_name
+                    target_schema.pg_table_name()
                 )),
                 rust_type: "uuid::Uuid".to_string(),
                 postgres_type: "UUID".to_string(),
@@ -1156,7 +1156,7 @@ impl GrafeoEngine {
                         .domain
                         .clone()
                         .unwrap_or_else(|| default_schema.to_string()),
-                    table: target_schema.pg_table_name.clone(),
+                    table: target_schema.pg_table_name().clone(),
                     column: "id".to_string(),
                     on_delete: "CASCADE".to_string(),
                 }),
@@ -1246,6 +1246,7 @@ impl GrafeoEngine {
         }
 
         if let Some(ts) = target_schema {
+            let table = ts.pg_table_name();
             // Codelists always live in the "common" schema regardless of source domain.
             let schema_name = if ts.is_codelist {
                 "common".to_string()
@@ -1261,10 +1262,10 @@ impl GrafeoEngine {
             // embed as child tables); the surviving non-entity case is the
             // bridge-authored reference whose target keeps a VO-shaped
             // default because no classification pass ran.
-            if !ts.pg_table_name.is_empty() {
+            if !table.is_empty() {
                 return Some(FkTarget {
                     schema: schema_name,
-                    table: ts.pg_table_name,
+                    table,
                     column: target_column.to_string(),
                     on_delete: on_delete.to_string(),
                 });

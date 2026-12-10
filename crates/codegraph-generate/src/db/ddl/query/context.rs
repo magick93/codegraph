@@ -40,8 +40,8 @@ impl DdlGenerator {
             .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
 
         let schema_name = domain.to_string();
-        let table_name = schema.pg_table_name.clone();
-        let display_name = schema.rust_type_name.clone();
+        let table_name = schema.pg_table_name().clone();
+        let display_name = schema.rust_type_name().clone();
 
         // Get the pre-built composition tree — it already contains resolved columns,
         // FK targets, check constraint values, composite ranges, and child nodes
@@ -57,7 +57,7 @@ impl DdlGenerator {
         let entity_cfg = config
             .domains
             .get(domain)
-            .and_then(|d| d.get_entity_config(&schema.rust_type_name));
+            .and_then(|d| d.get_entity_config(&schema.rust_type_name()));
         add_parent_fk(
             db,
             config,
