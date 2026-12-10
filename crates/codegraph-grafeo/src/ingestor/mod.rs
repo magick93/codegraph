@@ -325,15 +325,11 @@ impl GrafeoEngine {
             ),
             (
                 "pg_table_name".to_string(),
-                grafeo::Value::String(codelist.pg_table_name.clone().into()),
+                grafeo::Value::String(codelist.pg_table_name().into()),
             ),
             (
                 "render_as".to_string(),
                 grafeo::Value::String(codelist.render_as.clone().into()),
-            ),
-            (
-                "check_expression".to_string(),
-                opt_to_grafeo_value(&codelist.check_expression),
             ),
         ]);
         self.create_registered_node(

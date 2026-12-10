@@ -167,9 +167,8 @@ pub fn gender_codelist() -> CodeList {
     CodeList {
         name: "GenderCodeList".into(),
         description: Some("Gender codes".into()),
-        pg_table_name: "gender_code_list".into(),
+        table_name: None,
         render_as: "enum".into(),
-        check_expression: None,
     }
 }
 

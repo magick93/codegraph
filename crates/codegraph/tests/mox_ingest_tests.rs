@@ -1041,7 +1041,7 @@ async fn register_class_bridges_to_the_reference_data_plane() {
         .iter()
         .find(|c| c.name == "Role")
         .expect("a CodeList node must exist for the register");
-    assert_eq!(role_list.pg_table_name, "role");
+    assert_eq!(role_list.pg_table_name(), "role");
     assert_eq!(role_list.render_as, "codelist");
 
     // The register's attributes are still ingested (non-lossy model graph;

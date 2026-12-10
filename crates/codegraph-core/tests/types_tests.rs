@@ -107,9 +107,8 @@ fn codelist_serde_round_trip() {
     let cl = CodeList {
         name: "GenderCodeList".into(),
         description: Some("Gender codes".into()),
-        pg_table_name: "gender_code".into(),
+        table_name: Some("gender_code".into()),
         render_as: "enum".into(),
-        check_expression: None,
     };
     let json = serde_json::to_string(&cl).unwrap();
     let de: CodeList = serde_json::from_str(&json).unwrap();

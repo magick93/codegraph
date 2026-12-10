@@ -8108,8 +8108,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `31` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v31.md`.
+  `32` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v32.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8123,7 +8123,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 32` while the constant is 31), NOT derived from
+  (`formatVersion 33` while the constant is 32), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -8177,7 +8177,10 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   29→30 the neutral stored-key fact (`Property.stores_key`, the `.mox`
   owned key column, issue #1010 M2.3),
   30→31 `:Schema` drops its `pg_type` / `rust_type` / `sea_orm_type`
-  target spellings (issue #1010 M3d) —
+  target spellings (issue #1010 M3d),
+  31→32 `:CodeList` drops the unused `check_expression`, and an evt
+  payload field's datatype lowering stores the neutral `logical_type`
+  instead of a Rust spelling (issue #1010 M3e) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`

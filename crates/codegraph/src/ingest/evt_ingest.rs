@@ -517,7 +517,7 @@ mod tests {
                     package: "nz.example.money".to_string(),
                     name: name.to_string(),
                 })
-                .map(|d| d.rust_type)
+                .map(|d| d.rust_type())
         };
         assert_eq!(rust_type("AmountCents").as_deref(), Some("i32"));
         assert_eq!(rust_type("Hours").as_deref(), Some("f64"));
@@ -669,17 +669,19 @@ impl DatatypeLowering {
         let facts = self.facts.get(&key)?;
         let format = facts.format.clone();
         let sole_identity = self.sole_identity.contains(&key);
-        let rust_type = if sole_identity {
-            "uuid::Uuid".to_string()
+        let logical_type = if sole_identity {
+            Some(codegraph_type_contracts::TypeExpr::Scalar(
+                codegraph_type_contracts::ScalarType::Uuid,
+            ))
         } else {
             let (pg, _) = crate::ingest::mox_ingest::datatype_pg_type(name, facts, false);
-            pg.canonical_rust_type().as_rust_str()
+            codegraph_type_contracts::TypeExpr::from_configured_pg(&pg)
         };
         Some(EvtDatatypeNode {
             name: format!("{package}::{name}"),
             format,
             sole_identity,
-            rust_type,
+            logical_type,
         })
     }
 }

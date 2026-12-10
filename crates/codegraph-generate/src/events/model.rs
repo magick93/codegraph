@@ -940,7 +940,7 @@ impl EventArchitecture {
         if let Some(datatype) = &field.datatype {
             return EventFieldDef {
                 name: field.name.clone(),
-                rust_type: datatype.rust_type.clone(),
+                rust_type: datatype.rust_type(),
                 resolved_title,
                 is_primitive: true,
             };

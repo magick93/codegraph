@@ -120,9 +120,8 @@ async fn party_face_graph() -> GrafeoEngine {
         .ingest_codelist(&CodeList {
             name: "PartyKind".to_string(),
             description: Some("Party kinds.".to_string()),
-            pg_table_name: "party_kind".to_string(),
+            table_name: None,
             render_as: "check".to_string(),
-            check_expression: None,
         })
         .await
         .unwrap();

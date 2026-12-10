@@ -698,9 +698,8 @@ async fn boundary_sample_matches_the_generated_wire_contract() {
         .ingest_codelist(&CodeList {
             name: "Colour".to_string(),
             description: None,
-            pg_table_name: "colour".to_string(),
+            table_name: None,
             render_as: "select".to_string(),
-            check_expression: None,
         })
         .await
         .unwrap();

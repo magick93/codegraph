@@ -393,7 +393,7 @@ impl GrafeoEngine {
         query_one_params(
             self,
             "MATCH (c:CodeList {name: $name}) RETURN c.name, c.description, \
-             c.pg_table_name, c.render_as, c.check_expression",
+             c.pg_table_name, c.render_as",
             params,
             row_to_codelist,
         )
@@ -447,7 +447,7 @@ impl GrafeoEngine {
     pub(super) async fn query_codelists(&self) -> Result<Vec<CodeList>, GraphError> {
         query_many(
             self,
-            "MATCH (c:CodeList) RETURN c.name, c.description, c.pg_table_name, c.render_as, c.check_expression \
+            "MATCH (c:CodeList) RETURN c.name, c.description, c.pg_table_name, c.render_as \
              ORDER BY c.name",
             row_to_codelist,
         )

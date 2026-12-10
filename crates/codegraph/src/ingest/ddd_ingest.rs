@@ -580,7 +580,7 @@ fn annotate_sql_bind_types(graph: &mut DddModelGraph, domains: Option<&phero_ir:
                 if let Some(resolved) = lowering.resolve(&type_ref) {
                     bind_types.insert(
                         param.name.clone(),
-                        serde_json::Value::String(resolved.rust_type),
+                        serde_json::Value::String(resolved.rust_type()),
                     );
                 }
             }

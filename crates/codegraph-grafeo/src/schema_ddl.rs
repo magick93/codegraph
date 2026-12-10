@@ -189,7 +189,7 @@
 /// path's owned key column, formerly an ingest-path convention. A pre-v30
 /// cached `.mox` graph has no `stores_key` and would realise its stored
 /// foreign keys under bare names — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 31;
+pub const GRAPH_FORMAT_VERSION: u32 = 32;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -356,13 +356,12 @@ const SCHEMA_NODE_DDL: &[&str] = &[
             _schema_title STRING NOT NULL,
             _schema_id STRING
         )",
-    // CodeList — 5 fields
+    // CodeList — 4 fields
     "CREATE NODE TYPE IF NOT EXISTS CodeList (
             name STRING NOT NULL,
             description STRING,
             pg_table_name STRING NOT NULL,
-            render_as STRING NOT NULL,
-            check_expression STRING
+            render_as STRING NOT NULL
         )",
     // EnumValue — 3 fields + _codelist_name denormalized
     "CREATE NODE TYPE IF NOT EXISTS EnumValue (

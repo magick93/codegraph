@@ -162,7 +162,7 @@ impl GrafeoEngine {
         query_one_params(
             self,
             "MATCH (:Property {name: $pname, _schema_title: $stitle})-[u:UsesCodeList]->(c:CodeList) \
-             RETURN c.name, c.description, c.pg_table_name, c.render_as, c.check_expression, u.render_as",
+             RETURN c.name, c.description, c.pg_table_name, c.render_as, u.render_as",
             params,
             |reader, row| {
                 Ok((

@@ -98,8 +98,20 @@ pub struct EvtDatatypeNode {
     /// `UUID`. Such a datatype lowers to `uuid::Uuid` everywhere.
     #[serde(default)]
     pub sole_identity: bool,
-    /// The Rust type the field lowers to.
-    pub rust_type: String,
+    /// The target-neutral type the field lowers to (issue #1010, M3e).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_type: Option<codegraph_type_contracts::TypeExpr>,
+}
+
+impl EvtDatatypeNode {
+    /// The Rust type the field lowers to, realised from
+    /// [`EvtDatatypeNode::logical_type`].
+    pub fn rust_type(&self) -> String {
+        self.logical_type
+            .as_ref()
+            .and_then(|ty| codegraph_targets::Rust.field_type(ty).ok())
+            .unwrap_or_default()
+    }
 }
 
 /// A declared channel with the events published on it (phero-ir `ChannelDef`

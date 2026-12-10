@@ -209,10 +209,10 @@ pub fn row_to_codelist(reader: &RowReader, row: &[grafeo::Value]) -> Result<Code
     Ok(CodeList {
         name: reader.get_string(row, "c.name")?,
         description: reader.get_opt_string(row, "c.description")?,
-        pg_table_name: reader.get_string(row, "c.pg_table_name")?,
+        table_name: Some(reader.get_string(row, "c.pg_table_name")?),
         render_as: reader.get_string(row, "c.render_as")?,
-        check_expression: reader.get_opt_string(row, "c.check_expression")?,
-    })
+    }
+    .normalized())
 }
 
 pub fn row_to_enum_value(

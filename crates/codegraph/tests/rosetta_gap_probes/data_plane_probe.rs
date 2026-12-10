@@ -409,7 +409,7 @@ async fn codelist_round_trips() {
         .unwrap()
         .expect("CodeList node missing");
     assert_eq!(codelist.name, "OrderStatus");
-    assert_eq!(codelist.pg_table_name, "order_status");
+    assert_eq!(codelist.pg_table_name(), "order_status");
     assert_eq!(codelist.render_as, "codelist");
     assert_eq!(
         codelist.description.as_deref(),
