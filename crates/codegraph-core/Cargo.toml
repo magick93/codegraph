@@ -19,4 +19,5 @@ rust_decimal = { version = "1", features = ["serde-with-str"] }
 test-fixtures = []
 
 [dev-dependencies]
+jsonschema = { version = "0.65.0", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
