@@ -364,6 +364,21 @@ fn range_rust(expr: &TypeExpr, inner: &TypeExpr) -> Result<RustType, TypeExprErr
 }
 
 impl TypeExpr {
+    /// Re-point the reference kind of a `Ref` (directly, or as the element
+    /// of a `List` / `Optional`). Reclassification after ingest decides
+    /// whether a reference targets an entity or a value object; the neutral
+    /// type must follow it. Returns whether a reference was updated.
+    pub fn set_ref_kind(&mut self, new_kind: RefClassificationKind) -> bool {
+        match self {
+            TypeExpr::Ref { kind, .. } => {
+                *kind = Some(new_kind);
+                true
+            }
+            TypeExpr::List(inner) | TypeExpr::Optional(inner) => inner.set_ref_kind(new_kind),
+            _ => false,
+        }
+    }
+
     /// A scalar from a legacy primitive name (`"int64"`, `"datetime"`, …).
     pub fn from_primitive_name(name: &str) -> Result<TypeExpr, TypeExprError> {
         scalar_from_name(name).map(TypeExpr::Scalar)

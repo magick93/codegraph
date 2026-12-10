@@ -630,3 +630,31 @@ fn json_scalar_kinds_keep_their_historical_widths() {
         Ok(PgType::Timestamptz)
     );
 }
+
+#[test]
+fn set_ref_kind_reaches_through_lists_and_optionals() {
+    use codegraph_type_contracts::RefClassificationKind;
+
+    let mut nested = TypeExpr::List(Box::new(TypeExpr::Optional(Box::new(TypeExpr::Ref {
+        target: "Order".into(),
+        kind: Some(RefClassificationKind::ValueObject),
+        args: vec![],
+    }))));
+    assert!(nested.set_ref_kind(RefClassificationKind::EntityReference));
+    let TypeExpr::List(inner) = &nested else {
+        panic!()
+    };
+    let TypeExpr::Optional(inner) = inner.as_ref() else {
+        panic!()
+    };
+    assert!(matches!(
+        inner.as_ref(),
+        TypeExpr::Ref {
+            kind: Some(RefClassificationKind::EntityReference),
+            ..
+        }
+    ));
+
+    let mut scalar = TypeExpr::from_primitive_name("string").unwrap();
+    assert!(!scalar.set_ref_kind(RefClassificationKind::EntityReference));
+}

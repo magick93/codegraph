@@ -239,6 +239,17 @@ impl GrafeoEngine {
         if let Some(tag) = prop.collection.as_tag() {
             params.insert("collection".into(), grafeo::Value::String(tag.into()));
         }
+        // Issue #1010 (M1c): the target-neutral logical type rides as a JSON
+        // string, written only when ingest computed one.
+        if let Some(logical) = &prop.logical_type {
+            let json = serde_json::to_string(logical).map_err(|e| {
+                GraphError::Ingest(format!(
+                    "property {}.{}: logical type does not serialise: {e}",
+                    schema_title, prop.name
+                ))
+            })?;
+            params.insert("logical_type".into(), grafeo::Value::String(json.into()));
+        }
         // Issue #482: direct node create (zero GQL). The denormalized
         // `_schema_title`/`_schema_id` ride the same property map the GQL
         // INSERT bound.
@@ -596,6 +607,51 @@ impl GrafeoEngine {
         );
         session
             .execute(&query)
+            .map_err(|e| GraphError::Query(e.to_string()))?;
+        self.sync_logical_ref_kind(&session, schema_title, property_name, kind)
+    }
+
+    /// Issue #1010 (M1c): keep the reference kind inside the persisted
+    /// neutral `logical_type` in step with a reclassified
+    /// `classification_kind`.
+    fn sync_logical_ref_kind(
+        &self,
+        session: &CountingSession,
+        schema_title: &str,
+        property_name: &str,
+        kind: &str,
+    ) -> Result<(), GraphError> {
+        let Some(new_kind) = crate::conversions::parse_classification_kind(kind) else {
+            return Ok(());
+        };
+        let matcher = format!(
+            "MATCH (s:Schema {{title: '{}'}})-[:HasProperty]->(p:Property {{name: '{}'}})",
+            escape_gql(schema_title),
+            escape_gql(property_name),
+        );
+        let rows = session
+            .execute(&format!("{matcher} RETURN p.logical_type"))
+            .map_err(|e| GraphError::Query(e.to_string()))?;
+        let Some(json) = rows.rows().first().and_then(|row| match row.first() {
+            Some(grafeo::Value::String(s)) => Some(s.to_string()),
+            _ => None,
+        }) else {
+            return Ok(());
+        };
+        let Ok(mut logical) = serde_json::from_str::<codegraph_type_contracts::TypeExpr>(&json)
+        else {
+            return Ok(());
+        };
+        if !logical.set_ref_kind(new_kind) {
+            return Ok(());
+        }
+        let json = serde_json::to_string(&logical)
+            .map_err(|e| GraphError::Ingest(format!("logical type does not serialise: {e}")))?;
+        session
+            .execute(&format!(
+                "{matcher} SET p.logical_type = '{}'",
+                escape_gql(&json)
+            ))
             .map_err(|e| GraphError::Query(e.to_string()))?;
         Ok(())
     }

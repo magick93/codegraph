@@ -8107,8 +8107,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `28` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v28.md`.
+  `29` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v29.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8122,7 +8122,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 29` while the constant is 28), NOT derived from
+  (`formatVersion 30` while the constant is 29), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -8170,7 +8170,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   26→27 checked SQL repository queries (`DddRepositoryOperation.sql_json`,
   pherolang#505),
   27→28 IFML manifest v3 (pherolang#514, epic #578: the stored
-  `:IfmlManifest` blob carries each command's typed `output` kind) —
+  `:IfmlManifest` blob carries each command's typed `output` kind),
+  28→29 the target-neutral property type (`Property.logical_type`, the
+  JSON-encoded neutral `TypeExpr`, issue #1010 M1c) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`

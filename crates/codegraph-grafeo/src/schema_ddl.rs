@@ -178,7 +178,12 @@
 /// `:IfmlManifest` blob gains `ManifestCommand.output`. A cached graph
 /// persisted by a pre-v3 binary holds a v2 blob, which reads every command's
 /// output kind as `None` — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 28;
+///
+/// Bumped to 29 for the target-neutral core (issue #1010, M1c): `:Property`
+/// gains `logical_type`, the JSON-encoded neutral `TypeExpr`. A cached graph
+/// persisted by a pre-v29 binary has no logical types — cold re-ingest
+/// instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 29;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -343,6 +348,7 @@ const SCHEMA_NODE_DDL: &[&str] = &[
             ref_target STRING,
             classification STRING,
             collection STRING,
+            logical_type STRING,
             _schema_title STRING NOT NULL,
             _schema_id STRING
         )",

@@ -9,7 +9,7 @@ use codegraph_core::types::{
 use codegraph_type_contracts::RefClassificationKind;
 use std::collections::HashMap;
 
-fn parse_classification_kind(s: &str) -> Option<RefClassificationKind> {
+pub(crate) fn parse_classification_kind(s: &str) -> Option<RefClassificationKind> {
     match s {
         "primitive_wrapper" => Some(RefClassificationKind::PrimitiveWrapper),
         "array_wrapper" => Some(RefClassificationKind::ArrayWrapper),
@@ -194,7 +194,10 @@ pub fn row_to_property_node(
             reader.get_opt_string(row, "p.collection")?.as_deref(),
         ),
         type_expr: None,
-        logical_type: None,
+        logical_type: reader
+            .get_opt_string(row, "p.logical_type")?
+            .as_deref()
+            .and_then(|json| serde_json::from_str(json).ok()),
     })
 }
 
