@@ -164,6 +164,7 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         }
     }
 

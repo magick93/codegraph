@@ -314,6 +314,7 @@ async fn candidate_create_dto_renders_entity_ref_as_id_field() {
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 },
                 PropertyNode {
                     is_id: false,
@@ -347,6 +348,7 @@ async fn candidate_create_dto_renders_entity_ref_as_id_field() {
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 },
             ],
         )

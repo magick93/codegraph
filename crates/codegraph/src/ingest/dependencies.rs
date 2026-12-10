@@ -518,6 +518,7 @@ fn property_node_from_record(node: &NodeRecord) -> Result<PropertyNode> {
             .as_deref()
             .and_then(parse_classification_kind),
         type_expr: None,
+        logical_type: None,
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,

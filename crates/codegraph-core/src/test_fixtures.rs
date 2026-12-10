@@ -100,6 +100,7 @@ pub fn person_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             name: "familyName".into(),
@@ -133,6 +134,7 @@ pub fn person_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             name: "gender".into(),
@@ -166,6 +168,7 @@ pub fn person_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
     ]
 }

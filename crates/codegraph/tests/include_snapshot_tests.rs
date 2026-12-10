@@ -103,6 +103,7 @@ fn worker_properties_with_person_ref() -> Vec<PropertyNode> {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     }]
 }
 
@@ -252,6 +253,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                 ui_override_inline: None,
                 collection: Default::default(),
                 type_expr: None,
+                logical_type: None,
             }],
         )
         .with_properties(
@@ -289,6 +291,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 },
                 PropertyNode {
                     is_id: false,
@@ -322,6 +325,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 },
                 PropertyNode {
                     is_id: false,
@@ -355,6 +359,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 },
             ],
         )

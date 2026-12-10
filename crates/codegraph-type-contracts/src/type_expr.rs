@@ -70,6 +70,26 @@ impl ScalarType {
     }
 }
 
+/// JSON Schema's scalar vocabulary, as the classifier reads it. JSON
+/// `integer` is a 64-bit integer and `number` a 64-bit float: the widths the
+/// JSON path has always stored.
+impl From<crate::ScalarKind> for ScalarType {
+    fn from(kind: crate::ScalarKind) -> Self {
+        match kind {
+            crate::ScalarKind::String => ScalarType::String { max_length: None },
+            crate::ScalarKind::Uuid => ScalarType::Uuid,
+            crate::ScalarKind::Integer => ScalarType::Int { bits: 64 },
+            crate::ScalarKind::Number => ScalarType::Float { bits: 64 },
+            crate::ScalarKind::Boolean => ScalarType::Bool,
+            crate::ScalarKind::Date => ScalarType::Date,
+            crate::ScalarKind::DateTime => ScalarType::Timestamp {
+                with_time_zone: true,
+            },
+            crate::ScalarKind::Json => ScalarType::Document,
+        }
+    }
+}
+
 /// A composable abstract type expression (Morphir-inspired): property types
 /// are expressions over references, scalars, and containers rather than
 /// frozen per-target strings.
@@ -347,6 +367,34 @@ impl TypeExpr {
     /// A scalar from a legacy primitive name (`"int64"`, `"datetime"`, …).
     pub fn from_primitive_name(name: &str) -> Result<TypeExpr, TypeExprError> {
         scalar_from_name(name).map(TypeExpr::Scalar)
+    }
+
+    /// The neutral type of a column whose type was *configured* as a
+    /// Postgres spelling (`classifier.toml` wrapper entries).
+    ///
+    /// Transitional (issue #1010): configuration still names Postgres types
+    /// until wrapper entries gain a neutral `type =` key (M3c). Every other
+    /// source builds its `TypeExpr` from neutral inputs. Returns `None` for
+    /// a type with no neutral reading.
+    pub fn from_configured_pg(pg: &PgType) -> Option<TypeExpr> {
+        let scalar = |s: ScalarType| Some(TypeExpr::Scalar(s));
+        let list = |s: ScalarType| Some(TypeExpr::List(Box::new(TypeExpr::Scalar(s))));
+        let range = |s: ScalarType| Some(TypeExpr::Range(Box::new(TypeExpr::Scalar(s))));
+        match pg {
+            PgType::TextArray => list(ScalarType::String { max_length: None }),
+            PgType::BigIntArray => list(ScalarType::Int { bits: 64 }),
+            PgType::IntegerArray => list(ScalarType::Int { bits: 32 }),
+            PgType::DoubleArray => list(ScalarType::Float { bits: 64 }),
+            PgType::BoolArray => list(ScalarType::Bool),
+            PgType::Int4Range => range(ScalarType::Int { bits: 32 }),
+            PgType::Int8Range => range(ScalarType::Int { bits: 64 }),
+            PgType::DateRange => range(ScalarType::Date),
+            PgType::TstzRange => range(ScalarType::Timestamp {
+                with_time_zone: true,
+            }),
+            PgType::Bytea => scalar(ScalarType::Bytes),
+            other => pg_inverse(other).map(TypeExpr::Scalar),
+        }
     }
 
     /// Lower to the Postgres column type. Nullability is column-level

@@ -744,6 +744,7 @@ async fn ingest_properties_from_schema(
                 ui_override_inline: None,
                 collection: Default::default(),
                 type_expr: None,
+                logical_type: clf.logical,
             };
 
             // Express the frozen classification structurally (issue #277);
@@ -1051,6 +1052,8 @@ struct PropertyClassification {
     /// Inline enum values to be ingested as a synthetic codelist.
     inline_enum_values: Vec<String>,
     projection: Option<DddFieldProjection>,
+    /// Target-neutral type (issue #1010).
+    logical: Option<TypeExpr>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1080,6 +1083,7 @@ fn classify_single_property(
             kind,
             inline_enum_values: vec![],
             projection: Some(clf.projection),
+            logical: clf.logical,
         }
     } else if let Some(enum_vals) = prop_schema.get("enum").and_then(|v| v.as_array()) {
         let vals: Vec<String> = enum_vals
@@ -1102,6 +1106,9 @@ fn classify_single_property(
             rust_type: "String".to_string(),
             sea_type: "Text".to_string(),
             render_strategy,
+            logical: Some(TypeExpr::Codelist {
+                code_list: synthetic_name.clone(),
+            }),
             ref_target: Some(synthetic_name),
             kind,
             inline_enum_values: vals,
@@ -1154,6 +1161,7 @@ fn classify_single_property(
                 kind,
                 inline_enum_values: vec![],
                 projection: Some(clf.projection),
+                logical: clf.logical.map(|item| TypeExpr::List(Box::new(item))),
             }
         } else {
             let clf = classify_plain_type(prop_schema.get("items").unwrap_or(prop_schema));
@@ -1173,6 +1181,7 @@ fn classify_single_property(
                 kind,
                 inline_enum_values: vec![],
                 projection: Some(clf.projection),
+                logical: clf.logical.map(|item| TypeExpr::List(Box::new(item))),
             }
         }
     } else {
@@ -1189,6 +1198,7 @@ fn classify_single_property(
             kind,
             inline_enum_values: vec![],
             projection: Some(clf.projection),
+            logical: clf.logical,
         }
     }
 }

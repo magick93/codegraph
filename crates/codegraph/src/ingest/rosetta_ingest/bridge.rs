@@ -7,7 +7,7 @@ use phero_rune_model::CardinalityMax;
 
 use codegraph_core::types::{PropertyNode, SchemaNode};
 use codegraph_naming::{escape_rust_keyword, strip_suffix, to_kebab_case, to_snake_case};
-use codegraph_type_contracts::{RefClassificationKind, TypeExpr};
+use codegraph_type_contracts::{RefClassificationKind, ScalarType, TypeExpr};
 
 use super::mapping::{alias_builtin_mapping, builtin_mapping};
 use super::naming::referenced_title;
@@ -307,10 +307,17 @@ pub(super) fn attribute_property(
     let (is_required, is_array) = cardinality_flags(&attribute.cardinality);
     let (min_items, max_items) = cardinality_items(&attribute.cardinality, is_array);
 
+    // The target-neutral element type (issue #1010); the Postgres strings
+    // below lower from it.
+    let element_type: Option<TypeExpr>;
     let (kind, pg_base, rust_base, sea_base, ref_target, format_hint, prop_type) =
-        if let Some((pg, format, json_type)) = builtin_mapping(&target_title)
+        if let Some((scalar, format, json_type)) = builtin_mapping(&target_title)
             .or_else(|| alias_builtin_mapping(&target_title, alias_types, 0))
         {
+            element_type = Some(TypeExpr::Scalar(scalar));
+            let pg = TypeExpr::Scalar(scalar)
+                .lower_pg()
+                .expect("every Rosetta builtin scalar has a closed Postgres column type");
             (
                 RefClassificationKind::PrimitiveWrapper,
                 pg.pg_ddl().to_string(),
@@ -321,6 +328,9 @@ pub(super) fn attribute_property(
                 json_type.to_string(),
             )
         } else if enum_titles.contains(&target_title) {
+            element_type = Some(TypeExpr::Codelist {
+                code_list: target_title.clone(),
+            });
             (
                 RefClassificationKind::CodelistReference,
                 "TEXT".to_string(),
@@ -331,6 +341,11 @@ pub(super) fn attribute_property(
                 "string".to_string(),
             )
         } else if type_titles.contains(&target_title) {
+            element_type = Some(TypeExpr::Ref {
+                target: target_title.clone(),
+                kind: Some(RefClassificationKind::EntityReference),
+                args: vec![],
+            });
             (
                 RefClassificationKind::EntityReference,
                 String::new(),
@@ -347,6 +362,7 @@ pub(super) fn attribute_property(
                 attribute.name
             );
             stats.skipped += 1;
+            element_type = Some(TypeExpr::Scalar(ScalarType::String { max_length: None }));
             (
                 RefClassificationKind::PrimitiveWrapper,
                 "TEXT".to_string(),
@@ -426,5 +442,12 @@ pub(super) fn attribute_property(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr,
+        logical_type: element_type.map(|element| {
+            if is_array {
+                TypeExpr::List(Box::new(element))
+            } else {
+                element
+            }
+        }),
     })
 }

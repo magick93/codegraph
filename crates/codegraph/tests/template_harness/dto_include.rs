@@ -58,6 +58,7 @@ fn prop_split(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     }
 }
 
@@ -238,6 +239,7 @@ async fn dto_include_dot_notation() {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     };
 
     let position_prop = PropertyNode {
@@ -272,6 +274,7 @@ async fn dto_include_dot_notation() {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     };
 
     // Scalar properties on DeploymentType (non-FK fields that should appear in enriched type)
@@ -308,6 +311,7 @@ async fn dto_include_dot_notation() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             is_id: false,
@@ -341,6 +345,7 @@ async fn dto_include_dot_notation() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
     ];
 

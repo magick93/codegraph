@@ -90,6 +90,7 @@ fn candidate_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             is_id: false,
@@ -123,6 +124,7 @@ fn candidate_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
     ]
 }
@@ -1331,5 +1333,6 @@ fn make_test_property(name: &str, rust_type: &str) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     }
 }

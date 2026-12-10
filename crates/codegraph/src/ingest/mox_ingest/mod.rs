@@ -66,7 +66,9 @@ use codegraph_core::types::{
     SchemaNode,
 };
 use codegraph_naming::{escape_rust_keyword, strip_suffix, to_kebab_case, to_snake_case};
-use codegraph_type_contracts::{DddFieldProjection, PgType, RefClassificationKind, TypeExpr};
+use codegraph_type_contracts::{
+    DddFieldProjection, PgType, RefClassificationKind, ScalarType, TypeExpr,
+};
 use phero_driver::{DomainImports, SchemaImports};
 use phero_ir::{ClassKind, DefaultValue, FeatureKind, PrimitiveType, TypeRef};
 
@@ -1012,39 +1014,63 @@ pub(crate) fn datatype_pg_type(
     facts: &DatatypeFacts,
     warn: bool,
 ) -> (PgType, Option<String>) {
+    let (scalar, format) = datatype_scalar(name, facts, warn);
+    (scalar_pg(scalar), format)
+}
+
+/// The target-neutral type of a `.mox` datatype (issue #1010) — the source
+/// [`datatype_pg_type`] lowers from. Same precedence: a declared `format`
+/// wins, then the wrapped primitive, then an opaque string.
+pub(crate) fn datatype_scalar(
+    name: &str,
+    facts: &DatatypeFacts,
+    warn: bool,
+) -> (ScalarType, Option<String>) {
     match facts.format.as_deref() {
-        Some("uuid") => (PgType::Uuid, Some("uuid".to_string())),
-        Some("date") => (PgType::Date, Some("date".to_string())),
-        Some("date-time") => (PgType::Timestamptz, Some("date-time".to_string())),
-        Some(s @ ("email" | "uri")) => (PgType::Text, Some(s.to_string())),
-        Some("json") => (PgType::Jsonb, Some("json".to_string())),
-        Some("decimal") => (
-            PgType::Numeric {
-                precision: 19,
-                scale: 4,
+        Some("uuid") => (ScalarType::Uuid, Some("uuid".to_string())),
+        Some("date") => (ScalarType::Date, Some("date".to_string())),
+        Some("date-time") => (
+            ScalarType::Timestamp {
+                with_time_zone: true,
             },
-            Some("decimal".to_string()),
+            Some("date-time".to_string()),
         ),
+        Some(s @ ("email" | "uri")) => {
+            (ScalarType::String { max_length: None }, Some(s.to_string()))
+        }
+        Some("json") => (ScalarType::Document, Some("json".to_string())),
+        Some("decimal") => (ScalarType::DEFAULT_DECIMAL, Some("decimal".to_string())),
         Some(other) => {
             if warn {
                 eprintln!(
                     "Warning: mox datatype '{name}' has unknown format '{other}' — mapping to TEXT"
                 );
             }
-            (PgType::Text, Some(other.to_string()))
+            (
+                ScalarType::String { max_length: None },
+                Some(other.to_string()),
+            )
         }
         None => match facts.base {
-            Some(base) => (primitive_pg_type(base), None),
+            Some(base) => (primitive_scalar(base), None),
             None => {
                 if warn {
                     eprintln!(
                         "Warning: mox datatype '{name}' declares no format and wraps no known primitive — mapping to TEXT"
                     );
                 }
-                (PgType::Text, None)
+                (ScalarType::String { max_length: None }, None)
             }
         },
     }
+}
+
+/// Lower a neutral scalar the `.mox` bridge produced to its Postgres column
+/// type. Every scalar the bridge produces has a closed Postgres type.
+fn scalar_pg(scalar: ScalarType) -> PgType {
+    TypeExpr::Scalar(scalar)
+        .lower_pg()
+        .expect("every .mox scalar has a closed Postgres column type")
 }
 
 /// The JSON-schema type string a column type reports (the `prop_type` the
@@ -1122,7 +1148,7 @@ pub(super) fn feature_property(
     // Classify the feature type into the JSON path's classification shapes.
     enum Mapped {
         Primitive {
-            pg: PgType,
+            scalar: ScalarType,
             format: Option<String>,
         },
         Codelist {
@@ -1173,11 +1199,11 @@ pub(super) fn feature_property(
                 .get(&(package.clone(), name.clone()))
                 .cloned()
                 .unwrap_or_default();
-            let (pg, format) = datatype_pg_type(name, &facts, true);
-            Mapped::Primitive { pg, format }
+            let (scalar, format) = datatype_scalar(name, &facts, true);
+            Mapped::Primitive { scalar, format }
         }
         (_, TypeRef::Primitive(p)) => Mapped::Primitive {
-            pg: primitive_pg_type(*p),
+            scalar: primitive_scalar(*p),
             format: None,
         },
     };
@@ -1198,7 +1224,7 @@ pub(super) fn feature_property(
     let mapped = if feature.is_id && sole_identity {
         match mapped {
             Mapped::Primitive { .. } => Mapped::Primitive {
-                pg: PgType::Uuid,
+                scalar: ScalarType::Uuid,
                 format: Some("uuid".to_string()),
             },
             other => other,
@@ -1210,19 +1236,43 @@ pub(super) fn feature_property(
     // A datatype reports the JSON type of the column it maps to (issue #896:
     // `wraps int` is an `integer`, not a `string`).
     let datatype_json_type = match (&feature.type_, &mapped) {
-        (TypeRef::Datatype { .. }, Mapped::Primitive { pg, .. }) => Some(json_type_for_pg(pg)),
+        (TypeRef::Datatype { .. }, Mapped::Primitive { scalar, .. }) => {
+            Some(json_type_for_pg(&scalar_pg(*scalar)))
+        }
         _ => None,
     };
 
+    // The target-neutral type (issue #1010), from the same mapping the
+    // Postgres strings below lower from.
+    let element_type = match &mapped {
+        Mapped::Primitive { scalar, .. } => TypeExpr::Scalar(*scalar),
+        Mapped::Codelist { target } => TypeExpr::Codelist {
+            code_list: target.clone(),
+        },
+        Mapped::Reference { target, kind, .. } => TypeExpr::Ref {
+            target: target.clone(),
+            kind: Some(kind.clone()),
+            args: vec![],
+        },
+    };
+    let logical_type = Some(if is_array {
+        TypeExpr::List(Box::new(element_type))
+    } else {
+        element_type
+    });
+
     let (kind, pg_base, rust_base, sea_base, ref_target, format_hint) = match mapped {
-        Mapped::Primitive { pg, format } => (
-            RefClassificationKind::PrimitiveWrapper,
-            pg.pg_ddl(),
-            pg.canonical_rust_type().as_rust_str().to_string(),
-            pg.sea_orm_type().to_string(),
-            None,
-            format,
-        ),
+        Mapped::Primitive { scalar, format } => {
+            let pg = scalar_pg(scalar);
+            (
+                RefClassificationKind::PrimitiveWrapper,
+                pg.pg_ddl(),
+                pg.canonical_rust_type().as_rust_str().to_string(),
+                pg.sea_orm_type().to_string(),
+                None,
+                format,
+            )
+        }
         Mapped::Codelist { target } => (
             RefClassificationKind::CodelistReference,
             "TEXT".to_string(),
@@ -1367,6 +1417,7 @@ pub(super) fn feature_property(
         ui_override_inline: None,
         collection,
         type_expr,
+        logical_type,
     })
 }
 
@@ -1392,16 +1443,22 @@ pub fn unordered_set_element_refusal(prop: &PropertyNode, class: &str) -> Option
     ))
 }
 
+#[cfg(test)]
 fn primitive_pg_type(p: PrimitiveType) -> PgType {
+    scalar_pg(primitive_scalar(p))
+}
+
+/// The target-neutral type of a `.mox` primitive (issue #1010).
+fn primitive_scalar(p: PrimitiveType) -> ScalarType {
     match p {
-        PrimitiveType::String | PrimitiveType::Char => PgType::Text,
-        PrimitiveType::Int => PgType::Integer,
-        PrimitiveType::Long => PgType::BigInt,
-        PrimitiveType::Short | PrimitiveType::Byte => PgType::SmallInt,
-        PrimitiveType::Float => PgType::Real,
-        PrimitiveType::Double => PgType::DoublePrecision,
-        PrimitiveType::Boolean => PgType::Boolean,
-        PrimitiveType::Date => PgType::Date,
+        PrimitiveType::String | PrimitiveType::Char => ScalarType::String { max_length: None },
+        PrimitiveType::Int => ScalarType::Int { bits: 32 },
+        PrimitiveType::Long => ScalarType::Int { bits: 64 },
+        PrimitiveType::Short | PrimitiveType::Byte => ScalarType::Int { bits: 16 },
+        PrimitiveType::Float => ScalarType::Float { bits: 32 },
+        PrimitiveType::Double => ScalarType::Float { bits: 64 },
+        PrimitiveType::Boolean => ScalarType::Bool,
+        PrimitiveType::Date => ScalarType::Date,
     }
 }
 

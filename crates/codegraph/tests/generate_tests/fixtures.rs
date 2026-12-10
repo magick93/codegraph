@@ -78,6 +78,7 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             is_id: false,
@@ -111,6 +112,7 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
     ]
 }
@@ -219,6 +221,7 @@ pub(crate) fn prop(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     }
 }
 
@@ -269,5 +272,6 @@ pub(crate) fn prop_split(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     }
 }

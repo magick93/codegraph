@@ -555,6 +555,7 @@ fn candidate_with_fk_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             is_id: false,
@@ -588,6 +589,7 @@ fn candidate_with_fk_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
     ]
 }
@@ -626,6 +628,7 @@ fn candidate_with_codelist_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             is_id: false,
@@ -659,6 +662,7 @@ fn candidate_with_codelist_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
     ]
 }
@@ -792,6 +796,7 @@ async fn codelist_field_with_code_suffix_no_double_code() {
                 ui_override_inline: None,
                 collection: Default::default(),
                 type_expr: None,
+                logical_type: None,
             }],
         )
         .build();
