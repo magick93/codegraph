@@ -31,12 +31,13 @@ pub(crate) fn normalize_convention_stem(s: &str) -> String {
 }
 
 /// The `_id`-stripped stem of a convention-shaped property's field name.
-pub(crate) fn convention_stem(prop: &PropertyNode) -> Option<&str> {
-    let field = prop
-        .rust_field_name
-        .strip_prefix("r#")
-        .unwrap_or(&prop.rust_field_name);
-    field.strip_suffix("_id").filter(|stem| !stem.is_empty())
+pub(crate) fn convention_stem(prop: &PropertyNode) -> Option<String> {
+    let field = prop.rust_field_name();
+    let field = field.strip_prefix("r#").unwrap_or(&field);
+    field
+        .strip_suffix("_id")
+        .filter(|stem| !stem.is_empty())
+        .map(str::to_string)
 }
 
 /// The name-convention FK shape: a required, non-array scalar column with no
@@ -72,7 +73,7 @@ pub(crate) async fn resolve_convention_ref(
         return None;
     }
     let stem = convention_stem(prop)?;
-    let stem_norm = normalize_convention_stem(stem);
+    let stem_norm = normalize_convention_stem(&stem);
     let matches: Vec<SchemaNode> = db
         .list_schemas(None)
         .await
@@ -129,8 +130,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: codegraph_naming::to_snake_case(name),
-            rust_field_name: codegraph_naming::to_snake_case(name),
             render_strategy: "scalar".into(),
             ref_target: None,
             classification: None,
@@ -209,7 +208,7 @@ mod tests {
             normalize_convention_stem("WorkerType")
         );
         let case_prop = prop("caseId", true);
-        assert_eq!(convention_stem(&case_prop), Some("case"));
+        assert_eq!(convention_stem(&case_prop).as_deref(), Some("case"));
         assert_eq!(convention_stem(&prop("case", true)), None);
     }
 

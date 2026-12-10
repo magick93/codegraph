@@ -87,8 +87,6 @@ fn prop(name: &str, kind: RefClassificationKind, ref_target: Option<&str>) -> Pr
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: codegraph_naming::to_snake_case(name),
-        rust_field_name: codegraph_naming::to_snake_case(name),
         render_strategy: "flat".into(),
         ref_target: ref_target.map(|t| t.to_string()),
         classification: None,

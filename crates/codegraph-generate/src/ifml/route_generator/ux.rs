@@ -47,9 +47,9 @@ pub(super) async fn ux_props_for_entity(
     let mut by_name: HashMap<String, PropertyNode> = HashMap::with_capacity(props.len() * 2);
     for prop in props {
         let stripped = prop
-            .rust_field_name
+            .rust_field_name()
             .strip_prefix("r#")
-            .unwrap_or(&prop.rust_field_name)
+            .unwrap_or(&prop.rust_field_name())
             .to_string();
         by_name.insert(prop.name.clone(), prop.clone());
         by_name.insert(stripped, prop);

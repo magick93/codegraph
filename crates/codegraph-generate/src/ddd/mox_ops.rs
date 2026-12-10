@@ -336,7 +336,7 @@ impl DomainGenerator for MoxOpsGenerator {
                 .iter()
                 .map(|p| {
                     let binding = binding_for(p, &title_to_mirror, suffix);
-                    (p.rust_field_name.clone(), binding)
+                    (p.rust_field_name().clone(), binding)
                 })
                 .collect::<HashMap<String, FieldBinding>>();
             let ops = ops_bindings_for(title, suffix, &all_ops);
@@ -412,8 +412,8 @@ impl DomainGenerator for MoxOpsGenerator {
                         }
                     }
                 }
-                bindings.insert(p.rust_field_name.clone(), binding.clone());
-                if def.rust_field_name != p.rust_field_name {
+                bindings.insert(p.rust_field_name().clone(), binding.clone());
+                if def.rust_field_name != p.rust_field_name() {
                     bindings.insert(def.rust_field_name.clone(), binding);
                 }
             }
@@ -469,7 +469,7 @@ fn binding_for(
     suffix: &str,
 ) -> FieldBinding {
     let mut binding = FieldBinding::new(
-        format!("self.{}", p.rust_field_name),
+        format!("self.{}", p.rust_field_name()),
         !is_copy_rust_type(&p.rust_field_type()),
         p.rust_field_type().clone(),
     );

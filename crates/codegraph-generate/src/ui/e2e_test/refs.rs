@@ -144,10 +144,10 @@ pub(super) fn find_ref_property<'a>(
 ) -> Option<&'a PropertyNode> {
     let raw = field_name.strip_suffix("_id").unwrap_or(field_name);
     props.iter().find(|p| {
-        p.rust_field_name == field_name
-            || p.rust_field_name == raw
+        p.rust_field_name() == field_name
+            || p.rust_field_name() == raw
             || p.name == raw
-            || p.pg_column_name == field_name
+            || p.pg_column_name() == field_name
     })
 }
 

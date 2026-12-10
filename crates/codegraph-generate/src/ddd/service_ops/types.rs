@@ -733,7 +733,7 @@ pub(crate) fn fields_for(props: &[PropertyNode]) -> HashMap<String, FieldInfo> {
     let mut fields = HashMap::new();
     for p in props {
         let info = FieldInfo {
-            rust_name: p.rust_field_name.clone(),
+            rust_name: p.rust_field_name().clone(),
             kind: field_kind_for(p),
             optional: p.is_nullable,
         };
@@ -741,7 +741,7 @@ pub(crate) fn fields_for(props: &[PropertyNode]) -> HashMap<String, FieldInfo> {
         // The authored name may be camelCase; the DTO field is snake_case.
         let snake = to_snake_case(&p.name);
         fields.entry(snake).or_insert_with(|| FieldInfo {
-            rust_name: p.rust_field_name.clone(),
+            rust_name: p.rust_field_name().clone(),
             kind: field_kind_for(p),
             optional: p.is_nullable,
         });

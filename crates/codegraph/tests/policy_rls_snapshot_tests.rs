@@ -35,8 +35,6 @@ fn property(name: &str, pg_type: &str) -> codegraph_core::types::PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: name.to_string(),
-        rust_field_name: name.to_string(),
         render_strategy: "flat".to_string(),
         ref_target: None,
         classification: None,

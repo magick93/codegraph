@@ -9,12 +9,11 @@ use codegraph_core::types::{
     CodeList, CompositeColumn, CompositeRange, EdgeProperties, EdgeType, EnumValue, PropertyNode,
     SchemaNode,
 };
-use codegraph_naming::{escape_rust_keyword, strip_suffix, to_kebab_case, to_snake_case};
-use codegraph_type_contracts::{DddFieldProjection, RefClassificationKind, TypeExpr};
+use codegraph_naming::{strip_suffix, to_kebab_case, to_snake_case};
+use codegraph_type_contracts::{DddFieldProjection, TypeExpr};
 use heck::ToUpperCamelCase;
 
 use crate::error::{Error, Result};
-use crate::generate::ddd::dto::strip_code_suffix_safe;
 use crate::ingest::schema_loader::{SchemaFileSpec, SchemaLoader};
 
 /// Sanitize a schema/property description for use in generated code doc comments.
@@ -617,9 +616,6 @@ async fn ingest_properties_from_schema(
         for (name, prop_schema) in properties {
             let is_array = prop_schema.get("type").and_then(|v| v.as_str()) == Some("array");
             let is_required = required.contains(name.as_str());
-            // Strip characters invalid in Rust/SQL identifiers before converting.
-            let sanitized_name = name.replace(['@', '-'], "");
-            let snake = to_snake_case(&sanitized_name);
 
             let domain = loader
                 .get(base_uri)
@@ -708,8 +704,6 @@ async fn ingest_properties_from_schema(
                     .get("maximum")
                     .and_then(|v| v.as_f64())
                     .map(|f| rust_decimal::Decimal::from_f64_retain(f).unwrap_or_default()),
-                pg_column_name: snake.clone(),
-                rust_field_name: escape_rust_keyword(&snake),
                 render_strategy: clf.render_strategy,
                 ref_target: clf.ref_target,
                 classification: None,
@@ -730,19 +724,6 @@ async fn ingest_properties_from_schema(
             prop.type_expr = prop.effective_kind().and_then(|kind| {
                 TypeExpr::from_frozen(&kind, prop.ref_target.as_deref(), &prop.rust_field_type())
             });
-
-            // Sanitize rust_field_name for codelist properties: strip the _code
-            // suffix so that entity model, DTO, and repository generators all see
-            // the same field name (e.g., "worker_type" instead of "worker_type_code").
-            // The pg_column_name retains the _code suffix for the actual DB column.
-            if matches!(
-                prop.effective_kind(),
-                Some(
-                    RefClassificationKind::CodelistReference | RefClassificationKind::CodelistCheck
-                )
-            ) {
-                prop.rust_field_name = strip_code_suffix_safe(&prop.rust_field_name);
-            }
 
             // Apply UI overrides based on ref_target
             if let Some(ref_target) = prop.ref_target.clone() {
@@ -766,7 +747,6 @@ async fn ingest_properties_from_schema(
                 .get(schema_title)
                 .map(|s| s.as_str())
                 .unwrap_or(base_uri);
-            let prop = super::realise::realised(prop);
             db.ingest_property(schema_title, schema_uri, &prop)
                 .await
                 .map_err(Error::Graph)?;

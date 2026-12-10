@@ -397,9 +397,9 @@ async fn resolve_explicit_paths(
                 for prop in &props {
                     let p_stem = prop.name.to_lowercase();
                     let r_stem = prop
-                        .rust_field_name
+                        .rust_field_name()
                         .strip_suffix("_id")
-                        .unwrap_or(&prop.rust_field_name)
+                        .unwrap_or(&prop.rust_field_name())
                         .to_lowercase();
                     if p_stem != seg_lower_detect && r_stem != seg_lower_detect {
                         continue;
@@ -416,7 +416,8 @@ async fn resolve_explicit_paths(
                         {
                             let ct_name = codegraph_naming::truncate_pg_identifier(&format!(
                                 "{}_{}",
-                                source_module, prop.rust_field_name
+                                source_module,
+                                prop.rust_field_name()
                             ));
                             let ct_module = format!("{}_{}", domain, ct_name);
                             let p_fk = format!("{}_id", source_module);
@@ -902,9 +903,9 @@ async fn resolve_schema_target(
         for prop in &props {
             let prop_stem = prop.name.to_lowercase();
             let rust_stem = prop
-                .rust_field_name
+                .rust_field_name()
                 .strip_suffix("_id")
-                .unwrap_or(&prop.rust_field_name)
+                .unwrap_or(&prop.rust_field_name())
                 .to_lowercase();
             if prop_stem != seg_lower && rust_stem != seg_lower {
                 continue;
@@ -1058,7 +1059,7 @@ async fn fk_column_is_required(
 ) -> Result<bool> {
     let props = db.get_properties(schema_title).await?;
     Ok(props.iter().any(|p| {
-        (resolve_field(p).column_name == fk_column || p.pg_column_name == fk_column)
+        (resolve_field(p).column_name == fk_column || p.pg_column_name() == fk_column)
             && p.is_required
             && p.effective_kind() == Some(RefClassificationKind::EntityReference)
     }))
@@ -1097,10 +1098,10 @@ async fn schema_has_fk_column(
     let props = db.get_properties(child_title).await?;
     Ok(props.iter().any(|p| {
         resolve_field(p).column_name == fk_column
-            || p.pg_column_name == fk_column
+            || p.pg_column_name() == fk_column
             // VO→entity chains keep the schema-side column unsuffixed
             // (`person`) while the entity model carries `person_id`.
-            || codegraph_core::types::ensure_id_suffix(&p.pg_column_name) == fk_column
+            || codegraph_core::types::ensure_id_suffix(&p.pg_column_name()) == fk_column
     }))
 }
 
@@ -1172,7 +1173,8 @@ async fn resolve_fk_via_graph(
 
     // Priority 2: property whose name or rust_field_name matches the segment.
     for prop in &source_props {
-        if prop.name.to_lowercase() == seg_snake || prop.rust_field_name.to_lowercase() == seg_snake
+        if prop.name.to_lowercase() == seg_snake
+            || prop.rust_field_name().to_lowercase() == seg_snake
         {
             if strict && !property_references(db, prop, source_title, target_title).await {
                 continue;
@@ -1212,10 +1214,10 @@ async fn resolve_fk_via_graph(
     // Deployment include).
     let seg_id = format!("{seg_snake}_id");
     for prop in &source_props {
-        if prop.is_id || is_audit_column(&prop.pg_column_name) {
+        if prop.is_id || is_audit_column(&prop.pg_column_name()) {
             continue;
         }
-        if prop.pg_column_name.to_lowercase() == seg_id {
+        if prop.pg_column_name().to_lowercase() == seg_id {
             if strict && !property_references(db, prop, source_title, target_title).await {
                 continue;
             }
@@ -1236,10 +1238,10 @@ async fn resolve_fk_via_graph(
     if parent_ref_stem != seg_snake {
         let parent_seg_id = format!("{parent_ref_stem}_id");
         for prop in &source_props {
-            if prop.is_id || is_audit_column(&prop.pg_column_name) {
+            if prop.is_id || is_audit_column(&prop.pg_column_name()) {
                 continue;
             }
-            if prop.pg_column_name.to_lowercase() == parent_seg_id {
+            if prop.pg_column_name().to_lowercase() == parent_seg_id {
                 if strict && !property_references(db, prop, source_title, target_title).await {
                     continue;
                 }
@@ -1394,8 +1396,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: pg_column.to_string(),
-            rust_field_name: pg_column.to_string(),
             render_strategy: "entity_reference".to_string(),
             ref_target: Some(ref_target.to_string()),
             classification: Some("entity_reference".to_string()),
@@ -1408,11 +1408,12 @@ mod tests {
             collection: Default::default(),
             type_expr: None,
             logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
-            stores_key: false,
+            // A `<name>_id` column is a stored key.
+            stores_key: pg_column == format!("{}_id", codegraph_naming::to_snake_case(name)),
         }
     }
 
-    fn string_property(name: &str, pg_column: &str) -> PropertyNode {
+    fn string_property(name: &str) -> PropertyNode {
         PropertyNode {
             name: name.to_string(),
             prop_type: "string".to_string(),
@@ -1429,8 +1430,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: pg_column.to_string(),
-            rust_field_name: pg_column.to_string(),
             render_strategy: "primitive_wrapper".to_string(),
             ref_target: None,
             classification: None,
@@ -1456,8 +1455,8 @@ mod tests {
         }
     }
 
-    fn array_string_property(name: &str, pg_column: &str) -> PropertyNode {
-        let mut prop = string_property(name, pg_column);
+    fn array_string_property(name: &str) -> PropertyNode {
+        let mut prop = string_property(name);
         prop.is_array = true;
         prop
     }
@@ -1736,8 +1735,8 @@ parent_ref = "worker_type_id"
             .with_properties(
                 "JobType",
                 vec![
-                    array_string_property("deployment", "deployment"),
-                    string_property("deployment_id", "deployment_id"),
+                    array_string_property("deployment"),
+                    string_property("deployment_id"),
                 ],
             )
             .build();

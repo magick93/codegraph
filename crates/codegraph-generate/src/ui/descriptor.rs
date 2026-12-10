@@ -209,7 +209,7 @@ impl EntityGenerator for UiDescriptorGenerator {
             std::collections::HashMap::new();
         for f in ui_fields.iter().filter(|f| f.is_entity_ref) {
             let prop = properties.iter().find(|p| {
-                p.rust_field_name == f.name
+                p.rust_field_name() == f.name
                     || p.name == f.name
                     || codegraph_core::types::resolve_field(p).rust_field_name == f.name
             });
@@ -265,7 +265,7 @@ impl EntityGenerator for UiDescriptorGenerator {
                 // property keeps the authored name — match through
                 // `resolve_field` too (issue: JSON/mox descriptor parity).
                 let prop = properties.iter().find(|p| {
-                    p.rust_field_name == f.name
+                    p.rust_field_name() == f.name
                         || p.name == f.name
                         || codegraph_core::types::resolve_field(p).rust_field_name == f.name
                 });

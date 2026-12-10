@@ -644,8 +644,6 @@ async fn array_items_handler_fk_uses_parent_type_name() {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: "compensation_id".to_string(),
-        rust_field_name: "compensation".to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some("CompensationType".to_string()),
         classification: Some("entity_reference".to_string()),

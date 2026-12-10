@@ -48,8 +48,6 @@ async fn builder_creates_engine_with_preloaded_data() {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: "given_name".into(),
-        rust_field_name: "given_name".into(),
         render_strategy: "flat".into(),
         ref_target: None,
         classification: None,

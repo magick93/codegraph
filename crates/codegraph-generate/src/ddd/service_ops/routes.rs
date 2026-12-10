@@ -420,12 +420,12 @@ pub async fn routes_for_entity(
     let identity = crate::db::ddl::sole_identity_column(&props).and_then(|column| {
         props
             .iter()
-            .find(|p| p.is_id && (p.pg_column_name == column || to_snake_case(&p.name) == column))
+            .find(|p| p.is_id && (p.pg_column_name() == column || to_snake_case(&p.name) == column))
             .map(|p| crate::ddd::body_lower::IdentityKey {
-                rust_name: if p.rust_field_name.is_empty() {
+                rust_name: if p.rust_field_name().is_empty() {
                     column.clone()
                 } else {
-                    p.rust_field_name.clone()
+                    p.rust_field_name().clone()
                 },
                 uuid: p.rust_field_type().contains("Uuid"),
             })
@@ -823,9 +823,9 @@ async fn resolve_injected_scopes(
                     op.name
                 ));
             }
-            [only] => (only.rust_field_name.clone(), only.is_nullable),
+            [only] => (only.rust_field_name().clone(), only.is_nullable),
             many => {
-                let names: Vec<String> = many.iter().map(|p| p.rust_field_name.clone()).collect();
+                let names: Vec<String> = many.iter().map(|p| p.rust_field_name().clone()).collect();
                 return Err(format!(
                     "service op `{}`: `{entity_title}` carries more than one \
                      `{class_leaf}`-typed reference (`{}`) — the injected guard's id source is \

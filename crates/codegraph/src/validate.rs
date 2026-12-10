@@ -895,7 +895,7 @@ impl ValidationPass {
                     Err(_) => continue,
                 };
                 let Some(status) = props.iter().find(|p| {
-                    p.rust_field_name == workflow.status_field
+                    p.rust_field_name() == workflow.status_field
                         || to_snake_case(&p.name) == workflow.status_field
                 }) else {
                     continue;

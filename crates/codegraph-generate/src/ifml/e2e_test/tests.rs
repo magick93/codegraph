@@ -412,8 +412,7 @@ async fn ux_spec_seeds_required_fk_parents_before_create() {
     title.is_required = true;
     let mut group = ux_test_prop("group");
     group.is_required = true;
-    group.pg_column_name = "group_id".to_string();
-    group.rust_field_name = "group_id".to_string();
+    group.stores_key = true;
     group.ref_target = Some("hr/json/group.schema.json".to_string());
     group.classification_kind = Some(RefClassificationKind::EntityReference);
     let mut status = ux_test_prop("status");
@@ -726,8 +725,6 @@ fn ux_test_prop(name: &str) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: name.into(),
-        rust_field_name: name.into(),
         render_strategy: "scalar".into(),
         ref_target: None,
         classification: None,

@@ -99,8 +99,9 @@ pub fn list_order_is_pinned(list_include: &[String], list_exclude: &[String]) ->
 pub struct UxPlanContext {
     /// The list-scoped UI fields (the caller applies the dto list scope).
     list_fields: Vec<UiField>,
-    /// Graph properties, deduplicated by field name (`r#` stripped).
-    props: Vec<PropertyNode>,
+    /// Graph properties, deduplicated by field name (`r#` stripped), each
+    /// with that field name.
+    props: Vec<(String, PropertyNode)>,
     workflow_status_field: Option<String>,
     workflow_terminal_states: Vec<String>,
     soft_delete_field: Option<String>,
@@ -111,12 +112,8 @@ impl UxPlanContext {
     /// Borrow into the plan input [`build_ux_plan`] consumes.
     pub fn plan_input<'a>(&'a self, entity_title: &'a str) -> UxPlanInput<'a> {
         let mut prop_by_name: BTreeMap<&str, &PropertyNode> = BTreeMap::new();
-        for prop in &self.props {
-            let name = prop
-                .rust_field_name
-                .strip_prefix("r#")
-                .unwrap_or(&prop.rust_field_name);
-            prop_by_name.insert(name, prop);
+        for (name, prop) in &self.props {
+            prop_by_name.insert(name.as_str(), prop);
         }
         UxPlanInput {
             entity_title,
@@ -187,11 +184,16 @@ pub async fn collect_ux_plan_context(
     // composite-expanded fields have no property and infer from the field
     // alone).
     let all_props = db.get_properties_in_domain(schema_title, domain).await?;
-    let props: Vec<PropertyNode> = {
+    let props: Vec<(String, PropertyNode)> = {
         let mut seen = std::collections::HashSet::new();
         all_props
             .into_iter()
-            .filter(|p| seen.insert(p.rust_field_name.clone()))
+            .filter(|p| seen.insert(p.rust_field_name()))
+            .map(|p| {
+                let field = p.rust_field_name();
+                let name = field.strip_prefix("r#").unwrap_or(&field).to_string();
+                (name, p)
+            })
             .collect()
     };
 

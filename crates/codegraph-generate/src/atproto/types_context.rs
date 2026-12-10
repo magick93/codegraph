@@ -86,7 +86,7 @@ impl TypesContext {
         .collect();
 
         for prop in properties {
-            let field_name = prop.rust_field_name.clone();
+            let field_name = prop.rust_field_name().clone();
             if !seen_field_names.insert(field_name.clone()) {
                 continue;
             }

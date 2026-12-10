@@ -57,8 +57,6 @@ fn property_node_serde_round_trip() {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: "given_name".into(),
-        rust_field_name: "given_name".into(),
         render_strategy: "flat".into(),
         ref_target: None,
         classification: None,

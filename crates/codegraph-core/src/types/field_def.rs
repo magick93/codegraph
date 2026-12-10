@@ -22,19 +22,19 @@ pub struct FieldDefinition {
 pub fn resolve_field(prop: &PropertyNode) -> FieldDefinition {
     match prop.effective_kind() {
         Some(RefClassificationKind::EntityReference) if prop.is_array => FieldDefinition {
-            rust_field_name: prop.rust_field_name.clone(),
-            column_name: prop.pg_column_name.clone(),
+            rust_field_name: prop.rust_field_name().clone(),
+            column_name: prop.pg_column_name().clone(),
         },
         Some(RefClassificationKind::EntityReference) => {
-            let rust_field_name = if prop.rust_field_name.ends_with("_id") {
-                prop.rust_field_name.clone()
+            let rust_field_name = if prop.rust_field_name().ends_with("_id") {
+                prop.rust_field_name().clone()
             } else {
-                format!("{}_id", prop.rust_field_name)
+                format!("{}_id", prop.rust_field_name())
             };
-            let column_name = if prop.pg_column_name.ends_with("_id") {
-                prop.pg_column_name.clone()
+            let column_name = if prop.pg_column_name().ends_with("_id") {
+                prop.pg_column_name().clone()
             } else {
-                format!("{}_id", prop.pg_column_name)
+                format!("{}_id", prop.pg_column_name())
             };
             FieldDefinition {
                 rust_field_name,
@@ -42,8 +42,8 @@ pub fn resolve_field(prop: &PropertyNode) -> FieldDefinition {
             }
         }
         _ => FieldDefinition {
-            rust_field_name: prop.rust_field_name.clone(),
-            column_name: prop.pg_column_name.clone(),
+            rust_field_name: prop.rust_field_name().clone(),
+            column_name: prop.pg_column_name().clone(),
         },
     }
 }
@@ -75,8 +75,8 @@ pub async fn resolve_fk_column_name(
     if let Ok(Some(target)) = db.get_property_ref_target(&prop.name, source_title).await {
         if entity_titles.contains(&target.title) {
             return Ok(Some((
-                ensure_id_suffix(&prop.rust_field_name),
-                ensure_id_suffix(&prop.pg_column_name),
+                ensure_id_suffix(&prop.rust_field_name()),
+                ensure_id_suffix(&prop.pg_column_name()),
             )));
         }
         // ValueObject whose allOf chain reaches an entity.
@@ -84,8 +84,8 @@ pub async fn resolve_fk_column_name(
             && entity_titles.contains(&entity.title)
         {
             return Ok(Some((
-                ensure_id_suffix(&prop.rust_field_name),
-                ensure_id_suffix(&prop.pg_column_name),
+                ensure_id_suffix(&prop.rust_field_name()),
+                ensure_id_suffix(&prop.pg_column_name()),
             )));
         }
     }
@@ -148,8 +148,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: name.to_string(),
-            rust_field_name: name.to_string(),
             render_strategy: "flat".into(),
             ref_target: None,
             classification: None,

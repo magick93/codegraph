@@ -450,7 +450,7 @@ fn project_key(
 /// arm suffixes `_id`; a composite column has none).
 fn prop_for_dto_name<'a>(props: &'a [PropertyNode], field: &str) -> Option<&'a PropertyNode> {
     props.iter().find(|p| {
-        p.rust_field_name == field
+        p.rust_field_name() == field
             || resolve_field(p).rust_field_name == field
             || codegraph_naming::to_snake_case(&p.name) == field
     })
@@ -494,7 +494,7 @@ async fn composite_columns(
         let mapped: Vec<CompositeColumn> = cols
             .into_iter()
             .map(|col| CompositeColumn {
-                name: format!("{}{}", prop.rust_field_name, col.suffix),
+                name: format!("{}{}", prop.rust_field_name(), col.suffix),
                 rust_type: col.dto_rust_type.unwrap_or(col.rust_type),
             })
             .collect();
@@ -503,7 +503,7 @@ async fn composite_columns(
         }
         for key in [
             codegraph_naming::to_snake_case(&prop.name),
-            codegraph_naming::to_snake_case(&prop.rust_field_name),
+            codegraph_naming::to_snake_case(&prop.rust_field_name()),
         ] {
             out.entry(key).or_insert_with(|| {
                 mapped
@@ -712,8 +712,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: codegraph_naming::to_snake_case(name),
-            rust_field_name: codegraph_naming::to_snake_case(name),
             render_strategy: "scalar".into(),
             ref_target: None,
             classification: None,
@@ -854,7 +852,9 @@ entities = [{list}]
     #[test]
     fn a_codelist_model_spelling_projects_onto_the_stripped_dto_field() {
         let mut codelist = prop("workerTypeCode", true, "String");
-        codelist.rust_field_name = "worker_type".to_string();
+        codelist.logical_type = Some(codegraph_type_contracts::TypeExpr::Codelist {
+            code_list: "WorkerTypeCodeList".to_string(),
+        });
         codelist.ref_target = Some("codelist/WorkerTypeCodeList.json".to_string());
         codelist.classification_kind = Some(RefClassificationKind::CodelistReference);
         let props = vec![codelist];

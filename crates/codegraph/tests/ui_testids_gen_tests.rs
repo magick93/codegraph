@@ -57,8 +57,6 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: name.into(),
-        rust_field_name: name.into(),
         render_strategy: "direct_column".into(),
         ref_target: None,
         classification: Some("primitive_wrapper".into()),

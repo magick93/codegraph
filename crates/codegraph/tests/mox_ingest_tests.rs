@@ -605,7 +605,7 @@ async fn mox_contains_maps_to_value_object_and_composition_child() {
     );
     assert!(!billing.is_array);
     assert_eq!(billing.ref_target.as_deref(), Some("AddressType"));
-    assert_eq!(billing.pg_column_name, "billing_address");
+    assert_eq!(billing.pg_column_name(), "billing_address");
 
     let shipping = props
         .iter()
@@ -1079,7 +1079,7 @@ async fn register_refs_lower_like_any_class_reference() {
         Some(codegraph_type_contracts::RefClassificationKind::EntityReference)
     );
     assert_eq!(role.ref_target.as_deref(), Some("Role"));
-    assert_eq!(role.pg_column_name, "role_id");
+    assert_eq!(role.pg_column_name(), "role_id");
 }
 
 /// Issue #668 (d): doc-comment descriptions and the value-constraint block

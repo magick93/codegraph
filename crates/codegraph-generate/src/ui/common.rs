@@ -29,7 +29,7 @@ pub async fn collect_ui_fields(
         let mut seen = std::collections::HashSet::new();
         all_props
             .into_iter()
-            .filter(|p| seen.insert(p.rust_field_name.clone()))
+            .filter(|p| seen.insert(p.rust_field_name().clone()))
             .collect::<Vec<_>>()
     };
     // Query composite range for this schema (if any)
@@ -83,7 +83,7 @@ pub async fn collect_ui_fields(
         // not `media_route_fields`, which deliberately excludes client-direct
         // and would therefore NOT skip the field in that mode.
         if prop.effective_kind() == Some(RefClassificationKind::MediaWrapper)
-            || media_fields.contains(&prop.rust_field_name)
+            || media_fields.contains(&prop.rust_field_name())
         {
             continue;
         }
@@ -107,9 +107,9 @@ pub async fn collect_ui_fields(
                 // Strip Rust r# prefix — it is only needed for Rust identifiers,
                 // not for TypeScript / Svelte property access.
                 let ts_name = prop
-                    .rust_field_name
+                    .rust_field_name()
                     .strip_prefix("r#")
-                    .unwrap_or(&prop.rust_field_name)
+                    .unwrap_or(&prop.rust_field_name())
                     .to_string();
                 // Query structured sub-fields so the form generator renders nested
                 // ValueObjects (e.g. JurisdictionType → city, country_code, ...)
@@ -163,10 +163,8 @@ pub async fn collect_ui_fields(
         if prop.effective_kind() == Some(RefClassificationKind::CompositeWrapper) {
             if let Ok(comp_cols) = db.get_composite_columns(&prop.name, schema_title).await {
                 for col in &comp_cols {
-                    let base_name = prop
-                        .rust_field_name
-                        .strip_prefix("r#")
-                        .unwrap_or(&prop.rust_field_name);
+                    let field = prop.rust_field_name();
+                    let base_name = field.strip_prefix("r#").unwrap_or(&field);
                     let field_name = format!("{}{}", base_name, col.suffix);
                     let label = super::form::field_name_to_label(&field_name);
                     let is_codelist = col.dto_rust_type.is_some();

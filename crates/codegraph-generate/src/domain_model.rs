@@ -291,14 +291,14 @@ fn resolve_fields(properties: &[PropertyNode], all_of_parents: &[String]) -> Vec
 
         fields.push(EntityField {
             name: prop.name.clone(),
-            column: prop.pg_column_name.clone(),
-            rust_field: prop.rust_field_name.clone(),
+            column: prop.pg_column_name().clone(),
+            rust_field: prop.rust_field_name().clone(),
             rust_type: rust_type.clone(),
             sea_orm_type: prop.sea_orm_type().clone(),
             pg_type: prop.pg_column_type().clone(),
             ts_type: ts_type_for_field(&rust_type),
             required: prop.is_required,
-            is_pk: prop.pg_column_name == "id",
+            is_pk: prop.pg_column_name() == "id",
             is_fk,
             fk_target: prop.ref_target.clone(),
             fk_table: None,

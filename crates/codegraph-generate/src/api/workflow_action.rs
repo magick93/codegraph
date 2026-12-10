@@ -477,9 +477,8 @@ async fn status_field_rust(
             props
                 .iter()
                 .find(|p| p.name == status_field)
-                .map(|p| p.rust_field_name.trim())
+                .map(|p| p.rust_field_name().trim().to_string())
                 .filter(|name| !name.is_empty())
-                .map(str::to_string)
         })
         .unwrap_or_else(|| {
             crate::ddd::dto::strip_code_suffix_safe(&codegraph_naming::to_snake_case(status_field))

@@ -218,8 +218,6 @@ async fn handler_filter_keys_use_stripped_codelist_names() {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: "assignment_reason_code".to_string(),
-        rust_field_name: "assignment_reason".to_string(),
         render_strategy: "codelist_reference".to_string(),
         ref_target: None,
         classification: Some("codelist_reference".to_string()),
@@ -339,8 +337,6 @@ async fn dot_include_list_handler_wires_batch_and_merge() {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: String::new(),
-            rust_field_name: String::new(),
             render_strategy: "entity_reference".to_string(),
             ref_target: None,
             classification: None,
@@ -361,8 +357,6 @@ async fn dot_include_list_handler_wires_batch_and_merge() {
         PropertyNode {
             is_id: false,
             name: name.to_string(),
-            rust_field_name: name.to_string(),
-            pg_column_name: name.to_string(),
             ref_target: Some(target.to_string()),
             classification_kind: Some(
                 codegraph_type_contracts::RefClassificationKind::EntityReference,
@@ -579,8 +573,6 @@ async fn person_include_hydrates_target_child_tables() {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: String::new(),
-            rust_field_name: String::new(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: None,
@@ -608,8 +600,6 @@ async fn person_include_hydrates_target_child_tables() {
         }
         .with_overrides(|p| {
             p.name = name.to_string();
-            p.rust_field_name = name.to_string();
-            p.pg_column_name = name.to_string();
             p.ref_target = Some(target.to_string());
         })
     }
@@ -776,8 +766,6 @@ async fn person_include_hydrates_scoped_child_tables() {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: String::new(),
-            rust_field_name: String::new(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: None,
@@ -806,8 +794,6 @@ async fn person_include_hydrates_scoped_child_tables() {
         }
         .with_overrides(|p| {
             p.name = name.to_string();
-            p.rust_field_name = name.to_string();
-            p.pg_column_name = name.to_string();
         })
     }
 
@@ -824,8 +810,6 @@ async fn person_include_hydrates_scoped_child_tables() {
         }
         .with_overrides(|p| {
             p.name = name.to_string();
-            p.rust_field_name = name.to_string();
-            p.pg_column_name = name.to_string();
             p.ref_target = Some(target.to_string());
         })
     }

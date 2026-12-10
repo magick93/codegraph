@@ -679,7 +679,7 @@ fn push_codelist_array_child(
     children: &mut Vec<CompositionNode>,
 ) {
     let child_table =
-        codegraph_naming::child_table_name(&schema.pg_table_name, &prop.pg_column_name);
+        codegraph_naming::child_table_name(&schema.pg_table_name, &prop.pg_column_name());
     let child_fk_col = codegraph_naming::child_parent_fk_column(&schema.pg_table_name);
 
     let codelist_title = prop
@@ -711,7 +711,7 @@ fn push_codelist_array_child(
     };
 
     children.push(CompositionNode {
-        field_name: prop.pg_column_name.clone(),
+        field_name: prop.pg_column_name().clone(),
         schema_title: codelist_title,
         table_schema: default_schema.to_string(),
         table_name: child_table,
@@ -797,7 +797,7 @@ impl GrafeoEngine {
                 .await;
 
             let col = ColumnInfo {
-                name: prop.pg_column_name.clone(),
+                name: prop.pg_column_name().clone(),
                 description: prop.description.clone(),
                 rust_type: prop.rust_field_type().clone(),
                 postgres_type: prop.pg_column_type().clone(),
@@ -1081,7 +1081,7 @@ impl GrafeoEngine {
                     });
                     let child_node = Box::pin(self.build_composition_node(
                         &target_schema.title,
-                        &prop.pg_column_name,
+                        &prop.pg_column_name(),
                         child_fk,
                         prop.is_array,
                         &mut child_visited,
@@ -1115,7 +1115,7 @@ impl GrafeoEngine {
                 .map(|ps| {
                     ps.iter().any(|p| {
                         codegraph_naming::is_back_ref_column(
-                            &p.pg_column_name,
+                            &p.pg_column_name(),
                             &schema.pg_table_name,
                             &schema.title,
                         )
@@ -1127,7 +1127,7 @@ impl GrafeoEngine {
 
         if !has_back_ref && let Some(target_schema) = target_title {
             let child_table =
-                codegraph_naming::child_table_name(&schema.pg_table_name, &prop.pg_column_name);
+                codegraph_naming::child_table_name(&schema.pg_table_name, &prop.pg_column_name());
             let child_fk_col = codegraph_naming::child_parent_fk_column(&schema.pg_table_name);
             let child_id_col =
                 codegraph_naming::child_parent_fk_column(&target_schema.pg_table_name);
@@ -1165,7 +1165,7 @@ impl GrafeoEngine {
             };
 
             children.push(CompositionNode {
-                field_name: prop.pg_column_name.clone(),
+                field_name: prop.pg_column_name().clone(),
                 schema_title: target_schema.title.clone(),
                 table_schema: default_schema.to_string(),
                 table_name: child_table,

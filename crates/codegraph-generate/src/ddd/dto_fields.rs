@@ -63,7 +63,7 @@ pub(super) async fn build_child_dto(
         let mut seen = HashSet::new();
         raw_child_props
             .into_iter()
-            .filter(|p| p.rust_field_name != "id" && seen.insert(p.rust_field_name.clone()))
+            .filter(|p| p.rust_field_name() != "id" && seen.insert(p.rust_field_name().clone()))
             .collect::<Vec<_>>()
     };
 
@@ -123,7 +123,7 @@ pub(super) async fn build_child_dto(
                             .clone()
                             .unwrap_or_else(|| col.rust_type.clone());
                         child_fields.push(DtoField {
-                            name: format!("{}{}", c.rust_field_name, col.suffix),
+                            name: format!("{}{}", c.rust_field_name(), col.suffix),
                             rust_type,
                             is_required: c.is_required,
                             is_array: false,
@@ -206,12 +206,12 @@ pub(super) async fn build_child_dto(
                     let nested_struct = format!(
                         "{}{}",
                         child_struct_name,
-                        codegraph_naming::to_pascal_case(&c.rust_field_name)
+                        codegraph_naming::to_pascal_case(&c.rust_field_name())
                     );
                     let code_type = codelist_enum_name_from_ref(&c.ref_target)
                         .unwrap_or_else(|| "String".to_string());
                     nested_child_dtos.push(ChildDtoContext {
-                        field_name: c.rust_field_name.clone(),
+                        field_name: c.rust_field_name().clone(),
                         struct_name: nested_struct,
                         fields: vec![DtoField {
                             name: "code".to_string(),
@@ -322,7 +322,7 @@ pub(super) async fn build_child_dto(
     }
 
     Some(ChildDtoContext {
-        field_name: prop.rust_field_name.clone(),
+        field_name: prop.rust_field_name().clone(),
         struct_name: child_struct_name,
         fields: child_fields,
         is_array: prop.is_array,
@@ -378,7 +378,7 @@ pub(super) async fn resolve_dto_fields(
                         .clone()
                         .unwrap_or_else(|| col.rust_type.clone());
                     fields.push(DtoField {
-                        name: format!("{}{}", prop.rust_field_name, col.suffix),
+                        name: format!("{}{}", prop.rust_field_name(), col.suffix),
                         rust_type,
                         is_required: prop.is_required,
                         is_array: false,
@@ -450,7 +450,7 @@ pub(super) async fn resolve_dto_fields(
                     // the child row) but the create/update templates omit
                     // it, so the upload handler is its only writer.
                     child_dto.is_media = r.media_fields.contains(&child_dto.field_name)
-                        || r.media_fields.contains(&prop.rust_field_name);
+                        || r.media_fields.contains(&prop.rust_field_name());
                     if seen_child_structs.insert(child_dto.struct_name.clone()) {
                         child_dtos.push(child_dto);
                     }
@@ -478,7 +478,7 @@ pub(super) async fn resolve_dto_fields(
                         .map(|ps| {
                             ps.iter().any(|p| {
                                 codegraph_naming::is_back_ref_column(
-                                    &p.pg_column_name,
+                                    &p.pg_column_name(),
                                     r.module_name,
                                     r.schema_title,
                                 )
@@ -527,13 +527,13 @@ pub(super) async fn resolve_dto_fields(
             let child_struct_name = format!(
                 "{}{}",
                 r.entity_name,
-                codegraph_naming::to_pascal_case(&prop.rust_field_name)
+                codegraph_naming::to_pascal_case(&prop.rust_field_name())
             );
             let code_type = codelist_enum_name_from_ref(&prop.ref_target)
                 .unwrap_or_else(|| "String".to_string());
             if seen_child_structs.insert(child_struct_name.clone()) {
                 child_dtos.push(ChildDtoContext {
-                    field_name: prop.rust_field_name.clone(),
+                    field_name: prop.rust_field_name().clone(),
                     struct_name: child_struct_name,
                     fields: vec![DtoField {
                         name: "code".to_string(),
@@ -651,8 +651,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: "badge_ref".to_string(),
-            rust_field_name: "badge_ref".to_string(),
             render_strategy: "entity_reference".to_string(),
             ref_target: Some("BadgeType.json".to_string()),
             classification: None,

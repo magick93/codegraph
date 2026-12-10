@@ -151,7 +151,7 @@ impl DomainGenerator for ConditionValidationsGenerator {
                 .get_properties(title)
                 .await?
                 .into_iter()
-                .filter(|p| deduped.insert(p.rust_field_name.clone()))
+                .filter(|p| deduped.insert(p.rust_field_name().clone()))
                 .collect();
             // Media fields are excluded from Create/Update DTOs (uploads go
             // through the media endpoints), so their bounds would reference
@@ -162,7 +162,7 @@ impl DomainGenerator for ConditionValidationsGenerator {
                 .filter(|p| p.min_items.is_some() || p.max_items.is_some())
                 .filter(|p| p.effective_kind() != Some(RefClassificationKind::MediaWrapper))
                 .map(|p| ItemCheck {
-                    field: p.rust_field_name.clone(),
+                    field: p.rust_field_name().clone(),
                     is_required: p.is_required,
                     min_items: p.min_items,
                     max_items: p.max_items,
@@ -171,7 +171,7 @@ impl DomainGenerator for ConditionValidationsGenerator {
             let optional_fields: HashSet<String> = props
                 .iter()
                 .filter(|p| p.is_nullable)
-                .map(|p| p.rust_field_name.clone())
+                .map(|p| p.rust_field_name().clone())
                 .collect();
             // Field knowledge for the #262 transpiler's collection/numeric
             // inference: arrays gate contains/disjoint/join/Count/exists-
@@ -188,13 +188,13 @@ impl DomainGenerator for ConditionValidationsGenerator {
             for p in &props {
                 let (numeric, integer) = numeric_class(&p.prop_type, &p.rust_field_type());
                 if p.is_array {
-                    collection_fields.insert(p.rust_field_name.clone());
+                    collection_fields.insert(p.rust_field_name().clone());
                 }
                 if numeric {
-                    numeric_fields.insert(p.rust_field_name.clone());
+                    numeric_fields.insert(p.rust_field_name().clone());
                 }
                 if integer {
-                    integer_fields.insert(p.rust_field_name.clone());
+                    integer_fields.insert(p.rust_field_name().clone());
                 }
                 if matches!(
                     p.effective_kind(),
@@ -217,7 +217,7 @@ impl DomainGenerator for ConditionValidationsGenerator {
                     // DTOs append `_id` to entity-reference columns
                     // (resolve_field contract); conditions reference the
                     // bare relationship symbol.
-                    let base = p.rust_field_name.clone();
+                    let base = p.rust_field_name().clone();
                     let full = format!("{base}_id");
                     (base, full)
                 })

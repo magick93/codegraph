@@ -12,7 +12,6 @@
 //! it, so they cannot disagree about the column.
 
 use codegraph_core::types::PropertyNode;
-use codegraph_naming::to_snake_case;
 
 /// The column of a class's sole `id` feature, or `None` when the class has
 /// zero or several `id` features, or when the feature IS the surrogate `id`
@@ -23,11 +22,7 @@ pub fn sole_identity_column(props: &[PropertyNode]) -> Option<String> {
     if ids.next().is_some() {
         return None;
     }
-    let column = if sole.pg_column_name.is_empty() {
-        to_snake_case(&sole.name)
-    } else {
-        sole.pg_column_name.clone()
-    };
+    let column = sole.pg_column_name();
     (column != "id").then_some(column)
 }
 
@@ -35,7 +30,7 @@ pub fn sole_identity_column(props: &[PropertyNode]) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn prop(name: &str, column: &str, is_id: bool) -> PropertyNode {
+    fn prop(name: &str, is_id: bool) -> PropertyNode {
         PropertyNode {
             name: name.into(),
             prop_type: "string".into(),
@@ -58,8 +53,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: column.into(),
-            rust_field_name: name.into(),
             render_strategy: "scalar".into(),
             ref_target: None,
             classification: None,
@@ -75,32 +68,23 @@ mod tests {
 
     #[test]
     fn no_id_feature_has_no_identity_column() {
-        assert_eq!(sole_identity_column(&[prop("title", "title", false)]), None);
+        assert_eq!(sole_identity_column(&[prop("title", false)]), None);
     }
 
     #[test]
     fn one_id_feature_is_the_identity_column() {
-        let props = [prop("title", "title", false), prop("workerId", "", true)];
+        let props = [prop("title", false), prop("workerId", true)];
         assert_eq!(sole_identity_column(&props).as_deref(), Some("worker_id"));
     }
 
     #[test]
-    fn the_declared_column_name_wins_over_the_feature_name() {
-        let props = [prop("workerId", "worker_number", true)];
-        assert_eq!(
-            sole_identity_column(&props).as_deref(),
-            Some("worker_number")
-        );
-    }
-
-    #[test]
     fn composite_keys_have_no_sole_identity_column() {
-        let props = [prop("a", "a", true), prop("b", "b", true)];
+        let props = [prop("a", true), prop("b", true)];
         assert_eq!(sole_identity_column(&props), None);
     }
 
     #[test]
     fn a_feature_named_id_is_the_primary_key_already() {
-        assert_eq!(sole_identity_column(&[prop("id", "", true)]), None);
+        assert_eq!(sole_identity_column(&[prop("id", true)]), None);
     }
 }

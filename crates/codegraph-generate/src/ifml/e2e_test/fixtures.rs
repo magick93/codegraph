@@ -506,7 +506,7 @@ pub(crate) async fn codelist_fixture_value(
     let props = db.get_properties(&schema.title).await.ok()?;
     let prop = props.iter().find(|p| {
         p.name == field
-            || p.rust_field_name == field
+            || p.rust_field_name() == field
             || codegraph_naming::to_snake_case(&p.name) == codegraph_naming::to_snake_case(field)
     })?;
     let classified = matches!(
@@ -541,7 +541,7 @@ async fn codelist_first_value(db: &dyn GraphQuerier, prop: &PropertyNode) -> Opt
         names.push(leaf.trim_end_matches(".json").to_string());
     }
     names.push(prop.name.clone());
-    names.push(prop.rust_field_name.clone());
+    names.push(prop.rust_field_name().clone());
     names.dedup();
     for name in names {
         if let Ok(values) = db.get_enum_values(&name).await
@@ -607,7 +607,7 @@ pub(crate) async fn project_fixture_keys(
             .iter()
             .find(|prop| {
                 codegraph_naming::to_snake_case(&prop.name) == snake
-                    || codegraph_naming::to_snake_case(&prop.rust_field_name) == snake
+                    || codegraph_naming::to_snake_case(&prop.rust_field_name()) == snake
             })
             .map(|prop| resolve_field(prop).rust_field_name)
             .unwrap_or(snake);
@@ -683,7 +683,7 @@ pub(crate) async fn with_required_entries(
         // Every OTHER required column is a required create-body member —
         // identity / natural-key parts included (issue #806: a composite
         // `id` feature has no serde default, so skipping it 422s the seed).
-        if !prop.is_required || prop.rust_field_name == "id" {
+        if !prop.is_required || prop.rust_field_name() == "id" {
             continue;
         }
 
@@ -1021,7 +1021,7 @@ pub(super) async fn property_fixture_value(
         if prop.is_array {
             return None;
         }
-        if machine_field.is_some_and(|field| field == prop.rust_field_name)
+        if machine_field.is_some_and(|field| field == prop.rust_field_name())
             && let Some(initial) = machine_initial
         {
             return Some(format!("'{}'", js_string(initial)));
@@ -1050,14 +1050,14 @@ fn primitive_fixture_value(prop: &PropertyNode) -> String {
     if let Some(sample) = format_sample(prop.format.as_deref()) {
         return sample.to_string();
     }
-    if let Some(sample) = name_sample(&prop.rust_field_name, &prop.rust_field_type()) {
+    if let Some(sample) = name_sample(&prop.rust_field_name(), &prop.rust_field_type()) {
         return sample;
     }
     if let Some(sample) = pattern_sample(prop.pattern.as_deref()) {
         return sample.to_string();
     }
-    let mut sample = sample_for_column(&prop.rust_field_name, &prop.rust_field_type());
-    if sample == format!("'Test {}'", prop.rust_field_name)
+    let mut sample = sample_for_column(&prop.rust_field_name(), &prop.rust_field_type());
+    if sample == format!("'Test {}'", prop.rust_field_name())
         && prop.pg_column_type().to_uppercase().starts_with("NUMERIC")
     {
         // A DECIMAL column takes a numeric literal, not prose.
@@ -1382,8 +1382,6 @@ mod typed_fixture_tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: codegraph_naming::to_snake_case(name),
-            rust_field_name: codegraph_naming::to_snake_case(name),
             render_strategy: "scalar".into(),
             ref_target: None,
             classification: None,
@@ -1399,8 +1397,8 @@ mod typed_fixture_tests {
 
     fn entity_ref_prop(name: &str) -> codegraph_core::types::PropertyNode {
         let mut prop = test_prop(name, true);
-        prop.pg_column_name = format!("{}_id", codegraph_naming::to_snake_case(name));
-        prop.rust_field_name = format!("{}_id", codegraph_naming::to_snake_case(name));
+        // A stored key column: `<name>_id`.
+        prop.stores_key = true;
         prop.ref_target = Some("hr/json/group.schema.json".to_string());
         prop.classification_kind = Some(RefClassificationKind::EntityReference);
         prop
@@ -1523,8 +1521,9 @@ entities = ["GroupType", "ChildType"]
     /// `strip_code_suffix`, JSON-path parity).
     fn codelist_code_prop() -> codegraph_core::types::PropertyNode {
         let mut prop = test_prop("workerTypeCode", true);
-        prop.pg_column_name = "worker_type_code".to_string();
-        prop.rust_field_name = "worker_type".to_string();
+        prop.logical_type = Some(codegraph_type_contracts::TypeExpr::Codelist {
+            code_list: "WorkerTypeCodeList".to_string(),
+        });
         prop.ref_target = Some("codelist/WorkerTypeCodeList.json".to_string());
         prop.classification_kind = Some(RefClassificationKind::CodelistReference);
         prop

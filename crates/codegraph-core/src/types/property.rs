@@ -16,64 +16,39 @@ pub fn inject_codelist_properties(props: &mut Vec<PropertyNode>, is_codelist: bo
         return;
     }
     // Helper to create a synthetic PropertyNode for a codelist column.
-    let make = |name: &str,
-                rust_field: &str,
-                rust_type: &str,
-                pg_column: &str,
-                pg_type: &str,
-                is_required: bool| {
-        PropertyNode {
-            name: name.to_string(),
-            prop_type: "string".to_string(),
-            description: None,
-            format: None,
-            is_required,
-            is_nullable: !is_required,
-            is_id: false,
-            is_array: false,
-            min_items: None,
-            max_items: None,
-            pattern: None,
-            min_length: None,
-            max_length: None,
-            minimum: None,
-            maximum: None,
-            pg_column_name: pg_column.to_string(),
-            rust_field_name: rust_field.to_string(),
-            render_strategy: "scalar".to_string(),
-            ref_target: None,
-            classification: None,
-            projection: None,
-            classification_kind: Some(RefClassificationKind::PrimitiveWrapper),
-            ui_override_detail: None,
-            ui_override_list_cell: None,
-            ui_override_form: None,
-            ui_override_inline: None,
-            collection: Default::default(),
-            type_expr: None,
-            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
-                pg_type, rust_type,
-            ),
-            stores_key: false,
-        }
+    let make = |name: &str, rust_type: &str, pg_type: &str, is_required: bool| PropertyNode {
+        name: name.to_string(),
+        prop_type: "string".to_string(),
+        description: None,
+        format: None,
+        is_required,
+        is_nullable: !is_required,
+        is_id: false,
+        is_array: false,
+        min_items: None,
+        max_items: None,
+        pattern: None,
+        min_length: None,
+        max_length: None,
+        minimum: None,
+        maximum: None,
+        render_strategy: "scalar".to_string(),
+        ref_target: None,
+        classification: None,
+        projection: None,
+        classification_kind: Some(RefClassificationKind::PrimitiveWrapper),
+        ui_override_detail: None,
+        ui_override_list_cell: None,
+        ui_override_form: None,
+        ui_override_inline: None,
+        collection: Default::default(),
+        type_expr: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, rust_type),
+        stores_key: false,
     };
-    props.push(make("code", "code", "String", "code", "TEXT", true));
-    props.push(make(
-        "display_name",
-        "display_name",
-        "String",
-        "display_name",
-        "TEXT",
-        true,
-    ));
-    props.push(make(
-        "sort_order",
-        "sort_order",
-        "i32",
-        "sort_order",
-        "INTEGER",
-        false,
-    ));
+    props.push(make("code", "String", "TEXT", true));
+    props.push(make("display_name", "String", "TEXT", true));
+    props.push(make("sort_order", "i32", "INTEGER", false));
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -107,8 +82,6 @@ pub struct PropertyNode {
     pub minimum: Option<rust_decimal::Decimal>,
     #[serde(default)]
     pub maximum: Option<rust_decimal::Decimal>,
-    pub pg_column_name: String,
-    pub rust_field_name: String,
     pub render_strategy: String,
     pub ref_target: Option<String>,
     pub classification: Option<String>,
@@ -239,6 +212,25 @@ impl PropertyNode {
             .unwrap_or_default()
     }
 
+    /// The property's neutral name tokens.
+    fn name_tokens(&self) -> codegraph_targets::NameTokens {
+        codegraph_targets::NameTokens::from_identifier(&self.name)
+    }
+
+    /// The Postgres column name, realised from the property's name and
+    /// `stores_key` (issue #1010, M3b).
+    pub fn pg_column_name(&self) -> String {
+        codegraph_targets::Postgres.column_name(&self.name_tokens(), self.stores_key)
+    }
+
+    /// The Rust field name, realised from the property's name, type and
+    /// `stores_key` (issue #1010, M3b).
+    pub fn rust_field_name(&self) -> String {
+        let untyped = TypeExpr::Record { fields: vec![] };
+        let ty = self.logical_type.as_ref().unwrap_or(&untyped);
+        codegraph_targets::Rust.field_name(&self.name_tokens(), ty, self.stores_key)
+    }
+
     /// The Postgres column type (see [`PropertyNode::type_spelling`]).
     pub fn pg_column_type(&self) -> String {
         self.type_spelling().0
@@ -356,8 +348,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: "test".into(),
-            rust_field_name: "test".into(),
             render_strategy: "flat".into(),
             ref_target: None,
             classification: None,
