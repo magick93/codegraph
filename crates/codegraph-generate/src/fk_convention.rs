@@ -82,8 +82,8 @@ pub(crate) async fn resolve_convention_ref(
         .filter(|s| {
             s.is_entity
                 && s.title != subject_title
-                && (normalize_convention_stem(&s.pg_table_name) == stem_norm
-                    || normalize_convention_stem(&s.rust_type_name) == stem_norm)
+                && (normalize_convention_stem(&s.pg_table_name()) == stem_norm
+                    || normalize_convention_stem(&s.rust_type_name()) == stem_norm)
         })
         .collect();
     match matches.len() {
@@ -158,8 +158,8 @@ mod tests {
             pg_type: "UUID".to_string(),
             rust_type: "Uuid".to_string(),
             sea_orm_type: "Uuid".to_string(),
-            rust_type_name: title.to_string(),
-            pg_table_name: table.to_string(),
+            name: title.to_string(),
+            table_name: Some(table.to_string()),
             api_path_segment: table.to_string(),
             parent_schema: None,
             is_entity: true,

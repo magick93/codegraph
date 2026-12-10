@@ -100,7 +100,7 @@ pub async fn collect_ui_fields(
                 let ts_type_name = format!(
                     "{}{}Response",
                     codegraph_naming::to_pascal_case(source_entity_name),
-                    router::strip_suffix(&target.rust_type_name, "Type"),
+                    router::strip_suffix(&target.rust_type_name(), "Type"),
                 );
                 // Schema title for the type generator to resolve sub-fields, e.g. "PersonLegalType"
                 let schema_title_for_ref = target.title.clone();
@@ -499,8 +499,8 @@ pub async fn collect_child_sections(
                 None => continue,
             };
 
-            let entity_name = child_schema.rust_type_name.clone();
-            let module_name = child_schema.pg_table_name.clone();
+            let entity_name = child_schema.rust_type_name().clone();
+            let module_name = child_schema.pg_table_name().clone();
             if module_name.is_empty() {
                 continue;
             }
@@ -545,10 +545,10 @@ pub async fn collect_child_sections(
                 continue;
             }
             // Only include children that have a table name (entities, not VOs)
-            if child.pg_table_name.is_empty() {
+            if child.pg_table_name().is_empty() {
                 continue;
             }
-            let entity_name = child.rust_type_name.clone();
+            let entity_name = child.rust_type_name().clone();
             let label = field_name_to_label(&entity_name);
             let path_segment = resolve_path_segment(None, &child);
             let immutable_fields: Vec<String> = Vec::new();
@@ -562,7 +562,7 @@ pub async fn collect_child_sections(
             .await?;
 
             let grandchildren = db.get_child_schemas(&child.title).await.unwrap_or_default();
-            let child_module = child.pg_table_name.clone();
+            let child_module = child.pg_table_name().clone();
 
             sections.push(ChildSection {
                 entity_name,

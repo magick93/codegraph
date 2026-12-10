@@ -18,7 +18,7 @@ pub(crate) async fn resolve_worker_detail_joins(
         Ok(Some(s)) => s,
         _ => return Vec::new(),
     };
-    let parent_table = parent_schema.pg_table_name;
+    let parent_table = parent_schema.pg_table_name();
     let schema = parent_schema.domain.as_deref().unwrap_or("public");
     // DDL convention for WorkerType → worker → worker_person → worker_person_name:
     // parent_table = "worker"
@@ -107,7 +107,7 @@ async fn build_child_table_info(
     let child_struct_name = format!(
         "{}{}",
         parent_struct_name,
-        codegraph_naming::strip_suffix(&target_schema.rust_type_name, suffix)
+        codegraph_naming::strip_suffix(&target_schema.rust_type_name(), suffix)
     );
 
     let mut child_columns: Vec<ChildColumn> = Vec::new();
@@ -579,7 +579,9 @@ pub(crate) async fn build_columns_and_children(
                         ),
                         sql_schema_name: schema_name.to_string(),
                         parent_fk_column: codegraph_naming::child_parent_fk_column(module_name),
-                        child_fk_column: codegraph_naming::child_parent_fk_column(&t.pg_table_name),
+                        child_fk_column: codegraph_naming::child_parent_fk_column(
+                            &t.pg_table_name(),
+                        ),
                         is_required: prop.is_required,
                         collection: prop.collection,
                     });
@@ -641,7 +643,7 @@ pub(crate) async fn build_columns_and_children(
                     .ok()
                     .flatten()
                 && entity_titles.contains(&target.title)
-                && !target.pg_table_name.is_empty()
+                && !target.pg_table_name().is_empty()
             {
                 // Issue #460: the contains-target is an entity ("refers
                 // wins"), so the containment edge projects as the synthetic
@@ -665,7 +667,7 @@ pub(crate) async fn build_columns_and_children(
                     &mut visited,
                     0,
                     ctx.suffix,
-                    Some(&target.pg_table_name),
+                    Some(&target.pg_table_name()),
                 ))
                 .await
                     && seen_child_structs.insert(child_info.struct_name.clone())

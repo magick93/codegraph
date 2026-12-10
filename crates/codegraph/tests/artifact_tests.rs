@@ -38,8 +38,8 @@ fn schema(title: &str, classification: &str, domain: &str) -> SchemaNode {
             "Model"
         }
         .to_string(),
-        rust_type_name: title.to_string(),
-        pg_table_name: title.to_lowercase(),
+        name: title.to_string(),
+        table_name: Some(title.to_lowercase()),
         api_path_segment: title.to_string(),
         parent_schema: None,
         is_entity: classification == "entity",

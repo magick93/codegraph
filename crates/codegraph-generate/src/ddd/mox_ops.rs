@@ -309,7 +309,7 @@ impl DomainGenerator for MoxOpsGenerator {
             let props = db.get_properties(title).await.unwrap_or_default();
             entity_props.insert(title.clone(), props);
             if let Ok(Some(schema)) = db.get_schema_in_domain(title, domain).await {
-                let mirror = escape_rust_keyword(&schema.rust_type_name);
+                let mirror = escape_rust_keyword(&schema.rust_type_name());
                 title_to_mirror.insert(title.clone(), mirror.clone());
                 known_classes.insert(mirror);
             }

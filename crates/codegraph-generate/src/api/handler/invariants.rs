@@ -409,7 +409,7 @@ pub(super) async fn collect_invariant_members(
             .unwrap_or(true);
         members.push(InvariantMember {
             domain: domain.to_string(),
-            module: schema.pg_table_name.clone(),
+            module: schema.pg_table_name().clone(),
             fk_column,
             auditable,
             ux_sort,

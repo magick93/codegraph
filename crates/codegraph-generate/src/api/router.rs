@@ -286,14 +286,14 @@ impl DomainGenerator for RouterGenerator {
             }
 
             if let Ok(Some(schema)) = db.get_schema_in_domain(title, domain).await
-                && !schema.pg_table_name.is_empty()
+                && !schema.pg_table_name().is_empty()
             {
                 // Dedup by module name to prevent duplicate route functions
-                if let Some(&existing_idx) = module_to_idx.get(&schema.pg_table_name) {
+                if let Some(&existing_idx) = module_to_idx.get(&schema.pg_table_name()) {
                     title_to_entity_idx.insert(title.clone(), existing_idx);
                     continue;
                 }
-                let entity_name = &schema.rust_type_name;
+                let entity_name = &schema.rust_type_name();
                 let operations = resolve_entity_operations(db, config, domain, entity_name).await;
 
                 let workflow = entity_cfg.and_then(|ec| ec.workflow.as_ref());
@@ -365,7 +365,7 @@ impl DomainGenerator for RouterGenerator {
                 let has_permissions = !permission_scope.is_empty() && !public_skip;
 
                 let entity_idx = entities.len();
-                module_to_idx.insert(schema.pg_table_name.clone(), entity_idx);
+                module_to_idx.insert(schema.pg_table_name().clone(), entity_idx);
                 title_to_entity_idx.insert(title.clone(), entity_idx);
 
                 let role = entity_cfg
@@ -392,7 +392,7 @@ impl DomainGenerator for RouterGenerator {
                     mox_ops: crate::api::handler::routable_mox_ops(db, title, entity_name).await,
                     service_ops,
                     entity_name: entity_name.clone(),
-                    module_name: schema.pg_table_name.clone(),
+                    module_name: schema.pg_table_name().clone(),
                     path_segment: resolve_path_segment(entity_cfg, &schema),
                     has_create: operations.contains(&"create".to_string()),
                     has_update: operations.contains(&"update".to_string()),
@@ -425,7 +425,7 @@ impl DomainGenerator for RouterGenerator {
                     permission_record_scoped: permissions.record_scoped,
                     api_key_scope: entity_cfg
                         .and_then(|ec| ec.api_key_scope.clone())
-                        .unwrap_or_else(|| schema.pg_table_name.clone()),
+                        .unwrap_or_else(|| schema.pg_table_name().clone()),
                 });
             }
         }
@@ -724,14 +724,14 @@ pub async fn build_router_context(
         }
 
         if let Ok(Some(schema)) = db.get_schema_in_domain(title, domain).await
-            && !schema.pg_table_name.is_empty()
+            && !schema.pg_table_name().is_empty()
         {
             // Dedup by module name to prevent duplicate route functions
-            if let Some(&existing_idx) = module_to_idx.get(&schema.pg_table_name) {
+            if let Some(&existing_idx) = module_to_idx.get(&schema.pg_table_name()) {
                 title_to_entity_idx.insert(title.clone(), existing_idx);
                 continue;
             }
-            let entity_name = &schema.rust_type_name;
+            let entity_name = &schema.rust_type_name();
             let operations = resolve_entity_operations(db, config, domain, entity_name).await;
 
             let workflow = entity_cfg.and_then(|ec| ec.workflow.as_ref());
@@ -797,7 +797,7 @@ pub async fn build_router_context(
             let has_permissions = !permission_scope.is_empty() && !public_skip;
 
             let entity_idx = entities.len();
-            module_to_idx.insert(schema.pg_table_name.clone(), entity_idx);
+            module_to_idx.insert(schema.pg_table_name().clone(), entity_idx);
             title_to_entity_idx.insert(title.clone(), entity_idx);
 
             let role = entity_cfg
@@ -821,7 +821,7 @@ pub async fn build_router_context(
                 mox_ops: crate::api::handler::routable_mox_ops(db, title, entity_name).await,
                 service_ops,
                 entity_name: entity_name.clone(),
-                module_name: schema.pg_table_name.clone(),
+                module_name: schema.pg_table_name().clone(),
                 path_segment: resolve_path_segment(entity_cfg, &schema),
                 has_create: operations.contains(&"create".to_string()),
                 has_update: operations.contains(&"update".to_string()),
@@ -854,7 +854,7 @@ pub async fn build_router_context(
                 permission_record_scoped: permissions.record_scoped,
                 api_key_scope: entity_cfg
                     .and_then(|ec| ec.api_key_scope.clone())
-                    .unwrap_or_else(|| schema.pg_table_name.clone()),
+                    .unwrap_or_else(|| schema.pg_table_name().clone()),
             });
         }
     }

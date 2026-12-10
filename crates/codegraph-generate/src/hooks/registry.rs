@@ -111,7 +111,7 @@ impl GlobalGenerator for HookRegistryGenerator {
                 .await
                 .ok()
                 .flatten()
-                .map(|s| s.rust_type_name)
+                .map(|s| s.rust_type_name())
                 .unwrap_or_else(|| codegraph_naming::to_pascal_case(&stripped));
             let module_name = codegraph_naming::to_snake_case(&stripped);
 

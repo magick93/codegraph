@@ -832,7 +832,7 @@ async fn plan_triggers(
                     aggregate: title,
                     schema: domain.clone(),
                     domain,
-                    table: schema.pg_table_name.clone(),
+                    table: schema.pg_table_name().clone(),
                     features,
                     items: vec![item],
                 })

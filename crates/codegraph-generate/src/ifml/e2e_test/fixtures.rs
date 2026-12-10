@@ -473,7 +473,7 @@ pub(super) async fn ref_target_title(db: &dyn GraphQuerier, prop: &PropertyNode)
         .ok()?
         .into_iter()
         .find(|schema| {
-            schema.pg_table_name == stem
+            schema.pg_table_name() == stem
                 || schema.rel_path.ends_with(target)
                 || schema.rel_path.ends_with(&format!("{stem}.json"))
         })
@@ -1345,8 +1345,8 @@ mod typed_fixture_tests {
             pg_type: "UUID".to_string(),
             rust_type: "Uuid".to_string(),
             sea_orm_type: "Uuid".to_string(),
-            rust_type_name: title.to_string(),
-            pg_table_name: table.to_string(),
+            name: title.to_string(),
+            table_name: Some(table.to_string()),
             api_path_segment: table.to_string(),
             parent_schema: None,
             is_entity: true,

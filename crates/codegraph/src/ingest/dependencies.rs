@@ -456,8 +456,8 @@ fn schema_node_from_record(
         pg_type: prop_str(node, "pg_type").unwrap_or_default(),
         rust_type: prop_str(node, "rust_type").unwrap_or_default(),
         sea_orm_type: prop_str(node, "sea_orm_type").unwrap_or_default(),
-        rust_type_name: prop_str(node, "rust_type_name").unwrap_or_default(),
-        pg_table_name: prop_str(node, "pg_table_name").unwrap_or_default(),
+        name: prop_str(node, "rust_type_name").unwrap_or_default(),
+        table_name: None,
         api_path_segment: prop_str(node, "api_path_segment").unwrap_or_default(),
         parent_schema: prop_str(node, "parent_schema"),
         is_entity: prop_bool(node, "is_entity").unwrap_or(false),
@@ -473,7 +473,8 @@ fn schema_node_from_record(
         }),
         annotations: prop_str(node, "annotations").and_then(|a| serde_json::from_str(&a).ok()),
         custom_annotations,
-    })
+    }
+    .with_stored_table_name(prop_str(node, "pg_table_name").unwrap_or_default()))
 }
 
 /// Rehydrate a `PropertyNode` from the persisted property encoding (the

@@ -163,8 +163,8 @@ async fn test_generation_ordering_excludes_inline_def_schemas() {
         pg_type: "UUID".to_string(),
         rust_type: "Uuid".to_string(),
         sea_orm_type: "Uuid".to_string(),
-        rust_type_name: "AssessmentScoreType".into(),
-        pg_table_name: "assessment_score".into(),
+        name: "AssessmentScoreType".into(),
+        table_name: Some("assessment_score".into()),
         api_path_segment: "assessment-score".into(),
         parent_schema: Some("ReportType".into()), // marks this as an inline/local definition
         is_entity: true,

@@ -453,7 +453,7 @@ impl ValidationPass {
             return issues;
         };
         for schema in schemas.iter().filter(|s| s.is_entity) {
-            if schema.pg_table_name.is_empty() {
+            if schema.pg_table_name().is_empty() {
                 continue;
             }
             let props = match schema.domain.as_deref() {
@@ -472,7 +472,7 @@ impl ValidationPass {
             let Some(sole) = props.iter().find(|p| p.is_id) else {
                 continue;
             };
-            let derived_fk = codegraph_naming::child_parent_fk_column(&schema.pg_table_name);
+            let derived_fk = codegraph_naming::child_parent_fk_column(&schema.pg_table_name());
             if column != derived_fk {
                 continue;
             }
@@ -488,8 +488,8 @@ impl ValidationPass {
                      name-based binding cannot confuse them (issue #821)",
                     schema.title,
                     sole.name,
-                    schema.pg_table_name,
-                    lower_camel(&schema.pg_table_name),
+                    schema.pg_table_name(),
+                    lower_camel(&schema.pg_table_name()),
                 ),
             });
         }

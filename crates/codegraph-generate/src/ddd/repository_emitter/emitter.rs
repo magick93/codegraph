@@ -215,7 +215,7 @@ async fn resolve_include_segments(
                         && let Ok(Some(target)) = db
                             .get_property_ref_target(&prop.name, &seg.schema_title)
                             .await
-                        && (!target.is_entity || target.pg_table_name.is_empty())
+                        && (!target.is_entity || target.pg_table_name().is_empty())
                     {
                         continue;
                     }
@@ -828,8 +828,8 @@ impl RepositoryImplEmitter {
             .await?
             .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
 
-        let entity_name = schema.rust_type_name.clone();
-        let module_name = schema.pg_table_name.clone();
+        let entity_name = schema.rust_type_name().clone();
+        let module_name = schema.pg_table_name().clone();
         let schema_name = domain.to_string();
 
         // DDD design surface (issue #449): a design covering this schema
@@ -1097,13 +1097,13 @@ impl RepositoryImplEmitter {
                             via_table: format!(
                                 "{}.{}",
                                 via_schema.domain.as_deref().unwrap_or("public"),
-                                via_schema.pg_table_name
+                                via_schema.pg_table_name()
                             ),
                             via_fk_column: fk,
                             parent_table: format!(
                                 "{}.{}",
                                 parent_schema.domain.as_deref().unwrap_or("public"),
-                                parent_schema.pg_table_name
+                                parent_schema.pg_table_name()
                             ),
                             parent_ref_column: p_ref,
                             worker_detail_joins,

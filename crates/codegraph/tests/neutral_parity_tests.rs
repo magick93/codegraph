@@ -203,10 +203,17 @@ impl Tally {
                 Postgres.name(&name, NameKind::Table),
                 Rust.name(&name, NameKind::Type),
             );
-            if names != (schema.pg_table_name.clone(), schema.rust_type_name.clone()) {
+            if names
+                != (
+                    schema.pg_table_name().clone(),
+                    schema.rust_type_name().clone(),
+                )
+            {
                 self.mismatches.push(format!(
                     "{corpus}:{}: schema names realise to {names:?} but stored ({}, {})",
-                    schema.title, schema.pg_table_name, schema.rust_type_name
+                    schema.title,
+                    schema.pg_table_name(),
+                    schema.rust_type_name()
                 ));
             }
         }

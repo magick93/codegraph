@@ -118,8 +118,8 @@ pub fn row_to_schema_node(
         pg_type: reader.get_string(row, "s.pg_type")?,
         rust_type: reader.get_string(row, "s.rust_type")?,
         sea_orm_type: reader.get_string(row, "s.sea_orm_type")?,
-        rust_type_name: reader.get_string(row, "s.rust_type_name")?,
-        pg_table_name: reader.get_string(row, "s.pg_table_name")?,
+        name: reader.get_string(row, "s.rust_type_name")?,
+        table_name: None,
         api_path_segment: reader.get_string(row, "s.api_path_segment")?,
         parent_schema: reader.get_opt_string(row, "s.parent_schema")?,
         is_entity: reader.get_bool(row, "s.is_entity")?,
@@ -136,7 +136,8 @@ pub fn row_to_schema_node(
             _ => codegraph_core::types::Access::Private,
         }),
         annotations: annotations_json.and_then(|json| serde_json::from_str(&json).ok()),
-    })
+    }
+    .with_stored_table_name(reader.get_string(row, "s.pg_table_name")?))
 }
 
 pub fn row_to_property_node(

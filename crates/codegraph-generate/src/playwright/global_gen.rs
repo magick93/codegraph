@@ -49,7 +49,7 @@ impl GlobalGenerator for PlaywrightGlobalGenerator {
                 .await?;
             let module_name = schema
                 .as_ref()
-                .map(|s| s.pg_table_name.clone())
+                .map(|s| s.pg_table_name().clone())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| {
                     // Fallback: strip type suffix then snake_case (should rarely trigger)

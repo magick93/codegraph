@@ -418,7 +418,7 @@ async fn plan_operation(
         service: service.name.clone(),
         operation: op.name.clone(),
         domain,
-        module: schema.pg_table_name.clone(),
+        module: schema.pg_table_name().clone(),
         fn_name: route.fn_name.clone(),
         path_segment: crate::api::api_model::resolve_path_segment_with_config(
             None, &schema, config,

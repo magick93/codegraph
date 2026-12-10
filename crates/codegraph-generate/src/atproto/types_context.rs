@@ -61,9 +61,9 @@ impl TypesContext {
     ) -> Result<Self> {
         let is_record = lexicon.lex_type == "record";
         let struct_name = if is_record {
-            format!("{}Record", schema.rust_type_name)
+            format!("{}Record", schema.rust_type_name())
         } else {
-            schema.rust_type_name.clone()
+            schema.rust_type_name().clone()
         };
 
         let mut fields = Vec::new();

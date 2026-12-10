@@ -710,7 +710,7 @@ pub async fn find_entity_extended_by_vo(
         for extender in &extenders {
             if extender.title != vo_title
                 && extender.is_entity
-                && !extender.pg_table_name.is_empty()
+                && !extender.pg_table_name().is_empty()
             {
                 if let Some(auth) = db.get_schema_by_id(&extender.schema_id).await? {
                     return Ok(Some(auth));
@@ -727,7 +727,7 @@ pub async fn find_entity_extended_by_vo(
             for extender in &extenders {
                 if extender.title != vo_title
                     && extender.is_entity
-                    && !extender.pg_table_name.is_empty()
+                    && !extender.pg_table_name().is_empty()
                 {
                     if let Some(auth) = db.get_schema_by_id(&extender.schema_id).await? {
                         return Ok(Some(auth));
