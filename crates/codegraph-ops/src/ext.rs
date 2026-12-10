@@ -291,6 +291,7 @@ mod tests {
                     seed_sql: None,
                     grant_role: None,
                     grant_strict: None,
+                    allow_schema_drift: None,
                 },
                 e2e: None,
                 e2e_app: None,

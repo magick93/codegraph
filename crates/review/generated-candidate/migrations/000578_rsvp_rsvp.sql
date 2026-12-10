@@ -87,9 +87,13 @@ CREATE TABLE IF NOT EXISTS rsvp.rsvp_event (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE rsvp.rsvp_event TO app_user;
 
 
-ALTER TABLE rsvp.rsvp_event ADD CONSTRAINT fk_rsvp_event_parent FOREIGN KEY (rsvp_id) REFERENCES rsvp.rsvp(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE rsvp.rsvp_event ADD CONSTRAINT fk_rsvp_event_parent FOREIGN KEY (rsvp_id) REFERENCES rsvp.rsvp(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_rsvp_event_parent ON rsvp.rsvp_event(rsvp_id);
+CREATE INDEX IF NOT EXISTS idx_rsvp_event_parent ON rsvp.rsvp_event(rsvp_id);
 
 
 
@@ -127,9 +131,13 @@ CREATE TABLE IF NOT EXISTS rsvp.rsvp_event_personbasetype (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE rsvp.rsvp_event_personbasetype TO app_user;
 
 
-ALTER TABLE rsvp.rsvp_event_personbasetype ADD CONSTRAINT fk_rsvp_event_personbasetype_parent FOREIGN KEY (rsvp_event_id) REFERENCES rsvp.rsvp_event(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE rsvp.rsvp_event_personbasetype ADD CONSTRAINT fk_rsvp_event_personbasetype_parent FOREIGN KEY (rsvp_event_id) REFERENCES rsvp.rsvp_event(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_rsvp_event_personbasetype_parent ON rsvp.rsvp_event_personbasetype(rsvp_event_id);
+CREATE INDEX IF NOT EXISTS idx_rsvp_event_personbasetype_parent ON rsvp.rsvp_event_personbasetype(rsvp_event_id);
 
 
 

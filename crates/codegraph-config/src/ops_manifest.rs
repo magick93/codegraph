@@ -245,6 +245,12 @@ pub struct OpsDbTarget {
     /// table after migration (default `false` → warn instead).
     #[serde(default)]
     pub grant_strict: Option<bool>,
+    /// Let the migrate continue when the live schema still differs from the
+    /// migration set after every phase ran (issue #990) — a stale column, a
+    /// type change, an additive change that failed. Default `false`: the
+    /// drift check fails the run with a per-table diff.
+    #[serde(default)]
+    pub allow_schema_drift: Option<bool>,
 }
 
 /// Database targets.
@@ -571,6 +577,7 @@ mod tests {
                     seed_sql: None,
                     grant_role: None,
                     grant_strict: None,
+                    allow_schema_drift: None,
                 },
                 e2e: None,
                 e2e_app: None,
@@ -940,6 +947,7 @@ keep = 10
                     seed_sql: None,
                     grant_role: None,
                     grant_strict: None,
+                    allow_schema_drift: None,
                 },
                 e2e: None,
                 e2e_app: None,

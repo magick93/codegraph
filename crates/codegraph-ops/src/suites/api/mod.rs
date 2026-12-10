@@ -11,7 +11,7 @@ use crate::config::OpsConfig;
 use crate::db::{psql_exec, psql_exec_file_ok, psql_query};
 use crate::error::{OpsError, OpsResult};
 use crate::ext::{HookPolicy, run_hooks};
-use crate::migrate::run_api_migrations_with_options;
+use crate::migrate::{MigrateOptions, run_api_migrations_with};
 use crate::output;
 use crate::proc::{ManagedProcess, Supervisor};
 use crate::results::SuiteFailure;
@@ -666,8 +666,11 @@ async fn stage_database(
             let _ = psql_exec_file_ok(&config.api_db, &reset_path).await;
         }
         if migration_dir.is_dir() {
-            run_api_migrations_with_options(&migration_dir, &config.api_db, &config.grant_options)
-                .await?;
+            let options = MigrateOptions {
+                grant: config.grant_options.clone(),
+                drift: config.drift_policy,
+            };
+            run_api_migrations_with(&migration_dir, &config.api_db, &options).await?;
         } else {
             output::warn(format!(
                 "no migrations dir at {} — skipping migration",

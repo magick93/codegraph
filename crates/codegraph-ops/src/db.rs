@@ -99,6 +99,67 @@ pub async fn psql_exec_file_with_vars(
     }
 }
 
+/// Captured output of [`psql_script_capture`].
+#[derive(Debug, Clone, Default)]
+pub struct ScriptOutput {
+    /// Query rows, unaligned and tuples-only, fields separated by `\x1f`.
+    pub stdout: String,
+    /// Errors, warnings and notices raised while the script ran.
+    pub stderr: String,
+}
+
+/// Field separator [`psql_script_capture`] uses between columns of a row.
+pub const SCRIPT_FIELD_SEP: char = '\x1f';
+
+/// Run a multi-statement SQL script in ONE psql session (so temp tables
+/// survive between statements), tolerating SQL errors (`ON_ERROR_STOP=0`):
+/// the script runs to the end and every error lands in `stderr`. Rows are
+/// printed unaligned, tuples-only, one per line, with fields separated by
+/// [`SCRIPT_FIELD_SEP`]. The script goes through a temp file, so its size is
+/// not bounded by the argv limit. Fails only when psql itself fails (no
+/// binary, cannot connect).
+pub async fn psql_script_capture(target: &PgTarget, script: &str) -> OpsResult<ScriptOutput> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "codegraph-ops-script-{}-{}.sql",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    {
+        let mut file = std::fs::File::create(&path)?;
+        file.write_all(script.as_bytes())?;
+    }
+    let file_arg = path.to_string_lossy().into_owned();
+    let sep = SCRIPT_FIELD_SEP.to_string();
+    let args = [
+        "-X",
+        "-q",
+        "-t",
+        "-A",
+        "-v",
+        "ON_ERROR_STOP=0",
+        "-F",
+        sep.as_str(),
+        "-f",
+        file_arg.as_str(),
+    ];
+    let result = match psql_command(target, &args) {
+        Ok(cmd) => run_psql(cmd).await,
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_file(&path);
+    let out = result?;
+    if !out.status.success() {
+        return Err(command_failure("script", "", &out));
+    }
+    Ok(ScriptOutput {
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
 /// Scan `<migration_dir>/*.sql` for `CREATE EXTENSION IF NOT EXISTS <name>`
 /// statements and return the names missing from the target database
 /// (`pg_available_extensions`). Names deduplicated, extension name parsed

@@ -117,9 +117,13 @@ CREATE TABLE IF NOT EXISTS recruiting.candidate_application_process_history (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE recruiting.candidate_application_process_history TO app_user;
 
 
-ALTER TABLE recruiting.candidate_application_process_history ADD CONSTRAINT fk_candidate_application_process_history_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE recruiting.candidate_application_process_history ADD CONSTRAINT fk_candidate_application_process_history_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_candidate_application_process_history_parent ON recruiting.candidate_application_process_history(candidate_id);
+CREATE INDEX IF NOT EXISTS idx_candidate_application_process_history_parent ON recruiting.candidate_application_process_history(candidate_id);
 
 
 
@@ -158,9 +162,13 @@ CREATE TABLE IF NOT EXISTS recruiting.candidate_distribution_guidelines (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE recruiting.candidate_distribution_guidelines TO app_user;
 
 
-ALTER TABLE recruiting.candidate_distribution_guidelines ADD CONSTRAINT fk_candidate_distribution_guidelines_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE recruiting.candidate_distribution_guidelines ADD CONSTRAINT fk_candidate_distribution_guidelines_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_candidate_distribution_guidelines_parent ON recruiting.candidate_distribution_guidelines(candidate_id);
+CREATE INDEX IF NOT EXISTS idx_candidate_distribution_guidelines_parent ON recruiting.candidate_distribution_guidelines(candidate_id);
 
 
 
@@ -204,9 +212,13 @@ CREATE TABLE IF NOT EXISTS recruiting.candidate_distribution_guidelines_distribu
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE recruiting.candidate_distribution_guidelines_distributionbasetype TO app_user;
 
 
-ALTER TABLE recruiting.candidate_distribution_guidelines_distributionbasetype ADD CONSTRAINT fk_candidate_distribution_guidelines_distributionbasety_3cb3e6c FOREIGN KEY (candidate_distribution_guidelines_id) REFERENCES recruiting.candidate_distribution_guidelines(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE recruiting.candidate_distribution_guidelines_distributionbasetype ADD CONSTRAINT fk_candidate_distribution_guidelines_distributionbasety_3cb3e6c FOREIGN KEY (candidate_distribution_guidelines_id) REFERENCES recruiting.candidate_distribution_guidelines(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_candidate_distribution_guidelines_distributionbaset_fa7be3e ON recruiting.candidate_distribution_guidelines_distributionbasetype(candidate_distribution_guidelines_id);
+CREATE INDEX IF NOT EXISTS idx_candidate_distribution_guidelines_distributionbaset_fa7be3e ON recruiting.candidate_distribution_guidelines_distributionbasetype(candidate_distribution_guidelines_id);
 
 
 
@@ -244,9 +256,13 @@ CREATE TABLE IF NOT EXISTS recruiting.candidate_person_name (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE recruiting.candidate_person_name TO app_user;
 
 
-ALTER TABLE recruiting.candidate_person_name ADD CONSTRAINT fk_candidate_person_name_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE recruiting.candidate_person_name ADD CONSTRAINT fk_candidate_person_name_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_candidate_person_name_parent ON recruiting.candidate_person_name(candidate_id);
+CREATE INDEX IF NOT EXISTS idx_candidate_person_name_parent ON recruiting.candidate_person_name(candidate_id);
 
 
 
@@ -271,9 +287,13 @@ CREATE TABLE IF NOT EXISTS recruiting.candidate_position_schedule_type_codes (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE recruiting.candidate_position_schedule_type_codes TO app_user;
 
 
-ALTER TABLE recruiting.candidate_position_schedule_type_codes ADD CONSTRAINT fk_candidate_position_schedule_type_codes_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE recruiting.candidate_position_schedule_type_codes ADD CONSTRAINT fk_candidate_position_schedule_type_codes_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_candidate_position_schedule_type_codes_parent ON recruiting.candidate_position_schedule_type_codes(candidate_id);
+CREATE INDEX IF NOT EXISTS idx_candidate_position_schedule_type_codes_parent ON recruiting.candidate_position_schedule_type_codes(candidate_id);
 
 
 DO $$ BEGIN
@@ -314,9 +334,13 @@ CREATE TABLE IF NOT EXISTS recruiting.candidate_qualifications (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE recruiting.candidate_qualifications TO app_user;
 
 
-ALTER TABLE recruiting.candidate_qualifications ADD CONSTRAINT fk_candidate_qualifications_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE recruiting.candidate_qualifications ADD CONSTRAINT fk_candidate_qualifications_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_candidate_qualifications_parent ON recruiting.candidate_qualifications(candidate_id);
+CREATE INDEX IF NOT EXISTS idx_candidate_qualifications_parent ON recruiting.candidate_qualifications(candidate_id);
 
 
 
@@ -345,9 +369,13 @@ CREATE TABLE IF NOT EXISTS recruiting.candidate_personbasetype (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE recruiting.candidate_personbasetype TO app_user;
 
 
-ALTER TABLE recruiting.candidate_personbasetype ADD CONSTRAINT fk_candidate_personbasetype_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE recruiting.candidate_personbasetype ADD CONSTRAINT fk_candidate_personbasetype_parent FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_candidate_personbasetype_parent ON recruiting.candidate_personbasetype(candidate_id);
+CREATE INDEX IF NOT EXISTS idx_candidate_personbasetype_parent ON recruiting.candidate_personbasetype(candidate_id);
 
 
 
