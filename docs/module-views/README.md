@@ -1,10 +1,16 @@
 # Codegraph Views and the module ABI (draft)
 
 > **Status: draft**, accompanying
-> [ADR 0001](../adr/0001-generator-modules-via-extism.md). Nothing here is
-> implemented yet. The schemas fix the *shape* of the contract so that it
-> can be reviewed. Field names may still change before `codegraph-module/1`
-> is published.
+> [ADR 0001](../adr/0001-generator-modules-via-extism.md). The schemas fix
+> the *shape* of the contract so that it can be reviewed. Field names may
+> still change before `codegraph-module/1` is published.
+>
+> The `codegraph.types/1` and `codegraph.persistence/1` views are built by
+> `codegraph_core::views` from the neutral core model (issue #1010, M4).
+> `crates/codegraph-core/tests/view_schema_tests.rs` validates them against
+> these schemas. A storage type the neutral model cannot express, such as a
+> `classifier.toml` PostGIS composite column, appears as a dialect-tagged
+> `{"kind": "native"}` type.
 
 ## Files
 

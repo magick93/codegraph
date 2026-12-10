@@ -45,6 +45,7 @@
         { "type": "object", "required": ["kind", "of"], "properties": { "kind": { "const": "list" }, "of": { "$ref": "#/$defs/TypeExpr" } }, "additionalProperties": false },
         { "type": "object", "required": ["kind", "of"], "properties": { "kind": { "const": "range" }, "of": { "$ref": "#/$defs/TypeExpr" } }, "additionalProperties": false },
         { "type": "object", "required": ["kind", "of"], "properties": { "kind": { "const": "optional" }, "of": { "$ref": "#/$defs/TypeExpr" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind", "dialect", "spelling"], "properties": { "kind": { "const": "native" }, "dialect": { "type": "string" }, "spelling": { "type": "string" } }, "additionalProperties": false, "description": "A storage type the neutral model cannot express (PostGIS geometry, vectors), taken verbatim from target-bound configuration. A module for another dialect reports it unsupported." },
         { "type": "object", "required": ["kind", "fields"], "properties": { "kind": { "const": "record" }, "fields": { "type": "array", "items": { "type": "object", "required": ["name", "type"], "properties": { "name": { "$ref": "#/$defs/Name" }, "type": { "$ref": "#/$defs/TypeExpr" } }, "additionalProperties": false } } }, "additionalProperties": false }
       ]
     },

@@ -45,7 +45,7 @@
         { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["data", "primaryKey", "tenantScope", "softDeleteMarker", "auditFlag", "hierarchyParent"] } }, "additionalProperties": false },
         { "type": "object", "required": ["kind", "timestamp"], "properties": { "kind": { "const": "auditTimestamp" }, "timestamp": { "enum": ["created", "updated", "deleted"] } }, "additionalProperties": false },
         { "type": "object", "required": ["kind", "user"], "properties": { "kind": { "const": "auditUser" }, "user": { "enum": ["createdBy", "updatedBy", "deletedBy"] } }, "additionalProperties": false },
-        { "type": "object", "required": ["kind", "references"], "properties": { "kind": { "const": "foreignKey" }, "references": { "$ref": "types.v1.schema.json#/$defs/Id" } }, "additionalProperties": false }
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "foreignKey" }, "references": { "$ref": "types.v1.schema.json#/$defs/Id", "description": "The referenced entity; absent when the reference is resolved at generation time." } }, "additionalProperties": false }
       ]
     },
     "Relation": {
