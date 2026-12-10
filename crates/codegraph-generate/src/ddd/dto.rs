@@ -224,7 +224,7 @@ pub async fn build_dto_context(
         let mut seen = std::collections::HashSet::new();
         all_props
             .into_iter()
-            .filter(|p| seen.insert(p.rust_field_name.clone()))
+            .filter(|p| seen.insert(p.rust_field_name().clone()))
             .collect::<Vec<_>>()
     };
     // For codelist entities with no graph properties (enum-only JSON schema),
@@ -267,7 +267,7 @@ pub async fn build_dto_context(
             && let Ok(comp_cols) = db.get_composite_columns(&prop.name, schema_title).await
         {
             for col in &comp_cols {
-                let field_name = format!("{}{}", prop.rust_field_name, col.suffix);
+                let field_name = format!("{}{}", prop.rust_field_name(), col.suffix);
                 if !workflow_excluded_fields.contains(&field_name) {
                     workflow_excluded_fields.push(field_name.clone());
                 }
@@ -290,7 +290,7 @@ pub async fn build_dto_context(
     // Collect all raw field names to detect collisions when stripping _code suffix.
     // E.g. if both "language_code" and "language" exist, don't strip "language_code".
     let _all_field_names: std::collections::HashSet<String> =
-        props.iter().map(|p| p.rust_field_name.clone()).collect();
+        props.iter().map(|p| p.rust_field_name().clone()).collect();
 
     // Build entity titles set so we can detect VO properties that target
     // entities (these become FK columns in the DDL, not child tables).
@@ -1179,9 +1179,9 @@ async fn build_combined_group(
         && let Some(props) = all_props.get(key)
     {
         for prop in props {
-            if prop.rust_field_name == "id"
-                || prop.rust_field_name == "created_at"
-                || prop.rust_field_name == "updated_at"
+            if prop.rust_field_name() == "id"
+                || prop.rust_field_name() == "created_at"
+                || prop.rust_field_name() == "updated_at"
             {
                 continue;
             }

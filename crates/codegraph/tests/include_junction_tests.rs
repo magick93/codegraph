@@ -76,8 +76,6 @@ fn prop(
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: column.into(),
-        rust_field_name: name.into(),
         render_strategy: "entity_reference".into(),
         ref_target: Some(ref_target.into()),
         classification: None,
@@ -97,7 +95,8 @@ fn prop(
                 "Option<Uuid>"
             },
         ),
-        stores_key: false,
+        // A `<name>_id` column is a stored key.
+        stores_key: column == format!("{}_id", codegraph_naming::to_snake_case(name)),
     }
 }
 

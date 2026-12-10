@@ -40,8 +40,6 @@ fn string_prop(name: &str, required: bool) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: name.to_string(),
-        rust_field_name: name.to_string(),
         render_strategy: "primitive".to_string(),
         ref_target: None,
         classification: None,
@@ -540,7 +538,7 @@ fn datatype_param(name: &str, type_name: &str) -> DddParam {
 
 /// A contained value-object array property (`contains T[] field`), lowered
 /// the way mox ingest projects it (child table, no parent column).
-fn vo_array_prop(name: &str, snake: &str, target: &str) -> PropertyNode {
+fn vo_array_prop(name: &str, target: &str) -> PropertyNode {
     PropertyNode {
         name: name.to_string(),
         prop_type: "object".to_string(),
@@ -557,8 +555,6 @@ fn vo_array_prop(name: &str, snake: &str, target: &str) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: snake.to_string(),
-        rust_field_name: snake.to_string(),
         render_strategy: "child_table".to_string(),
         ref_target: Some(target.to_string()),
         classification: None,
@@ -668,7 +664,7 @@ async fn finder_on_contained_value_is_actionable() {
             "BookType",
             vec![
                 string_prop("title", true),
-                vo_array_prop("taxIdentifiers", "tax_identifiers", "TaxIdentifierType"),
+                vo_array_prop("taxIdentifiers", "TaxIdentifierType"),
             ],
         )
         .with_schema(tax.clone())

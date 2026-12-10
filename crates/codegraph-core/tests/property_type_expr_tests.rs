@@ -25,8 +25,6 @@ fn base_property() -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: "gender_code".into(),
-        rust_field_name: "gender".into(),
         render_strategy: "codelist".into(),
         ref_target: Some("GenderType".into()),
         classification: None,

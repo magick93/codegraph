@@ -74,8 +74,6 @@ fn property(name: &str, required: bool) -> PropertyNode {
         maximum: None,
         min_items: None,
         max_items: None,
-        pg_column_name: name.to_string(),
-        rust_field_name: name.to_string(),
         render_strategy: "scalar".to_string(),
         ref_target: None,
         classification: None,

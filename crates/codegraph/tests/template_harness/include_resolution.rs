@@ -65,8 +65,6 @@ mod include_path_resolution_tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: pg_column.to_string(),
-            rust_field_name: pg_column.to_string(),
             render_strategy: if is_array {
                 "array_wrapper".to_string()
             } else {
@@ -94,7 +92,8 @@ mod include_path_resolution_tests {
                     "Uuid".to_string()
                 }),
             ),
-            stores_key: false,
+            // A `<name>_id` column is a stored key.
+            stores_key: pg_column == format!("{}_id", codegraph_naming::to_snake_case(name)),
         }
     }
 
@@ -326,8 +325,6 @@ entities = ["WorkerType"]
                 vec![PropertyNode {
                     is_id: false,
                     name: "person".to_string(),
-                    pg_column_name: "person".to_string(),
-                    rust_field_name: "person".to_string(),
                     ref_target: Some("PersonLegalType".to_string()),
                     render_strategy: "entity_reference".to_string(),
                     classification_kind: Some(
@@ -447,8 +444,6 @@ operations = ["create", "read", "update", "list"]
                 vec![PropertyNode {
                     is_id: false,
                     name: "person".to_string(),
-                    pg_column_name: "person".to_string(),
-                    rust_field_name: "person".to_string(),
                     ref_target: Some("PersonLegalType".to_string()),
                     render_strategy: "entity_reference".to_string(),
                     classification_kind: Some(
@@ -665,8 +660,6 @@ operations = ["create", "read", "update", "list"]
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: String::new(),
-            rust_field_name: String::new(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: None,
@@ -878,8 +871,6 @@ operations = ["create", "read", "update", "list"]
                 vec![PropertyNode {
                     is_id: false,
                     name: "test_entity_id".to_string(),
-                    rust_field_name: "test_entity_id".to_string(),
-                    pg_column_name: "test_entity_id".to_string(),
                     ref_target: Some("TestEntityType".to_string()),
                     classification_kind: Some(
                         codegraph_type_contracts::RefClassificationKind::EntityReference,
@@ -897,8 +888,6 @@ operations = ["create", "read", "update", "list"]
                     PropertyNode {
                         is_id: false,
                         name: "language".to_string(),
-                        rust_field_name: "language".to_string(),
-                        pg_column_name: "language_code".to_string(),
                         ref_target: Some("LanguageCodeList".to_string()),
                         classification_kind: Some(
                             codegraph_type_contracts::RefClassificationKind::CodelistReference,
@@ -913,8 +902,6 @@ operations = ["create", "read", "update", "list"]
                     PropertyNode {
                         is_id: false,
                         name: "package_id".to_string(),
-                        rust_field_name: "package_id".to_string(),
-                        pg_column_name: "package_id".to_string(),
                         classification_kind: Some(
                             codegraph_type_contracts::RefClassificationKind::StructuredWrapper,
                         ),
@@ -929,8 +916,6 @@ operations = ["create", "read", "update", "list"]
                     PropertyNode {
                         is_id: false,
                         name: "assessment_status".to_string(),
-                        rust_field_name: "assessment_status".to_string(),
-                        pg_column_name: "status_code".to_string(),
                         ref_target: Some("AssessmentStatusCodeList".to_string()),
                         classification_kind: Some(
                             codegraph_type_contracts::RefClassificationKind::CodelistCheck,
@@ -947,8 +932,6 @@ operations = ["create", "read", "update", "list"]
                     PropertyNode {
                         is_id: false,
                         name: "person_id".to_string(),
-                        rust_field_name: "person_id".to_string(),
-                        pg_column_name: "person_id".to_string(),
                         ref_target: Some("PersonType".to_string()),
                         classification_kind: Some(
                             codegraph_type_contracts::RefClassificationKind::EntityReference,
@@ -962,8 +945,6 @@ operations = ["create", "read", "update", "list"]
                     PropertyNode {
                         is_id: false,
                         name: "name".to_string(),
-                        rust_field_name: "name".to_string(),
-                        pg_column_name: "name".to_string(),
                         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
                             "TEXT",
                             "Option<String>",
@@ -973,8 +954,6 @@ operations = ["create", "read", "update", "list"]
                     PropertyNode {
                         is_id: false,
                         name: "child_id".to_string(),
-                        rust_field_name: "child_id".to_string(),
-                        pg_column_name: "child_id".to_string(),
                         ref_target: Some("ChildType".to_string()),
                         classification_kind: Some(
                             codegraph_type_contracts::RefClassificationKind::EntityReference,
@@ -1165,8 +1144,6 @@ operations = ["create", "read", "update", "list"]
                 vec![PropertyNode {
                     is_id: false,
                     name: "deployment_id".to_string(),
-                    rust_field_name: "deployment_id".to_string(),
-                    pg_column_name: "deployment_id".to_string(),
                     ref_target: Some("DeploymentType".to_string()),
                     classification_kind: Some(
                         codegraph_type_contracts::RefClassificationKind::EntityReference,

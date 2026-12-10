@@ -71,8 +71,6 @@ fn prop(
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: codegraph_naming::to_snake_case(name),
-        rust_field_name: codegraph_naming::to_snake_case(name),
         render_strategy: "direct_column".to_string(),
         ref_target: ref_target.map(|s| s.to_string()),
         classification: None,

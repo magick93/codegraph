@@ -1155,8 +1155,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: "status".into(),
-            rust_field_name: "status".into(),
             render_strategy: "scalar".into(),
             ref_target: None,
             classification: None,

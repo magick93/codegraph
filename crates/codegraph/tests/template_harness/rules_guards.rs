@@ -214,7 +214,7 @@ async fn ineligible_bodies_are_not_rejected_by_validation_only_by_the_guard() {
     let props = candidate_properties();
     let family = props
         .iter()
-        .find(|p| p.rust_field_name == "family_name")
+        .find(|p| p.rust_field_name() == "family_name")
         .unwrap();
     assert!(family.is_nullable, "fixture: family_name is optional");
 }

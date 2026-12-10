@@ -104,8 +104,6 @@ fn property(name: &str, rust_type: &str) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: name.to_string(),
-        rust_field_name: name.to_string(),
         render_strategy: "scalar".to_string(),
         ref_target: None,
         classification: None,
@@ -1468,8 +1466,6 @@ async fn ingest_status_codelist(db: &MockEngine) {
         "sales/customer_type.json",
         &PropertyNode {
             name: "status".into(),
-            rust_field_name: "status".into(),
-            pg_column_name: "status".into(),
             ref_target: Some("sales/RequestStatusKind.json".into()),
             is_required: true,
             logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
@@ -1537,8 +1533,6 @@ async fn fixture_bodies_are_type_valid_for_uuid_date_and_codelist_fields() {
             "sales/customer_type.json",
             &PropertyNode {
                 name: "externalRef".into(),
-                rust_field_name: "externalRef".into(),
-                pg_column_name: "external_ref".into(),
                 format: Some("uuid".into()),
                 is_required: false,
                 is_nullable: true,
@@ -1556,8 +1550,6 @@ async fn fixture_bodies_are_type_valid_for_uuid_date_and_codelist_fields() {
             "sales/customer_type.json",
             &PropertyNode {
                 name: "dueDate".into(),
-                rust_field_name: "dueDate".into(),
-                pg_column_name: "due_date".into(),
                 is_required: false,
                 is_nullable: true,
                 logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(

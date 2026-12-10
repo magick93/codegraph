@@ -49,8 +49,6 @@ fn test_property() -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: "given_name".into(),
-        rust_field_name: "given_name".into(),
         render_strategy: "flat".into(),
         ref_target: None,
         classification: None,

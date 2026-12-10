@@ -139,8 +139,6 @@ fn prop(name: &str) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: name.into(),
-        rust_field_name: name.into(),
         render_strategy: "flat".into(),
         ref_target: None,
         classification: None,

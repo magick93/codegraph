@@ -635,7 +635,7 @@ fn find_column(
     props
         .iter()
         .find(|p| to_snake_case(&p.name) == expected)
-        .map(|p| p.pg_column_name.clone())
+        .map(|p| p.pg_column_name().clone())
         .ok_or_else(|| {
             Error::Config(format!(
                 "media class \"{class_title}\" has no \"{expected}\" column — add it to the \

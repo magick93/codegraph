@@ -29,8 +29,6 @@ fn prop(
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: "salary".to_string(),
-        rust_field_name: "salary".to_string(),
         render_strategy: String::new(),
         ref_target: ref_target.map(str::to_string),
         classification: None,

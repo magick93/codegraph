@@ -26,6 +26,17 @@ fn prop_split(
     ref_target: Option<&str>,
     is_array: bool,
 ) -> PropertyNode {
+    // A split spelling is a codelist whose `_code` column the Rust field
+    // drops: the property is named for the column, typed as the codelist.
+    let codelist_split = rust_field_name != pg_column_name;
+    let name = if codelist_split { pg_column_name } else { name };
+    let logical_type = if codelist_split {
+        Some(codegraph_type_contracts::TypeExpr::Codelist {
+            code_list: rust_type.to_string(),
+        })
+    } else {
+        codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, rust_type)
+    };
     PropertyNode {
         is_id: false,
         name: name.to_string(),
@@ -42,8 +53,6 @@ fn prop_split(
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: pg_column_name.to_string(),
-        rust_field_name: rust_field_name.to_string(),
         render_strategy: "direct_column".to_string(),
         ref_target: ref_target.map(|s| s.to_string()),
         classification: None,
@@ -55,7 +64,7 @@ fn prop_split(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, rust_type),
+        logical_type,
         stores_key: false,
     }
 }
@@ -221,8 +230,6 @@ async fn dto_include_dot_notation() {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: "deployment_id".to_string(),
-        rust_field_name: "deployment".to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some("DeploymentType".to_string()),
         classification: Some("entity_reference".to_string()),
@@ -254,8 +261,6 @@ async fn dto_include_dot_notation() {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: "position_id".to_string(),
-        rust_field_name: "position".to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some("PositionType".to_string()),
         classification: Some("entity_reference".to_string()),
@@ -289,8 +294,6 @@ async fn dto_include_dot_notation() {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: "assignment_reason_code".to_string(),
-            rust_field_name: "assignment_reason_code".to_string(),
             render_strategy: "codelist".to_string(),
             ref_target: Some("AssignmentReasonCodeList".to_string()),
             classification: Some("codelist".to_string()),
@@ -324,8 +327,6 @@ async fn dto_include_dot_notation() {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: "full_time_equivalent_ratio".to_string(),
-            rust_field_name: "full_time_equivalent_ratio".to_string(),
             render_strategy: "primitive_wrapper".to_string(),
             ref_target: None,
             classification: Some("primitive_wrapper".to_string()),

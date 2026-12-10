@@ -1262,8 +1262,6 @@ fn fixture_text_prop(name: &str, nullable: bool) -> codegraph_core::types::Prope
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: name.to_string(),
-        rust_field_name: name.to_string(),
         render_strategy: "direct_column".to_string(),
         ref_target: None,
         classification: Some("primitive_wrapper".to_string()),
@@ -1303,8 +1301,6 @@ fn fixture_ref_prop(
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: column.to_string(),
-        rust_field_name: column.to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some(ref_target.to_string()),
         classification: Some("entity_reference".to_string()),
@@ -1317,7 +1313,8 @@ fn fixture_ref_prop(
         collection: Default::default(),
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
-        stores_key: false,
+        // A `<name>_id` column is a stored key.
+        stores_key: column == format!("{}_id", codegraph_naming::to_snake_case(name)),
     }
 }
 
@@ -1415,9 +1412,7 @@ fn fixture_vo_array_prop(name: &str, ref_target: &str) -> codegraph_core::types:
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: name.to_string(),
         // A child-table feature has no column type of its own.
-        rust_field_name: name.to_string(),
         render_strategy: "child_table".to_string(),
         ref_target: Some(ref_target.to_string()),
         classification: Some("value_object".to_string()),
