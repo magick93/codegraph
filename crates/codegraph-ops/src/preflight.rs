@@ -258,7 +258,13 @@ mod tests {
                 let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
                 listener.local_addr().unwrap().port()
             };
-            if ensure_port_available(dir.path(), port, false).unwrap() == PortOutcome::Free {
+            // A port taken in the window by an unknown process is an `Err`
+            // (the actionable "not free" error), not a failure of the check:
+            // try another port, as `ensure_port_free_accepts_a_free_port` does.
+            if matches!(
+                ensure_port_available(dir.path(), port, false),
+                Ok(PortOutcome::Free)
+            ) {
                 return;
             }
         }

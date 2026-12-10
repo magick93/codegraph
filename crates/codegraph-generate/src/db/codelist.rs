@@ -92,9 +92,9 @@ impl EntityGenerator for CodelistGenerator {
             return Ok(Vec::new());
         }
 
-        let table_name = &schema.pg_table_name;
+        let table_name = &schema.pg_table_name();
         let schema_name = if domain.is_empty() { "common" } else { domain };
-        let display_name = &schema.rust_type_name;
+        let display_name = &schema.rust_type_name();
 
         // Query enum values
         let enum_values = db.get_enum_values(schema_title).await.unwrap_or_default();

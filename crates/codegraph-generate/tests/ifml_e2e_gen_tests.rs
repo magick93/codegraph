@@ -70,8 +70,8 @@ fn customer_schema() -> SchemaNode {
         pg_type: "JSONB".into(),
         rust_type: "customer::Model".into(),
         sea_orm_type: "customer".into(),
-        rust_type_name: "CustomerType".into(),
-        pg_table_name: "customer".into(),
+        name: "CustomerType".into(),
+        table_name: Some("customer".into()),
         api_path_segment: "customer".into(),
         parent_schema: None,
         is_entity: true,
@@ -1449,8 +1449,7 @@ async fn persona_only_views_never_emit_empty_describes() {
 async fn ingest_status_codelist(db: &MockEngine) {
     let codelist = SchemaNode {
         title: "RequestStatusKind".into(),
-        rust_type_name: "RequestStatusKind".into(),
-        pg_table_name: "request_status_kind".into(),
+        name: "RequestStatusKind".into(),
         api_path_segment: "request-status-kind".into(),
         is_entity: false,
         is_codelist: true,

@@ -171,7 +171,7 @@ pub async fn collect_ux_plan_context(
     let entity_cfg = config
         .domains
         .get(domain)
-        .and_then(|d| d.get_entity_config(&schema.rust_type_name));
+        .and_then(|d| d.get_entity_config(&schema.rust_type_name()));
     let workflow_status_field = entity_cfg
         .and_then(|ec| ec.workflow.as_ref())
         .map(|wf| wf.status_field.clone());
@@ -232,7 +232,7 @@ pub async fn resolve_ux_sort_plan(
     let entity_cfg = config
         .domains
         .get(domain)
-        .and_then(|d| d.get_entity_config(&schema.rust_type_name));
+        .and_then(|d| d.get_entity_config(&schema.rust_type_name()));
     let dto_config = entity_cfg.map(|ec| &ec.dto);
     let immutable_fields = dto_config
         .map(|d| d.immutable_fields.clone())

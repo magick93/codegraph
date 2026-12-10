@@ -60,8 +60,8 @@ impl EntityGenerator for LifecycleTraitGenerator {
             .await?
             .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
 
-        let entity_name = schema.rust_type_name.clone();
-        let module_name = schema.pg_table_name.clone();
+        let entity_name = schema.rust_type_name().clone();
+        let module_name = schema.pg_table_name().clone();
         let domain = domain.to_string();
 
         // Issue #970 §2: the template renders nothing without a hooks-api

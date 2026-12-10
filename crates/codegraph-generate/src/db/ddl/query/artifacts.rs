@@ -73,7 +73,7 @@ pub(super) async fn add_parent_fk(
                 column_name: strip_rsharp(&fk_col),
                 column: fk_col.clone(),
                 references_schema: parent_domain.to_string(),
-                references_table: parent_schema.pg_table_name.clone(),
+                references_table: parent_schema.pg_table_name().clone(),
                 references_column: "id".to_string(),
                 on_delete: "CASCADE".to_string(),
                 is_codelist: false,
@@ -103,7 +103,7 @@ pub(super) async fn add_parent_fk(
                     column_name: strip_rsharp(&fk_col),
                     column: fk_col,
                     references_schema: parent_domain.to_string(),
-                    references_table: parent_schema.pg_table_name.clone(),
+                    references_table: parent_schema.pg_table_name().clone(),
                     references_column: "id".to_string(),
                     on_delete: "CASCADE".to_string(),
                     is_codelist: false,
@@ -272,8 +272,11 @@ pub(super) async fn generated_table_set(
         .await
         .map_err(|e| Error::Config(e.to_string()))?
         .into_iter()
-        .filter(|s| !s.pg_table_name.is_empty())
-        .map(|s| (s.title, s.pg_table_name))
+        .filter(|s| !s.pg_table_name().is_empty())
+        .map(|s| {
+            let table = s.pg_table_name();
+            (s.title, table)
+        })
         .collect();
     Ok(GeneratedTables::from_pairs(order.into_iter().filter_map(
         |entry| {
@@ -398,7 +401,7 @@ pub(super) async fn add_property_ref_columns(
                 // entities list don't have tables, so FK constraints to them
                 // would fail with "undefined_table".
                 if let Ok(Some(target)) = db.get_property_ref_target(&prop.name, schema_title).await
-                    && !target.pg_table_name.is_empty()
+                    && !target.pg_table_name().is_empty()
                     && target.is_entity
                 {
                     artifacts.columns.push(ColumnDef {
@@ -414,7 +417,7 @@ pub(super) async fn add_property_ref_columns(
                         column_name: strip_rsharp(&prop.rust_field_name()),
                         column: col_name,
                         references_schema: fk_schema.to_string(),
-                        references_table: target.pg_table_name.clone(),
+                        references_table: target.pg_table_name().clone(),
                         is_codelist: false,
                         references_column: "id".to_string(),
                         on_delete: "SET NULL".to_string(),

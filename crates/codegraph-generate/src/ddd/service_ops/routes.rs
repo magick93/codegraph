@@ -291,8 +291,8 @@ pub async fn routes_for_entity(
     else {
         return Ok(Vec::new());
     };
-    let response_type = format!("{}Response", schema.rust_type_name);
-    let module_name = schema.pg_table_name.clone();
+    let response_type = format!("{}Response", schema.rust_type_name());
+    let module_name = schema.pg_table_name().clone();
     let entity_cfg = config
         .domains
         .get(domain)
@@ -374,7 +374,7 @@ pub async fn routes_for_entity(
     // slots, reload and prose the template would.
     let render_facts = ExecutionRenderFacts {
         domain: domain.to_string(),
-        entity_name: schema.rust_type_name.clone(),
+        entity_name: schema.rust_type_name().clone(),
         entity_table: module_name.clone(),
         id_param: id_param.clone(),
         domain_types_crate: body.domain_types_crate.clone(),
@@ -431,7 +431,7 @@ pub async fn routes_for_entity(
             })
     });
     let mox_ops = if any_body {
-        crate::api::handler::routable_mox_ops(db, entity_title, &schema.rust_type_name).await
+        crate::api::handler::routable_mox_ops(db, entity_title, &schema.rust_type_name()).await
     } else {
         Vec::new()
     };
@@ -561,7 +561,7 @@ pub async fn routes_for_entity(
                 let shape = RouteShape {
                     domain,
                     entity_title,
-                    entity_name: &schema.rust_type_name,
+                    entity_name: &schema.rust_type_name(),
                     entity_table: &module_name,
                     id_param: &id_param,
                     scoped,
@@ -841,7 +841,7 @@ async fn resolve_injected_scopes(
         scopes.push(InjectedScope {
             root: repository.clone(),
             local: to_snake_case(repository),
-            slot: format!("{injected_domain}_{}", injected_schema.pg_table_name),
+            slot: format!("{injected_domain}_{}", injected_schema.pg_table_name()),
             auditable: crate::api::handler::resolve_is_auditable(
                 db,
                 &title,
@@ -1348,12 +1348,12 @@ async fn child_parent_load(
              `find_by_id` — it emits only when the parent resolves `create` or `update`, \
              or `read`/`delete` without a parent-scoped FK. Declare `findById` (or `save`) \
              on the parent's repository",
-            parent_schema.rust_type_name
+            parent_schema.rust_type_name()
         ));
     }
     Ok(ChildParentLoad {
-        entity: parent_schema.rust_type_name.clone(),
-        module: parent_schema.pg_table_name.clone(),
+        entity: parent_schema.rust_type_name().clone(),
+        module: parent_schema.pg_table_name().clone(),
         domain: parent_domain.clone(),
         auditable: crate::api::handler::resolve_is_auditable(
             db,

@@ -119,9 +119,9 @@ impl EntityGenerator for SeaOrmEntityGenerator {
             .await?
             .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
 
-        let table_name = &schema.pg_table_name;
+        let table_name = &schema.pg_table_name();
         let schema_name = domain;
-        let rust_type = &schema.rust_type_name;
+        let rust_type = &schema.rust_type_name();
 
         if table_name.is_empty() {
             return Ok(Vec::new());
@@ -985,7 +985,7 @@ async fn build_child_entity(
     let child_struct_name = format!(
         "{}{}",
         parent_rust_type,
-        config.defaults.strip_suffix(&ts.rust_type_name)
+        config.defaults.strip_suffix(&ts.rust_type_name())
     );
 
     let (mut columns, consumed_fields) =

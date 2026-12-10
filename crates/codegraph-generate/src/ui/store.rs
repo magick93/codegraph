@@ -92,7 +92,7 @@ pub async fn resolve_grandparent(
             ),
             domain: gp_domain,
             path_segment: resolve_path_segment_with_config(None, &gp_schema, config),
-            entity_name: gp_schema.rust_type_name.clone(),
+            entity_name: gp_schema.rust_type_name().clone(),
         });
     }
 
@@ -127,7 +127,7 @@ pub async fn resolve_grandparent(
                     ),
                     domain: domain.to_string(),
                     path_segment: resolve_path_segment_with_config(None, &gp_schema, config),
-                    entity_name: gp_schema.rust_type_name.clone(),
+                    entity_name: gp_schema.rust_type_name().clone(),
                 });
             }
             break;
@@ -181,8 +181,8 @@ impl EntityGenerator for UiStoreGenerator {
             .await?
             .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
 
-        let entity_name = schema.rust_type_name.clone();
-        let module_name = schema.pg_table_name.clone();
+        let entity_name = schema.rust_type_name().clone();
+        let module_name = schema.pg_table_name().clone();
         let domain = domain.to_string();
         if module_name.is_empty() {
             return Ok(Vec::new());
@@ -242,8 +242,8 @@ impl EntityGenerator for UiStoreGenerator {
                     ),
                     domain: parent_domain,
                     path_segment: resolve_path_segment_with_config(None, &parent_schema, config),
-                    module_name: parent_schema.pg_table_name.clone(),
-                    entity_name: parent_schema.rust_type_name.clone(),
+                    module_name: parent_schema.pg_table_name().clone(),
+                    entity_name: parent_schema.rust_type_name().clone(),
                     grandparent: gp,
                 });
             }
@@ -300,8 +300,8 @@ impl EntityGenerator for UiStoreGenerator {
                                     &parent_schema,
                                     config,
                                 ),
-                                module_name: parent_schema.pg_table_name.clone(),
-                                entity_name: parent_schema.rust_type_name.clone(),
+                                module_name: parent_schema.pg_table_name().clone(),
+                                entity_name: parent_schema.rust_type_name().clone(),
                                 grandparent: gp,
                             });
                         }

@@ -110,10 +110,10 @@ impl UiE2eTestGenerator {
         let schemas = db.list_schemas(Some(domain)).await.ok()?;
         let domain_entry = config.domains.get(domain);
         for other in schemas {
-            if other.title == schema_title || !other.is_entity || other.pg_table_name.is_empty() {
+            if other.title == schema_title || !other.is_entity || other.pg_table_name().is_empty() {
                 continue;
             }
-            let other_cfg = domain_entry.and_then(|d| d.get_entity_config(&other.rust_type_name));
+            let other_cfg = domain_entry.and_then(|d| d.get_entity_config(&other.rust_type_name()));
             let other_segment = resolve_path_segment(other_cfg, &other);
             if other_segment != path_segment {
                 continue;

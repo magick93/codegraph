@@ -427,7 +427,7 @@ pub async fn build_media_plan_for_domain(
         // real logic the media plane follows it. The DDL
         // (`db/ddl/query.rs`) and `persistence.rs` carry the same function;
         // all three must move together.
-        let parent_tenant_column = if is_global_entity(&schema.pg_table_name, config) {
+        let parent_tenant_column = if is_global_entity(&schema.pg_table_name(), config) {
             None
         } else {
             Some(TENANT_COLUMN.to_string())
@@ -488,7 +488,7 @@ pub async fn build_media_plan_for_domain(
                         "original_name_field",
                     )?;
                     let field_snake = to_snake_case(&prop.name);
-                    let child_table = child_table_name(&schema.pg_table_name, &field_snake);
+                    let child_table = child_table_name(&schema.pg_table_name(), &field_snake);
                     if seen.insert((title.clone(), field_snake.clone())) {
                         let resolved = match &route_path {
                             Some(path) => path.clone(),
@@ -546,13 +546,13 @@ pub async fn build_media_plan_for_domain(
                         .auditable;
                         fields.push(MediaFieldPlan {
                             entity_title: title.clone(),
-                            entity_table: schema.pg_table_name.clone(),
+                            entity_table: schema.pg_table_name().clone(),
                             entity_path_segment: resolved.entity_path_segment,
                             route_parents: resolved.route_parents,
                             field_name: prop.name.clone(),
                             field_snake,
                             child_table,
-                            parent_fk_column: child_parent_fk_column(&schema.pg_table_name),
+                            parent_fk_column: child_parent_fk_column(&schema.pg_table_name()),
                             url_column,
                             mime_column,
                             parent_tenant_column: parent_tenant_column.clone(),
@@ -944,7 +944,7 @@ async fn routable_parent_schema(
     let Some(schema) = db.get_schema_in_domain(title, domain_name).await? else {
         return Ok(None);
     };
-    if !schema.is_entity || schema.pg_table_name.is_empty() {
+    if !schema.is_entity || schema.pg_table_name().is_empty() {
         return Ok(None);
     }
     let generation_mode = config

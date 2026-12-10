@@ -181,7 +181,7 @@ pub async fn build_entity_model(
     let entity_cfg = config
         .domains
         .get(domain)
-        .and_then(|d| d.get_entity_config(&schema.rust_type_name));
+        .and_then(|d| d.get_entity_config(&schema.rust_type_name()));
 
     let operations = entity_cfg
         .and_then(|ec| ec.operations.clone())
@@ -196,9 +196,9 @@ pub async fn build_entity_model(
     };
 
     let nsid = if authority.is_empty() {
-        format!("community.os.{}.{}", domain, schema.pg_table_name)
+        format!("community.os.{}.{}", domain, schema.pg_table_name())
     } else {
-        format!("{}.{}.{}", authority, domain, schema.pg_table_name)
+        format!("{}.{}.{}", authority, domain, schema.pg_table_name())
     };
 
     // Issue #702: the domain key is the single Postgres schema source of
@@ -206,13 +206,13 @@ pub async fn build_entity_model(
     // module the DDL/entity plane emits (which keys off the domain key).
     let pg_schema = domain.to_string();
 
-    let entity_module = format!("{}_{}", pg_schema, schema.pg_table_name);
+    let entity_module = format!("{}_{}", pg_schema, schema.pg_table_name());
 
     let fields = resolve_fields(&properties, &all_of_parents);
 
     Ok(EntityModel {
-        name: schema.rust_type_name.clone(),
-        table_name: schema.pg_table_name.clone(),
+        name: schema.rust_type_name().clone(),
+        table_name: schema.pg_table_name().clone(),
         entity_module,
         domain: domain.to_string(),
         api_path: schema.api_path_segment.clone(),

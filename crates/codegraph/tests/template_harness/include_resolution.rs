@@ -31,8 +31,8 @@ mod include_path_resolution_tests {
             pg_type: "UUID".to_string(),
             rust_type: "Uuid".to_string(),
             sea_orm_type: "Uuid".to_string(),
-            rust_type_name: title.to_string(),
-            pg_table_name: table.to_string(),
+            name: title.to_string(),
+            table_name: Some(table.to_string()),
             api_path_segment: table.to_string(),
             parent_schema: None,
             is_entity,
@@ -254,7 +254,7 @@ entities = ["WorkerType"]
             custom_annotations: Default::default(),
             access: None,
             annotations: None,
-            pg_table_name: String::new(),
+            table_name: Some(String::new()),
             is_entity: false,
             classification: "value_object".to_string(),
             ..schema_node("PersonLegalType", "hr", "", false)
@@ -309,7 +309,7 @@ entities = ["WorkerType"]
             custom_annotations: Default::default(),
             access: None,
             annotations: None,
-            pg_table_name: String::new(),
+            table_name: Some(String::new()),
             is_entity: false,
             classification: "value_object".to_string(),
             ..schema_node("PersonLegalType", "hr", "", false)
@@ -428,7 +428,7 @@ operations = ["create", "read", "update", "list"]
             custom_annotations: Default::default(),
             access: None,
             annotations: None,
-            pg_table_name: String::new(),
+            table_name: Some(String::new()),
             is_entity: false,
             classification: "value_object".to_string(),
             ..schema_node("PersonLegalType", "hr", "", false)

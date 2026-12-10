@@ -315,7 +315,7 @@ pub async fn transition_binding_warnings(
                     .await
                     .ok()
                     .flatten()
-                    .map(|s| s.pg_table_name)
+                    .map(|s| s.pg_table_name())
                     .unwrap_or_else(|| to_snake_case(&title));
                 let inferred = heuristic_transitions(op, model, &machine, &entity_class, &table);
                 if inferred.is_empty() {

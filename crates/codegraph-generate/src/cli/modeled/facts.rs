@@ -309,7 +309,7 @@ impl ApiCatalog {
                         },
                     });
                 }
-                let entity_name = schema.rust_type_name.clone();
+                let entity_name = schema.rust_type_name().clone();
                 for mox in
                     crate::api::handler::routable_mox_ops(db, &schema.title, &entity_name).await
                 {

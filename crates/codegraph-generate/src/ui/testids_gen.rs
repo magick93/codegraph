@@ -84,11 +84,11 @@ impl GlobalGenerator for UiTestidsGenerator {
                 Some(s) => s,
                 None => continue,
             };
-            let module_name = schema.pg_table_name.clone();
+            let module_name = schema.pg_table_name().clone();
             if module_name.is_empty() {
                 continue;
             }
-            let entity_name = schema.rust_type_name.clone();
+            let entity_name = schema.rust_type_name().clone();
             let domain = entry.domain.clone();
             let entity_cfg = config
                 .domains

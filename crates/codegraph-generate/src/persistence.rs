@@ -28,9 +28,9 @@ pub async fn build_persistence_entity(
         .await?
         .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
 
-    let table_name = &schema.pg_table_name;
+    let table_name = &schema.pg_table_name();
     let schema_name = domain;
-    let rust_type = &schema.rust_type_name;
+    let rust_type = &schema.rust_type_name();
 
     let all_props = db.get_properties(schema_title).await?;
 

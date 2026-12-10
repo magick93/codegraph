@@ -357,7 +357,7 @@ impl DomainGenerator for HurlContractGenerator {
             let Some(schema) = db.get_schema_in_domain(title, domain).await? else {
                 continue;
             };
-            if schema.pg_table_name.is_empty() {
+            if schema.pg_table_name().is_empty() {
                 continue;
             }
             if !is_contract_entity(title, domain) {
@@ -378,10 +378,11 @@ impl DomainGenerator for HurlContractGenerator {
             .await?;
 
             files.push(GeneratedFile {
-                path: self
-                    .output_dir
-                    .join("hurl")
-                    .join(format!("{nn}_{}_{}.hurl", domain, schema.pg_table_name)),
+                path: self.output_dir.join("hurl").join(format!(
+                    "{nn}_{}_{}.hurl",
+                    domain,
+                    schema.pg_table_name()
+                )),
                 content: render_template(tera, "hurl/entity.tera", &contract)?,
             });
 
@@ -408,7 +409,7 @@ impl DomainGenerator for HurlContractGenerator {
                 );
                 let ctx = ActionsContractCtx {
                     domain: domain.to_string(),
-                    module: schema.pg_table_name.clone(),
+                    module: schema.pg_table_name().clone(),
                     fk_sections: contract.fk_parent_sections.clone(),
                     create_url: contract.create_url.clone(),
                     auth_header: contract.auth_header.clone(),
@@ -447,7 +448,8 @@ impl DomainGenerator for HurlContractGenerator {
                 files.push(GeneratedFile {
                     path: self.output_dir.join("hurl").join(format!(
                         "{nn}_{}_{}_actions.hurl",
-                        domain, schema.pg_table_name
+                        domain,
+                        schema.pg_table_name()
                     )),
                     content: render_template(tera, "hurl/actions.tera", &ctx)?,
                 });
@@ -700,7 +702,7 @@ async fn resolve_fk_parents(
         let capture = format!("parent_{json_name}");
         parents.push(FkParent {
             domain: parent_domain,
-            module: parent.pg_table_name.clone(),
+            module: parent.pg_table_name().clone(),
             route_segment: parent_segment,
             json_name,
             capture,
@@ -889,7 +891,7 @@ async fn payload_fields(
                 update_echo.push(format!(r#"jsonpath "$.data.{name}" == "{second}""#));
             }
             _ => {
-                let (create_value, update_value) = fixture_pair(&schema.pg_table_name, prop);
+                let (create_value, update_value) = fixture_pair(&schema.pg_table_name(), prop);
                 create.push(format!(r#"  "{name}": {create_value}"#));
                 echo.push(format!(r#"jsonpath "$.data.{name}" == {create_value}"#));
                 update.push(format!(r#"  "{name}": {update_value}"#));
@@ -1068,7 +1070,7 @@ async fn resolve_nesting_chain(
         let fk_json_name = fk_json_name.unwrap_or_else(|| {
             format!(
                 "{}_id",
-                codegraph_naming::to_snake_case(parent.rust_type_name.as_str())
+                codegraph_naming::to_snake_case(parent.rust_type_name().as_str())
             )
         });
         let segment = route_segment_for(config, domain, &parent).await;
@@ -1077,8 +1079,8 @@ async fn resolve_nesting_chain(
         // required FKs is seeded by its own contract file.
         let create_body = minimal_body_for(db, config, domain, &parent, api_version, 1).await?;
         hops.push(NestingHop {
-            capture_name: format!("{}_id", parent.pg_table_name),
-            module: parent.pg_table_name.clone(),
+            capture_name: format!("{}_id", parent.pg_table_name()),
+            module: parent.pg_table_name().clone(),
             route_segment: segment,
             fk_json_name,
             create_url: format!(
@@ -1127,7 +1129,7 @@ async fn build_entity_contract(
     let has = |op: &str| operations.iter().any(|o| o == op);
 
     let segment = route_segment_for(config, domain, schema).await;
-    let module = &schema.pg_table_name;
+    let module = &schema.pg_table_name();
     let domain_base = format!("{{{{base_url}}}}/api/{api_version}/{domain}");
     let mut entity_url = domain_base.clone();
     for hop in &nesting {
@@ -1338,8 +1340,8 @@ mod tests {
             pg_type: "UUID".to_string(),
             rust_type: "Task".to_string(),
             sea_orm_type: "Uuid".to_string(),
-            rust_type_name: "Task".to_string(),
-            pg_table_name: "task".to_string(),
+            name: "Task".to_string(),
+            table_name: None,
             api_path_segment: "task".to_string(),
             parent_schema: None,
             is_entity: true,
@@ -1485,17 +1487,17 @@ entities = ["TaskType"]
         rsvp.title = "RsvpType".to_string();
         rsvp.schema_id = "rsvp/json/RsvpType.json".to_string();
         rsvp.rel_path = "rsvp/json/RsvpType.json".to_string();
-        rsvp.pg_table_name = "rsvp".to_string();
+        rsvp.table_name = Some("rsvp".to_string());
         rsvp.api_path_segment = "rsvp".to_string();
-        rsvp.rust_type_name = "Rsvp".to_string();
+        rsvp.name = "Rsvp".to_string();
 
         let mut event = task_schema();
         event.title = "EventBaseType".to_string();
         event.schema_id = "common/json/EventBaseType.json".to_string();
         event.rel_path = "common/json/EventBaseType.json".to_string();
-        event.pg_table_name = "event_base".to_string();
+        event.table_name = Some("event_base".to_string());
         event.api_path_segment = "event-base".to_string();
-        event.rust_type_name = "EventBase".to_string();
+        event.name = "EventBase".to_string();
         // A cross-domain FK: the parent lives in `common`, the child in `work`.
         event.domain = Some("common".to_string());
 
@@ -1761,17 +1763,17 @@ entities = ["TaskType"]
         order.title = "VendorOrderType".to_string();
         order.schema_id = "vendors/json/VendorOrderType.json".to_string();
         order.rel_path = "vendors/json/VendorOrderType.json".to_string();
-        order.pg_table_name = "vendor_order".to_string();
+        order.table_name = Some("vendor_order".to_string());
         order.api_path_segment = "vendor-order".to_string();
-        order.rust_type_name = "VendorOrder".to_string();
+        order.name = "VendorOrder".to_string();
 
         let mut vendor = task_schema();
         vendor.title = "VendorType".to_string();
         vendor.schema_id = "vendors/json/VendorType.json".to_string();
         vendor.rel_path = "vendors/json/VendorType.json".to_string();
-        vendor.pg_table_name = "vendor".to_string();
+        vendor.table_name = Some("vendor".to_string());
         vendor.api_path_segment = "vendor".to_string();
-        vendor.rust_type_name = "Vendor".to_string();
+        vendor.name = "Vendor".to_string();
 
         // The FK as the model declares it: a plain required column, no `$ref`.
         let mut vendor_ref = text_prop("vendorId", true);

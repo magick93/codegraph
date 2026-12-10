@@ -307,7 +307,7 @@ async fn resolve_policy(
         let schema = schema_for_class(db, &class, type_suffix)
             .await
             .ok_or_else(|| Error::Validation(class_not_mapped_error(name, &class)))?;
-        if !schema.is_entity || schema.pg_table_name.is_empty() {
+        if !schema.is_entity || schema.pg_table_name().is_empty() {
             return Err(Error::Validation(class_not_mapped_error(name, &class)));
         }
         // Issue #702: the domain key is the single Postgres schema source
@@ -337,7 +337,7 @@ async fn resolve_policy(
         roles.extend(forbid_roles.iter().cloned());
 
         tables
-            .entry((pg_schema, schema.pg_table_name.clone()))
+            .entry((pg_schema, schema.pg_table_name().clone()))
             .or_default()
             .push(PolicyRlsCapability {
                 policy_name: if kind.is_empty() {

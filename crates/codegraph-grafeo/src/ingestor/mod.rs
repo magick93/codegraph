@@ -102,11 +102,11 @@ impl GrafeoEngine {
             ),
             (
                 "rust_type_name".into(),
-                grafeo::Value::String(node.rust_type_name.clone().into()),
+                grafeo::Value::String(node.rust_type_name().clone().into()),
             ),
             (
                 "pg_table_name".into(),
-                grafeo::Value::String(node.pg_table_name.clone().into()),
+                grafeo::Value::String(node.pg_table_name().clone().into()),
             ),
             (
                 "api_path_segment".into(),

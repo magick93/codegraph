@@ -265,8 +265,8 @@ impl DomainGenerator for ConditionValidationsGenerator {
                 continue;
             }
             entities.push(EntityValidations {
-                module_name: schema.pg_table_name.clone(),
-                entity_name: schema.rust_type_name.clone(),
+                module_name: schema.pg_table_name().clone(),
+                entity_name: schema.rust_type_name().clone(),
                 checks,
                 conditions,
             });

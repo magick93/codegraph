@@ -116,8 +116,8 @@ pub async fn resolve_include_paths_for_topology(
         .await?
         .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
 
-    let source_entity_name = &source_schema.rust_type_name;
-    let source_module = &source_schema.pg_table_name;
+    let source_entity_name = &source_schema.rust_type_name();
+    let source_module = &source_schema.pg_table_name();
 
     match allow_include {
         Some(paths) if paths.is_empty() => Ok(Vec::new()),
@@ -364,9 +364,9 @@ async fn resolve_explicit_paths(
                 break;
             }
 
-            let target_entity_name = target_schema.rust_type_name.clone();
+            let target_entity_name = target_schema.rust_type_name().clone();
             let target_schema_title = target_schema.title.clone();
-            let target_module = target_schema.pg_table_name.clone();
+            let target_module = target_schema.pg_table_name().clone();
             let target_domain = target_schema
                 .domain
                 .clone()
@@ -407,7 +407,7 @@ async fn resolve_explicit_paths(
                     if let Ok(Some(ref_target)) = db
                         .get_property_ref_target_by_id(&prop.name, &current_source_schema_id)
                         .await
-                        && (!ref_target.is_entity || ref_target.pg_table_name.is_empty())
+                        && (!ref_target.is_entity || ref_target.pg_table_name().is_empty())
                     {
                         // It's a VO — does it extend the resolved entity?
                         if let Ok(Some(entity)) =
@@ -425,7 +425,7 @@ async fn resolve_explicit_paths(
                                 "{}{}",
                                 strip_suffix(source_entity_name, &config.defaults.type_suffix),
                                 strip_suffix(
-                                    &ref_target.rust_type_name,
+                                    &ref_target.rust_type_name(),
                                     &config.defaults.type_suffix
                                 ),
                             );
@@ -603,9 +603,9 @@ async fn resolve_auto_paths(
         if !target_schema.is_entity {
             continue;
         }
-        let target_module = target_schema.pg_table_name.clone();
+        let target_module = target_schema.pg_table_name().clone();
         let target_schema_title = target_schema.title.clone();
-        let target_entity_name = target_schema.rust_type_name.clone();
+        let target_entity_name = target_schema.rust_type_name().clone();
         let target_domain = target_schema
             .domain
             .clone()
@@ -689,7 +689,7 @@ async fn resolve_auto_paths(
                 is_array,
                 child_table_override: None,
             }],
-            response_rust_type: format!("{}Response", target_schema.rust_type_name),
+            response_rust_type: format!("{}Response", target_schema.rust_type_name()),
             fetch_method: format!("fetch_{alias_seg}_for_{source_module}"),
             batch_fetch_method: format!("fetch_{alias_seg}_batch_for_{source_module}"),
         });
@@ -719,7 +719,7 @@ async fn resolve_auto_paths(
         let Some(target_schema) = db.get_schema_in_domain(ref_title, domain).await? else {
             continue;
         };
-        if target_schema.pg_table_name.is_empty() {
+        if target_schema.pg_table_name().is_empty() {
             continue;
         }
         // Skip child entities and inline definitions — they don't have standalone
@@ -745,9 +745,9 @@ async fn resolve_auto_paths(
         if !target_schema.is_entity {
             continue;
         }
-        let target_entity_name = target_schema.rust_type_name.clone();
+        let target_entity_name = target_schema.rust_type_name().clone();
         let target_schema_title = target_schema.title.clone();
-        let target_module = target_schema.pg_table_name.clone();
+        let target_module = target_schema.pg_table_name().clone();
         let target_domain = target_schema
             .domain
             .clone()
@@ -856,7 +856,7 @@ async fn resolve_auto_paths(
                 is_array,
                 child_table_override: None,
             }],
-            response_rust_type: format!("{}Response", target_schema.rust_type_name),
+            response_rust_type: format!("{}Response", target_schema.rust_type_name()),
             fetch_method: format!("fetch_{alias_seg}_for_{source_module}"),
             batch_fetch_method: format!("fetch_{alias_seg}_batch_for_{source_module}"),
         });
@@ -915,7 +915,7 @@ async fn resolve_schema_target(
                 .get_property_ref_target_by_id(&prop.name, current_source_schema_id)
                 .await
             {
-                if !target.is_entity || target.pg_table_name.is_empty() {
+                if !target.is_entity || target.pg_table_name().is_empty() {
                     tracing::debug!(target: "resolve_schema", tier=1, prop=%prop.name, target=%target.title, "found VO — queuing for Tier 1.5");
                     vo_titles.push(target.title.clone());
                     continue;
@@ -977,7 +977,7 @@ async fn resolve_schema_target(
     let candidates = [format!("{pascal}Type"), pascal.clone()];
     for title in &candidates {
         if let Ok(Some(node)) = db.get_schema_in_domain(title, domain).await {
-            if !node.is_entity || node.pg_table_name.is_empty() {
+            if !node.is_entity || node.pg_table_name().is_empty() {
                 continue;
             }
             // Verify graph evidence: the source must have a property referencing
@@ -1196,7 +1196,7 @@ async fn resolve_fk_via_graph(
                 })
                 && let Ok(Some(target)) = db.get_property_ref_target(&prop.name, source_title).await
             {
-                if target.is_entity && !target.pg_table_name.is_empty() {
+                if target.is_entity && !target.pg_table_name().is_empty() {
                     col_name = codegraph_core::types::ensure_id_suffix(&col_name);
                 } else if let Ok(Some(_entity)) =
                     codegraph_core::traits::find_entity_extended_by_vo(db, ref_title).await
@@ -1362,8 +1362,8 @@ mod tests {
             pg_type: "UUID".to_string(),
             rust_type: "Uuid".to_string(),
             sea_orm_type: "Uuid".to_string(),
-            rust_type_name: title.to_string(),
-            pg_table_name: table.to_string(),
+            name: title.to_string(),
+            table_name: Some(table.to_string()),
             api_path_segment: table.to_string(),
             parent_schema: None,
             is_entity,
@@ -1718,9 +1718,9 @@ parent_ref = "worker_type_id"
     #[tokio::test]
     async fn array_entity_reference_requires_genuine_reverse_reference() {
         let mut deployment = schema_node("DeploymentType", "hr", "deployment", true);
-        deployment.rust_type_name = "Deployment".to_string();
+        deployment.name = "Deployment".to_string();
         let mut job = schema_node("JobType", "hr", "job", true);
-        job.rust_type_name = "Job".to_string();
+        job.name = "Job".to_string();
         let engine = MockEngine::builder()
             .with_schema(deployment.clone())
             .with_schema(job.clone())

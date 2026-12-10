@@ -160,7 +160,9 @@ fn public_table(
     schema: &SchemaNode,
     config: &DomainConfig,
 ) -> Option<(String, String, PublicRlsTable)> {
-    if schema.access != Some(Access::Public) || !schema.is_entity || schema.pg_table_name.is_empty()
+    if schema.access != Some(Access::Public)
+        || !schema.is_entity
+        || schema.pg_table_name().is_empty()
     {
         return None;
     }
@@ -183,7 +185,7 @@ fn public_table(
             policy_name: format!(
                 "public_{}_{}",
                 operation,
-                codegraph_naming::to_snake_case(&schema.pg_table_name)
+                codegraph_naming::to_snake_case(&schema.pg_table_name())
             ),
             action: action.to_string(),
             operation: (*operation).to_string(),
@@ -204,10 +206,10 @@ fn public_table(
     // `postgres_schema` is validated equal to it (the consistency gate).
     Some((
         domain_key.to_string(),
-        schema.pg_table_name.clone(),
+        schema.pg_table_name().clone(),
         PublicRlsTable {
             schema: domain_key.to_string(),
-            table: schema.pg_table_name.clone(),
+            table: schema.pg_table_name().clone(),
             actions,
             policies,
         },
@@ -248,8 +250,8 @@ mod tests {
             pg_type: "UUID".to_string(),
             rust_type: "Uuid".to_string(),
             sea_orm_type: "Uuid".to_string(),
-            rust_type_name: "Notice".to_string(),
-            pg_table_name: "notice".to_string(),
+            name: "Notice".to_string(),
+            table_name: None,
             api_path_segment: "notices".to_string(),
             parent_schema: None,
             is_entity: true,

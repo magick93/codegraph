@@ -283,13 +283,13 @@ pub async fn check_entity_module_collisions(
         // seed table, inline children generate from their parent.
         if !schema.is_entity
             || schema.is_codelist
-            || schema.pg_table_name.is_empty()
+            || schema.pg_table_name().is_empty()
             || schema.parent_schema.is_some()
         {
             continue;
         }
         by_table
-            .entry((entry.domain.clone(), schema.pg_table_name.clone()))
+            .entry((entry.domain.clone(), schema.pg_table_name().clone()))
             .or_default()
             .insert(entry.schema_title.clone());
     }

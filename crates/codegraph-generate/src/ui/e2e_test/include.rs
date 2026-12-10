@@ -113,7 +113,7 @@ pub(super) async fn resolve_e2e_include_config(
         .get_schema_in_domain(schema_title, domain)
         .await?
         .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
-    let main_dep_id = source_schema.pg_table_name.clone();
+    let main_dep_id = source_schema.pg_table_name().clone();
 
     if !seen_deps.contains(&main_dep_id) {
         let main_api_path = format!(

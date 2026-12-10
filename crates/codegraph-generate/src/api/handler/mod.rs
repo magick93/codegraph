@@ -472,8 +472,8 @@ impl EntityGenerator for HandlerGenerator {
             .await?
             .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
 
-        let entity_name = schema.rust_type_name.clone();
-        let module_name = schema.pg_table_name.clone();
+        let entity_name = schema.rust_type_name().clone();
+        let module_name = schema.pg_table_name().clone();
         let domain = domain.to_string();
 
         if module_name.is_empty() {
@@ -1099,7 +1099,7 @@ async fn apply_config_parent(
         }
         if let Ok(Some(parent_schema)) = db.get_schema_in_domain(parent_title, domain).await {
             topo.parent_path_segment = Some(resolve_path_segment(None, &parent_schema));
-            topo.parent_module_name = Some(parent_schema.pg_table_name.clone());
+            topo.parent_module_name = Some(parent_schema.pg_table_name().clone());
             topo.parent_domain = if config
                 .domains
                 .get(domain)
@@ -1141,7 +1141,7 @@ async fn apply_authored_parent(
             .await
         {
             topo.parent_path_segment = Some(resolve_path_segment(None, &parent_schema));
-            topo.parent_module_name = Some(parent_schema.pg_table_name.clone());
+            topo.parent_module_name = Some(parent_schema.pg_table_name().clone());
             topo.parent_domain = Some(domain.to_string());
         } else {
             let parent_name = super::router::strip_suffix(&authored.parent_title, &type_suffix);
@@ -1216,7 +1216,7 @@ async fn apply_graph_parent(
             if let Ok(Some(parent_schema)) = db.get_schema_in_domain(&pc.parent_title, domain).await
             {
                 topo.parent_path_segment = Some(resolve_path_segment(None, &parent_schema));
-                topo.parent_module_name = Some(parent_schema.pg_table_name);
+                topo.parent_module_name = Some(parent_schema.pg_table_name());
                 topo.parent_domain = Some(domain.to_string());
             } else {
                 topo.parent_path_segment = Some(codegraph_naming::to_kebab_case(parent_name));
@@ -1245,8 +1245,8 @@ async fn collect_graph_children(
                 super::router::strip_suffix(&pc.child_title, &config.defaults.type_suffix);
             if let Ok(Some(child_schema)) = db.get_schema_in_domain(&pc.child_title, domain).await {
                 resolved_children.push(ChildInfo {
-                    entity_name: child_schema.rust_type_name.clone(),
-                    module_name: child_schema.pg_table_name.clone(),
+                    entity_name: child_schema.rust_type_name().clone(),
+                    module_name: child_schema.pg_table_name().clone(),
                     path_segment: resolve_path_segment(None, &child_schema),
                 });
             } else {
@@ -1282,8 +1282,8 @@ async fn collect_config_children(
                         db.get_schema_in_domain(other_title, domain).await
                     {
                         resolved_children.push(ChildInfo {
-                            entity_name: child_schema.rust_type_name.clone(),
-                            module_name: child_schema.pg_table_name.clone(),
+                            entity_name: child_schema.rust_type_name().clone(),
+                            module_name: child_schema.pg_table_name().clone(),
                             path_segment: resolve_path_segment(None, &child_schema),
                         });
                     } else {
@@ -1334,7 +1334,7 @@ async fn detect_cross_refs(
 
                 // Only include refs that are entities in any domain
                 if let Ok(Some(ref_schema)) = db.get_schema_in_domain(ref_title, domain).await {
-                    if ref_schema.pg_table_name.is_empty() {
+                    if ref_schema.pg_table_name().is_empty() {
                         continue;
                     }
                     // Find domain of referenced entity
@@ -1346,7 +1346,7 @@ async fn detect_cross_refs(
                     let link_rel = codegraph_naming::to_snake_case(ref_entity_name);
                     resolved_cross_refs.push(CrossRefInfo {
                         entity_name: ref_entity_name.to_string(),
-                        module_name: ref_schema.pg_table_name.clone(),
+                        module_name: ref_schema.pg_table_name().clone(),
                         domain: ref_domain,
                         path_segment: resolve_path_segment(None, &ref_schema),
                         fk_column: fk_col,

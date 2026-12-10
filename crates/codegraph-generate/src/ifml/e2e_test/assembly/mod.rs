@@ -1491,7 +1491,7 @@ impl IfmlE2eTestGenerator {
         // base_path's last hop).
         let child_segment = api.base_path.rsplit('/').next()?.to_string();
         let parent_segment = parent_api.base_path.rsplit('/').next()?.to_string();
-        let method = format!("add{}", to_pascal_case(&schema.rust_type_name));
+        let method = format!("add{}", to_pascal_case(&schema.rust_type_name()));
         let route_expr = format!(
             "apiUrl(`/api/{api_version}/{domain}/{parent_segment}/$/{{parentId}}/{child_segment}/actions/{}`)",
             route.snake

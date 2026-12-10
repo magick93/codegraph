@@ -165,9 +165,9 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
             .db()
             .get_schema_in_domain(&entry.schema_title, &entry.domain)
             .await
-            && !schema.pg_table_name.is_empty()
+            && !schema.pg_table_name().is_empty()
         {
-            expected_modules.insert((entry.domain.clone(), schema.pg_table_name));
+            expected_modules.insert((entry.domain.clone(), schema.pg_table_name()));
         }
     }
     let stale_surfaces = crate::output::StaleSurfaceGates {
@@ -728,7 +728,7 @@ async fn debug_assert_repository_registry_ready(
         else {
             continue;
         };
-        let type_name = format!("{}Response", schema.rust_type_name);
+        let type_name = format!("{}Response", schema.rust_type_name());
         // Registry probe via the existing resolution API: a name resolves to
         // a `use` statement iff it is registered (and no caller base ever
         // equals a registered module path).

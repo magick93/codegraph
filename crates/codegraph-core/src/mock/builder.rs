@@ -136,7 +136,7 @@ impl MockEngineBuilder {
                 let mut visited = std::collections::HashSet::new();
                 let root = build_mock_node(
                     s,
-                    &s.pg_table_name,
+                    &s.pg_table_name(),
                     None,
                     false,
                     &self.properties,
@@ -257,7 +257,7 @@ fn build_mock_node(
                 let child_fk = Some(FkDirection::OnChild {
                     column: format!(
                         "{}_id",
-                        codegraph_naming::truncate_pg_identifier(&schema.pg_table_name)
+                        codegraph_naming::truncate_pg_identifier(&schema.pg_table_name())
                     ),
                 });
                 let child_node = build_mock_node(
@@ -325,7 +325,7 @@ fn build_mock_node(
         field_name: field_name.to_string(),
         schema_title: schema.title.clone(),
         table_schema: default_schema,
-        table_name: schema.pg_table_name.clone(),
+        table_name: schema.pg_table_name().clone(),
         fk,
         is_collection,
         columns,

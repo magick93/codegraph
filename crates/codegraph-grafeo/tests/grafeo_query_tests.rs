@@ -15,8 +15,8 @@ fn make_schema(title: &str, domain: &str, is_entity: bool) -> SchemaNode {
         pg_type: "TABLE".to_string(),
         rust_type: title.to_string(),
         sea_orm_type: "Entity".to_string(),
-        rust_type_name: title.to_string(),
-        pg_table_name: title.to_string(),
+        name: title.to_string(),
+        table_name: Some(title.to_string()),
         api_path_segment: title.to_string(),
         parent_schema: None,
         is_entity,
@@ -2222,10 +2222,10 @@ async fn test_composition_table_conflict_detects_name_collision() {
     // Real-graph shape: schema titles are Camel, pg_table_names snake, and
     // property `_schema_title` carries the parent's TITLE.
     let mut parent = make_schema("Reward", "compensation", true);
-    parent.pg_table_name = "reward".to_string();
+    parent.table_name = Some("reward".to_string());
     engine.ingest_schema(&parent).await.unwrap();
     let mut child = make_schema("RewardTarget", "compensation", false);
-    child.pg_table_name = "reward_target".to_string();
+    child.table_name = Some("reward_target".to_string());
     engine.ingest_schema(&child).await.unwrap();
 
     // mox contains lowering: a ValueObject-classified property referencing
@@ -2264,7 +2264,7 @@ async fn test_composition_table_conflict_detects_name_collision() {
     // Non-colliding VOs keep BOTH surfaces: the parent's projection
     // (`reward_linked`) differs from the child's own table (`linked_thing`).
     let mut linked = make_schema("LinkedThing", "compensation", false);
-    linked.pg_table_name = "linked_thing".to_string();
+    linked.table_name = Some("linked_thing".to_string());
     engine.ingest_schema(&linked).await.unwrap();
     let mut linked_prop = make_property("linked", true);
     linked_prop.classification_kind =

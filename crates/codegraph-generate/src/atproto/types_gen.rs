@@ -75,7 +75,7 @@ impl EntityGenerator for AtprotoTypesEmitter {
             content.push_str(&enum_content);
         }
 
-        let entity_name = codegraph_naming::to_snake_case(&schema.rust_type_name);
+        let entity_name = codegraph_naming::to_snake_case(&schema.rust_type_name());
         let path = self
             .output_dir
             .join("src")
