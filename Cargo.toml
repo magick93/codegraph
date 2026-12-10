@@ -11,6 +11,7 @@ members = [
     "crates/codegraph-backend",
     "crates/codegraph-naming",
     "crates/codegraph-type-contracts",
+    "crates/codegraph-targets",
     "crates/codegraph-workflow",
     "crates/ast-ifml",
     "gravy-atproto",

@@ -1506,14 +1506,7 @@ pub(crate) fn build_projection(
     )
 }
 
-/// Strip a trailing `_code` from a codelist field name (JSON-path parity:
-/// the column keeps the suffix, the Rust field does not).
-pub(crate) fn strip_code_suffix(name: &str) -> String {
-    match name.strip_suffix("_code") {
-        Some(stripped) if !stripped.is_empty() => stripped.to_string(),
-        _ => name.to_string(),
-    }
-}
+pub(crate) use codegraph_naming::strip_code_suffix;
 
 /// Render a resolved [`TypeRef`] as a plain name: primitives use their
 /// mox-level name (`"string"`, `"int"`), everything else its qualified name.

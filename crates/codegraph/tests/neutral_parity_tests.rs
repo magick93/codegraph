@@ -8,6 +8,12 @@
 //! legacy fields into realisations computed from `logical_type`; this gate
 //! is what makes that flip safe.
 //!
+//! Since M2.0 the expectations come from the `codegraph-targets`
+//! realisations (`Postgres`, `Rust`, `SeaOrm`) under the stored-spelling
+//! `Conventions` of the ingest path that produced the data, and the check
+//! also covers names: property column and field names, and schema table
+//! and type names.
+//!
 //! Parity rules:
 //! - scalar, range and codelist properties: exact string parity for the
 //!   Postgres column type, the Rust field type and the SeaORM type;
@@ -22,9 +28,12 @@ use std::path::{Path, PathBuf};
 
 use codegraph_core::mock::MockEngine;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
-use codegraph_core::types::PropertyNode;
+use codegraph_core::types::{PropertyNode, SchemaNode};
 use codegraph_grafeo::GrafeoEngine;
-use codegraph_type_contracts::{RustType, TypeExpr};
+use codegraph_targets::{
+    Conventions, NameKind, NameTokens, Postgres, Rust, SeaOrm, TargetRealization,
+};
+use codegraph_type_contracts::TypeExpr;
 
 const FIXTURES: &str = "tests/fixtures";
 
@@ -119,47 +128,39 @@ fn element(logical: &TypeExpr) -> (&TypeExpr, bool) {
 }
 
 /// The legacy (pg, rust, sea) strings a scalar/range/codelist property must
-/// carry, computed from the neutral type alone.
+/// carry, realised from the neutral type alone (M2.0 realisations).
 fn expected_strings(logical: &TypeExpr, source: Source) -> Option<(String, String, String)> {
-    let (elem, list) = element(logical);
-    let (pg, rust, sea) = match elem {
-        TypeExpr::Codelist { .. } => ("TEXT".to_owned(), "String".to_owned(), "Text".to_owned()),
-        TypeExpr::Scalar(_) | TypeExpr::Range(_) => {
-            let pg = elem.lower_pg().ok()?;
-            let rust = match elem {
-                // Frozen quirk: ranges surface as `String` in Rust today.
-                TypeExpr::Range(_) => RustType::String.as_rust_str(),
-                _ => elem.lower_rust().ok()?.as_rust_str(),
-            };
-            (pg.pg_ddl(), rust, pg.sea_orm_type().to_owned())
-        }
-        _ => return None,
-    };
-    if !list {
-        return Some((pg, rust, sea));
+    if !matches!(
+        element(logical).0,
+        TypeExpr::Scalar(_) | TypeExpr::Range(_) | TypeExpr::Codelist { .. }
+    ) {
+        return None;
     }
-    if matches!(elem, TypeExpr::Codelist { .. }) {
-        // Frozen convention: a codelist collection lives in a junction
-        // table, so the owning column keeps the element's scalar spelling.
-        return Some((pg, rust, sea));
-    }
-    // Scalar arrays: Postgres comes from the array lowering. The SeaORM
-    // spelling diverges by ingest path today (JSON Schema spells the array
-    // column type, mox and rosetta keep the element type); the realisation
-    // layer (M2) must reproduce both until that divergence is resolved.
-    let array = logical.lower_pg().ok()?;
-    let sea = match source {
-        Source::JsonSchema => array.sea_orm_type().to_owned(),
-        Source::Model => sea,
-    };
-    Some((array.pg_ddl(), format!("Vec<{rust}>"), sea))
+    // The SeaORM spelling of scalar arrays diverges by ingest path today.
+    let sea = SeaOrm::with_arrays(source.conventions().arrays);
+    Some((
+        Postgres.column_ddl(logical).ok()?,
+        Rust.field_type(logical).ok()?,
+        sea.map_type(logical).ok()?,
+    ))
 }
 
 /// Which ingest path produced a property.
 #[derive(Clone, Copy)]
 enum Source {
     JsonSchema,
-    Model,
+    Mox,
+    Rosetta,
+}
+
+impl Source {
+    fn conventions(self) -> Conventions {
+        match self {
+            Source::JsonSchema => Conventions::JSON_SCHEMA,
+            Source::Mox => Conventions::MOX,
+            Source::Rosetta => Conventions::ROSETTA,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -168,12 +169,28 @@ struct Tally {
     exact: usize,
     refs: usize,
     mismatches: Vec<String>,
+    schemas: usize,
 }
 
 impl Tally {
     fn check(&mut self, source: Source, corpus: &str, schema: &str, prop: &PropertyNode) {
         self.checked += 1;
         let at = format!("{corpus}:{schema}.{}", prop.name);
+        let name = NameTokens::from_identifier(&prop.name);
+        let ty = prop
+            .logical_type
+            .clone()
+            .unwrap_or(TypeExpr::Record { fields: vec![] });
+        let names = (
+            Postgres.column_name(&name, &ty, source.conventions()),
+            Rust.field_name(&name, &ty, source.conventions()),
+        );
+        if names != (prop.pg_column_name.clone(), prop.rust_field_name.clone()) {
+            self.mismatches.push(format!(
+                "{at}: names realise to {names:?} but stored ({}, {})",
+                prop.pg_column_name, prop.rust_field_name
+            ));
+        }
         let Some(logical) = prop.logical_type.as_ref() else {
             self.mismatches.push(format!("{at}: no logical_type"));
             return;
@@ -210,6 +227,26 @@ impl Tally {
             self.mismatches.push(format!(
                 "{at}: {logical:?} lowers to ({pg}, {rust}, {sea}) but stored {got:?}"
             ));
+        }
+    }
+
+    /// Schema names: the table and the Rust type realise from the title's
+    /// tokens (the type suffix stripped).
+    fn check_schemas(&mut self, corpus: &str, schemas: &[SchemaNode], suffix: &str) {
+        for schema in schemas {
+            self.schemas += 1;
+            let name =
+                NameTokens::from_identifier(&codegraph_naming::strip_suffix(&schema.title, suffix));
+            let names = (
+                Postgres.name(&name, NameKind::Table),
+                Rust.name(&name, NameKind::Type),
+            );
+            if names != (schema.pg_table_name.clone(), schema.rust_type_name.clone()) {
+                self.mismatches.push(format!(
+                    "{corpus}:{}: schema names realise to {names:?} but stored ({}, {})",
+                    schema.title, schema.pg_table_name, schema.rust_type_name
+                ));
+            }
         }
     }
 
@@ -300,6 +337,12 @@ async fn neutral_logical_types_lower_to_the_stored_legacy_strings() {
     ingest_json(&mock).await;
     let json_props = all_properties(&mock).await;
     tally.check_all(Source::JsonSchema, "schemas", &json_props);
+    let json_suffix = domain_config(Path::new(FIXTURES)).defaults.type_suffix;
+    tally.check_schemas(
+        "schemas",
+        &mock.list_schemas(None).await.unwrap(),
+        &json_suffix,
+    );
     let grafeo = GrafeoEngine::in_memory().unwrap();
     ingest_json(&grafeo).await;
     assert_grafeo_round_trip("schemas", &logical_types(&json_props), &grafeo).await;
@@ -317,7 +360,14 @@ async fn neutral_logical_types_lower_to_the_stored_legacy_strings() {
                 }
                 ingested += 1;
                 let props = all_properties(&mock).await;
-                tally.check_all(Source::Model, corpus, &props);
+                let source = if ext == "mox" {
+                    Source::Mox
+                } else {
+                    Source::Rosetta
+                };
+                tally.check_all(source, corpus, &props);
+                let schemas = mock.list_schemas(None).await.unwrap();
+                tally.check_schemas(corpus, &schemas, &config.defaults.type_suffix);
                 let grafeo = GrafeoEngine::in_memory().unwrap();
                 ingest_model(&grafeo, &grafeo, ext, &paths, &config)
                     .await
@@ -328,10 +378,11 @@ async fn neutral_logical_types_lower_to_the_stored_legacy_strings() {
     }
 
     eprintln!(
-        "checked {} properties: {} exact, {} references, {} mismatches, {} model batches",
+        "checked {} properties: {} exact, {} references, {} schemas, {} mismatches, {} model batches",
         tally.checked,
         tally.exact,
         tally.refs,
+        tally.schemas,
         tally.mismatches.len(),
         ingested
     );
@@ -346,6 +397,7 @@ async fn neutral_logical_types_lower_to_the_stored_legacy_strings() {
         "only {} exact-parity properties",
         tally.exact
     );
+    assert!(tally.schemas >= 100, "only {} schemas", tally.schemas);
     assert!(tally.refs >= 20, "only {} reference properties", tally.refs);
 }
 
