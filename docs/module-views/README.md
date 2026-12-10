@@ -5,8 +5,9 @@
 > the *shape* of the contract so that it can be reviewed. Field names may
 > still change before `codegraph-module/1` is published.
 >
-> The `codegraph.types/1` and `codegraph.persistence/1` views are built by
-> `codegraph_core::views` from the neutral core model (issue #1010, M4).
+> The `codegraph.types/1`, `codegraph.persistence/1` and `codegraph.ui/1`
+> views are built by `codegraph_core::views` from the neutral core model
+> (issue #1010, M4).
 > `crates/codegraph-core/tests/view_schema_tests.rs` validates them against
 > these schemas. A storage type the neutral model cannot express, such as a
 > `classifier.toml` PostGIS composite column, appears as a dialect-tagged

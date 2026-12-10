@@ -195,7 +195,7 @@ fn the_persistence_view_validates_against_its_schema() {
     let (view, diagnostics) = persistence_view([&entity]);
     assert_eq!(
         diagnostics,
-        vec!["entity:sales/OrderType: column `unrealisable` has no realisable type; left out"]
+        vec!["entity:OrderType: column `unrealisable` has no realisable type; left out"]
     );
     let json = serde_json::to_value(&view).unwrap();
     let errors = validate("persistence.v1.schema.json", &json);
@@ -216,7 +216,7 @@ fn the_persistence_view_validates_against_its_schema() {
     assert_eq!(customer["type"], serde_json::json!({"kind": "uuid"}));
     assert_eq!(
         customer["role"],
-        serde_json::json!({"kind": "foreignKey", "references": "entity:sales/CustomerType"})
+        serde_json::json!({"kind": "foreignKey", "references": "entity:CustomerType"})
     );
     assert_eq!(
         table["relations"][0]["columns"],
@@ -301,4 +301,252 @@ fn an_invalid_view_is_rejected() {
         &serde_json::json!({"view": "codegraph.persistence/1", "tables": [{"id": "no spaces allowed"}]}),
     );
     assert!(!errors.is_empty());
+}
+
+mod ui {
+    use super::validate;
+    use codegraph_core::mock::MockEngine;
+    use codegraph_core::traits::GraphIngestor;
+    use codegraph_core::types::{
+        ActionNode, DataBindingNode, EdgeProperties, EdgeType, EventNode, ModuleDefinitionNode,
+        ParameterDefinitionNode, ViewComponentNode, ViewContainerNode,
+    };
+    use codegraph_core::views::ui_view;
+
+    fn container(name: &str, is_default: bool, is_modal: bool) -> ViewContainerNode {
+        ViewContainerNode {
+            name: name.into(),
+            label: Some(format!("{name} page")),
+            is_xor: false,
+            is_default,
+            is_landmark: is_default,
+            is_modal,
+            conditional_expression: None,
+            expr_json: None,
+            domain: Some("sales".into()),
+            module_uses: None,
+            roles: Some(vec!["clerk".into()]),
+            requires: None,
+        }
+    }
+
+    fn event(name: &str, expr: Option<&str>) -> EventNode {
+        EventNode {
+            name: name.into(),
+            event_type: "onSelect".into(),
+            params: None,
+            conditional_expression: expr.map(str::to_string),
+            expr_json: expr.map(|_| r#"{"op":"isSet","arg":"selected"}"#.into()),
+            requires: vec![],
+            domain: None,
+        }
+    }
+
+    /// A list page with a bound component whose select event opens an
+    /// edit modal, a refresh data flow, an action and a module.
+    async fn order_ui() -> MockEngine {
+        let db = MockEngine::new();
+        let home = db
+            .ingest_view_container(&container("Orders", true, false))
+            .await
+            .unwrap();
+        let edit = db
+            .ingest_view_container(&container("EditOrder", false, true))
+            .await
+            .unwrap();
+        db.ingest_edge(&home, &edit, EdgeType::ContainsViewContainer, None)
+            .await
+            .unwrap();
+
+        let list = db
+            .ingest_view_component(&ViewComponentNode {
+                name: "order_list".into(),
+                component_type: "list".into(),
+                mode: None,
+                entity: Some("OrderType".into()),
+                fields: Some(vec!["total".into()]),
+                filter: None,
+                api_operation: Some("listOrders".into()),
+                spec: None,
+                conditional_expression: None,
+                expr_json: None,
+                domain: None,
+            })
+            .await
+            .unwrap();
+        db.ingest_edge(&home, &list, EdgeType::ContainsViewComponent, None)
+            .await
+            .unwrap();
+        let binding = db
+            .ingest_data_binding(&DataBindingNode {
+                name: "order_list_binding".into(),
+                conditional_expression: None,
+                expr_json: None,
+                expression_language: "phero-expr".into(),
+                domain: None,
+            })
+            .await
+            .unwrap();
+        db.ingest_edge(&list, &binding, EdgeType::HasDataBinding, None)
+            .await
+            .unwrap();
+        db.ingest_edge(&binding, "OrderType", EdgeType::BindsToEntity, None)
+            .await
+            .unwrap();
+        db.ingest_edge(&list, "total::OrderType", EdgeType::BindsToProperty, None)
+            .await
+            .unwrap();
+
+        let select = db
+            .ingest_event(&event("select_order", Some("selected != null")))
+            .await
+            .unwrap();
+        db.ingest_edge(&list, &select, EdgeType::HasEvent, None)
+            .await
+            .unwrap();
+        db.ingest_edge(
+            &select,
+            &edit,
+            EdgeType::NavigationFlow,
+            Some(&EdgeProperties {
+                target_param_binding: Some(r#"{"order_id": "selected.id"}"#.into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let refresh = db.ingest_event(&event("refresh", None)).await.unwrap();
+        db.ingest_edge(&home, &refresh, EdgeType::HasEvent, None)
+            .await
+            .unwrap();
+        db.ingest_edge(&refresh, &list, EdgeType::DataFlow, None)
+            .await
+            .unwrap();
+
+        let param = db
+            .ingest_parameter_definition(&ParameterDefinitionNode {
+                name: "order_id".into(),
+                direction: "in".into(),
+                type_ref: "uuid".into(),
+                domain: None,
+            })
+            .await
+            .unwrap();
+        db.ingest_edge(&edit, &param, EdgeType::HasParameter, None)
+            .await
+            .unwrap();
+
+        let save = db
+            .ingest_action_node(&ActionNode {
+                name: "SaveOrder".into(),
+                domain: None,
+            })
+            .await
+            .unwrap();
+        db.ingest_edge(&select, &save, EdgeType::TriggersAction, None)
+            .await
+            .unwrap();
+
+        db.ingest_module_definition(&ModuleDefinitionNode {
+            name: "Picker".into(),
+            domain: None,
+            inputs_json: Some(r#"[{"name":"selection","typeRef":"OrderType"}]"#.into()),
+            outputs_json: Some(r#"[{"name":"count","typeRef":"int32"}]"#.into()),
+            properties_json: None,
+            module_uses: None,
+        })
+        .await
+        .unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn the_ui_view_validates_against_its_schema() {
+        let db = order_ui().await;
+        let (view, diagnostics) = ui_view(&db).await.unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let json = serde_json::to_value(&view).unwrap();
+        let errors = validate("ui.v1.schema.json", &json);
+        assert!(errors.is_empty(), "{errors:#?}\n{json:#}");
+
+        let orders = view
+            .containers
+            .iter()
+            .find(|c| c.id == "container:Orders")
+            .unwrap();
+        assert_eq!(orders.kind, "page");
+        assert_eq!(orders.name.display.as_deref(), Some("Orders page"));
+        let list = &orders.components[0];
+        let binding = list.binding.as_ref().unwrap();
+        assert_eq!(binding.entity, "entity:OrderType");
+        assert_eq!(binding.fields, vec!["property:OrderType/total"]);
+        let guard = list.events[0].guard.as_ref().unwrap();
+        assert_eq!(guard.source, "selected != null");
+        assert_eq!(guard.ast.as_ref().unwrap()["op"], "isSet");
+
+        let edit = view
+            .containers
+            .iter()
+            .find(|c| c.id == "container:EditOrder")
+            .unwrap();
+        assert_eq!(edit.kind, "modal");
+        assert_eq!(edit.parent.as_deref(), Some("container:Orders"));
+        assert_eq!(
+            serde_json::to_value(&edit.parameters[0]).unwrap(),
+            serde_json::json!({
+                "id": "parameter:EditOrder/order_id",
+                "name": {"tokens": ["order", "id"]},
+                "type": {"kind": "uuid"},
+                "direction": "in"
+            })
+        );
+
+        let kinds: Vec<(&str, &str)> = view
+            .flows
+            .iter()
+            .map(|f| (f.kind.as_str(), f.target.as_str()))
+            .collect();
+        assert!(
+            kinds.contains(&("navigation", "container:EditOrder")),
+            "{kinds:?}"
+        );
+        assert!(
+            kinds.contains(&("data", "component:order_list")),
+            "{kinds:?}"
+        );
+        assert!(kinds.contains(&("action", "action:SaveOrder")), "{kinds:?}");
+        let nav = view.flows.iter().find(|f| f.kind == "navigation").unwrap();
+        assert_eq!(nav.parameter_bindings[0].to, "parameter:EditOrder/order_id");
+        assert_eq!(nav.parameter_bindings[0].value.source, "selected.id");
+
+        let picker = &view.modules[0];
+        assert_eq!(
+            serde_json::to_value(&picker.inputs[0].ty).unwrap(),
+            serde_json::json!({"kind": "ref", "target": "entity:OrderType"})
+        );
+        assert_eq!(
+            serde_json::to_value(&picker.outputs[0].ty).unwrap(),
+            serde_json::json!({"kind": "int", "bits": 32})
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unparsable_payload_is_a_diagnostic() {
+        let db = MockEngine::new();
+        db.ingest_module_definition(&ModuleDefinitionNode {
+            name: "Broken".into(),
+            domain: None,
+            inputs_json: Some("not json".into()),
+            outputs_json: None,
+            properties_json: None,
+            module_uses: None,
+        })
+        .await
+        .unwrap();
+        let (view, diagnostics) = ui_view(&db).await.unwrap();
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(diagnostics[0].starts_with("module:Broken: unparsable in parameters"));
+        let errors = validate("ui.v1.schema.json", &serde_json::to_value(&view).unwrap());
+        assert!(errors.is_empty(), "{errors:#?}");
+    }
 }
