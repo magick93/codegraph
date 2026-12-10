@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use super::config_files::{load_extension_points, load_integration_manifests};
+use crate::driver::args::GenerationArgs;
 use crate::error::Result;
 use crate::generate::ProjectConfig;
 
@@ -90,17 +91,20 @@ pub(super) struct GenerationPrep {
     pub(super) ifml_component_mappings: Option<codegraph_config::IfmlComponentMappings>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_generation(
-    template_dir: &[PathBuf],
-    ifml_design_system: Option<&str>,
+    generation: &GenerationArgs<'_>,
     build_plan: Option<&crate::profile::BuildPlan>,
-    ifml_components: Option<&Path>,
-    extension_points_path: Option<&Path>,
-    integration_manifests: &[PathBuf],
-    ux_rules: Option<&Path>,
     project_config: &mut ProjectConfig,
 ) -> Result<GenerationPrep> {
+    let GenerationArgs {
+        template_dir,
+        ifml_framework: _,
+        ifml_components,
+        ifml_design_system,
+        ux_rules,
+        extension_points_path,
+        integration_manifests,
+    } = *generation;
     // Precedence: project template dirs > design-system pack templates >
     // embedded built-ins.
     let design_system = effective_design_system(ifml_design_system, build_plan);

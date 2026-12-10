@@ -440,31 +440,18 @@ async fn consumer_generates_against_pinned_face() {
     let output = consumer_dir.join("generated");
     let mox_files = vec![consumer_dir.join("model/common.mox")];
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &config_path,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(consumer_dir.join("profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        ux_rules: None,
-        codegraph_rev: None,
-        check: false,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(consumer_dir.join("profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .unwrap();

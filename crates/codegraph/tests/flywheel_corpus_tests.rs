@@ -110,31 +110,18 @@ fn run_args<'a>(
     profiles_config_path: Option<PathBuf>,
 ) -> driver::RunArgs<'a> {
     driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path,
         output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path,
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files,
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: driver::SourceArgs {
+            rosetta_files,
+            ..Default::default()
+        },
+        generation: driver::GenerationArgs::default(),
+        execution: driver::ExecutionArgs {
+            profiles_config_path,
+            no_post_gen: true,
+            ..Default::default()
+        },
     }
 }
 

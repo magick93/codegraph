@@ -143,31 +143,20 @@ async fn generated_app_with_events_producer_compiles() {
     let output = dir.path().join("app");
     fs::create_dir_all(&output).unwrap();
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &dir.path().join("domains.toml"),
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[dir.path().join("payroll.mox")],
-        rosetta_files: &[],
-        ddd_files: &[dir.path().join("payroll.ddd")],
-        evt_files: &[dir.path().join("payroll.evt")],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &[dir.path().join("payroll.mox")],
+            ddd_files: &[dir.path().join("payroll.ddd")],
+            evt_files: &[dir.path().join("payroll.evt")],
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the publishing fixture must succeed");

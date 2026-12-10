@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::driver::args::RunArgs;
+use crate::driver::args::{ExecutionArgs, RunArgs, SourceArgs};
 use crate::driver::config_files::{
     load_classifier_config, load_domain_config, load_seed_config, load_ui_domains,
     load_ui_overrides,
@@ -19,7 +19,6 @@ use crate::driver::ingestion::{PassLog, classification, designs, models};
 use crate::driver::outcome::RunOutcome;
 use crate::driver::post_generation::{check_generated_output, run_post_gen_scripts};
 use crate::driver::profile::resolve_run_profile;
-use crate::driver::sources::ModelSources;
 use crate::driver::validation::run_validation_gates;
 use crate::error::Result;
 
@@ -45,33 +44,31 @@ pub async fn run_with_graph_cache(
     args: RunArgs<'_>,
     graph_cache: Option<&Path>,
 ) -> Result<RunOutcome> {
+    // Each group goes to the stage that owns it (issue #885): `sources` to
+    // the inputs hash and the ingest passes, `generation` to the generation
+    // prep, `execution` to profile resolution and post-generation.
     let RunArgs {
-        schemas,
-        classifier,
         config_path,
         output,
-        extension_points_path,
-        integration_manifests,
+        sources,
+        generation,
+        execution,
+    } = args;
+    let SourceArgs {
+        schemas,
+        classifier,
+        mox_files,
+        rosetta_files,
+        ..
+    } = sources;
+    let ExecutionArgs {
         profile_name,
         variant,
         profiles_config_path,
-        no_post_gen,
-        template_dir,
-        ifml_files,
-        openapi_files,
-        mox_files,
-        rosetta_files,
-        ddd_files,
-        evt_files,
-        deploy_files,
-        actor_files,
-        ifml_framework,
-        ifml_components,
-        ifml_design_system,
-        ux_rules,
         codegraph_rev,
+        no_post_gen,
         check,
-    } = args;
+    } = execution;
 
     // Model-source guard: at least one of schemas / mox files / rosetta
     // files is required, and schemas need a classifier config.
@@ -95,18 +92,6 @@ pub async fn run_with_graph_cache(
     let mut domain_config = load_domain_config(config_path)?;
 
     let config_dir = config_path.parent();
-    let sources = ModelSources {
-        schemas,
-        classifier,
-        mox_files,
-        rosetta_files,
-        ddd_files,
-        evt_files,
-        deploy_files,
-        actor_files,
-        ifml_files,
-        openapi_files,
-    };
     let inputs_hash = compute_inputs_hash(
         graph_cache,
         &sources,
@@ -126,7 +111,7 @@ pub async fn run_with_graph_cache(
         &profiles_path,
         profile_name,
         variant,
-        ifml_framework,
+        generation.ifml_framework,
         codegraph_rev.as_deref(),
         output,
         &domain_config,
@@ -180,16 +165,7 @@ pub async fn run_with_graph_cache(
         integration_manifests,
         ux_resolved,
         ifml_component_mappings,
-    } = prepare_generation(
-        template_dir,
-        ifml_design_system,
-        build_plan.as_ref(),
-        ifml_components,
-        extension_points_path,
-        integration_manifests,
-        ux_rules,
-        &mut project_config,
-    )?;
+    } = prepare_generation(&generation, build_plan.as_ref(), &mut project_config)?;
 
     run_validation_gates(&be, &domain_config, build_plan.as_ref()).await?;
     // Case versioning (issue #881), boxed: see [`check_case_versions`].
@@ -219,7 +195,7 @@ pub async fn run_with_graph_cache(
         integration_manifests: integration_manifests.as_ref(),
         build_plan: build_plan.as_ref(),
         profile_name,
-        ifml_frameworks: ifml_framework.to_vec(),
+        ifml_frameworks: generation.ifml_framework.to_vec(),
         ifml_components: ifml_component_mappings.as_ref(),
         ux_rules: ux_resolved,
         project_config: Some(&project_config),

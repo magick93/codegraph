@@ -84,31 +84,19 @@ async fn generate(fixture: &Fixture) -> Result<(), codegraph::error::Error> {
     let mox_files = vec![fixture.mox.clone()];
     let output = fixture.out();
     let args = codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output: &output,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(fixture.profiles.clone()),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: Some("0000000000000000000000000000000000000000".to_string()),
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(fixture.profiles.clone()),
+            codegraph_rev: Some("0000000000000000000000000000000000000000".to_string()),
+            no_post_gen: true,
+            ..Default::default()
+        },
     };
     codegraph::driver::run(args).await.map(|_| ())
 }

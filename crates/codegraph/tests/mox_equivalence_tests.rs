@@ -342,33 +342,22 @@ fn run_args<'a>(
     output: &'a Path,
 ) -> codegraph::driver::RunArgs<'a> {
     codegraph::driver::RunArgs {
-        schemas,
-        classifier,
         config_path,
         output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        // Nonexistent path ⇒ the no-plan (all generators) backward-compat
-        // path, the same mode the mox_pipeline_tests use.
-        profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            schemas,
+            classifier,
+            mox_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            // Nonexistent path ⇒ the no-plan (all generators) backward-compat
+            // path, the same mode the mox_pipeline_tests use.
+            profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     }
 }
 
@@ -748,8 +737,8 @@ async fn cornucopia_profile_generates_plausible_sql_from_mox_model() {
 
     let mox_files = [mox];
     let mut args = run_args(&config, None, None, &mox_files, &output);
-    args.profile_name = "cornucopia-smoke";
-    args.profiles_config_path = Some(profiles);
+    args.execution.profile_name = "cornucopia-smoke";
+    args.execution.profiles_config_path = Some(profiles);
     codegraph::driver::run(args).await.unwrap();
 
     let queries = root.path().join("generated/queries/equivalence");
@@ -834,8 +823,8 @@ view "WorkOrderEdit" {
     let frameworks = ["svelte".to_string()];
     let mox_files = [mox];
     let mut args = run_args(&config, None, None, &mox_files, &output);
-    args.ifml_files = &ifml_files;
-    args.ifml_framework = &frameworks;
+    args.sources.ifml_files = &ifml_files;
+    args.generation.ifml_framework = &frameworks;
     codegraph::driver::run(args).await.unwrap();
 
     assert!(
@@ -898,8 +887,8 @@ output = "generated/"
 
     let mox_files = [mox];
     let mut args = run_args(&config, None, None, &mox_files, &output_dir);
-    args.profile_name = "grpc-smoke";
-    args.profiles_config_path = Some(profiles);
+    args.execution.profile_name = "grpc-smoke";
+    args.execution.profiles_config_path = Some(profiles);
     codegraph::driver::run(args).await.unwrap();
 
     let proto = fs::read_to_string(

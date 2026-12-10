@@ -417,32 +417,21 @@ async fn flag_off_plan_less_run_succeeds_over_the_full_corpus() {
     let output = dir.path().join("out");
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &config_path,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        // Nonexistent ⇒ the no-plan (all generators) backward-compat path.
-        profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[fixture("corpus.mox")],
-        rosetta_files: &[],
-        ddd_files: &[fixture("corpus.ddd")],
-        evt_files: &[fixture("corpus.evt")],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &[fixture("corpus.mox")],
+            ddd_files: &[fixture("corpus.ddd")],
+            evt_files: &[fixture("corpus.evt")],
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            // Nonexistent ⇒ the no-plan (all generators) backward-compat path.
+            profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("a flag-off run must not fail on producer refusals");
@@ -703,31 +692,20 @@ async fn run_generation(
     ddd: &Path,
 ) {
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path,
         output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[mox.to_path_buf()],
-        rosetta_files: &[],
-        ddd_files: &[ddd.to_path_buf()],
-        evt_files: &[evt.to_path_buf()],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &[mox.to_path_buf()],
+            ddd_files: &[ddd.to_path_buf()],
+            evt_files: &[evt.to_path_buf()],
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the clean corpus subset");

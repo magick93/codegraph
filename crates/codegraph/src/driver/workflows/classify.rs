@@ -4,11 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::driver::args::SourceArgs;
 use crate::driver::config_files::{load_classifier_config, load_domain_config, load_ui_overrides};
 use crate::driver::graph_cache::in_memory_backend;
 use crate::driver::ingestion::{PassLog, classification, models};
 use crate::driver::outcome::ClassifyFormat;
-use crate::driver::sources::ModelSources;
 use crate::error::Result;
 
 /// Classify all schemas and show entity/VO decisions. Mox files, when
@@ -43,17 +43,12 @@ pub async fn classify(
     // schema files ingest through the JSON pipeline and their aliases wire
     // after the schema pass (issue #230) so the report sees the same model
     // the run does — it runs the run's own domain-plane passes.
-    let sources = ModelSources {
+    let sources = SourceArgs {
         schemas,
         classifier: classifier_path,
         mox_files,
         rosetta_files,
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_files: &[],
-        openapi_files: &[],
+        ..SourceArgs::default()
     };
     models::ingest_models(
         &be,

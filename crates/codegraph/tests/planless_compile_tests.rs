@@ -35,31 +35,19 @@ async fn run_planless(output_dir: &Path, codegraph_rev: Option<String>) {
         .collect();
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &config_path,
         output: output_dir,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files: &rosetta_files,
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            rosetta_files: &rosetta_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
+            codegraph_rev,
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("plan-less generation failed");

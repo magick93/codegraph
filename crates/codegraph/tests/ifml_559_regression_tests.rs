@@ -170,33 +170,25 @@ fn workspace_profiles() -> PathBuf {
 async fn run_monolith(fixture: &Fixture, output: &Path) {
     let frameworks = vec!["svelte".to_string()];
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        // Nonexistent path ⇒ the no-plan (all generators) backward-compat
-        // path used by the mox/ddd pipeline pins.
-        profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: std::slice::from_ref(&fixture.ifml),
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&fixture.ddd),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &frameworks,
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ifml_files: std::slice::from_ref(&fixture.ifml),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs {
+            ifml_framework: &frameworks,
+            ..Default::default()
+        },
+        execution: codegraph::driver::ExecutionArgs {
+            // Nonexistent path ⇒ the no-plan (all generators) backward-compat
+            // path used by the mox/ddd pipeline pins.
+            profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("monolith generation over the #559 fixture must succeed");
@@ -208,31 +200,20 @@ async fn run_monolith(fixture: &Fixture, output: &Path) {
 async fn run_workers(fixture: &Fixture, output: &Path) {
     let profiles = workspace_profiles();
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "workers-cornucopia",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&fixture.ddd),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: "workers-cornucopia",
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("workers generation over the #559 fixture must succeed");

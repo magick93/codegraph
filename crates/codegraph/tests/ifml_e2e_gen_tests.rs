@@ -327,31 +327,22 @@ fn run_args<'a>(
     output: &'a Path,
 ) -> codegraph::driver::RunArgs<'a> {
     codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(fixture.profiles.clone()),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: std::slice::from_ref(&fixture.ifml),
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework,
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ifml_files: std::slice::from_ref(&fixture.ifml),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs {
+            ifml_framework,
+            ..Default::default()
+        },
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(fixture.profiles.clone()),
+            no_post_gen: true,
+            ..Default::default()
+        },
     }
 }
 

@@ -134,31 +134,19 @@ async fn run_generation(
         .collect();
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &config_path,
         output: output_dir,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files: &rosetta_files,
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: Some("determinism-test-pin".to_string()),
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            rosetta_files: &rosetta_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
+            codegraph_rev: Some("determinism-test-pin".to_string()),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
 }

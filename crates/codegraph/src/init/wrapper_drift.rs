@@ -6,9 +6,13 @@
 //! (`&[]` / `None`) means a CLI flag the binary exposes never reached the
 //! wrapper. Doctor diffs every `*-graph/src/main.rs` under the project
 //! root against the driver's live field list ([`crate::driver::
-//! run_args_field_names`]) and warns per drifted wrapper, naming the CLI
-//! flag for each field so re-rendering (`codegraph init --force`) is
-//! mechanical.
+//! run_args_fields`]) and warns per drifted wrapper, naming the CLI flag for
+//! each field so re-rendering (`codegraph init --force`) is mechanical.
+//!
+//! Since issue #885 `RunArgs` is grouped (`sources`, `generation`,
+//! `execution`), so each field is looked up inside its own group's literal.
+//! A wrapper still constructing the pre-#885 flat literal is reported once,
+//! as [`WrapperDrift::legacy_flat`], instead of as every field missing.
 
 use std::path::Path;
 
@@ -16,7 +20,7 @@ use std::path::Path;
 /// would wire it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriftedField {
-    /// `RunArgs` field name ("ddd_files").
+    /// The field's path in the `RunArgs` literal ("sources.ddd_files").
     pub field: String,
     /// Wrapper CLI flag that sets it ("--ddd-files").
     pub flag: String,
@@ -46,17 +50,21 @@ pub struct WrapperDrift {
     /// Set when the wrapper's stamped template rev differs from this
     /// binary's (or is absent) — the scaffold came from other templates.
     pub template_rev: Option<TemplateRevDrift>,
+    /// The wrapper constructs the pre-#885 flat `RunArgs` literal (model
+    /// files directly on `RunArgs`, no `sources:` group). It does not
+    /// compile against this codegraph; `missing` and `hardcoded` are left
+    /// empty because every field would be reported.
+    pub legacy_flat: bool,
 }
 
 impl WrapperDrift {
     /// True when the wrapper lags the driver in any way.
     pub fn is_drifted(&self) -> bool {
-        !self.missing.is_empty() || !self.hardcoded.is_empty() || self.template_rev.is_some()
+        self.legacy_flat
+            || !self.missing.is_empty()
+            || !self.hardcoded.is_empty()
+            || self.template_rev.is_some()
     }
-}
-
-fn flag_for(field: &str) -> String {
-    format!("--{}", field.replace('_', "-"))
 }
 
 /// Diff one wrapper's `main.rs` source against the driver's live
@@ -76,34 +84,44 @@ pub fn wrapper_runargs_drift(wrapper: &str, main_rs: &str) -> WrapperDrift {
             current: current_rev.to_string(),
         }),
     };
+    let fields = crate::driver::run_args_fields();
+    let drifted = |field: &crate::driver::RunArgsField| DriftedField {
+        field: field.path(),
+        flag: field.flag(),
+    };
     let Some(block) = extract_run_args_block(main_rs) else {
         return WrapperDrift {
             wrapper: wrapper.to_string(),
-            missing: crate::driver::run_args_field_names()
-                .into_iter()
-                .map(|field| DriftedField {
-                    flag: flag_for(&field),
-                    field,
-                })
-                .collect(),
+            missing: fields.iter().map(drifted).collect(),
             hardcoded: Vec::new(),
             template_rev,
+            legacy_flat: false,
         };
     };
+    if is_legacy_flat(&block) {
+        return WrapperDrift {
+            wrapper: wrapper.to_string(),
+            missing: Vec::new(),
+            hardcoded: Vec::new(),
+            template_rev,
+            legacy_flat: true,
+        };
+    }
     let mut missing = Vec::new();
     let mut hardcoded = Vec::new();
-    for field in crate::driver::run_args_field_names() {
-        match line_value(&block, &field) {
-            None => missing.push(DriftedField {
-                flag: flag_for(&field),
-                field,
-            }),
+    for field in fields {
+        let scope = match field.group {
+            Some(group) => group_block(&block, group),
+            None => Some(block.clone()),
+        };
+        match scope
+            .as_deref()
+            .and_then(|scope| line_value(scope, field.name))
+        {
+            None => missing.push(drifted(field)),
             Some(value) => {
                 if is_hardcoded_literal(value) {
-                    hardcoded.push(DriftedField {
-                        flag: flag_for(&field),
-                        field,
-                    });
+                    hardcoded.push(drifted(field));
                 }
             }
         }
@@ -113,6 +131,7 @@ pub fn wrapper_runargs_drift(wrapper: &str, main_rs: &str) -> WrapperDrift {
         missing,
         hardcoded,
         template_rev,
+        legacy_flat: false,
     }
 }
 
@@ -152,21 +171,56 @@ pub fn check_wrapper_drift(root: &Path) -> Vec<WrapperDrift> {
 /// (brace-balanced) from a wrapper main.rs.
 fn extract_run_args_block(main_rs: &str) -> Option<String> {
     let start = main_rs.find("codegraph::driver::RunArgs {")?;
-    let brace = main_rs[start..].find('{')? + start;
+    balanced_block(main_rs, start)
+}
+
+/// The literal of one `RunArgs` group (`sources: codegraph::driver::
+/// SourceArgs { … }`), brace-balanced, when the wrapper sets the group.
+fn group_block(block: &str, group: &str) -> Option<String> {
+    let key = format!("{group}:");
+    let mut offset = 0;
+    for line in block.split_inclusive('\n') {
+        if line.trim_start().starts_with(&key) {
+            return balanced_block(block, offset);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// The brace-balanced `{ … }` that starts at the first `{` at or after
+/// `start`.
+fn balanced_block(source: &str, start: usize) -> Option<String> {
+    let brace = source[start..].find('{')? + start;
     let mut depth = 0usize;
-    for (i, ch) in main_rs[brace..].char_indices() {
+    for (i, ch) in source[brace..].char_indices() {
         match ch {
             '{' => depth += 1,
             '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(main_rs[brace..=brace + i].to_string());
+                    return Some(source[brace..=brace + i].to_string());
                 }
             }
             _ => {}
         }
     }
     None
+}
+
+/// A pre-#885 wrapper: it sets grouped fields directly on `RunArgs` and has
+/// none of the group literals.
+fn is_legacy_flat(block: &str) -> bool {
+    let fields = crate::driver::run_args_fields();
+    let has_group = fields
+        .iter()
+        .filter_map(|f| f.group)
+        .any(|group| group_block(block, group).is_some());
+    !has_group
+        && fields
+            .iter()
+            .filter(|f| f.group.is_some())
+            .any(|f| line_value(block, f.name).is_some())
 }
 
 /// The template rev stamped in a wrapper main.rs, when the const is
@@ -228,8 +282,35 @@ mod tests {
 
     #[test]
     fn flag_naming_is_kebab() {
-        assert_eq!(flag_for("ddd_files"), "--ddd-files");
-        assert_eq!(flag_for("ifml_design_system"), "--ifml-design-system");
+        let field = crate::driver::RunArgsField {
+            group: Some("sources"),
+            name: "ddd_files",
+        };
+        assert_eq!(field.flag(), "--ddd-files");
+        assert_eq!(field.path(), "sources.ddd_files");
+    }
+
+    #[test]
+    fn group_blocks_scope_the_lookup() {
+        let block = "{\n    config_path: &c,\n    sources: codegraph::driver::SourceArgs {\n        mox_files: &m,\n    },\n    generation: GenerationArgs {\n        ux_rules: None,\n    },\n}";
+        let sources = group_block(block, "sources").unwrap();
+        assert!(line_value(&sources, "mox_files").is_some());
+        assert!(line_value(&sources, "ux_rules").is_none());
+        assert!(group_block(block, "execution").is_none());
+        assert!(!is_legacy_flat(block));
+    }
+
+    #[test]
+    fn a_flat_pre_885_literal_is_legacy() {
+        let block =
+            "{\n    schemas: schemas.as_deref(),\n    mox_files: &mox_files,\n    check,\n}";
+        assert!(is_legacy_flat(block));
+        let drift = wrapper_runargs_drift(
+            "demo-app-graph",
+            &format!("fn main() {{ codegraph::driver::RunArgs {block}; }}"),
+        );
+        assert!(drift.legacy_flat && drift.is_drifted());
+        assert!(drift.missing.is_empty() && drift.hardcoded.is_empty());
     }
 
     #[test]

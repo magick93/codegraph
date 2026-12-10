@@ -14,7 +14,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use codegraph::driver::run_args_field_names;
+use codegraph::driver::run_args_fields;
 use codegraph::init::commands::{DoctorArgs, InitArgs, cmd_doctor, cmd_init};
 use codegraph::init::wrapper_drift::{check_wrapper_drift, wrapper_runargs_drift};
 use tempfile::TempDir;
@@ -78,18 +78,48 @@ fn wrapper_sets_field(block: &str, field: &str) -> bool {
     })
 }
 
+/// The literal of one `RunArgs` group (`sources: codegraph::driver::
+/// SourceArgs { … }`) inside the `RunArgs` block (issue #885).
+fn group_block(block: &str, group: &str) -> Option<String> {
+    let key = format!("{group}: codegraph::driver::");
+    let start = block.find(&key)?;
+    let brace = block[start..].find('{')? + start;
+    let mut depth = 0usize;
+    for (i, ch) in block[brace..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(block[brace..=brace + i].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The contract (issue #348): every `RunArgs` field of the linked driver
-/// must be constructed by the rendered wrapper — a scaffolded wrapper that
-/// omits a field cannot compile against the binary that produced it.
+/// must be constructed by the rendered wrapper, inside its own group's
+/// literal (issue #885) — a scaffolded wrapper that omits a field cannot
+/// compile against the binary that produced it.
 #[test]
 fn rendered_wrapper_runargs_covers_every_driver_field() {
     let dir = TempDir::new().unwrap();
     let main = scaffold_wrapper_main(&dir);
     let block = extract_run_args_block(&main)
         .expect("wrapper main.rs must construct codegraph::driver::RunArgs");
-    let missing: Vec<String> = run_args_field_names()
-        .into_iter()
-        .filter(|field| !wrapper_sets_field(&block, field))
+    let missing: Vec<String> = run_args_fields()
+        .iter()
+        .filter(|field| {
+            let scope = match field.group {
+                Some(group) => group_block(&block, group),
+                None => Some(block.clone()),
+            };
+            !scope.is_some_and(|scope| wrapper_sets_field(&scope, field.name))
+        })
+        .map(|field| field.path())
         .collect();
     assert!(
         missing.is_empty(),
@@ -215,9 +245,9 @@ fn wrapper_runargs_drift_names_missing_and_hardcoded_fields_with_flags() {
     assert_eq!(
         missing,
         vec![
-            "ddd_files (--ddd-files)",
-            "evt_files (--evt-files)",
-            "deploy_files (--deploy-files)"
+            "sources.ddd_files (--ddd-files)",
+            "sources.evt_files (--evt-files)",
+            "sources.deploy_files (--deploy-files)"
         ]
     );
     let hardcoded: Vec<String> = drift
@@ -228,9 +258,9 @@ fn wrapper_runargs_drift_names_missing_and_hardcoded_fields_with_flags() {
     assert_eq!(
         hardcoded,
         vec![
-            "ifml_framework (--ifml-framework)",
-            "ifml_components (--ifml-components)",
-            "ifml_design_system (--ifml-design-system)"
+            "generation.ifml_framework (--ifml-framework)",
+            "generation.ifml_components (--ifml-components)",
+            "generation.ifml_design_system (--ifml-design-system)"
         ]
     );
 
@@ -245,7 +275,7 @@ fn wrapper_runargs_drift_names_missing_and_hardcoded_fields_with_flags() {
 #[test]
 fn wrapper_without_runargs_construction_is_fully_stale() {
     let drift = wrapper_runargs_drift("demo-app-graph", "fn main() {}");
-    assert_eq!(drift.missing.len(), run_args_field_names().len());
+    assert_eq!(drift.missing.len(), run_args_fields().len());
 }
 
 /// The scan finds `*-graph/src/main.rs` one level under the project root
@@ -360,4 +390,53 @@ fn doctor_warns_on_stale_wrapper() {
         fresh.soft_warnings,
         stale_summary.soft_warnings
     );
+}
+
+/// A wrapper rendered before issue #885 constructs the flat `RunArgs`
+/// literal. It no longer compiles, and doctor says so in ONE line with the
+/// re-render hint instead of listing all 25 fields as missing.
+#[test]
+fn doctor_reports_a_pre_885_flat_wrapper_once() {
+    let flat = "fn main() {\n    codegraph::driver::RunArgs {\n        \
+                schemas: schemas.as_deref(),\n        classifier: classifier.as_deref(),\n        \
+                config_path: &config,\n        output: &output,\n        \
+                mox_files: &mox_files,\n        no_post_gen,\n        check,\n    };\n}";
+    let drift = wrapper_runargs_drift("demo-app-graph", flat);
+    assert!(drift.legacy_flat, "{drift:?}");
+    assert!(drift.missing.is_empty() && drift.hardcoded.is_empty());
+
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("demo-app");
+    cmd_init(&init_args(dir.path(), "demo-app", None, false)).unwrap();
+    let fresh = cmd_doctor(&doctor_args(&project)).unwrap();
+    let main_path = project.join("demo-app-graph/src/main.rs");
+    let main = fs::read_to_string(&main_path).unwrap();
+    // Keep the stamped template rev so only the shape drifts.
+    let rev_line = main
+        .lines()
+        .find(|line| line.contains("CODEGRAPH_TEMPLATE_REV: &str"))
+        .unwrap()
+        .to_string();
+    fs::write(&main_path, format!("{rev_line}\n{flat}\n")).unwrap();
+    let stale = cmd_doctor(&doctor_args(&project)).unwrap();
+    assert_eq!(stale.soft_warnings, fresh.soft_warnings + 1);
+}
+
+/// A field set in the wrong group does not satisfy the contract: the
+/// lookup is scoped to the group that owns the field (issue #885).
+#[test]
+fn a_field_in_the_wrong_group_counts_as_missing() {
+    let dir = TempDir::new().unwrap();
+    let main = scaffold_wrapper_main(&dir);
+    let moved = main
+        .replace("                    mox_files: &mox_files,\n", "")
+        .replace(
+            "                    template_dir: &dirs,\n",
+            "                    template_dir: &dirs,\n                    mox_files: &mox_files,\n",
+        );
+    assert_ne!(moved, main, "the edit must move the field");
+    let drift = wrapper_runargs_drift("demo-app-graph", &moved);
+    let missing: Vec<&str> = drift.missing.iter().map(|f| f.field.as_str()).collect();
+    assert_eq!(missing, vec!["sources.mox_files"]);
+    assert!(!drift.legacy_flat);
 }

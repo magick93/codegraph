@@ -11,10 +11,10 @@ use codegraph_backend::Backend;
 use codegraph_config::config::DomainConfig;
 
 use crate::classify::DomainClassificationResult;
+use crate::driver::args::SourceArgs;
 use crate::driver::config_files::{load_classifier_config, load_domain_config, load_ui_overrides};
 use crate::driver::graph_cache::in_memory_backend;
 use crate::driver::ingestion::{PassLog, classification, models};
-use crate::driver::sources::ModelSources;
 use crate::error::{Error, Result};
 
 /// The model sources a scaffold reads. `.mox` / `.rosetta` are primary;
@@ -53,17 +53,12 @@ pub async fn ingest_classified_model(sources: ScaffoldSources<'_>) -> Result<Cla
     let ui_overrides = load_ui_overrides(sources.config_path)?;
     let backend = in_memory_backend().await?;
 
-    let model_sources = ModelSources {
+    let model_sources = SourceArgs {
         schemas: sources.schemas,
         classifier: sources.classifier,
         mox_files: sources.mox_files,
         rosetta_files: sources.rosetta_files,
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_files: &[],
-        openapi_files: &[],
+        ..SourceArgs::default()
     };
     models::ingest_models(
         &backend,

@@ -127,34 +127,22 @@ fn write_machine_fixture() -> Fixture {
 
 fn run_args<'a>(fixture: &'a Fixture, output: &'a Path) -> codegraph::driver::RunArgs<'a> {
     codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        // The workspace profiles.toml: pins that `hurl_contract` is ON in
-        // the default profile (the "default/fullstack ON" decision), not
-        // merely registered.
-        profiles_config_path: Some(PathBuf::from("../../profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: fixture.ddd.as_slice(),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: fixture.ddd.as_slice(),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            // The workspace profiles.toml: pins that `hurl_contract` is ON in
+            // the default profile (the "default/fullstack ON" decision), not
+            // merely registered.
+            profiles_config_path: Some(PathBuf::from("../../profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     }
 }
 
@@ -816,7 +804,7 @@ async fn adding_an_entity_never_renames_an_existing_contract() {
     let mox_files = vec![fixture.mox.clone(), alpha];
     let output = fixture.root.path().join("generated");
     let mut args = run_args(&fixture, &output);
-    args.mox_files = &mox_files;
+    args.sources.mox_files = &mox_files;
     codegraph::driver::run(args)
         .await
         .expect("pipeline run must succeed");

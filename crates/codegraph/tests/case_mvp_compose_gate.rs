@@ -435,31 +435,21 @@ async fn generate() -> PathBuf {
     gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
     fs::create_dir_all(&output).unwrap();
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &root.join("domains.toml"),
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[root.join("support.mox")],
-        actor_files: &[],
-        rosetta_files: &[],
-        ddd_files: &[root.join("support.ddd")],
-        evt_files: &[root.join("support.evt")],
-        deploy_files: &[root.join("support.deploy")],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &[root.join("support.mox")],
+            ddd_files: &[root.join("support.ddd")],
+            evt_files: &[root.join("support.evt")],
+            deploy_files: &[root.join("support.deploy")],
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the support MVP fixture must succeed");

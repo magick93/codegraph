@@ -715,33 +715,21 @@ async fn run_gate(root: &Path, output: &Path, mox: &[PathBuf], gated: bool) {
     )
     .unwrap();
     let mut args = codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &root.join("domains.toml"),
         output,
-        extension_points_path: None,
-        profile_name: "ns",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: mox,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: mox,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: "ns",
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     };
-    args.profile_name = "ns";
+    args.execution.profile_name = "ns";
     codegraph::driver::run(args).await.unwrap();
 }
 

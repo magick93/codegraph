@@ -108,33 +108,22 @@ fn run_args<'a>(
     output: &'a Path,
 ) -> codegraph::driver::RunArgs<'a> {
     codegraph::driver::RunArgs {
-        schemas,
-        classifier,
         config_path: &fixture.config,
         output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        // Points at a nonexistent path so the no-plan (all generators)
-        // backward-compat path runs.
-        profiles_config_path: Some(fixture.root.path().join("profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            schemas,
+            classifier,
+            mox_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            // Points at a nonexistent path so the no-plan (all generators)
+            // backward-compat path runs.
+            profiles_config_path: Some(fixture.root.path().join("profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     }
 }
 

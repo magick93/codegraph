@@ -291,32 +291,21 @@ async fn flag_off_plan_less_run_succeeds_over_a_model_with_refusals() {
     let output = dir.path().join("out");
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &config_path,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        // Nonexistent ⇒ the no-plan (all generators) backward-compat path.
-        profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[fixture("orders.mox")],
-        rosetta_files: &[],
-        ddd_files: &[fixture("orders.ddd")],
-        evt_files: &[fixture("orders.evt")],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &[fixture("orders.mox")],
+            ddd_files: &[fixture("orders.ddd")],
+            evt_files: &[fixture("orders.evt")],
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            // Nonexistent ⇒ the no-plan (all generators) backward-compat path.
+            profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("flag-off run must not fail on producer refusals");
@@ -360,31 +349,20 @@ async fn flag_off_output_has_no_publishing_surface() {
     fs::write(&profiles, PROFILE_TEMPLATE.replace("{flag}", "false")).unwrap();
     let output = dir.path().join("out-off");
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &config_path,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&ddd),
-        evt_files: std::slice::from_ref(&evt),
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&mox),
+            ddd_files: std::slice::from_ref(&ddd),
+            evt_files: std::slice::from_ref(&evt),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("flag-off generation");
@@ -415,31 +393,20 @@ async fn flag_on_generates_the_publishing_command_and_handler() {
     fs::write(&profiles, PROFILE_TEMPLATE.replace("{flag}", "true")).unwrap();
     let output = dir.path().join("out-on");
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &config_path,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&ddd),
-        evt_files: std::slice::from_ref(&evt),
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&mox),
+            ddd_files: std::slice::from_ref(&ddd),
+            evt_files: std::slice::from_ref(&evt),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("flag-on generation");
@@ -557,31 +524,20 @@ async fn a_module_not_named_after_its_domain_still_publishes() {
     fs::write(&profiles, PROFILE_TEMPLATE.replace("{flag}", "true")).unwrap();
     let output = dir.path().join("out-sales");
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &config_path,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&ddd),
-        evt_files: std::slice::from_ref(&evt),
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&mox),
+            ddd_files: std::slice::from_ref(&ddd),
+            evt_files: std::slice::from_ref(&evt),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("flag-on generation with a module not named after its domain");
