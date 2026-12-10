@@ -412,6 +412,39 @@ impl TypeExpr {
         }
     }
 
+    /// Read a neutral type back from a legacy (Postgres column type, Rust
+    /// field type) spelling — the inverse of the realisations.
+    ///
+    /// For hand-built and synthetic properties only (fixtures, generator
+    /// scaffolding) that historically spelled a property by its Postgres and
+    /// Rust strings (issue #1010, M3a). Ingest never uses it: every ingest
+    /// path builds its `TypeExpr` from neutral inputs. An empty column type
+    /// reads as a reference to the Rust type (the stored spelling of a
+    /// reference without an owning column); a JSONB column of a named Rust
+    /// type reads as a structured wrapper of that record type.
+    pub fn from_legacy_spelling(pg: &str, rust: &str) -> Option<TypeExpr> {
+        let target = rust
+            .strip_prefix("Vec<")
+            .and_then(|r| r.strip_suffix('>'))
+            .unwrap_or(rust);
+        if pg.trim().is_empty() {
+            return (!target.is_empty()).then(|| TypeExpr::Ref {
+                target: target.to_string(),
+                kind: None,
+                args: vec![],
+            });
+        }
+        let pg_type = PgType::from_pg_str(pg)?;
+        if pg_type == PgType::Jsonb && rust != "serde_json::Value" && !rust.is_empty() {
+            return Some(TypeExpr::Ref {
+                target: target.to_string(),
+                kind: Some(RefClassificationKind::StructuredWrapper),
+                args: vec![],
+            });
+        }
+        TypeExpr::from_configured_pg(&pg_type)
+    }
+
     /// Lower to the Postgres column type. Nullability is column-level
     /// metadata (never part of the column type), so `Optional` is
     /// type-preserving here.

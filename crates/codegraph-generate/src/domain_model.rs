@@ -245,7 +245,7 @@ fn resolve_fields(properties: &[PropertyNode], all_of_parents: &[String]) -> Vec
             continue; // skip system fields for DTO/API context
         }
 
-        let raw_type = &prop.rust_field_type;
+        let raw_type = &prop.rust_field_type();
         let rust_type = parse_rust_type(raw_type, prop.is_required);
 
         // Does the SeaORM model use Option<T> for this field?
@@ -294,8 +294,8 @@ fn resolve_fields(properties: &[PropertyNode], all_of_parents: &[String]) -> Vec
             column: prop.pg_column_name.clone(),
             rust_field: prop.rust_field_name.clone(),
             rust_type: rust_type.clone(),
-            sea_orm_type: prop.sea_orm_type.clone(),
-            pg_type: prop.pg_column_type.clone(),
+            sea_orm_type: prop.sea_orm_type().clone(),
+            pg_type: prop.pg_column_type().clone(),
             ts_type: ts_type_for_field(&rust_type),
             required: prop.is_required,
             is_pk: prop.pg_column_name == "id",
@@ -305,7 +305,7 @@ fn resolve_fields(properties: &[PropertyNode], all_of_parents: &[String]) -> Vec
             classification,
             example_value: example_for_field(
                 &prop.name,
-                &prop.rust_field_type,
+                &prop.rust_field_type(),
                 prop.ref_target.as_deref(),
             ),
             label: prop

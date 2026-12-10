@@ -196,7 +196,7 @@ impl GrafeoEngine {
             ),
             (
                 "pg_column_type".into(),
-                grafeo::Value::String(prop.pg_column_type.clone().into()),
+                grafeo::Value::String(prop.pg_column_type().clone().into()),
             ),
             (
                 "rust_field_name".into(),
@@ -204,11 +204,11 @@ impl GrafeoEngine {
             ),
             (
                 "rust_field_type".into(),
-                grafeo::Value::String(prop.rust_field_type.clone().into()),
+                grafeo::Value::String(prop.rust_field_type().clone().into()),
             ),
             (
                 "sea_orm_type".into(),
-                grafeo::Value::String(prop.sea_orm_type.clone().into()),
+                grafeo::Value::String(prop.sea_orm_type().clone().into()),
             ),
             (
                 "render_strategy".into(),

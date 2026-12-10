@@ -983,6 +983,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "codegraph-naming",
+ "codegraph-targets",
  "codegraph-type-contracts",
  "rust_decimal",
  "serde",

@@ -1205,10 +1205,7 @@ mod tests {
             minimum: None,
             maximum: None,
             pg_column_name: name.to_string(),
-            pg_column_type: "TEXT".to_string(),
             rust_field_name: name.to_string(),
-            rust_field_type: "String".to_string(),
-            sea_orm_type: "Text".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: None,
@@ -1220,7 +1217,9 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT", "String",
+            ),
             stores_key: false,
         }
     }
@@ -1243,10 +1242,7 @@ mod tests {
             minimum: None,
             maximum: None,
             pg_column_name: name.to_string(),
-            pg_column_type: "JSONB".to_string(),
             rust_field_name: name.to_string(),
-            rust_field_type: name.to_string(),
-            sea_orm_type: "JsonBinary".to_string(),
             render_strategy: "value_object".to_string(),
             ref_target: Some(target.to_string()),
             classification: Some("value_object".to_string()),
@@ -1258,7 +1254,7 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("JSONB", name),
             stores_key: false,
         }
     }

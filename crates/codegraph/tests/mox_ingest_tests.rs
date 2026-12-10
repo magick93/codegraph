@@ -677,8 +677,8 @@ async fn mox_enum_maps_to_codelist_with_values() {
         status.classification_kind,
         Some(codegraph_type_contracts::RefClassificationKind::CodelistReference)
     );
-    assert_eq!(status.pg_column_type, "TEXT");
-    assert_eq!(status.rust_field_type, "String");
+    assert_eq!(status.pg_column_type(), "TEXT");
+    assert_eq!(status.rust_field_type(), "String");
     assert_eq!(status.ref_target.as_deref(), Some("StatusKind"));
 }
 
@@ -698,13 +698,13 @@ async fn mox_datatype_format_maps_to_pg_types() {
 
     let props = engine.get_properties("CustomerType").await.unwrap();
     let external = props.iter().find(|p| p.name == "externalRef").unwrap();
-    assert_eq!(external.pg_column_type, "UUID");
-    assert_eq!(external.rust_field_type, "uuid::Uuid");
+    assert_eq!(external.pg_column_type(), "UUID");
+    assert_eq!(external.rust_field_type(), "uuid::Uuid");
     assert_eq!(external.format.as_deref(), Some("uuid"));
 
     let created = props.iter().find(|p| p.name == "createdAt").unwrap();
-    assert_eq!(created.pg_column_type, "TIMESTAMPTZ");
-    assert_eq!(created.rust_field_type, "chrono::DateTime<chrono::Utc>");
+    assert_eq!(created.pg_column_type(), "TIMESTAMPTZ");
+    assert_eq!(created.rust_field_type(), "chrono::DateTime<chrono::Utc>");
     assert_eq!(created.format.as_deref(), Some("date-time"));
 }
 
@@ -727,8 +727,8 @@ async fn mox_multiplicity_optional_required_and_array() {
     let scores = props.iter().find(|p| p.name == "scores").unwrap();
     assert!(scores.is_required, "lower bound 2 implies required");
     assert!(scores.is_array, "finite upper > 1 implies array");
-    assert_eq!(scores.pg_column_type, "INTEGER[]");
-    assert_eq!(scores.rust_field_type, "Vec<i32>");
+    assert_eq!(scores.pg_column_type(), "INTEGER[]");
+    assert_eq!(scores.rust_field_type(), "Vec<i32>");
 }
 
 #[tokio::test]
@@ -1226,8 +1226,8 @@ async fn datatype_without_format_maps_by_its_wrapped_base() {
     let shape = |name: &str| {
         let p = prop(name);
         (
-            p.pg_column_type.clone(),
-            p.rust_field_type.clone(),
+            p.pg_column_type().clone(),
+            p.rust_field_type().clone(),
             p.prop_type.clone(),
         )
     };

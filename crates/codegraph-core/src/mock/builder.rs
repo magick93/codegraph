@@ -308,8 +308,8 @@ fn build_mock_node(
         columns.push(ColumnInfo {
             name: p.pg_column_name.clone(),
             description: p.description.clone(),
-            rust_type: p.rust_field_type.clone(),
-            postgres_type: p.pg_column_type.clone(),
+            rust_type: p.rust_field_type().clone(),
+            postgres_type: p.pg_column_type().clone(),
             is_optional: !p.is_required,
             is_codelist_fk,
             composite_columns: vec![],

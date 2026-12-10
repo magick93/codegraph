@@ -178,10 +178,10 @@ impl Tally {
         };
         let stored = PropertySpelling {
             pg_column_name: prop.pg_column_name.clone(),
-            pg_column_type: prop.pg_column_type.clone(),
+            pg_column_type: prop.pg_column_type().clone(),
             rust_field_name: prop.rust_field_name.clone(),
-            rust_field_type: prop.rust_field_type.clone(),
-            sea_orm_type: prop.sea_orm_type.clone(),
+            rust_field_type: prop.rust_field_type().clone(),
+            sea_orm_type: prop.sea_orm_type().clone(),
         };
         if stored == spelling {
             self.exact += 1;

@@ -58,10 +58,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: name.into(),
-        pg_column_type: pg_type.into(),
         rust_field_name: name.into(),
-        rust_field_type: "String".into(),
-        sea_orm_type: "Text".into(),
         render_strategy: "direct_column".into(),
         ref_target: None,
         classification: Some("primitive_wrapper".into()),
@@ -73,7 +70,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, "String"),
         stores_key: false,
     }
 }

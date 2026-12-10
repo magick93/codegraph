@@ -156,20 +156,24 @@ async fn control_decisions_conform_across_scaffold_and_route_generator() {
 
     for prop in &props {
         let canonical = infer_control(prop);
-        let generate_side = control_for_field(&prop.rust_field_type, &prop.name);
+        let generate_side = control_for_field(&prop.rust_field_type(), &prop.name);
         if is_ledger_divergent(prop) {
             assert_divergence_ledger(prop, &canonical, &generate_side);
             continue;
         }
         assert_eq!(
-            generate_side.input, canonical.input,
+            generate_side.input,
+            canonical.input,
             "field '{}': input-type divergence (rust type '{}')",
-            prop.name, prop.rust_field_type
+            prop.name,
+            prop.rust_field_type()
         );
         assert_eq!(
-            generate_side.role, canonical.role,
+            generate_side.role,
+            canonical.role,
             "field '{}': role divergence (rust type '{}')",
-            prop.name, prop.rust_field_type
+            prop.name,
+            prop.rust_field_type()
         );
     }
 }
@@ -236,7 +240,7 @@ async fn numeric_bounds_persist_and_stay_invisible_to_name_type_pairs() {
         "canonical side sees persisted bounds"
     );
     assert_eq!(
-        control_for_field(&amount.rust_field_type, "amount").input_str(),
+        control_for_field(&amount.rust_field_type(), "amount").input_str(),
         "text",
         "bounds are still invisible to (name, rust_type) pairs"
     );

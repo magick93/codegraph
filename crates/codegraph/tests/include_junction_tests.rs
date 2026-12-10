@@ -77,14 +77,7 @@ fn prop(
         minimum: None,
         maximum: None,
         pg_column_name: column.into(),
-        pg_column_type: "UUID".into(),
         rust_field_name: name.into(),
-        rust_field_type: if is_array {
-            "Vec<Uuid>".into()
-        } else {
-            "Option<Uuid>".into()
-        },
-        sea_orm_type: "Uuid".into(),
         render_strategy: "entity_reference".into(),
         ref_target: Some(ref_target.into()),
         classification: None,
@@ -96,7 +89,14 @@ fn prop(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "UUID",
+            if is_array {
+                "Vec<Uuid>"
+            } else {
+                "Option<Uuid>"
+            },
+        ),
         stores_key: false,
     }
 }

@@ -20,7 +20,8 @@ pub use codegraph_generate::ifml::control_core::{
 
 /// Infer the control for one schema property.
 pub fn infer_control(prop: &PropertyNode) -> ControlInference {
-    core_infer_control(&signals_for(prop))
+    let rust_type = prop.rust_field_type();
+    core_infer_control(&signals_for(prop, &rust_type))
 }
 
 /// Infer just the DSL input-type keyword for one schema property.
@@ -38,11 +39,11 @@ pub fn is_codelist_kind(kind: Option<&RefClassificationKind>) -> bool {
     )
 }
 
-fn signals_for(prop: &PropertyNode) -> FieldSignals<'_> {
+fn signals_for<'a>(prop: &'a PropertyNode, rust_type: &'a str) -> FieldSignals<'a> {
     let kind = prop.effective_kind();
     FieldSignals {
         name: &prop.name,
-        rust_type: &prop.rust_field_type,
+        rust_type,
         prop_type: Some(prop.prop_type.as_str()),
         format: prop.format.as_deref(),
         is_array: prop.is_array,
@@ -87,10 +88,7 @@ mod tests {
             minimum: None,
             maximum: None,
             pg_column_name: name.to_string(),
-            pg_column_type: "TEXT".to_string(),
             rust_field_name: name.to_string(),
-            rust_field_type: "String".to_string(),
-            sea_orm_type: "String".to_string(),
             render_strategy: "scalar".to_string(),
             ref_target: None,
             classification: None,
@@ -102,7 +100,9 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "TEXT", "String",
+            ),
             stores_key: false,
         }
     }
@@ -122,8 +122,20 @@ mod tests {
         p
     }
 
+    /// Give `p` the neutral type whose Rust spelling is `rust_type`.
     fn with_rust_type(mut p: PropertyNode, rust_type: &str) -> PropertyNode {
-        p.rust_field_type = rust_type.to_string();
+        let pg = match rust_type {
+            "Uuid" | "Option<Uuid>" => "UUID",
+            "NaiveDateTime" => "TIMESTAMP",
+            "DateTime<Utc>" => "TIMESTAMPTZ",
+            "NaiveDate" => "DATE",
+            "chrono::NaiveTime" => "TIME",
+            other => panic!("no neutral type for {other}"),
+        };
+        if rust_type.starts_with("Option<") {
+            p.is_required = false;
+        }
+        p.logical_type = codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg, rust_type);
         p
     }
 

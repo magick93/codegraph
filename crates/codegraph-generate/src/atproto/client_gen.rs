@@ -103,7 +103,7 @@ impl EntityGenerator for AtprotoClientEmitter {
             .iter()
             .map(|p| QueryableField {
                 name: p.name.clone(),
-                rust_type: p.rust_field_type.clone(),
+                rust_type: p.rust_field_type().clone(),
             })
             .collect();
 

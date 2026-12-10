@@ -709,10 +709,7 @@ async fn ingest_properties_from_schema(
                     .and_then(|v| v.as_f64())
                     .map(|f| rust_decimal::Decimal::from_f64_retain(f).unwrap_or_default()),
                 pg_column_name: snake.clone(),
-                pg_column_type: clf.pg_type,
                 rust_field_name: escape_rust_keyword(&snake),
-                rust_field_type: clf.rust_type,
-                sea_orm_type: clf.sea_type,
                 render_strategy: clf.render_strategy,
                 ref_target: clf.ref_target,
                 classification: None,
@@ -731,7 +728,7 @@ async fn ingest_properties_from_schema(
             // Express the frozen classification structurally (issue #277);
             // legacy strings above stay populated either way.
             prop.type_expr = prop.effective_kind().and_then(|kind| {
-                TypeExpr::from_frozen(&kind, prop.ref_target.as_deref(), &prop.rust_field_type)
+                TypeExpr::from_frozen(&kind, prop.ref_target.as_deref(), &prop.rust_field_type())
             });
 
             // Sanitize rust_field_name for codelist properties: strip the _code
@@ -1025,9 +1022,7 @@ async fn ingest_codelist_values(
 
 /// Result of classifying a single property.
 struct PropertyClassification {
-    pg_type: String,
     rust_type: String,
-    sea_type: String,
     render_strategy: String,
     ref_target: Option<String>,
     kind: codegraph_type_contracts::RefClassificationKind,
@@ -1055,11 +1050,9 @@ fn classify_single_property(
         let clf = classify_ref(ref_stem, ref_path, classifier, is_entity);
         let render_strategy = classification_kind_str(&clf.kind).to_string();
         let kind = clf.kind.clone();
-        let (pg, rust, sea) = derive_type_strings(&clf, ref_stem);
+        let (_, rust, _) = derive_type_strings(&clf, ref_stem);
         PropertyClassification {
-            pg_type: pg,
             rust_type: rust,
-            sea_type: sea,
             render_strategy,
             ref_target: Some(ref_path.to_string()),
             kind,
@@ -1084,9 +1077,7 @@ fn classify_single_property(
         let kind = codegraph_type_contracts::RefClassificationKind::CodelistCheck;
         let render_strategy = classification_kind_str(&kind).to_string();
         PropertyClassification {
-            pg_type: "TEXT".to_string(),
             rust_type: "String".to_string(),
-            sea_type: "Text".to_string(),
             render_strategy,
             logical: Some(TypeExpr::Codelist {
                 code_list: synthetic_name.clone(),
@@ -1106,38 +1097,27 @@ fn classify_single_property(
             let clf = classify_ref(ref_stem, items_ref, classifier, is_entity);
             let kind_str = classification_kind_str(&clf.kind);
             let kind = clf.kind.clone();
-            let (pg, rust, sea) = derive_type_strings(&clf, ref_stem);
+            let (_, rust, _) = derive_type_strings(&clf, ref_stem);
 
             // Entity/VO/Codelist arrays get child_table treatment (handled by
             // DTO generator via ChildDtoContext and DDL generator via
             // CompositionNode). Other arrays get Vec<T> wrapping since the
             // template uses rust_field_type directly.
-            let (render_strategy, rust, pg) = match clf.kind {
+            let (render_strategy, rust) = match clf.kind {
                 codegraph_type_contracts::RefClassificationKind::EntityReference
                 | codegraph_type_contracts::RefClassificationKind::ValueObject
                 | codegraph_type_contracts::RefClassificationKind::CodelistReference
                 | codegraph_type_contracts::RefClassificationKind::CodelistCheck => {
-                    ("child_table".to_string(), rust, pg)
+                    ("child_table".to_string(), rust)
                 }
                 // StructuredWrapper arrays are stored as a single JSONB column
                 // containing a JSON array (not JSONB[]). The DTO uses Vec<T>
                 // but the DB column is plain JSONB serialized via serde_json.
-                codegraph_type_contracts::RefClassificationKind::StructuredWrapper => (
-                    kind_str.to_string(),
-                    format!("Vec<{rust}>"),
-                    pg, // keep JSONB, not JSONB[]
-                ),
-                _ => (
-                    kind_str.to_string(),
-                    format!("Vec<{rust}>"),
-                    format!("{pg}[]"),
-                ),
+                _ => (kind_str.to_string(), format!("Vec<{rust}>")),
             };
 
             PropertyClassification {
-                pg_type: pg,
                 rust_type: rust,
-                sea_type: sea,
                 render_strategy,
                 ref_target: Some(items_ref.to_string()),
                 kind,
@@ -1149,15 +1129,11 @@ fn classify_single_property(
             let clf = classify_plain_type(prop_schema.get("items").unwrap_or(prop_schema));
             let render_strategy = classification_kind_str(&clf.kind).to_string();
             let kind = clf.kind.clone();
-            let (pg, rust, sea) = derive_type_strings(&clf, "");
-            // Inline arrays (e.g., type: array, items: {type: string}) need Vec<> wrapping
-            // and pg array suffix, just like $ref arrays.
+            let (_, rust, _) = derive_type_strings(&clf, "");
+            // Inline arrays (e.g., type: array, items: {type: string}) need Vec<> wrapping.
             let rust = format!("Vec<{rust}>");
-            let pg = format!("{pg}[]");
             PropertyClassification {
-                pg_type: pg,
                 rust_type: rust,
-                sea_type: sea,
                 render_strategy,
                 ref_target: None,
                 kind,
@@ -1170,11 +1146,9 @@ fn classify_single_property(
         let clf = classify_plain_type(prop_schema);
         let render_strategy = classification_kind_str(&clf.kind).to_string();
         let kind = clf.kind.clone();
-        let (pg, rust, sea) = derive_type_strings(&clf, "");
+        let (_, rust, _) = derive_type_strings(&clf, "");
         PropertyClassification {
-            pg_type: pg,
             rust_type: rust,
-            sea_type: sea,
             render_strategy,
             ref_target: None,
             kind,

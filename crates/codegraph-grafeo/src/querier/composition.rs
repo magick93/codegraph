@@ -799,8 +799,8 @@ impl GrafeoEngine {
             let col = ColumnInfo {
                 name: prop.pg_column_name.clone(),
                 description: prop.description.clone(),
-                rust_type: prop.rust_field_type.clone(),
-                postgres_type: prop.pg_column_type.clone(),
+                rust_type: prop.rust_field_type().clone(),
+                postgres_type: prop.pg_column_type().clone(),
                 is_optional: !prop.is_required,
                 is_codelist_fk,
                 composite_columns,

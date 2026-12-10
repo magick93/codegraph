@@ -72,10 +72,7 @@ fn prop(
         minimum: None,
         maximum: None,
         pg_column_name: codegraph_naming::to_snake_case(name),
-        pg_column_type: "TEXT".to_string(),
         rust_field_name: codegraph_naming::to_snake_case(name),
-        rust_field_type: rust_field_type.to_string(),
-        sea_orm_type: "Text".to_string(),
         render_strategy: "direct_column".to_string(),
         ref_target: ref_target.map(|s| s.to_string()),
         classification: None,
@@ -87,7 +84,10 @@ fn prop(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "TEXT",
+            rust_field_type,
+        ),
         stores_key: false,
     }
 }

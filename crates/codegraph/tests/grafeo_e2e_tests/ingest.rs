@@ -133,9 +133,10 @@ async fn child_dto_primitive_wrapper_uses_classified_type() {
 
     // Graph must store the classified rust type, not the schema name
     assert_eq!(
-        action_date.rust_field_type, "chrono::DateTime<chrono::Utc>",
+        action_date.rust_field_type(),
+        "chrono::DateTime<chrono::Utc>",
         "actionDate rust_field_type should be chrono::DateTime<chrono::Utc> (PrimitiveWrapper for FormattedDateTimeType), got '{}'",
-        action_date.rust_field_type,
+        action_date.rust_field_type(),
     );
     assert_eq!(
         action_date.classification_kind,
@@ -174,9 +175,10 @@ async fn child_dto_array_wrapper_uses_classified_type() {
 
     // Graph correctly stores Vec<String> — this test verifies the graph layer
     assert_eq!(
-        descriptions.rust_field_type, "Vec<String>",
+        descriptions.rust_field_type(),
+        "Vec<String>",
         "descriptions rust_field_type should be Vec<String> (ArrayWrapper for StringTypeArray), got '{}'",
-        descriptions.rust_field_type,
+        descriptions.rust_field_type(),
     );
     assert_eq!(
         descriptions.classification_kind,

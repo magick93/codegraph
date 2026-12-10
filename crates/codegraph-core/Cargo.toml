@@ -12,6 +12,7 @@ async-trait = "0.1"
 uuid.workspace = true
 codegraph-naming = { path = "../codegraph-naming" }
 codegraph-type-contracts = { path = "../codegraph-type-contracts" }
+codegraph-targets = { path = "../codegraph-targets" }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 
 [features]

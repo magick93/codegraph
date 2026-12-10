@@ -191,10 +191,7 @@ fn prop(name: &str, kind: RefClassificationKind, ref_target: Option<&str>) -> Pr
         minimum: None,
         maximum: None,
         pg_column_name: codegraph_naming::to_snake_case(name),
-        pg_column_type: "TEXT".into(),
         rust_field_name: codegraph_naming::to_snake_case(name),
-        rust_field_type: "String".into(),
-        sea_orm_type: "String".into(),
         render_strategy: "flat".into(),
         ref_target: ref_target.map(|t| t.to_string()),
         classification: None,
@@ -206,7 +203,7 @@ fn prop(name: &str, kind: RefClassificationKind, ref_target: Option<&str>) -> Pr
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
     }
 }

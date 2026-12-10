@@ -193,14 +193,14 @@ async fn build_child_table_info(
             | Some(RefClassificationKind::RangeWrapper)
             | Some(RefClassificationKind::InlineEnum) => {
                 let pg_cast = if c.effective_kind() == Some(RefClassificationKind::RangeWrapper) {
-                    pg_cast_for_type(&c.pg_column_type)
+                    pg_cast_for_type(&c.pg_column_type())
                 } else {
                     None
                 };
                 child_columns.push(ChildColumn {
                     field_name: field_def.rust_field_name.clone(),
                     pg_column_name: field_def.column_name.clone(),
-                    rust_type: c.rust_field_type.clone(),
+                    rust_type: c.rust_field_type().clone(),
                     is_nullable: !c.is_required,
                     dto_rust_type: None,
                     pg_cast,
@@ -281,7 +281,7 @@ async fn build_child_table_info(
                 }
             }
             None => {
-                let t = &c.rust_field_type;
+                let t = &c.rust_field_type();
                 if t.contains("::")
                     || t.starts_with("Vec<")
                     || matches!(
@@ -448,7 +448,7 @@ pub(crate) async fn build_columns_and_children(
                 | Some(RefClassificationKind::InlineEnum)
         ) {
             let pg_cast = if prop.effective_kind() == Some(RefClassificationKind::RangeWrapper) {
-                pg_cast_for_type(&prop.pg_column_type)
+                pg_cast_for_type(&prop.pg_column_type())
             } else {
                 None
             };
@@ -456,7 +456,7 @@ pub(crate) async fn build_columns_and_children(
                 field_name: field_def.rust_field_name.clone(),
                 pg_column_name: field_def.column_name.clone(),
                 dto_field_name: None,
-                rust_type: prop.rust_field_type.clone(),
+                rust_type: prop.rust_field_type().clone(),
                 is_nullable: !prop.is_required,
                 is_entity_ref: false,
                 dto_rust_type: None,
@@ -535,7 +535,7 @@ pub(crate) async fn build_columns_and_children(
                 rust_type: "serde_json::Value".to_string(),
                 is_nullable: !prop.is_required,
                 is_entity_ref: false,
-                dto_rust_type: Some(prop.rust_field_type.clone()),
+                dto_rust_type: Some(prop.rust_field_type().clone()),
                 is_workflow_managed: is_workflow_field,
                 is_array: prop.is_array,
                 pg_cast: None,

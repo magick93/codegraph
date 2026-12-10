@@ -78,10 +78,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: name.into(),
-        pg_column_type: pg_type.into(),
         rust_field_name: name.into(),
-        rust_field_type: "String".into(),
-        sea_orm_type: "Text".into(),
         render_strategy: "direct_column".into(),
         ref_target: None,
         classification: Some("primitive_wrapper".into()),
@@ -93,7 +90,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, "String"),
         stores_key: false,
     }
 }
@@ -119,10 +116,7 @@ fn plain_uuid(name: &str, is_required: bool) -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: name.into(),
-        pg_column_type: "UUID".into(),
         rust_field_name: name.into(),
-        rust_field_type: "Uuid".into(),
-        sea_orm_type: "Uuid".into(),
         render_strategy: "direct_column".into(),
         ref_target: None,
         classification: Some("primitive_wrapper".into()),
@@ -134,7 +128,7 @@ fn plain_uuid(name: &str, is_required: bool) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
         stores_key: false,
     }
 }
@@ -161,14 +155,7 @@ fn entity_ref(name: &str, ref_target: &str, is_array: bool, is_required: bool) -
         minimum: None,
         maximum: None,
         pg_column_name: name.into(),
-        pg_column_type: "UUID".into(),
         rust_field_name: name.into(),
-        rust_field_type: if is_array {
-            "Vec<Uuid>".into()
-        } else {
-            "Uuid".into()
-        },
-        sea_orm_type: "Uuid".into(),
         render_strategy: "entity_reference".into(),
         ref_target: Some(ref_target.into()),
         classification: Some("entity_reference".into()),
@@ -180,7 +167,10 @@ fn entity_ref(name: &str, ref_target: &str, is_array: bool, is_required: bool) -
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "UUID",
+            if is_array { "Vec<Uuid>" } else { "Uuid" },
+        ),
         stores_key: false,
     }
 }
@@ -897,7 +887,7 @@ fn unresolved_required_uuid_emits_valid_uuid_literal() {
 /// A plain TEXT `_id` column with no `$ref`/graph edge and no uuid format.
 fn text_fk(name: &str, is_required: bool) -> PropertyNode {
     PropertyNode {
-        rust_field_type: "String".into(),
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         ..scalar(name, "TEXT", is_required)
     }
 }
@@ -1061,7 +1051,7 @@ fn owner_crud_test_data_is_key_typed_to_the_create_request() {
 fn date_field(name: &str, is_required: bool) -> PropertyNode {
     PropertyNode {
         is_id: false,
-        rust_field_type: "NaiveDate".into(),
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("DATE", "NaiveDate"),
         ..scalar(name, "DATE", is_required)
     }
 }
@@ -1178,7 +1168,8 @@ fn range_and_typed_array_columns_get_shape_correct_literals() {
 
 /// A `scalar` retyped to a specific pg column type (ranges / typed arrays).
 fn with_pg(mut prop: PropertyNode, pg_type: &str) -> PropertyNode {
-    prop.pg_column_type = pg_type.into();
+    let rust = prop.rust_field_type();
+    prop.logical_type = codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, &rust);
     if pg_type.ends_with("[]") {
         prop.is_array = true;
     }
@@ -1206,17 +1197,14 @@ fn codelist(name: &str, ref_target: &str, is_required: bool) -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: name.into(),
-        pg_column_type: "TEXT".into(),
         rust_field_name: name.into(),
-        rust_field_type: "String".into(),
-        sea_orm_type: "Text".into(),
         render_strategy: "direct_column".into(),
         ref_target: Some(ref_target.into()),
         classification: Some("codelist_reference".into()),
         projection: None,
         classification_kind: Some(RefClassificationKind::CodelistReference),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
         ui_override_detail: None,
         ui_override_list_cell: None,
@@ -1230,11 +1218,14 @@ fn codelist(name: &str, ref_target: &str, is_required: bool) -> PropertyNode {
 fn numeric(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
     PropertyNode {
         is_id: false,
-        rust_field_type: if pg_type.starts_with("NUMERIC") {
-            "Decimal".into()
-        } else {
-            "i32".into()
-        },
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            pg_type,
+            if pg_type.starts_with("NUMERIC") {
+                "Decimal"
+            } else {
+                "i32"
+            },
+        ),
         ..scalar(name, pg_type, is_required)
     }
 }
@@ -1243,7 +1234,10 @@ fn numeric(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
 fn timestamp(name: &str, is_required: bool) -> PropertyNode {
     PropertyNode {
         is_id: false,
-        rust_field_type: "DateTime<Utc>".into(),
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+            "TIMESTAMPTZ",
+            "DateTime<Utc>",
+        ),
         ..scalar(name, "TIMESTAMPTZ", is_required)
     }
 }
@@ -2011,10 +2005,7 @@ fn uuid_pk(name: &str) -> PropertyNode {
         minimum: None,
         maximum: None,
         pg_column_name: name.into(),
-        pg_column_type: "UUID".into(),
         rust_field_name: name.into(),
-        rust_field_type: "Uuid".into(),
-        sea_orm_type: "Uuid".into(),
         render_strategy: "scalar".into(),
         ref_target: None,
         classification: Some("scalar".into()),
@@ -2026,7 +2017,7 @@ fn uuid_pk(name: &str) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
         stores_key: false,
     }
 }

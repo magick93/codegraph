@@ -91,7 +91,7 @@ pub fn proto_type_from_expr(
             }
             Ok(ProtoFieldType {
                 proto_type: format!("repeated {}", lowered.proto_type),
-                rust_type: prop.rust_field_type.clone(),
+                rust_type: prop.rust_field_type().clone(),
                 is_import: lowered.is_import,
                 import_path: lowered.import_path,
                 is_message: false,
@@ -188,7 +188,7 @@ fn proto_type_from_kind(
         // PrimitiveWrapper resolves through the frozen Rust string, which the
         // expression path does not carry — callers fall back to the strings.
         RefClassificationKind::PrimitiveWrapper | RefClassificationKind::ArrayWrapper => {
-            proto_type_from_rust_type(&prop.rust_field_type)
+            proto_type_from_rust_type(&prop.rust_field_type())
         }
     }
 }
@@ -201,9 +201,9 @@ fn proto_type_from_field_from_strings(
 ) -> ProtoFieldType {
     let kind = prop.effective_kind();
     match kind {
-        None => proto_type_from_rust_type(&prop.rust_field_type),
+        None => proto_type_from_rust_type(&prop.rust_field_type()),
         Some(RefClassificationKind::PrimitiveWrapper) => {
-            proto_type_from_rust_type(&prop.rust_field_type)
+            proto_type_from_rust_type(&prop.rust_field_type())
         }
         Some(kind) => proto_type_from_kind(&kind, prop, entity_name),
     }
@@ -300,10 +300,7 @@ mod tests {
             minimum: None,
             maximum: None,
             pg_column_name: name.to_string(),
-            pg_column_type: String::new(),
             rust_field_name: name.to_string(),
-            rust_field_type: rust_field_type.to_string(),
-            sea_orm_type: String::new(),
             render_strategy: String::new(),
             ref_target: None,
             classification: None,
@@ -315,7 +312,10 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
-            logical_type: None,
+            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
+                "",
+                rust_field_type,
+            ),
             stores_key: false,
         }
     }

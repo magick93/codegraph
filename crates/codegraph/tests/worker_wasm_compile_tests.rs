@@ -1263,10 +1263,7 @@ fn fixture_text_prop(name: &str, nullable: bool) -> codegraph_core::types::Prope
         minimum: None,
         maximum: None,
         pg_column_name: name.to_string(),
-        pg_column_type: "TEXT".to_string(),
         rust_field_name: name.to_string(),
-        rust_field_type: "String".to_string(),
-        sea_orm_type: "Text".to_string(),
         render_strategy: "direct_column".to_string(),
         ref_target: None,
         classification: Some("primitive_wrapper".to_string()),
@@ -1278,7 +1275,7 @@ fn fixture_text_prop(name: &str, nullable: bool) -> codegraph_core::types::Prope
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
     }
 }
@@ -1307,10 +1304,7 @@ fn fixture_ref_prop(
         minimum: None,
         maximum: None,
         pg_column_name: column.to_string(),
-        pg_column_type: "UUID".to_string(),
         rust_field_name: column.to_string(),
-        rust_field_type: "Uuid".to_string(),
-        sea_orm_type: "Uuid".to_string(),
         render_strategy: "entity_reference".to_string(),
         ref_target: Some(ref_target.to_string()),
         classification: Some("entity_reference".to_string()),
@@ -1322,7 +1316,7 @@ fn fixture_ref_prop(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
         stores_key: false,
     }
 }
@@ -1423,10 +1417,7 @@ fn fixture_vo_array_prop(name: &str, ref_target: &str) -> codegraph_core::types:
         maximum: None,
         pg_column_name: name.to_string(),
         // A child-table feature has no column type of its own.
-        pg_column_type: String::new(),
         rust_field_name: name.to_string(),
-        rust_field_type: ref_target.to_string(),
-        sea_orm_type: String::new(),
         render_strategy: "child_table".to_string(),
         ref_target: Some(ref_target.to_string()),
         classification: Some("value_object".to_string()),
@@ -1438,7 +1429,7 @@ fn fixture_vo_array_prop(name: &str, ref_target: &str) -> codegraph_core::types:
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: None,
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("", ref_target),
         stores_key: false,
     }
 }

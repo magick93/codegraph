@@ -186,7 +186,7 @@ impl DomainGenerator for ConditionValidationsGenerator {
             // so `Enum -> Variant` lowers to `{Enum}::Variant`.
             let mut enum_types: HashSet<String> = HashSet::new();
             for p in &props {
-                let (numeric, integer) = numeric_class(&p.prop_type, &p.rust_field_type);
+                let (numeric, integer) = numeric_class(&p.prop_type, &p.rust_field_type());
                 if p.is_array {
                     collection_fields.insert(p.rust_field_name.clone());
                 }

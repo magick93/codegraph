@@ -238,7 +238,7 @@ fn command_conversion_expr(
         | Some(RefClassificationKind::CompositeWrapper) => ".into()".to_string(),
         _ => {
             // PrimitiveWrapper — check rust type
-            match prop.rust_field_type.as_str() {
+            match prop.rust_field_type().as_str() {
                 "uuid::Uuid" | "Uuid" => {
                     if is_optional {
                         ".map(|s| uuid::Uuid::parse_str(&s).unwrap_or_default())".to_string()
@@ -292,7 +292,7 @@ fn response_conversion_expr(
         Some(RefClassificationKind::ValueObject)
         | Some(RefClassificationKind::MediaWrapper)
         | Some(RefClassificationKind::CompositeWrapper) => ".into()".to_string(),
-        _ => match prop.rust_field_type.as_str() {
+        _ => match prop.rust_field_type().as_str() {
             "uuid::Uuid" | "Uuid" => ".to_string()".to_string(),
             "rust_decimal::Decimal" | "Decimal" => ".to_string()".to_string(),
             "chrono::NaiveDate" | "NaiveDate" | "chrono::DateTime<chrono::Utc>" => {

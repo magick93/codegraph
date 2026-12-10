@@ -918,7 +918,7 @@ impl ValidationPass {
                          bypassable via scaffold CRUD; bind the field to a codelist \
                          or adopt typed lifecycles (pherolang #114)",
                         workflow.status_field,
-                        status.rust_field_type,
+                        status.rust_field_type(),
                         workflow.states.len(),
                     ),
                 });
