@@ -15,12 +15,14 @@
 //! pins that against every fixture corpus.
 
 pub mod postgres;
+pub mod property;
 pub mod rust;
 pub mod sea_orm;
 
 pub use codegraph_naming::NameTokens;
 pub use codegraph_type_contracts::{TypeExpr, TypeExprError};
 pub use postgres::Postgres;
+pub use property::PropertySpelling;
 pub use rust::Rust;
 pub use sea_orm::SeaOrm;
 
