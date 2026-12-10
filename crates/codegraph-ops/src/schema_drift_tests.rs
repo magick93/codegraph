@@ -353,3 +353,44 @@ fn report_renders_every_issue() {
     assert!(text.contains("hand-written migration: ALTER TABLE a.b DROP COLUMN y;"));
     assert!(text.contains("FK missing: a.b fk_b_c"));
 }
+
+#[test]
+fn the_first_create_table_block_is_the_declaration() {
+    let block = |table: &str, body: &str, source: &str| DeclaredTable {
+        schema: "common".into(),
+        table: table.into(),
+        body: body.into(),
+        source: source.into(),
+    };
+    let blocks = vec![
+        // A code list's own file creates the table first…
+        (
+            block(
+                "gender_code_list",
+                "id UUID, code TEXT",
+                "000010_codelist.sql",
+            ),
+            false,
+        ),
+        // …a platform table no generated file declares…
+        (block("workflow", "id UUID", "0004_platform.sql"), false),
+        // …and the generated table file's later block is a no-op.
+        (
+            block("gender_code_list", "id UUID", "000531_gender.sql"),
+            true,
+        ),
+        (block("person", "id UUID", "000546_person.sql"), true),
+    ];
+    let out = effective_declarations(blocks);
+    let got: Vec<(&str, &str)> = out
+        .iter()
+        .map(|t| (t.table.as_str(), t.source.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("gender_code_list", "000010_codelist.sql"),
+            ("person", "000546_person.sql"),
+        ]
+    );
+}

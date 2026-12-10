@@ -565,6 +565,33 @@ pub fn parse_create_tables(content: &str, source: &str) -> Vec<DeclaredTable> {
     out
 }
 
+/// The declaration to evolve and drift-check each table against, from every
+/// `CREATE TABLE` block of the phase-1 files in apply order, each flagged
+/// with whether its file is a generated table file.
+///
+/// A table can be created by more than one file (a code list's
+/// `*_codelist.sql` and its generated table file both `CREATE TABLE IF NOT
+/// EXISTS` it). On a fresh build the FIRST block creates the table and the
+/// later ones are no-ops, so the first block IS the declared shape. Only
+/// tables with at least one generated block are returned: hand-maintained
+/// platform tables evolve themselves with explicit `ALTER` statements.
+pub fn effective_declarations(blocks: Vec<(DeclaredTable, bool)>) -> Vec<DeclaredTable> {
+    let generated: BTreeSet<(String, String)> = blocks
+        .iter()
+        .filter(|(_, g)| *g)
+        .map(|(t, _)| (t.schema.clone(), t.table.clone()))
+        .collect();
+    let mut seen = BTreeSet::new();
+    blocks
+        .into_iter()
+        .map(|(t, _)| t)
+        .filter(|t| {
+            let key = (t.schema.clone(), t.table.clone());
+            generated.contains(&key) && seen.insert(key)
+        })
+        .collect()
+}
+
 /// `(schema, table, column)` of every `ALTER TABLE <t> ADD COLUMN [IF NOT
 /// EXISTS] <c>` anywhere in `content` (including inside `DO` blocks). These
 /// columns are declared by a later statement rather than the `CREATE TABLE`

@@ -56,8 +56,10 @@ struct MigrationPhases {
     tables: Vec<PathBuf>,
     /// Phase 2: FK constraint lines, in file order.
     fk_lines: Vec<String>,
-    /// Phase 1b / 5: the `CREATE TABLE` blocks of the generated table files
-    /// (those carrying [`GENERATED_TABLE_MARKER`]), evolved and drift-checked.
+    /// Phase 1b / 5: the tables a generated table file (one carrying
+    /// [`GENERATED_TABLE_MARKER`]) declares, each with the FIRST `CREATE
+    /// TABLE` block of the set in apply order — the one a fresh build runs
+    /// (see [`schema_drift::effective_declarations`]).
     declared_tables: Vec<DeclaredTable>,
     /// `(schema, table, column)` added by `ADD COLUMN` statements anywhere in
     /// the set — declared outside a `CREATE TABLE` body, so never stale.
@@ -203,15 +205,14 @@ fn migration_phases(dir: &Path) -> OpsResult<MigrationPhases> {
         match classify_file(&name) {
             FileKind::Skip => ignored.push(path.clone()),
             FileKind::Tables => {
-                if content
+                let generated = content
                     .lines()
-                    .any(|l| l.starts_with(GENERATED_TABLE_MARKER))
-                {
-                    declared_tables.extend(schema_drift::parse_create_tables(
-                        &phase1_content(&content),
-                        &name,
-                    ));
-                }
+                    .any(|l| l.starts_with(GENERATED_TABLE_MARKER));
+                declared_tables.extend(
+                    schema_drift::parse_create_tables(&phase1_content(&content), &name)
+                        .into_iter()
+                        .map(|t| (t, generated)),
+                );
                 tables.push(path.clone());
             }
             FileKind::Aux => aux.push(path.clone()),
@@ -226,7 +227,7 @@ fn migration_phases(dir: &Path) -> OpsResult<MigrationPhases> {
         schemas,
         tables,
         fk_lines,
-        declared_tables,
+        declared_tables: schema_drift::effective_declarations(declared_tables),
         added_columns,
         aux,
         rls_triggers,
