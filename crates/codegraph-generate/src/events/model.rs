@@ -1159,10 +1159,8 @@ mod tests {
             schema_type: "object".to_string(),
             classification: "entity".to_string(),
             domain: Some(domain.to_string()),
-            rel_path: format!("{domain}/json/{title}.json"),
-            pg_type: "UUID".to_string(),
-            rust_type: format!("{}Root", table), // unused by the model
-            sea_orm_type: "Entity".to_string(),
+            rel_path: format!("{domain}/json/{title}.json"), // unused by the model
+
             name: title.strip_suffix("Type").unwrap_or(title).to_string(),
             table_name: Some(table.to_string()),
             api_path_segment: String::new(),

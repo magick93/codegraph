@@ -44,9 +44,6 @@ pub struct SchemaNode {
     #[serde(default)]
     pub namespace: Option<String>,
     pub rel_path: String,
-    pub pg_type: String,
-    pub rust_type: String,
-    pub sea_orm_type: String,
     /// The type's own name, PascalCase, the configured type suffix
     /// stripped (issue #1010, M3c). Targets realise their names from it.
     /// Payloads written before M3c carry it as `rust_type_name`.
@@ -189,9 +186,6 @@ mod tests {
             domain: Some("recruiting".into()),
             namespace: None,
             rel_path: "recruiting/candidate_type.json".into(),
-            pg_type: "JSONB".into(),
-            rust_type: "candidate::Model".into(),
-            sea_orm_type: "candidate".into(),
             name: "CandidateType".into(),
             table_name: Some("candidate".into()),
             api_path_segment: "candidates".into(),
@@ -220,9 +214,6 @@ mod tests {
             domain: None,
             namespace: None,
             rel_path: "common/some_type.json".into(),
-            pg_type: String::new(),
-            rust_type: String::new(),
-            sea_orm_type: String::new(),
             name: String::new(),
             table_name: Some(String::new()),
             api_path_segment: String::new(),
