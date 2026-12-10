@@ -410,6 +410,13 @@ pub(super) fn attribute_property(
     // legacy strings on the node stay populated either way.
     let type_expr = TypeExpr::from_frozen(&kind, ref_target.as_deref(), &rust_type);
 
+    let logical_type = element_type.map(|element| {
+        if is_array {
+            TypeExpr::List(Box::new(element))
+        } else {
+            element
+        }
+    });
     Some(PropertyNode {
         name: attribute.name.clone(),
         prop_type,
@@ -442,12 +449,6 @@ pub(super) fn attribute_property(
         ui_override_inline: None,
         collection: Default::default(),
         type_expr,
-        logical_type: element_type.map(|element| {
-            if is_array {
-                TypeExpr::List(Box::new(element))
-            } else {
-                element
-            }
-        }),
+        logical_type,
     })
 }
