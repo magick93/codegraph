@@ -1330,7 +1330,7 @@ fn make_test_property(name: &str, rust_type: &str) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", rust_type),
+        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("", rust_type),
         stores_key: false,
     }
 }

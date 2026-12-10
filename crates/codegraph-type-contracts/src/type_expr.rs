@@ -444,6 +444,12 @@ impl TypeExpr {
                 args: vec![],
             });
         }
+        // A bare `NUMERIC` is the default decimal.
+        let pg = if pg.trim().eq_ignore_ascii_case("NUMERIC") {
+            "NUMERIC(19,4)"
+        } else {
+            pg
+        };
         let pg_type = PgType::from_pg_str(pg)?;
         if pg_type == PgType::Jsonb && rust != "serde_json::Value" && !rust.is_empty() {
             return Some(TypeExpr::Ref {
@@ -726,7 +732,8 @@ fn rust_scalar_pg(rust: &str) -> Option<&'static str> {
         "Uuid" | "uuid::Uuid" => "UUID",
         "NaiveDate" | "chrono::NaiveDate" => "DATE",
         "DateTime<Utc>" | "chrono::DateTime<chrono::Utc>" => "TIMESTAMPTZ",
-        "Decimal" | "rust_decimal::Decimal" => "NUMERIC",
+        "Decimal" | "rust_decimal::Decimal" => "NUMERIC(19,4)",
+        "serde_json::Value" => "JSONB",
         _ => return None,
     })
 }

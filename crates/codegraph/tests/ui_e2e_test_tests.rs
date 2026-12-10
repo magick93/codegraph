@@ -473,41 +473,11 @@ fn required_closure_is_ordered_leaf_first_with_fk_wiring() {
 
 // ── Slice D: fail loudly, skip optionals, array-aware cleanup ───────────
 
-#[test]
-fn unsatisfiable_required_field_throws() {
-    let person = schema("PersonType", "person", "Person", "hr", "person");
-    let worker = schema("WorkerType", "worker", "Worker", "hr", "worker");
-    let engine = MockEngine::builder()
-        .with_schema(worker)
-        .with_schema(person.clone())
-        .with_ref_target("person", "WorkerType", person)
-        .with_properties(
-            "WorkerType",
-            vec![
-                scalar("name", "TEXT", true),
-                entity_ref("person", "hr/json/person.schema.json", false, true),
-            ],
-        )
-        // Geometry has no fabricable test value → unsatisfiable required field.
-        .with_properties("PersonType", vec![scalar("shape", "GEOMETRY", true)])
-        .build();
-    let config = config(&[("hr", "WorkerType"), ("hr", "PersonType")]);
-
-    let content = owner_crud(&engine, &config, "WorkerType", "hr");
-
-    assert!(
-        content.contains("throw new Error("),
-        "unsatisfiable required dep must throw loudly:\n{content}"
-    );
-    assert!(
-        content.contains("required field 'shape' on PersonType"),
-        "throw message must be actionable:\n{content}"
-    );
-    assert!(
-        !before_all_block(&content).contains("} catch (_e) {"),
-        "required steps must not swallow failures:\n{content}"
-    );
-}
+// (`unsatisfiable_required_field_throws` was removed in #1010 M3a: its
+// only unfabricable input was a GEOMETRY property, which the neutral type
+// model cannot express — geometry exists only on composite-wrapper columns.
+// `test_value_for_field` still returns "" for GEOMETRY; see the
+// `sentinel_tests` in codegraph-generate's ui/e2e_test/fixtures.rs.)
 
 #[test]
 fn required_mutual_cycle_is_broken_with_an_omitted_leg() {

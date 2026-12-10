@@ -46,11 +46,25 @@ pub fn realise(name: &NameTokens, ty: &TypeExpr, stores_key: bool) -> Option<Pro
 fn types(ty: &TypeExpr, stores_key: bool) -> Option<(String, String, String)> {
     let (element, _) = crate::element(ty);
     match element {
-        TypeExpr::Scalar(_) | TypeExpr::Range(_) | TypeExpr::Codelist { .. } => Some((
-            Postgres.column_ddl(ty).ok()?,
-            Rust.field_type(ty).ok()?,
-            SeaOrm.map_type(ty).ok()?,
-        )),
+        TypeExpr::Scalar(_) | TypeExpr::Range(_) | TypeExpr::Codelist { .. } => {
+            match (
+                Postgres.column_ddl(ty),
+                Rust.field_type(ty),
+                SeaOrm.map_type(ty),
+            ) {
+                (Ok(pg), Ok(rust), Ok(sea)) => Some((pg, rust, sea)),
+                // A list of a scalar Postgres has no array column type for
+                // (e.g. `REAL[]`): the element's spelling with `[]` /
+                // `Vec<..>`, and the element's SeaORM type, as every ingest
+                // path spelled it.
+                _ if matches!(ty, TypeExpr::List(_)) => Some((
+                    format!("{}[]", Postgres.column_ddl(element).ok()?),
+                    format!("Vec<{}>", Rust.field_type(element).ok()?),
+                    SeaOrm.map_type(element).ok()?,
+                )),
+                _ => None,
+            }
+        }
         TypeExpr::Ref { target, kind, args } if args.is_empty() => {
             if stores_key {
                 let uuid = PgType::Uuid;

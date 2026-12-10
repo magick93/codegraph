@@ -174,3 +174,19 @@ fn structured_wrappers_are_json_documents_and_records_are_not_realised() {
     );
     assert!(realise(&name, &TypeExpr::Record { fields: vec![] }, false).is_none());
 }
+
+#[test]
+fn a_list_without_an_array_column_type_keeps_the_element_spelling() {
+    use codegraph_targets::property::realise;
+
+    let readings = list(TypeExpr::Scalar(ScalarType::Float { bits: 32 }));
+    let s = realise(&NameTokens::from_identifier("readings"), &readings, false).unwrap();
+    assert_eq!(
+        (
+            s.pg_column_type.as_str(),
+            s.rust_field_type.as_str(),
+            s.sea_orm_type.as_str()
+        ),
+        ("REAL[]", "Vec<f32>", "Float")
+    );
+}

@@ -117,9 +117,23 @@ fn property(name: &str, rust_type: &str) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
-        logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", rust_type),
+        logical_type: scalar_type(rust_type),
         stores_key: false,
     }
+}
+
+/// The neutral type a Rust scalar spelling names (`Option<..>` and spacing
+/// ignored); anything else is plain text, as the JSON path stores it.
+fn scalar_type(rust_type: &str) -> Option<codegraph_type_contracts::TypeExpr> {
+    use codegraph_type_contracts::TypeExpr;
+    let bare: String = rust_type.chars().filter(|c| !c.is_whitespace()).collect();
+    let bare = bare
+        .strip_prefix("Option<")
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(&bare);
+    TypeExpr::from_legacy_spelling("", bare)
+        .filter(|t| !matches!(t, TypeExpr::Ref { .. }))
+        .or_else(|| TypeExpr::from_legacy_spelling("TEXT", "String"))
 }
 
 async fn ingest_customer_schema(db: &MockEngine) {
