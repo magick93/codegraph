@@ -126,10 +126,8 @@ mod tests {
     fn with_rust_type(mut p: PropertyNode, rust_type: &str) -> PropertyNode {
         let pg = match rust_type {
             "Uuid" | "Option<Uuid>" => "UUID",
-            "NaiveDateTime" => "TIMESTAMP",
             "DateTime<Utc>" => "TIMESTAMPTZ",
             "NaiveDate" => "DATE",
-            "chrono::NaiveTime" => "TIME",
             other => panic!("no neutral type for {other}"),
         };
         if rust_type.starts_with("Option<") {
@@ -276,12 +274,9 @@ mod tests {
 
     #[test]
     fn rust_date_time_types_map_to_datetime() {
-        for rust_type in [
-            "NaiveDateTime",
-            "DateTime<Utc>",
-            "NaiveDate",
-            "chrono::NaiveTime",
-        ] {
+        // Only the temporal types the neutral model can hold; control_core's
+        // own tests cover the other Rust spellings it recognises.
+        for rust_type in ["DateTime<Utc>", "NaiveDate"] {
             let inf = infer_control(&with_rust_type(prop("window", "string"), rust_type));
             assert_eq!(
                 inf.input,

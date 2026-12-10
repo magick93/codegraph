@@ -625,7 +625,8 @@ postgres_schema = "grants"
             classification_kind: Some(RefClassificationKind::PrimitiveWrapper),
             type_expr: None,
             logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
-                "NUMERIC", "f64",
+                "DOUBLE PRECISION",
+                "f64",
             ),
             stores_key: false,
             ui_override_detail: None,

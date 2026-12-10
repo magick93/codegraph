@@ -428,6 +428,16 @@ impl TypeExpr {
             .and_then(|r| r.strip_suffix('>'))
             .unwrap_or(rust);
         if pg.trim().is_empty() {
+            // A bare Rust scalar spelling (test literals often give only
+            // the Rust type) names a scalar, not a reference.
+            if let Some(scalar_pg) = rust_scalar_pg(target) {
+                let pg = if target.len() == rust.len() {
+                    scalar_pg.to_string()
+                } else {
+                    format!("{scalar_pg}[]")
+                };
+                return Self::from_legacy_spelling(&pg, rust);
+            }
             return (!target.is_empty()).then(|| TypeExpr::Ref {
                 target: target.to_string(),
                 kind: None,
@@ -700,4 +710,23 @@ impl TypeExpr {
             other => pg_inverse(other).map(TypeExpr::Scalar),
         }
     }
+}
+
+/// The Postgres spelling of a bare Rust scalar type, for
+/// [`TypeExpr::from_legacy_spelling`].
+fn rust_scalar_pg(rust: &str) -> Option<&'static str> {
+    Some(match rust {
+        "String" => "TEXT",
+        "i16" => "SMALLINT",
+        "i32" => "INTEGER",
+        "i64" => "BIGINT",
+        "f32" => "REAL",
+        "f64" => "DOUBLE PRECISION",
+        "bool" => "BOOLEAN",
+        "Uuid" | "uuid::Uuid" => "UUID",
+        "NaiveDate" | "chrono::NaiveDate" => "DATE",
+        "DateTime<Utc>" | "chrono::DateTime<chrono::Utc>" => "TIMESTAMPTZ",
+        "Decimal" | "rust_decimal::Decimal" => "NUMERIC",
+        _ => return None,
+    })
 }
