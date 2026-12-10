@@ -22,7 +22,7 @@ pub use codegraph_naming::NameTokens;
 pub use codegraph_type_contracts::{TypeExpr, TypeExprError};
 pub use postgres::Postgres;
 pub use rust::Rust;
-pub use sea_orm::{ArraySpelling, SeaOrm};
+pub use sea_orm::SeaOrm;
 
 /// What a realised name identifies. Targets case and escape each kind
 /// differently.
@@ -85,33 +85,31 @@ pub fn is_stored_foreign_key(ty: &TypeExpr) -> bool {
 
 /// The stored-spelling conventions of one ingest path.
 ///
-/// The three ingest paths have always disagreed on two spellings that the
-/// generators then reconcile at generation time. A realisation reproduces
-/// the stored spelling of whichever path produced the data, until generated
-/// output is allowed to change and the paths converge.
+/// The ingest paths still disagree on one stored spelling: `.mox` stores a
+/// single entity reference under an `_id`-suffixed column and field, which
+/// its service-op guards resolve against, while JSON Schema and rosetta
+/// store the bare name and the generators add the suffix at generation
+/// time. A realisation reproduces the spelling of whichever path produced
+/// the data. (The scalar-array SeaORM spelling, the other historical
+/// divergence, converged in M2.1 without any change to generated output.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Conventions {
-    /// How a scalar-array column's SeaORM type is spelled.
-    pub arrays: sea_orm::ArraySpelling,
     /// Whether a stored foreign key's column and field carry the `_id`
     /// suffix.
     pub foreign_key_id_suffix: bool,
 }
 
 impl Conventions {
-    /// JSON Schema ingest: array SeaORM spelling, bare reference names.
+    /// JSON Schema ingest: bare reference names.
     pub const JSON_SCHEMA: Self = Self {
-        arrays: sea_orm::ArraySpelling::Array,
         foreign_key_id_suffix: false,
     };
-    /// `.mox` ingest: element SeaORM spelling, `_id`-suffixed foreign keys.
+    /// `.mox` ingest: `_id`-suffixed foreign keys.
     pub const MOX: Self = Self {
-        arrays: sea_orm::ArraySpelling::Element,
         foreign_key_id_suffix: true,
     };
-    /// Rosetta ingest: element SeaORM spelling, bare reference names.
+    /// Rosetta ingest: bare reference names.
     pub const ROSETTA: Self = Self {
-        arrays: sea_orm::ArraySpelling::Element,
         foreign_key_id_suffix: false,
     };
 }

@@ -2,7 +2,7 @@
 //! is `codegraph/tests/neutral_parity_tests.rs`.
 
 use codegraph_targets::{
-    ArraySpelling, Conventions, NameKind, NameTokens, Postgres, Rust, SeaOrm, TargetRealization,
+    Conventions, NameKind, NameTokens, Postgres, Rust, SeaOrm, TargetRealization,
 };
 use codegraph_type_contracts::{RefClassificationKind, ScalarType, TypeExpr};
 
@@ -31,28 +31,20 @@ fn scalars_realise_per_target() {
     let int = TypeExpr::Scalar(ScalarType::Int { bits: 32 });
     assert_eq!(Postgres.column_ddl(&int).unwrap(), "INTEGER");
     assert_eq!(Rust.field_type(&int).unwrap(), "i32");
-    assert_eq!(SeaOrm::default().map_type(&int).unwrap(), "Integer");
+    assert_eq!(SeaOrm.map_type(&int).unwrap(), "Integer");
     assert_eq!(Postgres.id(), "postgres");
     assert_eq!(Rust.id(), "rust");
-    assert_eq!(SeaOrm::default().id(), "sea_orm");
+    assert_eq!(SeaOrm.id(), "sea_orm");
 }
 
 #[test]
-fn scalar_arrays_follow_the_array_spelling_convention() {
+fn scalar_arrays_realise_as_array_columns() {
     let texts = list(TEXT);
     assert_eq!(Postgres.column_ddl(&texts).unwrap(), "TEXT[]");
     assert_eq!(Rust.field_type(&texts).unwrap(), "Vec<String>");
     assert_eq!(
-        SeaOrm::with_arrays(ArraySpelling::Array)
-            .map_type(&texts)
-            .unwrap(),
+        SeaOrm.map_type(&texts).unwrap(),
         "Array(RcColumnType::Text)"
-    );
-    assert_eq!(
-        SeaOrm::with_arrays(ArraySpelling::Element)
-            .map_type(&texts)
-            .unwrap(),
-        "Text"
     );
 }
 
@@ -61,7 +53,7 @@ fn codelists_and_their_collections_keep_the_element_spelling() {
     for ty in [codelist("Color"), list(codelist("Color"))] {
         assert_eq!(Postgres.column_ddl(&ty).unwrap(), "TEXT");
         assert_eq!(Rust.field_type(&ty).unwrap(), "String");
-        assert_eq!(SeaOrm::default().map_type(&ty).unwrap(), "Text");
+        assert_eq!(SeaOrm.map_type(&ty).unwrap(), "Text");
     }
 }
 

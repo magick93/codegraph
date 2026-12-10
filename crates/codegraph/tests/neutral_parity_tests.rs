@@ -14,6 +14,12 @@
 //! also covers names: property column and field names, and schema table
 //! and type names.
 //!
+//! Since M2.1 ingest itself writes the realised spellings (see
+//! `ingest::realise`), so for properties this gate now pins the wiring: a
+//! property that reaches the graph carries the realised spellings. The
+//! proof that realising changed nothing is the byte-identical output gates
+//! (snapshots, goldens, canaries and the review tree).
+//!
 //! Parity rules:
 //! - scalar, range and codelist properties: exact string parity for the
 //!   Postgres column type, the Rust field type and the SeaORM type;
@@ -129,19 +135,17 @@ fn element(logical: &TypeExpr) -> (&TypeExpr, bool) {
 
 /// The legacy (pg, rust, sea) strings a scalar/range/codelist property must
 /// carry, realised from the neutral type alone (M2.0 realisations).
-fn expected_strings(logical: &TypeExpr, source: Source) -> Option<(String, String, String)> {
+fn expected_strings(logical: &TypeExpr) -> Option<(String, String, String)> {
     if !matches!(
         element(logical).0,
         TypeExpr::Scalar(_) | TypeExpr::Range(_) | TypeExpr::Codelist { .. }
     ) {
         return None;
     }
-    // The SeaORM spelling of scalar arrays diverges by ingest path today.
-    let sea = SeaOrm::with_arrays(source.conventions().arrays);
     Some((
         Postgres.column_ddl(logical).ok()?,
         Rust.field_type(logical).ok()?,
-        sea.map_type(logical).ok()?,
+        SeaOrm.map_type(logical).ok()?,
     ))
 }
 
@@ -211,7 +215,7 @@ impl Tally {
             }
             return;
         }
-        let Some((pg, rust, sea)) = expected_strings(logical, source) else {
+        let Some((pg, rust, sea)) = expected_strings(logical) else {
             self.mismatches
                 .push(format!("{at}: cannot lower {logical:?}"));
             return;
