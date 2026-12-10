@@ -106,7 +106,7 @@ pub fn persistence_view<'a>(
 fn table_view(entity: &PersistenceEntity, diagnostics: &mut Vec<String>) -> ViewTable {
     let ns = entity.schema_name.as_str();
     let title = entity.title.as_str();
-    let entity_id = view_id("entity", &[ns, title]);
+    let entity_id = view_id("entity", &[title]);
     let column_id = |column: &str| view_id("column", &[ns, title, column]);
 
     // The table name's words; a table name the Postgres realisation does
@@ -133,11 +133,11 @@ fn table_view(entity: &PersistenceEntity, diagnostics: &mut Vec<String>) -> View
         }
         columns.push(ViewColumn {
             id,
-            property: view_id("property", &[ns, title, &column.field_name]),
+            property: view_id("property", &[title, &column.field_name]),
             name: ViewName::from_identifier(&column.column_name),
             ty,
             nullable: column.is_nullable,
-            role: column_role(&column.role, ns),
+            role: column_role(&column.role),
         });
     }
 
@@ -175,7 +175,7 @@ fn column_type(column: &PersistenceColumn) -> Option<ViewType> {
     }
 }
 
-fn column_role(role: &PersistenceColumnRole, ns: &str) -> ColumnRole {
+fn column_role(role: &PersistenceColumnRole) -> ColumnRole {
     match role {
         PersistenceColumnRole::Data => ColumnRole::Data,
         PersistenceColumnRole::PrimaryKey => ColumnRole::PrimaryKey,
@@ -199,7 +199,7 @@ fn column_role(role: &PersistenceColumnRole, ns: &str) -> ColumnRole {
             .into(),
         },
         PersistenceColumnRole::ForeignKey { ref_entity } => ColumnRole::ForeignKey {
-            references: (!ref_entity.is_empty()).then(|| view_id("entity", &[ns, ref_entity])),
+            references: (!ref_entity.is_empty()).then(|| view_id("entity", &[ref_entity])),
         },
     }
 }
@@ -226,7 +226,10 @@ fn relation_view(
         view_id("entity", &[&relation.related_entity])
     };
     ViewRelation {
-        id: view_id("relation", &[&entity_id["entity:".len()..], &relation.name]),
+        id: view_id(
+            "relation",
+            &[&entity.schema_name, &entity.title, &relation.name],
+        ),
         name: ViewName::from_identifier(&relation.name),
         kind: match relation.relation_type.as_str() {
             "has_one" => "oneToOne",
