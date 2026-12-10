@@ -768,6 +768,7 @@ async fn ingest_properties_from_schema(
                 .get(schema_title)
                 .map(|s| s.as_str())
                 .unwrap_or(base_uri);
+            let prop = super::realise::realised(prop, codegraph_targets::Conventions::JSON_SCHEMA);
             db.ingest_property(schema_title, schema_uri, &prop)
                 .await
                 .map_err(Error::Graph)?;
