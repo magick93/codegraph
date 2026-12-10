@@ -3,6 +3,7 @@ pub mod error;
 pub mod mock;
 pub mod traits;
 pub mod types;
+pub mod views;
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_fixtures;
