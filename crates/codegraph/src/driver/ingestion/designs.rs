@@ -6,7 +6,7 @@
 
 use codegraph_backend::Backend;
 
-use crate::driver::sources::ModelSources;
+use crate::driver::args::SourceArgs;
 use crate::error::Result;
 
 /// The interaction/design/event/deployment/API-model/chart/OpenAPI ingest
@@ -15,7 +15,7 @@ use crate::error::Result;
 pub(in crate::driver) async fn run_design_ingest_passes(
     be: &Backend,
     domain_config: &codegraph_config::config::DomainConfig,
-    sources: &ModelSources<'_>,
+    sources: &SourceArgs<'_>,
 ) -> Result<()> {
     // Pass 1a′: standalone actor policies (issue #236). Runs before the
     // IFML pass so the flows' own policy imports meet the standalone

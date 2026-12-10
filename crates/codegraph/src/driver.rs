@@ -9,10 +9,9 @@
 //!
 //! | Module | Owns |
 //! |---|---|
-//! | `args` / `outcome` | the public argument and result types |
+//! | `args` / `outcome` | the public argument and result types (`RunArgs` is grouped by stage: `SourceArgs`, `GenerationArgs`, `ExecutionArgs` — issue #885) |
 //! | `config_files` | loading `domains.toml`, `classifier.toml` and the sibling config files |
-//! | `sources` | the model-source inputs a run ingests |
-//! | `graph_cache` | the persisted-graph cache (inputs hash, reuse, persistence) |
+//! //! | `graph_cache` | the persisted-graph cache (inputs hash, reuse, persistence) |
 //! | `profile` | `BuildPlan` + `ProjectConfig` resolution, the dependency-pin chain |
 //! | `ingestion` | the ingest passes per plane (models, designs, IFML, classification) |
 //! | `generation` | template engine, ux-rules, component mappings, generation inputs |
@@ -29,11 +28,13 @@ mod ingestion;
 mod outcome;
 mod post_generation;
 mod profile;
-mod sources;
 mod validation;
 mod workflows;
 
-pub use args::{IfmlGenerateArgs, RunArgs, run_args_field_names};
+pub use args::{
+    ExecutionArgs, GenerationArgs, IfmlGenerateArgs, RunArgs, RunArgsField, SourceArgs,
+    run_args_fields,
+};
 pub use diagnostics::{mox_primary_notice, rosetta_primary_notice, schemas_deprecation_notice};
 pub use outcome::{ClassifyFormat, RunOutcome};
 pub use post_generation::check_generated_output;

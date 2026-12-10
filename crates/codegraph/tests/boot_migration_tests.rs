@@ -472,31 +472,18 @@ async fn prepared_app() -> Result<&'static PreparedApp, String> {
             let output = project.join("generated");
             let mox_files = vec![project.join("model/common.mox")];
             codegraph::driver::run(codegraph::driver::RunArgs {
-                integration_manifests: &[],
-                schemas: None,
-                classifier: None,
                 config_path: &project.join("domains.toml"),
                 output: &output,
-                extension_points_path: None,
-                profile_name: "default",
-                variant: None,
-                profiles_config_path: Some(project.join("profiles.toml")),
-                no_post_gen: true,
-                template_dir: &[],
-                ifml_files: &[],
-                openapi_files: &[],
-                mox_files: &mox_files,
-                rosetta_files: &[],
-                ddd_files: &[],
-                evt_files: &[],
-                deploy_files: &[],
-                actor_files: &[],
-                ifml_framework: &[],
-                ifml_components: None,
-                ifml_design_system: None,
-                codegraph_rev: None,
-                check: false,
-                ux_rules: None,
+                sources: codegraph::driver::SourceArgs {
+                    mox_files: &mox_files,
+                    ..Default::default()
+                },
+                generation: codegraph::driver::GenerationArgs::default(),
+                execution: codegraph::driver::ExecutionArgs {
+                    profiles_config_path: Some(project.join("profiles.toml")),
+                    no_post_gen: true,
+                    ..Default::default()
+                },
             })
             .await
             .map_err(|e| format!("generate app: {e}"))?;
@@ -565,31 +552,18 @@ async fn assert_cli_variant_compiles(root: &Path, logs: &Path) -> Result<(), Str
     let output = project.join("generated");
     let mox_files = vec![project.join("model/common.mox")];
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &project.join("domains.toml"),
         output: &output,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(project.join("profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(project.join("profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .map_err(|e| format!("generate CLI app: {e}"))?;

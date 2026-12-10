@@ -153,31 +153,21 @@ fn prepare_runtime(root: &Path, preview: bool, runtime: &str) {
 async fn run(root: &Path) -> Result<PathBuf, String> {
     let output = root.join("out");
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &root.join("domains.toml"),
         output: &output,
-        extension_points_path: None,
-        profile_name: "edge",
-        variant: None,
-        profiles_config_path: Some(root.join("profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[root.join("support.mox")],
-        rosetta_files: &[],
-        ddd_files: &[root.join("support.ddd")],
-        evt_files: &[],
-        actor_files: &[],
-        deploy_files: &[root.join("support.deploy")],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        ux_rules: None,
-        codegraph_rev: None,
-        check: false,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &[root.join("support.mox")],
+            ddd_files: &[root.join("support.ddd")],
+            deploy_files: &[root.join("support.deploy")],
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: "edge",
+            profiles_config_path: Some(root.join("profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .map(|_| output)

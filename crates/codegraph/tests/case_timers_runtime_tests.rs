@@ -206,31 +206,19 @@ fn stage(root: &Path) {
 async fn run_driver(root: &Path) {
     let output = root.join("out");
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &root.join("domains.toml"),
         output: &output,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(root.join("profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[root.join("support.mox")],
-        actor_files: &[],
-        rosetta_files: &[],
-        ddd_files: &[root.join("support.ddd")],
-        evt_files: &[],
-        deploy_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        ux_rules: None,
-        codegraph_rev: None,
-        check: false,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &[root.join("support.mox")],
+            ddd_files: &[root.join("support.ddd")],
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(root.join("profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("the support fixture generates");

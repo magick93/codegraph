@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use codegraph_backend::Backend;
 
 use super::PassLog;
-use crate::driver::sources::ModelSources;
+use crate::driver::args::SourceArgs;
 use crate::error::Result;
 
 /// Ingest the domain-plane model sources. `run` reports each pass; the
@@ -22,7 +22,7 @@ pub(in crate::driver) async fn ingest_models(
     domain_config: &codegraph_config::config::DomainConfig,
     classifier_config: &codegraph_classifier::config::ClassifierConfig,
     ui_overrides: &codegraph_config::UiOverrideConfig,
-    sources: &ModelSources<'_>,
+    sources: &SourceArgs<'_>,
     log: PassLog,
 ) -> Result<()> {
     // Pass 1: Ingest pherolang .mox domain sources FIRST (mox-first, issue

@@ -2402,6 +2402,14 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
             continue;
         }
         soft_warnings += 1;
+        if drift.legacy_flat {
+            println!(
+                "WARN wrapper {} constructs the pre-#885 flat RunArgs (model files \
+                 directly on RunArgs, no `sources` group) and does not compile \
+                 against this codegraph — re-render it: codegraph init --force",
+                drift.wrapper
+            );
+        }
         if !drift.missing.is_empty() {
             let fields: Vec<String> = drift
                 .missing

@@ -732,39 +732,34 @@ fn check_flag_plumbs_through_run_args() {
     let ifml_files: Vec<std::path::PathBuf> = Vec::new();
 
     let args = codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &config_path,
         output: dir.path(),
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: None,
-        no_post_gen: false,
-        template_dir: &template_dirs,
-        ifml_files: &ifml_files,
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        ux_rules: None,
-        codegraph_rev: None,
-        check: false,
+        sources: codegraph::driver::SourceArgs {
+            ifml_files: &ifml_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs {
+            template_dir: &template_dirs,
+            ..Default::default()
+        },
+        execution: codegraph::driver::ExecutionArgs::default(),
     };
-    assert!(!args.check, "--check must default to false on RunArgs");
+    assert!(
+        !args.execution.check,
+        "--check must default to false on RunArgs"
+    );
 
     let flagged = codegraph::driver::RunArgs {
-        check: true,
+        execution: codegraph::driver::ExecutionArgs {
+            check: true,
+            ..args.execution
+        },
         ..args
     };
-    assert!(flagged.check, "--check must be settable on RunArgs");
+    assert!(
+        flagged.execution.check,
+        "--check must be settable on RunArgs"
+    );
 }
 
 /// The gate function: a compiling crate passes; corrupting one generated
@@ -900,31 +895,21 @@ output = "generated/"
 
     // Good output + gate on: the run must pass end to end.
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &config,
         output: &output,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles.clone()),
-        no_post_gen: false,
-        template_dir: &template_dirs,
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        ux_rules: None,
-        codegraph_rev: None,
-        check: true,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs {
+            template_dir: &template_dirs,
+            ..Default::default()
+        },
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles.clone()),
+            check: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("run with --check must pass on good output");

@@ -153,31 +153,21 @@ struct FixtureRun {
 impl FixtureRun {
     fn args<'a>(&'a self, ux_rules: Option<&'a Path>) -> codegraph::driver::RunArgs<'a> {
         codegraph::driver::RunArgs {
-            schemas: None,
-            classifier: None,
             config_path: &self.config,
             output: &self.output,
-            extension_points_path: None,
-            integration_manifests: &[],
-            profile_name: "default",
-            variant: None,
-            profiles_config_path: Some(self.profiles.clone()),
-            no_post_gen: true,
-            template_dir: &[],
-            ifml_files: &[],
-            openapi_files: &[],
-            mox_files: &self.mox_files,
-            rosetta_files: &[],
-            ddd_files: &[],
-            evt_files: &[],
-            deploy_files: &[],
-            actor_files: &[],
-            ifml_framework: &[],
-            ifml_components: None,
-            ifml_design_system: None,
-            ux_rules,
-            codegraph_rev: None,
-            check: false,
+            sources: codegraph::driver::SourceArgs {
+                mox_files: &self.mox_files,
+                ..Default::default()
+            },
+            generation: codegraph::driver::GenerationArgs {
+                ux_rules,
+                ..Default::default()
+            },
+            execution: codegraph::driver::ExecutionArgs {
+                profiles_config_path: Some(self.profiles.clone()),
+                no_post_gen: true,
+                ..Default::default()
+            },
         }
     }
 
@@ -1643,31 +1633,18 @@ async fn ux_rules_flag_off_emits_no_ux_specs() {
     fs::write(&profiles_path, flag_off).unwrap();
     let mox_files = vec![mox];
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &project.join("domains.toml"),
         output: &project.join("generated"),
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        ux_rules: None,
-        codegraph_rev: None,
-        check: false,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .unwrap();

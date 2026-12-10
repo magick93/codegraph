@@ -283,31 +283,20 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
     let output = gate_root().join("app");
     gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &fx.config,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fx.mox),
-        rosetta_files: std::slice::from_ref(&rosetta),
-        ddd_files: std::slice::from_ref(&fx.ddd),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fx.mox),
+            rosetta_files: std::slice::from_ref(&rosetta),
+            ddd_files: std::slice::from_ref(&fx.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the decisions fixture must succeed");

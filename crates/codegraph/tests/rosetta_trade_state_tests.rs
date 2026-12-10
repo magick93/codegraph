@@ -93,31 +93,19 @@ async fn full_pipeline_runs_clean_over_the_real_cdm_fragment() {
     std::fs::write(&profiles, PROFILES_TOML).unwrap();
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &fixture_domains(),
         output: &output,
-        extension_points_path: None,
-        profile_name: "spike",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files: &fixture_model(),
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            rosetta_files: &fixture_model(),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: "spike",
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("full pipeline over the real-CDM fragment must succeed");
@@ -362,31 +350,19 @@ async fn fragment_conditions_land_as_nodes_and_emit_into_validations() {
     let profiles = dir.path().join("profiles.toml");
     std::fs::write(&profiles, PROFILES_TOML).unwrap();
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &fixture_domains(),
         output: &output,
-        extension_points_path: None,
-        profile_name: "spike",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files: &fixture_model(),
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            rosetta_files: &fixture_model(),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: "spike",
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("pipeline run for validations emission");
@@ -464,31 +440,19 @@ async fn generated_functions_show_copy_from_before_and_no_dispatch() {
     let profiles = dir.path().join("profiles.toml");
     std::fs::write(&profiles, PROFILES_TOML).unwrap();
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &fixture_domains(),
         output: &output,
-        extension_points_path: None,
-        profile_name: "spike",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files: &fixture_model(),
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            rosetta_files: &fixture_model(),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: "spike",
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("pipeline run for functions emission");
@@ -548,31 +512,19 @@ async fn trade_state_operations_config_yields_no_update_or_delete_surface() {
     let profiles = dir.path().join("profiles.toml");
     std::fs::write(&profiles, PROFILES_TOML).unwrap();
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &fixture_domains(),
         output: &output,
-        extension_points_path: None,
-        profile_name: "spike",
-        variant: None,
-        profiles_config_path: Some(profiles),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files: &fixture_model(),
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            rosetta_files: &fixture_model(),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: "spike",
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("pipeline run for operations evidence");

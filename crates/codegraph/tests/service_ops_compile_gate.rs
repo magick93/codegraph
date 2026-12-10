@@ -137,31 +137,19 @@ async fn generated_app_with_service_ops_compiles() {
     let profiles_path = write_profiles(&fixture_root);
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&fixture.ddd),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the service-ops fixture must succeed");
@@ -234,31 +222,19 @@ async fn generated_app_with_authored_transition_bindings_compiles() {
     let profiles_path = write_profiles(&fixture_root);
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&fixture.ddd),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the binding fixture must succeed");
@@ -308,31 +284,19 @@ async fn generated_app_with_aggregate_child_operations_compiles() {
     let profiles_path = write_profiles(&fixture_root);
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&fixture.ddd),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the aggregate-child fixture must succeed");
@@ -384,31 +348,19 @@ async fn generated_app_with_design_invariants_compiles() {
     let profiles_path = write_invariant_profiles(&fixture_root);
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&fixture.ddd),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the invariant fixture must succeed");
@@ -480,31 +432,19 @@ async fn generated_app_with_injected_guard_compiles() {
     let profiles_path = write_profiles(&fixture_root);
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&fixture.ddd),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the guard fixture must succeed");
@@ -566,31 +506,19 @@ postgres_schema = "library"
     let ddd_files = vec![fixture.join("dto_boundaries.ddd")];
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &config,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &ddd_files,
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ddd_files: &ddd_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the dto-boundary fixture must succeed");
@@ -647,31 +575,19 @@ postgres_schema = "library"
     let profiles_path = write_profiles(&fixture_root);
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &config,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[fixture.join("dto_boundaries.mox")],
-        rosetta_files: &[],
-        ddd_files: &[fixture.join("dto_boundaries.ddd")],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &[fixture.join("dto_boundaries.mox")],
+            ddd_files: &[fixture.join("dto_boundaries.ddd")],
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the dto_boundaries fixture must succeed");
@@ -770,31 +686,19 @@ async fn generated_app_with_machine_read_shapes_compiles() {
     let profiles_path = write_profiles(&fixture_root);
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &config,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&ddd),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&mox),
+            ddd_files: std::slice::from_ref(&ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the machine read-model shapes fixture must succeed");
@@ -897,31 +801,20 @@ async fn generated_app_compiles_in_every_api_key_mode() {
         fs::create_dir_all(&output).unwrap();
 
         codegraph::driver::run(codegraph::driver::RunArgs {
-            schemas: None,
-            classifier: None,
             config_path: &fixture.config,
             output: &output,
-            extension_points_path: None,
-            integration_manifests: &[],
-            profile_name: "default",
-            variant: None,
-            profiles_config_path: Some(profiles_path),
-            no_post_gen: true,
-            template_dir: &[],
-            ifml_files: std::slice::from_ref(&shim),
-            openapi_files: &[],
-            mox_files: std::slice::from_ref(&fixture.mox),
-            rosetta_files: &[],
-            ddd_files: std::slice::from_ref(&fixture.ddd),
-            evt_files: &[],
-            deploy_files: &[],
-            actor_files: &[],
-            ifml_framework: &[],
-            ifml_components: None,
-            ifml_design_system: None,
-            codegraph_rev: None,
-            check: false,
-            ux_rules: None,
+            sources: codegraph::driver::SourceArgs {
+                mox_files: std::slice::from_ref(&fixture.mox),
+                ddd_files: std::slice::from_ref(&fixture.ddd),
+                ifml_files: std::slice::from_ref(&shim),
+                ..Default::default()
+            },
+            generation: codegraph::driver::GenerationArgs::default(),
+            execution: codegraph::driver::ExecutionArgs {
+                profiles_config_path: Some(profiles_path),
+                no_post_gen: true,
+                ..Default::default()
+            },
         })
         .await
         .unwrap_or_else(|e| panic!("{}: generation must succeed: {e}", row.label));
@@ -1002,31 +895,19 @@ async fn generated_app_with_case_executors_compiles() {
     let mox_files = vec![root.join("lending.mox"), root.join("support.mox")];
     let ddd_files = vec![root.join("lending.ddd"), root.join("support.ddd")];
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &root.join("domains.toml"),
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &ddd_files,
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ddd_files: &ddd_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the case-runtime fixture must succeed");
@@ -1171,31 +1052,19 @@ decision_model Measure {
     let profiles_path = write_profiles(&fixture_root);
 
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output: &output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles_path),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: std::slice::from_ref(&fixture.ddd),
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("generation over the decisions fixture must succeed");

@@ -291,31 +291,18 @@ async fn legacy_entities_list_flips_rosetta_titles_end_to_end() {
     let output = dir.path().join("generated");
     let rosetta = vec![model];
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &domains,
         output: &output,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files: &rosetta,
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            rosetta_files: &rosetta,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .unwrap();
@@ -365,31 +352,18 @@ async fn legacy_entities_list_flips_rosetta_titles_end_to_end() {
     let output2 = dir2.path().join("generated");
     let rosetta2 = vec![model2];
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: &domains2,
-        integration_manifests: &[],
         output: &output2,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files: &rosetta2,
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            rosetta_files: &rosetta2,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .unwrap();

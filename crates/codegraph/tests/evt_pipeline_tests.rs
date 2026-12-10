@@ -42,33 +42,21 @@ postgres_schema = "orders"
 async fn run_pipeline(config: &Path, output: &Path, evt_files: &[PathBuf]) {
     let mox_files = vec![fixture("orders.mox")];
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: None,
-        classifier: None,
         config_path: config,
         output,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        // Nonexistent path ⇒ the no-plan (all generators) backward-compat
-        // path, the same mode the mox/ddd pipeline tests use.
-        profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files,
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            evt_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            // Nonexistent path ⇒ the no-plan (all generators) backward-compat
+            // path, the same mode the mox/ddd pipeline tests use.
+            profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .unwrap();

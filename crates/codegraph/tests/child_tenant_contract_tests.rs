@@ -69,33 +69,21 @@ fn fixtures_dir() -> PathBuf {
 async fn generate_migrations(out: &Path) {
     let fixtures = fixtures_dir();
     codegraph::driver::run(codegraph::driver::RunArgs {
-        schemas: Some(&fixtures),
-        classifier: Some(&fixtures.join("classifier.toml")),
         config_path: &fixtures.join("domains.toml"),
         output: out,
-        extension_points_path: None,
-        integration_manifests: &[],
-        profile_name: "default",
-        variant: None,
-        // Absent profiles ⇒ the no-plan (all generators) path the sibling
-        // pipeline gates use.
-        profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &[],
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            schemas: Some(&fixtures),
+            classifier: Some(&fixtures.join("classifier.toml")),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            // Absent profiles ⇒ the no-plan (all generators) path the sibling
+            // pipeline gates use.
+            profiles_config_path: Some(PathBuf::from("definitely-absent-profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .expect("fixture generation must succeed");

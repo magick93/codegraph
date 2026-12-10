@@ -6,7 +6,7 @@ use std::path::Path;
 
 use codegraph_backend::{Backend, BackendConfig, create_backend};
 
-use super::sources::ModelSources;
+use super::args::SourceArgs;
 use crate::error::Result;
 
 /// Compute the persisted-graph cache inputs hash (issue #275): every model
@@ -14,7 +14,7 @@ use crate::error::Result;
 /// cache dir was requested (hashing is skipped entirely).
 pub(super) fn compute_inputs_hash(
     graph_cache: Option<&Path>,
-    sources: &ModelSources<'_>,
+    sources: &SourceArgs<'_>,
     config_path: &Path,
     domain_config: &codegraph_config::config::DomainConfig,
     config_dir: Option<&Path>,

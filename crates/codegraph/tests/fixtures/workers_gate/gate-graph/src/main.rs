@@ -47,14 +47,6 @@ enum Commands {
     },
 }
 
-fn empty_paths() -> &'static [PathBuf] {
-    &[]
-}
-
-fn empty_strings() -> &'static [String] {
-    &[]
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -74,31 +66,19 @@ async fn main() -> Result<()> {
                 ]
             });
             let args = codegraph::driver::RunArgs {
-                schemas: None,
-                classifier: None,
                 config_path: &config,
                 output: &output,
-                extension_points_path: None,
-                integration_manifests: empty_paths(),
-                profile_name: &profile,
-                variant: None,
-                profiles_config_path: profiles_config,
-                no_post_gen: false,
-                template_dir: empty_paths(),
-                ifml_files: empty_paths(),
-                openapi_files: empty_paths(),
-                mox_files: &mox_files,
-                rosetta_files: empty_paths(),
-                ddd_files: &ddd,
-                evt_files: empty_paths(),
-                deploy_files: empty_paths(),
-                actor_files: &[],
-                ifml_framework: empty_strings(),
-                ifml_components: None,
-                ifml_design_system: None,
-                ux_rules: None,
-                codegraph_rev: None,
-                check: false,
+                sources: codegraph::driver::SourceArgs {
+                    mox_files: &mox_files,
+                    ddd_files: &ddd,
+                    ..Default::default()
+                },
+                generation: codegraph::driver::GenerationArgs::default(),
+                execution: codegraph::driver::ExecutionArgs {
+                    profile_name: &profile,
+                    profiles_config_path: profiles_config,
+                    ..Default::default()
+                },
             };
             codegraph::driver::run(args).await
         }

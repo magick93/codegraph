@@ -108,31 +108,18 @@ fn fixture_with_flag_off(dir: &TempDir) -> (PathBuf, PathBuf) {
 async fn run_pipeline(output: &Path, mox_file: &Path, config: &Path, profiles: &Path) {
     let mox_files = vec![mox_file.to_path_buf()];
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: config,
         output,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        profiles_config_path: Some(profiles.to_path_buf()),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        ux_rules: None,
-        codegraph_rev: None,
-        check: false,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles.to_path_buf()),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .unwrap();

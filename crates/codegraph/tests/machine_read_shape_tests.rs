@@ -97,31 +97,20 @@ async fn generate_into(fixture: &Fixture, profile: &str, output: &Path) {
     let mox_files = vec![fixture.mox.clone()];
     let ddd_files = vec![fixture.ddd.clone()];
     codegraph::driver::run(codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output,
-        extension_points_path: None,
-        profile_name: profile,
-        variant: None,
-        profiles_config_path: Some(fixture.profiles.clone()),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: &[],
-        openapi_files: &[],
-        mox_files: &mox_files,
-        rosetta_files: &[],
-        ddd_files: &ddd_files,
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: &[],
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ddd_files: &ddd_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: profile,
+            profiles_config_path: Some(fixture.profiles.clone()),
+            no_post_gen: true,
+            ..Default::default()
+        },
     })
     .await
     .unwrap_or_else(|e| panic!("generation under `{profile}` must succeed: {e}"));

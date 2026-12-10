@@ -308,33 +308,24 @@ fn run_args<'a>(
     output: &'a Path,
 ) -> codegraph::driver::RunArgs<'a> {
     codegraph::driver::RunArgs {
-        integration_manifests: &[],
-        schemas: None,
-        classifier: None,
         config_path: &fixture.config,
         output,
-        extension_points_path: None,
-        profile_name: "default",
-        variant: None,
-        // The workspace profiles.toml: pins that `ifml_e2e_auth` is ON in
-        // the default profile (the "default/fullstack ON" decision).
-        profiles_config_path: Some(PathBuf::from("../../profiles.toml")),
-        no_post_gen: true,
-        template_dir: &[],
-        ifml_files: std::slice::from_ref(&fixture.ifml),
-        openapi_files: &[],
-        mox_files: std::slice::from_ref(&fixture.mox),
-        rosetta_files: &[],
-        ddd_files: &[],
-        evt_files: &[],
-        deploy_files: &[],
-        actor_files: &[],
-        ifml_framework: frameworks,
-        ifml_components: None,
-        ifml_design_system: None,
-        codegraph_rev: None,
-        check: false,
-        ux_rules: None,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ifml_files: std::slice::from_ref(&fixture.ifml),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs {
+            ifml_framework: frameworks,
+            ..Default::default()
+        },
+        execution: codegraph::driver::ExecutionArgs {
+            // The workspace profiles.toml: pins that `ifml_e2e_auth` is ON in
+            // the default profile (the "default/fullstack ON" decision).
+            profiles_config_path: Some(PathBuf::from("../../profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
     }
 }
 
