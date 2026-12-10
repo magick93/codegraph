@@ -27,8 +27,6 @@
 //! - every property carries a `logical_type`;
 //! - every realised property's five stored spellings (column name and type,
 //!   Rust field name and type, SeaORM type) equal the realisation exactly;
-//! - only a type with a configured projection (a structured wrapper) is
-//!   left to its ingest path;
 //! - schema table and type names realise from the title's tokens.
 
 use std::collections::{BTreeMap, HashSet};
@@ -366,10 +364,9 @@ async fn neutral_logical_types_lower_to_the_stored_legacy_strings() {
         "only {} exact-parity properties",
         tally.exact
     );
-    // Only types the realisations do not cover yet (a structured wrapper's
-    // configured projection) keep their ingest path's spelling.
+    // Every property of every corpus realises.
     assert!(
-        tally.unrealised.len() <= 1,
+        tally.unrealised.is_empty(),
         "unrealised properties:\n{}",
         tally.unrealised.join("\n")
     );

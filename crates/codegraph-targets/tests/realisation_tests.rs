@@ -154,7 +154,7 @@ fn stored_key_columns_are_uuid_columns() {
 }
 
 #[test]
-fn types_with_configured_projections_are_not_realised_yet() {
+fn structured_wrappers_are_json_documents_and_records_are_not_realised() {
     use codegraph_targets::property::realise;
 
     let structured = TypeExpr::Ref {
@@ -163,6 +163,14 @@ fn types_with_configured_projections_are_not_realised_yet() {
         args: vec![],
     };
     let name = NameTokens::from_identifier("id");
-    assert!(realise(&name, &structured, false).is_none());
+    let s = realise(&name, &structured, false).unwrap();
+    assert_eq!(
+        (
+            s.pg_column_type.as_str(),
+            s.rust_field_type.as_str(),
+            s.sea_orm_type.as_str()
+        ),
+        ("JSONB", "IdentifierType", "JsonBinary")
+    );
     assert!(realise(&name, &TypeExpr::Record { fields: vec![] }, false).is_none());
 }

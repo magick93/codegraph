@@ -21,9 +21,9 @@ pub struct PropertySpelling {
 
 /// Realise a property's stored spelling.
 ///
-/// Returns `None` for a type this layer does not realise yet (records, and
-/// references of a kind with a configured projection such as a structured
-/// wrapper); the ingest path's own spelling stands for those.
+/// Returns `None` for a type this layer does not realise (free-form
+/// records, parameterised references, and reference kinds no ingest path
+/// produces); the ingest path's own spelling stands for those.
 ///
 /// A reference that stores a key column on its owner (`stores_key`) is a
 /// `UUID` column under an `_id`-suffixed name. Any other reference — a
@@ -61,6 +61,12 @@ fn types(ty: &TypeExpr, stores_key: bool) -> Option<(String, String, String)> {
                 ));
             }
             match kind {
+                // A structured wrapper is stored as a JSON document of the
+                // named record type.
+                Some(RefClassificationKind::StructuredWrapper) if !crate::element(ty).1 => {
+                    let doc = PgType::Jsonb;
+                    Some((doc.pg_ddl(), target.clone(), doc.sea_orm_type().to_owned()))
+                }
                 Some(
                     RefClassificationKind::EntityReference
                     | RefClassificationKind::ValueObject
