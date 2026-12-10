@@ -50,10 +50,15 @@ pub fn proto_type_from_expr(
     entity_name: &str,
 ) -> Result<ProtoFieldType, TypeExprError> {
     match expr {
-        TypeExpr::Primitive { .. } => {
+        TypeExpr::Scalar(_) => {
             let canonical = expr.canonical_rust_str()?;
             Ok(proto_type_from_rust_type(&canonical))
         }
+        TypeExpr::Range(_) => Err(TypeExprError::Unsupported {
+            target: "proto",
+            expr: format!("{expr:?}"),
+            reason: "ranges keep the legacy string path".to_string(),
+        }),
         TypeExpr::Codelist { .. } => Ok(scalar("string", "String")),
         TypeExpr::Ref {
             kind: Some(kind),

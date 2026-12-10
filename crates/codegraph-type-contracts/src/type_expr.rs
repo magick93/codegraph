@@ -4,8 +4,74 @@ use crate::projection::DddFieldProjection;
 use crate::resolved::RefClassificationKind;
 use crate::{PgType, RustType};
 
+/// A target-neutral scalar type (issue #1010, ADR 0001 D5).
+///
+/// Parameters that used to hide inside Postgres defaults are explicit: a
+/// `decimal` carries its precision and scale, an integer its width, a
+/// timestamp whether it is zoned. Mapping a scalar to a concrete target
+/// (Postgres, Rust, SeaORM, a WASM generator module) is the job of that
+/// target's realisation, never of the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScalarType {
+    Bool,
+    /// Signed integer of `bits` width (16, 32 or 64).
+    Int {
+        bits: u8,
+    },
+    /// IEEE float of `bits` width (32 or 64).
+    Float {
+        bits: u8,
+    },
+    /// Exact decimal. `DEFAULT_DECIMAL` is the historical implicit choice.
+    Decimal {
+        precision: u8,
+        scale: u8,
+    },
+    /// Text. `max_length` is a validation bound, not a storage choice.
+    String {
+        max_length: Option<u32>,
+    },
+    Uuid,
+    Date,
+    Timestamp {
+        with_time_zone: bool,
+    },
+    Bytes,
+    /// An opaque structured value stored whole (formerly "JSONB").
+    Document,
+}
+
+impl ScalarType {
+    /// The implicit decimal every source without explicit precision gets;
+    /// it reproduces the historical `NUMERIC(19,4)`.
+    pub const DEFAULT_DECIMAL: ScalarType = ScalarType::Decimal {
+        precision: 19,
+        scale: 4,
+    };
+
+    /// Parse a legacy primitive name (`"int64"`, `"date-time"`, `"json"`, …),
+    /// the vocabulary the frozen ingest paths and fixtures use.
+    pub fn from_name(name: &str) -> Option<ScalarType> {
+        PRIMITIVE_NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, scalar)| *scalar)
+    }
+
+    /// The canonical legacy name of this scalar, if it has one. Scalars that
+    /// only exist in the neutral vocabulary (zone-less timestamps, bytes,
+    /// non-default decimals, bounded strings) have none.
+    pub fn canonical_name(&self) -> Option<&'static str> {
+        PRIMITIVE_NAMES
+            .iter()
+            .find(|(_, scalar)| scalar == self)
+            .map(|(name, _)| *name)
+    }
+}
+
 /// A composable abstract type expression (Morphir-inspired): property types
-/// are expressions over references, primitives, and containers rather than
+/// are expressions over references, scalars, and containers rather than
 /// frozen per-target strings.
 ///
 /// Lowerings to per-target types ([`PgType`], [`RustType`], proto) are pure
@@ -21,12 +87,12 @@ pub enum TypeExpr {
         kind: Option<RefClassificationKind>,
         args: Vec<TypeExpr>,
     },
-    /// A built-in primitive (`"string"`, `"int64"`, `"datetime"`, ...).
-    Primitive {
-        name: String,
-    },
+    /// A target-neutral scalar.
+    Scalar(ScalarType),
     List(Box<TypeExpr>),
     Optional(Box<TypeExpr>),
+    /// A range (interval) over an ordered scalar.
+    Range(Box<TypeExpr>),
     /// Reference to a codelist (lookup table / enum).
     Codelist {
         code_list: String,
@@ -50,112 +116,163 @@ pub enum TypeExprError {
     UnknownPrimitive { name: String },
 }
 
-/// A primitive and its closed per-target mappings. The canonical Rust string
-/// is the exact frozen `rust_field_type` spelling, so proto lowerings via
-/// this string are byte-identical with the legacy string path.
-struct PrimitiveDef {
-    name: &'static str,
-    pg: PgType,
-    rust: RustType,
-    rust_str: &'static str,
-}
-
-const PRIMITIVES: &[PrimitiveDef] = &[
-    p("string", PgType::Text, RustType::String, "String"),
-    p("text", PgType::Text, RustType::String, "String"),
-    p("uuid", PgType::Uuid, RustType::Uuid, "Uuid"),
-    p("boolean", PgType::Boolean, RustType::Bool, "bool"),
-    p("bool", PgType::Boolean, RustType::Bool, "bool"),
-    p("int16", PgType::SmallInt, RustType::I16, "i16"),
-    p("smallint", PgType::SmallInt, RustType::I16, "i16"),
-    p("int32", PgType::Integer, RustType::I32, "i32"),
-    p("integer", PgType::Integer, RustType::I32, "i32"),
-    p("int", PgType::Integer, RustType::I32, "i32"),
-    p("int64", PgType::BigInt, RustType::I64, "i64"),
-    p("bigint", PgType::BigInt, RustType::I64, "i64"),
-    p("long", PgType::BigInt, RustType::I64, "i64"),
-    p("float32", PgType::Real, RustType::F32, "f32"),
-    p("float", PgType::Real, RustType::F32, "f32"),
-    p("float64", PgType::DoublePrecision, RustType::F64, "f64"),
-    p("double", PgType::DoublePrecision, RustType::F64, "f64"),
-    p("number", PgType::DoublePrecision, RustType::F64, "f64"),
-    p(
-        "decimal",
-        PgType::Numeric {
-            precision: 19,
-            scale: 4,
-        },
-        RustType::Decimal,
-        "rust_decimal::Decimal",
-    ),
-    p(
-        "date",
-        PgType::Date,
-        RustType::NaiveDate,
-        "chrono::NaiveDate",
-    ),
-    p(
+/// Legacy primitive names → neutral scalars. The first name listed for a
+/// scalar is its canonical name.
+const PRIMITIVE_NAMES: &[(&str, ScalarType)] = &[
+    ("string", ScalarType::String { max_length: None }),
+    ("text", ScalarType::String { max_length: None }),
+    ("uuid", ScalarType::Uuid),
+    ("boolean", ScalarType::Bool),
+    ("bool", ScalarType::Bool),
+    ("int16", ScalarType::Int { bits: 16 }),
+    ("smallint", ScalarType::Int { bits: 16 }),
+    ("int32", ScalarType::Int { bits: 32 }),
+    ("integer", ScalarType::Int { bits: 32 }),
+    ("int", ScalarType::Int { bits: 32 }),
+    ("int64", ScalarType::Int { bits: 64 }),
+    ("bigint", ScalarType::Int { bits: 64 }),
+    ("long", ScalarType::Int { bits: 64 }),
+    ("float32", ScalarType::Float { bits: 32 }),
+    ("float", ScalarType::Float { bits: 32 }),
+    ("float64", ScalarType::Float { bits: 64 }),
+    ("double", ScalarType::Float { bits: 64 }),
+    ("number", ScalarType::Float { bits: 64 }),
+    ("decimal", ScalarType::DEFAULT_DECIMAL),
+    ("date", ScalarType::Date),
+    (
         "datetime",
-        PgType::Timestamptz,
-        RustType::DateTimeUtc,
-        "chrono::DateTime<chrono::Utc>",
+        ScalarType::Timestamp {
+            with_time_zone: true,
+        },
     ),
-    p(
+    (
         "date-time",
-        PgType::Timestamptz,
-        RustType::DateTimeUtc,
-        "chrono::DateTime<chrono::Utc>",
+        ScalarType::Timestamp {
+            with_time_zone: true,
+        },
     ),
-    p(
+    (
         "timestamp",
-        PgType::Timestamptz,
-        RustType::DateTimeUtc,
-        "chrono::DateTime<chrono::Utc>",
+        ScalarType::Timestamp {
+            with_time_zone: true,
+        },
     ),
-    p("json", PgType::Jsonb, RustType::Json, "serde_json::Value"),
+    ("json", ScalarType::Document),
 ];
 
-const fn p(name: &'static str, pg: PgType, rust: RustType, rust_str: &'static str) -> PrimitiveDef {
-    PrimitiveDef {
-        name,
-        pg,
-        rust,
-        rust_str,
+fn scalar_from_name(name: &str) -> Result<ScalarType, TypeExprError> {
+    ScalarType::from_name(name).ok_or_else(|| TypeExprError::UnknownPrimitive {
+        name: name.to_string(),
+    })
+}
+
+/// Postgres lowering of a scalar (moves to `PostgresRealization` in M2).
+fn scalar_pg(scalar: &ScalarType) -> Result<PgType, TypeExprError> {
+    Ok(match scalar {
+        ScalarType::Bool => PgType::Boolean,
+        ScalarType::Int { bits: 16 } => PgType::SmallInt,
+        ScalarType::Int { bits: 32 } => PgType::Integer,
+        ScalarType::Int { bits: 64 } => PgType::BigInt,
+        ScalarType::Float { bits: 32 } => PgType::Real,
+        ScalarType::Float { bits: 64 } => PgType::DoublePrecision,
+        ScalarType::Decimal { precision, scale } => PgType::Numeric {
+            precision: *precision,
+            scale: *scale,
+        },
+        // Length is a validation bound; Postgres stores every string as TEXT.
+        ScalarType::String { .. } => PgType::Text,
+        ScalarType::Uuid => PgType::Uuid,
+        ScalarType::Date => PgType::Date,
+        ScalarType::Timestamp {
+            with_time_zone: true,
+        } => PgType::Timestamptz,
+        ScalarType::Bytes => PgType::Bytea,
+        ScalarType::Document => PgType::Jsonb,
+        other => return Err(scalar_unsupported("pg", other)),
+    })
+}
+
+/// Rust lowering of a scalar (moves to `RustRealization` in M2).
+fn scalar_rust(scalar: &ScalarType) -> Result<RustType, TypeExprError> {
+    Ok(match scalar {
+        ScalarType::Bool => RustType::Bool,
+        ScalarType::Int { bits: 16 } => RustType::I16,
+        ScalarType::Int { bits: 32 } => RustType::I32,
+        ScalarType::Int { bits: 64 } => RustType::I64,
+        ScalarType::Float { bits: 32 } => RustType::F32,
+        ScalarType::Float { bits: 64 } => RustType::F64,
+        ScalarType::Decimal { .. } => RustType::Decimal,
+        ScalarType::String { .. } => RustType::String,
+        ScalarType::Uuid => RustType::Uuid,
+        ScalarType::Date => RustType::NaiveDate,
+        ScalarType::Timestamp {
+            with_time_zone: true,
+        } => RustType::DateTimeUtc,
+        ScalarType::Bytes => RustType::Bytes,
+        ScalarType::Document => RustType::Json,
+        other => return Err(scalar_unsupported("rust", other)),
+    })
+}
+
+/// The exact frozen `rust_field_type` spelling ingest has always written
+/// (note `Uuid`, not `uuid::Uuid`), so string-routed lowerings stay
+/// byte-identical.
+fn scalar_rust_str(scalar: &ScalarType) -> Result<&'static str, TypeExprError> {
+    Ok(match scalar {
+        ScalarType::Bool => "bool",
+        ScalarType::Int { bits: 16 } => "i16",
+        ScalarType::Int { bits: 32 } => "i32",
+        ScalarType::Int { bits: 64 } => "i64",
+        ScalarType::Float { bits: 32 } => "f32",
+        ScalarType::Float { bits: 64 } => "f64",
+        ScalarType::Decimal { .. } => "rust_decimal::Decimal",
+        ScalarType::String { .. } => "String",
+        ScalarType::Uuid => "Uuid",
+        ScalarType::Date => "chrono::NaiveDate",
+        ScalarType::Timestamp {
+            with_time_zone: true,
+        } => "chrono::DateTime<chrono::Utc>",
+        ScalarType::Bytes => "Vec<u8>",
+        ScalarType::Document => "serde_json::Value",
+        other => return Err(scalar_unsupported("rust", other)),
+    })
+}
+
+fn scalar_unsupported(target: &'static str, scalar: &ScalarType) -> TypeExprError {
+    TypeExprError::Unsupported {
+        target,
+        expr: format!("Scalar({scalar:?})"),
+        reason: "no closed type for this scalar on the target".to_string(),
     }
 }
 
-fn primitive_def(name: &str) -> Result<&'static PrimitiveDef, TypeExprError> {
-    PRIMITIVES
+/// Inverse of the frozen Rust spelling, for [`TypeExpr::from_frozen`].
+fn scalar_from_rust_str(rust: &str) -> Option<ScalarType> {
+    PRIMITIVE_NAMES
         .iter()
-        .find(|d| d.name == name)
-        .ok_or_else(|| TypeExprError::UnknownPrimitive {
-            name: name.to_string(),
-        })
+        .map(|(_, scalar)| *scalar)
+        .find(|scalar| scalar_rust_str(scalar).ok() == Some(rust))
 }
 
-/// Inverse of the primitive map: the frozen `rust_field_type` spelling a
-/// property carries at ingest, when it corresponds to a known primitive.
-fn primitive_name_from_rust_str(rust: &str) -> Option<&'static str> {
-    PRIMITIVES
-        .iter()
-        .find(|d| d.rust_str == rust)
-        .map(|d| d.name)
-}
-
-fn pg_inverse(pg: &PgType) -> Option<&'static str> {
+fn pg_inverse(pg: &PgType) -> Option<ScalarType> {
     match pg {
-        PgType::Text => Some("string"),
-        PgType::Uuid => Some("uuid"),
-        PgType::Boolean => Some("boolean"),
-        PgType::SmallInt => Some("int16"),
-        PgType::Integer => Some("int32"),
-        PgType::BigInt => Some("int64"),
-        PgType::Numeric { .. } => Some("decimal"),
-        PgType::Real => Some("float32"),
-        PgType::DoublePrecision => Some("float64"),
-        PgType::Date => Some("date"),
-        PgType::Timestamptz => Some("datetime"),
-        PgType::Jsonb => Some("json"),
+        PgType::Text => Some(ScalarType::String { max_length: None }),
+        PgType::Uuid => Some(ScalarType::Uuid),
+        PgType::Boolean => Some(ScalarType::Bool),
+        PgType::SmallInt => Some(ScalarType::Int { bits: 16 }),
+        PgType::Integer => Some(ScalarType::Int { bits: 32 }),
+        PgType::BigInt => Some(ScalarType::Int { bits: 64 }),
+        PgType::Numeric { precision, scale } => Some(ScalarType::Decimal {
+            precision: *precision,
+            scale: *scale,
+        }),
+        PgType::Real => Some(ScalarType::Float { bits: 32 }),
+        PgType::DoublePrecision => Some(ScalarType::Float { bits: 64 }),
+        PgType::Date => Some(ScalarType::Date),
+        PgType::Timestamptz => Some(ScalarType::Timestamp {
+            with_time_zone: true,
+        }),
+        PgType::Jsonb => Some(ScalarType::Document),
         _ => None,
     }
 }
@@ -194,13 +311,51 @@ fn vec_rust(inner: RustType) -> RustType {
     }
 }
 
+fn range_pg(expr: &TypeExpr, inner: &TypeExpr) -> Result<PgType, TypeExprError> {
+    match inner {
+        TypeExpr::Scalar(ScalarType::Int { bits: 32 }) => Ok(PgType::Int4Range),
+        TypeExpr::Scalar(ScalarType::Int { bits: 64 }) => Ok(PgType::Int8Range),
+        TypeExpr::Scalar(ScalarType::Date) => Ok(PgType::DateRange),
+        TypeExpr::Scalar(ScalarType::Timestamp {
+            with_time_zone: true,
+        }) => Ok(PgType::TstzRange),
+        _ => Err(unsupported(
+            "pg",
+            expr,
+            "no closed Postgres range variant for the element type",
+        )),
+    }
+}
+
+fn range_rust(expr: &TypeExpr, inner: &TypeExpr) -> Result<RustType, TypeExprError> {
+    match inner {
+        TypeExpr::Scalar(ScalarType::Int { bits: 32 }) => Ok(RustType::RangeI32),
+        TypeExpr::Scalar(ScalarType::Int { bits: 64 }) => Ok(RustType::RangeI64),
+        TypeExpr::Scalar(ScalarType::Date) => Ok(RustType::RangeNaiveDate),
+        TypeExpr::Scalar(ScalarType::Timestamp {
+            with_time_zone: true,
+        }) => Ok(RustType::RangeDateTimeUtc),
+        _ => Err(unsupported(
+            "rust",
+            expr,
+            "no closed Rust range variant for the element type",
+        )),
+    }
+}
+
 impl TypeExpr {
+    /// A scalar from a legacy primitive name (`"int64"`, `"datetime"`, …).
+    pub fn from_primitive_name(name: &str) -> Result<TypeExpr, TypeExprError> {
+        scalar_from_name(name).map(TypeExpr::Scalar)
+    }
+
     /// Lower to the Postgres column type. Nullability is column-level
     /// metadata (never part of the column type), so `Optional` is
     /// type-preserving here.
     pub fn lower_pg(&self) -> Result<PgType, TypeExprError> {
         match self {
-            TypeExpr::Primitive { name } => Ok(primitive_def(name)?.pg.clone()),
+            TypeExpr::Scalar(scalar) => scalar_pg(scalar),
+            TypeExpr::Range(inner) => range_pg(self, inner),
             TypeExpr::Ref { target, kind, args } => self.lower_ref_pg(target, kind.as_ref(), args),
             TypeExpr::Codelist { .. } => Ok(PgType::Text),
             TypeExpr::List(inner) => {
@@ -243,7 +398,7 @@ impl TypeExpr {
             Some(
                 RefClassificationKind::CodelistReference | RefClassificationKind::CodelistCheck,
             ) => Ok(PgType::Text),
-            Some(RefClassificationKind::PrimitiveWrapper) => primitive_def(target)
+            Some(RefClassificationKind::PrimitiveWrapper) => scalar_from_name(target)
                 .map_err(|_| {
                     unsupported(
                         "pg",
@@ -251,15 +406,15 @@ impl TypeExpr {
                         "wrapper references have no scalar column without the resolved primitive",
                     )
                 })
-                .map(|d| d.pg.clone()),
+                .and_then(|scalar| scalar_pg(&scalar)),
             Some(other) => Err(unsupported(
                 "pg",
                 self,
                 &format!("{other:?} has no single-column representation"),
             )),
-            None => primitive_def(target).map(|d| d.pg.clone()).map_err(|_| {
-                unsupported("pg", self, "untyped reference to a non-primitive target")
-            }),
+            None => scalar_from_name(target)
+                .map_err(|_| unsupported("pg", self, "untyped reference to a non-primitive target"))
+                .and_then(|scalar| scalar_pg(&scalar)),
         }
     }
 
@@ -267,7 +422,8 @@ impl TypeExpr {
     /// (from `is_required`), mirroring `DddFieldProjection::format_rust_type`.
     pub fn lower_rust(&self) -> Result<RustType, TypeExprError> {
         match self {
-            TypeExpr::Primitive { name } => Ok(primitive_def(name)?.rust.clone()),
+            TypeExpr::Scalar(scalar) => scalar_rust(scalar),
+            TypeExpr::Range(inner) => range_rust(self, inner),
             TypeExpr::Ref { target, kind, args } => {
                 self.lower_ref_rust(target, kind.as_ref(), args)
             }
@@ -304,21 +460,23 @@ impl TypeExpr {
                 self,
                 &format!("{other:?} has no scalar domain type"),
             )),
-            None => primitive_def(target).map(|d| d.rust.clone()).map_err(|_| {
-                unsupported("rust", self, "untyped reference to a non-primitive target")
-            }),
+            None => scalar_from_name(target)
+                .map_err(|_| {
+                    unsupported("rust", self, "untyped reference to a non-primitive target")
+                })
+                .and_then(|scalar| scalar_rust(&scalar)),
         }
     }
 
-    /// The canonical frozen Rust string for a primitive, for consumers that
+    /// The canonical frozen Rust string for a scalar, for consumers that
     /// route through existing string-based mappings (keeps output identical).
     pub fn canonical_rust_str(&self) -> Result<String, TypeExprError> {
         match self {
-            TypeExpr::Primitive { name } => Ok(primitive_def(name)?.rust_str.to_string()),
+            TypeExpr::Scalar(scalar) => scalar_rust_str(scalar).map(str::to_string),
             _ => Err(unsupported(
                 "rust",
                 self,
-                "only primitives carry a canonical Rust string",
+                "only scalars carry a canonical Rust string",
             )),
         }
     }
@@ -339,15 +497,11 @@ impl TypeExpr {
                     .strip_prefix("Vec<")
                     .and_then(|s| s.strip_suffix('>'))
                     .unwrap_or(rust_field_type);
-                primitive_name_from_rust_str(inner).map(|name| {
+                scalar_from_rust_str(inner).map(|scalar| {
                     if inner == rust_field_type {
-                        TypeExpr::Primitive {
-                            name: name.to_string(),
-                        }
+                        TypeExpr::Scalar(scalar)
                     } else {
-                        TypeExpr::List(Box::new(TypeExpr::Primitive {
-                            name: name.to_string(),
-                        }))
+                        TypeExpr::List(Box::new(TypeExpr::Scalar(scalar)))
                     }
                 })
             }
@@ -434,24 +588,20 @@ impl TypeExpr {
                 }),
                 _ => None,
             },
-            PgType::TextArray => Some(TypeExpr::List(Box::new(TypeExpr::Primitive {
-                name: "string".to_string(),
-            }))),
-            PgType::BigIntArray => Some(TypeExpr::List(Box::new(TypeExpr::Primitive {
-                name: "int64".to_string(),
-            }))),
-            PgType::IntegerArray => Some(TypeExpr::List(Box::new(TypeExpr::Primitive {
-                name: "int32".to_string(),
-            }))),
-            PgType::DoubleArray => Some(TypeExpr::List(Box::new(TypeExpr::Primitive {
-                name: "float64".to_string(),
-            }))),
-            PgType::BoolArray => Some(TypeExpr::List(Box::new(TypeExpr::Primitive {
-                name: "boolean".to_string(),
-            }))),
-            other => pg_inverse(other).map(|name| TypeExpr::Primitive {
-                name: name.to_string(),
-            }),
+            PgType::TextArray => Some(TypeExpr::List(Box::new(TypeExpr::Scalar(
+                ScalarType::String { max_length: None },
+            )))),
+            PgType::BigIntArray => Some(TypeExpr::List(Box::new(TypeExpr::Scalar(
+                ScalarType::Int { bits: 64 },
+            )))),
+            PgType::IntegerArray => Some(TypeExpr::List(Box::new(TypeExpr::Scalar(
+                ScalarType::Int { bits: 32 },
+            )))),
+            PgType::DoubleArray => Some(TypeExpr::List(Box::new(TypeExpr::Scalar(
+                ScalarType::Float { bits: 64 },
+            )))),
+            PgType::BoolArray => Some(TypeExpr::List(Box::new(TypeExpr::Scalar(ScalarType::Bool)))),
+            other => pg_inverse(other).map(TypeExpr::Scalar),
         }
     }
 }
