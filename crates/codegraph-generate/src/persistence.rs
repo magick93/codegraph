@@ -1,12 +1,11 @@
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{
-    AuditTimestampKind, AuditUserKind, PersistenceColumn, PersistenceColumnRole, PersistenceEntity,
-    PersistenceEntityRelation, resolve_field,
+    AuditTimestampKind, AuditUserKind, PersistenceColumn, PersistenceColumnRole,
+    PersistenceColumnType, PersistenceEntity, PersistenceEntityRelation, resolve_field,
 };
-use codegraph_type_contracts::RefClassificationKind;
+use codegraph_type_contracts::{RefClassificationKind, ScalarType, TypeExpr};
 
 use crate::error::Result;
-use crate::pg_cast_for_type;
 use codegraph_config::DomainConfig;
 
 use std::collections::HashSet;
@@ -121,7 +120,6 @@ pub async fn build_persistence_entity(
         title: schema_title.into(),
         table_name: table_name.clone(),
         schema_name: schema_name.into(),
-        rust_type_name: rust_type.clone(),
         columns,
         child_tables,
         relations,
@@ -155,13 +153,10 @@ fn initial_columns(
     columns.push(PersistenceColumn {
         field_name: "id".into(),
         column_name: "id".into(),
-        rust_type: "Uuid".into(),
-        pg_type: "UUID".into(),
+        column_type: uuid(),
         is_primary_key: true,
         is_nullable: false,
-        is_jsonb: false,
         is_range: false,
-        pg_cast: None,
         role: PersistenceColumnRole::PrimaryKey,
     });
 
@@ -170,13 +165,12 @@ fn initial_columns(
         columns.push(PersistenceColumn {
             field_name: range.pg_column_name.clone(),
             column_name: range.pg_column_name.clone(),
-            rust_type: "Option<String>".into(),
-            pg_type: range.pg_type.clone(),
+            column_type: PersistenceColumnType::Configured {
+                pg_type: range.pg_type.clone(),
+            },
             is_primary_key: false,
             is_nullable: true,
-            is_jsonb: false,
             is_range: true,
-            pg_cast: pg_cast_for_type(&range.pg_type),
             role: PersistenceColumnRole::Data,
         });
     }
@@ -195,21 +189,13 @@ fn push_parent_fk_column(
         .map(|p| p.is_required)
         .unwrap_or(false);
     let is_nullable = !prop_is_required;
-    let rust_type = if is_nullable {
-        "Option<Uuid>".into()
-    } else {
-        "Uuid".into()
-    };
     columns.push(PersistenceColumn {
         field_name: fk_field.clone(),
         column_name: fk_field,
-        rust_type,
-        pg_type: "UUID".into(),
+        column_type: uuid(),
         is_primary_key: false,
         is_nullable,
-        is_jsonb: false,
         is_range: false,
-        pg_cast: None,
         role: PersistenceColumnRole::ForeignKey {
             ref_entity: String::new(),
         },
@@ -221,13 +207,10 @@ fn push_hierarchy_column(columns: &mut Vec<PersistenceColumn>, hierarchy_field: 
         columns.push(PersistenceColumn {
             field_name: hf.clone(),
             column_name: hf,
-            rust_type: "Option<Uuid>".into(),
-            pg_type: "UUID".into(),
+            column_type: uuid(),
             is_primary_key: false,
             is_nullable: true,
-            is_jsonb: false,
             is_range: false,
-            pg_cast: None,
             role: PersistenceColumnRole::HierarchyParent,
         });
     }
@@ -291,35 +274,23 @@ fn wrapper_column(
     prop: &codegraph_core::types::PropertyNode,
     field_def: codegraph_core::types::FieldDefinition,
 ) -> PersistenceColumn {
-    let is_structured = prop.effective_kind() == Some(RefClassificationKind::StructuredWrapper);
     let is_nullable = !prop.is_required;
-    let base_type = if is_structured {
-        "serde_json::Value".into()
-    } else {
-        prop.rust_field_type().clone()
-    };
-    let rust_type = if is_nullable {
-        format!("Option<{base_type}>")
-    } else {
-        base_type
-    };
-    let pg_cast = if prop.effective_kind() == Some(RefClassificationKind::RangeWrapper) {
-        pg_cast_for_type(&prop.pg_column_type())
-    } else {
-        None
+    let column_type = match prop.storage_type() {
+        Some(ty) => PersistenceColumnType::Logical {
+            ty,
+            stores_key: prop.stores_key,
+        },
+        None => PersistenceColumnType::Unresolved,
     };
     let is_range = prop.effective_kind() == Some(RefClassificationKind::RangeWrapper);
 
     PersistenceColumn {
         field_name: field_def.rust_field_name,
         column_name: field_def.column_name,
-        rust_type,
-        pg_type: prop.pg_column_type().clone(),
+        column_type,
         is_primary_key: false,
         is_nullable,
-        is_jsonb: is_structured,
         is_range,
-        pg_cast,
         role: PersistenceColumnRole::Data,
     }
 }
@@ -329,21 +300,13 @@ fn codelist_column(
     field_def: codegraph_core::types::FieldDefinition,
 ) -> PersistenceColumn {
     let is_nullable = !prop.is_required;
-    let rust_type = if is_nullable {
-        "Option<String>".into()
-    } else {
-        "String".into()
-    };
     PersistenceColumn {
         field_name: field_def.rust_field_name,
         column_name: field_def.column_name,
-        rust_type,
-        pg_type: "TEXT".into(),
+        column_type: text(),
         is_primary_key: false,
         is_nullable,
-        is_jsonb: false,
         is_range: false,
-        pg_cast: None,
         role: PersistenceColumnRole::Data,
     }
 }
@@ -356,17 +319,10 @@ fn entity_ref_column(
     PersistenceColumn {
         field_name: field_def.rust_field_name,
         column_name: field_def.column_name,
-        rust_type: if is_nullable {
-            "Option<Uuid>".into()
-        } else {
-            "Uuid".into()
-        },
-        pg_type: "UUID".into(),
+        column_type: uuid(),
         is_primary_key: false,
         is_nullable,
-        is_jsonb: false,
         is_range: false,
-        pg_cast: None,
         role: PersistenceColumnRole::ForeignKey {
             ref_entity: prop.rust_field_type().clone(),
         },
@@ -385,21 +341,15 @@ async fn composite_wrapper_columns(
             let field_name = format!("{}{}", field_def.rust_field_name, col.suffix);
             let column_name = format!("{}{}", field_def.column_name, col.suffix);
             let is_nullable = !prop.is_required;
-            let rust_type = if is_nullable {
-                format!("Option<{}>", col.rust_type)
-            } else {
-                col.rust_type.clone()
-            };
             out.push(PersistenceColumn {
                 field_name,
                 column_name,
-                rust_type,
-                pg_type: col.pg_type.clone(),
+                column_type: PersistenceColumnType::Configured {
+                    pg_type: col.pg_type.clone(),
+                },
                 is_primary_key: false,
                 is_nullable,
-                is_jsonb: false,
                 is_range: false,
-                pg_cast: crate::pg_cast_for_type(&col.pg_type),
                 role: PersistenceColumnRole::Data,
             });
         }
@@ -422,13 +372,10 @@ async fn value_object_fk_column(
     Ok(Some(PersistenceColumn {
         field_name: fk_field,
         column_name: fk_col,
-        rust_type: "Option<Uuid>".into(),
-        pg_type: "UUID".into(),
+        column_type: uuid(),
         is_primary_key: false,
         is_nullable: true,
-        is_jsonb: false,
         is_range: false,
-        pg_cast: None,
         role: PersistenceColumnRole::ForeignKey {
             ref_entity: String::new(),
         },
@@ -454,54 +401,33 @@ fn add_tenant_column(
         PersistenceColumn {
             field_name: tenant_column_name.clone(),
             column_name: tenant_column_name,
-            rust_type: "Uuid".into(),
-            pg_type: "UUID".into(),
+            column_type: uuid(),
             is_primary_key: false,
             is_nullable: false,
-            is_jsonb: false,
             is_range: false,
-            pg_cast: None,
             role: PersistenceColumnRole::TenantScope,
         },
     );
 }
 
 fn add_audit_timestamp_columns(columns: &mut Vec<PersistenceColumn>, append_only: bool) {
-    columns.push(make_audit_column(
-        "created_at",
-        "chrono::DateTime<chrono::Utc>",
-        "TIMESTAMPTZ",
-        AuditTimestampKind::Created,
-    ));
+    columns.push(make_audit_column("created_at", AuditTimestampKind::Created));
     if !append_only {
-        columns.push(make_audit_column(
-            "updated_at",
-            "chrono::DateTime<chrono::Utc>",
-            "TIMESTAMPTZ",
-            AuditTimestampKind::Updated,
-        ));
+        columns.push(make_audit_column("updated_at", AuditTimestampKind::Updated));
     }
 }
 
 fn push_audit_user_columns(columns: &mut Vec<PersistenceColumn>) {
     {
-        columns.push(make_audit_column(
-            "deleted_at",
-            "Option<chrono::DateTime<chrono::Utc>>",
-            "TIMESTAMPTZ",
-            AuditTimestampKind::Deleted,
-        ));
+        columns.push(make_audit_column("deleted_at", AuditTimestampKind::Deleted));
     }
     columns.push(PersistenceColumn {
         field_name: "deleted_by".into(),
         column_name: "deleted_by".into(),
-        rust_type: "Option<Uuid>".into(),
-        pg_type: "UUID".into(),
+        column_type: uuid(),
         is_primary_key: false,
         is_nullable: true,
-        is_jsonb: false,
         is_range: false,
-        pg_cast: None,
         role: PersistenceColumnRole::AuditUser {
             kind: AuditUserKind::DeletedBy,
         },
@@ -509,13 +435,10 @@ fn push_audit_user_columns(columns: &mut Vec<PersistenceColumn>) {
     columns.push(PersistenceColumn {
         field_name: "updated_by".into(),
         column_name: "updated_by".into(),
-        rust_type: "Option<Uuid>".into(),
-        pg_type: "UUID".into(),
+        column_type: uuid(),
         is_primary_key: false,
         is_nullable: true,
-        is_jsonb: false,
         is_range: false,
-        pg_cast: None,
         role: PersistenceColumnRole::AuditUser {
             kind: AuditUserKind::UpdatedBy,
         },
@@ -523,13 +446,10 @@ fn push_audit_user_columns(columns: &mut Vec<PersistenceColumn>) {
     columns.push(PersistenceColumn {
         field_name: "is_demo_data".into(),
         column_name: "is_demo_data".into(),
-        rust_type: "bool".into(),
-        pg_type: "BOOLEAN".into(),
+        column_type: PersistenceColumnType::logical(TypeExpr::Scalar(ScalarType::Bool)),
         is_primary_key: false,
         is_nullable: false,
-        is_jsonb: false,
         is_range: false,
-        pg_cast: None,
         role: PersistenceColumnRole::AuditFlag,
     });
 }
@@ -554,22 +474,49 @@ fn build_hierarchy_relations(
     relations
 }
 
-fn make_audit_column(
-    name: &str,
-    rust_type: &str,
-    pg_type: &str,
-    kind: AuditTimestampKind,
-) -> PersistenceColumn {
+fn make_audit_column(name: &str, kind: AuditTimestampKind) -> PersistenceColumn {
     PersistenceColumn {
         field_name: name.into(),
         column_name: name.into(),
-        rust_type: rust_type.into(),
-        pg_type: pg_type.into(),
+        column_type: timestamptz(),
         is_primary_key: false,
         is_nullable: matches!(kind, AuditTimestampKind::Deleted),
-        is_jsonb: false,
         is_range: false,
-        pg_cast: None,
         role: PersistenceColumnRole::AuditTimestamp { kind },
+    }
+}
+
+/// A `UUID` column type.
+fn uuid() -> PersistenceColumnType {
+    PersistenceColumnType::logical(TypeExpr::Scalar(ScalarType::Uuid))
+}
+
+/// A free-text column type.
+fn text() -> PersistenceColumnType {
+    PersistenceColumnType::logical(TypeExpr::Scalar(ScalarType::String { max_length: None }))
+}
+
+/// A time-zone-aware timestamp column type.
+fn timestamptz() -> PersistenceColumnType {
+    PersistenceColumnType::logical(TypeExpr::Scalar(ScalarType::Timestamp {
+        with_time_zone: true,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fixed column types realise the Postgres spellings the builder
+    /// always wrote.
+    #[test]
+    fn fixed_column_types_realise_their_postgres_spellings() {
+        assert_eq!(uuid().pg_type(), "UUID");
+        assert_eq!(text().pg_type(), "TEXT");
+        assert_eq!(timestamptz().pg_type(), "TIMESTAMPTZ");
+        assert_eq!(
+            PersistenceColumnType::logical(TypeExpr::Scalar(ScalarType::Bool)).pg_type(),
+            "BOOLEAN"
+        );
     }
 }

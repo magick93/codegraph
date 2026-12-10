@@ -199,17 +199,24 @@ impl PropertyNode {
     /// classification kind. A property without a realisable logical type
     /// spells as empty strings.
     pub fn type_spelling(&self) -> (String, String, String) {
-        let Some(logical) = &self.logical_type else {
+        let Some(ty) = self.storage_type() else {
             return Default::default();
         };
-        let mut ty = logical.clone();
-        if let Some(kind) = self.effective_kind() {
-            fill_ref_kind(&mut ty, kind);
-        }
         let name = codegraph_targets::NameTokens::from_identifier(&self.name);
         codegraph_targets::property::realise(&name, &ty, self.stores_key)
             .map(|s| (s.pg_column_type, s.rust_field_type, s.sea_orm_type))
             .unwrap_or_default()
+    }
+
+    /// The property's logical type with any kind-less reference taking the
+    /// property's effective classification kind: the type its storage is
+    /// realised from.
+    pub fn storage_type(&self) -> Option<TypeExpr> {
+        let mut ty = self.logical_type.clone()?;
+        if let Some(kind) = self.effective_kind() {
+            fill_ref_kind(&mut ty, kind);
+        }
+        Some(ty)
     }
 
     /// The property's neutral name tokens.
