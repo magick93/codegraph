@@ -9,8 +9,7 @@
 //! is what makes that flip safe.
 //!
 //! Since M2.0 the expectations come from the `codegraph-targets`
-//! realisations (`Postgres`, `Rust`, `SeaOrm`) under the stored-spelling
-//! `Conventions` of the ingest path that produced the data, and the check
+//! realisations (`Postgres`, `Rust`, `SeaOrm`), and the check
 //! also covers names: property column and field names, and schema table
 //! and type names.
 //!
@@ -40,7 +39,7 @@ use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{PropertyNode, SchemaNode};
 use codegraph_grafeo::GrafeoEngine;
 use codegraph_targets::property::{self, PropertySpelling};
-use codegraph_targets::{Conventions, NameKind, NameTokens, Postgres, Rust, TargetRealization};
+use codegraph_targets::{NameKind, NameTokens, Postgres, Rust, TargetRealization};
 use codegraph_type_contracts::TypeExpr;
 
 const FIXTURES: &str = "tests/fixtures";
@@ -143,16 +142,6 @@ enum Source {
     Rosetta,
 }
 
-impl Source {
-    fn conventions(self) -> Conventions {
-        match self {
-            Source::JsonSchema => Conventions::JSON_SCHEMA,
-            Source::Mox => Conventions::MOX,
-            Source::Rosetta => Conventions::ROSETTA,
-        }
-    }
-}
-
 #[derive(Default)]
 struct Tally {
     checked: usize,
@@ -160,12 +149,22 @@ struct Tally {
     refs: usize,
     mismatches: Vec<String>,
     unrealised: Vec<String>,
+    stored_keys: usize,
     schemas: usize,
 }
 
 impl Tally {
     fn check(&mut self, source: Source, corpus: &str, schema: &str, prop: &PropertyNode) {
         self.checked += 1;
+        if prop.stores_key {
+            self.stored_keys += 1;
+            if !matches!(source, Source::Mox) {
+                self.mismatches.push(format!(
+                    "{corpus}:{schema}.{}: only .mox stores key columns",
+                    prop.name
+                ));
+            }
+        }
         let at = format!("{corpus}:{schema}.{}", prop.name);
         let name = NameTokens::from_identifier(&prop.name);
         let Some(logical) = prop.logical_type.as_ref() else {
@@ -175,7 +174,7 @@ impl Tally {
         if matches!(element(logical).0, TypeExpr::Ref { .. }) {
             self.refs += 1;
         }
-        let Some(spelling) = property::realise(&name, logical, source.conventions()) else {
+        let Some(spelling) = property::realise(&name, logical, prop.stores_key) else {
             self.unrealised.push(format!("{at}: {logical:?}"));
             return;
         };
@@ -272,15 +271,20 @@ async fn ingest_model(
     result.map_err(|e| e.to_string())
 }
 
-/// `(schema, property) → logical_type`, for comparing two graphs.
-type LogicalTypes = BTreeMap<(String, String), Option<TypeExpr>>;
+/// `(schema, property) → (logical_type, stores_key)`, for comparing two
+/// graphs.
+type LogicalTypes = BTreeMap<(String, String), (Option<TypeExpr>, bool)>;
 
 fn logical_types(props: &BTreeMap<String, Vec<PropertyNode>>) -> LogicalTypes {
     props
         .iter()
         .flat_map(|(schema, list)| {
-            list.iter()
-                .map(|p| ((schema.clone(), p.name.clone()), p.logical_type.clone()))
+            list.iter().map(|p| {
+                (
+                    (schema.clone(), p.name.clone()),
+                    (p.logical_type.clone(), p.stores_key),
+                )
+            })
         })
         .collect()
 }
@@ -291,7 +295,7 @@ async fn assert_grafeo_round_trip(label: &str, mock: &LogicalTypes, grafeo: &Gra
     let persisted = logical_types(&all_properties(grafeo).await);
     assert_eq!(
         mock, &persisted,
-        "{label}: logical types differ after the Grafeo round trip"
+        "{label}: neutral data differs after the Grafeo round trip"
     );
 }
 
@@ -368,6 +372,11 @@ async fn neutral_logical_types_lower_to_the_stored_legacy_strings() {
         tally.unrealised.len() <= 1,
         "unrealised properties:\n{}",
         tally.unrealised.join("\n")
+    );
+    assert!(
+        tally.stored_keys >= 3,
+        "only {} stored key columns",
+        tally.stored_keys
     );
     assert!(tally.schemas >= 100, "only {} schemas", tally.schemas);
     assert!(tally.refs >= 20, "only {} reference properties", tally.refs);

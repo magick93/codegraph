@@ -1144,6 +1144,7 @@ mod tests {
             is_id: false,
             type_expr: None,
             logical_type: None,
+            stores_key: false,
             is_array: false,
             min_items: None,
             max_items: None,

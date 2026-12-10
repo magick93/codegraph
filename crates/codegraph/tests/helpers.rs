@@ -77,6 +77,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                     collection: Default::default(),
                     type_expr: None,
                     logical_type: None,
+                    stores_key: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -111,6 +112,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                     collection: Default::default(),
                     type_expr: None,
                     logical_type: None,
+                    stores_key: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -145,6 +147,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                     collection: Default::default(),
                     type_expr: None,
                     logical_type: None,
+                    stores_key: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -179,6 +182,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                     collection: Default::default(),
                     type_expr: None,
                     logical_type: None,
+                    stores_key: false,
                 },
             ],
         )

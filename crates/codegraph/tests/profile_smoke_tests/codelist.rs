@@ -160,6 +160,7 @@ async fn workers_codelist_test_setup() -> (
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
     let gender_prop = PropertyNode {
         is_id: false,
@@ -194,6 +195,7 @@ async fn workers_codelist_test_setup() -> (
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
     let pay_line_ref_prop = PropertyNode {
         is_id: false,
@@ -228,6 +230,7 @@ async fn workers_codelist_test_setup() -> (
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
     let code_ref_prop = PropertyNode {
         is_id: false,
@@ -262,6 +265,7 @@ async fn workers_codelist_test_setup() -> (
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
     let work_item_ref_prop = PropertyNode {
         is_id: false,
@@ -296,6 +300,7 @@ async fn workers_codelist_test_setup() -> (
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     let engine = codegraph_core::mock::MockEngine::builder()

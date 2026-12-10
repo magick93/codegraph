@@ -97,6 +97,7 @@ fn prop(
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 

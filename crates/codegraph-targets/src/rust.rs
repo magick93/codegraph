@@ -32,18 +32,13 @@ impl Rust {
     }
 
     /// The Rust field a property is declared as. A pinned physical name
-    /// wins; a codelist field drops a trailing `_code` (its column keeps
-    /// it); see [`crate::Conventions`] for the foreign-key suffix.
-    pub fn field_name(
-        &self,
-        name: &NameTokens,
-        ty: &TypeExpr,
-        conventions: crate::Conventions,
-    ) -> String {
+    /// wins; a property that stores a key column carries the `_id` suffix;
+    /// a codelist field drops a trailing `_code` (its column keeps it).
+    pub fn field_name(&self, name: &NameTokens, ty: &TypeExpr, stores_key: bool) -> String {
         if let Some(physical) = &name.physical {
             return physical.clone();
         }
-        let field = escape_rust_keyword(&crate::property_snake(name, ty, conventions));
+        let field = escape_rust_keyword(&crate::property_snake(name, stores_key));
         if matches!(crate::element(ty).0, TypeExpr::Codelist { .. }) {
             strip_code_suffix(&field)
         } else {

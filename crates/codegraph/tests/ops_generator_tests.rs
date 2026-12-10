@@ -85,6 +85,7 @@ fn mock_test_setup() -> (
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }];
 
     let engine = codegraph_core::mock::MockEngine::builder()

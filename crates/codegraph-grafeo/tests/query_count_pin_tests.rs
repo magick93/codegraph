@@ -93,6 +93,7 @@ fn property(name: &str, is_required: bool) -> PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 

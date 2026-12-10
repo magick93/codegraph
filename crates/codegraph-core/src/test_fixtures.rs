@@ -101,6 +101,7 @@ pub fn person_properties() -> Vec<PropertyNode> {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
         PropertyNode {
             name: "familyName".into(),
@@ -135,6 +136,7 @@ pub fn person_properties() -> Vec<PropertyNode> {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
         PropertyNode {
             name: "gender".into(),
@@ -169,6 +171,7 @@ pub fn person_properties() -> Vec<PropertyNode> {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
     ]
 }

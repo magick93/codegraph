@@ -74,6 +74,16 @@ impl RowReader {
             .ok_or_else(|| GraphError::Query(format!("column '{col}' is not a bool")))
     }
 
+    /// A boolean column that may be absent (null): `None` then.
+    pub fn get_opt_bool(
+        &self,
+        row: &[grafeo::Value],
+        col: &str,
+    ) -> Result<Option<bool>, GraphError> {
+        let i = self.idx(col)?;
+        Ok(row[i].as_bool())
+    }
+
     pub fn get_i64(&self, row: &[grafeo::Value], col: &str) -> Result<i64, GraphError> {
         let i = self.idx(col)?;
         row[i]
@@ -198,6 +208,7 @@ pub fn row_to_property_node(
             .get_opt_string(row, "p.logical_type")?
             .as_deref()
             .and_then(|json| serde_json::from_str(json).ok()),
+        stores_key: reader.get_opt_bool(row, "p.stores_key")?.unwrap_or(false),
     })
 }
 

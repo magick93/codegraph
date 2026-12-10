@@ -24,17 +24,12 @@ impl Postgres {
         }
     }
 
-    /// The column a property is stored in. A pinned physical name wins;
-    /// see [`crate::Conventions`] for the foreign-key suffix.
-    pub fn column_name(
-        &self,
-        name: &NameTokens,
-        ty: &TypeExpr,
-        conventions: crate::Conventions,
-    ) -> String {
+    /// The column a property is stored in. A pinned physical name wins; a
+    /// property that stores a key column carries the `_id` suffix.
+    pub fn column_name(&self, name: &NameTokens, stores_key: bool) -> String {
         match &name.physical {
             Some(physical) => physical.clone(),
-            None => crate::property_snake(name, ty, conventions),
+            None => crate::property_snake(name, stores_key),
         }
     }
 

@@ -59,6 +59,7 @@ fn prop_split(
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 
@@ -240,6 +241,7 @@ async fn dto_include_dot_notation() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     let position_prop = PropertyNode {
@@ -275,6 +277,7 @@ async fn dto_include_dot_notation() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     // Scalar properties on DeploymentType (non-FK fields that should appear in enriched type)
@@ -312,6 +315,7 @@ async fn dto_include_dot_notation() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
         PropertyNode {
             is_id: false,
@@ -346,6 +350,7 @@ async fn dto_include_dot_notation() {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
     ];
 
