@@ -99,7 +99,7 @@ impl EntityGenerator for CornucopiaQueryGenerator {
         let pg_types: std::collections::HashMap<String, String> = entity_ir
             .columns
             .iter()
-            .map(|c| (c.column_name.clone(), c.pg_type.clone()))
+            .map(|c| (c.column_name.clone(), c.pg_type()))
             .collect();
 
         let mut sql = render_entity_sql(schema_title, domain, config, &tree, &pg_types);
@@ -1076,7 +1076,7 @@ async fn pg_types_for_entity(
     Ok(entity_ir
         .columns
         .iter()
-        .map(|c| (c.column_name.clone(), c.pg_type.clone()))
+        .map(|c| (c.column_name.clone(), c.pg_type()))
         .collect())
 }
 
