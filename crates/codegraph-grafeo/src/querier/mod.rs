@@ -36,11 +36,10 @@ use self::query::{query_gql, query_gql_params, query_many, query_many_params};
 use crate::conversions::{RowReader, row_to_property_node};
 use crate::engine::GrafeoEngine;
 
-/// The RETURN clause for all SchemaNode queries — keeps the 25 columns in one place.
+/// The RETURN clause for all SchemaNode queries — keeps the 22 columns in one place.
 pub(super) const SCHEMA_RETURN_COLS: &str = "\
     s.schema_id, s.title, s.description, \
-    s.schema_type, s.classification, s.domain, s.namespace, s.rel_path, s.pg_type, s.rust_type, \
-    s.sea_orm_type, s.rust_type_name, s.pg_table_name, s.api_path_segment, \
+    s.schema_type, s.classification, s.domain, s.namespace, s.rel_path, s.rust_type_name, s.pg_table_name, s.api_path_segment, \
     s.parent_schema, s.is_entity, s.is_codelist, s.is_primitive_wrapper, \
     s.has_all_of, s.has_one_of, s.has_any_of, s.has_definitions, s.custom_annotations, \
     s.access, s.annotations";

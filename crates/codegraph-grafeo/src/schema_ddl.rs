@@ -189,7 +189,7 @@
 /// path's owned key column, formerly an ingest-path convention. A pre-v30
 /// cached `.mox` graph has no `stores_key` and would realise its stored
 /// foreign keys under bare names — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 30;
+pub const GRAPH_FORMAT_VERSION: u32 = 31;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -298,16 +298,13 @@ const ATPROTO_NODE_DDL: &[&str] = &[
 
 /// Node-type DDL — core schema/property plane (Schema, Property, CodeList, EnumValue, composite columns/ranges, Extension, Domain).
 const SCHEMA_NODE_DDL: &[&str] = &[
-    // SchemaNode — 25 fields from codegraph-core/src/types/schema.rs
+    // SchemaNode — 22 fields from codegraph-core/src/types/schema.rs
     "CREATE NODE TYPE IF NOT EXISTS Schema (
             schema_id STRING NOT NULL,
             title STRING NOT NULL,
             description STRING,
             schema_type STRING NOT NULL,
             classification STRING NOT NULL,
-            pg_type STRING NOT NULL,
-            rust_type STRING NOT NULL,
-            sea_orm_type STRING NOT NULL,
             domain STRING,
             namespace STRING,
             rel_path STRING NOT NULL,

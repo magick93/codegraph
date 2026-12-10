@@ -32,14 +32,6 @@ fn schema(title: &str, classification: &str, domain: &str) -> SchemaNode {
         classification: classification.to_string(),
         domain: Some(domain.to_string()),
         rel_path: format!("{domain}/{title}.json"),
-        pg_type: "TABLE".to_string(),
-        rust_type: title.to_string(),
-        sea_orm_type: if classification == "entity" {
-            "Entity"
-        } else {
-            "Model"
-        }
-        .to_string(),
         name: title.to_string(),
         table_name: Some(codegraph_naming::to_snake_case(title)),
         api_path_segment: title.to_string(),

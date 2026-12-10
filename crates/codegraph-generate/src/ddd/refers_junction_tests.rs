@@ -35,9 +35,6 @@ fn entity_schema(title: &str, table: &str, rust: &str) -> SchemaNode {
         domain: Some("library".to_string()),
         namespace: None,
         rel_path: format!("library/{}.json", title),
-        pg_type: "TABLE".to_string(),
-        rust_type: rust.to_string(),
-        sea_orm_type: "Entity".to_string(),
         name: rust.to_string(),
         table_name: Some(table.to_string()),
         api_path_segment: format!("{}s", table),
@@ -59,7 +56,6 @@ fn vo_schema(title: &str, table: &str, rust: &str) -> SchemaNode {
     let mut s = entity_schema(title, table, rust);
     s.is_entity = false;
     s.classification = "value_object".to_string();
-    s.rust_type = rust.to_string();
     s
 }
 

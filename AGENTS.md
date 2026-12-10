@@ -8108,8 +8108,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `30` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v30.md`.
+  `31` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v31.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8123,7 +8123,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 31` while the constant is 30), NOT derived from
+  (`formatVersion 32` while the constant is 31), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -8175,7 +8175,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   28→29 the target-neutral property type (`Property.logical_type`, the
   JSON-encoded neutral `TypeExpr`, issue #1010 M1c),
   29→30 the neutral stored-key fact (`Property.stores_key`, the `.mox`
-  owned key column, issue #1010 M2.3) —
+  owned key column, issue #1010 M2.3),
+  30→31 `:Schema` drops its `pg_type` / `rust_type` / `sea_orm_type`
+  target spellings (issue #1010 M3d) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`

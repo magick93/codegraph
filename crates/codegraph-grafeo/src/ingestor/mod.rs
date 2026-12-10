@@ -82,18 +82,6 @@ impl GrafeoEngine {
                 "classification".into(),
                 grafeo::Value::String(node.classification.clone().into()),
             ),
-            (
-                "pg_type".into(),
-                grafeo::Value::String(node.pg_type.clone().into()),
-            ),
-            (
-                "rust_type".into(),
-                grafeo::Value::String(node.rust_type.clone().into()),
-            ),
-            (
-                "sea_orm_type".into(),
-                grafeo::Value::String(node.sea_orm_type.clone().into()),
-            ),
             ("domain".into(), opt_to_grafeo_value(&node.domain)),
             ("namespace".into(), opt_to_grafeo_value(&node.namespace)),
             (

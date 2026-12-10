@@ -884,9 +884,6 @@ pub(super) fn class_schema_node(
         },
         domain: Some(entry.domain.clone()),
         rel_path: entry.schema_id.clone(),
-        pg_type: "UUID".to_string(),
-        rust_type: stripped.clone(),
-        sea_orm_type: "Uuid".to_string(),
         name: sanitize_rust_type_name(&stripped),
         table_name: class
             .table_name
@@ -930,9 +927,6 @@ pub(super) fn enum_schema_node(entry: &EnumEntry<'_>, type_suffix: &str) -> Sche
         classification: "codelist".to_string(),
         domain: Some(entry.domain.clone()),
         rel_path: entry.schema_id.clone(),
-        pg_type: "UUID".to_string(),
-        rust_type: stripped.clone(),
-        sea_orm_type: "Uuid".to_string(),
         name: sanitize_rust_type_name(&stripped),
         table_name: None,
         api_path_segment: to_kebab_case(&stripped),
