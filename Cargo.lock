@@ -900,6 +900,7 @@ dependencies = [
  "codegraph-grafeo",
  "codegraph-naming",
  "codegraph-ops",
+ "codegraph-targets",
  "codegraph-type-contracts",
  "codegraph-workflow",
  "futures",
@@ -1077,6 +1078,14 @@ dependencies = [
  "tokio",
  "toml",
  "url",
+]
+
+[[package]]
+name = "codegraph-targets"
+version = "0.1.0"
+dependencies = [
+ "codegraph-naming",
+ "codegraph-type-contracts",
 ]
 
 [[package]]

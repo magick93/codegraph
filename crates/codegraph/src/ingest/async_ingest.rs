@@ -30,27 +30,7 @@ pub(crate) fn sanitize_description(s: &str) -> String {
         .collect()
 }
 
-/// Sanitize a string into a valid PascalCase Rust type identifier.
-/// Removes characters that aren't alphanumeric (except underscores),
-/// converts to PascalCase, and truncates to 200 chars.
-pub(crate) fn sanitize_rust_type_name(s: &str) -> String {
-    // Keep only valid identifier characters and spaces (for PascalCase conversion)
-    let cleaned: String = s
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '_' || *c == ' ')
-        .collect();
-    // Convert to PascalCase
-    let pascal = cleaned.to_upper_camel_case();
-    // Remove leading digits
-    let trimmed: String = pascal.chars().skip_while(|c| c.is_ascii_digit()).collect();
-    let trimmed = if trimmed.is_empty() {
-        "_".to_string()
-    } else {
-        trimmed
-    };
-    // Cap length
-    trimmed.chars().take(200).collect()
-}
+pub(crate) use codegraph_naming::sanitize_rust_type_name;
 
 /// Ingest all schemas from `schema_dir` into the graph via `GraphIngestor`.
 ///

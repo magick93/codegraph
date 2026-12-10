@@ -68,6 +68,36 @@ pub fn escape_module_keyword(name: &str) -> String {
     }
 }
 
+/// Sanitize a string into a valid PascalCase Rust type identifier.
+/// Removes characters that aren't alphanumeric (except underscores),
+/// converts to PascalCase, and truncates to 200 chars.
+pub fn sanitize_rust_type_name(s: &str) -> String {
+    // Keep only valid identifier characters and spaces (for PascalCase conversion)
+    let cleaned: String = s
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_' || *c == ' ')
+        .collect();
+    let pascal = heck::AsUpperCamelCase(cleaned).to_string();
+    // Remove leading digits
+    let trimmed: String = pascal.chars().skip_while(|c| c.is_ascii_digit()).collect();
+    let trimmed = if trimmed.is_empty() {
+        "_".to_string()
+    } else {
+        trimmed
+    };
+    // Cap length
+    trimmed.chars().take(200).collect()
+}
+
+/// Strip a trailing `_code` from a codelist field name (JSON-path parity:
+/// the column keeps the suffix, the Rust field does not).
+pub fn strip_code_suffix(name: &str) -> String {
+    match name.strip_suffix("_code") {
+        Some(stripped) if !stripped.is_empty() => stripped.to_string(),
+        _ => name.to_string(),
+    }
+}
+
 /// Convert UpperCamelCase to snake_case.
 pub fn to_snake_case(name: &str) -> String {
     heck::AsSnakeCase(name).to_string()
