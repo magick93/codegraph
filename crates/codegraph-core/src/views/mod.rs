@@ -13,11 +13,13 @@ use serde::{Deserialize, Serialize};
 
 pub mod persistence;
 pub mod types;
+pub mod ui;
 
 pub use persistence::{
     ColumnRole, PersistenceView, ViewColumn, ViewRelation, ViewTable, persistence_view,
 };
 pub use types::{TypesView, ViewCodelist, ViewCodelistValue, types_view};
+pub use ui::{UiView, ui_view};
 
 /// A neutral name: lower-case word tokens, an optional human label, and an
 /// optional physical identifier the model pinned.
@@ -75,7 +77,10 @@ impl ViewName {
     }
 }
 
-/// A stable element id, `<kind>:<path>` (e.g. `entity:sales/Order`).
+/// A stable element id, `<kind>:<path>`. Entities, properties and
+/// codelists are keyed by their model names (`entity:Order`,
+/// `property:Order/total`), so every view refers to them alike; tables and
+/// columns add the namespace (`table:sales/Order`).
 pub fn view_id(kind: &str, path: &[&str]) -> String {
     let path: Vec<String> = path
         .iter()

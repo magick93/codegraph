@@ -28,10 +28,10 @@
     "Expression": {
       "description": "A guard or binding expression in phero-expr AST form. Modules translate it to the target language or report it unsupported.",
       "type": "object",
-      "required": ["source", "ast"],
+      "required": ["source"],
       "properties": {
         "source": { "type": "string" },
-        "ast": { "type": "object" }
+        "ast": { "type": "object", "description": "Present when ingest serialised the AST." }
       },
       "additionalProperties": false
     },
@@ -120,15 +120,15 @@
       "required": ["id", "kind", "event", "target"],
       "properties": {
         "id": { "$ref": "types.v1.schema.json#/$defs/Id" },
-        "kind": { "enum": ["navigation", "data"] },
+        "kind": { "enum": ["navigation", "data", "action"], "description": "navigation targets a container, data a component, action an action." },
         "event": { "$ref": "types.v1.schema.json#/$defs/Id" },
-        "target": { "$ref": "types.v1.schema.json#/$defs/Id", "description": "Target container or action." },
+        "target": { "$ref": "types.v1.schema.json#/$defs/Id", "description": "Target container, component or action." },
         "parameterBindings": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["from", "to"],
-            "properties": { "from": { "$ref": "types.v1.schema.json#/$defs/Id" }, "to": { "$ref": "types.v1.schema.json#/$defs/Id" } },
+            "required": ["to", "value"],
+            "properties": { "to": { "$ref": "types.v1.schema.json#/$defs/Id", "description": "The target parameter." }, "value": { "$ref": "#/$defs/Expression" } },
             "additionalProperties": false
           }
         }
