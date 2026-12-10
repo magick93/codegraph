@@ -592,10 +592,7 @@ pub fn parse_added_columns(content: &str) -> Vec<(String, String, String)> {
         };
         // A single ALTER TABLE may carry several comma-separated actions.
         let mut k = end;
-        loop {
-            let Some(mut c) = skip_keywords(s, k, &["ADD", "COLUMN"]) else {
-                break;
-            };
+        while let Some(mut c) = skip_keywords(s, k, &["ADD", "COLUMN"]) {
             if let Some(after) = skip_keywords(s, c, &["IF", "NOT", "EXISTS"]) {
                 c = after;
             }

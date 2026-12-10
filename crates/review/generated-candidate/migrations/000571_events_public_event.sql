@@ -84,9 +84,13 @@ CREATE TABLE IF NOT EXISTS events.public_event_eventbasetype (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE events.public_event_eventbasetype TO app_user;
 
 
-ALTER TABLE events.public_event_eventbasetype ADD CONSTRAINT fk_public_event_eventbasetype_parent FOREIGN KEY (public_event_id) REFERENCES events.public_event(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE events.public_event_eventbasetype ADD CONSTRAINT fk_public_event_eventbasetype_parent FOREIGN KEY (public_event_id) REFERENCES events.public_event(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_public_event_eventbasetype_parent ON events.public_event_eventbasetype(public_event_id);
+CREATE INDEX IF NOT EXISTS idx_public_event_eventbasetype_parent ON events.public_event_eventbasetype(public_event_id);
 
 
 
@@ -124,9 +128,13 @@ CREATE TABLE IF NOT EXISTS events.public_event_eventbasetype_personbasetype (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE events.public_event_eventbasetype_personbasetype TO app_user;
 
 
-ALTER TABLE events.public_event_eventbasetype_personbasetype ADD CONSTRAINT fk_public_event_eventbasetype_personbasetype_parent FOREIGN KEY (public_event_eventbasetype_id) REFERENCES events.public_event_eventbasetype(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE events.public_event_eventbasetype_personbasetype ADD CONSTRAINT fk_public_event_eventbasetype_personbasetype_parent FOREIGN KEY (public_event_eventbasetype_id) REFERENCES events.public_event_eventbasetype(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_public_event_eventbasetype_personbasetype_parent ON events.public_event_eventbasetype_personbasetype(public_event_eventbasetype_id);
+CREATE INDEX IF NOT EXISTS idx_public_event_eventbasetype_personbasetype_parent ON events.public_event_eventbasetype_personbasetype(public_event_eventbasetype_id);
 
 
 

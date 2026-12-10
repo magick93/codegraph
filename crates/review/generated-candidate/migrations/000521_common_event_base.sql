@@ -77,9 +77,13 @@ CREATE TABLE IF NOT EXISTS common.event_base_personbasetype (
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE common.event_base_personbasetype TO app_user;
 
 
-ALTER TABLE common.event_base_personbasetype ADD CONSTRAINT fk_event_base_personbasetype_parent FOREIGN KEY (event_base_id) REFERENCES common.event_base(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE common.event_base_personbasetype ADD CONSTRAINT fk_event_base_personbasetype_parent FOREIGN KEY (event_base_id) REFERENCES common.event_base(id) ON DELETE CASCADE;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;  -- constraint already exists
+END $$;
 
-CREATE INDEX idx_event_base_personbasetype_parent ON common.event_base_personbasetype(event_base_id);
+CREATE INDEX IF NOT EXISTS idx_event_base_personbasetype_parent ON common.event_base_personbasetype(event_base_id);
 
 
 
