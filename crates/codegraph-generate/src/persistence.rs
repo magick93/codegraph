@@ -39,7 +39,7 @@ pub async fn build_persistence_entity(
         let mut seen = HashSet::new();
         all_props
             .into_iter()
-            .filter(|p| seen.insert(p.rust_field_name.clone()))
+            .filter(|p| seen.insert(p.rust_field_name().clone()))
             .collect::<Vec<_>>()
     };
     codegraph_core::types::inject_codelist_properties(&mut props, schema.is_codelist, domain);
@@ -191,7 +191,7 @@ fn push_parent_fk_column(
 ) {
     let prop_is_required = props
         .iter()
-        .find(|p| resolve_field(p).column_name == fk_field || p.pg_column_name == fk_field)
+        .find(|p| resolve_field(p).column_name == fk_field || p.pg_column_name() == fk_field)
         .map(|p| p.is_required)
         .unwrap_or(false);
     let is_nullable = !prop_is_required;
@@ -242,7 +242,7 @@ async fn push_property_columns(
     columns: &mut Vec<PersistenceColumn>,
 ) -> Result<()> {
     for prop in props {
-        if prop.rust_field_name == "id" {
+        if prop.rust_field_name() == "id" {
             continue;
         }
         if consumed_fields.contains(&prop.name) {

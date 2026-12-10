@@ -616,8 +616,6 @@ postgres_schema = "grants"
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: "amount".to_string(),
-            rust_field_name: "amount".to_string(),
             render_strategy: "primitive".to_string(),
             ref_target: None,
             classification: None,

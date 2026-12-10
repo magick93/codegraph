@@ -321,8 +321,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: "prop".into(),
-            rust_field_name: "prop".into(),
             render_strategy: "scalar".into(),
             ref_target: None,
             classification: None,

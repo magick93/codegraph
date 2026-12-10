@@ -31,12 +31,12 @@ pub(super) async fn add_parent_fk(
     ) {
         let is_required = ddl_props.iter().any(|p| {
             codegraph_core::types::resolve_field(p).rust_field_name == fk_col
-                || p.pg_column_name == fk_col
+                || p.pg_column_name() == fk_col
         }) && ddl_props
             .iter()
             .find_map(|p| {
                 let fd = codegraph_core::types::resolve_field(p);
-                if fd.rust_field_name == fk_col || p.pg_column_name == fk_col {
+                if fd.rust_field_name == fk_col || p.pg_column_name() == fk_col {
                     Some(p.is_required)
                 } else {
                     None
@@ -383,10 +383,8 @@ pub(super) async fn add_property_ref_columns(
             if prop.is_array {
                 continue;
             }
-            let base = prop
-                .rust_field_name
-                .strip_prefix("r#")
-                .unwrap_or(&prop.rust_field_name);
+            let field = prop.rust_field_name();
+            let base = field.strip_prefix("r#").unwrap_or(&field);
             let col_name = if base.ends_with("_id") {
                 base.to_string()
             } else {
@@ -413,7 +411,7 @@ pub(super) async fn add_property_ref_columns(
                     });
                     let fk_schema = target.domain.as_deref().unwrap_or(schema_name);
                     artifacts.foreign_keys.push(ForeignKeyDef {
-                        column_name: strip_rsharp(&prop.rust_field_name),
+                        column_name: strip_rsharp(&prop.rust_field_name()),
                         column: col_name,
                         references_schema: fk_schema.to_string(),
                         references_table: target.pg_table_name.clone(),

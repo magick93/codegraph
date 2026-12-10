@@ -919,7 +919,6 @@ pub(super) async fn bridge_properties(
             ) else {
                 continue;
             };
-            let prop = crate::ingest::realise::realised(prop);
             ingestor
                 .ingest_property(&data.name, id, &prop)
                 .await

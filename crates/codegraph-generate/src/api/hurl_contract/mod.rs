@@ -683,7 +683,7 @@ async fn resolve_fk_parents(
         let parent_domain = parent.domain.clone().unwrap_or_else(|| domain.to_string());
         // The FK column the DTO exposes (VO→entity refs included). `event` →
         // `event_id`; an already-suffixed name is idempotent.
-        let json_name = codegraph_core::types::ensure_id_suffix(&prop.rust_field_name);
+        let json_name = codegraph_core::types::ensure_id_suffix(&prop.rust_field_name());
         // Boxed: the parent's payload resolution recurses back into
         // resolve_fk_parents (depth+1); the guard above terminates it but
         // the compiler still needs the future boxed.
@@ -783,7 +783,7 @@ async fn payload_fields(
     let mut update_echo = Vec::new();
 
     for prop in &props {
-        let name = &prop.rust_field_name;
+        let name = &prop.rust_field_name();
         if matches!(name.as_str(), "id" | "created_at" | "updated_at") {
             continue;
         }
@@ -1372,8 +1372,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: codegraph_naming::to_snake_case(name),
-            rust_field_name: codegraph_naming::to_snake_case(name),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: Some("primitive_wrapper".to_string()),
@@ -1814,8 +1812,6 @@ entities = ["TaskType"]
         // `purpose` has no `_id` stem, and a required `*Id` business value on
         // the entity itself never resolves to its own carrier.
         title.name = "vendorOrderId".to_string();
-        title.rust_field_name = "vendor_order_id".to_string();
-        title.pg_column_name = "vendor_order_id".to_string();
         let own = MockEngine::builder()
             .with_schema(order.clone())
             .with_properties("VendorOrderType", vec![title])

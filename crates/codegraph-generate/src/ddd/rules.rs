@@ -84,18 +84,20 @@ impl FieldKnowledge {
         for p in props {
             let (numeric, integer) = numeric_class(&p.prop_type, &p.rust_field_type());
             if p.is_nullable {
-                knowledge.optional_fields.insert(p.rust_field_name.clone());
+                knowledge
+                    .optional_fields
+                    .insert(p.rust_field_name().clone());
             }
             if p.is_array {
                 knowledge
                     .collection_fields
-                    .insert(p.rust_field_name.clone());
+                    .insert(p.rust_field_name().clone());
             }
             if numeric {
-                knowledge.numeric_fields.insert(p.rust_field_name.clone());
+                knowledge.numeric_fields.insert(p.rust_field_name().clone());
             }
             if integer {
-                knowledge.integer_fields.insert(p.rust_field_name.clone());
+                knowledge.integer_fields.insert(p.rust_field_name().clone());
             }
         }
         knowledge
@@ -233,7 +235,7 @@ async fn field_knowledge_for(db: &dyn GraphQuerier, title: &str) -> Result<Field
         .get_properties(title)
         .await?
         .into_iter()
-        .filter(|p| deduped.insert(p.rust_field_name.clone()))
+        .filter(|p| deduped.insert(p.rust_field_name().clone()))
         .collect();
     Ok(FieldKnowledge::build(&props))
 }

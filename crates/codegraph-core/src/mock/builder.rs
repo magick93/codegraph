@@ -262,7 +262,7 @@ fn build_mock_node(
                 });
                 let child_node = build_mock_node(
                     ts,
-                    &p.pg_column_name,
+                    &p.pg_column_name(),
                     child_fk,
                     p.is_array,
                     all_properties,
@@ -306,7 +306,7 @@ fn build_mock_node(
         );
 
         columns.push(ColumnInfo {
-            name: p.pg_column_name.clone(),
+            name: p.pg_column_name().clone(),
             description: p.description.clone(),
             rust_type: p.rust_field_type().clone(),
             postgres_type: p.pg_column_type().clone(),

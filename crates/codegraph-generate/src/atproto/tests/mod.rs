@@ -92,8 +92,6 @@ pub(super) fn make_primitive_prop(name: &str, prop_type: &str, is_required: bool
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: codegraph_naming::to_snake_case(name),
-        rust_field_name: name.to_string(),
         render_strategy: "primitive_wrapper".to_string(),
         ref_target: None,
         classification: None,

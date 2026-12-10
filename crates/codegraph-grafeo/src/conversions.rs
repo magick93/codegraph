@@ -183,8 +183,6 @@ pub fn row_to_property_node(
             .ok()
             .flatten()
             .and_then(|s| s.parse::<u32>().ok()),
-        pg_column_name: reader.get_string(row, "p.pg_column_name")?,
-        rust_field_name: reader.get_string(row, "p.rust_field_name")?,
         render_strategy: reader.get_string(row, "p.render_strategy")?,
         ref_target: reader.get_opt_string(row, "p.ref_target")?,
         classification: reader.get_opt_string(row, "p.classification")?,

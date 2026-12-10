@@ -588,8 +588,6 @@ fn ux_prop(name: &str, pg_type: &str, kind: Option<RefClassificationKind>) -> Pr
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: name.into(),
-        rust_field_name: name.into(),
         render_strategy: "scalar".into(),
         ref_target: None,
         classification: None,

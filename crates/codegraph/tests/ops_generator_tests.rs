@@ -68,8 +68,6 @@ fn mock_test_setup() -> (
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: "given_name".to_string(),
-        rust_field_name: "given_name".to_string(),
         render_strategy: "direct_column".to_string(),
         ref_target: None,
         classification: Some("primitive_wrapper".to_string()),

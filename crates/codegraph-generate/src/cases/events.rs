@@ -1484,11 +1484,16 @@ mod tests {
 
     fn prop(
         name: &str,
-        column: &str,
-        rust: &str,
         kind: Option<codegraph_type_contracts::RefClassificationKind>,
         is_array: bool,
     ) -> codegraph_core::types::PropertyNode {
+        use codegraph_type_contracts::{RefClassificationKind, TypeExpr};
+        let logical_type = match kind {
+            Some(RefClassificationKind::CodelistReference) => Some(TypeExpr::Codelist {
+                code_list: format!("{name}List"),
+            }),
+            _ => TypeExpr::from_legacy_spelling("TEXT", "String"),
+        };
         codegraph_core::types::PropertyNode {
             name: name.into(),
             prop_type: "string".into(),
@@ -1498,9 +1503,7 @@ mod tests {
             is_nullable: false,
             is_id: false,
             type_expr: None,
-            logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(
-                "TEXT", "String",
-            ),
+            logical_type,
             stores_key: false,
             is_array,
             min_items: None,
@@ -1510,8 +1513,6 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: column.into(),
-            rust_field_name: rust.into(),
             render_strategy: "scalar".into(),
             ref_target: None,
             classification: None,
@@ -1534,35 +1535,11 @@ mod tests {
     fn stored_features_project_through_resolve_field() {
         use codegraph_type_contracts::RefClassificationKind as Kind;
         let columns = stored_feature_columns(&[
-            prop("ticketNo", "ticket_no", "ticket_no", None, false),
-            prop(
-                "statusCode",
-                "status_code",
-                "status",
-                Some(Kind::CodelistReference),
-                false,
-            ),
-            prop(
-                "vendor",
-                "vendor",
-                "vendor",
-                Some(Kind::EntityReference),
-                false,
-            ),
-            prop(
-                "watchers",
-                "watchers",
-                "watchers",
-                Some(Kind::EntityReference),
-                true,
-            ),
-            prop(
-                "address",
-                "address",
-                "address",
-                Some(Kind::ValueObject),
-                false,
-            ),
+            prop("ticketNo", None, false),
+            prop("statusCode", Some(Kind::CodelistReference), false),
+            prop("vendor", Some(Kind::EntityReference), false),
+            prop("watchers", Some(Kind::EntityReference), true),
+            prop("address", Some(Kind::ValueObject), false),
         ]);
         let pairs: Vec<(&str, &str)> = columns
             .iter()

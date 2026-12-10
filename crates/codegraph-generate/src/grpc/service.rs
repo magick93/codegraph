@@ -184,7 +184,7 @@ async fn build_field_conversions(
         for prop in filtered {
             let conv = response_conversion_expr(prop, db, entity_name);
             fields.push(ConvFieldDef {
-                name: prop.rust_field_name.clone(),
+                name: prop.rust_field_name().clone(),
                 conversion: conv,
             });
         }
@@ -198,7 +198,7 @@ async fn build_field_conversions(
         for prop in filtered {
             let conv = command_conversion_expr(prop, db, entity_name);
             fields.push(ConvFieldDef {
-                name: prop.rust_field_name.clone(),
+                name: prop.rust_field_name().clone(),
                 conversion: conv,
             });
         }

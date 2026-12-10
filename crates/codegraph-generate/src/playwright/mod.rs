@@ -106,8 +106,8 @@ pub(crate) async fn expand_vo_fields(
             && let Ok(cols) = db.get_composite_columns(&prop.name, schema_title).await
         {
             for col in cols {
-                let rust_name = format!("{}{}", prop.rust_field_name, col.suffix);
-                let column_name = format!("{}{}", prop.pg_column_name, col.suffix);
+                let rust_name = format!("{}{}", prop.rust_field_name(), col.suffix);
+                let column_name = format!("{}{}", prop.pg_column_name(), col.suffix);
                 if out.iter().any(|f| f.rust_field == rust_name) {
                     continue;
                 }

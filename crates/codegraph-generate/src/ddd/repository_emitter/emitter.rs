@@ -157,15 +157,15 @@ async fn resolve_include_segments(
                         if matches!(
                             prop.effective_kind(),
                             Some(RefClassificationKind::EntityReference)
-                        ) && (prop.rust_field_name == *next_module
-                            || prop.rust_field_name == format!("{}_id", next_module))
+                        ) && (prop.rust_field_name() == *next_module
+                            || prop.rust_field_name() == format!("{}_id", next_module))
                         {
                             continue;
                         }
                     }
                     // Skip properties that don't map to database columns —
                     // the entity Model won't have them as Rust fields.
-                    if prop.pg_column_name.is_empty() {
+                    if prop.pg_column_name().is_empty() {
                         continue;
                     }
                     // Skip array properties — the entity generator expands
@@ -186,9 +186,9 @@ async fn resolve_include_segments(
                     ) {
                         continue;
                     }
-                    if prop.rust_field_name == "id"
-                        || prop.rust_field_name == "created_at"
-                        || prop.rust_field_name == "updated_at"
+                    if prop.rust_field_name() == "id"
+                        || prop.rust_field_name() == "created_at"
+                        || prop.rust_field_name() == "updated_at"
                     {
                         continue;
                     }
@@ -890,7 +890,7 @@ impl RepositoryImplEmitter {
             let mut seen = std::collections::HashSet::new();
             all_props
                 .into_iter()
-                .filter(|p| seen.insert(p.rust_field_name.clone()))
+                .filter(|p| seen.insert(p.rust_field_name().clone()))
                 .collect::<Vec<_>>()
         };
         // For codelist entities with no graph properties (enum-only JSON schema),
@@ -911,7 +911,7 @@ impl RepositoryImplEmitter {
 
         // Collect all raw field names to detect collisions when stripping _code suffix.
         let all_field_names: std::collections::HashSet<String> =
-            props.iter().map(|p| p.rust_field_name.clone()).collect();
+            props.iter().map(|p| p.rust_field_name().clone()).collect();
 
         // Query the graph for all entity titles so we can detect when a
         // ValueObject property actually targets an entity (FK column, not child table).

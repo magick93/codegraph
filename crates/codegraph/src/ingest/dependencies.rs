@@ -505,8 +505,6 @@ fn property_node_from_record(node: &NodeRecord) -> Result<PropertyNode> {
         max_items: parse_u32("max_items"),
         minimum: parse_decimal("minimum"),
         maximum: parse_decimal("maximum"),
-        pg_column_name: prop_str(node, "pg_column_name").unwrap_or_default(),
-        rust_field_name: prop_str(node, "rust_field_name").unwrap_or_default(),
         render_strategy: prop_str(node, "render_strategy").unwrap_or_default(),
         ref_target: prop_str(node, "ref_target"),
         classification: prop_str(node, "classification"),

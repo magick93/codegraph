@@ -392,10 +392,10 @@ async fn fields_for_schema(
         .map_err(Error::Graph)?;
     let mut fields = HashMap::new();
     for property in &properties {
-        fields.insert(property.name.clone(), property.pg_column_name.clone());
+        fields.insert(property.name.clone(), property.pg_column_name().clone());
         fields.insert(
             codegraph_naming::to_snake_case(&property.name),
-            property.pg_column_name.clone(),
+            property.pg_column_name().clone(),
         );
     }
     Ok(fields)

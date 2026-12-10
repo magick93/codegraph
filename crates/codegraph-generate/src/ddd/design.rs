@@ -1062,7 +1062,7 @@ impl EntityFeatures {
                 prop.effective_kind(),
                 None | Some(RefClassificationKind::PrimitiveWrapper)
             ) && !prop.is_array;
-            let name = codegraph_naming::to_snake_case(&prop.rust_field_name);
+            let name = codegraph_naming::to_snake_case(&prop.rust_field_name());
             if prop.is_id {
                 if is_scalar {
                     features.id_features.push((name, rust_type));
@@ -1184,11 +1184,11 @@ async fn collect_contained_features(
         return;
     };
     for prop in &props {
-        if prop.rust_field_name == "id" || prop.is_array {
+        if prop.rust_field_name() == "id" || prop.is_array {
             continue;
         }
         out.push((
-            codegraph_naming::to_snake_case(&prop.rust_field_name),
+            codegraph_naming::to_snake_case(&prop.rust_field_name()),
             prop.rust_field_type().clone(),
         ));
     }

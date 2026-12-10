@@ -74,8 +74,6 @@ fn candidate_properties() -> Vec<PropertyNode> {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: "given_name".to_string(),
-            rust_field_name: "given_name".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: Some("primitive_wrapper".to_string()),
@@ -108,8 +106,6 @@ fn candidate_properties() -> Vec<PropertyNode> {
             max_length: None,
             minimum: None,
             maximum: None,
-            pg_column_name: "family_name".to_string(),
-            rust_field_name: "family_name".to_string(),
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: Some("primitive_wrapper".to_string()),
@@ -339,8 +335,6 @@ async fn ui_form_escapes_template_literal_metacharacters_in_subfield_docs() {
     };
     let mut phone_prop = candidate_properties()[0].clone();
     phone_prop.name = "phone".into();
-    phone_prop.rust_field_name = "phone".into();
-    phone_prop.pg_column_name = "phone".into();
     phone_prop.ref_target = Some("recruiting/json/PhoneType.json".into());
     phone_prop.classification = Some("value_object".into());
     let doc =
@@ -1317,8 +1311,6 @@ fn make_test_property(name: &str, rust_type: &str) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: name.to_string(),
-        rust_field_name: name.to_string(),
         render_strategy: "direct_column".to_string(),
         ref_target: None,
         classification: Some("primitive_wrapper".to_string()),

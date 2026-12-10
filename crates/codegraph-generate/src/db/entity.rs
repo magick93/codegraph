@@ -341,7 +341,7 @@ fn dedup_properties(all_props: Vec<PropertyNode>) -> Vec<PropertyNode> {
     let mut seen = std::collections::HashSet::new();
     all_props
         .into_iter()
-        .filter(|p| seen.insert(p.rust_field_name.clone()))
+        .filter(|p| seen.insert(p.rust_field_name().clone()))
         .collect::<Vec<_>>()
 }
 
@@ -407,12 +407,12 @@ fn push_parent_fk_column(
         .iter()
         .any(|p| {
             let fd = codegraph_core::types::resolve_field(p);
-            fd.rust_field_name == fk_field || p.pg_column_name == fk_field
+            fd.rust_field_name == fk_field || p.pg_column_name() == fk_field
         })
         .then(|| {
             props.iter().find_map(|p| {
                 let fd = codegraph_core::types::resolve_field(p);
-                if fd.rust_field_name == fk_field || p.pg_column_name == fk_field {
+                if fd.rust_field_name == fk_field || p.pg_column_name() == fk_field {
                     Some(p.is_required)
                 } else {
                     None
@@ -465,7 +465,7 @@ async fn push_property_columns(
 ) -> Result<()> {
     for prop in props {
         // Skip 'id' — hardcoded above as the UUID primary key
-        if prop.rust_field_name == "id" {
+        if prop.rust_field_name() == "id" {
             continue;
         }
         // Skip fields consumed by composite ranges
@@ -975,13 +975,13 @@ async fn build_child_entity(
         let mut seen = std::collections::HashSet::new();
         child_props_raw
             .into_iter()
-            .filter(|p| p.rust_field_name != "id" && p.pg_column_name != "id")
-            .filter(|p| seen.insert(p.rust_field_name.clone()))
+            .filter(|p| p.rust_field_name() != "id" && p.pg_column_name() != "id")
+            .filter(|p| seen.insert(p.rust_field_name().clone()))
             .collect::<Vec<_>>()
     };
 
     let child_table_name =
-        codegraph_naming::child_table_name(parent_table_name, &prop.pg_column_name);
+        codegraph_naming::child_table_name(parent_table_name, &prop.pg_column_name());
     let child_struct_name = format!(
         "{}{}",
         parent_rust_type,
@@ -1286,11 +1286,11 @@ fn build_codelist_child_entity(
     dialect: &dyn SqlDialect,
 ) -> Result<Vec<GeneratedFile>> {
     let child_table_name =
-        codegraph_naming::child_table_name(parent_table_name, &prop.pg_column_name);
+        codegraph_naming::child_table_name(parent_table_name, &prop.pg_column_name());
     let child_struct_name = format!(
         "{}{}",
         parent_rust_type,
-        codegraph_naming::to_pascal_case(&prop.rust_field_name)
+        codegraph_naming::to_pascal_case(&prop.rust_field_name())
     );
 
     let mut columns = vec![

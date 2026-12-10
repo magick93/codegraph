@@ -327,8 +327,8 @@ impl ProducerSource for GraphProducerSource<'_> {
             if let Ok(properties) = db.get_properties(title).await {
                 surface.alt_identities = properties
                     .iter()
-                    .filter(|prop| prop.is_id && prop.rust_field_name != "id")
-                    .map(|prop| prop.rust_field_name.clone())
+                    .filter(|prop| prop.is_id && prop.rust_field_name() != "id")
+                    .map(|prop| prop.rust_field_name().clone())
                     .collect();
             }
             let mut can_write: BTreeSet<String> = context

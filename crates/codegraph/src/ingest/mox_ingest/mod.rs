@@ -65,7 +65,7 @@ use codegraph_core::types::{
     CollectionKind, EdgeProperties, EdgeType, Incompleteness, NamespaceNode, PropertyNode,
     SchemaNode,
 };
-use codegraph_naming::{escape_rust_keyword, strip_suffix, to_kebab_case, to_snake_case};
+use codegraph_naming::{strip_suffix, to_kebab_case, to_snake_case};
 use codegraph_type_contracts::{
     DddFieldProjection, PgType, RefClassificationKind, ScalarType, TypeExpr,
 };
@@ -1331,25 +1331,9 @@ pub(super) fn feature_property(
     let sanitized_name = feature.name.replace(['@', '-'], "");
     let snake = to_snake_case(&sanitized_name);
     let projection = build_projection(&kind, &snake, &pg_type, &rust_type, &sea_base);
-    // Stored single references carry the `_id` suffix on both the column
-    // and the Rust field (resolve_field parity with the JSON path).
+    // A stored single reference owns a `<name>_id` key column
+    // (resolve_field parity with the JSON path).
     let stored_fk_column = kind == RefClassificationKind::EntityReference && !is_array;
-    let pg_column_name = if stored_fk_column {
-        format!("{snake}_id")
-    } else {
-        snake.clone()
-    };
-    let mut rust_field_name = escape_rust_keyword(&if stored_fk_column {
-        format!("{snake}_id")
-    } else {
-        snake.clone()
-    });
-    if matches!(
-        kind,
-        RefClassificationKind::CodelistReference | RefClassificationKind::CodelistCheck
-    ) {
-        rust_field_name = strip_code_suffix(&rust_field_name);
-    }
 
     let prop_type = match &feature.type_ {
         TypeRef::Class { .. }
@@ -1401,8 +1385,6 @@ pub(super) fn feature_property(
         max_length: feature.constraints.max_length,
         minimum: feature.constraints.minimum.map(rust_decimal::Decimal::from),
         maximum: feature.constraints.maximum.map(rust_decimal::Decimal::from),
-        pg_column_name,
-        rust_field_name,
         render_strategy,
         ref_target,
         classification: None,
@@ -1504,8 +1486,6 @@ pub(crate) fn build_projection(
         false,
     )
 }
-
-pub(crate) use codegraph_naming::strip_code_suffix;
 
 /// Render a resolved [`TypeRef`] as a plain name: primitives use their
 /// mox-level name (`"string"`, `"int"`), everything else its qualified name.
@@ -1810,8 +1790,8 @@ domain = "nowhere"
 
     #[test]
     fn strip_code_suffix_strips_only_non_empty() {
-        assert_eq!(strip_code_suffix("color_code"), "color");
-        assert_eq!(strip_code_suffix("color"), "color");
-        assert_eq!(strip_code_suffix("_code"), "_code");
+        assert_eq!(codegraph_naming::strip_code_suffix("color_code"), "color");
+        assert_eq!(codegraph_naming::strip_code_suffix("color"), "color");
+        assert_eq!(codegraph_naming::strip_code_suffix("_code"), "_code");
     }
 }

@@ -6,14 +6,14 @@ use std::collections::{HashMap, HashSet};
 use phero_rune_model::CardinalityMax;
 
 use codegraph_core::types::{PropertyNode, SchemaNode};
-use codegraph_naming::{escape_rust_keyword, strip_suffix, to_kebab_case, to_snake_case};
+use codegraph_naming::{strip_suffix, to_kebab_case, to_snake_case};
 use codegraph_type_contracts::{RefClassificationKind, ScalarType, TypeExpr};
 
 use super::mapping::{alias_builtin_mapping, builtin_mapping};
 use super::naming::referenced_title;
 use super::{ROSETTA_ORIGIN, RosettaIngestStats};
 use crate::ingest::async_ingest::{sanitize_description, sanitize_rust_type_name};
-use crate::ingest::mox_ingest::{build_projection, strip_code_suffix};
+use crate::ingest::mox_ingest::build_projection;
 
 /// Attributes in the JSON path's allOf-canonical order: inherited
 /// attributes before own, each group name-sorted, first occurrence wins.
@@ -398,13 +398,6 @@ pub(super) fn attribute_property(
     let sanitized_name = attribute.name.replace(['@', '-'], "");
     let snake = to_snake_case(&sanitized_name);
     let projection = build_projection(&kind, &snake, &pg_type, &rust_type, &sea_base);
-    let mut rust_field_name = escape_rust_keyword(&snake);
-    if matches!(
-        kind,
-        RefClassificationKind::CodelistReference | RefClassificationKind::CodelistCheck
-    ) {
-        rust_field_name = strip_code_suffix(&rust_field_name);
-    }
 
     // Express the frozen classification structurally (issue #277); the
     // legacy strings on the node stay populated either way.
@@ -433,8 +426,6 @@ pub(super) fn attribute_property(
         max_length: None,
         minimum: None,
         maximum: None,
-        pg_column_name: snake.clone(),
-        rust_field_name,
         render_strategy,
         ref_target,
         classification: None,

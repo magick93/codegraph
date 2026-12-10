@@ -96,7 +96,7 @@ async fn build_child_table_info(
         let mut seen = std::collections::HashSet::new();
         raw_child_props
             .into_iter()
-            .filter(|p| p.rust_field_name != "id" && seen.insert(p.rust_field_name.clone()))
+            .filter(|p| p.rust_field_name() != "id" && seen.insert(p.rust_field_name().clone()))
             .collect::<Vec<_>>()
     };
 
@@ -139,7 +139,7 @@ async fn build_child_table_info(
 
     for c in child_props
         .iter()
-        .filter(|c| c.pg_column_name != "id" && !consumed_fields.contains(&c.name))
+        .filter(|c| c.pg_column_name() != "id" && !consumed_fields.contains(&c.name))
     {
         let field_def = codegraph_core::types::resolve_field(c);
         match c.effective_kind() {
@@ -149,11 +149,11 @@ async fn build_child_table_info(
                 if c.is_array {
                     // Codelist array within a child VO → nested child table
                     let nested_table =
-                        codegraph_naming::child_table_name(&child_table_name, &c.pg_column_name);
+                        codegraph_naming::child_table_name(&child_table_name, &c.pg_column_name());
                     let nested_struct = format!(
                         "{}{}",
                         child_struct_name,
-                        codegraph_naming::to_pascal_case(&c.rust_field_name)
+                        codegraph_naming::to_pascal_case(&c.rust_field_name())
                     );
                     nested_child_tables.push(ChildTableInfo {
                         field_name: field_def.rust_field_name.clone(),
@@ -399,13 +399,13 @@ pub(crate) async fn build_columns_and_children(
     let mut seen_child_structs = std::collections::HashSet::new();
 
     for prop in props {
-        if prop.rust_field_name == "id" {
+        if prop.rust_field_name() == "id" {
             continue;
         }
         if consumed_fields.contains(&prop.name) {
             continue;
         }
-        let is_workflow_field = workflow_managed.contains(&prop.rust_field_name);
+        let is_workflow_field = workflow_managed.contains(&prop.rust_field_name());
         let field_def = codegraph_core::types::resolve_field(prop);
         if matches!(
             prop.effective_kind(),
@@ -480,11 +480,11 @@ pub(crate) async fn build_columns_and_children(
             if prop.is_array {
                 let enum_name = crate::ddd::dto::codelist_enum_name_from_ref(&prop.ref_target);
                 let child_table_name =
-                    codegraph_naming::child_table_name(module_name, &prop.pg_column_name);
+                    codegraph_naming::child_table_name(module_name, &prop.pg_column_name());
                 let child_struct = format!(
                     "{}{}",
                     entity_name,
-                    codegraph_naming::to_pascal_case(&prop.rust_field_name)
+                    codegraph_naming::to_pascal_case(&prop.rust_field_name())
                 );
                 if seen_child_structs.insert(child_struct.clone()) {
                     child_tables.push(ChildTableInfo {
@@ -561,7 +561,7 @@ pub(crate) async fn build_columns_and_children(
                         .map(|ps| {
                             ps.iter().any(|p| {
                                 codegraph_naming::is_back_ref_column(
-                                    &p.pg_column_name,
+                                    &p.pg_column_name(),
                                     module_name,
                                     schema_title,
                                 )
@@ -693,7 +693,7 @@ pub(crate) async fn build_columns_and_children(
                     // upload-handler-owned. It stays in the tree (the read
                     // path hydrates it) but every write path skips it.
                     child_info.is_media = ctx.media_fields.contains(&child_info.field_name)
-                        || ctx.media_fields.contains(&prop.rust_field_name);
+                        || ctx.media_fields.contains(&prop.rust_field_name());
                     if seen_child_structs.insert(child_info.struct_name.clone()) {
                         child_tables.push(child_info);
                     }

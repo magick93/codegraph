@@ -527,7 +527,6 @@ impl<'a> MoxBridge<'a> {
                         class.name, feature.name
                     );
                 }
-                let prop = crate::ingest::realise::realised(prop);
                 self.ingestor
                     .ingest_property(&class.name, &entry.schema_id, &prop)
                     .await

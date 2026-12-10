@@ -192,7 +192,7 @@ impl GrafeoEngine {
             ("maximum".into(), opt_to_grafeo_value(&maximum_str)),
             (
                 "pg_column_name".into(),
-                grafeo::Value::String(prop.pg_column_name.clone().into()),
+                grafeo::Value::String(prop.pg_column_name().clone().into()),
             ),
             (
                 "pg_column_type".into(),
@@ -200,7 +200,7 @@ impl GrafeoEngine {
             ),
             (
                 "rust_field_name".into(),
-                grafeo::Value::String(prop.rust_field_name.clone().into()),
+                grafeo::Value::String(prop.rust_field_name().clone().into()),
             ),
             (
                 "rust_field_type".into(),
