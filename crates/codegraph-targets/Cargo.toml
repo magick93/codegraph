@@ -1,0 +1,9 @@
+[package]
+name = "codegraph-targets"
+version = "0.1.0"
+edition.workspace = true
+description = "Target realisations: Postgres, Rust and SeaORM spellings computed from codegraph's target-neutral core (issue #1010)."
+
+[dependencies]
+codegraph-naming = { path = "../codegraph-naming" }
+codegraph-type-contracts = { path = "../codegraph-type-contracts" }

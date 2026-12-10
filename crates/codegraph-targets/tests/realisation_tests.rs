@@ -1,0 +1,147 @@
+//! Realisation unit tests (issue #1010, M2.0). The corpus-wide parity gate
+//! is `codegraph/tests/neutral_parity_tests.rs`.
+
+use codegraph_targets::{
+    ArraySpelling, Conventions, NameKind, NameTokens, Postgres, Rust, SeaOrm, TargetRealization,
+};
+use codegraph_type_contracts::{RefClassificationKind, ScalarType, TypeExpr};
+
+fn list(inner: TypeExpr) -> TypeExpr {
+    TypeExpr::List(Box::new(inner))
+}
+
+fn codelist(name: &str) -> TypeExpr {
+    TypeExpr::Codelist {
+        code_list: name.into(),
+    }
+}
+
+fn entity_ref(target: &str) -> TypeExpr {
+    TypeExpr::Ref {
+        target: target.into(),
+        kind: Some(RefClassificationKind::EntityReference),
+        args: vec![],
+    }
+}
+
+const TEXT: TypeExpr = TypeExpr::Scalar(ScalarType::String { max_length: None });
+
+#[test]
+fn scalars_realise_per_target() {
+    let int = TypeExpr::Scalar(ScalarType::Int { bits: 32 });
+    assert_eq!(Postgres.column_ddl(&int).unwrap(), "INTEGER");
+    assert_eq!(Rust.field_type(&int).unwrap(), "i32");
+    assert_eq!(SeaOrm::default().map_type(&int).unwrap(), "Integer");
+    assert_eq!(Postgres.id(), "postgres");
+    assert_eq!(Rust.id(), "rust");
+    assert_eq!(SeaOrm::default().id(), "sea_orm");
+}
+
+#[test]
+fn scalar_arrays_follow_the_array_spelling_convention() {
+    let texts = list(TEXT);
+    assert_eq!(Postgres.column_ddl(&texts).unwrap(), "TEXT[]");
+    assert_eq!(Rust.field_type(&texts).unwrap(), "Vec<String>");
+    assert_eq!(
+        SeaOrm::with_arrays(ArraySpelling::Array)
+            .map_type(&texts)
+            .unwrap(),
+        "Array(RcColumnType::Text)"
+    );
+    assert_eq!(
+        SeaOrm::with_arrays(ArraySpelling::Element)
+            .map_type(&texts)
+            .unwrap(),
+        "Text"
+    );
+}
+
+#[test]
+fn codelists_and_their_collections_keep_the_element_spelling() {
+    for ty in [codelist("Color"), list(codelist("Color"))] {
+        assert_eq!(Postgres.column_ddl(&ty).unwrap(), "TEXT");
+        assert_eq!(Rust.field_type(&ty).unwrap(), "String");
+        assert_eq!(SeaOrm::default().map_type(&ty).unwrap(), "Text");
+    }
+}
+
+#[test]
+fn ranges_surface_as_strings_in_rust() {
+    let range = TypeExpr::Range(Box::new(TypeExpr::Scalar(ScalarType::Date)));
+    assert_eq!(Rust.field_type(&range).unwrap(), "String");
+    assert_eq!(Postgres.column_ddl(&range).unwrap(), "DATERANGE");
+}
+
+#[test]
+fn foreign_key_suffix_follows_the_ingest_convention() {
+    let owner = NameTokens::from_identifier("primaryOwner");
+    let ty = entity_ref("User");
+    assert_eq!(
+        Postgres.column_name(&owner, &ty, Conventions::MOX),
+        "primary_owner_id"
+    );
+    assert_eq!(
+        Rust.field_name(&owner, &ty, Conventions::MOX),
+        "primary_owner_id"
+    );
+    assert_eq!(
+        Postgres.column_name(&owner, &ty, Conventions::JSON_SCHEMA),
+        "primary_owner"
+    );
+    assert_eq!(
+        Rust.field_name(&owner, &ty, Conventions::ROSETTA),
+        "primary_owner"
+    );
+    // A list of references is not a stored foreign key.
+    assert_eq!(
+        Postgres.column_name(&owner, &list(ty), Conventions::MOX),
+        "primary_owner"
+    );
+}
+
+#[test]
+fn codelist_fields_drop_the_code_suffix_but_columns_keep_it() {
+    let name = NameTokens::from_identifier("statusCode");
+    let ty = codelist("Status");
+    assert_eq!(
+        Postgres.column_name(&name, &ty, Conventions::default()),
+        "status_code"
+    );
+    assert_eq!(
+        Rust.field_name(&name, &ty, Conventions::default()),
+        "status"
+    );
+}
+
+#[test]
+fn names_realise_per_kind_and_escape_keywords() {
+    let name = NameTokens::from_identifier("OrderLine");
+    assert_eq!(Postgres.name(&name, NameKind::Table), "order_line");
+    assert_eq!(Rust.name(&name, NameKind::Type), "OrderLine");
+    assert_eq!(Rust.name(&name, NameKind::Route), "order-line");
+    let kw = NameTokens::from_identifier("type");
+    assert_eq!(Rust.name(&kw, NameKind::Field), "r#type");
+    assert_eq!(Rust.name(&kw, NameKind::Module), "type_mod");
+    assert_eq!(
+        Rust.field_name(&kw, &TEXT, Conventions::default()),
+        "r#type"
+    );
+}
+
+#[test]
+fn a_pinned_physical_name_always_wins() {
+    let name = NameTokens::from_identifier("OrderLine").with_physical("ol_v2");
+    assert_eq!(Postgres.name(&name, NameKind::Table), "ol_v2");
+    assert_eq!(Rust.name(&name, NameKind::Type), "ol_v2");
+    assert_eq!(
+        Postgres.column_name(&name, &entity_ref("X"), Conventions::MOX),
+        "ol_v2"
+    );
+}
+
+#[test]
+fn identifier_policies() {
+    assert_eq!(Postgres.identifier_policy().max_length, Some(63));
+    assert!(!Postgres.identifier_policy().case_sensitive);
+    assert!(Rust.identifier_policy().case_sensitive);
+}

@@ -2,7 +2,7 @@
 
 ## Project structure
 
-Workspace root `Cargo.toml` with 12 crates:
+Workspace root `Cargo.toml` with 13 crates:
 
 | Crate | Purpose |
 |-------|---------|
@@ -12,7 +12,8 @@ Workspace root `Cargo.toml` with 12 crates:
 | `codegraph-grafeo` | Grafeo graph database adapter implementing core traits |
 | `codegraph-backend` | Backend factory (currently Grafeo-only) |
 | `codegraph-type-contracts` | Type system: PgType, RustType, DddFieldProjection |
-| `codegraph-naming` | Identifier naming: snake_case, PascalCase, PG identifier handling |
+| `codegraph-naming` | Identifier naming: snake_case, PascalCase, PG identifier handling, `NameTokens` |
+| `codegraph-targets` | Target realisations (#1010): Postgres / Rust / SeaORM spellings of the neutral `TypeExpr` + `NameTokens`, per-ingest-path `Conventions` |
 | `codegraph-classifier` | Config-driven JSON schema type classification |
 | `codegraph-config` | Domain config parsing (`domains.toml`, classifier.toml, profiles.toml) + `OpsManifest` |
 | `codegraph-ext-points` | Extension points config types |
@@ -20,7 +21,7 @@ Workspace root `Cargo.toml` with 12 crates:
 | `ast-ifml` | auto-lsp AST definitions for IFML |
 | `codegraph-ops` | Rust test & deploy harness (see "Ops Harness" section) |
 
-The 12 members above are the workspace (the IFML DSL parser lives upstream in
+The 13 members above are the workspace (the IFML DSL parser lives upstream in
 the pherolang repo as `phero-ifml`, consumed as a rev-pinned git dep — see the
 "IFML Integration" section). The tree also carries
 non-workspace directories: `codegraph-vscode/` (IFML VS Code extension),

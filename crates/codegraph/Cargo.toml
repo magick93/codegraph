@@ -71,6 +71,8 @@ phero-backend-cedar = { workspace = true }
 hotpath = { version = "0.33", optional = true }
 
 [dev-dependencies]
+# Realisation parity gate (issue #1010): neutral_parity_tests.
+codegraph-targets = { path = "../codegraph-targets" }
 tokio = { version = "1", features = ["full"] }
 # The machine read-model contract (issue #817): the kernel the read model
 # derives from, asserted directly in machine_read_model_tests.
