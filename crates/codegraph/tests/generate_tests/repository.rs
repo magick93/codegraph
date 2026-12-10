@@ -552,9 +552,9 @@ async fn child_insert_uses_stripped_dto_field_names() {
         .with_properties(
             "DeploymentType",
             vec![prop_split(
-                "position_schedule_types",
-                "position_schedule_types",
-                "position_schedule_type_codes",
+                "position_schedule_type",
+                "position_schedule_type",
+                "position_schedule_type_code",
                 "Vec<String>",
                 "TEXT[]",
                 false,
@@ -583,11 +583,11 @@ async fn child_insert_uses_stripped_dto_field_names() {
     // Child table INSERT uses child.field_name for `cmd.{field}` access
     // `child.field_name` should be the stripped rust_field_name
     assert!(
-        code.contains("cmd.position_schedule_types"),
-        "child INSERT must use stripped DTO field name: position_schedule_types"
+        code.contains("cmd.position_schedule_type"),
+        "child INSERT must use stripped DTO field name: position_schedule_type"
     );
     assert!(
-        !code.contains("cmd.position_schedule_type_codes"),
+        !code.contains("cmd.position_schedule_type_code"),
         "child INSERT must NOT use pg_column_name with _code suffix"
     );
 }
