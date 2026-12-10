@@ -725,6 +725,7 @@ async fn ingest_properties_from_schema(
                 collection: Default::default(),
                 type_expr: None,
                 logical_type: clf.logical,
+                stores_key: false,
             };
 
             // Express the frozen classification structurally (issue #277);
@@ -768,7 +769,7 @@ async fn ingest_properties_from_schema(
                 .get(schema_title)
                 .map(|s| s.as_str())
                 .unwrap_or(base_uri);
-            let prop = super::realise::realised(prop, codegraph_targets::Conventions::JSON_SCHEMA);
+            let prop = super::realise::realised(prop);
             db.ingest_property(schema_title, schema_uri, &prop)
                 .await
                 .map_err(Error::Graph)?;

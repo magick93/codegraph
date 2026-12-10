@@ -94,6 +94,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 
@@ -134,6 +135,7 @@ fn plain_uuid(name: &str, is_required: bool) -> PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 
@@ -179,6 +181,7 @@ fn entity_ref(name: &str, ref_target: &str, is_array: bool, is_required: bool) -
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 
@@ -1214,6 +1217,7 @@ fn codelist(name: &str, ref_target: &str, is_required: bool) -> PropertyNode {
         classification_kind: Some(RefClassificationKind::CodelistReference),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,
@@ -2023,6 +2027,7 @@ fn uuid_pk(name: &str) -> PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 

@@ -1279,6 +1279,7 @@ fn fixture_text_prop(name: &str, nullable: bool) -> codegraph_core::types::Prope
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 
@@ -1322,6 +1323,7 @@ fn fixture_ref_prop(
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 
@@ -1437,6 +1439,7 @@ fn fixture_vo_array_prop(name: &str, ref_target: &str) -> codegraph_core::types:
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 

@@ -215,6 +215,7 @@ async fn generate_policy_driven_ddl_with_soft_delete() {
                 collection: Default::default(),
                 type_expr: None,
                 logical_type: None,
+                stores_key: false,
             }],
         )
         .build();

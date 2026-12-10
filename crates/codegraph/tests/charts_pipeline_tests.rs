@@ -156,6 +156,7 @@ fn prop(name: &str) -> PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 

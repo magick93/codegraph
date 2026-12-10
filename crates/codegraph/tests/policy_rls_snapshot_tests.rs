@@ -52,6 +52,7 @@ fn property(name: &str, pg_type: &str) -> codegraph_core::types::PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 

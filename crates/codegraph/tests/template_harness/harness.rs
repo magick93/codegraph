@@ -137,6 +137,7 @@ pub(crate) fn candidate_properties() -> Vec<PropertyNode> {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
         PropertyNode {
             is_id: false,
@@ -171,6 +172,7 @@ pub(crate) fn candidate_properties() -> Vec<PropertyNode> {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
     ]
 }
@@ -283,6 +285,7 @@ pub(crate) fn parent_child_mock() -> (MockEngine, Vec<codegraph_core::types::Par
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     let mock = MockEngine::builder()
@@ -388,6 +391,7 @@ pub(crate) fn worker_properties_with_person_ref() -> Vec<PropertyNode> {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }]
 }
 

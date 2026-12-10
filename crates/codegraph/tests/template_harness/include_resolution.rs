@@ -94,6 +94,7 @@ mod include_path_resolution_tests {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         }
     }
 
@@ -357,6 +358,7 @@ entities = ["WorkerType"]
                     collection: Default::default(),
                     type_expr: None,
                     logical_type: None,
+                    stores_key: false,
                 }],
             )
             .with_allof_targets(
@@ -478,6 +480,7 @@ operations = ["create", "read", "update", "list"]
                     collection: Default::default(),
                     type_expr: None,
                     logical_type: None,
+                    stores_key: false,
                 }],
             )
             .with_allof_targets(
@@ -681,6 +684,7 @@ operations = ["create", "read", "update", "list"]
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         }
     }
 

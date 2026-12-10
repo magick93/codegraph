@@ -73,60 +73,11 @@ pub trait TargetRealization {
     fn identifier_policy(&self) -> IdentifierPolicy;
 }
 
-/// Whether a property of this type is stored as a foreign-key column: a
-/// single (non-list) reference to an entity.
-pub fn is_stored_foreign_key(ty: &TypeExpr) -> bool {
-    matches!(
-        ty,
-        TypeExpr::Ref {
-            kind: Some(codegraph_type_contracts::RefClassificationKind::EntityReference),
-            ..
-        }
-    )
-}
-
-/// The stored-spelling conventions of one ingest path.
-///
-/// The ingest paths still disagree on one stored spelling: `.mox` stores a
-/// single entity reference under an `_id`-suffixed column and field, which
-/// its service-op guards resolve against, while JSON Schema and rosetta
-/// store the bare name and the generators add the suffix at generation
-/// time. A realisation reproduces the spelling of whichever path produced
-/// the data. (The scalar-array SeaORM spelling, the other historical
-/// divergence, converged in M2.1 without any change to generated output.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Conventions {
-    /// Whether a stored foreign key's column and field carry the `_id`
-    /// suffix.
-    pub foreign_key_id_suffix: bool,
-}
-
-impl Conventions {
-    /// JSON Schema ingest: bare reference names.
-    pub const JSON_SCHEMA: Self = Self {
-        foreign_key_id_suffix: false,
-    };
-    /// `.mox` ingest: `_id`-suffixed foreign keys.
-    pub const MOX: Self = Self {
-        foreign_key_id_suffix: true,
-    };
-    /// Rosetta ingest: bare reference names.
-    pub const ROSETTA: Self = Self {
-        foreign_key_id_suffix: false,
-    };
-}
-
-impl Default for Conventions {
-    fn default() -> Self {
-        Self::JSON_SCHEMA
-    }
-}
-
-/// The snake-case base of a property's stored name: under the mox
-/// convention a stored foreign key carries the `_id` suffix.
-pub(crate) fn property_snake(name: &NameTokens, ty: &TypeExpr, conventions: Conventions) -> String {
+/// The snake-case base of a property's stored name: a property that stores
+/// a key column on its owner carries the `_id` suffix.
+pub(crate) fn property_snake(name: &NameTokens, stores_key: bool) -> String {
     let snake = name.snake();
-    if conventions.foreign_key_id_suffix && is_stored_foreign_key(ty) {
+    if stores_key {
         format!("{snake}_id")
     } else {
         snake

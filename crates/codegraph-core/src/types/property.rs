@@ -56,6 +56,7 @@ pub fn inject_codelist_properties(props: &mut Vec<PropertyNode>, is_codelist: bo
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         }
     };
     props.push(make(
@@ -141,6 +142,12 @@ pub struct PropertyNode {
     /// generators move onto `logical_type`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logical_type: Option<TypeExpr>,
+    /// Issue #1010: this reference is persisted as a key column on its
+    /// owner, named `<name>_id` in every target. The `.mox` path decides
+    /// that at ingest; the JSON Schema and rosetta paths leave key columns
+    /// to generation time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stores_key: bool,
 
     // UI override fields — populated during ingestion from ui-overrides.toml
     /// UI override component for 'detail' render context (from ui-overrides.toml).
@@ -330,6 +337,7 @@ mod tests {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         }
     }
 

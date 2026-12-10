@@ -91,6 +91,7 @@ fn candidate_properties() -> Vec<PropertyNode> {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
         PropertyNode {
             is_id: false,
@@ -125,6 +126,7 @@ fn candidate_properties() -> Vec<PropertyNode> {
             collection: Default::default(),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
         },
     ]
 }
@@ -1334,5 +1336,6 @@ fn make_test_property(name: &str, rust_type: &str) -> PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }

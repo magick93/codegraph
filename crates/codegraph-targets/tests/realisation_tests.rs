@@ -1,9 +1,7 @@
 //! Realisation unit tests (issue #1010, M2.0). The corpus-wide parity gate
 //! is `codegraph/tests/neutral_parity_tests.rs`.
 
-use codegraph_targets::{
-    Conventions, NameKind, NameTokens, Postgres, Rust, SeaOrm, TargetRealization,
-};
+use codegraph_targets::{NameKind, NameTokens, Postgres, Rust, SeaOrm, TargetRealization};
 use codegraph_type_contracts::{RefClassificationKind, ScalarType, TypeExpr};
 
 fn list(inner: TypeExpr) -> TypeExpr {
@@ -65,44 +63,21 @@ fn ranges_surface_as_strings_in_rust() {
 }
 
 #[test]
-fn foreign_key_suffix_follows_the_ingest_convention() {
+fn a_stored_key_column_carries_the_id_suffix() {
     let owner = NameTokens::from_identifier("primaryOwner");
     let ty = entity_ref("User");
-    assert_eq!(
-        Postgres.column_name(&owner, &ty, Conventions::MOX),
-        "primary_owner_id"
-    );
-    assert_eq!(
-        Rust.field_name(&owner, &ty, Conventions::MOX),
-        "primary_owner_id"
-    );
-    assert_eq!(
-        Postgres.column_name(&owner, &ty, Conventions::JSON_SCHEMA),
-        "primary_owner"
-    );
-    assert_eq!(
-        Rust.field_name(&owner, &ty, Conventions::ROSETTA),
-        "primary_owner"
-    );
-    // A list of references is not a stored foreign key.
-    assert_eq!(
-        Postgres.column_name(&owner, &list(ty), Conventions::MOX),
-        "primary_owner"
-    );
+    assert_eq!(Postgres.column_name(&owner, true), "primary_owner_id");
+    assert_eq!(Rust.field_name(&owner, &ty, true), "primary_owner_id");
+    assert_eq!(Postgres.column_name(&owner, false), "primary_owner");
+    assert_eq!(Rust.field_name(&owner, &ty, false), "primary_owner");
 }
 
 #[test]
 fn codelist_fields_drop_the_code_suffix_but_columns_keep_it() {
     let name = NameTokens::from_identifier("statusCode");
     let ty = codelist("Status");
-    assert_eq!(
-        Postgres.column_name(&name, &ty, Conventions::default()),
-        "status_code"
-    );
-    assert_eq!(
-        Rust.field_name(&name, &ty, Conventions::default()),
-        "status"
-    );
+    assert_eq!(Postgres.column_name(&name, false), "status_code");
+    assert_eq!(Rust.field_name(&name, &ty, false), "status");
 }
 
 #[test]
@@ -114,10 +89,7 @@ fn names_realise_per_kind_and_escape_keywords() {
     let kw = NameTokens::from_identifier("type");
     assert_eq!(Rust.name(&kw, NameKind::Field), "r#type");
     assert_eq!(Rust.name(&kw, NameKind::Module), "type_mod");
-    assert_eq!(
-        Rust.field_name(&kw, &TEXT, Conventions::default()),
-        "r#type"
-    );
+    assert_eq!(Rust.field_name(&kw, &TEXT, false), "r#type");
 }
 
 #[test]
@@ -125,10 +97,7 @@ fn a_pinned_physical_name_always_wins() {
     let name = NameTokens::from_identifier("OrderLine").with_physical("ol_v2");
     assert_eq!(Postgres.name(&name, NameKind::Table), "ol_v2");
     assert_eq!(Rust.name(&name, NameKind::Type), "ol_v2");
-    assert_eq!(
-        Postgres.column_name(&name, &entity_ref("X"), Conventions::MOX),
-        "ol_v2"
-    );
+    assert_eq!(Postgres.column_name(&name, true), "ol_v2");
 }
 
 #[test]
@@ -149,10 +118,10 @@ fn references_without_an_owning_column_store_empty_types_and_the_target() {
         args: vec![],
     };
     for (ty, conventions) in [
-        (vo.clone(), Conventions::MOX),
-        (list(vo), Conventions::MOX),
-        (entity_ref("Customer"), Conventions::JSON_SCHEMA),
-        (list(entity_ref("Customer")), Conventions::MOX),
+        (vo.clone(), false),
+        (list(vo), false),
+        (entity_ref("Customer"), false),
+        (list(entity_ref("Customer")), false),
     ] {
         let s = realise(&name, &ty, conventions).unwrap();
         assert_eq!(s.pg_column_type, "");
@@ -163,13 +132,13 @@ fn references_without_an_owning_column_store_empty_types_and_the_target() {
 }
 
 #[test]
-fn mox_stored_foreign_keys_are_uuid_columns() {
+fn stored_key_columns_are_uuid_columns() {
     use codegraph_targets::property::realise;
 
     let s = realise(
         &NameTokens::from_identifier("customer"),
         &entity_ref("Customer"),
-        Conventions::MOX,
+        true,
     )
     .unwrap();
     assert_eq!(
@@ -194,13 +163,6 @@ fn types_with_configured_projections_are_not_realised_yet() {
         args: vec![],
     };
     let name = NameTokens::from_identifier("id");
-    assert!(realise(&name, &structured, Conventions::default()).is_none());
-    assert!(
-        realise(
-            &name,
-            &TypeExpr::Record { fields: vec![] },
-            Conventions::default()
-        )
-        .is_none()
-    );
+    assert!(realise(&name, &structured, false).is_none());
+    assert!(realise(&name, &TypeExpr::Record { fields: vec![] }, false).is_none());
 }

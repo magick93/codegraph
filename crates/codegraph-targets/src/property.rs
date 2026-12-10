@@ -7,7 +7,7 @@
 
 use codegraph_type_contracts::{PgType, RefClassificationKind};
 
-use crate::{Conventions, NameTokens, Postgres, Rust, SeaOrm, TargetRealization, TypeExpr};
+use crate::{NameTokens, Postgres, Rust, SeaOrm, TargetRealization, TypeExpr};
 
 /// A property's realised Postgres / Rust / SeaORM spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,27 +25,25 @@ pub struct PropertySpelling {
 /// references of a kind with a configured projection such as a structured
 /// wrapper); the ingest path's own spelling stands for those.
 ///
-/// A reference without an owning column — a value object, a composite
-/// wrapper, a reference collection stored in a child table, or an entity
-/// reference outside the `.mox` stored-key convention — is stored with
-/// empty column types and the target's name as its Rust type: the
-/// generators resolve its storage from the reference itself.
-pub fn realise(
-    name: &NameTokens,
-    ty: &TypeExpr,
-    conventions: Conventions,
-) -> Option<PropertySpelling> {
-    let (pg, rust, sea) = types(ty, conventions)?;
+/// A reference that stores a key column on its owner (`stores_key`) is a
+/// `UUID` column under an `_id`-suffixed name. Any other reference — a
+/// value object, a composite wrapper, a reference collection stored in a
+/// child table, or an entity reference whose key column is left to
+/// generation time — is stored with empty column types and the target's
+/// name as its Rust type: the generators resolve its storage from the
+/// reference itself.
+pub fn realise(name: &NameTokens, ty: &TypeExpr, stores_key: bool) -> Option<PropertySpelling> {
+    let (pg, rust, sea) = types(ty, stores_key)?;
     Some(PropertySpelling {
-        pg_column_name: Postgres.column_name(name, ty, conventions),
+        pg_column_name: Postgres.column_name(name, stores_key),
         pg_column_type: pg,
-        rust_field_name: Rust.field_name(name, ty, conventions),
+        rust_field_name: Rust.field_name(name, ty, stores_key),
         rust_field_type: rust,
         sea_orm_type: sea,
     })
 }
 
-fn types(ty: &TypeExpr, conventions: Conventions) -> Option<(String, String, String)> {
+fn types(ty: &TypeExpr, stores_key: bool) -> Option<(String, String, String)> {
     let (element, _) = crate::element(ty);
     match element {
         TypeExpr::Scalar(_) | TypeExpr::Range(_) | TypeExpr::Codelist { .. } => Some((
@@ -54,7 +52,7 @@ fn types(ty: &TypeExpr, conventions: Conventions) -> Option<(String, String, Str
             SeaOrm.map_type(ty).ok()?,
         )),
         TypeExpr::Ref { target, kind, args } if args.is_empty() => {
-            if conventions.foreign_key_id_suffix && crate::is_stored_foreign_key(ty) {
+            if stores_key {
                 let uuid = PgType::Uuid;
                 return Some((
                     uuid.pg_ddl(),

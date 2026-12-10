@@ -74,6 +74,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 

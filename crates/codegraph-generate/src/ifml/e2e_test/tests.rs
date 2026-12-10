@@ -717,6 +717,7 @@ fn ux_test_prop(name: &str) -> PropertyNode {
         is_id: false,
         type_expr: None,
         logical_type: None,
+        stores_key: false,
         is_array: false,
         min_items: None,
         max_items: None,

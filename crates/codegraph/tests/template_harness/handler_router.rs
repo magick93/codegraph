@@ -661,6 +661,7 @@ async fn array_items_handler_fk_uses_parent_type_name() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     let mock = MockEngine::builder()

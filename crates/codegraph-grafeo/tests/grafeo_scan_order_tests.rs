@@ -74,6 +74,7 @@ fn make_property(name: &str, is_array: bool) -> PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 

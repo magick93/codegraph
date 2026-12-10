@@ -628,6 +628,7 @@ postgres_schema = "grants"
             classification_kind: Some(RefClassificationKind::PrimitiveWrapper),
             type_expr: None,
             logical_type: None,
+            stores_key: false,
             ui_override_detail: None,
             ui_override_list_cell: None,
             ui_override_form: None,

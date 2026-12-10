@@ -95,6 +95,7 @@ async fn workers_gateway_catalog_surface_compiles() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }];
     let mock = codegraph_core::mock::MockEngine::builder()
         .with_schema(pay_run)

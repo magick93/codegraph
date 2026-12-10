@@ -121,6 +121,7 @@ fn property(name: &str, rust_type: &str) -> PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 

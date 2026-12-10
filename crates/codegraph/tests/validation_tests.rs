@@ -106,6 +106,7 @@ fn make_entity_ref_property(name: &str, ref_target: &str) -> PropertyNode {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     }
 }
 
@@ -655,6 +656,7 @@ async fn mock_engine_does_not_produce_phantom_fk_for_array_entity_ref() {
         collection: Default::default(),
         type_expr: None,
         logical_type: None,
+        stores_key: false,
     };
 
     let engine = MockEngine::builder()

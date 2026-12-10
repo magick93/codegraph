@@ -450,5 +450,6 @@ pub(super) fn attribute_property(
         collection: Default::default(),
         type_expr,
         logical_type,
+        stores_key: false,
     })
 }
