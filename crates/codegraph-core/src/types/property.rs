@@ -55,6 +55,7 @@ pub fn inject_codelist_properties(props: &mut Vec<PropertyNode>, is_codelist: bo
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         }
     };
     props.push(make(
@@ -133,6 +134,13 @@ pub struct PropertyNode {
     /// Serde-defaulted for backward compat with pre-#277 payloads.
     #[serde(default)]
     pub type_expr: Option<TypeExpr>,
+    /// The target-neutral type of this property (issue #1010, ADR 0001 D5),
+    /// built at ingest from neutral inputs — never from a target spelling.
+    /// Lowered to Postgres, Rust or any other target by that target's
+    /// realisation. `type_expr` above keeps its pre-#1010 behaviour until
+    /// generators move onto `logical_type`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_type: Option<TypeExpr>,
 
     // UI override fields — populated during ingestion from ui-overrides.toml
     /// UI override component for 'detail' render context (from ui-overrides.toml).
@@ -321,6 +329,7 @@ mod tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         }
     }
 

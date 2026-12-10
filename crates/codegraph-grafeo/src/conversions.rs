@@ -194,6 +194,7 @@ pub fn row_to_property_node(
             reader.get_opt_string(row, "p.collection")?.as_deref(),
         ),
         type_expr: None,
+        logical_type: None,
     })
 }
 

@@ -695,6 +695,7 @@ mod tests {
             is_nullable: !required,
             is_id: false,
             type_expr: None,
+            logical_type: None,
             is_array: false,
             min_items: None,
             max_items: None,

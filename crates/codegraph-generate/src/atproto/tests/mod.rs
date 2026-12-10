@@ -108,5 +108,6 @@ pub(super) fn make_primitive_prop(name: &str, prop_type: &str, is_required: bool
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     }
 }

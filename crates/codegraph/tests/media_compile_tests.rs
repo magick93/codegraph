@@ -206,6 +206,7 @@ fn prop(name: &str, kind: RefClassificationKind, ref_target: Option<&str>) -> Pr
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     }
 }
 

@@ -236,6 +236,7 @@ async fn handler_filter_keys_use_stripped_codelist_names() {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     };
 
     let mock = MockEngine::builder()
@@ -353,6 +354,7 @@ async fn dot_include_list_handler_wires_batch_and_merge() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         }
     }
 
@@ -596,6 +598,7 @@ async fn person_include_hydrates_target_child_tables() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         }
     }
 
@@ -794,6 +797,7 @@ async fn person_include_hydrates_scoped_child_tables() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         }
     }
 

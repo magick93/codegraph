@@ -136,6 +136,7 @@ pub(crate) fn candidate_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             is_id: false,
@@ -169,6 +170,7 @@ pub(crate) fn candidate_properties() -> Vec<PropertyNode> {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
     ]
 }
@@ -280,6 +282,7 @@ pub(crate) fn parent_child_mock() -> (MockEngine, Vec<codegraph_core::types::Par
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     };
 
     let mock = MockEngine::builder()
@@ -384,6 +387,7 @@ pub(crate) fn worker_properties_with_person_ref() -> Vec<PropertyNode> {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     }]
 }
 

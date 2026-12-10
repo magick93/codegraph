@@ -45,6 +45,7 @@ mod tests {
             is_nullable: false,
             is_id,
             type_expr: None,
+            logical_type: None,
             is_array: false,
             min_items: None,
             max_items: None,

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use codegraph_type_contracts::{
     ColumnType, DddFieldProjection, DomainProjection, DtoFieldType, DtoProjections,
-    EntityProjection, PgType, RefClassificationKind, RustType, ScalarKind,
+    EntityProjection, PgType, RefClassificationKind, RustType, ScalarKind, ScalarType, TypeExpr,
 };
 
 use crate::ClassificationResult;
@@ -32,18 +32,34 @@ fn configured_result(
         None,
         false,
     );
-    let column_type = PgType::from_pg_str(pg).map(ColumnType::from_pg);
+    let parsed = PgType::from_pg_str(pg);
+    let logical = parsed.as_ref().and_then(TypeExpr::from_configured_pg);
+    let column_type = parsed.map(ColumnType::from_pg);
     ClassificationResult {
         kind,
         column_type,
         projection,
         open_end,
+        logical,
     }
+}
+
+/// A reference to another schema, typed by the role the classifier gave it.
+fn reference(kind: &RefClassificationKind, target: &str) -> Option<TypeExpr> {
+    Some(TypeExpr::Ref {
+        target: target.to_string(),
+        kind: Some(kind.clone()),
+        args: vec![],
+    })
 }
 
 /// Build a ClassificationResult for text-typed kinds (codelists, inline enums).
 fn text_result(kind: RefClassificationKind, ref_stem: &str) -> ClassificationResult {
-    configured_result(kind, ref_stem, "TEXT", "String", Some("Text"), false)
+    let mut result = configured_result(kind, ref_stem, "TEXT", "String", Some("Text"), false);
+    result.logical = Some(TypeExpr::Codelist {
+        code_list: ref_stem.to_string(),
+    });
+    result
 }
 
 /// Build a ClassificationResult for kinds with no type info (entity refs, value objects).
@@ -63,10 +79,11 @@ fn bare_result(kind: RefClassificationKind, ref_stem: &str) -> ClassificationRes
         false,
     );
     ClassificationResult {
-        kind,
+        kind: kind.clone(),
         column_type: None,
         projection,
         open_end: false,
+        logical: reference(&kind, ref_stem),
     }
 }
 
@@ -106,10 +123,11 @@ pub fn classify_ref(
             false,
         );
         return ClassificationResult {
-            kind,
+            kind: kind.clone(),
             column_type: Some(ColumnType::from_pg(PgType::Jsonb)),
             projection,
             open_end: false,
+            logical: reference(&kind, ref_stem),
         };
     }
 
@@ -159,10 +177,11 @@ pub fn classify_ref(
             false,
         );
         return ClassificationResult {
-            kind,
+            kind: kind.clone(),
             column_type: None,
             projection,
             open_end: false,
+            logical: reference(&kind, ref_stem),
         };
     }
 
@@ -184,10 +203,11 @@ pub fn classify_ref(
             false,
         );
         return ClassificationResult {
-            kind,
+            kind: kind.clone(),
             column_type: None,
             projection,
             open_end: false,
+            logical: reference(&kind, ref_stem),
         };
     }
 
@@ -271,6 +291,7 @@ pub fn classify_plain_type(schema: &serde_json::Value) -> ClassificationResult {
             column_type,
             projection,
             open_end: false,
+            logical: Some(TypeExpr::Scalar(sk.into())),
         }
     } else {
         // Catch-all: unknown/object types → ValueObject with JSONB
@@ -297,6 +318,7 @@ pub fn classify_plain_type(schema: &serde_json::Value) -> ClassificationResult {
             column_type,
             projection,
             open_end: false,
+            logical: Some(TypeExpr::Scalar(ScalarType::Document)),
         }
     }
 }

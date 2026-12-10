@@ -43,6 +43,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     };
 
     let end_prop = PropertyNode {
@@ -77,6 +78,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     };
 
     let title_prop = PropertyNode {
@@ -111,6 +113,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     };
 
     let composite_range = CompositeRange {
@@ -372,6 +375,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             is_id: false,
@@ -405,6 +409,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
     ];
 
@@ -442,6 +447,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             is_id: false,
@@ -475,6 +481,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
     ];
 
@@ -512,6 +519,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
         PropertyNode {
             is_id: false,
@@ -545,6 +553,7 @@ async fn recursive_child_tables_with_full_classification() {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         },
     ];
 

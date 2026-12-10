@@ -3,22 +3,28 @@
 
 use std::collections::HashMap;
 
-use codegraph_type_contracts::PgType;
+use codegraph_type_contracts::ScalarType;
 
-/// The Rosetta builtin simple types (issue #256) and their JSON-path
-/// primitive mappings. `time` has no `PgType` variant and maps to TEXT
-/// carrying an ISO-8601 time string (format hint `time`), mirroring how
-/// the JSON path treats unmapped string formats.
-pub(super) fn builtin_mapping(name: &str) -> Option<(PgType, Option<&'static str>, &'static str)> {
+/// The Rosetta builtin simple types (issue #256) as target-neutral scalars
+/// (issue #1010), with their JSON-path format hint and JSON type. `time` has
+/// no neutral scalar and is a string carrying an ISO-8601 time (format hint
+/// `time`), mirroring how the JSON path treats unmapped string formats.
+pub(super) fn builtin_mapping(
+    name: &str,
+) -> Option<(ScalarType, Option<&'static str>, &'static str)> {
+    let text = ScalarType::String { max_length: None };
+    let zoned = ScalarType::Timestamp {
+        with_time_zone: true,
+    };
     match name {
-        "int" => Some((PgType::Integer, None, "integer")),
-        "number" => Some((PgType::DoublePrecision, None, "number")),
-        "string" => Some((PgType::Text, None, "string")),
-        "boolean" => Some((PgType::Boolean, None, "boolean")),
-        "date" => Some((PgType::Date, Some("date"), "string")),
-        "dateTime" => Some((PgType::Timestamptz, Some("date-time"), "string")),
-        "zonedDateTime" => Some((PgType::Timestamptz, Some("date-time"), "string")),
-        "time" => Some((PgType::Text, Some("time"), "string")),
+        "int" => Some((ScalarType::Int { bits: 32 }, None, "integer")),
+        "number" => Some((ScalarType::Float { bits: 64 }, None, "number")),
+        "string" => Some((text, None, "string")),
+        "boolean" => Some((ScalarType::Bool, None, "boolean")),
+        "date" => Some((ScalarType::Date, Some("date"), "string")),
+        "dateTime" => Some((zoned, Some("date-time"), "string")),
+        "zonedDateTime" => Some((zoned, Some("date-time"), "string")),
+        "time" => Some((text, Some("time"), "string")),
         _ => None,
     }
 }
@@ -34,7 +40,7 @@ pub(super) fn alias_builtin_mapping(
     name: &str,
     aliases: &HashMap<String, phero_rune_model::TypeRef>,
     depth: usize,
-) -> Option<(PgType, Option<&'static str>, &'static str)> {
+) -> Option<(ScalarType, Option<&'static str>, &'static str)> {
     if depth > 4 {
         return None;
     }
@@ -76,7 +82,7 @@ pub(super) fn alias_builtin_mapping(
             let digits = int_arg("digits");
             if scale > 0 {
                 (
-                    PgType::Numeric {
+                    ScalarType::Decimal {
                         precision: digits.unwrap_or(18).clamp(1, 65) as u8,
                         scale: scale.clamp(0, 30) as u8,
                     },
@@ -85,9 +91,9 @@ pub(super) fn alias_builtin_mapping(
                 )
             } else {
                 match digits {
-                    Some(d) if d > 9 => (PgType::BigInt, None, "integer"),
-                    Some(_) => (PgType::Integer, None, "integer"),
-                    None => (PgType::DoublePrecision, None, "number"),
+                    Some(d) if d > 9 => (ScalarType::Int { bits: 64 }, None, "integer"),
+                    Some(_) => (ScalarType::Int { bits: 32 }, None, "integer"),
+                    None => (ScalarType::Float { bits: 64 }, None, "number"),
                 }
             }
         }
@@ -95,9 +101,9 @@ pub(super) fn alias_builtin_mapping(
             let uuid_shaped = str_arg("pattern")
                 .is_some_and(|p| p.contains("{8}") && p.contains("{12}") && p.contains('-'));
             if uuid_shaped {
-                (PgType::Uuid, None, "string")
+                (ScalarType::Uuid, None, "string")
             } else {
-                (PgType::Text, None, "string")
+                (ScalarType::String { max_length: None }, None, "string")
             }
         }
         other => builtin_mapping(other)?,

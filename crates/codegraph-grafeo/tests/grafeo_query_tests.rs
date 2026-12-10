@@ -65,6 +65,7 @@ fn make_property(name: &str, is_required: bool) -> PropertyNode {
         ui_override_inline: None,
         collection: Default::default(),
         type_expr: None,
+        logical_type: None,
     }
 }
 

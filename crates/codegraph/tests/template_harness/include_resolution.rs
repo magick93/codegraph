@@ -93,6 +93,7 @@ mod include_path_resolution_tests {
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         }
     }
 
@@ -355,6 +356,7 @@ entities = ["WorkerType"]
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 }],
             )
             .with_allof_targets(
@@ -475,6 +477,7 @@ operations = ["create", "read", "update", "list"]
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 }],
             )
             .with_allof_targets(
@@ -677,6 +680,7 @@ operations = ["create", "read", "update", "list"]
             ui_override_inline: None,
             collection: Default::default(),
             type_expr: None,
+            logical_type: None,
         }
     }
 

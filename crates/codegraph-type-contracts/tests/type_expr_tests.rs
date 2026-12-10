@@ -578,3 +578,55 @@ fn from_frozen_yields_scalars() {
         ))))
     );
 }
+
+#[test]
+fn configured_pg_types_round_trip_through_the_neutral_reading() {
+    use codegraph_type_contracts::PgType::*;
+    for pg in [
+        Text,
+        Uuid,
+        Boolean,
+        SmallInt,
+        Integer,
+        BigInt,
+        Numeric {
+            precision: 12,
+            scale: 3,
+        },
+        Real,
+        DoublePrecision,
+        Date,
+        Timestamptz,
+        Jsonb,
+        TextArray,
+        BigIntArray,
+        IntegerArray,
+        DoubleArray,
+        BoolArray,
+        Int4Range,
+        Int8Range,
+        TstzRange,
+        DateRange,
+        Bytea,
+    ] {
+        let neutral = TypeExpr::from_configured_pg(&pg).unwrap_or_else(|| panic!("{pg:?}"));
+        assert_eq!(neutral.lower_pg(), Ok(pg.clone()), "{pg:?}");
+    }
+}
+
+#[test]
+fn json_scalar_kinds_keep_their_historical_widths() {
+    use codegraph_type_contracts::ScalarKind;
+    assert_eq!(
+        ScalarType::from(ScalarKind::Integer),
+        ScalarType::Int { bits: 64 }
+    );
+    assert_eq!(
+        ScalarType::from(ScalarKind::Number),
+        ScalarType::Float { bits: 64 }
+    );
+    assert_eq!(
+        TypeExpr::Scalar(ScalarKind::DateTime.into()).lower_pg(),
+        Ok(PgType::Timestamptz)
+    );
+}

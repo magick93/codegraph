@@ -76,6 +76,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 },
                 PropertyNode {
                     is_id: false,
@@ -109,6 +110,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 },
                 PropertyNode {
                     is_id: false,
@@ -142,6 +144,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 },
                 PropertyNode {
                     is_id: false,
@@ -175,6 +178,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                     ui_override_inline: None,
                     collection: Default::default(),
                     type_expr: None,
+                    logical_type: None,
                 },
             ],
         )

@@ -85,6 +85,7 @@ fn property(name: &str, required: bool) -> PropertyNode {
         projection: None,
         classification_kind: None,
         type_expr: None,
+        logical_type: None,
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,
