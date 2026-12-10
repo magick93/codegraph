@@ -49,6 +49,8 @@ pub struct SchemaNode {
     pub sea_orm_type: String,
     /// The type's own name, PascalCase, the configured type suffix
     /// stripped (issue #1010, M3c). Targets realise their names from it.
+    /// Payloads written before M3c carry it as `rust_type_name`.
+    #[serde(alias = "rust_type_name")]
     pub name: String,
     /// A table name the model declares explicitly (mox `table "…"`); the
     /// Postgres realisation otherwise derives it from [`SchemaNode::name`].
