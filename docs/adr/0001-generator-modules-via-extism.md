@@ -301,8 +301,38 @@ generated output stays byte-identical until a target deliberately changes.
 |---|---|---|
 | **M1 Additive neutral fields** | Add `logical_type` and `name` tokens beside every leaked field. Ingest fills both. | A parity test asserts `realisation(neutral) == legacy field` for every property in the artifact kit fixtures. |
 | **M2 Realisations** | Build `PostgresRealization`, `RustRealization` and `SeaOrmRealization`. Move generators onto them area by area: db, api, ddd, ui, then the rest. | The regenerated `crates/review/` app and all goldens are byte-identical. |
-| **M3 Removal** | Delete the legacy fields from `codegraph-core` types and from graph node properties. Bump GraphDocument to v29. Update `docs/pherolang-upgrade.md` and the artifact-kit notes. | `grep` for `pg_type`, `rust_type` and the other leaked field names in `codegraph-core` returns nothing. |
+| **M3 Removal** | Delete the legacy fields from `codegraph-core` types and from graph node properties. Bump GraphDocument (v30–v32 as landed). Update `docs/pherolang-upgrade.md` and the artifact-kit notes. | `grep` for `pg_type`, `rust_type` and the other leaked field names in `codegraph-core` returns nothing. |
 | **M4 Views as serialisation** | Views serialise the neutral core types. There is no second model. | The view schemas validate against core-type serialisation in a test. |
+
+### Implementation record (issue #1010)
+
+The stages landed as one pull request each, every one byte-identical in
+generated output with no snapshot, golden or canary re-blessed:
+
+| Stage | What landed | GraphDocument |
+|---|---|---|
+| M1a–M1c | `TypeExpr` v2 (`ScalarType`, `Range`), `NameTokens`; ingest computes `logical_type` and name tokens first; both persisted | v29 (additive) |
+| M2.0–M2.3 | `codegraph-targets` (`Postgres`, `Rust`, `SeaOrm` realisations, `property::realise`); leaked fields behind same-named accessors; ingest paths converged on the realisation; `stores_key` replaces the `_id` key-column inference | v30 |
+| M3a–M3b | `PropertyNode` type and name spellings realised on demand; stored fields deleted | — |
+| M3c–M3e | `SchemaNode` name realised (a declared table name is pinned); `SchemaNode` drops `pg_type` / `rust_type` / `sea_orm_type`; `CodeList` keeps only a declared table pin and drops the unused `check_expression`; evt payload datatypes store `logical_type` | v31, v32 |
+| M4a | `PersistenceColumn` carries a neutral `PersistenceColumnType` instead of `rust_type` / `pg_type` / `pg_cast` / `is_jsonb` | — |
+| M4b–M4c | `codegraph_core::views`: `codegraph.types/1`, `codegraph.persistence/1` and `codegraph.ui/1`, validated against `docs/module-views/*.schema.json` in `view_schema_tests` | — |
+
+What deliberately stays target-bound:
+
+- **`classifier.toml` composite columns and ranges** (`CompositeColumn`,
+  `CompositeRange`) keep their configured Postgres / Rust / SeaORM
+  spellings: they include PostGIS geometry and vectors the neutral model
+  does not express. In views they appear as a dialect-tagged
+  `{"kind": "native"}` type.
+- **`DddRepositoryOperation.sql_json`** is the model's own checked
+  PostgreSQL (pherolang ADR 0016): target-bound input, not leakage. A
+  non-Postgres module reports it unsupported.
+- **Query-time generator structs** (`FieldDefinition`, `ColumnInfo`) are
+  Rust-target realisations built on demand inside `codegraph-generate`;
+  they are not stored and not part of any view.
+- Raw graph queries still match on the realised Postgres name columns
+  where they filter by table or column; those properties stay written.
 
 Module rollout runs alongside:
 
@@ -356,7 +386,8 @@ Module rollout runs alongside:
   explicit realisation choices.
 - `codegraph-naming` splits into neutral casing (shared with the SDK) and
   per-target identifier policy.
-- GraphDocument moves to v29 when M3 lands. Downstream consumers of the raw
+- GraphDocument moved through v29 (additive neutral fields) to v32 (legacy
+  fields removed) as the stages landed. Downstream consumers of the raw
   graph must update, which is why it is not the module contract.
 - Generation becomes cacheable per module, and runs that use modules are
   reproducible given `phero.lock` and the module digests.
