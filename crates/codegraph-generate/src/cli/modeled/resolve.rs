@@ -49,7 +49,8 @@ pub struct BodyField {
 pub struct ResolvedCall {
     pub path: Vec<String>,
     pub action: String,
-    /// The entity's class name.
+    /// The target entity's class name; empty for a target-less action bound
+    /// to a domain-level function (issue #1030).
     pub entity: String,
     /// The operation's authored name.
     pub operation: String,
@@ -153,6 +154,27 @@ fn choose_operation<'e>(
     }
 }
 
+/// Pick the HTTP-exposed function a target-less action names.
+fn choose_function<'c>(
+    functions: &'c [OpFacts],
+    action: &str,
+) -> Result<&'c OpFacts, RejectionReason> {
+    let matches: Vec<&OpFacts> = functions
+        .iter()
+        .filter(|op| op.name.eq_ignore_ascii_case(action))
+        .collect();
+    match matches.as_slice() {
+        [op] => Ok(op),
+        [] => Err(RejectionReason::ActionWithoutTarget),
+        many => Err(RejectionReason::AmbiguousOperation {
+            candidates: many
+                .iter()
+                .map(|op| format!("{} ({})", op_label(op), op.route))
+                .collect(),
+        }),
+    }
+}
+
 /// Bind one command to its route. `Ok(None)` for a group with nothing to
 /// run.
 ///
@@ -192,21 +214,33 @@ pub fn resolve_command_endpoint(
         rejections.push(reject(RejectionReason::UnknownAction));
         return Err(rejections);
     };
-    let Some(target) = &declared.resolved_target else {
-        rejections.push(reject(RejectionReason::ActionWithoutTarget));
-        return Err(rejections);
+    let target = declared.resolved_target.as_ref().map(|t| t.name.as_str());
+    let reject = |reason| match target {
+        Some(entity) => reject(reason).with_entity(entity),
+        None => reject(reason),
     };
-    let reject = |reason| reject(reason).with_entity(&target.name);
-    let Some(entity) = catalog.entity(&target.name) else {
-        rejections.push(reject(RejectionReason::EntityNotGenerated));
-        return Err(rejections);
-    };
-    let tried: Vec<String> = entity.ops.iter().map(op_label).collect();
-    let op = match choose_operation(entity, action) {
-        Ok(op) => op,
-        Err(reason) => {
-            rejections.push(reject(reason).with_tried(tried));
+    let (op, entity) = if let Some(target) = target {
+        let Some(entity) = catalog.entity(target) else {
+            rejections.push(reject(RejectionReason::EntityNotGenerated));
             return Err(rejections);
+        };
+        let tried: Vec<String> = entity.ops.iter().map(op_label).collect();
+        match choose_operation(entity, action) {
+            Ok(op) => (op, Some(entity)),
+            Err(reason) => {
+                rejections.push(reject(reason).with_tried(tried));
+                return Err(rejections);
+            }
+        }
+    } else {
+        // Issue #1030: functions are domain-level, so a target-less action
+        // binds to the HTTP-exposed function of the same name.
+        match choose_function(&catalog.functions, action) {
+            Ok(op) => (op, None),
+            Err(reason) => {
+                rejections.push(reject(reason));
+                return Err(rejections);
+            }
         }
     };
     let reject = |reason| reject(reason).with_tried(vec![op_label(op)]);
@@ -264,7 +298,7 @@ pub fn resolve_command_endpoint(
             .iter()
             .filter(|i| matches!(i.source, InputSource::Argument(_)))
             .filter(|i| {
-                matches!(&i.value_type, Some(CliValueType::EntityId { entity: e })
+                matches!((&i.value_type, entity), (Some(CliValueType::EntityId { entity: e }), Some(entity))
                     if *e == entity.class || *e == entity.title)
             })
             .collect();
@@ -314,7 +348,7 @@ pub fn resolve_command_endpoint(
     Ok(Some(ResolvedCall {
         path: path.clone(),
         action: action.to_string(),
-        entity: entity.class.clone(),
+        entity: entity.map(|e| e.class.clone()).unwrap_or_default(),
         operation: op.name.clone(),
         kind: op.kind.clone(),
         method: op.method,

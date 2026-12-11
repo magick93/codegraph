@@ -142,6 +142,15 @@ pub struct ProfileMeta {
     /// Override the target directory for the codegraph-type-contracts crate.
     #[serde(default)]
     pub type_contracts_base: Option<String>,
+
+    /// Raw lines appended to the generated monolith Cargo.toml
+    /// `[dependencies]` (issue #1030), e.g.
+    /// `my-app-ext = { path = "../crates/my-app-ext" }` — how a separate,
+    /// hand-written crate reaches the app so a `custom_routes` domain's
+    /// `handwritten_routes.rs` can merge its routers. Relative paths
+    /// resolve from the generated crate's directory.
+    #[serde(default)]
+    pub extra_dependencies: Option<String>,
 }
 
 /// A single project output section (e.g. `[api]`, `[ui]`).
@@ -282,6 +291,7 @@ pub(crate) fn resolve_profile(def: &ProfileDef, variant: Option<&str>) -> Result
         decision_engine_base: None,
         codegraph_workflow_base: None,
         type_contracts_base: None,
+        extra_dependencies: None,
     });
 
     let mut features = def.features.clone().unwrap_or_default();

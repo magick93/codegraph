@@ -301,7 +301,9 @@ pub(crate) fn clean_generated_output(
                     Some(n) => n.to_string(),
                     None => continue,
                 };
-                // Only clean *_handler.rs files (not mod.rs, router.rs, etc.)
+                // Only clean *_handler.rs files (not mod.rs, router.rs, etc.).
+                // The write-once `handwritten_routes.rs` (issue #1030) is
+                // hand-owned and must never be swept.
                 if let Some(module) = name.strip_suffix("_handler.rs") {
                     let key = (domain.to_string(), module.to_string());
                     if !expected.contains(&key) {

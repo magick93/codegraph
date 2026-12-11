@@ -18,8 +18,9 @@ pub enum RejectionReason {
     CustomOutput { kind: String },
     /// The `run` edge names an action the manifest does not declare.
     UnknownAction,
-    /// The action declares no `target:` entity, or the target did not
-    /// resolve in the domain union.
+    /// The action declares no `target:` entity (or the target did not
+    /// resolve in the domain union) and no HTTP-exposed function carries
+    /// its name.
     ActionWithoutTarget,
     /// The target entity has no generated API surface.
     EntityNotGenerated,
@@ -127,7 +128,8 @@ impl fmt::Display for RejectionReason {
             Self::UnknownAction => write!(f, "the action is not declared in the IFML model"),
             Self::ActionWithoutTarget => write!(
                 f,
-                "the action declares no resolvable `target:` entity, so no API route can be chosen"
+                "the action declares no resolvable `target:` entity and no HTTP-exposed function \
+                 is named like it, so no API route can be chosen"
             ),
             Self::EntityNotGenerated => {
                 write!(f, "the target entity has no generated API surface")

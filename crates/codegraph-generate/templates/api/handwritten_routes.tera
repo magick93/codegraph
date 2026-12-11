@@ -1,0 +1,40 @@
+//! Hand-written routes for the {{ domain }} domain.
+//!
+//! WRITE-ONCE: {{ project.generator_name }} emits this file only when it is
+//! absent and never overwrites or removes it — edit it freely. It exists
+//! because `custom_routes = true` is set on `[domains.{{ domain }}]` in
+//! domains.toml; the generated `router.rs` beside it starts from
+//! `router()` below and nests the domain's generated entity routes on top.
+//!
+//! Routes here are mounted under `/api/{{ project.api_version }}/{{ domain }}`
+//! and inherit the shared `/api` middleware stack (authentication, API-key
+//! scopes, RLS session) like every generated route. They do not appear in
+//! the OpenAPI document and get no generated CLI command: an endpoint that
+//! should have both is better modeled as an HTTP-exposed manual function
+//! (`docs/custom-endpoints.md`).
+//!
+//! ```ignore
+//! pub fn router() -> Router<AppState> {
+//!     Router::new()
+//!         .route("/run", axum::routing::post(run))
+//!         // Delegate to a separate crate declared via the profile's
+//!         // `extra_dependencies` (a router generic over its state):
+//!         .merge(my_app_ext::{{ domain }}_routes())
+//! }
+//!
+//! async fn run(
+//!     axum::extract::State(state): axum::extract::State<AppState>,
+//!     axum::Json(body): axum::Json<serde_json::Value>,
+//! ) -> axum::Json<serde_json::Value> {
+//!     axum::Json(body)
+//! }
+//! ```
+
+use axum::Router;
+
+use crate::app_state::AppState;
+
+/// The hand-owned routes this domain's generated router builds on.
+pub fn router() -> Router<AppState> {
+    Router::new()
+}

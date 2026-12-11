@@ -1247,6 +1247,47 @@ async fn http_exposed_functions_emit_routes_openapi_and_501_for_partial() {
     );
 }
 
+/// Issue #1030: a profile that neither lists `functions` nor enables
+/// `rosetta_backend` used to report 0 errors while the router, OpenAPI and
+/// AppState referenced `functions_api.rs` / `functions/` that were never
+/// emitted. A non-default binding now implies the generator.
+#[tokio::test]
+async fn http_binding_implies_the_functions_generator() {
+    const PROFILE_WITHOUT_FUNCTIONS: &str = r#"
+[profiles.default.meta]
+name = "rosetta-func-implied"
+version = "1.0.0"
+description = "functions implied by bindings"
+
+[profiles.default.api]
+generators = ["dto", "sea_orm_entity", "ddl", "router", "openapi", "errors"]
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    run_binding_api_pipeline_with(
+        dir.path(),
+        BINDING_API_MODEL,
+        BINDING_API_DOMAINS_TOML,
+        PROFILE_WITHOUT_FUNCTIONS,
+    )
+    .await
+    .expect("pipeline succeeds without `functions` in the plan");
+
+    let generated = dir.path().join("generated");
+    let router = std::fs::read_to_string(generated.join("src/api/store/router.rs")).unwrap();
+    assert!(
+        router.contains("functions_api::functions_routes()"),
+        "{router}"
+    );
+    for rel in [
+        "src/api/store/functions_api.rs",
+        "src/domain/store/functions/mod.rs",
+        "src/domain/store/functions/manual.rs",
+        "src/domain/store/functions/provide.rs",
+    ] {
+        assert!(generated.join(rel).is_file(), "{rel} must be emitted");
+    }
+}
+
 /// An HTTP-exposed function whose input carries no generated Rust type
 /// (a value object) is a hard generation error naming the function and
 /// the input — never a bare name in the emitted tree (#517 contract).

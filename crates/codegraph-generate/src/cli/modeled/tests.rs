@@ -148,6 +148,7 @@ fn catalog(ops: Vec<OpFacts>) -> ApiCatalog {
                 protected: vec!["close".into()],
             },
         )]),
+        functions: Vec::new(),
         types: TypeUniverse {
             enums,
             entities: BTreeSet::from(["Ticket".to_string(), "User".to_string()]),
@@ -324,7 +325,7 @@ fn an_action_without_a_target_is_rejected() {
     assert_eq!(
         rejected(&m, &catalog(vec![]), &["x"]),
         [
-            "command `x` (action `Free`): the action declares no resolvable `target:` entity, so no API route can be chosen"
+            "command `x` (action `Free`): the action declares no resolvable `target:` entity and no HTTP-exposed function is named like it, so no API route can be chosen"
         ]
     );
 }
@@ -563,6 +564,71 @@ fn an_http_function_posts_to_the_domain_function_route() {
     assert_eq!(call.kind, OpKind::Function);
     assert_eq!(call.route, "/api/v1/support/risk_score");
     assert_eq!(call.id_source, None);
+}
+
+fn function_op(name: &str, route: &str) -> OpFacts {
+    OpFacts {
+        kind: OpKind::Function,
+        name: name.into(),
+        address: OpAddress::Collection,
+        method: OpMethod::Post,
+        route: route.into(),
+        inputs: vec![input("baseline", "string", true)],
+        seam: None,
+    }
+}
+
+/// Issue #1030: functions are domain-level, so an action with no
+/// `target:` binds to the HTTP-exposed function of the same name.
+#[test]
+fn a_targetless_action_binds_to_the_named_function() {
+    let mut cmd = command(&["compare"]);
+    cmd.options = vec![opt("baseline", "String")];
+    let m = manifest(
+        vec![cmd],
+        vec![run_edge(&["compare"], "Compare", vec![])],
+        vec![action("Compare", None)],
+    );
+    let mut cat = catalog(vec![]);
+    cat.functions = vec![function_op("compare", "/api/v1/payroll/compare")];
+    let call = resolved(&m, &cat, &["compare"]);
+    assert_eq!(call.kind, OpKind::Function);
+    assert_eq!(call.route, "/api/v1/payroll/compare");
+    assert_eq!(call.entity, "");
+    assert_eq!(call.body[0].source, InputSource::Option("baseline".into()));
+}
+
+#[test]
+fn a_targetless_action_with_no_function_is_refused_by_name() {
+    let m = manifest(
+        vec![command(&["x"])],
+        vec![run_edge(&["x"], "Nothing", vec![])],
+        vec![action("Nothing", None)],
+    );
+    let errs = rejected(&m, &catalog(vec![]), &["x"]);
+    assert!(
+        errs.iter().any(|e| e.contains("no HTTP-exposed function")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn a_targetless_action_matching_two_functions_is_ambiguous() {
+    let m = manifest(
+        vec![command(&["x"])],
+        vec![run_edge(&["x"], "Compare", vec![])],
+        vec![action("Compare", None)],
+    );
+    let mut cat = catalog(vec![]);
+    cat.functions = vec![
+        function_op("compare", "/api/v1/a/compare"),
+        function_op("Compare", "/api/v1/b/compare"),
+    ];
+    let errs = rejected(&m, &cat, &["x"]);
+    assert!(
+        errs.iter().any(|e| e.contains("/api/v1/b/compare")),
+        "{errs:?}"
+    );
 }
 
 #[test]

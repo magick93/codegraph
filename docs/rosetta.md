@@ -371,12 +371,18 @@ model change that alters a signature fails to compile in the hand file
 instead of drifting. *Versioning decision (issue #450 rider)*: manual.rs
 lives under the gitignored `generated/` tree — consumers who want hand
 implementations versioned add the documented unignore block to their root
-`.gitignore` (new `codegraph init --rosetta` scaffolds seed it);
+`.gitignore` (new `codegraph init` scaffolds seed it; it also covers
+`provide.rs` and `handwritten_routes.rs`, issue #1030);
 a `#[path]` module outside `generated/` was rejected as fragile.
 
 Absent `[functions]` table (or only all-default entries) ⇒ byte-identical
 output: the single-file layout, no routes, no OpenAPI entries, no
 AppState slots.
+
+A non-default binding implies the `functions` generator (issue #1030):
+the router, OpenAPI, AppState and CLI planes read the bindings directly,
+so a plan that omitted it used to emit references to files it never
+wrote. Endpoint recipes: [custom-endpoints.md](custom-endpoints.md).
 
 Deferred: `sql`/`external`/`event` placements (#339/#340), VO-typed
 signatures for exposed functions (VO projection), and worker-topology
