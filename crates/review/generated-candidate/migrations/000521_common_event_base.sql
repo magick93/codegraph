@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS common.event_base (
 
 
 
+    CONSTRAINT chk_event_base_capacity_range CHECK (capacity >= 0),
+
+
 
     deleted_at TIMESTAMPTZ NULL,
     deleted_by UUID NULL,

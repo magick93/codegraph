@@ -15,8 +15,36 @@
 //! operation, the decision service and the clause, raised by both the run
 //! path (`ingest_ddd_files`) and `codegraph doctor --ddd-files`, before any
 //! tree is written.
+//!
+//! The same holds for an entity design's persistence `lifecycle { … }` block
+//! (pherolang#371, DDD artifact format 5): the graph does not mirror it, so a
+//! soft-deleting entity would generate hard deletes. [`unlowered_lifecycles`]
+//! refuses each one by name.
 
-use phero_ir::ddd::{DddModel, DecisionRef, ServiceOperation};
+use phero_ir::ddd::{DddModel, DecisionRef, DeletionStrategy, ServiceOperation};
+
+/// Every entity design that declares a persistence `lifecycle { … }` block,
+/// one message per design, in module → design order. Empty when none does.
+pub fn unlowered_lifecycles(model: &DddModel) -> Vec<String> {
+    model
+        .modules
+        .iter()
+        .flat_map(|module| &module.designs)
+        .filter_map(|design| {
+            let lifecycle = design.lifecycle.as_ref()?;
+            let deletion = match lifecycle.deletion {
+                DeletionStrategy::Soft => "soft",
+                DeletionStrategy::Hard => "hard",
+            };
+            Some(format!(
+                "design `{}`: declares a persistence `lifecycle {{ deletion {deletion} … }}` \
+                 block, which codegraph does not lower yet; remove the block until it is \
+                 supported",
+                design.class.as_deref().unwrap_or("<unnamed>")
+            ))
+        })
+        .collect()
+}
 
 /// Every unlowered `invokes` clause in `model`, one message per clause, in
 /// module → service → operation → decision order (child operations follow
@@ -79,6 +107,31 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_design_lifecycle_is_refused_by_name() {
+        let mut soft = Design::new("Member", Stereotype::Entity);
+        soft.lifecycle = Some(phero_ir::ddd::Lifecycle {
+            deletion: DeletionStrategy::Soft,
+            marker: None,
+            visibility: None,
+            propagation: phero_ir::ddd::DeletionPropagation::Restrict,
+        });
+        let plain = Design::new("Loan", Stereotype::Entity);
+        let mut module = Module::new("library");
+        module.designs.push(plain);
+        module.designs.push(soft);
+        let mut model = DddModel::new();
+        model.modules.push(module);
+        assert_eq!(
+            unlowered_lifecycles(&model),
+            vec![
+                "design `Member`: declares a persistence `lifecycle { deletion soft … }` block, \
+                 which codegraph does not lower yet; remove the block until it is supported"
+                    .to_string()
+            ]
+        );
+    }
 
     fn model_with(op: ServiceOperation) -> DddModel {
         let mut service = Service::new("Payroll");

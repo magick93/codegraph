@@ -420,6 +420,7 @@ pub(super) fn attribute_property(
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy,
         ref_target,
         classification: None,

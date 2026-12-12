@@ -503,6 +503,7 @@ fn property_node_from_record(node: &NodeRecord) -> Result<PropertyNode> {
         max_items: parse_u32("max_items"),
         minimum: parse_decimal("minimum"),
         maximum: parse_decimal("maximum"),
+        examples: vec![],
         render_strategy: prop_str(node, "render_strategy").unwrap_or_default(),
         ref_target: prop_str(node, "ref_target"),
         classification: prop_str(node, "classification"),

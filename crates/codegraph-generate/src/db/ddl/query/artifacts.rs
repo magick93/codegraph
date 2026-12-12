@@ -22,6 +22,16 @@ pub(super) async fn add_parent_fk(
     parent_candidates: &[codegraph_core::types::ParentCandidate],
     artifacts: &mut DdlAccumulators,
 ) {
+    if scalar_ref_inferred_parent(schema_title, entity_cfg, parent_candidates, config) {
+        // Issue #1042: a graph-inferred parent found through the child's OWN
+        // single reference is not a configured parent. The reference already
+        // projects its `{name}_id` column and FK from the composition tree,
+        // with the delete rule its multiplicity implies (`RESTRICT` when
+        // required, `SET NULL` when optional — `entity_ref_on_delete`).
+        // Re-adding the column here with `CASCADE` won the first-wins FK
+        // dedup and made deleting the referenced row delete this one.
+        return;
+    }
     let ddl_props = db.get_properties(schema_title).await.unwrap_or_default();
     if let Some(fk_col) = crate::resolve_parent_fk_column(
         schema_title,
@@ -111,6 +121,32 @@ pub(super) async fn add_parent_fk(
             }
         }
     }
+}
+
+/// Whether the parent `resolve_parent_fk_column` would pick for this entity
+/// is only a graph inference from the entity's own single reference
+/// (`DetectionSource::ScalarRef`) — no `parent_ref`, and no `role = "child"`
+/// with a `parent`, in `entity_config`. Such a reference stays an ordinary
+/// FK column; `CASCADE` belongs to configured children and to the injected
+/// back-reference of a one-to-many (`DetectionSource::ArrayItems`).
+fn scalar_ref_inferred_parent(
+    schema_title: &str,
+    entity_cfg: Option<&codegraph_config::EntityConfig>,
+    parent_candidates: &[codegraph_core::types::ParentCandidate],
+    config: &DomainConfig,
+) -> bool {
+    let configured = entity_cfg.is_some_and(|ec| {
+        ec.parent_ref.is_some() || (ec.role.as_deref() == Some("child") && ec.parent.is_some())
+    });
+    if configured {
+        return false;
+    }
+    let suffix = &config.defaults.type_suffix;
+    let stripped = crate::api::router::strip_suffix(schema_title, suffix);
+    parent_candidates
+        .iter()
+        .find(|pc| crate::api::router::strip_suffix(&pc.child_title, suffix) == stripped)
+        .is_some_and(|pc| pc.source == codegraph_core::types::DetectionSource::ScalarRef)
 }
 
 pub(super) fn add_hierarchy_artifacts(

@@ -959,11 +959,14 @@ fn check_ddd_files(
                 if let Some(model) = &compiled.compilation.model {
                     // pherolang#512 `invokes` clauses (issue #987): the run
                     // path refuses them, so doctor does too.
-                    let unlowered = crate::ingest::ddd_invokes::unlowered_invokes_clauses(model);
+                    // pherolang#371 persistence lifecycles likewise.
+                    let mut unlowered =
+                        crate::ingest::ddd_invokes::unlowered_invokes_clauses(model);
+                    unlowered.extend(crate::ingest::ddd_invokes::unlowered_lifecycles(model));
                     if !unlowered.is_empty() {
                         hard += 1;
                         for refusal in &unlowered {
-                            println!("FAIL ddd invokes — {}: {refusal}", path.display());
+                            println!("FAIL ddd unsupported — {}: {refusal}", path.display());
                         }
                         continue;
                     }
