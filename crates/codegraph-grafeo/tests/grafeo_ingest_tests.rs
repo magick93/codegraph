@@ -46,6 +46,7 @@ fn test_property_node() -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "scalar".to_string(),
         ref_target: None,
         classification: None,

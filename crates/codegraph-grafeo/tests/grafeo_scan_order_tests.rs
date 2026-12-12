@@ -54,6 +54,7 @@ fn make_property(name: &str, is_array: bool) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "scalar".to_string(),
         ref_target: None,
         classification: None,

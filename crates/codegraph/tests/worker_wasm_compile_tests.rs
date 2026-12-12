@@ -1259,6 +1259,7 @@ fn fixture_text_prop(name: &str, nullable: bool) -> codegraph_core::types::Prope
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "direct_column".to_string(),
         ref_target: None,
         classification: Some("primitive_wrapper".to_string()),
@@ -1298,6 +1299,7 @@ fn fixture_ref_prop(
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "entity_reference".to_string(),
         ref_target: Some(ref_target.to_string()),
         classification: Some("entity_reference".to_string()),
@@ -1403,6 +1405,7 @@ fn fixture_vo_array_prop(name: &str, ref_target: &str) -> codegraph_core::types:
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         // A child-table feature has no column type of its own.
         render_strategy: "child_table".to_string(),
         ref_target: Some(ref_target.to_string()),

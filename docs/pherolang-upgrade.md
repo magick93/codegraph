@@ -1,4 +1,9 @@
-> **Current pin (2026-12-09).** `phero-*` @ `74369cc` (pherolang#515: IFML
+> **Current pin (2026-12-12).** `phero-*` @ `cc37c36` (the `example`
+> constraint keyword, on top of pherolang#517, whose `.ddd` persistence
+> `lifecycle` block codegraph refuses by name for now). See AGENTS.md
+> "Dependency policy".
+
+> **Previous pin (2026-12-09).** `phero-*` @ `74369cc` (pherolang#515: IFML
 > manifest v3 with typed command `output:` kinds, plus #512's `invokes`
 > clauses, which codegraph refuses by name until #987). See AGENTS.md
 > "Dependency policy" and epic #578.

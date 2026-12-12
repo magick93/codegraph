@@ -701,6 +701,7 @@ async fn ingest_properties_from_schema(
                     .get("maximum")
                     .and_then(|v| v.as_f64())
                     .map(|f| rust_decimal::Decimal::from_f64_retain(f).unwrap_or_default()),
+                examples: vec![],
                 render_strategy: clf.render_strategy,
                 ref_target: clf.ref_target,
                 classification: None,

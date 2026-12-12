@@ -299,6 +299,7 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
+            examples: vec![],
             render_strategy: String::new(),
             ref_target: None,
             classification: None,

@@ -54,6 +54,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "direct_column".into(),
         ref_target: None,
         classification: Some("primitive_wrapper".into()),

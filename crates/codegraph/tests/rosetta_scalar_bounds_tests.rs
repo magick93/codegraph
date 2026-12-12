@@ -163,7 +163,8 @@ async fn persisted_bounds_un_dead_the_garde_branches_in_dto_create() {
         "integer bounds must emit a garde range check; content:\n{all_content}"
     );
     assert!(
-        all_content.contains("#[garde(length(min = 3, max = 12))]"),
-        "string bounds must emit a garde length check; content:\n{all_content}"
+        all_content.contains("#[garde(length(chars, min = 3, max = 12))]"),
+        "string bounds must emit a garde length check counting characters (issue \
+         #1044); content:\n{all_content}"
     );
 }

@@ -64,6 +64,7 @@ fn property(name: &str, required: bool) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         min_items: None,
         max_items: None,
         render_strategy: "scalar".to_string(),

@@ -65,6 +65,7 @@ fn mock_test_setup() -> (
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "direct_column".to_string(),
         ref_target: None,
         classification: Some("primitive_wrapper".to_string()),

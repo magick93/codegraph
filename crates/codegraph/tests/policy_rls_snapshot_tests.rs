@@ -35,6 +35,7 @@ fn property(name: &str, pg_type: &str) -> codegraph_core::types::PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "flat".to_string(),
         ref_target: None,
         classification: None,

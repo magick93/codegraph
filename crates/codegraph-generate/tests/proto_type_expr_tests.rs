@@ -29,6 +29,7 @@ fn prop(
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: String::new(),
         ref_target: ref_target.map(str::to_string),
         classification: None,

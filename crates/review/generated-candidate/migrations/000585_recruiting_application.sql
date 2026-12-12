@@ -15,13 +15,13 @@ CREATE TABLE IF NOT EXISTS recruiting.application (
     platform_organization_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'::UUID,
 
 
-    candidate_id UUID,
-
-
     application_id TEXT NOT NULL,
 
 
     applied_date DATE,
+
+
+    candidate_id UUID,
 
 
     status TEXT,
@@ -52,7 +52,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE recruiting.application TO app_user
 
 
 DO $$ BEGIN
-  ALTER TABLE recruiting.application ADD CONSTRAINT fk_application_candidate_id FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE CASCADE;
+  ALTER TABLE recruiting.application ADD CONSTRAINT fk_application_candidate_id FOREIGN KEY (candidate_id) REFERENCES recruiting.candidate(id) ON DELETE SET NULL;
 EXCEPTION
   WHEN duplicate_object THEN NULL;  -- constraint already exists
   WHEN undefined_table OR invalid_schema_name THEN

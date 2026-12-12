@@ -1,5 +1,5 @@
 {
-  "formatVersion": 4,
+  "formatVersion": 5,
   "pheroVersion": "0.5.0",
   "domainFingerprint": {
     "algorithm": "sha256",

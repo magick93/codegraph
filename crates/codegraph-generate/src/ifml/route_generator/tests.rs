@@ -588,6 +588,7 @@ fn ux_prop(name: &str, pg_type: &str, kind: Option<RefClassificationKind>) -> Pr
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "scalar".into(),
         ref_target: None,
         classification: None,

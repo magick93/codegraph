@@ -318,6 +318,7 @@ fn build_mock_node(
             fk_target,
             check_values: vec![],
             distinct: false,
+            constraints: Default::default(),
         });
     }
 

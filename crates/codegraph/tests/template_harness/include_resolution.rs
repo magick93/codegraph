@@ -62,6 +62,7 @@ mod include_path_resolution_tests {
             max_length: None,
             minimum: None,
             maximum: None,
+            examples: vec![],
             render_strategy: if is_array {
                 "array_wrapper".to_string()
             } else {
@@ -340,6 +341,7 @@ entities = ["WorkerType"]
                     max_length: None,
                     minimum: None,
                     maximum: None,
+                    examples: vec![],
                     classification: None,
                     projection: None,
                     ui_override_detail: None,
@@ -459,6 +461,7 @@ operations = ["create", "read", "update", "list"]
                     max_length: None,
                     minimum: None,
                     maximum: None,
+                    examples: vec![],
                     classification: None,
                     projection: None,
                     ui_override_detail: None,
@@ -657,6 +660,7 @@ operations = ["create", "read", "update", "list"]
             max_length: None,
             minimum: None,
             maximum: None,
+            examples: vec![],
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: None,
