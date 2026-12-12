@@ -82,6 +82,17 @@ byte-identity between equivalent JSON Schema and `.mox` models.
 `docs/mox-simplification-ledger.md` is the deletion roadmap for the
 JSON-Schema inference machinery.
 
+**`classifier.toml` composite ranges apply to mox/rosetta classes**:
+`[[composite_ranges]]` (`schema` = the class title, `start`/`end` = feature
+names) collapse the two features into one range column (e.g. `DATERANGE`).
+The range pass (`async_ingest::ingest_composite_ranges`) runs inside every
+JSON pass; a run with no JSON pass (mox- or rosetta-only) gets it from
+`driver::ingestion::models`, exactly once (the node insert is not
+idempotent). An entry naming a schema or field the graph lacks prints
+`warning: classifier: composite range …` instead of being dropped silently.
+Gate: `cargo test -p codegraph --test mox_composite_range_tests` + the
+`driver::ingestion::models` unit tests.
+
 **Identity mapping (the `id` modifier, issues #522 + #821)**: counted per
 class over its bridged (stored) feature set. Exactly **one** `id` feature ⇒
 the feature keeps its OWN column with its declared datatype forced to

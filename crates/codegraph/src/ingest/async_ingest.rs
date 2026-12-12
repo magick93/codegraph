@@ -1301,7 +1301,14 @@ pub async fn reclassify_with_entities(
 /// 1. Creates a CompositeRange node in the graph
 /// 2. Creates a CollapsesTo edge from the schema to the range
 /// 3. Creates ConsumesField edges from the range to the start/end properties
-async fn ingest_composite_ranges(
+///
+/// The edges match the schema by title and the properties by name, whatever
+/// model source created them, so one pass covers JSON, `.mox` and `.rosetta`
+/// schemas alike. Every JSON pass runs it; a run with no JSON pass gets it
+/// from the driver (`driver::ingestion::models`). The node insert is not
+/// idempotent, which is why the driver adds the pass only when no JSON pass
+/// ran.
+pub(crate) async fn ingest_composite_ranges(
     db: &dyn GraphIngestor,
     classifier: &ClassifierConfig,
 ) -> Result<()> {

@@ -105,8 +105,9 @@ run_args! {
             /// (mox-first, issue #231); schemas-only runs are deprecated as the
             /// primary model source but keep identical behavior.
             pub schemas: Option<&'a Path>,
-            /// classifier.toml path. Required when `schemas` is provided; ignored
-            /// (an empty config is used) for mox-only runs without one.
+            /// classifier.toml path. Required when `schemas` is provided;
+            /// optional otherwise (an empty config is used). In a mox- or
+            /// rosetta-only run its `[[composite_ranges]]` still apply.
             pub classifier: Option<&'a Path>,
             /// pherolang `.mox` domain model files to compile in-process and ingest
             /// into the graph (vocabularies with facets, class operations, derived
