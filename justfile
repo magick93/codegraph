@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-cornucopia-param-types ops-error-mapping ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-authz-contract ops-cli-lifecycle
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-authz-contract ops-cli-lifecycle
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -183,6 +183,18 @@ ops-cornucopia-filters:
         exit 0
     fi
     cargo test -p codegraph --test cornucopia_list_filter_tests -- --ignored --nocapture
+
+ops-clearable-update:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Update fields are merge patches (issue #1056): the emitted cornucopia
+    # update and SeaORM range clause clear on `null` and keep on absence.
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+        echo "WARN ops — Postgres unreachable ($DB_URL); skipping clearable_update_tests"
+        exit 0
+    fi
+    cargo test -p codegraph --test clearable_update_tests -- --ignored --nocapture
 
 ops-cornucopia-param-types:
     #!/usr/bin/env bash
