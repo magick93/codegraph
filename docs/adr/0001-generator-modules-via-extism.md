@@ -1,7 +1,8 @@
 # ADR 0001: Generator modules run as sandboxed Extism plugins over target-neutral views
 
-* Status: proposed
+* Status: accepted
 * Date: 2026-12-10
+* Tracking: #1038 (epic)
 * Related: [pherolang ADR 0017](https://github.com/yestechgroup/pherolang/blob/main/docs/adr/0017-generator-modules-are-package-resources.md)
   (generator modules as package resources), pherolang#338 (package and module
   management epic), [docs/systems-and-generators.md](../systems-and-generators.md),
