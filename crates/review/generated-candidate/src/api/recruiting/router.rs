@@ -6,10 +6,6 @@ use axum::Router;
 use crate::app_state::AppState;
 use crate::middleware::permission::PermissionGuard as _;
 
-// Handwritten extensions — create this file to add custom routes.
-// #[path = "handwritten_routes.rs"]
-// mod handwritten_routes;
-
 pub fn router() -> Router<AppState> {
     Router::new()
 

@@ -142,13 +142,18 @@ pub struct DomainEntry {
     /// domain names.
     #[serde(default)]
     pub observability_destinations: Option<Vec<String>>,
-    /// Entity-less domain whose router delegates to a hand-written
-    /// `handwritten_routes.rs` module. Such a domain generates NO entities,
-    /// DDL migrations, DTOs, handlers or lifecycle traits — only the
-    /// domain-level router scaffold (`src/api/{domain}/router.rs` for the
-    /// monolith) and, in workers topology, a per-domain worker crate plus a
-    /// gateway upstream/service binding. Typically paired with `entities = []`
-    /// and `auto_discover = false`. Defaults to false.
+    /// The domain's router builds on a hand-owned `handwritten_routes.rs`
+    /// module (issue #1030): `src/api/{domain}/router.rs` starts from
+    /// `handwritten_routes::router()` and nests the generated entity routes
+    /// on top, so hand-written endpoints sit under `/api/{v}/{domain}` behind
+    /// the same auth stack without editing generated code. The stub is
+    /// emitted WRITE-ONCE (never overwritten, never swept). Works with or
+    /// without entities, in both topologies; an entity-less domain
+    /// (`entities = []`, `auto_discover = false`) generates only the router
+    /// scaffold and, in workers topology, a per-domain worker crate plus a
+    /// gateway binding. Exception: an entity-less domain of an atproto
+    /// monolith is served by the `cosmos_extensions` crate instead, and gets
+    /// no generated router. Defaults to false.
     #[serde(default)]
     pub custom_routes: bool,
 }

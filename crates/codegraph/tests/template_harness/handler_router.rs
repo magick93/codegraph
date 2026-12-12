@@ -295,6 +295,125 @@ async fn recruiting_router() {
     );
 }
 
+async fn render_router(
+    generator: &generate::api::router::RouterGenerator,
+    mock: &MockEngine,
+    titles: &[String],
+    config: &codegraph_config::DomainConfig,
+) -> Vec<generate::traits::GeneratedFile> {
+    generator
+        .generate(
+            mock,
+            "recruiting",
+            titles,
+            config,
+            &test_tera(),
+            &test_project_config(),
+        )
+        .await
+        .unwrap()
+}
+
+/// Issue #1030: a plain domain router carries no dead `handwritten_routes`
+/// hint (following it meant editing a DO-NOT-EDIT file that never merged
+/// the module).
+#[tokio::test]
+async fn plain_router_has_no_handwritten_hint() {
+    let mock = setup_mock().await;
+    let config = test_domain_config();
+    let dir = tempfile::tempdir().unwrap();
+    let files = generate::api::router::RouterGenerator::new(dir.path())
+        .generate(
+            &mock,
+            "recruiting",
+            &["CandidateType".to_string()],
+            &config,
+            &test_tera(),
+            &test_project_config(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(files.len(), 1, "no handwritten stub without custom_routes");
+    assert!(
+        !files[0].content.contains("handwritten_routes"),
+        "{}",
+        files[0].content
+    );
+}
+
+/// Issue #1030: `custom_routes = true` on a domain WITH entities (monolith)
+/// emits a router that builds on `handwritten_routes::router()` and nests
+/// the entity routes on top, plus a write-once stub that a second run never
+/// re-emits once the file exists.
+#[tokio::test]
+async fn custom_routes_with_entities_builds_on_write_once_handwritten_stub() {
+    let mock = setup_mock().await;
+    let mut config = test_domain_config();
+    config.domains.get_mut("recruiting").unwrap().custom_routes = true;
+    let dir = tempfile::tempdir().unwrap();
+    let generator = generate::api::router::RouterGenerator::new(dir.path());
+    let titles = ["CandidateType".to_string()];
+    let files = render_router(&generator, &mock, &titles, &config).await;
+    let router = files
+        .iter()
+        .find(|f| f.path.ends_with("router.rs"))
+        .expect("router emitted");
+    assert!(
+        router
+            .content
+            .contains("super::handwritten_routes::router()"),
+        "{}",
+        router.content
+    );
+    assert!(router.content.contains("candidates"), "{}", router.content);
+    let stub = files
+        .iter()
+        .find(|f| f.path.ends_with("handwritten_routes.rs"))
+        .expect("write-once stub emitted on first run");
+    assert!(
+        stub.content.contains("pub fn router() -> Router<AppState>"),
+        "{}",
+        stub.content
+    );
+
+    // Simulate the hand-edited file on disk: the next run must not emit it.
+    std::fs::create_dir_all(stub.path.parent().unwrap()).unwrap();
+    std::fs::write(&stub.path, "// hand-edited\n").unwrap();
+    let again = render_router(&generator, &mock, &titles, &config).await;
+    assert!(
+        !again
+            .iter()
+            .any(|f| f.path.ends_with("handwritten_routes.rs")),
+        "the stub is write-once"
+    );
+}
+
+/// The cosmos-extensions case keeps its historical shape: an entity-less
+/// `custom_routes` domain of an atproto monolith gets no generated router.
+/// Without atproto the same domain gets a router + stub (issue #1030).
+#[tokio::test]
+async fn entityless_custom_routes_router_depends_on_atproto() {
+    let mock = setup_mock().await;
+    let mut config = test_domain_config();
+    config.domains.get_mut("recruiting").unwrap().custom_routes = true;
+    let dir = tempfile::tempdir().unwrap();
+    let atproto = generate::api::router::RouterGenerator::new(dir.path()).with_atproto(true);
+    assert!(
+        render_router(&atproto, &mock, &[], &config)
+            .await
+            .is_empty(),
+        "atproto: served by cosmos_extensions"
+    );
+    let plain = generate::api::router::RouterGenerator::new(dir.path());
+    let files = render_router(&plain, &mock, &[], &config).await;
+    assert!(files.iter().any(|f| f.path.ends_with("router.rs")));
+    assert!(
+        files
+            .iter()
+            .any(|f| f.path.ends_with("handwritten_routes.rs"))
+    );
+}
+
 /// Test that child entities are nested under their parent in the router.
 #[tokio::test]
 async fn router_nests_child_under_parent() {

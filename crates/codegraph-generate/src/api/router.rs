@@ -151,10 +151,18 @@ pub struct RouterEntity {
     pub api_key_scope: String,
 }
 
+/// The hand-owned route module a `custom_routes` domain router merges
+/// (issue #1030). Write-once: never overwritten, never swept.
+pub const HANDWRITTEN_ROUTES_FILE: &str = "handwritten_routes.rs";
+
 pub struct RouterGenerator {
     output_dir: PathBuf,
     parent_candidates: Vec<ParentCandidate>,
     boundaries: crate::ddd::dto_boundaries::BoundaryIndexCache,
+    /// The atproto capability is on: an entity-less `custom_routes` domain
+    /// is then served by the hand-written `cosmos_extensions` crate the
+    /// monolith server nests directly (see `generate`).
+    has_atproto: bool,
 }
 
 /// Derive a named path parameter from a URL path segment.
@@ -223,7 +231,15 @@ impl RouterGenerator {
             boundaries: crate::ddd::dto_boundaries::BoundaryIndexCache::new(),
             output_dir: output_dir.to_path_buf(),
             parent_candidates: Vec::new(),
+            has_atproto: false,
         }
+    }
+
+    /// Mark the atproto capability (issue #1030: narrows the monolith
+    /// `custom_routes` early return to the cosmos-extensions case).
+    pub fn with_atproto(mut self, has_atproto: bool) -> Self {
+        self.has_atproto = has_atproto;
+        self
     }
 
     pub fn with_parent_candidates(mut self, candidates: Vec<ParentCandidate>) -> Self {
@@ -247,18 +263,19 @@ impl DomainGenerator for RouterGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        // Entity-less `custom_routes` domains (e.g. `platform`) are served by
-        // the hand-written extension crate (`cosmos_extensions::http::platform`)
-        // in the monolith topology — the server nests `platform_routes` from
-        // `scaffold/server.tera` instead of a generated `api/{domain}/router.rs`.
-        // Emit no router file so `api/{domain}/` disappears from the tree; the
-        // workers topology keeps the cornucopia `handwritten_routes.rs` pattern.
-        let is_custom_routes_domain = config
-            .domains
-            .get(domain)
-            .map(|d| d.custom_routes)
-            .unwrap_or(false);
+        // Entity-less `custom_routes` domains of an atproto app (e.g.
+        // `platform`) are served by the hand-written extension crate
+        // (`cosmos_extensions::http::platform`) in the monolith topology —
+        // the server nests `platform_routes` from `scaffold/server.tera`
+        // instead of a generated `api/{domain}/router.rs`. Emit no router
+        // file so `api/{domain}/` disappears from the tree. Every other
+        // `custom_routes` domain — with or without entities, either topology
+        // — gets a router whose base is the hand-owned, write-once
+        // `handwritten_routes.rs` (issue #1030).
+        let is_custom_routes_domain = config.domains.get(domain).is_some_and(|d| d.custom_routes);
         if is_custom_routes_domain
+            && self.has_atproto
+            && entity_titles.is_empty()
             && project.deployment.deployment_topology
                 == crate::profile::DeploymentTopology::Monolith
         {
@@ -658,15 +675,28 @@ impl DomainGenerator for RouterGenerator {
         };
 
         let content = render_template_with_project(tera, "api/router.tera", &ctx, project)?;
+        let api_dir = self.output_dir.join("src").join("api").join(domain);
         let mut files = vec![GeneratedFile {
-            path: self
-                .output_dir
-                .join("src")
-                .join("api")
-                .join(domain)
-                .join("router.rs"),
+            path: api_dir.join("router.rs"),
             content,
         }];
+        // Issue #1030: the hand-owned seam a `custom_routes` router merges.
+        // WRITE-ONCE (the `functions/manual.rs` rule): emitted only when
+        // absent, so hand edits survive every regeneration; the filesystem-
+        // scanned `mod.rs` declares it, and `clean_generated_output` never
+        // sweeps it.
+        let handwritten = api_dir.join(HANDWRITTEN_ROUTES_FILE);
+        if ctx.has_custom_routes && !handwritten.exists() {
+            files.push(GeneratedFile {
+                path: handwritten,
+                content: render_template_with_project(
+                    tera,
+                    "api/handwritten_routes.tera",
+                    &ctx,
+                    project,
+                )?,
+            });
+        }
         // Issue #671: the domain's embedded decision models, which its
         // service-op handlers call. Emitted beside the router (both serve
         // the same domain's handlers, in the same crate) so every plan that

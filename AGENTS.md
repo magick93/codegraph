@@ -366,6 +366,21 @@ errors non-fatally — a broken binding must never half-generate.
   entity dir, destroying hand edits every run). manual.rs versioning:
   gitignore-exception block seeded by the init scaffold (documented in
   rosetta.md; `#[path]` outside `generated/` rejected as fragile).
+- **Implied generator (issue #1030)**: a non-default binding
+  (`FunctionBindings::requires_functions_plane`) keeps the `functions`
+  domain generator in the registry even when the plan omits it or
+  `rosetta_backend` is off (`registry.rs` domain-gen filter). The router
+  (`has_functions_http`), OpenAPI, AppState slots and CLI catalog read the
+  bindings straight from graph + config, so without the implication the
+  tree referenced `functions_api.rs`/`functions/` it never emitted while
+  reporting 0 errors. Doctor prints an INFO line. Pinned by
+  `rosetta_function_tests::http_binding_implies_the_functions_generator`
+  and `custom_endpoints_tests`.
+- **CLI binding (issue #1030)**: `ApiCatalog.functions` lists every
+  HTTP-exposed function (entity-less domains included); an IFML action
+  with no `target:` resolves against it by case-insensitive name
+  (`resolve::choose_function`: none → `ActionWithoutTarget`, several →
+  `AmbiguousOperation`). `ResolvedCall.entity` is empty for such calls.
 - **B1 HTTP** (`exposure = "http"`, riding the existing `functions`
   capability): `src/api/{domain}/functions_api.rs` — request/response
   DTOs from typed inputs, `#[utoipa::path]` POST handlers,

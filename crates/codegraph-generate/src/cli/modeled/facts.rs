@@ -114,6 +114,10 @@ pub struct ApiCatalog {
     /// the model class; [`ApiCatalog::entity`] matches it exactly, then with
     /// the configured type suffix.
     pub entities: BTreeMap<String, EntityFacts>,
+    /// Every HTTP-exposed modeled function, entity-less domains included.
+    /// A target-less action resolves against these by name (issue #1030):
+    /// functions are domain-level, so no entity is needed to address one.
+    pub functions: Vec<OpFacts>,
     pub types: TypeUniverse,
 }
 
@@ -229,6 +233,7 @@ impl ApiCatalog {
         let mox_operations = db.get_mox_operations().await?;
         let mut catalog = Self {
             entities: BTreeMap::new(),
+            functions: Vec::new(),
             types: TypeUniverse {
                 type_suffix: type_suffix.clone(),
                 ..TypeUniverse::default()
@@ -341,33 +346,14 @@ impl ApiCatalog {
                         seam: None,
                     });
                 }
-                for function in functions
-                    .iter()
-                    .filter(|f| f.is_http() && f.node.domain.as_deref() == Some(domain.as_str()))
-                {
-                    ops.push(OpFacts {
-                        kind: OpKind::Function,
-                        name: function.node.name.clone(),
-                        address: OpAddress::Collection,
-                        method: OpMethod::Post,
-                        route: format!(
-                            "/api/{api_version}/{domain}/{}",
-                            crate::ddd::functions_api::fn_snake(&function.node.name)
-                        ),
-                        inputs: function
-                            .node
-                            .inputs
-                            .iter()
-                            .map(|i| OpInput {
-                                name: i.name.clone(),
-                                type_ref: i.type_ref.clone(),
-                                required: !i.is_optional,
-                                record: false,
-                            })
-                            .collect(),
-                        seam: None,
-                    });
-                }
+                ops.extend(
+                    functions
+                        .iter()
+                        .filter(|f| {
+                            f.is_http() && f.node.domain.as_deref() == Some(domain.as_str())
+                        })
+                        .map(|f| function_facts(f, domain, api_version)),
+                );
                 catalog.entities.insert(
                     class.clone(),
                     EntityFacts {
@@ -381,6 +367,48 @@ impl ApiCatalog {
                 );
             }
         }
+        catalog.functions = functions
+            .iter()
+            .filter(|f| f.is_http())
+            .filter_map(|f| {
+                let domain = f.node.domain.as_deref()?;
+                config
+                    .domains
+                    .contains_key(domain)
+                    .then(|| function_facts(f, domain, api_version))
+            })
+            .collect();
         Ok(catalog)
+    }
+}
+
+/// The route facts of one HTTP-exposed function: `POST /api/{v}/{domain}/{fn}`,
+/// exactly as `functions_api.rs` mounts it in the domain router.
+fn function_facts(
+    function: &crate::ddd::functions_api::BoundFunction,
+    domain: &str,
+    api_version: &str,
+) -> OpFacts {
+    OpFacts {
+        kind: OpKind::Function,
+        name: function.node.name.clone(),
+        address: OpAddress::Collection,
+        method: OpMethod::Post,
+        route: format!(
+            "/api/{api_version}/{domain}/{}",
+            crate::ddd::functions_api::fn_snake(&function.node.name)
+        ),
+        inputs: function
+            .node
+            .inputs
+            .iter()
+            .map(|i| OpInput {
+                name: i.name.clone(),
+                type_ref: i.type_ref.clone(),
+                required: !i.is_optional,
+                record: false,
+            })
+            .collect(),
+        seam: None,
     }
 }

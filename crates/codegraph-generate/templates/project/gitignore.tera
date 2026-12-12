@@ -1,7 +1,8 @@
 /target
 /generated
-# Hand-owned function implementations survive regeneration but not git
-# (issues #450/#337): unignore the write-once manual.rs stubs so hand
+# Hand-owned code survives regeneration but not git (issues #450/#337,
+# #1030): unignore the write-once stubs — manual.rs / provide.rs function
+# providers and custom_routes domains' handwritten_routes.rs — so hand
 # implementations are versioned with the repo.
 !generated/
 generated/*
@@ -9,8 +10,16 @@ generated/*
 generated/src/*
 !generated/src/domain/
 generated/src/domain/*
+!generated/src/domain/*/
+generated/src/domain/*/*
 !generated/src/domain/*/functions/
 generated/src/domain/*/functions/*
 !generated/src/domain/*/functions/manual.rs
+!generated/src/domain/*/functions/provide.rs
+!generated/src/api/
+generated/src/api/*
+!generated/src/api/*/
+generated/src/api/*/*
+!generated/src/api/*/handwritten_routes.rs
 .env
 *.log
