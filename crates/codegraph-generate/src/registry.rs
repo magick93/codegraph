@@ -1043,6 +1043,7 @@ mod type_registry_wiring {
             max_length: None,
             minimum: None,
             maximum: None,
+            examples: vec![],
             render_strategy: "primitive".to_string(),
             ref_target: None,
             classification: None,

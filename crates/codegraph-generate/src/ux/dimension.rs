@@ -321,6 +321,7 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
+            examples: vec![],
             render_strategy: "scalar".into(),
             ref_target: None,
             classification: None,

@@ -89,6 +89,7 @@ pub(super) fn make_primitive_prop(name: &str, prop_type: &str, is_required: bool
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "primitive_wrapper".to_string(),
         ref_target: None,
         classification: None,

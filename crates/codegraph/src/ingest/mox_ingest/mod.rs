@@ -1382,6 +1382,12 @@ pub(super) fn feature_property(
         max_length: feature.constraints.max_length,
         minimum: feature.constraints.minimum.map(rust_decimal::Decimal::from),
         maximum: feature.constraints.maximum.map(rust_decimal::Decimal::from),
+        examples: feature
+            .constraints
+            .examples
+            .iter()
+            .map(default_value_json)
+            .collect(),
         render_strategy,
         ref_target,
         classification: None,

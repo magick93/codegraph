@@ -280,7 +280,8 @@ async fn scalar_bounds_survive_for_contrast() {
         seat.rust_field_type()
     );
 
-    // DDL side: no numeric CHECK either.
+    // DDL side: the bounds become a CHECK too (issue #1044), so the database
+    // agrees with the DTO's garde range.
     let root2 = tempfile::tempdir().unwrap();
     let files = support::run_pipeline(root2.path(), "crew", &["CrewType"], &crew_files()).await;
     let ddl = support::file_by_suffix(&files, "crew_crew.sql")
@@ -290,9 +291,12 @@ async fn scalar_bounds_survive_for_contrast() {
         .lines()
         .filter(|l| l.contains("CHECK") && l.contains("seat_count"))
         .collect();
-    assert!(
-        seat_checks.is_empty(),
-        "unexpected numeric CHECK on seat_count: {seat_checks:?}"
+    assert_eq!(
+        seat_checks,
+        vec![
+            "    CONSTRAINT chk_crew_seat_count_range CHECK (seat_count >= 2 AND seat_count <= 10),"
+        ],
+        "the declared range must become a CHECK on seat_count"
     );
     let seat_lines: Vec<&str> = ddl
         .lines()

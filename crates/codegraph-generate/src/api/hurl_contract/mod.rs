@@ -891,7 +891,13 @@ async fn payload_fields(
                 update_echo.push(format!(r#"jsonpath "$.data.{name}" == "{second}""#));
             }
             _ => {
-                let (create_value, update_value) = fixture_pair(&schema.pg_table_name(), prop);
+                let (create_value, update_value) = fixture_pair(&schema.pg_table_name(), prop)
+                    .map_err(|reason| {
+                        crate::error::Error::Validation(format!(
+                            "hurl contract fixture for {}.{}: {reason}",
+                            schema.title, prop.name
+                        ))
+                    })?;
                 create.push(format!(r#"  "{name}": {create_value}"#));
                 echo.push(format!(r#"jsonpath "$.data.{name}" == {create_value}"#));
                 update.push(format!(r#"  "{name}": {update_value}"#));
@@ -903,46 +909,65 @@ async fn payload_fields(
     Ok((create, echo, update, update_echo))
 }
 
-/// Deterministic create/update fixture values for a scalar property.
-fn fixture_pair(module: &str, prop: &PropertyNode) -> (String, String) {
+/// Deterministic create/update fixture values for a scalar property, as JSON
+/// literals.
+///
+/// Strings and numbers honour the property's declared bounds (issue #1043):
+/// `.mox` `example` values win when present (checked against the pattern,
+/// length and range), otherwise a value is derived from the pattern and
+/// fitted to the bounds. A field no valid value can be produced for is an
+/// error naming the field, rather than a contract known to fail with 422.
+fn fixture_pair(
+    module: &str,
+    prop: &PropertyNode,
+) -> std::result::Result<(String, String), String> {
     let pg = prop.pg_column_type().to_uppercase();
     let rust = prop.rust_field_type().to_uppercase();
     if pg.contains("BOOL") || rust.contains("BOOL") {
-        return ("true".into(), "false".into());
+        return Ok(("true".into(), "false".into()));
     }
     if pg.contains("UUID") {
-        return (
+        return Ok((
             "\"00000000-0000-0000-0000-000000000001\"".into(),
             "\"00000000-0000-0000-0000-000000000001\"".into(),
-        );
+        ));
     }
-    if ["BIGINT", "INT", "INTEGER", "SMALLINT"]
+    let constraints = crate::validation::sample::FieldConstraints {
+        pattern: prop.pattern.as_deref(),
+        min_length: prop.min_length,
+        max_length: prop.max_length,
+        minimum: prop.minimum,
+        maximum: prop.maximum,
+        examples: &prop.examples,
+    };
+    let is_integer = ["BIGINT", "INT", "INTEGER", "SMALLINT"]
         .iter()
         .any(|p| pg.starts_with(p))
         || rust.contains("I64")
-        || rust.contains("I32")
+        || rust.contains("I32");
+    if is_integer
+        || ["NUMERIC", "DECIMAL", "DOUBLE", "REAL", "FLOAT"]
+            .iter()
+            .any(|p| pg.starts_with(p))
     {
-        return ("42".into(), "43".into());
-    }
-    if ["NUMERIC", "DECIMAL", "DOUBLE", "REAL", "FLOAT"]
-        .iter()
-        .any(|p| pg.starts_with(p))
-    {
-        return ("42.5".into(), "43.5".into());
+        return crate::validation::sample::numeric_samples(is_integer, &constraints);
     }
     if pg.starts_with("DATE") {
-        return ("\"2026-01-01\"".into(), "\"2026-01-01\"".into());
+        return Ok(("\"2026-01-01\"".into(), "\"2026-01-01\"".into()));
     }
     if pg.starts_with("TIMESTAMP") {
-        return (
+        return Ok((
             "\"2026-01-01T00:00:00Z\"".into(),
             "\"2026-01-01T00:00:00Z\"".into(),
-        );
+        ));
     }
-    (
-        format!("\"contract-{module}\""),
-        format!("\"contract-{module}-v2\""),
-    )
+    let (create, update) = crate::validation::sample::string_samples(module, &constraints)?;
+    Ok((json_string(&create), json_string(&update)))
+}
+
+/// A JSON string literal (quotes and escapes included).
+fn json_string(value: &str) -> String {
+    serde_json::Value::String(value.to_string()).to_string()
 }
 
 /// The minimal JSON create payload (required fields only) for a schema —
@@ -1327,6 +1352,8 @@ mod tests {
     use codegraph_core::mock::MockEngine;
     use codegraph_core::traits::GraphQuerier;
 
+    mod constrained_fixtures;
+
     fn task_schema() -> SchemaNode {
         SchemaNode {
             namespace: None,
@@ -1371,6 +1398,7 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
+            examples: vec![],
             render_strategy: "direct_column".to_string(),
             ref_target: None,
             classification: Some("primitive_wrapper".to_string()),

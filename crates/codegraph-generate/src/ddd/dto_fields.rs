@@ -651,6 +651,7 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
+            examples: vec![],
             render_strategy: "entity_reference".to_string(),
             ref_target: Some("BadgeType.json".to_string()),
             classification: None,

@@ -42,6 +42,9 @@ pub(crate) fn column_info_to_ddl(col: &ColumnInfo, table_name: &str) -> Option<D
             } else {
                 col.postgres_type.clone()
             };
+            if col.classification == Some(RefClassificationKind::PrimitiveWrapper) {
+                check_constraints.extend(value_bound_checks(col, table_name, &pg_type));
+            }
             columns.push(ColumnDef {
                 name: prop_name,
                 pg_type,
@@ -180,6 +183,7 @@ pub(crate) fn column_info_to_ddl(col: &ColumnInfo, table_name: &str) -> Option<D
                     )),
                     column: prop_name.clone(),
                     expression: format!("{} IN ({})", quote_if_reserved(raw_name), expr),
+                    value_bound: false,
                 });
             }
         }
@@ -222,6 +226,7 @@ pub(crate) fn column_info_to_ddl(col: &ColumnInfo, table_name: &str) -> Option<D
                     name: format!("chk_{}_complete", raw_name),
                     column: raw_name.clone(),
                     expression: format!("({nulls}) OR ({not_nulls})"),
+                    value_bound: false,
                 });
             }
         }
@@ -241,6 +246,7 @@ pub(crate) fn column_info_to_ddl(col: &ColumnInfo, table_name: &str) -> Option<D
             } else {
                 col.postgres_type.clone()
             };
+            check_constraints.extend(value_bound_checks(col, table_name, &pg_type));
             columns.push(ColumnDef {
                 name: prop_name,
                 pg_type,
@@ -253,6 +259,139 @@ pub(crate) fn column_info_to_ddl(col: &ColumnInfo, table_name: &str) -> Option<D
     }
 
     Some((columns, foreign_keys, check_constraints, comments))
+}
+
+/// CHECK constraints enforcing a scalar column's declared value bounds
+/// (issue #1044), so the database agrees with the request DTO's garde rules:
+///
+/// - `minLength`/`maxLength` on a text column → `char_length(col) …`
+///   (characters, as JSON Schema and garde's `length(chars)` count);
+/// - `minimum`/`maximum` on a numeric column → `col >= … AND col <= …`;
+/// - `pattern` on a text column → `col ~ '…'`, using the PostgreSQL ARE
+///   translation of the pattern. A pattern ARE cannot express is skipped with
+///   a warning; the DTO still enforces it.
+///
+/// NULL satisfies a CHECK, so optional columns need no special case. Every
+/// constraint is marked [`CheckConstraint::value_bound`], so dialects without
+/// `has_value_checks` drop them.
+fn value_bound_checks(col: &ColumnInfo, table_name: &str, pg_type: &str) -> Vec<CheckConstraint> {
+    let mut checks = Vec::new();
+    if col.is_array {
+        return checks;
+    }
+    let bounds = &col.constraints;
+    let column = quote_if_reserved(&col.name);
+    let name = |suffix: &str| {
+        codegraph_naming::truncate_pg_identifier(&format!(
+            "chk_{}_{}_{}",
+            table_name, col.name, suffix
+        ))
+    };
+    let mut push = |suffix: &str, expression: String| {
+        checks.push(CheckConstraint {
+            name: name(suffix),
+            column: col.name.clone(),
+            expression,
+            value_bound: true,
+        });
+    };
+
+    if is_text_type(pg_type) {
+        let length = match (bounds.min_length, bounds.max_length) {
+            (Some(min), Some(max)) => {
+                Some(format!("char_length({column}) BETWEEN {min} AND {max}"))
+            }
+            (Some(min), None) => Some(format!("char_length({column}) >= {min}")),
+            (None, Some(max)) => Some(format!("char_length({column}) <= {max}")),
+            (None, None) => None,
+        };
+        if let Some(expression) = length {
+            push("len", expression);
+        }
+        if let Some(pattern) = bounds.pattern.as_deref() {
+            match crate::validation::pattern::translate(pattern) {
+                Ok(translated) => match translated.postgres {
+                    Ok(are) => push(
+                        "pattern",
+                        format!("{column} ~ {}", tagged_dollar_quote(&are)),
+                    ),
+                    Err(reason) => eprintln!(
+                        "warning: {table_name}.{}: pattern {pattern:?} has no PostgreSQL \
+                         equivalent ({reason}); no CHECK emitted, the request DTO still \
+                         enforces it",
+                        col.name
+                    ),
+                },
+                Err(reason) => eprintln!(
+                    "warning: {table_name}.{}: pattern {pattern:?} is not a supported regex \
+                     ({reason}); no CHECK emitted",
+                    col.name
+                ),
+            }
+        }
+    } else if is_numeric_type(pg_type) {
+        let range = match (bounds.minimum, bounds.maximum) {
+            (Some(min), Some(max)) => Some(format!("{column} >= {min} AND {column} <= {max}")),
+            (Some(min), None) => Some(format!("{column} >= {min}")),
+            (None, Some(max)) => Some(format!("{column} <= {max}")),
+            (None, None) => None,
+        };
+        if let Some(expression) = range {
+            push("range", expression);
+        }
+    }
+    checks
+}
+
+/// Dollar-quote a regex body. Patterns routinely end in `$`, which plain `$$…$$`
+/// quoting would swallow (`$$^a$$$`), so use a named tag that provably closes
+/// only at the end.
+fn tagged_dollar_quote(body: &str) -> String {
+    let mut n = 0usize;
+    loop {
+        let tag = if n == 0 {
+            "$re$".to_string()
+        } else {
+            format!("$re{n}$")
+        };
+        let quoted = format!("{body}{tag}");
+        if quoted.find(&tag) == Some(body.len()) {
+            return format!("{tag}{body}{tag}");
+        }
+        n += 1;
+    }
+}
+
+fn is_text_type(pg_type: &str) -> bool {
+    let t = pg_type.trim().to_ascii_uppercase();
+    t == "TEXT"
+        || t.starts_with("VARCHAR")
+        || t.starts_with("CHARACTER")
+        || t.starts_with("CHAR")
+        || t == "CITEXT"
+}
+
+fn is_numeric_type(pg_type: &str) -> bool {
+    let t = pg_type.trim().to_ascii_uppercase();
+    [
+        "SMALLINT",
+        "INTEGER",
+        "INT",
+        "INT2",
+        "INT4",
+        "INT8",
+        "BIGINT",
+        "REAL",
+        "FLOAT4",
+        "FLOAT8",
+        "DOUBLE PRECISION",
+        "NUMERIC",
+        "DECIMAL",
+        "SERIAL",
+        "BIGSERIAL",
+    ]
+    .iter()
+    .any(|n| t == *n || t.starts_with(&format!("{n}(")))
 }
 
 /// FK column a child table/entity uses to reference its parent. Suffix-aware

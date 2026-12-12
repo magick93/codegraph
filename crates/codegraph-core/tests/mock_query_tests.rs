@@ -45,6 +45,7 @@ async fn builder_creates_engine_with_preloaded_data() {
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "flat".into(),
         ref_target: None,
         classification: None,

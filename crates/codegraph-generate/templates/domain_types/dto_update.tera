@@ -24,11 +24,7 @@ pub struct Update{{ entity_name }}Request {
 {%- if field.name not in immutable_fields %}
 {%- if not field.is_entity_ref %}
 {%- if has_validate %}
-{%- if field.min_length or field.max_length %}
-    #[garde(inner(length({% if field.min_length %}min = {{ field.min_length }}{% endif %}{% if field.min_length and field.max_length %}, {% endif %}{% if field.max_length %}max = {{ field.max_length }}{% endif %})))]
-{%- else %}
-    #[garde(skip)]
-{%- endif %}
+    {{ field | garde_attr(optional=true) }}
 {%- endif %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
 {%- if field.is_array %}
@@ -60,13 +56,13 @@ pub struct Update{{ entity_name }}Request {
 {%- if child.is_media %}{% continue %}{%- endif %}
 {%- if child.is_array %}
 {%- if has_validate %}
-    #[garde(skip)]
+    #[garde(dive)]
 {%- endif %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub {{ child.field_name }}: Option<{% if child.is_set %}std::collections::BTreeSet{% else %}Vec{% endif %}<Create{{ child.struct_name }}Request>>,
 {%- else %}
 {%- if has_validate %}
-    #[garde(skip)]
+    #[garde(dive)]
 {%- endif %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub {{ child.field_name }}: Option<Create{{ child.struct_name }}Request>,

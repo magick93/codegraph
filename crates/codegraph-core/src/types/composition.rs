@@ -61,6 +61,41 @@ pub struct ColumnInfo {
     /// the DDL adds an element-distinctness CHECK. `false` for every list.
     #[serde(default)]
     pub distinct: bool,
+    /// The declared value constraints (issue #1044): the DDL turns them into
+    /// CHECK constraints so the table enforces what the request DTO does.
+    #[serde(default)]
+    pub constraints: ValueConstraints,
+}
+
+/// A property's declared value constraints, as the `.mox` constraint block
+/// (or the JSON schema) states them: `pattern` in the ECMA flavour,
+/// `minLength`/`maxLength` in characters, inclusive numeric bounds. All
+/// `None` when nothing is declared.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ValueConstraints {
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub min_length: Option<u64>,
+    #[serde(default)]
+    pub max_length: Option<u64>,
+    #[serde(default)]
+    pub minimum: Option<rust_decimal::Decimal>,
+    #[serde(default)]
+    pub maximum: Option<rust_decimal::Decimal>,
+}
+
+impl ValueConstraints {
+    /// The constraints a property declares.
+    pub fn of(prop: &crate::types::PropertyNode) -> Self {
+        Self {
+            pattern: prop.pattern.clone(),
+            min_length: prop.min_length,
+            max_length: prop.max_length,
+            minimum: prop.minimum,
+            maximum: prop.maximum,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,6 +237,7 @@ mod tests {
             fk_target: None,
             check_values: vec![],
             distinct: false,
+            constraints: Default::default(),
         }
     }
 

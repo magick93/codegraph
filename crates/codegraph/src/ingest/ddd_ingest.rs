@@ -138,7 +138,9 @@ pub async fn ingest_ddd_files(
         };
         // pherolang#512 `invokes` clauses the graph does not mirror yet
         // (issue #987): refused by name, never silently dropped.
-        let unlowered = crate::ingest::ddd_invokes::unlowered_invokes_clauses(model);
+        // pherolang#371 persistence lifecycles: refused the same way.
+        let mut unlowered = crate::ingest::ddd_invokes::unlowered_invokes_clauses(model);
+        unlowered.extend(crate::ingest::ddd_invokes::unlowered_lifecycles(model));
         if !unlowered.is_empty() {
             return Err(Error::DddModel {
                 file: compiled.path.clone(),
