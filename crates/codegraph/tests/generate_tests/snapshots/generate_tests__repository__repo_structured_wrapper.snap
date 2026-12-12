@@ -90,7 +90,7 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
             ..Default::default()
         };
         if let Some(v) = cmd.address { model.address = Set(serde_json::to_value(v).unwrap_or(serde_json::Value::Null)); }
-        if let Some(v) = cmd.metadata { model.metadata = Set(serde_json::to_value(v).ok()); }
+        if let Some(v) = cmd.metadata { model.metadata = Set(v.and_then(|v| serde_json::to_value(v).ok())); }
         if let Some(v) = cmd.tags { model.tags = Set(serde_json::to_value(v).unwrap_or(serde_json::Value::Null)); }
         if let Some(v) = cmd.preferences { model.preferences = Set(Some(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))); }
         match model.update(tx).await {

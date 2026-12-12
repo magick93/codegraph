@@ -86,7 +86,7 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
             ..Default::default()
         };
         if let Some(v) = cmd.gender_code { model.gender_code = Set(v.to_string()); }
-        if let Some(v) = cmd.currency_code { model.currency_code = Set(Some(v.to_string())); }
+        if let Some(v) = cmd.currency_code { model.currency_code = Set(v.map(|v| v.to_string())); }
         match model.update(tx).await {
             Ok(_) => {}
             Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
