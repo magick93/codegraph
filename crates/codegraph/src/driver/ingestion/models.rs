@@ -36,6 +36,9 @@ pub(in crate::driver) async fn ingest_models(
     let mut mox_covered: HashSet<String> = HashSet::new();
     let mut mox_stats = crate::ingest::mox_ingest::MoxIngestStats::default();
     let mut pending_alias_refs: Vec<crate::ingest::mox_ingest::PendingAliasRef> = Vec::new();
+    // Every JSON pass ingests the classifier's composite ranges itself; a run
+    // with none gets them below, after the model passes.
+    let mut json_pass_ran = false;
     if !sources.mox_files.is_empty() {
         if log.reports() {
             println!("Pass 1: {} mox files to ingest", sources.mox_files.len());
@@ -68,6 +71,7 @@ pub(in crate::driver) async fn ingest_models(
                 &domain_config.defaults.type_suffix,
             )
             .await?;
+            json_pass_ran = true;
             if log.reports() {
                 println!(
                     "Pass 1 imports: {} schema files ingested",
@@ -120,6 +124,7 @@ pub(in crate::driver) async fn ingest_models(
             &mox_covered,
         )
         .await?;
+        json_pass_ran = true;
         if log.reports() {
             println!(
                 "Pass 1a: {} schemas ingested",
@@ -148,5 +153,136 @@ pub(in crate::driver) async fn ingest_models(
             );
         }
     }
+
+    // Pass 1a (composite ranges): `[[composite_ranges]]` collapse a schema's
+    // start/end fields into one range column (e.g. DATERANGE). The edges key
+    // on schema title + property name, so the pass applies to mox and
+    // rosetta classes too; before this, a run without a JSON pass never ran
+    // it and the fields stayed two plain columns.
+    if !json_pass_ran && !classifier_config.composite_ranges.is_empty() {
+        crate::ingest::async_ingest::ingest_composite_ranges(be.ingestor(), classifier_config)
+            .await?;
+    }
+    for gap in composite_range_gaps(be.querier(), classifier_config).await? {
+        eprintln!("warning: classifier: {gap}");
+    }
     Ok(())
+}
+
+/// The `[[composite_ranges]]` entries the graph cannot apply: the schema is
+/// not defined by any model source, or it has no property named like the
+/// configured start/end field. The edges such an entry produces match
+/// nothing, so without this the range is dropped silently.
+pub(in crate::driver) async fn composite_range_gaps(
+    querier: &dyn codegraph_core::traits::GraphQuerier,
+    classifier_config: &codegraph_classifier::config::ClassifierConfig,
+) -> Result<Vec<String>> {
+    let mut gaps = Vec::new();
+    for cr in &classifier_config.composite_ranges {
+        let column = &cr.column;
+        if querier
+            .get_schema(&cr.schema)
+            .await
+            .map_err(crate::error::Error::Graph)?
+            .is_none()
+        {
+            gaps.push(format!(
+                "composite range `{column}` names schema `{}`, which no model source defines; \
+                 the range is not applied (the schema key is the type's title, e.g. the mox class name)",
+                cr.schema
+            ));
+            continue;
+        }
+        let props = querier
+            .get_properties(&cr.schema)
+            .await
+            .map_err(crate::error::Error::Graph)?;
+        for (role, field) in [("start", &cr.start), ("end", &cr.end)] {
+            if !props.iter().any(|p| &p.name == field) {
+                gaps.push(format!(
+                    "composite range `{column}`: schema `{}` has no field `{field}` (the {role} field); \
+                     the range is not applied",
+                    cr.schema
+                ));
+            }
+        }
+    }
+    Ok(gaps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::composite_range_gaps;
+
+    const MOX: &str = r#"
+package common
+
+class EmploymentType {
+    String title
+    date validFrom
+    date[0..1] validTo
+}
+"#;
+
+    const DOMAINS: &str = r#"
+[domains.common]
+label = "Common"
+schema_dir = "common"
+postgres_schema = "common"
+"#;
+
+    fn classifier(
+        schema: &str,
+        start: &str,
+        end: &str,
+    ) -> codegraph_classifier::config::ClassifierConfig {
+        codegraph_classifier::config::parse_classifier_config_str(&format!(
+            "[[composite_ranges]]\nschema = \"{schema}\"\nstart = \"{start}\"\nend = \"{end}\"\n\
+             column = \"effective_period\"\npostgres = \"DATERANGE\"\nrust = \"DateRange\"\n"
+        ))
+        .unwrap()
+    }
+
+    async fn mox_graph() -> codegraph_core::mock::MockEngine {
+        let dir = tempfile::tempdir().unwrap();
+        let mox = dir.path().join("common.mox");
+        std::fs::write(&mox, MOX).unwrap();
+        let config = codegraph_config::config::parse_domain_config_str(DOMAINS).unwrap();
+        let engine = codegraph_core::mock::MockEngine::new();
+        crate::ingest::mox_ingest::ingest_mox_files(&engine, &engine, &[mox], &config, "Type")
+            .await
+            .unwrap();
+        engine
+    }
+
+    #[tokio::test]
+    async fn a_range_over_a_mox_class_resolves() {
+        let engine = mox_graph().await;
+        let gaps = composite_range_gaps(
+            &engine,
+            &classifier("EmploymentType", "validFrom", "validTo"),
+        )
+        .await
+        .unwrap();
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_schema_or_field_is_named() {
+        let engine = mox_graph().await;
+        let gaps = composite_range_gaps(&engine, &classifier("Employment", "validFrom", "validTo"))
+            .await
+            .unwrap();
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].contains("names schema `Employment`"), "{gaps:?}");
+
+        let gaps = composite_range_gaps(&engine, &classifier("EmploymentType", "start", "validTo"))
+            .await
+            .unwrap();
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(
+            gaps[0].contains("no field `start` (the start field)"),
+            "{gaps:?}"
+        );
+    }
 }

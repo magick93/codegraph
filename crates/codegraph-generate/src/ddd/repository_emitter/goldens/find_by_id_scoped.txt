@@ -150,7 +150,7 @@
         let lines_rows = {
             let stmt = Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
-                "SELECT id, note, maybe_note, flag, small, big, ratio, amount, day, at, money, uid, json, code, maybe_code, span::tstzrange AS span, ST_AsGeoJSON(zone)::text AS zone, tags, maybe_tags, days, big_list, jsons, codes, maybe_codes FROM common.doc_lines WHERE doc_id = $1 ORDER BY created_at",
+                "SELECT id, note, maybe_note, flag, small, big, ratio, amount, day, at, money, uid, json, code, maybe_code, span::text AS span, ST_AsGeoJSON(zone)::text AS zone, tags, maybe_tags, days, big_list, jsons, codes, maybe_codes FROM common.doc_lines WHERE doc_id = $1 ORDER BY created_at",
                 vec![id.into()],
             );
             let rows = db.query_all_raw(stmt).await?;

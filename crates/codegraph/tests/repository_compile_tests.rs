@@ -266,6 +266,19 @@ async fn generate_tree(
     mox: Option<&[std::path::PathBuf]>,
     ddd_fixture: Option<&str>,
 ) -> (PathBuf, PathBuf) {
+    generate_tree_with_ranges(label, config_toml, ingest_schemas, mox, ddd_fixture, None).await
+}
+
+/// [`generate_tree`] plus a `classifier.toml` whose `[[composite_ranges]]`
+/// apply to the mox classes (issue #1053).
+async fn generate_tree_with_ranges(
+    label: &str,
+    config_toml: Option<&str>,
+    ingest_schemas: bool,
+    mox: Option<&[std::path::PathBuf]>,
+    ddd_fixture: Option<&str>,
+    classifier_toml: Option<&str>,
+) -> (PathBuf, PathBuf) {
     let root = tree_root(label);
     let _ = fs::remove_dir_all(&root);
     let app_dir = root.join("app");
@@ -315,6 +328,15 @@ async fn generate_tree(
         )
         .await
         .unwrap();
+    }
+
+    if let Some(toml) = classifier_toml {
+        let path = root.join("classifier.toml");
+        write_file(&path, toml);
+        let classifier = codegraph_classifier::config::parse_classifier_config(&path).unwrap();
+        codegraph::ingest::async_ingest::ingest_composite_ranges(&engine, &classifier)
+            .await
+            .unwrap();
     }
 
     if let Some(ddd) = ddd_fixture {
@@ -1163,4 +1185,126 @@ async fn single_child_replace_lock_compiles() {
     let ws = tree_root("single-child").join("ws");
     assemble_workspace(&app_dir, &domain_types_dir, &ws);
     cargo_check(&ws);
+}
+
+/// Composite ranges (issues #1051–#1053): `classifier.toml` collapses
+/// `validFrom`/`validTo` into one `DATERANGE` column, the DTOs keep the two
+/// modeled fields, and the repository converts between them through the
+/// generated `pg_range` codec — create (the codec literal), update (the
+/// partial rebuild), every read (the split), and an include of the ranged
+/// target. All of it must compile.
+#[tokio::test]
+async fn composite_range_repository_plane_compiles() {
+    const RANGE_MOX: &str = r#"
+package staff
+
+class EmploymentType {
+    String title
+    date validFrom
+    date[0..1] validTo
+    contains AssignmentType[] assignments
+}
+
+class AssignmentType {
+    String role
+    date startsOn
+    date[0..1] endsOn
+}
+
+class WorkerType {
+    String name
+    refers EmploymentType[0..1] employment
+}
+"#;
+    const RANGE_DOMAINS: &str = r#"
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.staff]
+label = "Staff"
+schema_dir = "staff"
+postgres_schema = "staff"
+
+[domains.staff.entity_config.WorkerType]
+allow_include = ["employment"]
+"#;
+    const RANGE_CLASSIFIER: &str = r#"
+[[composite_ranges]]
+schema = "EmploymentType"
+start = "validFrom"
+end = "validTo"
+column = "effective_period"
+postgres = "DATERANGE"
+rust = "DateRange"
+
+[[composite_ranges]]
+schema = "AssignmentType"
+start = "startsOn"
+end = "endsOn"
+column = "assignment_period"
+postgres = "DATERANGE"
+rust = "DateRange"
+"#;
+    let mox_root =
+        std::env::temp_dir().join(format!("repository-pin-range-{}", std::process::id()));
+    write_file(&mox_root.join("model.mox"), RANGE_MOX);
+    let (app_dir, domain_types_dir) = generate_tree_with_ranges(
+        "range",
+        Some(RANGE_DOMAINS),
+        false,
+        Some(&[mox_root.join("model.mox")]),
+        None,
+        Some(RANGE_CLASSIFIER),
+    )
+    .await;
+
+    let employment = app_dir.join("src/domain/staff/employment/repository_impl.rs");
+    let impl_src = fs::read_to_string(&employment).unwrap();
+    for needle in [
+        "pg_range::write::<chrono::NaiveDate>(Some(cmd.valid_from), cmd.valid_to)?",
+        "$2::daterange",
+        "valid_from: pg_range::start::<chrono::NaiveDate>(row.effective_period.as_deref())?.unwrap_or_default(),",
+        "valid_to: pg_range::end::<chrono::NaiveDate>(row.effective_period.as_deref())?,",
+        "daterange(COALESCE(${}::date, lower(effective_period)), COALESCE(${}::date, upper(effective_period)), '[)')",
+        "use domain_types::pg_range;",
+    ] {
+        assert!(impl_src.contains(needle), "missing `{needle}`:\n{impl_src}");
+    }
+    // A contained value object's range (child table): typed bounds too.
+    for needle in [
+        "sea_orm::Value::String(Some(pg_range::write::<chrono::NaiveDate>(Some(item.starts_on), item.ends_on)?))",
+        "assignment_period::text AS assignment_period",
+        "starts_on: pg_range::start::<chrono::NaiveDate>(Option::<String>::try_get_by(child_row, \"assignment_period\")",
+    ] {
+        assert!(impl_src.contains(needle), "missing `{needle}`:\n{impl_src}");
+    }
+    let create_dto =
+        fs::read_to_string(domain_types_dir.join("src/staff/employment/dto_create.rs")).unwrap();
+    assert!(
+        create_dto.contains("pub starts_on: chrono::NaiveDate,")
+            && create_dto.contains("pub ends_on: Option<chrono::NaiveDate>,")
+            && !create_dto.contains("assignment_period"),
+        "the child row DTO keeps the modeled bounds:\n{create_dto}"
+    );
+    assert!(
+        create_dto.contains("pub valid_from: chrono::NaiveDate,")
+            && create_dto.contains("pub valid_to: Option<chrono::NaiveDate>,"),
+        "the create DTO keeps the modeled bounds:\n{create_dto}"
+    );
+    let worker =
+        fs::read_to_string(app_dir.join("src/domain/staff/worker/repository_impl.rs")).unwrap();
+    assert!(
+        worker.contains("pg_range::start::<chrono::NaiveDate>")
+            && worker.contains("use domain_types::pg_range;"),
+        "the include of the ranged target splits its range too:\n{worker}"
+    );
+
+    let ws = tree_root("range").join("ws");
+    let impls = assemble_workspace(&app_dir, &domain_types_dir, &ws);
+    assert!(
+        impls >= 2,
+        "both entities carry a repository impl, got {impls}"
+    );
+    cargo_check(&ws);
+    let _ = fs::remove_dir_all(&mox_root);
 }

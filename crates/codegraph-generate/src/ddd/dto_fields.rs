@@ -76,17 +76,25 @@ pub(super) async fn build_child_dto(
     let mut child_fields: Vec<DtoField> = Vec::new();
     let mut nested_child_dtos: Vec<ChildDtoContext> = Vec::new();
 
-    // Composite range: collapse start/end fields into a single range column (same as parent DTOs)
-    let consumed_fields: HashSet<String> = db
-        .get_consumed_fields(&target_schema.title)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(prop, _role)| prop.name)
-        .collect();
+    // Composite range (issue #1053): the child DTO keeps the modeled
+    // start/end fields, exactly like a root DTO; the repository converts them
+    // to and from the range column. Only a range whose bounds cannot be
+    // mapped keeps the pre-#1053 opaque `String` range field.
+    let range_bounds = crate::composite_range::range_bounds(db, &target_schema.title).await;
+    let consumed_fields: HashSet<String> = if range_bounds.is_some() {
+        HashSet::new()
+    } else {
+        db.get_consumed_fields(&target_schema.title)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(prop, _role)| prop.name)
+            .collect()
+    };
 
-    // Add composite range field to child DTO (e.g. affiliation_period: String)
-    if let Ok(Some(range)) = db.get_composite_range(&target_schema.title).await {
+    if range_bounds.is_none()
+        && let Ok(Some(range)) = db.get_composite_range(&target_schema.title).await
+    {
         child_fields.push(DtoField {
             name: range.pg_column_name,
             rust_type: "String".to_string(),

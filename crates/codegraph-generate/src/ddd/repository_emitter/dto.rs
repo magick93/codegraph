@@ -4,6 +4,33 @@ use super::child::emit_child_reads;
 use super::junction::{emit_junction_field_population, emit_junction_reads};
 use super::{ChildTableInfo, EntityTree, TreeColumn};
 
+/// A composite range column → its two modeled DTO fields (issue #1053):
+/// the stored literal (read as text) split by the codec. A required bound
+/// over a NULL column (a row written before #1053, when nothing stored the
+/// range) reads as the type's default.
+pub(crate) fn emit_range_bound_fields(
+    code: &mut CodeWriter,
+    col: &TreeColumn,
+    bounds: &crate::composite_range::RangeBounds,
+    row_var: &str,
+    pad: &str,
+) {
+    let entity_field = &col.field_name;
+    let ty = &bounds.bound_type;
+    for (field, side) in [(&bounds.start, "start"), (&bounds.end, "end")] {
+        let default = if field.required {
+            ".unwrap_or_default()"
+        } else {
+            ""
+        };
+        wln!(
+            code,
+            "{pad}{name}: pg_range::{side}::<{ty}>({row_var}.{entity_field}.as_deref())?{default},",
+            name = field.dto_field,
+        );
+    }
+}
+
 /// Emit the mapping expression for a single entity column → DTO field.
 ///
 /// Handles codelist enum parsing, JSONB deserialization, plain copy, and —
@@ -18,6 +45,10 @@ pub(crate) fn emit_entity_to_dto_field(
     row_var: &str,
     pad: &str,
 ) {
+    if let Some(bounds) = &col.range_bounds {
+        emit_range_bound_fields(code, col, bounds, row_var, pad);
+        return;
+    }
     let dto_field = col.dto_name();
     let entity_field = &col.field_name;
     // StructuredWrapper must take priority over dto_rust_type — it uses
@@ -155,7 +186,7 @@ pub(crate) fn emit_response_construction_for(
     }
     wln!(code, "            id: row.id,");
     for col in &tree.direct_columns {
-        if col.is_composite_range {
+        if col.is_composite_range && col.range_bounds.is_none() {
             continue;
         }
         // Schema-defined created_at/updated_at are emitted by the trailing

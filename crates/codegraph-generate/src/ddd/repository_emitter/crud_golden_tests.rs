@@ -412,6 +412,7 @@ fn col(field: &str, rust_type: &str) -> TreeColumn {
         is_array: false,
         pg_cast: None,
         is_composite_range: false,
+        range_bounds: None,
         is_structured_wrapper: false,
         is_media: false,
         collection: Default::default(),
@@ -471,6 +472,7 @@ fn child_col(field: &str, rust_type: &str) -> ChildColumn {
         is_nullable: false,
         dto_rust_type: None,
         pg_cast: None,
+        range_bounds: None,
     }
 }
 

@@ -27,6 +27,7 @@ fn child(field: &str, is_array: bool) -> ChildTableInfo {
             is_nullable: true,
             dto_rust_type: None,
             pg_cast: None,
+            range_bounds: None,
         }],
         child_tables: vec![],
         is_back_ref: false,

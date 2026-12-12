@@ -127,6 +127,9 @@ async fn build_child_table_info(
         .ok()
         .flatten();
     if let Some(ref range) = composite_range {
+        // With resolved bounds the child DTO carries the modeled start/end
+        // fields and the column converts through the codec (issue #1053).
+        let range_bounds = crate::composite_range::range_bounds(db, &target_schema.title).await;
         child_columns.push(ChildColumn {
             field_name: range.pg_column_name.clone(),
             pg_column_name: range.pg_column_name.clone(),
@@ -134,6 +137,7 @@ async fn build_child_table_info(
             is_nullable: true,
             dto_rust_type: None,
             pg_cast: pg_cast_for_type(&range.pg_type),
+            range_bounds,
         });
     }
 
@@ -171,6 +175,7 @@ async fn build_child_table_info(
                             is_nullable: false,
                             dto_rust_type: enum_name,
                             pg_cast: None,
+                            range_bounds: None,
                         }],
                         child_tables: vec![],
                         is_back_ref: false,
@@ -185,6 +190,7 @@ async fn build_child_table_info(
                         is_nullable: !c.is_required,
                         dto_rust_type: enum_name,
                         pg_cast: None,
+                        range_bounds: None,
                     });
                 }
             }
@@ -204,6 +210,7 @@ async fn build_child_table_info(
                     is_nullable: !c.is_required,
                     dto_rust_type: None,
                     pg_cast,
+                    range_bounds: None,
                 });
             }
             Some(RefClassificationKind::EntityReference) => {
@@ -224,6 +231,7 @@ async fn build_child_table_info(
                     is_nullable: !c.is_required,
                     dto_rust_type: None,
                     pg_cast: None,
+                    range_bounds: None,
                 });
             }
             Some(RefClassificationKind::CompositeWrapper)
@@ -246,6 +254,7 @@ async fn build_child_table_info(
                             is_nullable: !c.is_required,
                             dto_rust_type,
                             pg_cast,
+                            range_bounds: None,
                         });
                     }
                 }
@@ -259,6 +268,7 @@ async fn build_child_table_info(
                     is_nullable: !c.is_required,
                     dto_rust_type: None,
                     pg_cast: None,
+                    range_bounds: None,
                 });
             }
             Some(RefClassificationKind::ValueObject) => {
@@ -296,6 +306,7 @@ async fn build_child_table_info(
                         is_nullable: !c.is_required,
                         dto_rust_type: None,
                         pg_cast: None,
+                        range_bounds: None,
                     });
                 }
             }
@@ -342,6 +353,9 @@ pub(crate) struct ClassificationContext<'a> {
     pub(crate) schema_name: &'a str,
     pub(crate) entity_name: &'a str,
     pub(crate) composite_range: &'a Option<codegraph_core::types::CompositeRange>,
+    /// The range's modeled bounds (issue #1053), from
+    /// [`crate::composite_range::range_bounds`].
+    pub(crate) range_bounds: &'a Option<crate::composite_range::RangeBounds>,
     pub(crate) consumed_fields: &'a std::collections::HashSet<String>,
     pub(crate) all_field_names: &'a std::collections::HashSet<String>,
     pub(crate) entity_titles: &'a std::collections::HashSet<String>,
@@ -374,8 +388,10 @@ pub(crate) async fn build_columns_and_children(
 
     let mut direct_columns = Vec::new();
 
-    // Add composite range column (if present) so DDL has it, but mark as
-    // composite so create/update/response code skips DTO references.
+    // Add the composite range column (if present). It is not a DTO field:
+    // when its bounds resolve, the write paths build it from the modeled
+    // start/end fields and the read paths split it back (issue #1053);
+    // otherwise create/update/response skip it.
     if let Some(range) = ctx.composite_range {
         direct_columns.push(TreeColumn {
             field_name: range.pg_column_name.clone(),
@@ -389,6 +405,7 @@ pub(crate) async fn build_columns_and_children(
             is_array: false,
             pg_cast: pg_cast_for_type(&range.pg_type),
             is_composite_range: true,
+            range_bounds: ctx.range_bounds.clone(),
             is_structured_wrapper: false,
             is_media: false,
             collection: Default::default(),
@@ -434,6 +451,7 @@ pub(crate) async fn build_columns_and_children(
                         is_array: false,
                         pg_cast: None,
                         is_composite_range: false,
+                        range_bounds: None,
                         is_structured_wrapper: false,
                         is_media,
                         collection: Default::default(),
@@ -464,6 +482,7 @@ pub(crate) async fn build_columns_and_children(
                 is_array: prop.is_array,
                 pg_cast,
                 is_composite_range: false,
+                range_bounds: None,
                 is_structured_wrapper: false,
                 is_media: false,
                 collection: if prop.is_array {
@@ -501,6 +520,7 @@ pub(crate) async fn build_columns_and_children(
                             is_nullable: false,
                             dto_rust_type: enum_name,
                             pg_cast: None,
+                            range_bounds: None,
                         }],
                         child_tables: vec![],
                         is_back_ref: false,
@@ -522,6 +542,7 @@ pub(crate) async fn build_columns_and_children(
                     is_array: false,
                     pg_cast: None,
                     is_composite_range: false,
+                    range_bounds: None,
                     is_structured_wrapper: false,
                     is_media: false,
                     collection: Default::default(),
@@ -540,6 +561,7 @@ pub(crate) async fn build_columns_and_children(
                 is_array: prop.is_array,
                 pg_cast: None,
                 is_composite_range: false,
+                range_bounds: None,
                 is_structured_wrapper: true,
                 is_media: false,
                 collection: Default::default(),
@@ -604,6 +626,7 @@ pub(crate) async fn build_columns_and_children(
                 is_array: false,
                 pg_cast: None,
                 is_composite_range: false,
+                range_bounds: None,
                 is_structured_wrapper: false,
                 is_media: false,
                 collection: Default::default(),
@@ -632,6 +655,7 @@ pub(crate) async fn build_columns_and_children(
                     is_array: false,
                     pg_cast: None,
                     is_composite_range: false,
+                    range_bounds: None,
                     is_structured_wrapper: false,
                     is_media: false,
                     collection: Default::default(),

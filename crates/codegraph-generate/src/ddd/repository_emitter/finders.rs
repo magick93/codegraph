@@ -754,7 +754,7 @@ impl super::RepositoryImplEmitter {
             );
             wln!(code, "                id: row.id,");
             for col in &tree.direct_columns {
-                if col.is_composite_range
+                if (col.is_composite_range && col.range_bounds.is_none())
                     || col.field_name == "created_at"
                     || col.field_name == "updated_at"
                 {
@@ -838,7 +838,7 @@ pub(crate) fn emit_rows_result(
         );
         wln!(code, "                id: row.id,");
         for col in &tree.direct_columns {
-            if col.is_composite_range
+            if (col.is_composite_range && col.range_bounds.is_none())
                 || col.field_name == "created_at"
                 || col.field_name == "updated_at"
             {
@@ -906,6 +906,7 @@ mod tests {
             is_array: false,
             pg_cast: None,
             is_composite_range: false,
+            range_bounds: None,
             is_structured_wrapper: false,
             is_media: false,
             collection: Default::default(),
@@ -920,6 +921,7 @@ mod tests {
             is_nullable: false,
             dto_rust_type: None,
             pg_cast: None,
+            range_bounds: None,
         }
     }
 

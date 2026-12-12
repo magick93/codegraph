@@ -128,7 +128,7 @@ pub(crate) fn emit_response_expr_prefetched(
     wln!(code, "{pad}{prefix}{}Response {{", tree.entity_name);
     wln!(code, "{pad}    id: {row_var}.id,");
     for col in &tree.direct_columns {
-        if col.is_composite_range {
+        if col.is_composite_range && col.range_bounds.is_none() {
             continue;
         }
         if col.dto_rust_type.is_none()
@@ -315,6 +315,19 @@ fn emit_child_level_prefetch(
 
 /// Emit a single child column mapping from a typed Cornucopia row.
 fn emit_child_col_read_value_cornucopia(code: &mut CodeWriter, col: &ChildColumn, pad: &str) {
+    if let Some(bounds) = &col.range_bounds {
+        // A composite range → its two modeled fields (issue #1053).
+        let literal = format!("child_row.{}.as_deref()", col.field_name);
+        for field in [&bounds.start, &bounds.end] {
+            wln!(
+                code,
+                "{pad}{name}: {expr},",
+                name = field.dto_field,
+                expr = crate::composite_range::read_expr(bounds, field, &literal),
+            );
+        }
+        return;
+    }
     // Decimal columns travel as String through the SQL layer (see the
     // `pg_catalog.numeric` entry in the generated cornucopia.toml) and are
     // parsed back at the DTO boundary, same as codelist/typed columns.

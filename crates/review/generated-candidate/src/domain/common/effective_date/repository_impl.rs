@@ -3,9 +3,10 @@
 
 use async_trait::async_trait;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set, DatabaseBackend, Statement,
 };
 use uuid::Uuid;
+use domain_types::pg_range;
 
 use super::repository::EffectiveDateRepository;
 use super::dto_create::CreateEffectiveDateRequest;
@@ -20,16 +21,18 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
     async fn create(
         &self,
         tx: &DatabaseTransaction,
-        _cmd: CreateEffectiveDateRequest,
+        cmd: CreateEffectiveDateRequest,
     ) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>> {
         let id = Uuid::new_v4();
 
-        // Insert into common.effective_date (direct columns)
-        let model = crate::entity::common_effective_date::ActiveModel {
-            id: Set(id),
-            ..Default::default()
-        };
-        model.insert(tx).await?;
+        // Insert into common.effective_date via raw SQL (range columns need explicit casts)
+        let effective_period_literal = pg_range::write::<chrono::NaiveDate>(cmd.valid_from, cmd.valid_to)?;
+        let stmt = Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO common.effective_date (id, effective_period) VALUES ($1, $2::daterange)",
+            vec![id.into(), sea_orm::Value::String(Some(effective_period_literal))],
+        );
+        tx.execute_raw(stmt).await?;
 
         Ok(id)
     }
@@ -58,6 +61,8 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
 
         Ok(Some(EffectiveDateResponse {
             id: row.id,
+            valid_from: pg_range::start::<chrono::NaiveDate>(row.effective_period.as_deref())?,
+            valid_to: pg_range::end::<chrono::NaiveDate>(row.effective_period.as_deref())?,
             created_at: row.created_at,
             updated_at: row.updated_at,
             ..Default::default()
@@ -69,7 +74,7 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
         &self,
         tx: &DatabaseTransaction,
         id: Uuid,
-        _cmd: UpdateEffectiveDateRequest,
+        cmd: UpdateEffectiveDateRequest,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // Update common.effective_date — only set fields present in the update request
         let model = crate::entity::common_effective_date::ActiveModel {
@@ -80,6 +85,28 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
             Ok(_) => {}
             Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
             Err(e) => return Err(e.into()),
+        }
+
+        // Range columns need explicit casts — build a single UPDATE
+        {
+            let mut set_clauses: Vec<String> = Vec::new();
+            let mut values: Vec<sea_orm::Value> = Vec::new();
+            if cmd.valid_from.is_some() || cmd.valid_to.is_some() {
+                if let (Some(s), Some(e)) = (&cmd.valid_from, &cmd.valid_to) {
+                    pg_range::write::<chrono::NaiveDate>(Some(s.clone()), Some(e.clone()))?;
+                }
+                let n = values.len();
+                set_clauses.push(format!("effective_period = daterange(COALESCE(${}::date, lower(effective_period)), COALESCE(${}::date, upper(effective_period)), '[)')", n + 1, n + 2));
+                values.push(sea_orm::Value::from(cmd.valid_from.clone()));
+                values.push(sea_orm::Value::from(cmd.valid_to.clone()));
+            }
+            if !set_clauses.is_empty() {
+                let id_placeholder = format!("${}", values.len() + 1);
+                let sql = format!("UPDATE common.effective_date SET {} WHERE id = {}", set_clauses.join(", "), id_placeholder);
+                values.push(sea_orm::Value::Uuid(Some(id)));
+                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, &sql, values);
+                tx.execute_raw(stmt).await?;
+            }
         }
 
         Ok(())
@@ -133,6 +160,8 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
             let _ = children;
             results.push(EffectiveDateResponse {
                 id: row.id,
+                valid_from: pg_range::start::<chrono::NaiveDate>(row.effective_period.as_deref())?,
+                valid_to: pg_range::end::<chrono::NaiveDate>(row.effective_period.as_deref())?,
                 created_at: row.created_at,
                 updated_at: row.updated_at,
                 ..Default::default()

@@ -365,6 +365,26 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
             })
             .unwrap_or(false);
 
+        // The composite-range codec (issue #1053) lives in `src/pg_range.rs`:
+        // one copy the app and every worker crate import through this
+        // crate. Declared and emitted only when some entity stores a range.
+        let titles: Vec<String> = generation_order
+            .iter()
+            .map(|e| e.schema_title.clone())
+            .collect();
+        let has_ranges = crate::composite_range::any_range_bounds(db, &titles).await;
+        let range_mod = if has_ranges {
+            "pub mod pg_range;\n"
+        } else {
+            ""
+        };
+        if has_ranges {
+            files.push(GeneratedFile {
+                path: src_dir.join("pg_range.rs"),
+                content: crate::composite_range::codec_file(),
+            });
+        }
+
         let mut structured_re_exports = String::new();
         let mut sorted_types: Vec<&String> = structured_types.iter().collect();
         sorted_types.sort();
@@ -388,6 +408,7 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
              pub mod query;\n\
              {dto_mod}\
              {machines_mod}\
+             {range_mod}\
              \n\
              pub use context::{{SourceContext, SourceOrigin}};\n\
              pub use query::{{ListParams, PagedResult, QueryError, SortOrder}};\n\

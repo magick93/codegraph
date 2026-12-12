@@ -218,6 +218,10 @@ pub fn classify_db_error(e: &(impl std::fmt::Display + std::fmt::Debug + 'static
             DbErrorClass::Unprocessable(named)
         }
         Some("23502") | Some("23514") => DbErrorClass::Unprocessable(message),
+        // Class 22 "data exception": the request carried a value Postgres
+        // refuses (a range whose lower bound passes its upper bound, a bad
+        // date, an overflow) — the caller's data, not a server fault.
+        Some(code) if code.starts_with("22") => DbErrorClass::Unprocessable(message),
         Some(_) => DbErrorClass::Internal(message),
         None => {
             if message.contains("INSUFFICIENT_SCOPE")
@@ -225,6 +229,10 @@ pub fn classify_db_error(e: &(impl std::fmt::Display + std::fmt::Debug + 'static
                 || message.contains("violates row-level security policy")
             {
                 DbErrorClass::Forbidden(message)
+            } else if let Some(rest) = message.strip_prefix("INVALID_RANGE: ") {
+                // The composite-range codec refused the request's bounds
+                // (`pg_range::RangeError`, issue #1053).
+                DbErrorClass::Unprocessable(rest.to_string())
             } else {
                 DbErrorClass::Internal(message)
             }

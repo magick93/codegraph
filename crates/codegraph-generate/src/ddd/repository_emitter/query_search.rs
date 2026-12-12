@@ -30,13 +30,26 @@ pub(crate) fn emit_sort_ordering(
     wln!(code, "            match sort_field.as_str() {{");
     for col in sort_columns {
         wln!(code, "                \"{key}\" => {{", key = col.key);
-        wln!(
-            code,
-            "                    ordered = ordered.order_by(sea_orm::sea_query::Expr::col((sea_orm::sea_query::Alias::new(\"{schema}\"), sea_orm::sea_query::Alias::new(\"{table}\"), sea_orm::sea_query::Alias::new(\"{column}\"))), dir);",
-            schema = tree.schema_name,
-            table = tree.table_name,
-            column = col.column
-        );
+        if let Some(bound) = col.range_bound {
+            // A composite range bound (issue #1051): identifiers are
+            // generator constants, quoted here because `Expr::cust` takes
+            // raw SQL.
+            wln!(
+                code,
+                "                    ordered = ordered.order_by(sea_orm::sea_query::Expr::cust(\"{bound}(\\\"{schema}\\\".\\\"{table}\\\".\\\"{column}\\\")\"), dir);",
+                schema = tree.schema_name,
+                table = tree.table_name,
+                column = col.column
+            );
+        } else {
+            wln!(
+                code,
+                "                    ordered = ordered.order_by(sea_orm::sea_query::Expr::col((sea_orm::sea_query::Alias::new(\"{schema}\"), sea_orm::sea_query::Alias::new(\"{table}\"), sea_orm::sea_query::Alias::new(\"{column}\"))), dir);",
+                schema = tree.schema_name,
+                table = tree.table_name,
+                column = col.column
+            );
+        }
         wln!(code, "                }}");
     }
     wln!(code, "                _ => {{}}");
@@ -419,7 +432,7 @@ impl RepositoryImplEmitter {
         );
         wln!(code, "                id: row.id,");
         for col in &tree.direct_columns {
-            if col.is_composite_range {
+            if col.is_composite_range && col.range_bounds.is_none() {
                 continue;
             }
             if col.field_name == "created_at" || col.field_name == "updated_at" {
