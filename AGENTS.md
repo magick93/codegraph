@@ -147,7 +147,7 @@ the column unexposed, never a DTO field nothing stores.
   classification, a Grafeo prop written only when true) to the form's
   `openEnd={true}`. `CompositeRange.open_end` is gone: a composite range takes
   its open end from the end feature's optionality. `GRAPH_FORMAT_VERSION`
-  32 → 33. Gates: `--test range_wrapper_open_end_tests` + the Grafeo
+  33 → 34. Gates: `--test range_wrapper_open_end_tests` + the Grafeo
   `property_open_end_round_trips` pin.
 - Gates: `--test composite_range_codec_tests` (the shared file EXECUTED: 12
   KATs incl. the 422 marker), `--test repository_compile_tests
@@ -8261,8 +8261,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `33` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v33.md`.
+  `34` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v34.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8276,7 +8276,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 34` while the constant is 33), NOT derived from
+  (`formatVersion 35` while the constant is 34), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -8334,7 +8334,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   31→32 `:CodeList` drops the unused `check_expression`, and an evt
   payload field's datatype lowering stores the neutral `logical_type`
   instead of a Rust spelling (issue #1010 M3e),
-  32→33 `:Property` gains `open_end` and `:CompositeRange` drops it
+  32→33 `:Property` gains `examples` (the `.mox` `example` values,
+  issue #1043),
+  33→34 `:Property` gains `open_end` and `:CompositeRange` drops it
   (range-wrapper open ends, issue #1055) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
@@ -10491,7 +10493,8 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.11.4` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.2` (0.6.3 is BLOCKED: `grafeo-common` 0.6.3 requires `bumpalo ^3.20.4` while restingstate's `xstate-parser` — pulled in by `phero-driver` — pins `oxc_allocator 0.77`, which requires `bumpalo =3.19.0`; it moves once restingstate bumps oxc. 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ 74369cc (yestechgroup/pherolang main, pherolang#515 closing pherolang#514; was 658997f; also carries #512/#513) — IFML commands gain a typed `output:` kind (`phero_ir::ifml::CommandOutput { Table, Details, Json, None, Custom }`; an unknown kind is checker error E0112, which the IFML front door treats as a hard error) and `ManifestCommand.output`; `IFML_MANIFEST_FORMAT_VERSION` 2 → 3. Upstream's `IfmlManifest::from_json` accepts only v3, so codegraph reads the stored blob through ONE reader, `codegraph_generate::ifml::manifest::read_manifest`, which accepts v2 (every `output = None`) and v3 and turns anything else into a named error (it replaced a silent `.ok()?` in the IFML action e2e plane). `GRAPH_FORMAT_VERSION` 27 → 28 so warm caches re-ingest the manifest. #512 adds per-call `mappings`, `refuse when` and `effective <field>` to an `invokes` entry (`DecisionRef`); codegraph does not mirror them yet (#987), so `ingest::ddd_invokes::unlowered_invokes_clauses` refuses each by name on the run path (`Error::DddModel`) and in `codegraph doctor --ddd-files` (`FAIL ddd invokes — …`). Gates: `pherolang_fixture_sweep`, `ifml_command_manifest_tests` (upstream `examples/support/cli.ifml` through compile → ingest → `get_ifml_manifest`, mock + Grafeo), the in-crate `ifml::manifest` + `ingest::ddd_invokes` KATs, `artifact_kit_tests`. Epic #578, issue #991.
+  - `phero-*` @ 62545ce (yestechgroup/pherolang main, the pherolang#519 squash-merge adding the `example` constraint keyword, on top of pherolang#517; was 74369cc) — `FeatureConstraints.examples` (the `.mox` `example` values) flows into `PropertyNode.examples` (grafeo `:Property.examples`, `GRAPH_FORMAT_VERSION` 32 → 33) and drives the hurl contract fixtures (#1043). pherolang#517 moves `DDD_MODEL_FORMAT_VERSION` 4 → 5 for the entity-design persistence `lifecycle { … }` block: codegraph does not lower it yet, so each one is a named hard error on the run path and in `doctor --ddd-files` (`ingest::ddd_invokes::unlowered_lifecycles`), and `tests/fixtures/ddd/*.ddd.json` were re-blessed for format 5. The generated case-app Cargo templates, the cases worker `PHERO_REV` and the workspace + workers_gate locks move with it.
+  - Previous pin: `phero-*` @ 74369cc (yestechgroup/pherolang main, pherolang#515 closing pherolang#514; was 658997f; also carries #512/#513) — IFML commands gain a typed `output:` kind (`phero_ir::ifml::CommandOutput { Table, Details, Json, None, Custom }`; an unknown kind is checker error E0112, which the IFML front door treats as a hard error) and `ManifestCommand.output`; `IFML_MANIFEST_FORMAT_VERSION` 2 → 3. Upstream's `IfmlManifest::from_json` accepts only v3, so codegraph reads the stored blob through ONE reader, `codegraph_generate::ifml::manifest::read_manifest`, which accepts v2 (every `output = None`) and v3 and turns anything else into a named error (it replaced a silent `.ok()?` in the IFML action e2e plane). `GRAPH_FORMAT_VERSION` 27 → 28 so warm caches re-ingest the manifest. #512 adds per-call `mappings`, `refuse when` and `effective <field>` to an `invokes` entry (`DecisionRef`); codegraph does not mirror them yet (#987), so `ingest::ddd_invokes::unlowered_invokes_clauses` refuses each by name on the run path (`Error::DddModel`) and in `codegraph doctor --ddd-files` (`FAIL ddd invokes — …`). Gates: `pherolang_fixture_sweep`, `ifml_command_manifest_tests` (upstream `examples/support/cli.ifml` through compile → ingest → `get_ifml_manifest`, mock + Grafeo), the in-crate `ifml::manifest` + `ingest::ddd_invokes` KATs, `artifact_kit_tests`. Epic #578, issue #991.
   - Previous pin: `phero-*` @ 658997f (yestechgroup/pherolang main, pherolang#511 closing pherolang#498 — rule 13; was b0a84e2) — a `logic table` decision may read an information-required decision's result as an input column: `<decision>` for a single-output decision, `<decision>.<output>` for a multi-output one (optional columns; misreads are a precise E0211). The engine evaluates the whole requirement chain in ONE service call; the evaluation value carries only the SERVICE's declared outputs, so an intermediate decision reaches a record field only when the service lists it in `outputs`. No IR, driver signature or FORMAT_VERSION moved. Gate: `pherolang_fixture_sweep` + `ddd_decision_chain_tests` (#987 item 9).
   - Previous pin: `phero-*` @ b0a84e2 (yestechgroup/pherolang main, pherolang#509 closing pherolang#508; was 668f964) — `.dmn` decision-table cells are now checked at compile time: a FEEL name outside the decision's scope (information-required inputs/decisions, knowledge-required models, built-ins) is E0216 (table, rule, column), an unparsable cell is E0208; list-filter names (`orders[amount > 10]`) are not checked. Breaking for models carrying such cells (they used to evaluate to null). No IR, driver signature or FORMAT_VERSION moved. Gate: `pherolang_fixture_sweep` + the case/decision suites (every `.dmn` fixture still compiles).
   - Previous pin: `phero-*` @ 668f964 (yestechgroup/pherolang main, the pherolang#507 squash-merge for #505; was ff6dd74, then the PR branch head f6325e8) — DD10 checked SQL repository queries (`RepositoryOperation.sql`, `DDD_MODEL_FORMAT_VERSION` 3 → 4) plus the eight Studio/v0.5.0-prep commits past ff6dd74, whose one API move here is `DomainImports.vocab` (filled by `workspace_imports::collect_vocab_imports` at every compile site). `GRAPH_FORMAT_VERSION` 26 → 27 (`DddRepositoryOperation.sql_json`). Gate: `ddd_sql_query_tests` + the DDD golden re-bless (the format stamp).

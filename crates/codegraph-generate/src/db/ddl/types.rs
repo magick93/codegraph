@@ -191,6 +191,12 @@ pub struct CheckConstraint {
     pub name: String,
     pub column: String,
     pub expression: String,
+    /// A declared value bound (length, range, pattern — issue #1044). Its
+    /// expression is PostgreSQL (`char_length`, `~`); dialects without
+    /// [`SqlDialect::has_value_checks`](crate::db::dialect::SqlDialect)
+    /// drop it, leaving the request DTO as the enforcing layer.
+    #[serde(skip)]
+    pub value_bound: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

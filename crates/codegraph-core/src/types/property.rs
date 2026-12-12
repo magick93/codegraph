@@ -32,6 +32,7 @@ pub fn inject_codelist_properties(props: &mut Vec<PropertyNode>, is_codelist: bo
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "scalar".to_string(),
         ref_target: None,
         classification: None,
@@ -83,6 +84,11 @@ pub struct PropertyNode {
     pub minimum: Option<rust_decimal::Decimal>,
     #[serde(default)]
     pub maximum: Option<rust_decimal::Decimal>,
+    /// The `.mox` `example` values, in declaration order (strings, numbers,
+    /// or an enum literal's name). Known-valid sample values: the hurl
+    /// contract fixtures prefer them over generated ones (issue #1043).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<serde_json::Value>,
     pub render_strategy: String,
     pub ref_target: Option<String>,
     pub classification: Option<String>,
@@ -362,6 +368,7 @@ mod tests {
             max_length: None,
             minimum: None,
             maximum: None,
+            examples: vec![],
             render_strategy: "flat".into(),
             ref_target: None,
             classification: None,

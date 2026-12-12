@@ -52,6 +52,12 @@ pub fn fk_column_for_candidate(
 /// This is the sync version — it does NOT check whether the parent is in the
 /// same domain.  Use it for DB-level generators (entity, DDL) where the FK
 /// column should exist regardless of routing/nesting.
+///
+/// Naming only: the answer says which column holds the parent key, not that
+/// the row is owned. The DDL stamps `ON DELETE CASCADE` only for a configured
+/// child and for an `ArrayItems` back-reference; a `ScalarRef` candidate (the
+/// entity's own single reference) keeps its reference delete rule (issue
+/// #1042, `db::ddl::query::artifacts::add_parent_fk`).
 pub fn resolve_parent_fk_column(
     schema_title: &str,
     parent_candidates: &[codegraph_core::types::ParentCandidate],

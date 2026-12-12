@@ -720,6 +720,7 @@ fn ux_test_prop(name: &str) -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "scalar".into(),
         ref_target: None,
         classification: None,

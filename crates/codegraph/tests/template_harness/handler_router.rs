@@ -751,6 +751,7 @@ async fn array_items_handler_fk_uses_parent_type_name() {
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "entity_reference".to_string(),
         ref_target: Some("CompensationType".to_string()),
         classification: Some("entity_reference".to_string()),

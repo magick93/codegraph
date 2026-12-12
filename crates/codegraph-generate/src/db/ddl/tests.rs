@@ -103,6 +103,7 @@ fn info_col(name: &str, pg_type: &str) -> ColumnInfo {
         fk_target: None,
         check_values: vec![],
         distinct: false,
+        constraints: Default::default(),
     }
 }
 
@@ -1085,4 +1086,187 @@ fn unique_index_renders_create_unique_index() {
         ),
         "{sql}"
     );
+}
+
+// ── Value-bound CHECK constraints (issue #1044) ─────────────────────────────
+
+fn bounded_col(
+    name: &str,
+    pg_type: &str,
+    constraints: codegraph_core::types::ValueConstraints,
+) -> ColumnInfo {
+    ColumnInfo {
+        classification: Some(codegraph_type_contracts::RefClassificationKind::PrimitiveWrapper),
+        constraints,
+        ..info_col(name, pg_type)
+    }
+}
+
+fn value_checks(col: &ColumnInfo) -> Vec<CheckConstraint> {
+    let Some((_, _, checks, _)) = column_info_to_ddl(col, "legal_entity") else {
+        panic!("a primitive column produces DDL");
+    };
+    checks
+}
+
+#[test]
+fn text_bounds_become_char_length_and_regex_checks() {
+    let col = bounded_col(
+        "jurisdiction",
+        "TEXT",
+        codegraph_core::types::ValueConstraints {
+            pattern: Some(r"^[A-Z]{2}(-[A-Z0-9]{1,3})?$".to_string()),
+            min_length: Some(2),
+            max_length: Some(6),
+            ..Default::default()
+        },
+    );
+    let checks = value_checks(&col);
+    let rendered: Vec<(&str, &str)> = checks
+        .iter()
+        .map(|c| (c.name.as_str(), c.expression.as_str()))
+        .collect();
+    assert_eq!(
+        rendered,
+        vec![
+            (
+                "chk_legal_entity_jurisdiction_len",
+                "char_length(jurisdiction) BETWEEN 2 AND 6"
+            ),
+            (
+                "chk_legal_entity_jurisdiction_pattern",
+                "jurisdiction ~ $re$^[A-Z]{2}(-[A-Z0-9]{1,3})?$$re$"
+            ),
+        ]
+    );
+    assert!(checks.iter().all(|c| c.value_bound));
+}
+
+#[test]
+fn one_sided_bounds_and_numeric_ranges() {
+    let name = bounded_col(
+        "legal_name",
+        "VARCHAR(255)",
+        codegraph_core::types::ValueConstraints {
+            min_length: Some(1),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        value_checks(&name)[0].expression,
+        "char_length(legal_name) >= 1"
+    );
+
+    let share = bounded_col(
+        "share",
+        "NUMERIC(10,2)",
+        codegraph_core::types::ValueConstraints {
+            minimum: Some(rust_decimal::Decimal::ZERO),
+            maximum: Some(rust_decimal::Decimal::ONE_HUNDRED),
+            ..Default::default()
+        },
+    );
+    let checks = value_checks(&share);
+    assert_eq!(checks[0].name, "chk_legal_entity_share_range");
+    assert_eq!(checks[0].expression, r#""share" >= 0 AND "share" <= 100"#);
+
+    let count = bounded_col(
+        "count",
+        "INTEGER",
+        codegraph_core::types::ValueConstraints {
+            maximum: Some(rust_decimal::Decimal::TEN),
+            ..Default::default()
+        },
+    );
+    assert_eq!(value_checks(&count)[0].expression, "count <= 10");
+}
+
+#[test]
+fn bounds_on_the_wrong_family_and_unportable_patterns_emit_nothing() {
+    // Length bounds on a numeric column and a range on a text column are
+    // meaningless here; pherolang rejects them upstream, DDL ignores them.
+    let mixed = bounded_col(
+        "n",
+        "INTEGER",
+        codegraph_core::types::ValueConstraints {
+            min_length: Some(1),
+            pattern: Some("^[0-9]+$".to_string()),
+            ..Default::default()
+        },
+    );
+    assert!(value_checks(&mixed).is_empty());
+
+    // `\p{L}` has no PostgreSQL ARE equivalent: the DTO enforces it alone.
+    let letters = bounded_col(
+        "name",
+        "TEXT",
+        codegraph_core::types::ValueConstraints {
+            pattern: Some(r"^\p{L}+$".to_string()),
+            ..Default::default()
+        },
+    );
+    assert!(value_checks(&letters).is_empty());
+
+    // Arrays keep element validation in the DTO only.
+    let mut tags = bounded_col(
+        "tags",
+        "TEXT",
+        codegraph_core::types::ValueConstraints {
+            max_length: Some(3),
+            ..Default::default()
+        },
+    );
+    tags.is_array = true;
+    assert!(value_checks(&tags).is_empty());
+}
+
+#[test]
+fn ecma_classes_translate_to_ascii_are_classes() {
+    let col = bounded_col(
+        "lei",
+        "TEXT",
+        codegraph_core::types::ValueConstraints {
+            pattern: Some(r"^\d{4}\w+\b$".to_string()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        value_checks(&col)[0].expression,
+        r"lei ~ $re$^[0-9]{4}[0-9A-Za-z_]+\y$$re$"
+    );
+}
+
+#[test]
+fn sqlite_drops_value_bound_checks_but_keeps_enum_checks() {
+    let mut ctx = test_context();
+    let enum_check = CheckConstraint {
+        name: "chk_candidate_status".to_string(),
+        column: "status".to_string(),
+        expression: "status IN ('a')".to_string(),
+        value_bound: false,
+    };
+    let bound = CheckConstraint {
+        name: "chk_candidate_code_pattern".to_string(),
+        column: "code".to_string(),
+        expression: "code ~ $re$^a$$re$".to_string(),
+        value_bound: true,
+    };
+    ctx.check_constraints = vec![enum_check.clone(), bound.clone()];
+    let mut child_table = child(vec![col("TEXT")]);
+    child_table.check_constraints = vec![bound.clone()];
+    ctx.child_tables.push(child_table);
+    let mut pg = ctx.clone();
+
+    apply_dialect_type_mapping(&SqliteDialect::new(), &mut ctx).expect("sqlite maps");
+    let names: Vec<_> = ctx
+        .check_constraints
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["chk_candidate_status"]);
+    assert!(ctx.child_tables[0].check_constraints.is_empty());
+
+    apply_dialect_type_mapping(&PostgresDialect::new(), &mut pg).expect("postgres maps");
+    assert_eq!(pg.check_constraints.len(), 2);
+    assert_eq!(pg.child_tables[0].check_constraints.len(), 1);
 }

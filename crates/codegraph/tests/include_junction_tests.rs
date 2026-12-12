@@ -73,6 +73,7 @@ fn prop(
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "entity_reference".into(),
         ref_target: Some(ref_target.into()),
         classification: None,

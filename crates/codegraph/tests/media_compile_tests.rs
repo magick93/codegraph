@@ -187,6 +187,7 @@ fn prop(name: &str, kind: RefClassificationKind, ref_target: Option<&str>) -> Pr
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "flat".into(),
         ref_target: ref_target.map(|t| t.to_string()),
         classification: None,

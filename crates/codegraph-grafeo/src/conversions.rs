@@ -171,6 +171,11 @@ pub fn row_to_property_node(
             .ok()
             .flatten()
             .and_then(|s| s.parse::<rust_decimal::Decimal>().ok()),
+        examples: reader
+            .get_opt_string(row, "p.examples")?
+            .as_deref()
+            .and_then(|json| serde_json::from_str(json).ok())
+            .unwrap_or_default(),
         min_items: reader
             .get_opt_string(row, "p.min_items")
             .ok()

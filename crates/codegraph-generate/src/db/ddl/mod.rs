@@ -159,6 +159,12 @@ async fn media_child_tables(
 /// [`SqlDialect::validate_column_type`](crate::db::dialect::SqlDialect) so an
 /// unrepresentable type is a generation error instead of invalid DDL.
 fn apply_dialect_type_mapping(dialect: &dyn SqlDialect, ctx: &mut DdlContext) -> Result<()> {
+    if !dialect.has_value_checks() {
+        ctx.check_constraints.retain(|chk| !chk.value_bound);
+        for child in &mut ctx.child_tables {
+            child.check_constraints.retain(|chk| !chk.value_bound);
+        }
+    }
     let mut errors = Vec::new();
     for col in &mut ctx.columns {
         if let Err(type_err) = dialect.validate_column_type(&col.pg_type) {

@@ -77,6 +77,8 @@ CREATE TABLE IF NOT EXISTS rsvp.rsvp_event (
     title TEXT NOT NULL,
 
 
+    CONSTRAINT chk_rsvp_event_capacity_range CHECK (capacity >= 0),
+
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
