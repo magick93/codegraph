@@ -111,10 +111,10 @@ fn files_containing(root: &Path, needle: &str) -> Vec<(PathBuf, String)> {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if let Ok(text) = fs::read_to_string(&path) {
-                if text.contains(needle) {
-                    found.push((path, text));
-                }
+            } else if let Ok(text) = fs::read_to_string(&path)
+                && text.contains(needle)
+            {
+                found.push((path, text));
             }
         }
     }
