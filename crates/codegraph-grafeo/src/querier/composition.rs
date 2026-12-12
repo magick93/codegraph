@@ -71,7 +71,7 @@ impl GrafeoEngine {
         let result = query_gql_params(
             self,
             "MATCH (:Schema {title: $title})-[:CollapsesTo]->(r:CompositeRange) \
-             RETURN r.pg_column_name, r.pg_type, r.rust_type, r.start_field, r.end_field, r.open_end",
+             RETURN r.pg_column_name, r.pg_type, r.rust_type, r.start_field, r.end_field",
             params.clone(),
         )?;
         if !result.rows.is_empty() {
@@ -83,7 +83,7 @@ impl GrafeoEngine {
         let parent_result = query_gql_params(
             self,
             "MATCH (:Schema {title: $title})-[:ExtendsSchema]->(:Schema)-[:CollapsesTo]->(r:CompositeRange) \
-             RETURN r.pg_column_name, r.pg_type, r.rust_type, r.start_field, r.end_field, r.open_end",
+             RETURN r.pg_column_name, r.pg_type, r.rust_type, r.start_field, r.end_field",
             params,
         )?;
         if !parent_result.rows.is_empty() {

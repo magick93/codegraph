@@ -202,6 +202,7 @@ pub fn row_to_property_node(
             .as_deref()
             .and_then(|json| serde_json::from_str(json).ok()),
         stores_key: reader.get_opt_bool(row, "p.stores_key")?.unwrap_or(false),
+        open_end: reader.get_opt_bool(row, "p.open_end")?.unwrap_or(false),
     })
 }
 
@@ -253,7 +254,6 @@ pub fn row_to_composite_range(
         rust_type: reader.get_string(row, "r.rust_type")?,
         start_field: reader.get_string(row, "r.start_field")?,
         end_field: reader.get_string(row, "r.end_field")?,
-        open_end: reader.get_bool(row, "r.open_end")?,
     })
 }
 

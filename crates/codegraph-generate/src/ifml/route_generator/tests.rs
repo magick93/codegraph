@@ -580,6 +580,7 @@ fn ux_prop(name: &str, pg_type: &str, kind: Option<RefClassificationKind>) -> Pr
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, "String"),
         stores_key: false,
+        open_end: false,
         is_array: false,
         min_items: None,
         max_items: None,

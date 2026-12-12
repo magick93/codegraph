@@ -129,6 +129,7 @@ pub(crate) fn candidate_properties() -> Vec<PropertyNode> {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
         PropertyNode {
             is_id: false,
@@ -161,6 +162,7 @@ pub(crate) fn candidate_properties() -> Vec<PropertyNode> {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
     ]
 }
@@ -266,6 +268,7 @@ pub(crate) fn parent_child_mock() -> (MockEngine, Vec<codegraph_core::types::Par
             "Option<Uuid>",
         ),
         stores_key: false,
+        open_end: false,
     };
 
     let mock = MockEngine::builder()
@@ -364,6 +367,7 @@ pub(crate) fn worker_properties_with_person_ref() -> Vec<PropertyNode> {
             "Option<Uuid>",
         ),
         stores_key: false,
+        open_end: false,
     }]
 }
 

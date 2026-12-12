@@ -94,6 +94,7 @@ fn prop(
         ),
         // A `<name>_id` column is a stored key.
         stores_key: column == format!("{}_id", codegraph_naming::to_snake_case(name)),
+        open_end: false,
     }
 }
 

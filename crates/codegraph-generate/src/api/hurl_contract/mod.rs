@@ -1386,6 +1386,7 @@ mod tests {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         }
     }
 

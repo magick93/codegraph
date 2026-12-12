@@ -672,6 +672,7 @@ mod tests {
             type_expr: None,
             logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("", "String"),
             stores_key: false,
+            open_end: false,
         };
         engine
             .ingest_property("CrewType", "crew", &prop)

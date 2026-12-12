@@ -59,6 +59,7 @@ fn make_property(name: &str, is_required: bool) -> PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
     }
 }
 
@@ -304,6 +305,30 @@ async fn test_get_properties() {
     assert_eq!(props.len(), 2);
 }
 
+/// Issue #1055: a range wrapper's `open_end` survives Grafeo, and a property
+/// without it reads back `false` (the prop is written only when true).
+#[tokio::test]
+async fn property_open_end_round_trips() {
+    let engine = GrafeoEngine::in_memory().unwrap();
+    engine
+        .ingest_schema(&make_schema("ContractType", "common", true))
+        .await
+        .unwrap();
+    let mut tenure = make_property("tenure", false);
+    tenure.open_end = true;
+    for prop in [tenure, make_property("notice", false)] {
+        engine
+            .ingest_property("ContractType", "test/ContractType", &prop)
+            .await
+            .unwrap();
+    }
+
+    let props = engine.get_properties("ContractType").await.unwrap();
+    let open_end = |name: &str| props.iter().find(|p| p.name == name).unwrap().open_end;
+    assert!(open_end("tenure"));
+    assert!(!open_end("notice"));
+}
+
 #[tokio::test]
 async fn test_get_codelist_and_enum_values() {
     let engine = GrafeoEngine::in_memory().unwrap();
@@ -545,7 +570,6 @@ async fn test_get_composite_range_and_consumed_fields() {
         rust_type: "DateRange".to_string(),
         start_field: "startDate".to_string(),
         end_field: "endDate".to_string(),
-        open_end: true,
     };
     engine.ingest_composite_range(&range).await.unwrap();
     engine

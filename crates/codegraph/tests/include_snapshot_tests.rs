@@ -97,6 +97,7 @@ fn worker_properties_with_person_ref() -> Vec<PropertyNode> {
             "Option<Uuid>",
         ),
         stores_key: false,
+        open_end: false,
     }]
 }
 
@@ -243,6 +244,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                     "Option<Uuid>",
                 ),
                 stores_key: false,
+                open_end: false,
             }],
         )
         .with_properties(
@@ -280,6 +282,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                         "Option<String>",
                     ),
                     stores_key: false,
+                    open_end: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -313,6 +316,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                         "Option<rust_decimal::Decimal>",
                     ),
                     stores_key: false,
+                    open_end: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -346,6 +350,7 @@ fn setup_dot_notation_mock() -> MockEngine {
                         "Option<Uuid>",
                     ),
                     stores_key: false,
+                    open_end: false,
                 },
             ],
         )

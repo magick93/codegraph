@@ -91,6 +91,7 @@ mod include_path_resolution_tests {
             ),
             // A `<name>_id` column is a stored key.
             stores_key: pg_column == format!("{}_id", codegraph_naming::to_snake_case(name)),
+            open_end: false,
         }
     }
 
@@ -352,6 +353,7 @@ entities = ["WorkerType"]
                         "UUID", "Uuid",
                     ),
                     stores_key: false,
+                    open_end: false,
                 }],
             )
             .with_allof_targets(
@@ -471,6 +473,7 @@ operations = ["create", "read", "update", "list"]
                         "UUID", "Uuid",
                     ),
                     stores_key: false,
+                    open_end: false,
                 }],
             )
             .with_allof_targets(
@@ -673,6 +676,7 @@ operations = ["create", "read", "update", "list"]
                 "Option<String>",
             ),
             stores_key: false,
+            open_end: false,
         }
     }
 

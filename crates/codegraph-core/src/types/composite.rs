@@ -26,7 +26,6 @@ pub struct CompositeRange {
     pub rust_type: String,
     pub start_field: String,
     pub end_field: String,
-    pub open_end: bool,
 }
 
 /// A sub-field of a StructuredWrapper type (e.g., IdentifierType).

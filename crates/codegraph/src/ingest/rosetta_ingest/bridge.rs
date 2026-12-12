@@ -433,5 +433,6 @@ pub(super) fn attribute_property(
         type_expr,
         logical_type,
         stores_key: false,
+        open_end: false,
     })
 }

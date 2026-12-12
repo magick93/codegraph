@@ -96,6 +96,7 @@ fn make_entity_ref_property(name: &str, ref_target: &str) -> PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
         stores_key: false,
+        open_end: false,
     }
 }
 
@@ -640,6 +641,7 @@ async fn mock_engine_does_not_produce_phantom_fk_for_array_entity_ref() {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Vec<Uuid>"),
         stores_key: false,
+        open_end: false,
     };
 
     let engine = MockEngine::builder()

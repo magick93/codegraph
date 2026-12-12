@@ -48,6 +48,7 @@ fn property(name: &str, pg_type: &str) -> codegraph_core::types::PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, "String"),
         stores_key: false,
+        open_end: false,
     }
 }
 

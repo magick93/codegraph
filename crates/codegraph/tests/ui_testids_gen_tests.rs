@@ -67,6 +67,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, "String"),
         stores_key: false,
+        open_end: false,
     }
 }
 

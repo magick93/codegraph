@@ -93,6 +93,7 @@ pub fn person_properties() -> Vec<PropertyNode> {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
         PropertyNode {
             name: "familyName".into(),
@@ -125,6 +126,7 @@ pub fn person_properties() -> Vec<PropertyNode> {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
         PropertyNode {
             name: "gender".into(),
@@ -158,6 +160,7 @@ pub fn person_properties() -> Vec<PropertyNode> {
                 "Option<String>",
             ),
             stores_key: false,
+            open_end: false,
         },
     ]
 }

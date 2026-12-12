@@ -233,6 +233,7 @@ async fn handler_filter_keys_use_stripped_codelist_names() {
             "AssignmentReasonCodeList",
         ),
         stores_key: false,
+        open_end: false,
     };
 
     let mock = MockEngine::builder()
@@ -344,6 +345,7 @@ async fn dot_include_list_handler_wires_batch_and_merge() {
             type_expr: None,
             logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
             stores_key: false,
+            open_end: false,
         }
     }
 
@@ -577,6 +579,7 @@ async fn person_include_hydrates_target_child_tables() {
             type_expr: None,
             logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
             stores_key: false,
+            open_end: false,
         }
     }
 
@@ -767,6 +770,7 @@ async fn person_include_hydrates_scoped_child_tables() {
             type_expr: None,
             logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
             stores_key: false,
+            open_end: false,
         }
     }
 

@@ -1272,6 +1272,7 @@ fn fixture_text_prop(name: &str, nullable: bool) -> codegraph_core::types::Prope
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
     }
 }
 
@@ -1312,6 +1313,7 @@ fn fixture_ref_prop(
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
         // A `<name>_id` column is a stored key.
         stores_key: column == format!("{}_id", codegraph_naming::to_snake_case(name)),
+        open_end: false,
     }
 }
 
@@ -1417,6 +1419,7 @@ fn fixture_vo_array_prop(name: &str, ref_target: &str) -> codegraph_core::types:
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("", ref_target),
         stores_key: false,
+        open_end: false,
     }
 }
 

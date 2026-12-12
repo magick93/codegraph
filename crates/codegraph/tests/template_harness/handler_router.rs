@@ -767,6 +767,7 @@ async fn array_items_handler_fk_uses_parent_type_name() {
             "Option<Uuid>",
         ),
         stores_key: false,
+        open_end: false,
     };
 
     let mock = MockEngine::builder()

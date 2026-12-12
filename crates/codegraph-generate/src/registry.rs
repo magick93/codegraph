@@ -1053,6 +1053,7 @@ mod type_registry_wiring {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
             ui_override_detail: None,
             ui_override_list_cell: None,
             ui_override_form: None,

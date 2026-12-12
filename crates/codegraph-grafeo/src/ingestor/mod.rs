@@ -232,6 +232,10 @@ impl GrafeoEngine {
         if prop.stores_key {
             params.insert("stores_key".into(), bool_to_grafeo_value(true));
         }
+        // Issue #1055: a range wrapper's open end, written only when set.
+        if prop.open_end {
+            params.insert("open_end".into(), bool_to_grafeo_value(true));
+        }
         // Issue #1010 (M1c): the target-neutral logical type rides as a JSON
         // string, written only when ingest computed one.
         if let Some(logical) = &prop.logical_type {
@@ -431,14 +435,12 @@ impl GrafeoEngine {
         let session = CountingSession::new(self.db().session());
         let gql = format!(
             "INSERT (:CompositeRange {{pg_column_name: '{pg_col}', pg_type: '{pg_type}', \
-             rust_type: '{rust_type}', start_field: '{start}', end_field: '{end}', \
-             open_end: {open_end}}})",
+             rust_type: '{rust_type}', start_field: '{start}', end_field: '{end}'}})",
             pg_col = escape_gql(&range.pg_column_name),
             pg_type = escape_gql(&range.pg_type),
             rust_type = escape_gql(&range.rust_type),
             start = escape_gql(&range.start_field),
             end = escape_gql(&range.end_field),
-            open_end = range.open_end,
         );
         session
             .execute(&gql)

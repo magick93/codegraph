@@ -45,6 +45,7 @@ pub fn inject_codelist_properties(props: &mut Vec<PropertyNode>, is_codelist: bo
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, rust_type),
         stores_key: false,
+        open_end: false,
     };
     props.push(make("code", "String", "TEXT", true));
     props.push(make("display_name", "String", "TEXT", true));
@@ -112,6 +113,12 @@ pub struct PropertyNode {
     /// to generation time.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stores_key: bool,
+    /// Issue #1055: a range-wrapper property whose upper bound may be left
+    /// open (`[range_wrappers.X] open_end = true` in `classifier.toml`). The
+    /// UI's date-range field then accepts an empty end. Only the JSON Schema
+    /// path classifies range wrappers; `.mox` and rosetta leave it `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_end: bool,
 
     // UI override fields — populated during ingestion from ui-overrides.toml
     /// UI override component for 'detail' render context (from ui-overrides.toml).
@@ -370,6 +377,7 @@ mod tests {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         }
     }
 

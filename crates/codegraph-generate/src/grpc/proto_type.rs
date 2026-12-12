@@ -315,6 +315,7 @@ mod tests {
                 rust_field_type,
             ),
             stores_key: false,
+            open_end: false,
         }
     }
 

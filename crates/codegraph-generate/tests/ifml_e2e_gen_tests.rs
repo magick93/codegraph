@@ -114,6 +114,7 @@ fn property(name: &str, rust_type: &str) -> PropertyNode {
         type_expr: None,
         logical_type: scalar_type(rust_type),
         stores_key: false,
+        open_end: false,
     }
 }
 
