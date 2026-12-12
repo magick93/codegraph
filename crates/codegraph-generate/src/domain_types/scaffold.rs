@@ -14,6 +14,29 @@ use crate::render_template_with_project;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 use codegraph_config::DomainConfig;
 
+/// `src/patch.rs` of the domain-types crate (issue #1056): the deserializer
+/// behind a clearable update field's `Option<Option<T>>`. With
+/// `#[serde(default)]` an absent key stays `None` (keep), and this maps a
+/// present key — `null` included — to `Some(..)`, so `null` reads as
+/// `Some(None)` (clear) and a value as `Some(Some(v))` (set).
+pub const PATCH_FILE: &str = "\
+//! Merge-patch helpers for update DTOs (issue #1056).
+//! Generated crate — do not edit.
+
+use serde::{Deserialize, Deserializer};
+
+/// Deserialize a PRESENT key: `null` becomes `Some(None)` (clear), a value
+/// `Some(Some(v))` (set). An absent key never reaches this function; the
+/// field's `#[serde(default)]` leaves it `None` (keep).
+pub fn some<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+";
+
 #[derive(Debug, Serialize)]
 struct DomainModContext {
     domain: String,
@@ -118,6 +141,7 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
 
         let src_dir = &self.src_dir;
         let mut files = Vec::new();
+        let mut uses_patch = false;
 
         // DDD design surface (issue #449), loaded once: designs override the
         // per-entity operation set below in lockstep with the dto generator.
@@ -238,6 +262,16 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
                 // W3C -> W3c), making this mod.rs re-export disagree with the
                 // query_service struct names (E0432).
                 let entity_name_pascal = entity_name;
+                // Issue #1056: an update DTO with a clearable field
+                // deserializes it through `crate::patch::some`.
+                if !uses_patch
+                    && operations.iter().any(|op| op == "update")
+                    && let Ok(ctx) =
+                        crate::ddd::dto::build_dto_context(db, schema_title, domain_name, config)
+                            .await
+                {
+                    uses_patch = !ctx.clearable_update_fields.is_empty();
+                }
                 let entity_mod_ctx = EntityModContext {
                     entity_name: entity_name_pascal.to_string(),
                     has_create: operations.contains(&"create".to_string()),
@@ -385,6 +419,16 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
             });
         }
 
+        // The merge-patch helper (issue #1056) lives in `src/patch.rs`,
+        // declared only when some update DTO carries a clearable field.
+        let patch_mod = if uses_patch { "pub mod patch;\n" } else { "" };
+        if uses_patch {
+            files.push(GeneratedFile {
+                path: src_dir.join("patch.rs"),
+                content: PATCH_FILE.to_string(),
+            });
+        }
+
         let mut structured_re_exports = String::new();
         let mut sorted_types: Vec<&String> = structured_types.iter().collect();
         sorted_types.sort();
@@ -409,6 +453,7 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
              {dto_mod}\
              {machines_mod}\
              {range_mod}\
+             {patch_mod}\
              \n\
              pub use context::{{SourceContext, SourceOrigin}};\n\
              pub use query::{{ListParams, PagedResult, QueryError, SortOrder}};\n\

@@ -60,6 +60,30 @@ pub struct DtoContext {
     /// dto design projects onto the entity — byte-identical output.
     #[serde(default)]
     pub projection_imports: Vec<ProjectionImport>,
+    /// The update DTO fields a request may CLEAR (issue #1056), from
+    /// [`clearable_update_fields`]. Each renders `Option<Option<T>>`
+    /// (merge-patch: absent keeps, `null` clears, a value sets); the
+    /// repository writers read the same set off `EntityTree`.
+    pub clearable_update_fields: Vec<String>,
+}
+
+/// The update DTO fields a request may clear (issue #1056): single-valued,
+/// optional, and in the update DTO at all (not `id`, not immutable — which
+/// already covers workflow-managed and derived fields). Arrays are left out:
+/// an empty list already clears them. The ONE derivation the update DTO
+/// template and the repository writers share.
+#[must_use]
+pub fn clearable_update_fields(ctx: &DtoContext) -> Vec<String> {
+    ctx.fields
+        .iter()
+        .filter(|f| {
+            f.name != "id"
+                && !f.is_array
+                && !f.is_required
+                && !ctx.immutable_fields.contains(&f.name)
+        })
+        .map(|f| f.name.clone())
+        .collect()
 }
 
 /// One projection-boundary re-export of an entity's response module
@@ -388,6 +412,11 @@ pub async fn build_dto_context(
         derived_fields,
         mox_derived_extras,
         projection_imports,
+        clearable_update_fields: Vec::new(),
+    })
+    .map(|mut ctx| {
+        ctx.clearable_update_fields = clearable_update_fields(&ctx);
+        ctx
     })
 }
 

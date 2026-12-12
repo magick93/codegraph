@@ -1331,18 +1331,42 @@ fn is_writable_col(col: &TreeColumn) -> bool {
 /// is rebuilt from the request bounds, a bound the request leaves out
 /// keeping its stored value. The bound params bind as text, like every
 /// update param.
-fn range_bound_set_clause(col: &TreeColumn) -> Option<(String, [String; 2])> {
+fn range_bound_set_clause(tree: &EntityTree, col: &TreeColumn) -> Option<(String, Vec<String>)> {
     let b = col.range_bounds.as_ref()?;
     let c = &col.pg_column_name;
-    let (start, end) = (&b.start.dto_field, &b.end.dto_field);
     let (range, elem) = (&b.pg_range, &b.element_type);
+    // Per bound, in first-occurrence order: the value, then — for a
+    // clearable bound (issue #1056) — its `_clear` flag. A clear flag opens
+    // that side of the range; an absent bound keeps the stored one.
+    let mut keep = Vec::new();
+    let mut params = Vec::new();
+    let mut bound_sql = Vec::new();
+    for (field, stored) in [(&b.start, "lower"), (&b.end, "upper")] {
+        let name = &field.dto_field;
+        keep.push(format!(":{name}::text IS NULL"));
+        params.push(format!("{name}?"));
+        if tree.clearable_fields.contains(name) {
+            keep.push(format!("NOT :{name}_clear::boolean"));
+            params.push(format!("{name}_clear"));
+            bound_sql.push(format!(
+                "COALESCE(:{name}::text::{elem}, CASE WHEN :{name}_clear::boolean THEN NULL ELSE {stored}(\"{c}\") END)"
+            ));
+        } else {
+            bound_sql.push(format!(
+                "COALESCE(:{name}::text::{elem}, {stored}(\"{c}\"))"
+            ));
+        }
+    }
     Some((
         format!(
-            "\"{c}\" = CASE WHEN :{start}::text IS NULL AND :{end}::text IS NULL THEN \"{c}\" \
-             ELSE {range}(COALESCE(:{start}::text::{elem}, lower(\"{c}\")), \
-             COALESCE(:{end}::text::{elem}, upper(\"{c}\")), '[)') END"
+            "\"{c}\" = CASE WHEN {keep} THEN \"{c}\" \
+             ELSE {range}({start}, \
+             {end}, '[)') END",
+            keep = keep.join(" AND "),
+            start = bound_sql[0],
+            end = bound_sql[1],
         ),
-        [format!("{start}?"), format!("{end}?")],
+        params,
     ))
 }
 fn param_name(col: &TreeColumn) -> String {
@@ -1459,10 +1483,10 @@ fn write_update_query(
         .iter()
         .filter(|c| is_writable_col(c) && !c.is_composite_range)
         .collect();
-    let range_updates: Vec<(String, [String; 2])> = tree
+    let range_updates: Vec<(String, Vec<String>)> = tree
         .direct_columns
         .iter()
-        .filter_map(range_bound_set_clause)
+        .filter_map(|c| range_bound_set_clause(tree, c))
         .collect();
 
     // Append-only entities (#284) have no UPDATE path — the repository never
@@ -1486,6 +1510,20 @@ fn write_update_query(
     let set_clauses = updatable
         .iter()
         .map(|c| {
+            // Issue #1056: a clearable column's `_clear` flag stores NULL
+            // when the request sends `null`; an absent key keeps the value.
+            if tree.is_clearable(c) {
+                let value = if c.is_structured_wrapper {
+                    format!(":{}", param_name(c))
+                } else {
+                    format!(":{}::text::{}", param_name(c), pg_cast_for(c, pg_types))
+                };
+                return format!(
+                    "\"{col}\" = COALESCE({value}, CASE WHEN :{p}_clear::boolean THEN NULL ELSE \"{col}\" END)",
+                    col = c.pg_column_name,
+                    p = param_name(c),
+                );
+            }
             if c.is_structured_wrapper || is_array_col(c) {
                 format!(
                     "\"{}\" = COALESCE(:{}, \"{}\")",
@@ -1512,6 +1550,9 @@ fn write_update_query(
         // Update DTO fields are all Option<T> — mark every param nullable so
         // Option binds compile and NULL keeps existing values via COALESCE.
         params.push(format!("{}?", param_name(c)));
+        if tree.is_clearable(c) {
+            params.push(format!("{}_clear", param_name(c)));
+        }
     }
     for (_, bound_params) in &range_updates {
         params.extend(bound_params.iter().cloned());

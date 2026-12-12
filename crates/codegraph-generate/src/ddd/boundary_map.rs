@@ -128,6 +128,9 @@ struct RequestField {
     inner_type: String,
     /// `true` when the generated field is `Option<…>`.
     optional: bool,
+    /// An update field a request may clear (issue #1056): the generated
+    /// type is `Option<Option<…>>`.
+    clearable: bool,
 }
 
 /// Plan the construction of `Create{Entity}Request` / `Update{Entity}Request`
@@ -234,11 +237,17 @@ pub async fn plan_boundary_request(
                         &ctx.entity_name,
                     ));
                 }
-                if member_optional {
-                    lines.push(format!("        {name}: {BOUNDARY_BINDING}.{name},"));
-                } else {
-                    lines.push(format!("        {name}: Some({BOUNDARY_BINDING}.{name}),"));
-                }
+                // A clearable field (issue #1056) is `Option<Option<T>>`: an
+                // absent optional member keeps the stored value.
+                let line = match (field.clearable, member_optional) {
+                    (true, true) => format!("        {name}: {BOUNDARY_BINDING}.{name}.map(Some),"),
+                    (true, false) => {
+                        format!("        {name}: Some(Some({BOUNDARY_BINDING}.{name})),")
+                    }
+                    (false, true) => format!("        {name}: {BOUNDARY_BINDING}.{name},"),
+                    (false, false) => format!("        {name}: Some({BOUNDARY_BINDING}.{name}),"),
+                };
+                lines.push(line);
             }
         }
         if is_required_class_ref(member) {
@@ -488,7 +497,11 @@ fn request_fields(
         // Create: a required field is plain, an optional one is `Option<…>`.
         // Update: EVERY field is `Option<…>`.
         let optional = kind == RequestDtoKind::Update || !field.is_required;
-        let rust_type = if optional {
+        let clearable =
+            kind == RequestDtoKind::Update && ctx.clearable_update_fields.contains(&field.name);
+        let rust_type = if clearable {
+            format!("Option<Option<{inner}>>")
+        } else if optional {
             format!("Option<{inner}>")
         } else {
             inner.clone()
@@ -499,6 +512,7 @@ fn request_fields(
                 rust_type,
                 inner_type: inner,
                 optional,
+                clearable,
             },
         );
     }
@@ -524,6 +538,7 @@ fn request_fields(
                 rust_type,
                 inner_type: inner,
                 optional,
+                clearable: false,
             },
         );
     }

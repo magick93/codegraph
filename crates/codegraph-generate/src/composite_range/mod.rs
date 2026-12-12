@@ -328,6 +328,17 @@ pub(crate) mod fixtures {
         }
     }
 
+    /// [`employment`] plus a nullable `note`, with `note` and the optional
+    /// `valid_to` bound clearable (issue #1056).
+    pub(crate) fn employment_clearable() -> EntityTree {
+        let mut tree = employment();
+        let mut note = column("note", "String", None);
+        note.is_nullable = true;
+        tree.direct_columns.push(note);
+        tree.clearable_fields = ["note", "valid_to"].map(String::from).into_iter().collect();
+        tree
+    }
+
     /// `common.employment`: `effective_period DATERANGE` (from
     /// `valid_from`/`valid_to`) beside a plain `title`.
     pub(crate) fn employment() -> EntityTree {
@@ -354,6 +365,7 @@ pub(crate) mod fixtures {
             has_embeddings: false,
             fts_language: "english".into(),
             is_auditable: false,
+            clearable_fields: Default::default(),
             append_only: false,
             filter_fields: vec![],
             nested_filter_fields: vec![],

@@ -30,6 +30,7 @@ fn tree(append_only: bool) -> EntityTree {
         has_embeddings: false,
         fts_language: "english".into(),
         is_auditable: false,
+        clearable_fields: Default::default(),
         append_only,
         filter_fields: vec![],
         nested_filter_fields: vec![],

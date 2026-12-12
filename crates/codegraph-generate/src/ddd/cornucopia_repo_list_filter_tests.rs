@@ -101,6 +101,7 @@ fn tree(
         has_embeddings: false,
         fts_language: "english".into(),
         is_auditable,
+        clearable_fields: Default::default(),
         append_only: false,
         filter_fields,
         nested_filter_fields,

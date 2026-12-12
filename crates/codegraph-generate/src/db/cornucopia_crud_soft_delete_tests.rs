@@ -40,6 +40,7 @@ fn tree(entity: &str, table: &str, columns: Vec<TreeColumn>, is_auditable: bool)
         has_embeddings: false,
         fts_language: "english".to_string(),
         is_auditable,
+        clearable_fields: Default::default(),
         append_only: false,
         filter_fields: vec![],
         nested_filter_fields: vec![],
