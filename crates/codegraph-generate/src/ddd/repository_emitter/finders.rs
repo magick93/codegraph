@@ -921,6 +921,7 @@ mod tests {
             is_nullable: false,
             dto_rust_type: None,
             pg_cast: None,
+            range_bounds: None,
         }
     }
 

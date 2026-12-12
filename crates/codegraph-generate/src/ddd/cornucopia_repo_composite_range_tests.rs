@@ -1,6 +1,7 @@
 //! The cornucopia adapter for a composite range (issue #1053): create binds
 //! the codec literal, update validates two given bounds and binds them after
-//! the column binds, reads split the range, and the file carries the codec.
+//! the column binds, reads split the range, and the file imports the shared
+//! codec from the domain-types crate.
 
 use super::*;
 
@@ -47,7 +48,7 @@ fn update_validates_and_binds_the_bounds_last() {
 }
 
 #[test]
-fn reads_split_the_range_and_the_file_carries_the_codec() {
+fn reads_split_the_range_and_the_file_imports_the_codec() {
     let code = adapter();
     assert!(
         code.contains(
@@ -55,9 +56,11 @@ fn reads_split_the_range_and_the_file_carries_the_codec() {
         ),
         "{code}"
     );
-    assert!(code.contains("mod pg_range {"), "{code}");
+    let import =
+        crate::composite_range::codec_import(&ProjectConfig::default().identity.domain_types_crate);
+    assert!(code.contains(&import), "{code}");
     assert!(
-        code.contains("impl RangeBound for chrono::NaiveDate {"),
-        "{code}"
+        !code.contains("mod pg_range"),
+        "one shared copy, never inline:\n{code}"
     );
 }

@@ -190,14 +190,28 @@ impl EntityTree {
     }
 
     /// The bound kinds of this entity's composite ranges with resolved
-    /// bounds (issue #1053): each needs the `pg_range` codec in the
-    /// repository file.
+    /// bounds (issue #1053) — its own and its child tables' (any depth). Non
+    /// empty ⇒ the repository file imports the shared `pg_range` codec.
     #[must_use]
     pub fn range_kinds(&self) -> Vec<crate::composite_range::BoundKind> {
-        self.direct_columns
+        fn walk(children: &[ChildTableInfo], out: &mut Vec<crate::composite_range::BoundKind>) {
+            for child in children {
+                out.extend(
+                    child
+                        .columns
+                        .iter()
+                        .filter_map(|c| c.range_bounds.as_ref().map(|b| b.kind)),
+                );
+                walk(&child.child_tables, out);
+            }
+        }
+        let mut out: Vec<_> = self
+            .direct_columns
             .iter()
             .filter_map(|c| c.range_bounds.as_ref().map(|b| b.kind))
-            .collect()
+            .collect();
+        walk(&self.child_tables, &mut out);
+        out
     }
 
     /// Whether any direct column needs an explicit PostgreSQL cast in the
@@ -421,4 +435,7 @@ pub struct ChildColumn {
     /// When this column is a PostgreSQL range type, holds the lowercased PG cast
     /// (e.g. `"tstzrange"`) so INSERT SQL can include `$N::tstzrange`.
     pub pg_cast: Option<String>,
+    /// The modeled start/end fields a child table's composite range stores
+    /// (issue #1053) — the child twin of `TreeColumn::range_bounds`.
+    pub range_bounds: Option<crate::composite_range::RangeBounds>,
 }

@@ -5,7 +5,8 @@
 //! (`effective_period DATERANGE`). The collapse is a storage mapping only:
 //! the API keeps the modeled fields, and the repository converts between
 //! them and the column through the generated `pg_range` codec (a two-way
-//! `RangeBound` / `PgRange<T>` trait pair, [`codec_module`]).
+//! `RangeBound` / `PgRange<T>` trait pair, [`codec_file`], generated once
+//! into the domain-types crate).
 //!
 //! [`range_bounds`] is the ONE resolver every plane asks: the DTO plane
 //! (whether the bounds are exposed), the repository planes (how the column
@@ -53,20 +54,6 @@ impl BoundKind {
             "i64" => Self::Int8,
             "Decimal" | "rust_decimal::Decimal" => Self::Numeric,
             _ => Self::Text,
-        }
-    }
-
-    /// The `RangeBound` impl the codec template renders (`bound_impl`).
-    #[must_use]
-    pub fn codec_key(self) -> &'static str {
-        match self {
-            Self::Date => "date",
-            Self::Timestamp => "timestamp",
-            Self::TimestampTz => "timestamptz",
-            Self::Int4 => "int4",
-            Self::Int8 => "int8",
-            Self::Numeric => "numeric",
-            Self::Text => "text",
         }
     }
 }
@@ -166,36 +153,106 @@ pub async fn range_bounds(db: &dyn GraphQuerier, schema_title: &str) -> Option<R
         required: p.is_required,
     };
     let bound_type = start.rust_field_type().clone();
+    let kind = BoundKind::for_rust_type(&bound_type);
+    if kind == BoundKind::Text && bound_type != "String" {
+        warn_once(
+            &format!(
+                "composite-range-bound:{schema_title}:{}",
+                range.pg_column_name
+            ),
+            &format!(
+                "classifier: composite range `{}` of `{schema_title}` has bounds of type \
+                 `{bound_type}`, which the range codec cannot convert; its start/end fields \
+                 are not exposed",
+                range.pg_column_name
+            ),
+        );
+        return None;
+    }
     Some(RangeBounds {
         column: range.pg_column_name.clone(),
         pg_range,
         element_type: element_type.to_string(),
-        kind: BoundKind::for_rust_type(&bound_type),
+        kind,
         bound_type,
         start: field(&start),
         end: field(&end),
     })
 }
 
-/// The generated codec module for `bounds` (`mod pg_range { .. }`), emitted
-/// once into each repository file that stores a composite range: the shared
-/// `RangeBound` / `PgRange<T>` pair plus the one `RangeBound` impl the
-/// file's bound type needs.
+/// The source of `{domain_types}/src/pg_range.rs` (issue #1053): the
+/// two-way `RangeBound` / `PgRange<T>` codec, emitted ONCE into the shared
+/// domain-types crate (which the app and every worker crate depend on) when
+/// the graph carries a composite range. Repository files import it as
+/// `{domain_types}::pg_range`.
 #[must_use]
-pub fn codec_module(bounds: &RangeBounds) -> String {
-    codec_module_for([bounds.kind])
+pub fn codec_file() -> String {
+    codec::file()
 }
 
-/// The codec module carrying one `RangeBound` impl per distinct kind.
+/// The `use` line a repository file needs when it reads or writes a
+/// composite range.
 #[must_use]
-pub fn codec_module_for(kinds: impl IntoIterator<Item = BoundKind>) -> String {
-    let mut distinct: Vec<BoundKind> = Vec::new();
-    for kind in kinds {
-        if !distinct.contains(&kind) {
-            distinct.push(kind);
+pub fn codec_import(domain_types_crate: &str) -> String {
+    format!("use {domain_types_crate}::pg_range;")
+}
+
+/// The generated expression storing `bounds` read off `accessor` (`cmd`,
+/// `item`, …): `pg_range::write::<T>(Some(acc.start), acc.end)?` — the
+/// literal the create and child-row writers bind (issue #1053). A required
+/// bound is wrapped in `Some`; a non-`Copy` bound type is cloned.
+#[must_use]
+pub fn write_expr(bounds: &RangeBounds, accessor: &str) -> String {
+    let clone = if bounds.kind == BoundKind::Text {
+        ".clone()"
+    } else {
+        ""
+    };
+    let side = |f: &RangeBoundField| {
+        if f.required {
+            format!("Some({accessor}.{}{clone})", f.dto_field)
+        } else {
+            format!("{accessor}.{}{clone}", f.dto_field)
+        }
+    };
+    format!(
+        "pg_range::write::<{}>({}, {})?",
+        bounds.bound_type,
+        side(&bounds.start),
+        side(&bounds.end)
+    )
+}
+
+/// The generated read of one bound out of a range literal held in
+/// `literal` (an `Option<&str>` expression); a required bound over a NULL
+/// column reads as the type's default (issue #1053).
+#[must_use]
+pub fn read_expr(bounds: &RangeBounds, field: &RangeBoundField, literal: &str) -> String {
+    let side = if std::ptr::eq(field, &bounds.start) {
+        "start"
+    } else {
+        "end"
+    };
+    let default = if field.required {
+        ".unwrap_or_default()"
+    } else {
+        ""
+    };
+    format!(
+        "pg_range::{side}::<{}>({literal})?{default}",
+        bounds.bound_type
+    )
+}
+
+/// Whether any schema in `titles` carries a composite range whose bounds
+/// resolve — the domain-types scaffold's gate for `pub mod pg_range;`.
+pub async fn any_range_bounds(db: &dyn GraphQuerier, titles: &[String]) -> bool {
+    for title in titles {
+        if range_bounds(db, title).await.is_some() {
+            return true;
         }
     }
-    codec::module(&distinct)
+    false
 }
 
 mod codec;

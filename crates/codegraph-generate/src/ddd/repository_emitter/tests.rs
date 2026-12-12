@@ -815,6 +815,7 @@ fn replace_child(field: &str, is_array: bool, is_media: bool) -> ChildTableInfo 
             is_nullable: true,
             dto_rust_type: None,
             pg_cast: None,
+            range_bounds: None,
         }],
         child_tables: vec![],
         is_back_ref: false,
@@ -1214,6 +1215,7 @@ fn raw_bind_is_the_same_mapping_for_request_and_child_columns() {
             is_nullable: nullable,
             dto_rust_type: dto.map(str::to_string),
             pg_cast: None,
+            range_bounds: None,
         };
         let column = TreeColumn {
             dto_field_name: Some("amount".to_string()),
@@ -1289,6 +1291,7 @@ fn ranged_list_tree() -> EntityTree {
             is_nullable: true,
             dto_rust_type: None,
             pg_cast: None,
+            range_bounds: None,
         }],
         child_tables: vec![],
         is_back_ref: false,

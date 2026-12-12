@@ -2,7 +2,7 @@ use crate::api::include_path::ResolvedIncludePath;
 use crate::code_writer::{CodeWriter, w, wln};
 
 use super::dto::emit_child_field_population;
-use super::helpers::{RawBind, emit_raw_bind, q, turbofish};
+use super::helpers::{emit_child_raw_bind, q, turbofish};
 use super::{ChildColumn, ChildTableInfo, EntityTree};
 
 /// Flatten a nested child table tree into a depth-first ordered list.
@@ -89,7 +89,7 @@ fn emit_child_insert_body(
         "{pad}        vec![{row_id_var}.into(), {parent_id_var}.into()"
     );
     for col in &child.columns {
-        emit_raw_bind(code, &RawBind::child(col));
+        emit_child_raw_bind(code, col);
     }
     wln!(code, "],");
     wln!(code, "{pad}    );");
@@ -217,12 +217,11 @@ pub(crate) fn emit_child_reads(
                             q(&c.pg_column_name)
                         )
                     } else {
-                        format!(
-                            "{}::{} AS {}",
-                            q(&c.pg_column_name),
-                            cast,
-                            q(&c.pg_column_name)
-                        )
+                        // A range column reads as its text form: the row
+                        // value is a `String`. Selecting it as the range
+                        // type failed the `String` decode, which the
+                        // nullable read swallowed into `None` (issue #1053).
+                        format!("{}::text AS {}", q(&c.pg_column_name), q(&c.pg_column_name))
                     }
                 } else {
                     q(&c.pg_column_name)
@@ -357,6 +356,22 @@ pub(crate) fn include_hydration_children<'a>(
 
 /// Emit a single child column read expression for response struct construction.
 fn emit_child_col_read_value(code: &mut CodeWriter, col: &ChildColumn, pad: &str) {
+    if let Some(bounds) = &col.range_bounds {
+        // A composite range → its two modeled fields (issue #1053).
+        let literal = format!(
+            "Option::<String>::try_get_by(child_row, \"{pg}\").map_err(|e| format!(\"{{e:?}}\"))?.as_deref()",
+            pg = col.pg_column_name,
+        );
+        for field in [&bounds.start, &bounds.end] {
+            wln!(
+                code,
+                "{pad}{name}: {expr},",
+                name = field.dto_field,
+                expr = crate::composite_range::read_expr(bounds, field, &literal),
+            );
+        }
+        return;
+    }
     if col.dto_rust_type.is_some() {
         if col.is_nullable {
             wln!(

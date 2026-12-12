@@ -1202,6 +1202,13 @@ class EmploymentType {
     String title
     date validFrom
     date[0..1] validTo
+    contains AssignmentType[] assignments
+}
+
+class AssignmentType {
+    String role
+    date startsOn
+    date[0..1] endsOn
 }
 
 class WorkerType {
@@ -1229,6 +1236,14 @@ end = "validTo"
 column = "effective_period"
 postgres = "DATERANGE"
 rust = "DateRange"
+
+[[composite_ranges]]
+schema = "AssignmentType"
+start = "startsOn"
+end = "endsOn"
+column = "assignment_period"
+postgres = "DATERANGE"
+rust = "DateRange"
 "#;
     let mox_root =
         std::env::temp_dir().join(format!("repository-pin-range-{}", std::process::id()));
@@ -1251,12 +1266,26 @@ rust = "DateRange"
         "valid_from: pg_range::start::<chrono::NaiveDate>(row.effective_period.as_deref())?.unwrap_or_default(),",
         "valid_to: pg_range::end::<chrono::NaiveDate>(row.effective_period.as_deref())?,",
         "daterange(COALESCE(${}::date, lower(effective_period)), COALESCE(${}::date, upper(effective_period)), '[)')",
-        "mod pg_range {",
+        "use domain_types::pg_range;",
+    ] {
+        assert!(impl_src.contains(needle), "missing `{needle}`:\n{impl_src}");
+    }
+    // A contained value object's range (child table): typed bounds too.
+    for needle in [
+        "sea_orm::Value::String(Some(pg_range::write::<chrono::NaiveDate>(Some(item.starts_on), item.ends_on)?))",
+        "assignment_period::text AS assignment_period",
+        "starts_on: pg_range::start::<chrono::NaiveDate>(Option::<String>::try_get_by(child_row, \"assignment_period\")",
     ] {
         assert!(impl_src.contains(needle), "missing `{needle}`:\n{impl_src}");
     }
     let create_dto =
         fs::read_to_string(domain_types_dir.join("src/staff/employment/dto_create.rs")).unwrap();
+    assert!(
+        create_dto.contains("pub starts_on: chrono::NaiveDate,")
+            && create_dto.contains("pub ends_on: Option<chrono::NaiveDate>,")
+            && !create_dto.contains("assignment_period"),
+        "the child row DTO keeps the modeled bounds:\n{create_dto}"
+    );
     assert!(
         create_dto.contains("pub valid_from: chrono::NaiveDate,")
             && create_dto.contains("pub valid_to: Option<chrono::NaiveDate>,"),
@@ -1266,7 +1295,7 @@ rust = "DateRange"
         fs::read_to_string(app_dir.join("src/domain/staff/worker/repository_impl.rs")).unwrap();
     assert!(
         worker.contains("pg_range::start::<chrono::NaiveDate>")
-            && worker.contains("mod pg_range {"),
+            && worker.contains("use domain_types::pg_range;"),
         "the include of the ranged target splits its range too:\n{worker}"
     );
 

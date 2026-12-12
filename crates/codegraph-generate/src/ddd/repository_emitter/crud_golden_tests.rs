@@ -472,6 +472,7 @@ fn child_col(field: &str, rust_type: &str) -> ChildColumn {
         is_nullable: false,
         dto_rust_type: None,
         pg_cast: None,
+        range_bounds: None,
     }
 }
 

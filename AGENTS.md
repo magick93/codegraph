@@ -98,34 +98,54 @@ DTOs, the hurl contract, the UI and the gRPC messages keep the two modeled
 fields (`valid_from: NaiveDate`, `valid_to: Option<NaiveDate>`); only the
 repository converts them to and from the range column. One resolver,
 `codegraph_generate::composite_range::range_bounds` (column, range type,
-element type, bound Rust type, the start/end DTO fields), feeds every plane,
-and a range type outside the built-ins (or a missing start/end feature)
-answers `None` with a WARN — the planes then keep the column unexposed, never
-a DTO field nothing stores. The conversion is a two-way trait pair generated
-into each repository file that needs it (`mod pg_range`,
-`composite_range/codec.rs`): `RangeBound` (one impl per bound kind — date,
-timestamp, timestamptz, int4, int8, numeric, text) and `PgRange<T>` with
-`from_bounds`/`into_bounds` and `to_pg_literal`/`from_pg_literal`
-(half-open `[start, end)`, unbounded sides, `empty`, quoted bounds; an
-inclusive bound of a discrete type normalizes, of a continuous type is
-refused; an end not after the start is refused). Writes: the create binds
-the codec literal (`$n::daterange` on SeaORM, `:col::text::daterange` on
-cornucopia); the update rebuilds the column in SQL —
-`daterange(COALESCE($a::date, lower(col)), COALESCE($b::date, upper(col)), '[)')`
-— so a bound the request leaves out keeps its stored value. Reads split the
-text literal (`pg_range::start/end`); a required bound over a NULL column
-(a row from before #1053, when nothing stored the range) reads as the type's
-default. `?sort=` on a bound orders by `lower(..)`/`upper(..)` of the column
-(SeaORM; the cornucopia list ignores sort, as before). Includes of a ranged
-target split its range too (both providers). **Recorded**: an invalid range
-(end before start) answers 500 with the codec's message, not 422 (the error
-plane has no marker for it); a VO child table's composite range keeps its
-opaque `String` DTO field; the update cannot clear an optional end bound
-(update DTO fields are single `Option`s). Gates: `--test
-composite_range_codec_tests` (the codec EXECUTED: 11 KATs in a scratch
-crate), `--test repository_compile_tests composite_range` (#551 pin: create,
-update, reads and an include compile), `--test mox_composite_range_tests`,
-and the `composite_range` unit tests (cornucopia SQL + adapter, sort).
+element type, bound Rust type, the start/end DTO fields), feeds every plane.
+A range type outside the built-ins, a bound type the codec cannot convert, or
+a missing start/end feature answers `None` with a WARN — the planes then keep
+the column unexposed, never a DTO field nothing stores.
+
+- **The codec is ONE shared module**: `{domain_types}/src/pg_range.rs`
+  (source `composite_range/codec.rs`), emitted and declared (`pub mod
+  pg_range;`) by the domain-types scaffold only when some entity stores a
+  range; the app's repositories, the cornucopia adapters and the worker crates
+  import it (`use domain_types::pg_range;`). A profile that omits
+  `domain_types_scaffold` (the `api.lite` variant) does not regenerate the
+  crate's `lib.rs` at all, so it cannot carry ranges. `RangeBound` (impls for
+  date, timestamp, timestamptz, int4, int8, numeric, String) + `PgRange<T>`
+  (`from_bounds`/`into_bounds`, `to_pg_literal`/`from_pg_literal`): half-open
+  `[start, end)`, unbounded sides, `empty`, quoted bounds; an inclusive bound
+  of a discrete type normalizes, of a continuous type is refused; an end not
+  after the start is refused.
+- **Writes**: the create binds the codec literal (`$n::daterange` on SeaORM,
+  `:col::text::daterange` on cornucopia); the update rebuilds the column in
+  SQL — `daterange(COALESCE($a::date, lower(col)), COALESCE($b::date,
+  upper(col)), '[)')` — so a bound the request leaves out keeps its stored
+  value. **Reads** split the text literal (`pg_range::start/end`); a required
+  bound over a NULL column (a row from before #1053, when nothing stored the
+  range) reads as the type's default.
+- **Child tables**: a contained value object's composite range gets the same
+  typed fields in its row DTO (it used to be an opaque `String`) and the same
+  write/read conversion on both providers. Child range columns now SELECT
+  `::text` on SeaORM — selecting the range type failed the `String` decode,
+  which the nullable read swallowed into `None`, so child ranges (composite or
+  range-wrapper) always read back empty before.
+- **Invalid ranges are 422**: the codec's `RangeError` displays
+  `INVALID_RANGE: …`, which `classify_db_error` maps to Unprocessable (marker
+  stripped), and SQLSTATE class 22 ("data exception" — e.g. a partial update
+  whose kept bound inverts the range, a bad date, an overflow) is
+  Unprocessable too instead of 500.
+- `?sort=` on a bound orders by `lower(..)`/`upper(..)` of the column
+  (SeaORM; the cornucopia list ignores sort, as before). Includes of a ranged
+  target split its range (both providers).
+- **Recorded**: the update cannot clear an optional end bound (update DTO
+  fields are single `Option`s, #1056). `[range_wrappers] open_end` is dropped
+  at ingest and `CompositeRange.open_end` is unread (#1055).
+- Gates: `--test composite_range_codec_tests` (the shared file EXECUTED: 12
+  KATs incl. the 422 marker), `--test repository_compile_tests
+  composite_range` (#551 pin: root + child create/update/reads + an include
+  compile against the shared module), `--test mox_composite_range_tests`,
+  `--test error_mapping_runtime_tests` (the class-22 and marker legs, live
+  Postgres under `--ignored`), and the `composite_range` unit tests (cornucopia
+  SQL + adapter, sort).
 
 **Identity mapping (the `id` modifier, issues #522 + #821)**: counted per
 class over its bridged (stored) feature set. Exactly **one** `id` feature ⇒

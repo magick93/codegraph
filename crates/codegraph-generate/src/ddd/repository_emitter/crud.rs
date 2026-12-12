@@ -3,7 +3,8 @@ use crate::code_writer::{CodeWriter, w, wln};
 use super::child::{child_insert_sql, emit_child_inserts};
 use super::dto::emit_response_construction;
 use super::helpers::{
-    DISPLAY_ARRAY, DISPLAY_SCALAR, RawBind, emit_instrument, emit_raw_bind, q, typed_value_expr,
+    DISPLAY_ARRAY, DISPLAY_SCALAR, RawBind, emit_child_raw_bind, emit_instrument, emit_raw_bind, q,
+    typed_value_expr,
 };
 use super::junction::{emit_junction_inserts, emit_junction_replace};
 use super::types::DEDUPE_ORDERED;
@@ -884,7 +885,7 @@ impl RepositoryImplEmitter {
         wln!(code, "{pad}        \"{insert_sql}\",");
         w!(code, "{pad}        vec![child_id.into(), id.into()");
         for col in &child.columns {
-            emit_raw_bind(code, &RawBind::child(col));
+            emit_child_raw_bind(code, col);
         }
         wln!(code, "],");
         wln!(code, "{pad}    );");

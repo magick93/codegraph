@@ -21,6 +21,7 @@ fn child(table: &str, fk: &str, grandchildren: Vec<ChildTableInfo>) -> ChildTabl
             is_nullable: true,
             dto_rust_type: None,
             pg_cast: None,
+            range_bounds: None,
         }],
         child_tables: grandchildren,
         is_back_ref: false,

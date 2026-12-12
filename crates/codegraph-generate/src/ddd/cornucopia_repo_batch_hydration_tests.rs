@@ -17,6 +17,7 @@ fn column(name: &str) -> ChildColumn {
         is_nullable: true,
         dto_rust_type: None,
         pg_cast: None,
+        range_bounds: None,
     }
 }
 

@@ -204,6 +204,8 @@ async fn generated_error_plane_is_assembly_ready() {
         "Some(\"23505\") => DbErrorClass::Conflict",
         "Some(\"23503\") =>",
         "Some(\"23502\") | Some(\"23514\") => DbErrorClass::Unprocessable",
+        "Some(code) if code.starts_with(\"22\") => DbErrorClass::Unprocessable",
+        "message.strip_prefix(\"INVALID_RANGE: \")",
     ] {
         assert!(
             app_error.contains(needle),
@@ -424,6 +426,41 @@ async fn check_violation_is_unprocessable() {
         .await
         .expect_err("CHECK violation must fail");
     assert_unprocessable(&RsvpError::from_repo_err(err));
+}
+
+/// A data exception (class 22) is the caller's data: a range whose lower
+/// bound passes its upper bound — the shape a partial update of a composite
+/// range produces when the kept bound inverts it (issue #1053) — is 422.
+#[tokio::test]
+async fn data_exception_range_bounds_is_unprocessable() {
+    let client = client().await;
+    let err = client
+        .batch_execute("SELECT daterange('2026-07-01', '2026-01-01', '[)')")
+        .await
+        .expect_err("an inverted range must fail");
+    assert_eq!(err.code().map(|c| c.code()), Some("22000"));
+    assert_unprocessable(&RsvpError::from_repo_err(err));
+}
+
+/// The composite-range codec refuses inverted bounds before any SQL runs
+/// (`pg_range::RangeError`, `INVALID_RANGE: …`): the boxed repository error
+/// carries no SQLSTATE, so the marker decides — 422, marker stripped.
+#[tokio::test]
+async fn range_codec_error_is_unprocessable() {
+    #[derive(Debug)]
+    struct RangeError;
+    impl std::fmt::Display for RangeError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("INVALID_RANGE: invalid range: the end (2026-01-01) must be after the start (2026-07-01)")
+        }
+    }
+    impl std::error::Error for RangeError {}
+    let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(RangeError);
+    let classified = RsvpError::from_repo_err(boxed);
+    assert_unprocessable(&classified);
+    let text = classified.to_string();
+    assert!(text.contains("must be after the start"), "{text}");
+    assert!(!text.contains("INVALID_RANGE"), "{text}");
 }
 
 /// An unknown SQLSTATE (42P01) must NOT be coerced into a denial or a

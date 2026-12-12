@@ -257,6 +257,23 @@ fn emit_adapter(
         wln!(code, "use super::dto_update::Update{entity_name}Request;");
     }
     emit_include_imports(tree, domain, includes, &mut code);
+    // The shared composite-range codec (issue #1053): the entity's own range
+    // or an included target's (or dot leaf's).
+    let uses_range_codec = !tree.range_kinds().is_empty()
+        || includes.iter().any(|plan| {
+            !plan.target.range_kinds().is_empty()
+                || plan
+                    .leaf
+                    .as_ref()
+                    .is_some_and(|leaf| !leaf.tree.range_kinds().is_empty())
+        });
+    if uses_range_codec {
+        wln!(
+            code,
+            "{}",
+            crate::composite_range::codec_import(&project.identity.domain_types_crate)
+        );
+    }
     wln!(code);
     // Issue #810: preserve the typed database error. `tokio-postgres`'s
     // Display renders a server error as the bare string "db error" — the
@@ -351,20 +368,6 @@ fn emit_adapter(
     // the handler hydrates through the query handler that owns the session.
     if !includes.is_empty() {
         emit_include_adapter(tree, includes, &mut code);
-    }
-
-    // The composite-range codec (issue #1053), once per file: the entity's
-    // own range and every included target's (and dot leaf's) range.
-    let mut range_kinds = tree.range_kinds();
-    for plan in includes {
-        range_kinds.extend(plan.target.range_kinds());
-        if let Some(leaf) = &plan.leaf {
-            range_kinds.extend(leaf.tree.range_kinds());
-        }
-    }
-    if !range_kinds.is_empty() {
-        wln!(code);
-        code.push_str(&crate::composite_range::codec_module_for(range_kinds));
     }
 
     code.into_string()
@@ -1613,6 +1616,14 @@ fn emit_child_insert_one(
 /// Rust bind expression for a child column.
 fn child_bind_expr(col: &ChildColumn, item_var: &str) -> String {
     let field = &col.field_name;
+    if let Some(bounds) = &col.range_bounds {
+        // A composite range binds the codec literal (issue #1053); the
+        // param is nullable (`?`), hence the `Some`.
+        return format!(
+            "&Some({})",
+            crate::composite_range::write_expr(bounds, item_var)
+        );
+    }
     if col.rust_type.starts_with("Vec<") {
         if col.dto_rust_type.is_some() {
             if col.is_nullable {

@@ -87,9 +87,9 @@ struct IncludeSegments {
     /// bound (issue #1053), the codec reader (`pg_range::start::<T>`) that
     /// splits the range column into the DTO field.
     col_rust_types: Vec<Vec<Vec<String>>>,
-    /// The bound kinds of every included target's composite range: the file
-    /// needs the codec for them.
-    range_kinds: Vec<crate::composite_range::BoundKind>,
+    /// Whether an included target carries a composite range with resolved
+    /// bounds: the file then imports the codec.
+    uses_range_codec: bool,
 }
 
 /// Everything the include-path emission needs (extracted from `emit`,
@@ -123,7 +123,7 @@ async fn resolve_include_segments(
     let mut include_segment_dto_rust_types: Vec<Vec<Vec<Option<String>>>> = Vec::new();
     let mut include_segment_is_nullable: Vec<Vec<Vec<bool>>> = Vec::new();
     let mut include_segment_col_rust_types: Vec<Vec<Vec<String>>> = Vec::new();
-    let mut range_kinds = Vec::new();
+    let mut uses_range_codec = false;
     for path in include_paths {
         let mut per_seg_dto: Vec<Vec<String>> = Vec::new();
         let mut per_seg_col: Vec<Vec<String>> = Vec::new();
@@ -155,9 +155,7 @@ async fn resolve_include_segments(
             } else {
                 None
             };
-            if let Some(b) = &range_bounds {
-                range_kinds.push(b.kind);
-            }
+            uses_range_codec |= range_bounds.is_some();
             let mut dto_fields: Vec<String> = Vec::new();
             let mut col_fields: Vec<String> = Vec::new();
             let mut is_structured: Vec<bool> = Vec::new();
@@ -362,7 +360,7 @@ async fn resolve_include_segments(
         dto_rust_types: include_segment_dto_rust_types,
         is_nullable: include_segment_is_nullable,
         col_rust_types: include_segment_col_rust_types,
-        range_kinds,
+        uses_range_codec,
     })
 }
 
@@ -483,7 +481,13 @@ impl RepositoryImplEmitter {
                 .collect::<Vec<_>>()
         };
 
-        self.emit_header(&tree, &include_paths, project, &mut code);
+        // Per-segment include metadata (issue #751 helper), resolved before
+        // the header: an included target's composite range needs the codec
+        // import (issue #1053).
+        let segments = resolve_include_segments(db, &include_paths).await?;
+        let uses_range_codec = !tree.range_kinds().is_empty() || segments.uses_range_codec;
+
+        self.emit_header(&tree, &include_paths, project, uses_range_codec, &mut code);
         // The CRUD block, in declaration order. Which methods exist — and
         // which `find_by_id` the trait's own gate asks for (issue #869,
         // `ddd::loaders`: never an impl method the trait lacks, never a
@@ -516,10 +520,6 @@ impl RepositoryImplEmitter {
         self.emit_lineage_fns(&tree, &mut code);
         self.emit_footer(&mut code);
 
-        // Per-segment include metadata + the include emission block live in
-        // their own helpers (issue #751); evaluation order is unchanged.
-        let segments = resolve_include_segments(db, &include_paths).await?;
-
         if !include_paths.is_empty() {
             let ctx = IncludeEmitContext {
                 type_registry,
@@ -532,15 +532,6 @@ impl RepositoryImplEmitter {
                 segments: &segments,
             };
             self.emit_include_block(&ctx, &mut code).await?;
-        }
-
-        // The composite-range codec (issue #1053), once per file: the
-        // entity's own range and every included target's range.
-        let mut range_kinds = tree.range_kinds();
-        range_kinds.extend(segments.range_kinds.iter().copied());
-        if !range_kinds.is_empty() {
-            wln!(code);
-            code.push_str(&crate::composite_range::codec_module_for(range_kinds));
         }
 
         Ok(code.into_string())
@@ -1247,6 +1238,7 @@ impl RepositoryImplEmitter {
         tree: &EntityTree,
         include_paths: &[ResolvedIncludePath],
         project: &ProjectConfig,
+        uses_range_codec: bool,
         code: &mut CodeWriter,
     ) {
         wln!(
@@ -1315,6 +1307,14 @@ impl RepositoryImplEmitter {
         wln!(code, "    {},", sea_orm_items.join(", "));
         wln!(code, "}};");
         wln!(code, "use uuid::Uuid;");
+        if uses_range_codec {
+            // The shared composite-range codec (issue #1053).
+            wln!(
+                code,
+                "{}",
+                crate::composite_range::codec_import(&project.identity.domain_types_crate)
+            );
+        }
         wln!(code);
         wln!(
             code,

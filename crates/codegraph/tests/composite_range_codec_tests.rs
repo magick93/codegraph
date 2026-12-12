@@ -3,7 +3,8 @@
 //!
 //! The codec converts between a composite range's modeled start/end fields
 //! and its stored PostgreSQL range literal, in both directions. This test
-//! renders the module with every bound kind into a scratch crate and runs
+//! writes the module exactly as the domain-types scaffold emits it
+//! (`src/pg_range.rs`, every bound kind) into a scratch crate and runs
 //! known-answer tests over it: Postgres' own text forms (canonical `[)`,
 //! unbounded sides, `empty`, quoted timestamptz bounds, inclusive bounds of
 //! discrete types) parse to the modeled bounds, and formatting then parsing
@@ -13,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use codegraph_generate::composite_range::{BoundKind, codec_module_for};
+use codegraph_generate::composite_range::codec_file;
 
 const KATS: &str = r#"
 #[cfg(test)]
@@ -122,6 +123,12 @@ mod kats {
     }
 
     #[test]
+    fn errors_carry_the_marker_the_error_plane_maps_to_422() {
+        let err = PgRange::from_bounds(Some(d(2026, 7, 1)), Some(d(2026, 1, 1))).unwrap_err();
+        assert!(err.to_string().starts_with("INVALID_RANGE: invalid range: the end"), "{err}");
+    }
+
+    #[test]
     fn malformed_literals_are_errors() {
         for bad in ["", "2026-01-01", "[2026-01-01)", "[a,b)", "[\"2026-01-01,)"] {
             assert!(PgRange::<NaiveDate>::from_pg_literal(bad).is_err(), "{bad}");
@@ -144,16 +151,13 @@ fn generated_codec_round_trips_postgres_range_literals() {
     let root = scratch_root();
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("src")).unwrap();
-    let module = codec_module_for([
-        BoundKind::Date,
-        BoundKind::Timestamp,
-        BoundKind::TimestampTz,
-        BoundKind::Int4,
-        BoundKind::Int8,
-        BoundKind::Numeric,
-        BoundKind::Text,
-    ]);
-    fs::write(root.join("src/lib.rs"), format!("{module}\n{KATS}")).unwrap();
+    // The file exactly as the domain-types scaffold emits it.
+    fs::write(root.join("src/pg_range.rs"), codec_file()).unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        format!("pub mod pg_range;\n{KATS}"),
+    )
+    .unwrap();
     fs::write(
         root.join("Cargo.toml"),
         r#"[package]
@@ -186,7 +190,7 @@ rust_decimal = "1"
         "the generated codec's KATs must pass:\n{stdout}\n{stderr}"
     );
     assert!(
-        stdout.contains("test result: ok. 11 passed"),
+        stdout.contains("test result: ok. 12 passed"),
         "every KAT must run:\n{stdout}"
     );
     let _ = fs::remove_dir_all(&root);

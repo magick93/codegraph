@@ -200,6 +200,22 @@ impl<'a> RawBind<'a> {
     }
 }
 
+/// Emit one child-row column bind (a child INSERT, on create and on the
+/// update's replace): a composite range with resolved bounds binds the codec
+/// literal built from the row DTO's modeled start/end fields (issue #1053);
+/// every other column goes through [`emit_raw_bind`].
+pub(crate) fn emit_child_raw_bind(code: &mut CodeWriter, col: &ChildColumn) {
+    if let Some(bounds) = &col.range_bounds {
+        w!(
+            code,
+            ", sea_orm::Value::String(Some({}))",
+            crate::composite_range::write_expr(bounds, "item")
+        );
+    } else {
+        emit_raw_bind(code, &RawBind::child(col));
+    }
+}
+
 /// Emit one bind for a raw-SQL parameter list — the `, <expr>` that follows
 /// the previous bind. THE one home of the DTO → `sea_orm::Value` mapping for
 /// bound parameters (issue #763): the entity INSERT and every child-row
