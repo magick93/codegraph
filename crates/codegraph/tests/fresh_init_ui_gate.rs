@@ -32,9 +32,9 @@ use std::process::Command;
 use codegraph::init::commands::{InitArgs, cmd_init};
 use codegraph_generate::ui::scaffold::SHADCN_PRIMITIVES;
 
-/// The shadcn-svelte CLI the lane installs with — the same `@next` spelling
+/// The shadcn-svelte CLI the lane installs with — the same `@latest` spelling
 /// `PRIMITIVES.md` documents, so the lane runs the command users run.
-const SHADCN_CLI: &str = "shadcn-svelte@next";
+const SHADCN_CLI: &str = "shadcn-svelte@latest";
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
