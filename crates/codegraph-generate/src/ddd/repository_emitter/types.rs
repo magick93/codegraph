@@ -15,6 +15,10 @@ pub struct UxSortColumn {
     pub key: String,
     /// The PostgreSQL column name backing the field.
     pub column: String,
+    /// `Some("lower")` / `Some("upper")` when the field is a bound of a
+    /// composite range (issue #1051): the ORDER BY reads that bound of the
+    /// range column, since the field itself has no column.
+    pub range_bound: Option<&'static str>,
 }
 
 /// Resolved tree_include entry with concrete table/column names.
@@ -185,9 +189,21 @@ impl EntityTree {
         actions
     }
 
+    /// The bound kinds of this entity's composite ranges with resolved
+    /// bounds (issue #1053): each needs the `pg_range` codec in the
+    /// repository file.
+    #[must_use]
+    pub fn range_kinds(&self) -> Vec<crate::composite_range::BoundKind> {
+        self.direct_columns
+            .iter()
+            .filter_map(|c| c.range_bounds.as_ref().map(|b| b.kind))
+            .collect()
+    }
+
     /// Whether any direct column needs an explicit PostgreSQL cast in the
-    /// INSERT — a range or geometry column that is not a composite-range
-    /// collapse. The ONE predicate behind the create dispatch and the
+    /// INSERT — a range or geometry column; a composite-range collapse only
+    /// once its modeled bounds resolve (issue #1053), since the create then
+    /// writes it. The ONE predicate behind the create dispatch and the
     /// header's raw-SQL import decision.
     ///
     /// Deliberately NOT the update's range filter
@@ -200,7 +216,7 @@ impl EntityTree {
     pub fn has_range_columns(&self) -> bool {
         self.direct_columns
             .iter()
-            .any(|c| c.pg_cast.is_some() && !c.is_composite_range)
+            .any(|c| c.pg_cast.is_some() && (!c.is_composite_range || c.range_bounds.is_some()))
     }
 }
 
@@ -234,8 +250,14 @@ pub struct TreeColumn {
     pub pg_cast: Option<String>,
     /// True when this column was synthesised by composite-range collapsing
     /// (start/end → TSTZRANGE). These columns exist in the entity model and DDL
-    /// but are NOT present on DTOs, so create/update/response must skip them.
+    /// but are NOT DTO fields: with `range_bounds` the planes convert them to
+    /// and from the modeled start/end fields, without they are skipped.
     pub is_composite_range: bool,
+    /// The modeled start/end fields a composite range column stores
+    /// (issue #1053) — `Some` exactly on a composite-range column whose
+    /// bounds the resolver could map. The write paths build the stored
+    /// literal from them; the read paths split it back into both fields.
+    pub range_bounds: Option<crate::composite_range::RangeBounds>,
     /// True when this column is a StructuredWrapper field stored as JSONB.
     /// The entity model holds `serde_json::Value` but the DTO may use
     /// `Vec<serde_json::Value>` when the property is an array. Emits

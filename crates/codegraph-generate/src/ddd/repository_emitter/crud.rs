@@ -38,12 +38,16 @@ impl CrudOp {
     }
 
     /// Whether this operation writes `c`. No operation writes a
-    /// workflow-managed, composite-range or media column. A create also
+    /// workflow-managed or media column, nor a composite-range column whose
+    /// bounds did not resolve. A composite range WITH bounds is written by
+    /// the raw-SQL create from its modeled start/end fields (issue #1053),
+    /// and by the update's range block (a cast column). A create also
     /// leaves the parent FK alone — it arrives as `parent_id`, not in the
     /// request — while the update instead leaves cast columns to its range
     /// block.
     fn writes(&self, c: &TreeColumn, tree: &EntityTree) -> bool {
-        if c.is_workflow_managed || c.is_composite_range || c.is_media {
+        if c.is_workflow_managed || c.is_media || (c.is_composite_range && c.range_bounds.is_none())
+        {
             return false;
         }
         match self {
@@ -80,6 +84,35 @@ pub(super) fn range_update_columns(tree: &EntityTree) -> Vec<&TreeColumn> {
         .collect()
 }
 
+/// The composite-range columns the update's range block rebuilds from the
+/// modeled start/end fields (issue #1053).
+pub(super) fn range_bound_update_columns(tree: &EntityTree) -> Vec<&TreeColumn> {
+    tree.direct_columns
+        .iter()
+        .filter(|c| c.is_composite_range && c.range_bounds.is_some())
+        .collect()
+}
+
+/// The `Option<T>` expression of a create-request bound: a required bound
+/// is wrapped, an optional one already is an `Option`.
+fn create_bound_expr(field: &crate::composite_range::RangeBoundField, bound_type: &str) -> String {
+    let clone = if super::helpers::is_copy_type(bound_type) {
+        ""
+    } else {
+        ".clone()"
+    };
+    if field.required {
+        format!("Some({CMD}.{}{clone})", field.dto_field)
+    } else {
+        format!("{CMD}.{}{clone}", field.dto_field)
+    }
+}
+
+/// The local holding a composite range column's literal in the create.
+fn range_literal_var(col: &TreeColumn) -> String {
+    format!("{}_literal", col.pg_column_name.trim_start_matches("r#"))
+}
+
 /// The generated method's request parameter: `cmd` when `reads_cmd`, `_cmd`
 /// otherwise.
 pub(super) fn request_ident(reads_cmd: bool) -> &'static str {
@@ -102,6 +135,7 @@ pub(super) fn update_reads_cmd(tree: &EntityTree) -> bool {
     !CrudOp::Update.columns(tree).is_empty()
         || !tree.junction_tables.is_empty()
         || !range_update_columns(tree).is_empty()
+        || !range_bound_update_columns(tree).is_empty()
         || tree.child_tables.iter().any(ChildTableInfo::is_written)
 }
 
@@ -394,6 +428,21 @@ impl RepositoryImplEmitter {
             placeholders.join(", "),
         );
 
+        // A composite range is stored from its modeled bounds (issue #1053):
+        // the codec builds — and validates — the literal before the INSERT.
+        for col in &insert_cols {
+            if let Some(bounds) = &col.range_bounds {
+                wln!(
+                    code,
+                    "        let {var} = pg_range::write::<{ty}>({start}, {end})?;",
+                    var = range_literal_var(col),
+                    ty = bounds.bound_type,
+                    start = create_bound_expr(&bounds.start, &bounds.bound_type),
+                    end = create_bound_expr(&bounds.end, &bounds.bound_type),
+                );
+            }
+        }
+
         wln!(code, "        let stmt = Statement::from_sql_and_values(");
         wln!(code, "            DatabaseBackend::Postgres,");
         wln!(code, "            \"{}\",", sql);
@@ -406,7 +455,15 @@ impl RepositoryImplEmitter {
         }
 
         for col in &insert_cols {
-            emit_raw_bind(code, &RawBind::request(col));
+            if col.range_bounds.is_some() {
+                w!(
+                    code,
+                    ", sea_orm::Value::String(Some({}))",
+                    range_literal_var(col)
+                );
+            } else {
+                emit_raw_bind(code, &RawBind::request(col));
+            }
         }
 
         wln!(code, "],");
@@ -637,7 +694,8 @@ impl RepositoryImplEmitter {
     /// request carries it, and the statement runs only when at least one did.
     fn emit_range_column_updates(tree: &EntityTree, code: &mut CodeWriter) {
         let range_cols = range_update_columns(tree);
-        if range_cols.is_empty() {
+        let bound_cols = range_bound_update_columns(tree);
+        if range_cols.is_empty() && bound_cols.is_empty() {
             return;
         }
         wln!(code);
@@ -672,6 +730,9 @@ impl RepositoryImplEmitter {
             wln!(code, "{set_expr}");
             wln!(code, "                values.push({typed_value});");
             wln!(code, "            }}");
+        }
+        for col in &bound_cols {
+            emit_range_bound_update(col, code);
         }
         wln!(code, "            if !set_clauses.is_empty() {{");
         wln!(
@@ -899,4 +960,48 @@ impl RepositoryImplEmitter {
         wln!(code, "        Ok(())");
         wln!(code, "    }}");
     }
+}
+
+/// One composite range in the update's range block (issue #1053). The
+/// update DTO carries both bounds as `Option<T>`; a bound the request leaves
+/// out keeps its stored value, so the column is rebuilt in SQL from the
+/// request bounds and the stored ones (`lower(..)` / `upper(..)`). Both
+/// bounds given are validated by the codec first.
+fn emit_range_bound_update(col: &TreeColumn, code: &mut CodeWriter) {
+    let Some(bounds) = &col.range_bounds else {
+        return;
+    };
+    let start = &bounds.start.dto_field;
+    let end = &bounds.end.dto_field;
+    let ty = &bounds.bound_type;
+    let elem = &bounds.element_type;
+    let pg_col = q(&col.pg_column_name);
+    wln!(
+        code,
+        "            if {CMD}.{start}.is_some() || {CMD}.{end}.is_some() {{"
+    );
+    wln!(
+        code,
+        "                if let (Some(s), Some(e)) = (&{CMD}.{start}, &{CMD}.{end}) {{"
+    );
+    wln!(
+        code,
+        "                    pg_range::write::<{ty}>(Some(s.clone()), Some(e.clone()))?;"
+    );
+    wln!(code, "                }}");
+    wln!(code, "                let n = values.len();");
+    wln!(
+        code,
+        "                set_clauses.push(format!(\"{pg_col} = {range}(COALESCE(${{}}::{elem}, lower({pg_col})), COALESCE(${{}}::{elem}, upper({pg_col})), '[)')\", n + 1, n + 2));",
+        range = bounds.pg_range,
+    );
+    wln!(
+        code,
+        "                values.push(sea_orm::Value::from({CMD}.{start}.clone()));"
+    );
+    wln!(
+        code,
+        "                values.push(sea_orm::Value::from({CMD}.{end}.clone()));"
+    );
+    wln!(code, "            }}");
 }

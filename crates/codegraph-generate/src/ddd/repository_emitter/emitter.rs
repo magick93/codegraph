@@ -43,6 +43,19 @@ async fn sort_columns_for_tree(
         .iter()
         .filter_map(|field| {
             tree.direct_columns.iter().find_map(|col| {
+                // A composite range's bound (issue #1051) sorts by that
+                // bound of the range column.
+                if let Some(bound) = col
+                    .range_bounds
+                    .as_ref()
+                    .and_then(|b| b.bound_for_field(field))
+                {
+                    return Some(UxSortColumn {
+                        key: field.clone(),
+                        column: col.pg_column_name.clone(),
+                        range_bound: Some(bound),
+                    });
+                }
                 let bare = col.field_name.strip_prefix("r#").unwrap_or(&col.field_name);
                 let matches = col
                     .dto_field_name
@@ -53,6 +66,7 @@ async fn sort_columns_for_tree(
                 matches.then(|| UxSortColumn {
                     key: field.clone(),
                     column: col.pg_column_name.clone(),
+                    range_bound: None,
                 })
             })
         })
@@ -69,7 +83,13 @@ struct IncludeSegments {
     is_codelist: Vec<Vec<Vec<bool>>>,
     dto_rust_types: Vec<Vec<Vec<Option<String>>>>,
     is_nullable: Vec<Vec<Vec<bool>>>,
+    /// The entity model column's Rust type — or, for a composite range's
+    /// bound (issue #1053), the codec reader (`pg_range::start::<T>`) that
+    /// splits the range column into the DTO field.
     col_rust_types: Vec<Vec<Vec<String>>>,
+    /// The bound kinds of every included target's composite range: the file
+    /// needs the codec for them.
+    range_kinds: Vec<crate::composite_range::BoundKind>,
 }
 
 /// Everything the include-path emission needs (extracted from `emit`,
@@ -103,6 +123,7 @@ async fn resolve_include_segments(
     let mut include_segment_dto_rust_types: Vec<Vec<Vec<Option<String>>>> = Vec::new();
     let mut include_segment_is_nullable: Vec<Vec<Vec<bool>>> = Vec::new();
     let mut include_segment_col_rust_types: Vec<Vec<Vec<String>>> = Vec::new();
+    let mut range_kinds = Vec::new();
     for path in include_paths {
         let mut per_seg_dto: Vec<Vec<String>> = Vec::new();
         let mut per_seg_col: Vec<Vec<String>> = Vec::new();
@@ -126,6 +147,17 @@ async fn resolve_include_segments(
                 .into_iter()
                 .map(|(p, _)| p.name)
                 .collect();
+            // A composite range whose bounds resolve hydrates them from the
+            // range column (issue #1053) — not for a VO child-table override,
+            // whose properties are not the range's schema.
+            let range_bounds = if seg.child_table_override.is_none() {
+                crate::composite_range::range_bounds(db, &seg.schema_title).await
+            } else {
+                None
+            };
+            if let Some(b) = &range_bounds {
+                range_kinds.push(b.kind);
+            }
             let mut dto_fields: Vec<String> = Vec::new();
             let mut col_fields: Vec<String> = Vec::new();
             let mut is_structured: Vec<bool> = Vec::new();
@@ -174,6 +206,24 @@ async fn resolve_include_segments(
                         continue;
                     }
                     if consumed_fields.contains(&prop.name) {
+                        if let Some(b) = &range_bounds {
+                            let fd = codegraph_core::types::resolve_field(prop);
+                            let (side, field) = if b.start.dto_field == fd.rust_field_name {
+                                ("start", &b.start)
+                            } else {
+                                ("end", &b.end)
+                            };
+                            if seen.insert(fd.rust_field_name.clone()) {
+                                dto_fields.push(field.dto_field.clone());
+                                col_fields.push(b.column.clone());
+                                is_structured.push(false);
+                                is_codelist.push(false);
+                                dto_rust_types.push(None);
+                                is_nullable.push(!field.required);
+                                col_rust_types
+                                    .push(format!("pg_range::{side}::<{}>", b.bound_type));
+                            }
+                        }
                         continue;
                     }
                     // Skip composite/media wrappers — expanded into sub-columns.
@@ -312,6 +362,7 @@ async fn resolve_include_segments(
         dto_rust_types: include_segment_dto_rust_types,
         is_nullable: include_segment_is_nullable,
         col_rust_types: include_segment_col_rust_types,
+        range_kinds,
     })
 }
 
@@ -481,6 +532,15 @@ impl RepositoryImplEmitter {
                 segments: &segments,
             };
             self.emit_include_block(&ctx, &mut code).await?;
+        }
+
+        // The composite-range codec (issue #1053), once per file: the
+        // entity's own range and every included target's range.
+        let mut range_kinds = tree.range_kinds();
+        range_kinds.extend(segments.range_kinds.iter().copied());
+        if !range_kinds.is_empty() {
+            wln!(code);
+            code.push_str(&crate::composite_range::codec_module_for(range_kinds));
         }
 
         Ok(code.into_string())
@@ -908,6 +968,7 @@ impl RepositoryImplEmitter {
 
         // Composite range: collapsed start/end → single range column
         let composite_range = db.get_composite_range(schema_title).await.ok().flatten();
+        let range_bounds = crate::composite_range::range_bounds(db, schema_title).await;
 
         // Collect all raw field names to detect collisions when stripping _code suffix.
         let all_field_names: std::collections::HashSet<String> =
@@ -949,6 +1010,7 @@ impl RepositoryImplEmitter {
             schema_name: &schema_name,
             entity_name: &entity_name,
             composite_range: &composite_range,
+            range_bounds: &range_bounds,
             consumed_fields: &consumed_fields,
             all_field_names: &all_field_names,
             entity_titles: &entity_titles,
@@ -975,6 +1037,7 @@ impl RepositoryImplEmitter {
                 is_array: false,
                 pg_cast: None,
                 is_composite_range: false,
+                range_bounds: None,
                 is_structured_wrapper: false,
                 is_media: false,
                 collection: Default::default(),

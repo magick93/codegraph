@@ -5,6 +5,10 @@
 //! never collapsed `start`/`end` features into one Postgres range column:
 //! they stayed two plain `DATE` columns. The driver now runs the pass once
 //! per run whatever the model source.
+//!
+//! The collapse is storage only (issues #1051–#1053): the API keeps the two
+//! modeled fields and the repository converts them to and from the range
+//! column through the generated `pg_range` codec.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -138,4 +142,46 @@ async fn mox_run_without_a_composite_range_keeps_plain_date_columns() {
     assert!(body.contains("valid_from DATE"), "{body}");
     assert!(body.contains("valid_to DATE"), "{body}");
     assert!(!body.contains("DATERANGE"), "{body}");
+}
+
+/// Issue #1053: the request and response DTOs keep the modeled bounds, the
+/// repository writes and reads the range through the codec, and the hurl
+/// contract (which always sent the modeled fields) now matches the DTO.
+#[tokio::test(flavor = "multi_thread")]
+async fn composite_range_keeps_the_modeled_fields_on_the_api() {
+    let fixture = write_fixture(CLASSIFIER_TOML);
+    let output = generate(&fixture, true).await;
+    let dto_dir = output.join("crates/domain-types/src/common/employment");
+    let create = fs::read_to_string(dto_dir.join("dto_create.rs")).unwrap();
+    assert!(
+        create.contains("pub valid_from: chrono::NaiveDate,"),
+        "{create}"
+    );
+    assert!(
+        create.contains("pub valid_to: Option<chrono::NaiveDate>,"),
+        "{create}"
+    );
+    let update = fs::read_to_string(dto_dir.join("dto_update.rs")).unwrap();
+    assert!(
+        update.contains("pub valid_from: Option<chrono::NaiveDate>,"),
+        "{update}"
+    );
+    let response = fs::read_to_string(dto_dir.join("dto_response.rs")).unwrap();
+    assert!(response.contains("valid_from"), "{response}");
+    assert!(!response.contains("effective_period"), "{response}");
+
+    let repo =
+        fs::read_to_string(output.join("src/domain/common/employment/repository_impl.rs")).unwrap();
+    assert!(
+        repo.contains("pg_range::write::<chrono::NaiveDate>(Some(cmd.valid_from), cmd.valid_to)?"),
+        "{repo}"
+    );
+    assert!(
+        repo.contains(
+            "valid_to: pg_range::end::<chrono::NaiveDate>(row.effective_period.as_deref())?,"
+        ),
+        "{repo}"
+    );
+    let hurl = fs::read_to_string(output.join("hurl/20_common_employment.hurl")).unwrap();
+    assert!(hurl.contains("\"valid_from\": \"2026-01-01\""), "{hurl}");
 }

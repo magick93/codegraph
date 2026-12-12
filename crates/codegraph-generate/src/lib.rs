@@ -1,6 +1,7 @@
 pub mod authz;
 pub mod code_writer;
 pub mod codelist;
+pub mod composite_range;
 pub mod consistency;
 pub mod domain_model;
 pub mod entity_domain;

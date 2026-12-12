@@ -1308,7 +1308,7 @@ pub async fn reclassify_with_entities(
 /// from the driver (`driver::ingestion::models`). The node insert is not
 /// idempotent, which is why the driver adds the pass only when no JSON pass
 /// ran.
-pub(crate) async fn ingest_composite_ranges(
+pub async fn ingest_composite_ranges(
     db: &dyn GraphIngestor,
     classifier: &ClassifierConfig,
 ) -> Result<()> {

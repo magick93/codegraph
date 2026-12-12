@@ -1,0 +1,63 @@
+//! The cornucopia adapter for a composite range (issue #1053): create binds
+//! the codec literal, update validates two given bounds and binds them after
+//! the column binds, reads split the range, and the file carries the codec.
+
+use super::*;
+
+fn adapter() -> String {
+    let tree = crate::composite_range::fixtures::employment();
+    emit_adapter(&tree, "common", &ProjectConfig::default(), false, &[])
+}
+
+#[test]
+fn create_binds_the_codec_literal() {
+    let code = adapter();
+    assert!(
+        code.contains(
+            "let effective_period_literal = pg_range::write::<chrono::NaiveDate>(Some(cmd.valid_from), cmd.valid_to)?;"
+        ),
+        "{code}"
+    );
+    assert!(
+        code.contains("create_employment().bind(tx, &Some(effective_period_literal), "),
+        "{code}"
+    );
+}
+
+#[test]
+fn update_validates_and_binds_the_bounds_last() {
+    let code = adapter();
+    assert!(
+        code.contains("if let (Some(s), Some(e)) = (&cmd.valid_from, &cmd.valid_to) {"),
+        "{code}"
+    );
+    let bind = code
+        .lines()
+        .find(|l| l.contains("update_employment().bind(tx,"))
+        .unwrap_or_else(|| panic!("{code}"));
+    let title = bind.find("cmd.title").unwrap();
+    let from = bind.find("cmd.valid_from").unwrap();
+    let to = bind.find("cmd.valid_to").unwrap();
+    let id = bind.find("&id").unwrap();
+    assert!(title < from && from < to && to < id, "{bind}");
+    assert!(
+        bind.contains("pg_range::RangeBound::fmt_bound(v)"),
+        "{bind}"
+    );
+}
+
+#[test]
+fn reads_split_the_range_and_the_file_carries_the_codec() {
+    let code = adapter();
+    assert!(
+        code.contains(
+            "valid_from: pg_range::start::<chrono::NaiveDate>(row.effective_period.as_deref())?.unwrap_or_default(),"
+        ),
+        "{code}"
+    );
+    assert!(code.contains("mod pg_range {"), "{code}");
+    assert!(
+        code.contains("impl RangeBound for chrono::NaiveDate {"),
+        "{code}"
+    );
+}

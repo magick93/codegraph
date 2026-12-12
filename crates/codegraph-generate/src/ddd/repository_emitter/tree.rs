@@ -104,7 +104,7 @@ impl RepositoryImplEmitter {
         }
         wln!(code, "                id: row.id,");
         for col in &tree.direct_columns {
-            if col.is_composite_range {
+            if col.is_composite_range && col.range_bounds.is_none() {
                 continue;
             }
             if col.field_name == "created_at" || col.field_name == "updated_at" {
@@ -447,6 +447,16 @@ impl RepositoryImplEmitter {
                 let col_ty = col_rust_types.get(i).map(String::as_str);
                 let dto_ty = dto_rust_types.get(i).and_then(Option::as_deref).or(col_ty);
                 let nullable = i < is_nullable.len() && is_nullable[i];
+                // A composite range's bound (issue #1053): the slot names
+                // the codec reader that splits the range column.
+                if let Some(reader) = col_ty.filter(|t| t.starts_with("pg_range::")) {
+                    let default = if nullable { "" } else { ".unwrap_or_default()" };
+                    wln!(
+                        code,
+                        "                {dto_name}: {reader}({row_var}.{col_name}.as_deref())?{default},",
+                    );
+                    continue;
+                }
                 match (col_ty, dto_ty) {
                     (Some("Uuid"), Some("String")) if nullable => wln!(
                         code,

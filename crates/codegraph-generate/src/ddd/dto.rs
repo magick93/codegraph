@@ -278,14 +278,25 @@ pub async fn build_dto_context(
         }
     }
 
-    // Consumed fields from composite range collapsing — skip these from DTOs
-    let consumed_fields: std::collections::HashSet<String> = db
-        .get_consumed_fields(schema_title)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(prop, _role)| prop.name)
-        .collect();
+    // Fields consumed by a composite range stay on the DTO (issue #1053):
+    // `classifier.toml` decides storage, not the API, and the repository
+    // converts the two fields to and from the range column. Only a range
+    // whose bounds cannot be mapped keeps the pre-#1053 skip, so the DTO
+    // never carries fields nothing persists.
+    let consumed_fields: std::collections::HashSet<String> =
+        if crate::composite_range::range_bounds(db, schema_title)
+            .await
+            .is_some()
+        {
+            std::collections::HashSet::new()
+        } else {
+            db.get_consumed_fields(schema_title)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(prop, _role)| prop.name)
+                .collect()
+        };
 
     // Collect all raw field names to detect collisions when stripping _code suffix.
     // E.g. if both "language_code" and "language" exist, don't strip "language_code".

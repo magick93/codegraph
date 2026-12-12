@@ -128,7 +128,7 @@ pub(crate) fn emit_response_expr_prefetched(
     wln!(code, "{pad}{prefix}{}Response {{", tree.entity_name);
     wln!(code, "{pad}    id: {row_var}.id,");
     for col in &tree.direct_columns {
-        if col.is_composite_range {
+        if col.is_composite_range && col.range_bounds.is_none() {
             continue;
         }
         if col.dto_rust_type.is_none()

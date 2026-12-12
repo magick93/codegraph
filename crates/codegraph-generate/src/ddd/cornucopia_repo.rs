@@ -353,6 +353,20 @@ fn emit_adapter(
         emit_include_adapter(tree, includes, &mut code);
     }
 
+    // The composite-range codec (issue #1053), once per file: the entity's
+    // own range and every included target's (and dot leaf's) range.
+    let mut range_kinds = tree.range_kinds();
+    for plan in includes {
+        range_kinds.extend(plan.target.range_kinds());
+        if let Some(leaf) = &plan.leaf {
+            range_kinds.extend(leaf.tree.range_kinds());
+        }
+    }
+    if !range_kinds.is_empty() {
+        wln!(code);
+        code.push_str(&crate::composite_range::codec_module_for(range_kinds));
+    }
+
     code.into_string()
 }
 
@@ -405,7 +419,24 @@ pub(crate) fn emit_adapter_create_like(tree: &EntityTree, successor: bool, code:
     // FK bind at the end (the SQL's trailing :parent_id param).
     let mut args: Vec<String> = Vec::new();
     for col in &tree.direct_columns {
-        if col.is_workflow_managed || col.is_composite_range || col.is_media {
+        if col.is_workflow_managed || col.is_media {
+            continue;
+        }
+        if let Some(bounds) = &col.range_bounds {
+            // A composite range is stored from its modeled bounds (issue
+            // #1053): the codec builds — and validates — the literal.
+            let var = format!("{}_literal", col.field_name.trim_start_matches("r#"));
+            wln!(
+                code,
+                "        let {var} = pg_range::write::<{ty}>({start}, {end})?;",
+                ty = bounds.bound_type,
+                start = range_create_bound(&bounds.start, &bounds.bound_type),
+                end = range_create_bound(&bounds.end, &bounds.bound_type),
+            );
+            args.push(format!("&Some({var})"));
+            continue;
+        }
+        if col.is_composite_range {
             continue;
         }
         args.push(create_bind_expr(col));
@@ -727,7 +758,9 @@ fn emit_adapter_update(tree: &EntityTree, code: &mut CodeWriter) {
          \x20       cmd: Update{entity_name}Request,\n\
          \x20   ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {{"
     );
-    let binds = update_bind_args(tree);
+    emit_range_update_checks(tree, code);
+    let mut binds = update_bind_args(tree);
+    binds.extend(range_update_bind_args(tree));
     wln!(
         code,
         "        {qmod}::update_{snake}().bind(tx, {binds}{id_arg}).await.map_err(db_err)?;",
@@ -1607,6 +1640,63 @@ fn child_bind_expr(col: &ChildColumn, item_var: &str) -> String {
     }
 }
 
+/// The `Option<T>` expression of a create-request bound (issue #1053).
+fn range_create_bound(field: &crate::composite_range::RangeBoundField, bound_type: &str) -> String {
+    let clone = if matches!(bound_type, "String") {
+        ".clone()"
+    } else {
+        ""
+    };
+    if field.required {
+        format!("Some(cmd.{}{clone})", field.dto_field)
+    } else {
+        format!("cmd.{}{clone}", field.dto_field)
+    }
+}
+
+/// The update's composite-range bound binds (issue #1053), after the column
+/// binds — the order their params first occur in the SQL
+/// (`cornucopia_queries::range_bound_set_clause`): start, then end.
+fn range_update_bind_args(tree: &EntityTree) -> Vec<String> {
+    let mut args = Vec::new();
+    for b in tree
+        .direct_columns
+        .iter()
+        .filter_map(|c| c.range_bounds.as_ref())
+    {
+        for field in [&b.start, &b.end] {
+            args.push(format!(
+                "&cmd.{}.as_ref().map(|v| pg_range::RangeBound::fmt_bound(v))",
+                field.dto_field
+            ));
+        }
+    }
+    args
+}
+
+/// Validate an update that names both bounds of a composite range (issue
+/// #1053) before the write.
+fn emit_range_update_checks(tree: &EntityTree, code: &mut CodeWriter) {
+    for b in tree
+        .direct_columns
+        .iter()
+        .filter_map(|c| c.range_bounds.as_ref())
+    {
+        wln!(
+            code,
+            "        if let (Some(s), Some(e)) = (&cmd.{start}, &cmd.{end}) {{",
+            start = b.start.dto_field,
+            end = b.end.dto_field,
+        );
+        wln!(
+            code,
+            "            pg_range::write::<{ty}>(Some(s.clone()), Some(e.clone()))?;",
+            ty = b.bound_type,
+        );
+        wln!(code, "        }}");
+    }
+}
+
 /// Rust bind expressions for the main update query (COALESCE semantics).
 fn update_bind_args(tree: &EntityTree) -> Vec<String> {
     let mut args = Vec::new();
@@ -1651,3 +1741,8 @@ mod batch_hydration_tests;
 #[cfg(test)]
 #[path = "cornucopia_repo_list_filter_tests.rs"]
 mod list_filter_tests;
+
+// Issue #1053: composite ranges on the cornucopia plane.
+#[cfg(test)]
+#[path = "cornucopia_repo_composite_range_tests.rs"]
+mod composite_range_tests;

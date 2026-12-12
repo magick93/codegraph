@@ -28,6 +28,7 @@ fn make_column(
         is_array,
         pg_cast: None,
         is_composite_range: false,
+        range_bounds: None,
         is_structured_wrapper,
         is_media: false,
         collection: Default::default(),
@@ -315,10 +316,12 @@ fn sort_ordering_quotes_columns_and_appends_id_tiebreaker() {
         UxSortColumn {
             key: "name".into(),
             column: "name".into(),
+            range_bound: None,
         },
         UxSortColumn {
             key: "total_amount".into(),
             column: "total_amount".into(),
+            range_bound: None,
         },
     ];
     let mut code = CodeWriter::new();
@@ -359,12 +362,43 @@ fn sort_ordering_tiebreaker_is_direction_independent() {
     let sort_columns = vec![UxSortColumn {
         key: "due_date".into(),
         column: "due_date".into(),
+        range_bound: None,
     }];
     let mut code = CodeWriter::new();
     emit_sort_ordering(&tree, &sort_columns, &mut code);
     let out = code.as_str();
     assert_eq!(out.matches("order_by_asc").count(), 1, "{out}");
     assert!(out.contains("\"due_date\""), "{out}");
+}
+
+/// A composite range's bound (issue #1051) sorts by that bound of the range
+/// column — the field has no column of its own.
+#[test]
+fn sort_ordering_reads_a_range_bound() {
+    let tree = sort_test_tree(false);
+    let sort_columns = vec![
+        UxSortColumn {
+            key: "valid_from".into(),
+            column: "effective_period".into(),
+            range_bound: Some("lower"),
+        },
+        UxSortColumn {
+            key: "valid_to".into(),
+            column: "effective_period".into(),
+            range_bound: Some("upper"),
+        },
+    ];
+    let mut code = CodeWriter::new();
+    emit_sort_ordering(&tree, &sort_columns, &mut code);
+    let out = code.as_str();
+    assert!(
+        out.contains(
+            "\"valid_from\" => {\n                    ordered = ordered.order_by(sea_orm::sea_query::Expr::cust(\"lower(\\\"common\\\".\\\"task\\\".\\\"effective_period\\\")\"), dir);"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("Expr::cust(\"upper(\\\"common\\\""), "{out}");
+    assert_eq!(out.matches("order_by_asc").count(), 1, "{out}");
 }
 
 // --- include-fetch hydrator type adaptation (issue #459) ---

@@ -233,12 +233,13 @@ fn render_entity_sql(
     // matches the SeaORM twin's soft-delete semantics exactly.
     let soft_delete_col = include_soft_delete_marker(tree);
 
-    // Direct columns participating in row returns (excludes composite ranges,
-    // which do not exist as physical columns).
+    // Direct columns participating in row returns. A composite range is
+    // read (as text) only when its bounds resolve: the adapter splits it
+    // into the modeled start/end fields (issue #1053).
     let row_cols: Vec<&TreeColumn> = tree
         .direct_columns
         .iter()
-        .filter(|c| !c.is_composite_range)
+        .filter(|c| !c.is_composite_range || c.range_bounds.is_some())
         .collect();
 
     sql.push_str(&format!(
@@ -1129,7 +1130,7 @@ fn render_include_sql(tree: &EntityTree, facts: &IncludeQueryFacts<'_>) -> Strin
     let row_cols: Vec<&TreeColumn> = target
         .direct_columns
         .iter()
-        .filter(|c| !c.is_composite_range)
+        .filter(|c| !c.is_composite_range || c.range_bounds.is_some())
         .collect();
     let cols = row_col_list(&row_cols, facts.target_pg_types, target.append_only);
     let hints = row_hints(&row_cols, target.append_only);
@@ -1185,7 +1186,7 @@ fn render_include_sql(tree: &EntityTree, facts: &IncludeQueryFacts<'_>) -> Strin
             let leaf_cols: Vec<&TreeColumn> = leaf
                 .direct_columns
                 .iter()
-                .filter(|c| !c.is_composite_range)
+                .filter(|c| !c.is_composite_range || c.range_bounds.is_some())
                 .collect();
             let cols = prefixed_row_col_list("l", &leaf_cols, leaf_pg_types, leaf.append_only);
             let hints = row_hints(&leaf_cols, leaf.append_only);
@@ -1316,8 +1317,33 @@ fn select_col_prefixed(
     }
 }
 
+/// Whether the create writes `col` from the request. A composite range is
+/// written once its bounds resolve: the adapter binds the codec's literal
+/// (issue #1053). The update rebuilds it separately
+/// ([`range_bound_set_clause`]).
 fn is_writable_col(col: &TreeColumn) -> bool {
-    !col.is_workflow_managed && !col.is_composite_range && !col.is_media
+    !col.is_workflow_managed
+        && !col.is_media
+        && (!col.is_composite_range || col.range_bounds.is_some())
+}
+
+/// The update's SET clause for a composite range (issue #1053): the column
+/// is rebuilt from the request bounds, a bound the request leaves out
+/// keeping its stored value. The bound params bind as text, like every
+/// update param.
+fn range_bound_set_clause(col: &TreeColumn) -> Option<(String, [String; 2])> {
+    let b = col.range_bounds.as_ref()?;
+    let c = &col.pg_column_name;
+    let (start, end) = (&b.start.dto_field, &b.end.dto_field);
+    let (range, elem) = (&b.pg_range, &b.element_type);
+    Some((
+        format!(
+            "\"{c}\" = CASE WHEN :{start}::text IS NULL AND :{end}::text IS NULL THEN \"{c}\" \
+             ELSE {range}(COALESCE(:{start}::text::{elem}, lower(\"{c}\")), \
+             COALESCE(:{end}::text::{elem}, upper(\"{c}\")), '[)') END"
+        ),
+        [format!("{start}?"), format!("{end}?")],
+    ))
 }
 fn param_name(col: &TreeColumn) -> String {
     col.field_name.trim_start_matches("r#").to_string()
@@ -1431,7 +1457,12 @@ fn write_update_query(
     let updatable: Vec<&TreeColumn> = tree
         .direct_columns
         .iter()
-        .filter(|c| is_writable_col(c))
+        .filter(|c| is_writable_col(c) && !c.is_composite_range)
+        .collect();
+    let range_updates: Vec<(String, [String; 2])> = tree
+        .direct_columns
+        .iter()
+        .filter_map(range_bound_set_clause)
         .collect();
 
     // Append-only entities (#284) have no UPDATE path — the repository never
@@ -1441,7 +1472,7 @@ fn write_update_query(
         return;
     }
 
-    if updatable.is_empty() {
+    if updatable.is_empty() && range_updates.is_empty() {
         sql.push_str(&format!(
             "--! update_{entity_name} (id)\n\
              --- No-op update for {entity_name}.\n\
@@ -1472,6 +1503,7 @@ fn write_update_query(
                 )
             }
         })
+        .chain(range_updates.iter().map(|(clause, _)| clause.clone()))
         .collect::<Vec<_>>()
         .join(",\n    ");
 
@@ -1480,6 +1512,9 @@ fn write_update_query(
         // Update DTO fields are all Option<T> — mark every param nullable so
         // Option binds compile and NULL keeps existing values via COALESCE.
         params.push(format!("{}?", param_name(c)));
+    }
+    for (_, bound_params) in &range_updates {
+        params.extend(bound_params.iter().cloned());
     }
 
     let mut where_clauses = vec!["\"id\" = :id".to_string()];
@@ -1888,3 +1923,8 @@ mod update_lock_tests;
 #[cfg(test)]
 #[path = "cornucopia_batch_queries_tests.rs"]
 mod batch_queries_tests;
+
+// Issue #1053: composite ranges on the cornucopia plane.
+#[cfg(test)]
+#[path = "cornucopia_composite_range_tests.rs"]
+mod composite_range_tests;

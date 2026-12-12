@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set, DatabaseBackend, Statement,
 };
 use uuid::Uuid;
 
@@ -20,16 +20,18 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
     async fn create(
         &self,
         tx: &DatabaseTransaction,
-        _cmd: CreateEffectiveDateRequest,
+        cmd: CreateEffectiveDateRequest,
     ) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>> {
         let id = Uuid::new_v4();
 
-        // Insert into common.effective_date (direct columns)
-        let model = crate::entity::common_effective_date::ActiveModel {
-            id: Set(id),
-            ..Default::default()
-        };
-        model.insert(tx).await?;
+        // Insert into common.effective_date via raw SQL (range columns need explicit casts)
+        let effective_period_literal = pg_range::write::<chrono::NaiveDate>(cmd.valid_from, cmd.valid_to)?;
+        let stmt = Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO common.effective_date (id, effective_period) VALUES ($1, $2::daterange)",
+            vec![id.into(), sea_orm::Value::String(Some(effective_period_literal))],
+        );
+        tx.execute_raw(stmt).await?;
 
         Ok(id)
     }
@@ -58,6 +60,8 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
 
         Ok(Some(EffectiveDateResponse {
             id: row.id,
+            valid_from: pg_range::start::<chrono::NaiveDate>(row.effective_period.as_deref())?,
+            valid_to: pg_range::end::<chrono::NaiveDate>(row.effective_period.as_deref())?,
             created_at: row.created_at,
             updated_at: row.updated_at,
             ..Default::default()
@@ -69,7 +73,7 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
         &self,
         tx: &DatabaseTransaction,
         id: Uuid,
-        _cmd: UpdateEffectiveDateRequest,
+        cmd: UpdateEffectiveDateRequest,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // Update common.effective_date — only set fields present in the update request
         let model = crate::entity::common_effective_date::ActiveModel {
@@ -80,6 +84,28 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
             Ok(_) => {}
             Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
             Err(e) => return Err(e.into()),
+        }
+
+        // Range columns need explicit casts — build a single UPDATE
+        {
+            let mut set_clauses: Vec<String> = Vec::new();
+            let mut values: Vec<sea_orm::Value> = Vec::new();
+            if cmd.valid_from.is_some() || cmd.valid_to.is_some() {
+                if let (Some(s), Some(e)) = (&cmd.valid_from, &cmd.valid_to) {
+                    pg_range::write::<chrono::NaiveDate>(Some(s.clone()), Some(e.clone()))?;
+                }
+                let n = values.len();
+                set_clauses.push(format!("effective_period = daterange(COALESCE(${}::date, lower(effective_period)), COALESCE(${}::date, upper(effective_period)), '[)')", n + 1, n + 2));
+                values.push(sea_orm::Value::from(cmd.valid_from.clone()));
+                values.push(sea_orm::Value::from(cmd.valid_to.clone()));
+            }
+            if !set_clauses.is_empty() {
+                let id_placeholder = format!("${}", values.len() + 1);
+                let sql = format!("UPDATE common.effective_date SET {} WHERE id = {}", set_clauses.join(", "), id_placeholder);
+                values.push(sea_orm::Value::Uuid(Some(id)));
+                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, &sql, values);
+                tx.execute_raw(stmt).await?;
+            }
         }
 
         Ok(())
@@ -133,6 +159,8 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
             let _ = children;
             results.push(EffectiveDateResponse {
                 id: row.id,
+                valid_from: pg_range::start::<chrono::NaiveDate>(row.effective_period.as_deref())?,
+                valid_to: pg_range::end::<chrono::NaiveDate>(row.effective_period.as_deref())?,
                 created_at: row.created_at,
                 updated_at: row.updated_at,
                 ..Default::default()
@@ -140,5 +168,208 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
         }
 
         Ok((results, total))
+    }
+}
+
+/// Two-way codec between a composite range's modeled start/end fields and
+/// its stored PostgreSQL range (issue #1053). The range is half-open,
+/// `[start, end)`; a `None` bound is unbounded on that side. Generated by
+/// codegraph — do not edit.
+#[allow(dead_code)]
+mod pg_range {
+    /// A range value that cannot be written or read.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RangeError(pub String);
+
+    impl std::fmt::Display for RangeError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "invalid range: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for RangeError {}
+
+    /// One bound type a PostgreSQL range can carry.
+    pub trait RangeBound: Sized + Clone + PartialOrd {
+        /// The bound as range-literal text (before quoting).
+        fn fmt_bound(&self) -> String;
+        /// Parse one bound of a range literal (after unquoting).
+        fn parse_bound(text: &str) -> Result<Self, RangeError>;
+        /// The next value of a discrete type (`date`, `int4`, `int8`), so an
+        /// inclusive bound normalizes to the half-open form. `None` for a
+        /// continuous type.
+        fn successor(&self) -> Option<Self> {
+            None
+        }
+    }
+
+    /// A half-open range `[start, end)`.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct PgRange<T> {
+        pub start: Option<T>,
+        pub end: Option<T>,
+    }
+
+    impl<T: RangeBound> PgRange<T> {
+        /// The range of two modeled bounds; an end not after the start is
+        /// refused (it would store an empty range and lose both bounds).
+        pub fn from_bounds(start: Option<T>, end: Option<T>) -> Result<Self, RangeError> {
+            if let (Some(s), Some(e)) = (&start, &end) {
+                if e <= s {
+                    return Err(RangeError(format!(
+                        "the end ({}) must be after the start ({})",
+                        e.fmt_bound(),
+                        s.fmt_bound()
+                    )));
+                }
+            }
+            Ok(Self { start, end })
+        }
+
+        /// The modeled bounds of this range.
+        pub fn into_bounds(self) -> (Option<T>, Option<T>) {
+            (self.start, self.end)
+        }
+
+        /// The PostgreSQL range literal, e.g. `[2026-01-01,2026-07-01)`.
+        pub fn to_pg_literal(&self) -> String {
+            let side = |b: &Option<T>| b.as_ref().map(|v| quote(&v.fmt_bound())).unwrap_or_default();
+            format!("[{},{})", side(&self.start), side(&self.end))
+        }
+
+        /// Parse PostgreSQL's text form of a range: `[a,b)`, any bracket
+        /// combination, unbounded sides, quoted bounds, and `empty` (no
+        /// bounds). An inclusive upper (or exclusive lower) bound of a
+        /// discrete type normalizes to the half-open form.
+        pub fn from_pg_literal(text: &str) -> Result<Self, RangeError> {
+            let text = text.trim();
+            if text.eq_ignore_ascii_case("empty") {
+                return Ok(Self { start: None, end: None });
+            }
+            let bad = || RangeError(format!("`{text}` is not a range literal"));
+            let mut chars = text.chars();
+            let open = chars.next().ok_or_else(bad)?;
+            let close = chars.next_back().ok_or_else(bad)?;
+            if !matches!(open, '[' | '(') || !matches!(close, ']' | ')') {
+                return Err(bad());
+            }
+            let (lower, upper) = split_bounds(chars.as_str()).ok_or_else(bad)?;
+            let start = match lower {
+                None => None,
+                Some(raw) => {
+                    let v = T::parse_bound(&raw)?;
+                    if open == '(' {
+                        Some(v.successor().ok_or_else(|| {
+                            RangeError(format!(
+                                "`{text}` has an exclusive lower bound, which `[start, end)` cannot carry"
+                            ))
+                        })?)
+                    } else {
+                        Some(v)
+                    }
+                }
+            };
+            let end = match upper {
+                None => None,
+                Some(raw) => {
+                    let v = T::parse_bound(&raw)?;
+                    if close == ']' {
+                        Some(v.successor().ok_or_else(|| {
+                            RangeError(format!(
+                                "`{text}` has an inclusive upper bound, which `[start, end)` cannot carry"
+                            ))
+                        })?)
+                    } else {
+                        Some(v)
+                    }
+                }
+            };
+            Ok(Self { start, end })
+        }
+    }
+
+    /// The literal to store for two modeled bounds.
+    pub fn write<T: RangeBound>(start: Option<T>, end: Option<T>) -> Result<String, RangeError> {
+        Ok(PgRange::from_bounds(start, end)?.to_pg_literal())
+    }
+
+    /// The start bound of a stored range (`None` when the column is NULL).
+    pub fn start<T: RangeBound>(literal: Option<&str>) -> Result<Option<T>, RangeError> {
+        match literal {
+            Some(l) => Ok(PgRange::<T>::from_pg_literal(l)?.start),
+            None => Ok(None),
+        }
+    }
+
+    /// The end bound of a stored range (`None` when the column is NULL).
+    pub fn end<T: RangeBound>(literal: Option<&str>) -> Result<Option<T>, RangeError> {
+        match literal {
+            Some(l) => Ok(PgRange::<T>::from_pg_literal(l)?.end),
+            None => Ok(None),
+        }
+    }
+
+    fn quote(raw: &str) -> String {
+        let special = |c: char| matches!(c, ' ' | ',' | '(' | ')' | '[' | ']' | '"' | '\\');
+        if !raw.is_empty() && !raw.chars().any(special) {
+            return raw.to_string();
+        }
+        let mut out = String::with_capacity(raw.len() + 2);
+        out.push('"');
+        for c in raw.chars() {
+            if c == '"' || c == '\\' {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push('"');
+        out
+    }
+
+    /// The two bounds inside a range literal's brackets (`None` =
+    /// unbounded), honouring quotes and escapes.
+    fn split_bounds(inner: &str) -> Option<(Option<String>, Option<String>)> {
+        let mut parts: Vec<(String, bool)> = vec![(String::new(), false)];
+        let mut chars = inner.chars().peekable();
+        let mut in_quotes = false;
+        while let Some(c) = chars.next() {
+            let last = parts.len() - 1;
+            match c {
+                '\\' => {
+                    let escaped = chars.next()?;
+                    parts[last].0.push(escaped);
+                }
+                '"' if in_quotes && chars.peek() == Some(&'"') => {
+                    chars.next();
+                    parts[last].0.push('"');
+                }
+                '"' => {
+                    in_quotes = !in_quotes;
+                    parts[last].1 = true;
+                }
+                ',' if !in_quotes => parts.push((String::new(), false)),
+                _ => parts[last].0.push(c),
+            }
+        }
+        if in_quotes || parts.len() != 2 {
+            return None;
+        }
+        let mut sides = parts
+            .into_iter()
+            .map(|(text, quoted)| (quoted || !text.is_empty()).then_some(text));
+        Some((sides.next()?, sides.next()?))
+    }
+
+    impl RangeBound for chrono::NaiveDate {
+        fn fmt_bound(&self) -> String {
+            self.format("%Y-%m-%d").to_string()
+        }
+        fn parse_bound(text: &str) -> Result<Self, RangeError> {
+            chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .map_err(|e| RangeError(format!("`{text}` is not a date: {e}")))
+        }
+        fn successor(&self) -> Option<Self> {
+            self.succ_opt()
+        }
     }
 }

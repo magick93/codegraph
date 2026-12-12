@@ -93,6 +93,40 @@ idempotent). An entry naming a schema or field the graph lacks prints
 Gate: `cargo test -p codegraph --test mox_composite_range_tests` + the
 `driver::ingestion::models` unit tests.
 
+**The collapse is storage only (issues #1051–#1053)**: the request/response
+DTOs, the hurl contract, the UI and the gRPC messages keep the two modeled
+fields (`valid_from: NaiveDate`, `valid_to: Option<NaiveDate>`); only the
+repository converts them to and from the range column. One resolver,
+`codegraph_generate::composite_range::range_bounds` (column, range type,
+element type, bound Rust type, the start/end DTO fields), feeds every plane,
+and a range type outside the built-ins (or a missing start/end feature)
+answers `None` with a WARN — the planes then keep the column unexposed, never
+a DTO field nothing stores. The conversion is a two-way trait pair generated
+into each repository file that needs it (`mod pg_range`,
+`composite_range/codec.rs`): `RangeBound` (one impl per bound kind — date,
+timestamp, timestamptz, int4, int8, numeric, text) and `PgRange<T>` with
+`from_bounds`/`into_bounds` and `to_pg_literal`/`from_pg_literal`
+(half-open `[start, end)`, unbounded sides, `empty`, quoted bounds; an
+inclusive bound of a discrete type normalizes, of a continuous type is
+refused; an end not after the start is refused). Writes: the create binds
+the codec literal (`$n::daterange` on SeaORM, `:col::text::daterange` on
+cornucopia); the update rebuilds the column in SQL —
+`daterange(COALESCE($a::date, lower(col)), COALESCE($b::date, upper(col)), '[)')`
+— so a bound the request leaves out keeps its stored value. Reads split the
+text literal (`pg_range::start/end`); a required bound over a NULL column
+(a row from before #1053, when nothing stored the range) reads as the type's
+default. `?sort=` on a bound orders by `lower(..)`/`upper(..)` of the column
+(SeaORM; the cornucopia list ignores sort, as before). Includes of a ranged
+target split its range too (both providers). **Recorded**: an invalid range
+(end before start) answers 500 with the codec's message, not 422 (the error
+plane has no marker for it); a VO child table's composite range keeps its
+opaque `String` DTO field; the update cannot clear an optional end bound
+(update DTO fields are single `Option`s). Gates: `--test
+composite_range_codec_tests` (the codec EXECUTED: 11 KATs in a scratch
+crate), `--test repository_compile_tests composite_range` (#551 pin: create,
+update, reads and an include compile), `--test mox_composite_range_tests`,
+and the `composite_range` unit tests (cornucopia SQL + adapter, sort).
+
 **Identity mapping (the `id` modifier, issues #522 + #821)**: counted per
 class over its bridged (stored) feature set. Exactly **one** `id` feature ⇒
 the feature keeps its OWN column with its declared datatype forced to
