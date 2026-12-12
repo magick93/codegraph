@@ -21,17 +21,7 @@ pub struct Create{{ entity_name }}Request {
 {%- if not field.is_entity_ref %}
 {%- if field.is_required %}
 {%- if has_validate %}
-{%- if field.min_length or field.max_length %}
-    #[garde(length({% if field.min_length %}min = {{ field.min_length }}{% endif %}{% if field.min_length and field.max_length %}, {% endif %}{% if field.max_length %}max = {{ field.max_length }}{% endif %}))]
-{%- elif field.pattern %}
-    #[garde(pattern(r"{{ field.pattern }}"))]
-{%- elif field.minimum or field.maximum %}
-    #[garde(range({% if field.minimum %}min = {{ field.minimum }}{% endif %}{% if field.minimum and field.maximum %}, {% endif %}{% if field.maximum %}max = {{ field.maximum }}{% endif %}))]
-{%- elif field.format == "email" %}
-    #[garde(email)]
-{%- else %}
-    #[garde(skip)]
-{%- endif %}
+    {{ field | garde_attr(optional=false) }}
 {%- endif %}
 {%- if field.is_array %}
     pub {{ field.name }}: {% if field.collection == "set" %}std::collections::BTreeSet{% else %}Vec{% endif %}<{{ field.rust_type }}>,
@@ -40,11 +30,7 @@ pub struct Create{{ entity_name }}Request {
 {%- endif %}
 {%- else %}
 {%- if has_validate %}
-{%- if field.min_length or field.max_length %}
-    #[garde(inner(length({% if field.min_length %}min = {{ field.min_length }}{% endif %}{% if field.min_length and field.max_length %}, {% endif %}{% if field.max_length %}max = {{ field.max_length }}{% endif %})))]
-{%- else %}
-    #[garde(skip)]
-{%- endif %}
+    {{ field | garde_attr(optional=true) }}
 {%- endif %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
 {%- if field.is_array %}
@@ -86,13 +72,13 @@ pub struct Create{{ entity_name }}Request {
 {%- if child.is_media %}{% continue %}{%- endif %}
 {%- if child.is_array %}
 {%- if has_validate %}
-    #[garde(skip)]
+    #[garde(dive)]
 {%- endif %}
     #[serde(default)]
     pub {{ child.field_name }}: {% if child.is_set %}std::collections::BTreeSet{% else %}Vec{% endif %}<Create{{ child.struct_name }}Request>,
 {%- else %}
 {%- if has_validate %}
-    #[garde(skip)]
+    #[garde(dive)]
 {%- endif %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub {{ child.field_name }}: Option<Create{{ child.struct_name }}Request>,
@@ -110,12 +96,12 @@ pub struct Create{{ child.struct_name }}Request {
 {%- if field.name != "id" %}
 {%- if field.is_required %}
 {%- if has_validate %}
-    #[garde(skip)]
+    {{ field | garde_attr(optional=false) }}
 {%- endif %}
     pub {{ field.name }}: {{ field.rust_type }},
 {%- else %}
 {%- if has_validate %}
-    #[garde(skip)]
+    {{ field | garde_attr(optional=true) }}
 {%- endif %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub {{ field.name }}: Option<{{ field.rust_type }}>,
@@ -125,13 +111,13 @@ pub struct Create{{ child.struct_name }}Request {
 {%- for nested in child.child_dtos %}
 {%- if nested.is_array %}
 {%- if has_validate %}
-    #[garde(skip)]
+    #[garde(dive)]
 {%- endif %}
     #[serde(default)]
     pub {{ nested.field_name }}: Vec<Create{{ nested.struct_name }}Request>,
 {%- else %}
 {%- if has_validate %}
-    #[garde(skip)]
+    #[garde(dive)]
 {%- endif %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub {{ nested.field_name }}: Option<Create{{ nested.struct_name }}Request>,

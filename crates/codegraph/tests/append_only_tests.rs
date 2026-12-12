@@ -62,6 +62,7 @@ fn column(name: &str) -> ColumnInfo {
         fk_target: None,
         check_values: vec![],
         distinct: false,
+        constraints: Default::default(),
     }
 }
 

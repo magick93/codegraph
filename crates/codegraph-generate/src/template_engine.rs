@@ -32,6 +32,7 @@ pub fn register_filters(tera: &mut Tera) {
     tera.register_filter("quote_pg", quote_pg_filter);
     tera.register_filter("js_template_literal", js_template_literal_filter);
     tera.register_filter("rust_doc", rust_doc_filter);
+    tera.register_filter("garde_attr", garde_attr_filter);
 }
 
 /// Initialize the Tera template engine with embedded templates.
@@ -335,6 +336,26 @@ fn rust_doc_filter(
     let first = first.strip_suffix('\r').unwrap_or(first);
     let rest = crate::code_writer::doc_comment_lines(prefix, &lines.collect::<Vec<_>>().join("\n"));
     Ok(tera::Value::from(format!("{first}\n{rest}")))
+}
+
+/// `{{ field | garde_attr(optional=true) }}`: the request-DTO field's
+/// `#[garde(...)]` attribute carrying every declared constraint (issue
+/// #1044, `validation::garde`). `optional` says the field renders as
+/// `Option<..>`. A pattern the generated service could not compile fails the
+/// render, naming the field.
+fn garde_attr_filter(
+    value: &tera::Value,
+    kwargs: tera::Kwargs,
+    _state: &tera::State,
+) -> tera::TeraResult<tera::Value> {
+    let optional: bool = kwargs.get("optional")?.unwrap_or(false);
+    let json = serde_json::to_value(value)
+        .map_err(|e| tera::Error::message(format!("garde_attr: {e}")))?;
+    let field: crate::validation::garde::GardeField = serde_json::from_value(json)
+        .map_err(|e| tera::Error::message(format!("garde_attr: {e}")))?;
+    crate::validation::garde::garde_attribute(&field, optional)
+        .map(tera::Value::from)
+        .map_err(tera::Error::message)
 }
 
 #[cfg(test)]

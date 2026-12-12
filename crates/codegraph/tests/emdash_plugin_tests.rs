@@ -68,6 +68,7 @@ fn prop(
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "direct_column".to_string(),
         ref_target: ref_target.map(|s| s.to_string()),
         classification: None,

@@ -708,6 +708,7 @@ fn push_codelist_array_child(
         fk_target: col.fk_target.clone(),
         check_values: col.check_values.clone(),
         distinct: false,
+        constraints: Default::default(),
     };
 
     children.push(CompositionNode {
@@ -809,6 +810,7 @@ impl GrafeoEngine {
                 fk_target,
                 check_values,
                 distinct: prop.is_array && prop.collection.is_distinct(),
+                constraints: codegraph_core::types::ValueConstraints::of(prop),
             };
 
             // ValueObject properties → recurse into child nodes instead of
@@ -1162,6 +1164,7 @@ impl GrafeoEngine {
                 }),
                 check_values: vec![],
                 distinct: false,
+                constraints: Default::default(),
             };
 
             children.push(CompositionNode {

@@ -194,6 +194,13 @@ pub trait SqlDialect: fmt::Debug + Send + Sync {
         true
     }
 
+    /// Whether the dialect enforces declared value bounds as CHECK
+    /// constraints (issue #1044): `char_length(..)` length bounds, numeric
+    /// ranges, and `~` regex patterns.
+    fn has_value_checks(&self) -> bool {
+        true
+    }
+
     // ── Identifier handling ──────────────────────────────────────────────
 
     /// Maximum identifier length in bytes.
@@ -380,6 +387,12 @@ impl SqlDialect for SqliteDialect {
     }
 
     // ── Feature flags ────────────────────────────────────────────────────
+
+    /// SQLite has no `~` operator, so declared value bounds are left to the
+    /// request DTO.
+    fn has_value_checks(&self) -> bool {
+        false
+    }
 
     fn has_schemas(&self) -> bool {
         false

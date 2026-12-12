@@ -243,6 +243,17 @@ impl GrafeoEngine {
             })?;
             params.insert("logical_type".into(), grafeo::Value::String(json.into()));
         }
+        // Issue #1043: declared `.mox` sample values ride as a JSON array,
+        // written only when present.
+        if !prop.examples.is_empty() {
+            let json = serde_json::to_string(&prop.examples).map_err(|e| {
+                GraphError::Ingest(format!(
+                    "property {}.{}: examples do not serialise: {e}",
+                    schema_title, prop.name
+                ))
+            })?;
+            params.insert("examples".into(), grafeo::Value::String(json.into()));
+        }
         // Issue #482: direct node create (zero GQL). The denormalized
         // `_schema_title`/`_schema_id` ride the same property map the GQL
         // INSERT bound.

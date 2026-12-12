@@ -25,6 +25,7 @@ fn base_property() -> PropertyNode {
         max_length: None,
         minimum: None,
         maximum: None,
+        examples: vec![],
         render_strategy: "codelist".into(),
         ref_target: Some("GenderType".into()),
         classification: None,

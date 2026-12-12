@@ -109,6 +109,7 @@ async fn test_ddl_generator_defaults_workflow_status_column_to_initial_state() {
                 }),
                 check_values: vec![],
                 distinct: false,
+                constraints: Default::default(),
             }];
             tree
         })
@@ -198,6 +199,7 @@ async fn generate_policy_driven_ddl_with_soft_delete() {
                 max_length: None,
                 minimum: None,
                 maximum: None,
+                examples: vec![],
                 render_strategy: "direct_column".to_string(),
                 ref_target: None,
                 classification: Some("primitive_wrapper".to_string()),

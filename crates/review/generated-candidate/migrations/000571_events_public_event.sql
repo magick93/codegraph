@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS events.public_event (
 
 
 
+    CONSTRAINT chk_public_event_capacity_range CHECK (capacity >= 0),
+
+
 
     deleted_at TIMESTAMPTZ NULL,
     deleted_by UUID NULL,
@@ -73,6 +76,8 @@ CREATE TABLE IF NOT EXISTS events.public_event_eventbasetype (
 
     title TEXT NOT NULL,
 
+
+    CONSTRAINT chk_public_event_eventbasetype_capacity_range CHECK (capacity >= 0),
 
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
