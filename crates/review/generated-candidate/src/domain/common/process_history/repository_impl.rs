@@ -80,7 +80,7 @@ impl ProcessHistoryRepository<sea_orm::DatabaseTransaction> for ProcessHistoryRe
             id: Set(id),
             ..Default::default()
         };
-        if let Some(v) = cmd.action_date { model.action_date = Set(Some(v)); }
+        if let Some(v) = cmd.action_date { model.action_date = Set(v); }
         if let Some(v) = cmd.descriptions { model.descriptions = Set(Some(v)); }
         match model.update(tx).await {
             Ok(_) => {}

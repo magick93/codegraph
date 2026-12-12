@@ -92,13 +92,15 @@ impl EffectiveDateRepository<sea_orm::DatabaseTransaction> for EffectiveDateRepo
             let mut set_clauses: Vec<String> = Vec::new();
             let mut values: Vec<sea_orm::Value> = Vec::new();
             if cmd.valid_from.is_some() || cmd.valid_to.is_some() {
-                if let (Some(s), Some(e)) = (&cmd.valid_from, &cmd.valid_to) {
+                if let (Some(Some(s)), Some(Some(e))) = (&cmd.valid_from, &cmd.valid_to) {
                     pg_range::write::<chrono::NaiveDate>(Some(s.clone()), Some(e.clone()))?;
                 }
                 let n = values.len();
-                set_clauses.push(format!("effective_period = daterange(COALESCE(${}::date, lower(effective_period)), COALESCE(${}::date, upper(effective_period)), '[)')", n + 1, n + 2));
-                values.push(sea_orm::Value::from(cmd.valid_from.clone()));
-                values.push(sea_orm::Value::from(cmd.valid_to.clone()));
+                set_clauses.push(format!("effective_period = daterange(CASE WHEN ${}::boolean THEN ${}::date ELSE lower(effective_period) END, CASE WHEN ${}::boolean THEN ${}::date ELSE upper(effective_period) END, '[)')", n + 1, n + 2, n + 3, n + 4));
+                values.push(sea_orm::Value::from(cmd.valid_from.is_some()));
+                values.push(sea_orm::Value::from(cmd.valid_from.clone().flatten()));
+                values.push(sea_orm::Value::from(cmd.valid_to.is_some()));
+                values.push(sea_orm::Value::from(cmd.valid_to.clone().flatten()));
             }
             if !set_clauses.is_empty() {
                 let id_placeholder = format!("${}", values.len() + 1);

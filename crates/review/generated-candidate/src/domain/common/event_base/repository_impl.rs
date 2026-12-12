@@ -86,9 +86,9 @@ impl EventBaseRepository<sea_orm::DatabaseTransaction> for EventBaseRepositoryIm
             id: Set(id),
             ..Default::default()
         };
-        if let Some(v) = cmd.capacity { model.capacity = Set(Some(v)); }
+        if let Some(v) = cmd.capacity { model.capacity = Set(v); }
         if let Some(v) = cmd.title { model.title = Set(v); }
-        if let Some(v) = cmd.birth_date { model.birth_date = Set(Some(v)); }
+        if let Some(v) = cmd.birth_date { model.birth_date = Set(v); }
         if let Some(v) = cmd.family_name { model.family_name = Set(v); }
         if let Some(v) = cmd.given_name { model.given_name = Set(v); }
         match model.update(tx).await {

@@ -85,9 +85,9 @@ impl ApplicationRepository<sea_orm::DatabaseTransaction> for ApplicationReposito
             ..Default::default()
         };
         if let Some(v) = cmd.application_id { model.application_id = Set(v); }
-        if let Some(v) = cmd.applied_date { model.applied_date = Set(Some(v)); }
-        if let Some(v) = cmd.candidate_id { model.candidate_id = Set(Some(v)); }
-        if let Some(v) = cmd.status { model.status = Set(Some(v.to_string())); }
+        if let Some(v) = cmd.applied_date { model.applied_date = Set(v); }
+        if let Some(v) = cmd.candidate_id { model.candidate_id = Set(v); }
+        if let Some(v) = cmd.status { model.status = Set(v.map(|v| v.to_string())); }
         match model.update(tx).await {
             Ok(_) => {}
             Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }

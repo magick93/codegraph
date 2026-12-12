@@ -80,8 +80,8 @@ impl AmountRepository<sea_orm::DatabaseTransaction> for AmountRepositoryImpl {
             id: Set(id),
             ..Default::default()
         };
-        if let Some(v) = cmd.currency { model.currency = Set(Some(v.to_string())); }
-        if let Some(v) = cmd.value { model.value = Set(Some(v)); }
+        if let Some(v) = cmd.currency { model.currency = Set(v.map(|v| v.to_string())); }
+        if let Some(v) = cmd.value { model.value = Set(v); }
         match model.update(tx).await {
             Ok(_) => {}
             Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }

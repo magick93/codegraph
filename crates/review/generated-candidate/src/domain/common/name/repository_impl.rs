@@ -82,9 +82,9 @@ impl NameRepository<sea_orm::DatabaseTransaction> for NameRepositoryImpl {
             id: Set(id),
             ..Default::default()
         };
-        if let Some(v) = cmd.family_name { model.family_name = Set(Some(v)); }
-        if let Some(v) = cmd.formatted_name { model.formatted_name = Set(Some(v)); }
-        if let Some(v) = cmd.given_name { model.given_name = Set(Some(v)); }
+        if let Some(v) = cmd.family_name { model.family_name = Set(v); }
+        if let Some(v) = cmd.formatted_name { model.formatted_name = Set(v); }
+        if let Some(v) = cmd.given_name { model.given_name = Set(v); }
         match model.update(tx).await {
             Ok(_) => {}
             Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }

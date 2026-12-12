@@ -82,7 +82,7 @@ impl PersonBaseRepository<sea_orm::DatabaseTransaction> for PersonBaseRepository
             id: Set(id),
             ..Default::default()
         };
-        if let Some(v) = cmd.birth_date { model.birth_date = Set(Some(v)); }
+        if let Some(v) = cmd.birth_date { model.birth_date = Set(v); }
         if let Some(v) = cmd.family_name { model.family_name = Set(v); }
         if let Some(v) = cmd.given_name { model.given_name = Set(v); }
         match model.update(tx).await {

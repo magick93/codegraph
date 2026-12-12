@@ -84,7 +84,7 @@ impl PositionScheduleTypeCodeListRepository<sea_orm::DatabaseTransaction> for Po
         };
         if let Some(v) = cmd.code { model.code = Set(v); }
         if let Some(v) = cmd.display_name { model.display_name = Set(v); }
-        if let Some(v) = cmd.sort_order { model.sort_order = Set(Some(v)); }
+        if let Some(v) = cmd.sort_order { model.sort_order = Set(v); }
         match model.update(tx).await {
             Ok(_) => {}
             Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }
