@@ -46,6 +46,8 @@ Common flags: `--template-dir` (repeatable; shadows built-in templates), `--prof
 
 Adding hand-written endpoints (and CLI commands for them) without editing generated code: see [docs/custom-endpoints.md](docs/custom-endpoints.md).
 
+How `.mox` primitives and datatypes become Postgres columns and Rust fields (the `format` hint, primitive `wraps`, the TEXT fallback, and why `rust "…"` target bindings and interfaces are ignored): see [docs/mox-types.md](docs/mox-types.md).
+
 ## The generated app's CLI
 
 With `cli_scaffold` in the profile, every generated app ships a `cli/` crate whose binary is named after the app. It signs in like `gh` or `wrangler`:
