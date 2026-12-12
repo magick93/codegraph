@@ -1193,8 +1193,8 @@ async fn update_body_mapping_wraps_required_members_and_passes_optionals() {
         plan.construct
     );
     assert!(
-        plan.construct.contains("subtitle: payload.subtitle,"),
-        "an optional member IS the Option update slot: {}",
+        plan.construct.contains("subtitle: payload.subtitle.map(Some),"),
+        "an optional member fills the clearable update slot (issue #1056): absent keeps: {}",
         plan.construct
     );
     assert!(
