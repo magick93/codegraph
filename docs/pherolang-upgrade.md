@@ -1,4 +1,4 @@
-> **Current pin (2026-12-12).** `phero-*` @ `cc37c36` (the `example`
+> **Current pin (2026-12-12).** `phero-*` @ `62545ce` (pherolang#519, the `example`
 > constraint keyword, on top of pherolang#517, whose `.ddd` persistence
 > `lifecycle` block codegraph refuses by name for now). See AGENTS.md
 > "Dependency policy".
