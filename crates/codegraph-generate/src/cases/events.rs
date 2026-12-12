@@ -1505,6 +1505,7 @@ mod tests {
             type_expr: None,
             logical_type,
             stores_key: false,
+            open_end: false,
             is_array,
             min_items: None,
             max_items: None,

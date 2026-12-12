@@ -85,6 +85,7 @@ fn string_prop(name: &str, required: bool) -> PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,
@@ -122,6 +123,7 @@ fn required_array_ref_prop(name: &str, target: &str) -> PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("", target),
         stores_key: false,
+        open_end: false,
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,
@@ -158,6 +160,7 @@ fn optional_scalar_ref_prop(name: &str, target: &str) -> PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
         stores_key: false,
+        open_end: false,
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,
@@ -194,6 +197,7 @@ fn vo_array_prop(name: &str, target: &str) -> PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("", target),
         stores_key: false,
+        open_end: false,
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,
@@ -720,6 +724,10 @@ async fn rendered_dto(
     source
         .replace("use utoipa::ToSchema;\n", "")
         .replace(", ToSchema", "")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("#[schema("))
+        .map(|line| format!("{line}\n"))
+        .collect()
 }
 
 /// Build a scratch crate whose lib embeds `(module_name, dto_source)` pairs
@@ -729,6 +737,12 @@ async fn rendered_dto(
 fn run_serde_kat(modules: &[(&str, &str)], test_source: &str) {
     let scratch = TempDir::new().unwrap();
     let mut kat = String::from("//! DTO serde-behavior KAT (issue #554).\n");
+    // The domain-types crate's merge-patch helper (issue #1056), which a
+    // clearable update field deserializes through.
+    kat.push_str(&format!(
+        "\npub mod patch {{\n{}\n}}\n",
+        crate::domain_types::scaffold::PATCH_FILE.replace("//!", "//")
+    ));
     for (module, source) in modules {
         kat.push_str(&format!("\npub mod {module} {{\n{source}\n}}\n"));
     }
@@ -900,6 +914,56 @@ async fn junction_create_accepts_the_scalar_id_spelling_via_serde_alias() {
         ],
         kat,
     );
+}
+
+/// Issue #1056: an optional update field is a merge patch — an absent key
+/// keeps (`None`), `null` clears (`Some(None)`), a value sets
+/// (`Some(Some(v))`) — and it serializes back as the same patch.
+#[tokio::test]
+async fn optional_update_field_is_a_merge_patch() {
+    let db = db_with_filing_model().await;
+    let nest = |create: String, update: String| {
+        format!("pub mod dto_create {{\n{create}\n}}\npub mod dto_update {{\n{update}\n}}")
+    };
+    let update = rendered_update_dto(&db, "FilingType", &ProjectConfig::default()).await;
+    assert!(
+        update.contains("pub worker_id: Option<Option<uuid::Uuid>>"),
+        "an optional scalar FK must be clearable: {update}"
+    );
+    assert!(
+        update.contains("pub title: Option<String>,"),
+        "a required field keeps the single option: {update}"
+    );
+    let filing = nest(
+        rendered_create_dto(&db, "FilingType", &ProjectConfig::default()).await,
+        update,
+    );
+    let kat = r##"
+    #[test]
+    fn absent_null_and_value_are_three_states() {
+        let keep: filing::dto_update::UpdateFilingRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(keep.worker_id, None);
+        let clear: filing::dto_update::UpdateFilingRequest =
+            serde_json::from_str(r#"{"worker_id":null}"#).unwrap();
+        assert_eq!(clear.worker_id, Some(None));
+        let set: filing::dto_update::UpdateFilingRequest =
+            serde_json::from_str(&format!(r#"{{"worker_id":"{ID}"}}"#)).unwrap();
+        assert_eq!(set.worker_id, Some(Some(ID.parse().unwrap())));
+        // A required field still reads `null` as "keep".
+        let title: filing::dto_update::UpdateFilingRequest =
+            serde_json::from_str(r#"{"title":null}"#).unwrap();
+        assert_eq!(title.title, None);
+    }
+
+    #[test]
+    fn the_patch_serializes_back_unchanged() {
+        for body in ["{}", r#"{"worker_id":null}"#] {
+            let dto: filing::dto_update::UpdateFilingRequest = serde_json::from_str(body).unwrap();
+            assert_eq!(serde_json::to_string(&dto).unwrap(), body);
+        }
+    }
+"##;
+    run_serde_kat(&[("filing", &filing)], kat);
 }
 
 /// The #554 TDD mandate: for EVERY entity, each entity-ref field the create

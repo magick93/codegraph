@@ -136,9 +136,19 @@ the column unexposed, never a DTO field nothing stores.
 - `?sort=` on a bound orders by `lower(..)`/`upper(..)` of the column
   (SeaORM; the cornucopia list ignores sort, as before). Includes of a ranged
   target split its range (both providers).
-- **Recorded**: the update cannot clear an optional end bound (update DTO
-  fields are single `Option`s, #1056). `[range_wrappers] open_end` is dropped
-  at ingest and `CompositeRange.open_end` is unread (#1055).
+- **Clearing an optional bound (issue #1056)**: an optional end (or start) is
+  a clearable update field (see "Update DTOs are merge patches" below):
+  `{"valid_to": null}` opens that side of the range. SeaORM binds a present
+  flag (`CASE WHEN $p::boolean THEN $v ELSE upper(col) END`), cornucopia a
+  `_clear` flag (`COALESCE(:v, CASE WHEN :v_clear THEN NULL ELSE upper(col)
+  END)`).
+- **Range-wrapper open ends (issue #1055)**: `[range_wrappers.X] open_end =
+  true` rides `PropertyNode.open_end` (set at JSON ingest from the
+  classification, a Grafeo prop written only when true) to the form's
+  `openEnd={true}`. `CompositeRange.open_end` is gone: a composite range takes
+  its open end from the end feature's optionality. `GRAPH_FORMAT_VERSION`
+  33 → 34. Gates: `--test range_wrapper_open_end_tests` + the Grafeo
+  `property_open_end_round_trips` pin.
 - Gates: `--test composite_range_codec_tests` (the shared file EXECUTED: 12
   KATs incl. the 422 marker), `--test repository_compile_tests
   composite_range` (#551 pin: root + child create/update/reads + an include
@@ -146,6 +156,46 @@ the column unexposed, never a DTO field nothing stores.
   `--test error_mapping_runtime_tests` (the class-22 and marker legs, live
   Postgres under `--ignored`), and the `composite_range` unit tests (cornucopia
   SQL + adapter, sort).
+
+**Update DTOs are merge patches (issue #1056, BREAKING)**: an optional,
+single-valued update field is `Option<Option<T>>` — an absent key keeps the
+stored value, `null` clears it (`Some(None)`), a value sets it
+(`Some(Some(v))`). Before, a single `Option<T>` read `null` as "keep", so an
+optional value could never be cleared.
+
+- **One derivation**: `ddd::dto::clearable_update_fields` (non-array, not
+  required, not `id`, not immutable — which covers workflow-managed and
+  derived fields). The update DTO template and `EntityTree.clearable_fields`
+  (keyed by the DTO field name) both read it; `EntityTree::is_clearable` is the
+  repository-side test. Arrays keep `Option<Vec<T>>` (an empty list already
+  clears), required fields keep `Option<T>`.
+- **Serde**: `#[serde(default, skip_serializing_if = "Option::is_none",
+  deserialize_with = "crate::patch::some")]` + `#[schema(value_type =
+  Option<T>)]`. `crate::patch::some` lives in the domain-types crate's
+  `src/patch.rs` (`domain_types::scaffold::PATCH_FILE`), emitted and declared
+  only when some update DTO carries a clearable field. The DTO serializes back
+  as the same patch, so the invariant candidate (`to_value(&body)`) clears too.
+- **Writers**: SeaORM `Set(v.map(..))` (the per-kind conversion inside the
+  option; a structured wrapper `and_then`); a clearable range-cast column
+  stores `NULL`. Cornucopia: `"c" = COALESCE(:c::text::cast, CASE WHEN
+  :c_clear::boolean THEN NULL ELSE "c" END)` — the value then its flag in the
+  params, which is also the adapter's bind order
+  (`&cmd.c.as_ref().and_then(|v| v.as_ref())…`, `&matches!(cmd.c,
+  Some(None))`). `boundary_map` wraps a clearable field as `Some(Some(x))` /
+  `x.map(Some)`. The machine guard needs no change (a `null` that differs from
+  the current state is refused).
+- **Consumer migration**: hand-written code constructing
+  `Update{Entity}Request` spells a clearable field `Some(Some(v))`; a
+  hand-written impl or stub of a cornucopia `update_{e}` query takes the extra
+  `bool` per clearable field. API clients sending `null` for an optional field
+  now clear it.
+- Gates: `cargo test -p codegraph-generate --lib -- refers_junction` (the
+  serde KAT `optional_update_field_is_a_merge_patch`, compiled in a scratch
+  crate) + `composite_range` (cornucopia SQL + bind-order KATs), `--test
+  clearable_update_tests` (emission pin; `-- --ignored` runs the emitted
+  cornucopia update and SeaORM range clause on Postgres: absent keeps, `null`
+  clears and opens `[2026-01-01,)`), `--test repository_compile_tests` and
+  `worker_wasm_compile_tests -- --ignored` (the #551 pins).
 
 **Identity mapping (the `id` modifier, issues #522 + #821)**: counted per
 class over its bridged (stored) feature set. Exactly **one** `id` feature ⇒
@@ -8211,8 +8261,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `32` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v32.md`.
+  `34` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v34.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8226,7 +8276,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 33` while the constant is 32), NOT derived from
+  (`formatVersion 35` while the constant is 34), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -8283,7 +8333,11 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   target spellings (issue #1010 M3d),
   31→32 `:CodeList` drops the unused `check_expression`, and an evt
   payload field's datatype lowering stores the neutral `logical_type`
-  instead of a Rust spelling (issue #1010 M3e) —
+  instead of a Rust spelling (issue #1010 M3e),
+  32→33 `:Property` gains `examples` (the `.mox` `example` values,
+  issue #1043),
+  33→34 `:Property` gains `open_end` and `:CompositeRange` drops it
+  (range-wrapper open ends, issue #1055) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`

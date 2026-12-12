@@ -265,18 +265,18 @@ impl CandidateRepository<sea_orm::DatabaseTransaction> for CandidateRepositoryIm
             id: Set(id),
             ..Default::default()
         };
-        if let Some(v) = cmd.birth_date { model.birth_date = Set(Some(v)); }
+        if let Some(v) = cmd.birth_date { model.birth_date = Set(v); }
         if let Some(v) = cmd.candidate_id { model.candidate_id = Set(v); }
-        if let Some(v) = cmd.compensation_expectation { model.compensation_expectation = Set(Some(v)); }
-        if let Some(v) = cmd.compensation_expectation_currency { model.compensation_expectation_currency = Set(Some(v.to_string())); }
-        if let Some(v) = cmd.external_identifier { model.external_identifier = Set(serde_json::to_value(v).ok()); }
+        if let Some(v) = cmd.compensation_expectation { model.compensation_expectation = Set(v); }
+        if let Some(v) = cmd.compensation_expectation_currency { model.compensation_expectation_currency = Set(v.map(|v| v.to_string())); }
+        if let Some(v) = cmd.external_identifier { model.external_identifier = Set(v.and_then(|v| serde_json::to_value(v).ok())); }
         if let Some(v) = cmd.family_name { model.family_name = Set(v); }
-        if let Some(v) = cmd.gender { model.gender = Set(Some(v.to_string())); }
+        if let Some(v) = cmd.gender { model.gender = Set(v.map(|v| v.to_string())); }
         if let Some(v) = cmd.given_name { model.given_name = Set(v); }
         if let Some(v) = cmd.position_titles { model.position_titles = Set(Some(v)); }
-        if let Some(v) = cmd.referred_by_application_id { model.referred_by_application_id = Set(Some(v)); }
-        if let Some(v) = cmd.status { model.status = Set(Some(v.to_string())); }
-        if let Some(v) = cmd.uri { model.uri = Set(Some(v)); }
+        if let Some(v) = cmd.referred_by_application_id { model.referred_by_application_id = Set(v); }
+        if let Some(v) = cmd.status { model.status = Set(v.map(|v| v.to_string())); }
+        if let Some(v) = cmd.uri { model.uri = Set(v); }
         match model.update(tx).await {
             Ok(_) => {}
             Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }

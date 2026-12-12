@@ -1203,6 +1203,17 @@ impl RepositoryImplEmitter {
             })
             .collect();
 
+        // Issue #1056: the update DTO's clearable fields, from the DTO plane's
+        // own context so the writers and the DTO type cannot disagree.
+        let clearable_fields = if has_update {
+            crate::ddd::dto::build_dto_context(db, schema_title, domain, config)
+                .await
+                .map(|ctx| ctx.clearable_update_fields.into_iter().collect())
+                .unwrap_or_default()
+        } else {
+            std::collections::BTreeSet::new()
+        };
+
         Ok(EntityTree {
             entity_name,
             module_name: module_name.clone(),
@@ -1230,6 +1241,7 @@ impl RepositoryImplEmitter {
             tree_include,
             design_finders,
             is_auditable,
+            clearable_fields,
         })
     }
 

@@ -389,6 +389,7 @@ fn tree(entity: &str, table: &str) -> EntityTree {
         has_embeddings: false,
         fts_language: "english".to_string(),
         is_auditable: false,
+        clearable_fields: Default::default(),
         append_only: false,
         filter_fields: Vec::new(),
         nested_filter_fields: Vec::new(),

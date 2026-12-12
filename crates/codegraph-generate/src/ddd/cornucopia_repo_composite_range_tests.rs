@@ -64,3 +64,36 @@ fn reads_split_the_range_and_the_file_imports_the_codec() {
         "one shared copy, never inline:\n{code}"
     );
 }
+
+/// Issue #1056: the adapter binds a clearable field's inner value, then its
+/// `_clear` flag — the SQL's first-occurrence order.
+#[test]
+fn update_binds_value_then_clear_flag() {
+    let tree = crate::composite_range::fixtures::employment_clearable();
+    let code = emit_adapter(&tree, "common", &ProjectConfig::default(), false, &[]);
+    assert!(
+        code.contains("if let (Some(s), Some(Some(e))) = (&cmd.valid_from, &cmd.valid_to) {"),
+        "{code}"
+    );
+    let bind = code
+        .lines()
+        .find(|l| l.contains("update_employment().bind(tx,"))
+        .unwrap_or_else(|| panic!("{code}"));
+    let order = [
+        "&cmd.title.as_ref().map(|v| v.to_string())",
+        "&cmd.note.as_ref().and_then(|v| v.as_ref()).map(|v| v.to_string())",
+        "&matches!(cmd.note, Some(None))",
+        "&cmd.valid_from.as_ref().map(|v| pg_range::RangeBound::fmt_bound(v))",
+        "&cmd.valid_to.as_ref().and_then(|v| v.as_ref()).map(|v| pg_range::RangeBound::fmt_bound(v))",
+        "&matches!(cmd.valid_to, Some(None))",
+        "&id",
+    ];
+    let positions: Vec<usize> = order
+        .iter()
+        .map(|needle| {
+            bind.find(needle)
+                .unwrap_or_else(|| panic!("missing `{needle}`:\n{bind}"))
+        })
+        .collect();
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "{bind}");
+}

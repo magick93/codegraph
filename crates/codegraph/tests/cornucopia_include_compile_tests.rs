@@ -1248,6 +1248,14 @@ fn assemble_workspace(output: &Path, ws: &Path) -> PathBuf {
         &output.join("Cargo.toml"),
         &ws.join("domain-types/Cargo.toml"),
     );
+    // `patch.rs` (issue #1056) and `pg_range.rs` (issue #1053) exist only
+    // when the model needs them; `lib.rs` declares exactly those.
+    for file in ["patch.rs", "pg_range.rs"] {
+        let source = output.join("src").join(file);
+        if source.exists() {
+            copy_file(&source, &ws.join("domain-types/src").join(file));
+        }
+    }
     for file in ["lib.rs", "context.rs", "query.rs"] {
         copy_file(
             &output.join("src").join(file),

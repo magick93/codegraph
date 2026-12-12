@@ -1218,6 +1218,7 @@ mod tests {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         }
     }
 
@@ -1252,6 +1253,7 @@ mod tests {
             type_expr: None,
             logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("JSONB", name),
             stores_key: false,
+            open_end: false,
         }
     }
 

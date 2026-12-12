@@ -356,8 +356,10 @@ pub mod compensation {
             }
         }
 
-        // --! update_pay_run (id, name?, notes?, compensation_id?) — exec: SET
-        // params bind in SQL first-occurrence order, the trailing `&id` last.
+        // --! update_pay_run (id, name?, notes?, notes_clear, compensation_id?,
+        // compensation_id_clear) — exec: SET params bind in SQL first-occurrence
+        // order, the trailing `&id` last. A clearable (optional) field binds its
+        // `_clear` flag right after its value (issue #1056).
         pub struct UpdatePayRunStmt;
 
         pub fn update_pay_run() -> UpdatePayRunStmt {
@@ -370,7 +372,9 @@ pub mod compensation {
                 _client: &'c C,
                 _name: &'a Option<String>,
                 _notes: &'a Option<String>,
+                _notes_clear: &'a bool,
                 _compensation_id: &'a Option<String>,
+                _compensation_id_clear: &'a bool,
                 _id: &'a uuid::Uuid,
             ) -> Result<u64, Error> {
                 unreachable!("check stub never executes")
@@ -868,8 +872,9 @@ pub mod compensation {
             }
         }
 
-        // --! update_pay_run_line (id, line_id?, notes?) — exec: SET params
-        // bind in SQL first-occurrence order, the trailing `&id` last.
+        // --! update_pay_run_line (id, line_id?, notes?, notes_clear) — exec:
+        // SET params bind in SQL first-occurrence order, the trailing `&id`
+        // last (issue #1056: the clearable `notes` binds its flag next).
         pub struct UpdatePayRunLineStmt;
 
         pub fn update_pay_run_line() -> UpdatePayRunLineStmt {
@@ -882,6 +887,7 @@ pub mod compensation {
                 _client: &'c C,
                 _line_id: &'a Option<String>,
                 _notes: &'a Option<String>,
+                _notes_clear: &'a bool,
                 _id: &'a uuid::Uuid,
             ) -> Result<u64, Error> {
                 unreachable!("check stub never executes")
@@ -1273,6 +1279,7 @@ fn fixture_text_prop(name: &str, nullable: bool) -> codegraph_core::types::Prope
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
     }
 }
 
@@ -1314,6 +1321,7 @@ fn fixture_ref_prop(
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
         // A `<name>_id` column is a stored key.
         stores_key: column == format!("{}_id", codegraph_naming::to_snake_case(name)),
+        open_end: false,
     }
 }
 
@@ -1420,6 +1428,7 @@ fn fixture_vo_array_prop(name: &str, ref_target: &str) -> codegraph_core::types:
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("", ref_target),
         stores_key: false,
+        open_end: false,
     }
 }
 

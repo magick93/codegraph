@@ -82,8 +82,8 @@ impl DistributionBaseRepository<sea_orm::DatabaseTransaction> for DistributionBa
             id: Set(id),
             ..Default::default()
         };
-        if let Some(v) = cmd.description { model.description = Set(Some(v)); }
-        if let Some(v) = cmd.end_date { model.end_date = Set(Some(v)); }
+        if let Some(v) = cmd.description { model.description = Set(v); }
+        if let Some(v) = cmd.end_date { model.end_date = Set(v); }
         if let Some(v) = cmd.start_date { model.start_date = Set(v); }
         match model.update(tx).await {
             Ok(_) => {}

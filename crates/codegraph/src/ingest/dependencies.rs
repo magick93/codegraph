@@ -516,6 +516,7 @@ fn property_node_from_record(node: &NodeRecord) -> Result<PropertyNode> {
             .as_deref()
             .and_then(|json| serde_json::from_str(json).ok()),
         stores_key: prop_bool(node, "stores_key").unwrap_or(false),
+        open_end: prop_bool(node, "open_end").unwrap_or(false),
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,

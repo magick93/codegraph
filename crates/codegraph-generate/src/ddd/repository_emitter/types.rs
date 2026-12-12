@@ -71,6 +71,11 @@ pub struct EntityTree {
     pub has_embeddings: bool,
     pub fts_language: String,
     pub is_auditable: bool,
+    /// The update DTO fields a request may clear (issue #1056) — the DTO
+    /// plane's own [`crate::ddd::dto::clearable_update_fields`], keyed by the
+    /// DTO field name ([`TreeColumn::dto_name`], a range bound's
+    /// `dto_field`). Each is an `Option<Option<T>>` in the update DTO.
+    pub clearable_fields: std::collections::BTreeSet<String>,
     /// Append-only snapshot semantics (issue #284): explicit entity-config
     /// flag or inferred from effective operations excluding update AND
     /// delete. Mirrors the DDL inference (ddl.rs) — when true the table has
@@ -112,6 +117,16 @@ pub struct LineageRoot {
 }
 
 impl EntityTree {
+    /// Whether the update DTO carries `col` as a clearable
+    /// `Option<Option<T>>` (issue #1056): the tree's clearable set names it,
+    /// and it is single-valued.
+    #[must_use]
+    pub fn is_clearable(&self, col: &TreeColumn) -> bool {
+        !col.is_array
+            && (self.clearable_fields.contains(col.dto_name())
+                || self.clearable_fields.contains(&col.field_name))
+    }
+
     /// The append-only lineage surface (issue #284) — the ONE derivation
     /// the repository trait and both repository impls read, so the planes
     /// cannot disagree on which methods exist.

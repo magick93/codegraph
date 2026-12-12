@@ -194,7 +194,13 @@
 /// `examples`, the JSON-encoded `example` values (written only when
 /// declared). A pre-v33 cached graph has none, so the hurl contracts would
 /// fall back to generated fixtures — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 33;
+///
+/// Bumped to 34 for range-wrapper open ends (issue #1055): `:Property` gains
+/// `open_end` (written only when true) and `:CompositeRange` drops its unread
+/// `open_end`. A pre-v34 cached graph has no `open_end`, so every configured
+/// open range would render an end-required form field — cold re-ingest
+/// instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 34;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -359,6 +365,7 @@ const SCHEMA_NODE_DDL: &[&str] = &[
             logical_type STRING,
             stores_key BOOLEAN,
             examples STRING,
+            open_end BOOLEAN,
             _schema_title STRING NOT NULL,
             _schema_id STRING
         )",
@@ -384,14 +391,13 @@ const SCHEMA_NODE_DDL: &[&str] = &[
             sea_orm_type STRING NOT NULL,
             fk_target STRING
         )",
-    // CompositeRange — 6 fields
+    // CompositeRange — 5 fields
     "CREATE NODE TYPE IF NOT EXISTS CompositeRange (
             pg_column_name STRING NOT NULL,
             pg_type STRING NOT NULL,
             rust_type STRING NOT NULL,
             start_field STRING NOT NULL,
-            end_field STRING NOT NULL,
-            open_end BOOLEAN NOT NULL
+            end_field STRING NOT NULL
         )",
     // Extension — 1 field
     "CREATE NODE TYPE IF NOT EXISTS Extension (

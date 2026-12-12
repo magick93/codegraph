@@ -68,6 +68,7 @@ fn property_node_serde_round_trip() {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
     };
     let json = serde_json::to_string(&prop).unwrap();
     let deserialized: PropertyNode = serde_json::from_str(&json).unwrap();
@@ -216,7 +217,6 @@ fn composite_range_serde_round_trip() {
         rust_type: "DateRange".into(),
         start_field: "start_date".into(),
         end_field: "end_date".into(),
-        open_end: false,
     };
     let json = serde_json::to_string(&range).unwrap();
     let de: CompositeRange = serde_json::from_str(&json).unwrap();

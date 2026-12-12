@@ -85,9 +85,9 @@ impl PayRunRepository<sea_orm::DatabaseTransaction> for PayRunRepositoryImpl {
             ..Default::default()
         };
         if let Some(v) = cmd.pay_run_id { model.pay_run_id = Set(v); }
-        if let Some(v) = cmd.run_date { model.run_date = Set(Some(v)); }
-        if let Some(v) = cmd.total_amount { model.total_amount = Set(Some(v)); }
-        if let Some(v) = cmd.total_amount_currency { model.total_amount_currency = Set(Some(v.to_string())); }
+        if let Some(v) = cmd.run_date { model.run_date = Set(v); }
+        if let Some(v) = cmd.total_amount { model.total_amount = Set(v); }
+        if let Some(v) = cmd.total_amount_currency { model.total_amount_currency = Set(v.map(|v| v.to_string())); }
         match model.update(tx).await {
             Ok(_) => {}
             Err(sea_orm::DbErr::RecordNotUpdated) => { /* RLS hid the row — find_by_id will return 404 */ }

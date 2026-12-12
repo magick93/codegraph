@@ -89,6 +89,7 @@ async fn workers_gateway_catalog_surface_compiles() {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
     }];
     let mock = codegraph_core::mock::MockEngine::builder()
         .with_schema(pay_run)

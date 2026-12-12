@@ -711,6 +711,7 @@ fn ux_test_prop(name: &str) -> PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
         is_array: false,
         min_items: None,
         max_items: None,

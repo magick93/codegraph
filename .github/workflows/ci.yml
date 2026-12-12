@@ -142,6 +142,7 @@ jobs:
               cargo test -p codegraph --test cornucopia_include_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_batch_hydration_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_list_filter_tests -- --ignored --nocapture
+              cargo test -p codegraph --test clearable_update_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_param_types_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test error_mapping_runtime_tests -- --ignored --nocapture
           # The case plane: outbox RLS + SECURITY DEFINER (#875), lifecycle

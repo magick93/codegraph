@@ -44,6 +44,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
             "chrono::DateTime<chrono::Utc>",
         ),
         stores_key: false,
+        open_end: false,
     };
 
     let end_prop = PropertyNode {
@@ -79,6 +80,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
             "chrono::DateTime<chrono::Utc>",
         ),
         stores_key: false,
+        open_end: false,
     };
 
     let title_prop = PropertyNode {
@@ -111,6 +113,7 @@ async fn composite_range_collapses_start_end_into_daterange() {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
     };
 
     let composite_range = CompositeRange {
@@ -119,7 +122,6 @@ async fn composite_range_collapses_start_end_into_daterange() {
         rust_type: "std::ops::Range<chrono::NaiveDate>".to_string(),
         start_field: "start".to_string(),
         end_field: "end".to_string(),
-        open_end: false,
     };
 
     let consumed_fields = vec![
@@ -363,6 +365,7 @@ async fn recursive_child_tables_with_full_classification() {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
         PropertyNode {
             is_id: false,
@@ -397,6 +400,7 @@ async fn recursive_child_tables_with_full_classification() {
                 "Communication",
             ),
             stores_key: false,
+            open_end: false,
         },
     ];
 
@@ -434,6 +438,7 @@ async fn recursive_child_tables_with_full_classification() {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
         PropertyNode {
             is_id: false,
@@ -467,6 +472,7 @@ async fn recursive_child_tables_with_full_classification() {
                 "JSONB", "Address",
             ),
             stores_key: false,
+            open_end: false,
         },
     ];
 
@@ -504,6 +510,7 @@ async fn recursive_child_tables_with_full_classification() {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
         PropertyNode {
             is_id: false,
@@ -537,6 +544,7 @@ async fn recursive_child_tables_with_full_classification() {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
     ];
 

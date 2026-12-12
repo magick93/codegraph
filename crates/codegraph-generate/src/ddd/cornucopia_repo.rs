@@ -1676,10 +1676,18 @@ fn range_update_bind_args(tree: &EntityTree) -> Vec<String> {
         .filter_map(|c| c.range_bounds.as_ref())
     {
         for field in [&b.start, &b.end] {
-            args.push(format!(
-                "&cmd.{}.as_ref().map(|v| pg_range::RangeBound::fmt_bound(v))",
-                field.dto_field
-            ));
+            let name = &field.dto_field;
+            if tree.clearable_fields.contains(name) {
+                // Issue #1056: the value, then the `_clear` flag.
+                args.push(format!(
+                    "&cmd.{name}.as_ref().and_then(|v| v.as_ref()).map(|v| pg_range::RangeBound::fmt_bound(v))"
+                ));
+                args.push(format!("&matches!(cmd.{name}, Some(None))"));
+            } else {
+                args.push(format!(
+                    "&cmd.{name}.as_ref().map(|v| pg_range::RangeBound::fmt_bound(v))"
+                ));
+            }
         }
     }
     args
@@ -1693,9 +1701,19 @@ fn emit_range_update_checks(tree: &EntityTree, code: &mut CodeWriter) {
         .iter()
         .filter_map(|c| c.range_bounds.as_ref())
     {
+        // A clearable bound (issue #1056) is `Option<Option<T>>`.
+        let pattern = |field: &str, name: &str| {
+            if tree.clearable_fields.contains(field) {
+                format!("Some(Some({name}))")
+            } else {
+                format!("Some({name})")
+            }
+        };
         wln!(
             code,
-            "        if let (Some(s), Some(e)) = (&cmd.{start}, &cmd.{end}) {{",
+            "        if let ({}, {}) = (&cmd.{start}, &cmd.{end}) {{",
+            pattern(&b.start.dto_field, "s"),
+            pattern(&b.end.dto_field, "e"),
             start = b.start.dto_field,
             end = b.end.dto_field,
         );
@@ -1716,6 +1734,20 @@ fn update_bind_args(tree: &EntityTree) -> Vec<String> {
             continue;
         }
         let field = &col.field_name;
+        // Issue #1056: a clearable field is `Option<Option<T>>` — bind the
+        // inner value, then the `_clear` flag (`null` was sent).
+        if tree.is_clearable(col) {
+            let convert = if col.is_structured_wrapper {
+                "serde_json::to_value(v).unwrap_or_default()"
+            } else {
+                "v.to_string()"
+            };
+            args.push(format!(
+                "&cmd.{field}.as_ref().and_then(|v| v.as_ref()).map(|v| {convert})"
+            ));
+            args.push(format!("&matches!(cmd.{field}, Some(None))"));
+            continue;
+        }
         if col.is_structured_wrapper {
             args.push(format!(
                 "&cmd.{field}.as_ref().map(|v| serde_json::to_value(v).unwrap_or_default())"

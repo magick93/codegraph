@@ -58,6 +58,7 @@ fn tree(
         has_embeddings: false,
         fts_language: "english".to_string(),
         is_auditable,
+        clearable_fields: Default::default(),
         append_only,
         filter_fields: vec![],
         nested_filter_fields: vec![],

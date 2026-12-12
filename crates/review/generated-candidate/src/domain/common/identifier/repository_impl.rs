@@ -84,9 +84,9 @@ impl IdentifierRepository<sea_orm::DatabaseTransaction> for IdentifierRepository
             id: Set(id),
             ..Default::default()
         };
-        if let Some(v) = cmd.scheme_agency_id { model.scheme_agency_id = Set(Some(v)); }
-        if let Some(v) = cmd.scheme_id { model.scheme_id = Set(Some(v)); }
-        if let Some(v) = cmd.scheme_version_id { model.scheme_version_id = Set(Some(v)); }
+        if let Some(v) = cmd.scheme_agency_id { model.scheme_agency_id = Set(v); }
+        if let Some(v) = cmd.scheme_id { model.scheme_id = Set(v); }
+        if let Some(v) = cmd.scheme_version_id { model.scheme_version_id = Set(v); }
         if let Some(v) = cmd.value { model.value = Set(v); }
         match model.update(tx).await {
             Ok(_) => {}

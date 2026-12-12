@@ -158,6 +158,7 @@ async fn dto_create_template_omits_garde_when_disabled() {
         derived_fields: vec![],
         mox_derived_extras: vec![],
         projection_imports: Vec::new(),
+        clearable_update_fields: Vec::new(),
     };
 
     let create = codegraph::generate::render_template_with_project(
@@ -314,6 +315,7 @@ async fn candidate_create_dto_renders_entity_ref_as_id_field() {
                         "TEXT", "String",
                     ),
                     stores_key: false,
+                    open_end: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -347,6 +349,7 @@ async fn candidate_create_dto_renders_entity_ref_as_id_field() {
                         "UUID", "Uuid",
                     ),
                     stores_key: false,
+                    open_end: false,
                 },
             ],
         )

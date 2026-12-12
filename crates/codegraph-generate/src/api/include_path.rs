@@ -1408,6 +1408,7 @@ mod tests {
             logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
             // A `<name>_id` column is a stored key.
             stores_key: pg_column == format!("{}_id", codegraph_naming::to_snake_case(name)),
+            open_end: false,
         }
     }
 
@@ -1444,6 +1445,7 @@ mod tests {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         }
     }
 

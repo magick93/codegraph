@@ -81,6 +81,7 @@ fn scalar(name: &str, pg_type: &str, is_required: bool) -> PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, "String"),
         stores_key: false,
+        open_end: false,
     }
 }
 
@@ -122,6 +123,7 @@ fn entity_ref(name: &str, ref_target: &str, is_array: bool, is_required: bool) -
             if is_array { "Vec<Uuid>" } else { "Uuid" },
         ),
         stores_key: false,
+        open_end: false,
     }
 }
 
@@ -268,6 +270,7 @@ fn codelist(name: &str, ref_target: &str, is_required: bool) -> PropertyNode {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,

@@ -73,6 +73,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                         "TEXT", "String",
                     ),
                     stores_key: false,
+                    open_end: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -106,6 +107,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                         "TEXT", "String",
                     ),
                     stores_key: false,
+                    open_end: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -139,6 +141,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                         "TEXT", "String",
                     ),
                     stores_key: false,
+                    open_end: false,
                 },
                 PropertyNode {
                     is_id: false,
@@ -172,6 +175,7 @@ pub fn mock_engine_with_candidate() -> MockEngine {
                         "TEXT", "String",
                     ),
                     stores_key: false,
+                    open_end: false,
                 },
             ],
         )

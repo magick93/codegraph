@@ -83,6 +83,7 @@ mod tests {
             has_embeddings: false,
             fts_language: "english".into(),
             is_auditable: false,
+            clearable_fields: Default::default(),
             append_only: false,
             filter_fields: vec![],
             nested_filter_fields: vec![],

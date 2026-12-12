@@ -140,6 +140,23 @@ pub(super) fn update_reads_cmd(tree: &EntityTree) -> bool {
         || tree.child_tables.iter().any(ChildTableInfo::is_written)
 }
 
+/// The `Set(..)` payload of a clearable column for the request's
+/// `v: Option<T>` (`None` = clear), or `None` when the column is not
+/// clearable. Same per-kind conversion as the value form, applied inside the
+/// option.
+fn clearable_set_expr(tree: &EntityTree, col: &TreeColumn) -> Option<String> {
+    if !tree.is_clearable(col) {
+        return None;
+    }
+    Some(match col.dto_value_kind() {
+        DtoValueKind::StructuredWrapper { .. } => {
+            "v.and_then(|v| serde_json::to_value(v).ok())".to_string()
+        }
+        DtoValueKind::Display { .. } => "v.map(|v| v.to_string())".to_string(),
+        DtoValueKind::Collection { .. } | DtoValueKind::Plain => "v".to_string(),
+    })
+}
+
 /// `Some(expr)` for a nullable column's non-structured value, `expr`
 /// otherwise. The update DTO always hands over an `Option<T>`, so it is the
 /// entity column's own nullability that decides the `Set(..)` payload.
@@ -648,6 +665,22 @@ impl RepositoryImplEmitter {
         wln!(code, "        }};");
         for col in update_columns {
             let entity_field = &col.field_name;
+            // Issue #1056: a clearable field is `Option<Option<T>>` — `null`
+            // (`Some(None)`) stores NULL. A non-nullable column (never derived
+            // today) only takes the value form.
+            if let Some(inner) = clearable_set_expr(tree, col) {
+                let line = if col.is_nullable {
+                    format!(
+                        "        if let Some(v) = cmd.{entity_field} {{ model.{entity_field} = Set({inner}); }}"
+                    )
+                } else {
+                    format!(
+                        "        if let Some(Some(v)) = cmd.{entity_field} {{ model.{entity_field} = Set(v); }}"
+                    )
+                };
+                wln!(code, "{line}");
+                continue;
+            }
             // The expression inside `Set(..)` for a bound value `v`.
             let expr = match col.dto_value_kind() {
                 // StructuredWrapper (scalar or array): serialize to JSONB.
@@ -718,6 +751,31 @@ impl RepositoryImplEmitter {
             let dto_field = col.dto_name();
             let pg_col = q(&col.pg_column_name);
             let typed_value = typed_value_expr(&col.rust_type, "v");
+            // Issue #1056: a clearable range column — `null` stores NULL.
+            if tree.is_clearable(col) {
+                wln!(code, "            if let Some(v) = cmd.{dto_field} {{");
+                wln!(code, "                match v {{");
+                wln!(
+                    code,
+                    "                    None => set_clauses.push(\"{pg_col} = NULL\".to_string()),"
+                );
+                wln!(code, "                    Some(v) => {{");
+                let set_expr = if crate::is_geometry_cast(cast) {
+                    format!(
+                        "                        set_clauses.push(format!(\"{pg_col} = ST_GeomFromGeoJSON(${{}})\", values.len() + 1));"
+                    )
+                } else {
+                    format!(
+                        "                        set_clauses.push(format!(\"{pg_col} = ${{}}::{cast}\", values.len() + 1));"
+                    )
+                };
+                wln!(code, "{set_expr}");
+                wln!(code, "                        values.push({typed_value});");
+                wln!(code, "                    }}");
+                wln!(code, "                }}");
+                wln!(code, "            }}");
+                continue;
+            }
             wln!(code, "            if let Some(v) = cmd.{dto_field} {{");
             let set_expr = if crate::is_geometry_cast(cast) {
                 format!(
@@ -733,7 +791,7 @@ impl RepositoryImplEmitter {
             wln!(code, "            }}");
         }
         for col in &bound_cols {
-            emit_range_bound_update(col, code);
+            emit_range_bound_update(tree, col, code);
         }
         wln!(code, "            if !set_clauses.is_empty() {{");
         wln!(
@@ -963,12 +1021,13 @@ impl RepositoryImplEmitter {
     }
 }
 
-/// One composite range in the update's range block (issue #1053). The
-/// update DTO carries both bounds as `Option<T>`; a bound the request leaves
-/// out keeps its stored value, so the column is rebuilt in SQL from the
-/// request bounds and the stored ones (`lower(..)` / `upper(..)`). Both
+/// One composite range in the update's range block (issue #1053). A bound
+/// the request leaves out keeps its stored value, so the column is rebuilt
+/// in SQL from the request bounds and the stored ones (`lower(..)` /
+/// `upper(..)`). A clearable bound (issue #1056, `Option<Option<T>>`) binds
+/// a "present" flag beside its value, so `null` opens that side. Both
 /// bounds given are validated by the codec first.
-fn emit_range_bound_update(col: &TreeColumn, code: &mut CodeWriter) {
+fn emit_range_bound_update(tree: &EntityTree, col: &TreeColumn, code: &mut CodeWriter) {
     let Some(bounds) = &col.range_bounds else {
         return;
     };
@@ -977,13 +1036,24 @@ fn emit_range_bound_update(col: &TreeColumn, code: &mut CodeWriter) {
     let ty = &bounds.bound_type;
     let elem = &bounds.element_type;
     let pg_col = q(&col.pg_column_name);
+    let start_clear = tree.clearable_fields.contains(start);
+    let end_clear = tree.clearable_fields.contains(end);
     wln!(
         code,
         "            if {CMD}.{start}.is_some() || {CMD}.{end}.is_some() {{"
     );
+    let pattern = |clear: bool, name: &str| {
+        if clear {
+            format!("Some(Some({name}))")
+        } else {
+            format!("Some({name})")
+        }
+    };
     wln!(
         code,
-        "                if let (Some(s), Some(e)) = (&{CMD}.{start}, &{CMD}.{end}) {{"
+        "                if let ({}, {}) = (&{CMD}.{start}, &{CMD}.{end}) {{",
+        pattern(start_clear, "s"),
+        pattern(end_clear, "e"),
     );
     wln!(
         code,
@@ -991,18 +1061,45 @@ fn emit_range_bound_update(col: &TreeColumn, code: &mut CodeWriter) {
     );
     wln!(code, "                }}");
     wln!(code, "                let n = values.len();");
+    // Each bound's SQL and its bind values, in placeholder order.
+    let mut next = 1usize;
+    let mut bound_sql = |clear: bool, stored: &str| {
+        if clear {
+            let sql =
+                format!("CASE WHEN ${{}}::boolean THEN ${{}}::{elem} ELSE {stored}({pg_col}) END");
+            let args = format!("n + {}, n + {}", next, next + 1);
+            next += 2;
+            (sql, args)
+        } else {
+            let sql = format!("COALESCE(${{}}::{elem}, {stored}({pg_col}))");
+            let args = format!("n + {next}");
+            next += 1;
+            (sql, args)
+        }
+    };
+    let (start_sql, start_args) = bound_sql(start_clear, "lower");
+    let (end_sql, end_args) = bound_sql(end_clear, "upper");
     wln!(
         code,
-        "                set_clauses.push(format!(\"{pg_col} = {range}(COALESCE(${{}}::{elem}, lower({pg_col})), COALESCE(${{}}::{elem}, upper({pg_col})), '[)')\", n + 1, n + 2));",
+        "                set_clauses.push(format!(\"{pg_col} = {range}({start_sql}, {end_sql}, '[)')\", {start_args}, {end_args}));",
         range = bounds.pg_range,
     );
-    wln!(
-        code,
-        "                values.push(sea_orm::Value::from({CMD}.{start}.clone()));"
-    );
-    wln!(
-        code,
-        "                values.push(sea_orm::Value::from({CMD}.{end}.clone()));"
-    );
+    for (field, clear) in [(start, start_clear), (end, end_clear)] {
+        if clear {
+            wln!(
+                code,
+                "                values.push(sea_orm::Value::from({CMD}.{field}.is_some()));"
+            );
+            wln!(
+                code,
+                "                values.push(sea_orm::Value::from({CMD}.{field}.clone().flatten()));"
+            );
+        } else {
+            wln!(
+                code,
+                "                values.push(sea_orm::Value::from({CMD}.{field}.clone()));"
+            );
+        }
+    }
     wln!(code, "            }}");
 }

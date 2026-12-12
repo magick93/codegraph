@@ -145,6 +145,7 @@ async fn workers_codelist_test_setup() -> (
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
     };
     let gender_prop = PropertyNode {
         is_id: false,
@@ -176,6 +177,7 @@ async fn workers_codelist_test_setup() -> (
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("TEXT", "String"),
         stores_key: false,
+        open_end: false,
     };
     let pay_line_ref_prop = PropertyNode {
         is_id: false,
@@ -210,6 +212,7 @@ async fn workers_codelist_test_setup() -> (
             "Option<Uuid>",
         ),
         stores_key: false,
+        open_end: false,
     };
     let code_ref_prop = PropertyNode {
         is_id: false,
@@ -244,6 +247,7 @@ async fn workers_codelist_test_setup() -> (
             "Option<Uuid>",
         ),
         stores_key: false,
+        open_end: false,
     };
     let work_item_ref_prop = PropertyNode {
         is_id: false,
@@ -278,6 +282,7 @@ async fn workers_codelist_test_setup() -> (
             "Option<Uuid>",
         ),
         stores_key: false,
+        open_end: false,
     };
 
     let engine = codegraph_core::mock::MockEngine::builder()

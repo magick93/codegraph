@@ -32,8 +32,6 @@ pub async fn collect_ui_fields(
             .filter(|p| seen.insert(p.rust_field_name().clone()))
             .collect::<Vec<_>>()
     };
-    // Query composite range for this schema (if any)
-    let composite_range = db.get_composite_range(schema_title).await.ok().flatten();
 
     // Media references (issue #633): the domain's media plan names the
     // contained-value features that lower to their own upload route — they
@@ -281,17 +279,12 @@ pub async fn collect_ui_fields(
 
         let codelist_values = resolve_codelist_values(db, prop, is_codelist).await;
 
-        // Determine pg_type, is_range, open_end from PropertyNode and composite range
+        // A range-typed property's open end is its own range wrapper's
+        // `open_end` (issue #1055) — not the schema's composite range, which
+        // is unrelated to it.
         let pg_type = prop.pg_column_type().clone();
         let is_range = pg_type.contains("RANGE");
-        let open_end = if is_range {
-            composite_range
-                .as_ref()
-                .map(|r| r.open_end)
-                .unwrap_or(false)
-        } else {
-            false
-        };
+        let open_end = is_range && prop.open_end;
 
         let mut field = ui_field_from_property(
             prop,

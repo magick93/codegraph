@@ -86,6 +86,7 @@ fn candidate_properties() -> Vec<PropertyNode> {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
         PropertyNode {
             is_id: false,
@@ -119,6 +120,7 @@ fn candidate_properties() -> Vec<PropertyNode> {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
         PropertyNode {
             is_id: false,
@@ -150,6 +152,7 @@ fn candidate_properties() -> Vec<PropertyNode> {
             type_expr: None,
             logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
             stores_key: false,
+            open_end: false,
         },
     ]
 }

@@ -1265,7 +1265,11 @@ rust = "DateRange"
         "$2::daterange",
         "valid_from: pg_range::start::<chrono::NaiveDate>(row.effective_period.as_deref())?.unwrap_or_default(),",
         "valid_to: pg_range::end::<chrono::NaiveDate>(row.effective_period.as_deref())?,",
-        "daterange(COALESCE(${}::date, lower(effective_period)), COALESCE(${}::date, upper(effective_period)), '[)')",
+        // Issue #1056: the optional end is clearable — `null` opens the range.
+        "daterange(COALESCE(${}::date, lower(effective_period)), CASE WHEN ${}::boolean THEN ${}::date ELSE upper(effective_period) END, '[)')",
+        "if let (Some(s), Some(Some(e))) = (&cmd.valid_from, &cmd.valid_to) {",
+        "values.push(sea_orm::Value::from(cmd.valid_to.is_some()));",
+        "values.push(sea_orm::Value::from(cmd.valid_to.clone().flatten()));",
         "use domain_types::pg_range;",
     ] {
         assert!(impl_src.contains(needle), "missing `{needle}`:\n{impl_src}");

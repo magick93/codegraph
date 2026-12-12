@@ -75,6 +75,7 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
         PropertyNode {
             is_id: false,
@@ -108,6 +109,7 @@ pub(crate) fn mock_properties() -> Vec<PropertyNode> {
                 "TEXT", "String",
             ),
             stores_key: false,
+            open_end: false,
         },
     ]
 }
@@ -216,6 +218,7 @@ pub(crate) fn prop(
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, rust_type),
         stores_key: false,
+        open_end: false,
     }
 }
 
@@ -275,5 +278,6 @@ pub(crate) fn prop_split(
         type_expr: None,
         logical_type,
         stores_key: false,
+        open_end: false,
     }
 }

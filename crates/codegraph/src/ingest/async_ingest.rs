@@ -715,6 +715,8 @@ async fn ingest_properties_from_schema(
                 type_expr: None,
                 logical_type: clf.logical,
                 stores_key: false,
+                // Issue #1055: a range wrapper's configured open end.
+                open_end: clf.open_end,
             };
 
             // Express the frozen classification structurally (issue #277);
@@ -1009,6 +1011,9 @@ struct PropertyClassification {
     projection: Option<DddFieldProjection>,
     /// Target-neutral type (issue #1010).
     logical: Option<TypeExpr>,
+    /// A range wrapper's configured open end (issue #1055); `false` for
+    /// every other classification.
+    open_end: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1037,6 +1042,7 @@ fn classify_single_property(
             inline_enum_values: vec![],
             projection: Some(clf.projection),
             logical: clf.logical,
+            open_end: clf.open_end,
         }
     } else if let Some(enum_vals) = prop_schema.get("enum").and_then(|v| v.as_array()) {
         let vals: Vec<String> = enum_vals
@@ -1064,6 +1070,7 @@ fn classify_single_property(
             kind,
             inline_enum_values: vals,
             projection: None,
+            open_end: false,
         }
     } else if is_array {
         if let Some(items_ref) = prop_schema
@@ -1102,6 +1109,7 @@ fn classify_single_property(
                 inline_enum_values: vec![],
                 projection: Some(clf.projection),
                 logical: clf.logical.map(|item| TypeExpr::List(Box::new(item))),
+                open_end: false,
             }
         } else {
             let clf = classify_plain_type(prop_schema.get("items").unwrap_or(prop_schema));
@@ -1118,6 +1126,7 @@ fn classify_single_property(
                 inline_enum_values: vec![],
                 projection: Some(clf.projection),
                 logical: clf.logical.map(|item| TypeExpr::List(Box::new(item))),
+                open_end: false,
             }
         }
     } else {
@@ -1133,6 +1142,7 @@ fn classify_single_property(
             inline_enum_values: vec![],
             projection: Some(clf.projection),
             logical: clf.logical,
+            open_end: false,
         }
     }
 }
@@ -1320,7 +1330,6 @@ pub async fn ingest_composite_ranges(
             rust_type: cr.rust.clone(),
             start_field: cr.start.clone(),
             end_field: cr.end.clone(),
-            open_end: false,
         };
         db.ingest_composite_range(&range)
             .await

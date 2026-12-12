@@ -1401,6 +1401,7 @@ pub(super) fn feature_property(
         type_expr,
         logical_type,
         stores_key: stored_fk_column,
+        open_end: false,
     })
 }
 

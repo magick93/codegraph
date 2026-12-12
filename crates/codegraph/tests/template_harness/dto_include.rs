@@ -69,6 +69,7 @@ fn prop_split(
         type_expr: None,
         logical_type,
         stores_key,
+        open_end: false,
     }
 }
 
@@ -241,6 +242,7 @@ async fn dto_include_dot_notation() {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Vec<Uuid>"),
         stores_key: false,
+        open_end: false,
     };
 
     let position_prop = PropertyNode {
@@ -273,6 +275,7 @@ async fn dto_include_dot_notation() {
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling("UUID", "Uuid"),
         stores_key: false,
+        open_end: false,
     };
 
     // Scalar properties on DeploymentType (non-FK fields that should appear in enriched type)
@@ -310,6 +313,7 @@ async fn dto_include_dot_notation() {
                 "Option<String>",
             ),
             stores_key: false,
+            open_end: false,
         },
         PropertyNode {
             is_id: false,
@@ -344,6 +348,7 @@ async fn dto_include_dot_notation() {
                 "Option<rust_decimal::Decimal>",
             ),
             stores_key: false,
+            open_end: false,
         },
     ];
 

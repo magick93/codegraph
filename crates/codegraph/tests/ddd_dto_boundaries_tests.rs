@@ -101,6 +101,7 @@ async fn ingest_book_properties(engine: &MockEngine) {
                 rust_field_type,
             ),
             stores_key: false,
+            open_end: false,
             ui_override_detail: None,
             ui_override_list_cell: None,
             ui_override_form: None,
@@ -967,6 +968,7 @@ fn stored(name: &str, rust_type: &str, pg_type: &str, required: bool) -> Propert
         type_expr: None,
         logical_type: codegraph_type_contracts::TypeExpr::from_legacy_spelling(pg_type, rust_type),
         stores_key: false,
+        open_end: false,
         ui_override_detail: None,
         ui_override_list_cell: None,
         ui_override_form: None,
@@ -1193,8 +1195,9 @@ async fn update_body_mapping_wraps_required_members_and_passes_optionals() {
         plan.construct
     );
     assert!(
-        plan.construct.contains("subtitle: payload.subtitle,"),
-        "an optional member IS the Option update slot: {}",
+        plan.construct
+            .contains("subtitle: payload.subtitle.map(Some),"),
+        "an optional member fills the clearable update slot (issue #1056): absent keeps: {}",
         plan.construct
     );
     assert!(

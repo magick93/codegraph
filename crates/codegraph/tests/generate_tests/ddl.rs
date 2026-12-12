@@ -215,6 +215,7 @@ async fn generate_policy_driven_ddl_with_soft_delete() {
                     "TEXT", "String",
                 ),
                 stores_key: false,
+                open_end: false,
             }],
         )
         .build();

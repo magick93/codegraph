@@ -702,6 +702,7 @@ mod tests {
                 rust_type,
             ),
             stores_key: false,
+            open_end: false,
             is_array: false,
             min_items: None,
             max_items: None,
