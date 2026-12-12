@@ -44,6 +44,8 @@ cargo run -- init / doctor / add domain ...      # project lifecycle (see above)
 
 Common flags: `--template-dir` (repeatable; shadows built-in templates), `--profile`/`--profiles-config`, `--ifml-files`, `--mox-files`, `--rosetta-files`, `--no-post-gen`.
 
+Adding hand-written endpoints (and CLI commands for them) without editing generated code: see [docs/custom-endpoints.md](docs/custom-endpoints.md).
+
 ## The generated app's CLI
 
 With `cli_scaffold` in the profile, every generated app ships a `cli/` crate whose binary is named after the app. It signs in like `gh` or `wrangler`:
@@ -61,7 +63,7 @@ app completions bash > /etc/bash_completion.d/app
 - The key comes from `--api-key` / `APP_API_KEY`, else the profile's stored key. The URL comes from `--url` / `APP_API_URL`, else the profile, else `http://localhost:3000`. `APP` is the app name in upper snake case.
 - Exit codes: 0 ok, 1 other, 2 usage, 3 not signed in or key revoked (401), 4 forbidden (403), 5 not found (404), 6 other 4xx, 7 server or network.
 - Domain subcommands cover each entity's CRUD (`app <domain> <entity> list --page-size 20`, `get`, `create --json …`, `delete`).
-- IFML `command` declarations become their own subcommands (the `cli_commands` generator): each `on run` action calls the API route it resolves to, prompts are flags asked on a terminal when omitted (`--no-input` never asks and exits 2 instead), and `requires`/`if` guards show in `--help`. A command that resolves to no route fails generation with every rejection listed. Reference docs, help text and bash/zsh completions for these commands are written to `cli/docs/`.
+- IFML `command` declarations become their own subcommands (the `cli_commands` generator): each `on run` action calls the API route it resolves to, prompts are flags asked on a terminal when omitted (`--no-input` never asks and exits 2 instead), and `requires`/`if` guards show in `--help`. A command binds only to routes the model produces (service operations, mox operations, HTTP-exposed functions); an action with no `target:` binds to the HTTP-exposed function of the same name, which is how a hand-implemented (`implementation = "manual"`) endpoint gets its subcommand ([docs/custom-endpoints.md](docs/custom-endpoints.md)). Routes written only in Axum get no generated command. A command that resolves to no route fails generation with every rejection listed. Reference docs, help text and bash/zsh completions for these commands are written to `cli/docs/`.
 - The generated API serves the session surface: `GET /api/v1/auth/whoami`, `GET|POST /api/v1/api-keys`, `DELETE /api/v1/api-keys/{id}` (`auth_api_routes`, on by default for a Postgres monolith). A key mints only scopes its own scopes cover.
 
 `cargo run -p testkit -- cli` runs the lifecycle end to end against a running API.

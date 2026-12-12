@@ -105,6 +105,18 @@ impl FunctionBindings {
         self.0.iter()
     }
 
+    /// True when any binding departs from the default (`dsl` + `internal`).
+    /// Such a binding makes the router, OpenAPI, AppState and CLI planes
+    /// reference the split `functions/` module and `functions_api.rs`, so
+    /// the `functions` generator must run whether or not the profile lists
+    /// it (issue #1030) — otherwise the tree references files never emitted.
+    pub fn requires_functions_plane(&self) -> bool {
+        self.0.values().any(|binding| {
+            binding.implementation != FunctionImplementation::Dsl
+                || binding.exposure != FunctionExposure::Internal
+        })
+    }
+
     /// Strict validation for everything checkable WITHOUT the graph:
     /// `implementation = "sql"` requires the Postgres dialect (a PL/pgSQL
     /// function has no sqlite counterpart) — any other binding value is

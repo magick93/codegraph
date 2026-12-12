@@ -127,6 +127,7 @@ pub(super) fn resolve_run_profile(
                 codegraph_rev: resolve_codegraph_rev(codegraph_rev),
                 dependency_strategy: plan.dependency_strategy,
                 codegraph_path_root: codegraph_checkout_root(),
+                extra_dependencies: meta.extra_dependencies.clone().unwrap_or_default(),
                 ..CargoConfig::default()
             },
             integration: IntegrationFlags {

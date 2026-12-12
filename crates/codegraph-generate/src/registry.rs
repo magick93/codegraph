@@ -243,6 +243,7 @@ pub(crate) fn build_domain_generators(
         )) as Box<dyn DomainGenerator>,
         Box::new(
             api::router::RouterGenerator::new(base("router"))
+                .with_atproto(ctx.capabilities.has(Capability::Atproto))
                 .with_parent_candidates(parent_candidates.to_vec()),
         ) as Box<dyn DomainGenerator>,
         Box::new(
@@ -286,8 +287,21 @@ pub(crate) fn build_domain_generators(
             plugins.clone(),
         )) as Box<dyn DomainGenerator>);
     }
+    // Binding-driven functions plane (issue #1030): a non-default
+    // `[functions]` binding makes the router (`has_functions_http`), the
+    // OpenAPI paths, the AppState provider slots and the CLI catalog all
+    // reference `functions_api.rs` / `functions/`, read straight from the
+    // graph + config. A plan that omits `functions` (or a profile without
+    // `rosetta_backend`) would leave those references dangling in a tree
+    // that reports 0 errors, so the binding implies the generator. No
+    // feature check is needed: bindings only resolve against graph
+    // functions, and only Rosetta ingestion creates those.
+    let functions_implied = ctx.config.functions.requires_functions_plane();
     gens.into_iter()
-        .filter(|generator| ctx.plan_has_domain(generator.name()))
+        .filter(|generator| {
+            ctx.plan_has_domain(generator.name())
+                || functions_implied && generator.name() == "functions"
+        })
         .collect::<Vec<_>>()
 }
 

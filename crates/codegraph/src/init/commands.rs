@@ -869,6 +869,14 @@ fn check_rosetta_files(
                     println!("     hint: the [functions] key must match a modeled function name");
                 }
             }
+            // Issue #1030: a non-default binding runs the `functions`
+            // generator even when the profile does not list it.
+            if config.functions.requires_functions_plane() {
+                println!(
+                    "INFO functions — non-default [functions] bindings imply the `functions` \
+                     generator (no profile entry or rosetta_backend needed)"
+                );
+            }
         }
     } else {
         // domains.toml already reported a hard failure above; still surface

@@ -5,17 +5,11 @@ use axum::Router;
 
 use crate::app_state::AppState;
 use crate::middleware::permission::PermissionGuard as _;
-
-{% if has_custom_routes -%}
-// Hand-written custom routes live in `handwritten_routes.rs` (a sibling module
-// declared by mod.rs). Create that file to add custom routes — it survives
-// regen and the real handlers are implemented there, not here.
-{% else -%}
-// Handwritten extensions — create this file to add custom routes.
-// #[path = "handwritten_routes.rs"]
-// mod handwritten_routes;
-{%- endif %}
-
+{% if has_custom_routes %}
+// `custom_routes = true`: this router builds on the hand-owned routes in the
+// write-once `handwritten_routes.rs` beside it (emitted once, never
+// overwritten — implement the handlers there, not here).
+{% endif %}
 pub fn router() -> Router<AppState> {
 {% if has_custom_routes %}    super::handwritten_routes::router(){% else %}    Router::new(){% endif %}
 {% for entity in entities %}
