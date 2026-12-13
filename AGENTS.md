@@ -9456,6 +9456,21 @@ refusal (`unlowered_lifecycles`) is gone.
   Its first run caught the restore bind order: cornucopia numbers
   parameters by first occurrence, so `SET "status" = :state WHERE "id" =
   :id` binds `(state, id)`.
+- **Runtime pin (issue #1061)**: `ddd_lifecycle_runtime_tests --
+  --ignored` (ops `runtime` shard, `just ops-ddd-lifecycle-runtime`)
+  applies the full emitted band to a scratch database and EXECUTES the
+  emitted cornucopia `queries/shop/*.sql` as `app_user` under the session
+  bundle with a real wildcard API key: soft delete hides the row from the
+  default reads per marker kind (Timestamp/date, Status, Boolean), the
+  lifecycle probe, restore (Status takes the state) and purge touch only
+  deleted rows, `Restrict` finds a live contained entity, `SoftCascade`
+  stamps the contained shipment `CURRENT_DATE` and voids the authored
+  member, the root's shipment read skips the cancelled one, and another
+  organization sees nothing. SeaORM's statements live inside the generated
+  Rust, so that provider stays covered by the whole-app compile gate. The
+  `--!` parser is shared with the include runtime pin
+  (`test_framework::cornucopia_sql`). The functional pgmq stand-in needs
+  `app_user` granted its sequences (the test does it as admin).
 - **Gates**: `cargo test -p codegraph --test ddd_lifecycle_tests` (DDL,
   both providers' SQL, the Status guard, the visibility handlers, the media
   refusal) + `repository_compile_tests :: ddd_lifecycle_repository_plane_compiles`
