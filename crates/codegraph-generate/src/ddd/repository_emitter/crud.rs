@@ -980,6 +980,7 @@ impl RepositoryImplEmitter {
                 code,
                 "            .ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from(\"Entity not found or already deleted\"))?;"
             );
+            super::lifecycle_ops::emit_propagation_steps(&tree.propagation.soft, code);
             wln!(
                 code,
                 "        let mut active: crate::entity::{}::ActiveModel = model.into();",
@@ -1001,6 +1002,7 @@ impl RepositoryImplEmitter {
                 tree.schema_name,
                 tree.table_name
             );
+            super::lifecycle_ops::emit_propagation_steps(&tree.propagation.hard, code);
             wln!(
                 code,
                 "        crate::entity::{}::Entity::delete_by_id(id)",

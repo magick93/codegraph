@@ -43,6 +43,7 @@ fn tree(entity: &str, table: &str, columns: Vec<TreeColumn>, is_auditable: bool)
         soft_delete_override: None,
         deleted_visible_by_default: false,
         lifecycle_ops: Default::default(),
+        propagation: Default::default(),
         clearable_fields: Default::default(),
         append_only: false,
         filter_fields: vec![],

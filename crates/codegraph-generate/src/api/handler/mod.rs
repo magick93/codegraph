@@ -309,6 +309,8 @@ pub struct HandlerContext {
     pub include_deleted_default: String,
     /// The pre-rendered restore/purge handlers (issue #1049 slice B).
     pub lifecycle_ops_block: String,
+    /// The delete can answer 409 (a lifecycle's `propagation Restrict`).
+    pub contained_refusal: bool,
     #[serde(default)]
     pub include_deleted_helper_fn: String,
     #[serde(default)]
@@ -897,6 +899,13 @@ impl EntityGenerator for HandlerGenerator {
         } else {
             None
         };
+        let contained_refusal = {
+            let lifecycle =
+                crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title)
+                    .await?;
+            lifecycle.declared
+                && lifecycle.propagation == codegraph_core::types::DddDeletionPropagation::Restrict
+        };
         let lifecycle_ops_block = lifecycle_ops::lifecycle_ops_block(
             db,
             config,
@@ -977,6 +986,7 @@ impl EntityGenerator for HandlerGenerator {
             is_auditable,
             include_deleted_default: deleted_read_policy.default_literal().to_string(),
             lifecycle_ops_block,
+            contained_refusal,
             include_deleted_helper_fn: include_deleted_gate.helper_fn,
             include_deleted_guard_block: include_deleted_gate.guard_block,
             ux_sort_fields,

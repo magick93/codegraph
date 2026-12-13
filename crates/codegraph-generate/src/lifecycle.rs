@@ -292,8 +292,13 @@ impl EntityLifecycle {
         domain_auditable: Option<bool>,
         lifecycle: Option<&DddLifecycle>,
     ) -> Self {
-        let append_only =
-            explicit_append_only || !operations.iter().any(|op| op == "update" || op == "delete");
+        // A declared soft deletion marks rows (an UPDATE), so it is never
+        // INFERRED append-only from the operation set — a contained entity
+        // has no repository of its own and is soft-deleted through its
+        // root's propagation (issue #1049). The explicit flag still wins.
+        let declares_soft = lifecycle.is_some_and(|block| block.deletion == DddDeletion::Soft);
+        let append_only = explicit_append_only
+            || (!declares_soft && !operations.iter().any(|op| op == "update" || op == "delete"));
         let audit_band =
             design_auditable.unwrap_or_else(|| domain_auditable.unwrap_or(true)) && !append_only;
         let soft_delete = match lifecycle {
@@ -449,6 +454,18 @@ mod tests {
         assert_eq!(lc.soft_delete_marker(), Some("is_archived"));
         assert_eq!(lc.visibility, DddDeletedVisibility::IncludeByDefault);
         assert_eq!(lc.propagation, DddDeletionPropagation::SoftCascade);
+    }
+
+    #[test]
+    fn a_soft_block_is_never_inferred_append_only() {
+        // A contained entity (no repository: an empty op set) soft-deletes
+        // through its root's propagation; the explicit flag still wins.
+        let block = soft_block(DddMarkerKind::Timestamp, "cancelledOn", None);
+        let contained = EntityLifecycle::decide_with(false, &[], None, None, Some(&block));
+        assert!(!contained.append_only && contained.auditable);
+        assert_eq!(contained.soft_delete_marker(), Some("cancelled_on"));
+        let explicit = EntityLifecycle::decide_with(true, &[], None, None, Some(&block));
+        assert!(explicit.append_only && !explicit.auditable);
     }
 
     #[test]

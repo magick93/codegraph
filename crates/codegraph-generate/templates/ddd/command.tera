@@ -344,7 +344,10 @@ impl {{ entity_name }}CommandHandler {
                 let message = e.to_string();
                 if message == "Entity not found or already deleted" || message == "not found" {
                     {{ domain | pascal_case }}Error::NotFound
-                } else {
+                {% if contained_refusal | default(value=false) %}} else if message == "Entity has contained records" {
+                    // Lifecycle `propagation Restrict` (issue #1049).
+                    {{ domain | pascal_case }}Error::Conflict
+                {% endif %}} else {
                     {{ domain | pascal_case }}Error::from_repo_err(e)
                 }
             })?;

@@ -358,7 +358,9 @@ async fn scoped_capabilities_expose_capability_gated_restore_and_purge() {
         "{command}"
     );
     assert!(
-        command.contains("\"Entity is not deleted\" => ShopError::Conflict,"),
+        command.contains(
+            "\"Entity is not deleted\" | \"Entity has contained records\" => ShopError::Conflict,"
+        ),
         "{command}"
     );
 }
@@ -428,4 +430,98 @@ async fn the_contract_drives_restore_purge_and_explicit_reads() {
         note.contains("GET {{base_url}}/api/v1/shop/note/{{note_id}}?include_deleted=false"),
         "an IncludeByDefault read narrows explicitly:\n{note}"
     );
+}
+
+/// Slice C: the lifecycle's propagation runs inside the delete
+/// transaction. `Invoice` (`Restrict`) refuses while it contains lines;
+/// `Order` (`SoftCascade`) soft-deletes its contained `Shipment` entities;
+/// the refusal maps to 409 through command and handler.
+#[tokio::test]
+async fn propagation_runs_inside_the_delete_on_both_providers() {
+    let (_root, out) = generate(false).await;
+    let invoice = file(&out, "domain/shop/invoice/repository_impl.rs");
+    assert!(
+        invoice.contains(r#"SELECT EXISTS (SELECT 1 FROM \"shop\".\"invoice_lines\" WHERE \"invoice_id\" = $1) AS found"#),
+        "{invoice}"
+    );
+    assert!(
+        invoice.contains(r#"::from("Entity has contained records")"#),
+        "{invoice}"
+    );
+    let order = file(&out, "domain/shop/order/repository_impl.rs");
+    assert!(
+        order.contains(r#"UPDATE \"shop\".\"shipment\" SET \"cancelled_on\" = NOW() WHERE \"order_id\" = $1 AND \"cancelled_on\" IS NULL"#),
+        "{order}"
+    );
+    let command = file(&out, "domain/shop/invoice/command.rs");
+    assert!(
+        command.contains("} else if message == \"Entity has contained records\" {"),
+        "{command}"
+    );
+    let handler = file(&out, "api/shop/invoice_handler.rs");
+    assert!(
+        handler.contains("(status = 409, description = \"Still contains records\")"),
+        "{handler}"
+    );
+    // A `Cascade` lifecycle has no refusal to map.
+    let session = file(&out, "domain/shop/session/command.rs");
+    assert!(
+        !session.contains("Entity has contained records"),
+        "{session}"
+    );
+
+    let (_croot, cout) = generate(true).await;
+    let sql = file(&cout, "queries/shop/invoice.sql");
+    assert!(
+        sql.contains("--! propagate_invoice_soft_0 (id) : (found)"),
+        "{sql}"
+    );
+    let adapter = file(&cout, "domain/shop/invoice/cornucopia_repository_impl.rs");
+    assert!(
+        adapter.contains("propagate_invoice_soft_0().bind(tx, &id).one().await.map_err(db_err)? {"),
+        "{adapter}"
+    );
+}
+
+/// `propagation SoftCascade` over a contained entity that deletes hard
+/// is refused by name before any tree is written.
+#[tokio::test]
+async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = fixture();
+    let ddd = fs::read_to_string(dir.join("shop.ddd")).unwrap().replace(
+        "        entity Shipment aggregate Order\n        lifecycle {\n            deletion Soft;\n            marker Timestamp(cancelledOn);\n        }\n",
+        "        entity Shipment aggregate Order\n        lifecycle {\n            deletion Hard;\n        }\n",
+    );
+    assert!(
+        ddd.contains("deletion Hard;\n        }\n        entity Invoice"),
+        "the fixture shape moved:\n{ddd}"
+    );
+    fs::write(root.path().join("shop.ddd"), ddd).unwrap();
+    fs::copy(dir.join("shop.mox"), root.path().join("shop.mox")).unwrap();
+    let mox = vec![root.path().join("shop.mox")];
+    let ddd = vec![root.path().join("shop.ddd")];
+    let err = codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &dir.join("domains.toml"),
+        output: &root.path().join("out"),
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox,
+            ddd_files: &ddd,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(root.path().join("no-profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect_err("SoftCascade over a hard-deleting child must refuse");
+    // The validation pass prints the named refusal (`entity_lifecycle`:
+    // "`propagation SoftCascade` soft-deletes the contained `shipments`
+    // records, but `shipment` does not soft-delete") and fails the run.
+    let message = format!("{err:?}");
+    assert!(message.contains("Validation"), "{message}");
+    assert!(!root.path().join("out/src").exists(), "no tree is written");
 }

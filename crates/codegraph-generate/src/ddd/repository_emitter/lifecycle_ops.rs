@@ -50,6 +50,7 @@ impl RepositoryImplEmitter {
             wln!(code, "        id: Uuid,");
             emit_load_deleted(tree, &marker, &rust_type, code);
             wln!(code, "        let _ = model;");
+            emit_propagation_steps(&tree.propagation.hard, code);
             wln!(
                 code,
                 "        crate::entity::{}::Entity::delete_by_id(id)",
@@ -96,4 +97,50 @@ fn emit_load_deleted(
         "            return Err(Box::<dyn std::error::Error + Send + Sync>::from(\"Entity is not deleted\"));"
     );
     wln!(code, "        }}");
+}
+
+/// The lifecycle's propagation steps (issue #1049 slice C), run inside the
+/// delete/purge transaction before the parent row moves. Nothing renders
+/// for an empty plan (every entity without a lifecycle block).
+pub(crate) fn emit_propagation_steps(
+    steps: &[crate::lifecycle_propagation::PropagationStep],
+    code: &mut CodeWriter,
+) {
+    use crate::lifecycle_propagation::{CONTAINED_RECORDS_ERROR, ContainedAction};
+    for step in steps {
+        let sql = step.sql("$1");
+        let stmt = format!(
+            "sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, {sql:?}, [id.into()])"
+        );
+        match step.action {
+            ContainedAction::RefuseIfAny { .. } => {
+                wln!(
+                    code,
+                    "        // Lifecycle `propagation Restrict` (issue #1049)."
+                );
+                wln!(
+                    code,
+                    "        let found = sea_orm::ConnectionTrait::query_one_raw(tx, {stmt}).await?"
+                );
+                wln!(
+                    code,
+                    "            .and_then(|row| row.try_get::<bool>(\"\", \"found\").ok())"
+                );
+                wln!(code, "            .unwrap_or(false);");
+                wln!(code, "        if found {{");
+                wln!(
+                    code,
+                    "            return Err(Box::<dyn std::error::Error + Send + Sync>::from({CONTAINED_RECORDS_ERROR:?}));"
+                );
+                wln!(code, "        }}");
+            }
+            _ => {
+                wln!(code, "        // Lifecycle propagation (issue #1049).");
+                wln!(
+                    code,
+                    "        sea_orm::ConnectionTrait::execute_raw(tx, {stmt}).await?;"
+                );
+            }
+        }
+    }
 }

@@ -834,6 +834,12 @@ fn emit_adapter_delete(tree: &EntityTree, code: &mut CodeWriter) {
     // Surface the rows-affected count: under RLS a cross-tenant (or already
     // deleted) row matches zero rows, which the handler maps to NotFound
     // (404) instead of a silent 204.
+    let phase = if tree.soft_delete().is_some() {
+        "soft"
+    } else {
+        "hard"
+    };
+    super::cornucopia_repo_lifecycle_ops::emit_adapter_propagation(tree, phase, code);
     wln!(
         code,
         "        let deleted = {qmod}::delete_{snake}().bind(tx, &id).await.map_err(db_err)?;",

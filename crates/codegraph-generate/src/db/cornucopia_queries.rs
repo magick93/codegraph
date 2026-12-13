@@ -312,6 +312,7 @@ fn render_entity_sql(
         &marker_rust_type,
     );
     write_lifecycle_ops_queries(&mut sql, &table, &entity_name, tree);
+    super::cornucopia_lifecycle_ops::write_propagation_queries(&mut sql, &entity_name, tree);
 
     // ── child tables (VO tables) ───────────────────────────────────────
     for child in &tree.child_tables {

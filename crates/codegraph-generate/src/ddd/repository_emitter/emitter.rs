@@ -1253,6 +1253,20 @@ impl RepositoryImplEmitter {
             std::collections::BTreeSet::new()
         };
 
+        // Issue #1049 slice C: the lifecycle's propagation over the
+        // contained records (a refusal plans nothing — the validation pass
+        // names it before any tree is written).
+        let propagation = crate::lifecycle_propagation::propagation_plan(
+            db,
+            config,
+            domain,
+            schema_title,
+            &lifecycle,
+            &child_tables,
+        )
+        .await?
+        .unwrap_or_default();
+
         Ok(EntityTree {
             entity_name,
             module_name: module_name.clone(),
@@ -1283,6 +1297,7 @@ impl RepositoryImplEmitter {
             soft_delete_override,
             deleted_visible_by_default,
             lifecycle_ops,
+            propagation,
             clearable_fields,
         })
     }

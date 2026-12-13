@@ -42,6 +42,7 @@ pub(crate) fn emit_adapter_lifecycle_ops(tree: &EntityTree, code: &mut CodeWrite
         wln!(code, "        tx: &C,");
         wln!(code, "        id: Uuid,");
         emit_probe(&qmod, &snake, code);
+        emit_adapter_propagation(tree, "hard", code);
         wln!(
             code,
             "        {qmod}::purge_{snake}().bind(tx, &id).await.map_err(db_err)?;"
@@ -71,4 +72,45 @@ fn emit_probe(qmod: &str, snake: &str, code: &mut CodeWriter) {
     );
     wln!(code, "            Some(true) => {{}}");
     wln!(code, "        }}");
+}
+
+/// The lifecycle's propagation steps (issue #1049 slice C) for `phase`
+/// (`soft` / `hard`), run before the parent row moves. Nothing renders for
+/// an empty plan.
+pub(crate) fn emit_adapter_propagation(tree: &EntityTree, phase: &str, code: &mut CodeWriter) {
+    use crate::lifecycle_propagation::{CONTAINED_RECORDS_ERROR, ContainedAction};
+    let steps = if phase == "soft" {
+        &tree.propagation.soft
+    } else {
+        &tree.propagation.hard
+    };
+    let snake = codegraph_naming::to_snake_case(&tree.entity_name);
+    let qmod = qmod(tree);
+    for (n, step) in steps.iter().enumerate() {
+        let query = format!("{qmod}::propagate_{snake}_{phase}_{n}()");
+        match step.action {
+            ContainedAction::RefuseIfAny { .. } => {
+                wln!(
+                    code,
+                    "        // Lifecycle `propagation Restrict` (issue #1049)."
+                );
+                wln!(
+                    code,
+                    "        if {query}.bind(tx, &id).one().await.map_err(db_err)? {{"
+                );
+                wln!(
+                    code,
+                    "            return Err({CONTAINED_RECORDS_ERROR:?}.into());"
+                );
+                wln!(code, "        }}");
+            }
+            _ => {
+                wln!(code, "        // Lifecycle propagation (issue #1049).");
+                wln!(
+                    code,
+                    "        {query}.bind(tx, &id).await.map_err(db_err)?;"
+                );
+            }
+        }
+    }
 }

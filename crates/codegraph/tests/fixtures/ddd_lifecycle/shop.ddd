@@ -14,6 +14,12 @@ application Shop {
         lifecycle {
             deletion Soft;
             marker Timestamp(deletedAt);
+            propagation SoftCascade;
+        }
+        entity Shipment aggregate Order
+        lifecycle {
+            deletion Soft;
+            marker Timestamp(cancelledOn);
         }
         entity Invoice repository InvoiceRepository {
             findById;
@@ -25,7 +31,7 @@ application Shop {
             deletion Soft;
             marker Status(status, Archived);
             visibility ExplicitOnly;
-            propagation Ignore;
+            propagation Restrict;
         }
         entity Note repository NoteRepository {
             findById;

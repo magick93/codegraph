@@ -9,7 +9,15 @@ class Order {
     String orderNo
     date[0..1] deletedAt
     contains Line[] lines
+    contains Shipment[] shipments
+    refers Shipment[0..1] primaryShipment
 }
+
+class Shipment {
+    String carrier
+    date[0..1] cancelledOn
+}
+
 
 class Line {
     String sku
@@ -18,6 +26,11 @@ class Line {
 class Invoice {
     String invoiceNo
     InvoiceStatus status
+    contains InvoiceLine[] lines
+}
+
+class InvoiceLine {
+    String description
 }
 
 class Note {

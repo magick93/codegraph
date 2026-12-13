@@ -53,3 +53,27 @@ pub(crate) fn write_lifecycle_ops_queries(
         ));
     }
 }
+
+/// The lifecycle's propagation steps (issue #1049 slice C) as named queries:
+/// `propagate_{e}_soft_{n}` / `propagate_{e}_hard_{n}`, keyed by the parent
+/// id. A `Restrict` step returns `found`; the adapter refuses when true.
+pub(crate) fn write_propagation_queries(sql: &mut String, entity_name: &str, tree: &EntityTree) {
+    use crate::lifecycle_propagation::ContainedAction;
+    for (phase, steps) in [
+        ("soft", &tree.propagation.soft),
+        ("hard", &tree.propagation.hard),
+    ] {
+        for (n, step) in steps.iter().enumerate() {
+            let returns = match step.action {
+                ContainedAction::RefuseIfAny { .. } => " : (found)",
+                _ => "",
+            };
+            sql.push_str(&format!(
+                "--! propagate_{entity_name}_{phase}_{n} (id){returns}\n\
+                 --- Lifecycle propagation over a contained table (issue #1049).\n\
+                 {};\n\n",
+                step.sql(":id")
+            ));
+        }
+    }
+}

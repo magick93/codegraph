@@ -64,6 +64,9 @@ pub struct CommandContext {
     pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
     /// A Status marker: `restore` takes the target state.
     pub restore_state: bool,
+    /// The delete can refuse with "Entity has contained records" (a
+    /// lifecycle's `propagation Restrict`, issue #1049 slice C).
+    pub contained_refusal: bool,
 }
 
 /// The status-marker guard of a `.ddd` lifecycle (issue #1049): a request
@@ -277,6 +280,8 @@ impl EntityGenerator for CommandGenerator {
             .is_some_and(|marker| marker.restore_takes_state());
         let lifecycle_ops =
             crate::lifecycle_ops::lifecycle_ops(db, config, &domain, schema_title).await?;
+        let contained_refusal = lifecycle.declared
+            && lifecycle.propagation == codegraph_core::types::DddDeletionPropagation::Restrict;
 
         let ctx = CommandContext {
             has_create: operations.contains(&"create".to_string()),
@@ -300,6 +305,7 @@ impl EntityGenerator for CommandGenerator {
             lifecycle_status_guard,
             lifecycle_ops,
             restore_state,
+            contained_refusal,
         };
 
         let content = render_template_with_project(tera, "ddd/command.tera", &ctx, project)?;

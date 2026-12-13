@@ -50,7 +50,7 @@
 fn lifecycle_op_error(e: Box<dyn std::error::Error + Send + Sync>) -> {{ domain | pascal_case }}Error {
     match e.to_string().as_str() {
         "not found" => {{ domain | pascal_case }}Error::NotFound,
-        "Entity is not deleted" => {{ domain | pascal_case }}Error::Conflict,
+        "Entity is not deleted" | "Entity has contained records" => {{ domain | pascal_case }}Error::Conflict,
         _ => {{ domain | pascal_case }}Error::from_repo_err(e),
     }
 {%- endif %}

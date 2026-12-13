@@ -9359,6 +9359,32 @@ refusal (`unlowered_lifecycles`) is gone.
   gate), the router and both OpenAPI documents. Non-nested entities only: a
   nested child's lifecycle operations are not mounted (a warning names
   it).
+- **Propagation** (slice C, `lifecycle_propagation.rs` — the ONE plan,
+  `EntityTree.propagation`): the lifecycle's `propagation` over the
+  contained records the tree knows — value-object child rows and
+  refers-wins contained ENTITIES (`ChildTableInfo.is_back_ref`) — lowered
+  to steps the repository runs inside the delete transaction before the
+  parent row moves, on both providers, with no DDL change. `Restrict`
+  refuses while a (live, for a soft delete) contained record exists
+  ("Entity has contained records" → Conflict, 409, through
+  `CommandContext.contained_refusal` and the handler's delete arm);
+  `Cascade` soft-deletes contained entities that soft-delete and deletes
+  the rest (value rows stay with the soft-deleted parent; a hard delete
+  keeps the FK cascade); `SoftCascade` marks every contained entity;
+  `Ignore` detaches contained entities on a hard delete/purge. Value rows
+  act only under `Restrict`; media references are skipped. SeaORM runs the
+  steps as raw statements (`repository_emitter/lifecycle_ops.rs::
+  emit_propagation_steps`); cornucopia gets `propagate_{e}_{soft|hard}_{n}`
+  queries (a `Restrict` step returns `found`). Upstream's default is
+  `Restrict`, so a lifecycle block without `propagation` refuses deleting
+  a record that still contains rows.
+- **Contained entities soft-delete**: a declared soft `deletion` is never
+  INFERRED append-only from an empty operation set (upstream lets only
+  roots declare a repository, so a contained entity has none and is
+  deleted through its root's propagation); the explicit `append_only` flag
+  still wins.
+- **`entity_lifecycle`** (validation, Error): `SoftCascade` over a contained
+  entity that deletes hard is a named refusal before any tree is written.
 - **hurl**: under a non-default visibility every item and list read in the
   entity contract states `include_deleted=false`
   (`hurl_contract/lifecycle.rs::read_query`). After the contract's DELETE:
@@ -9385,8 +9411,11 @@ refusal (`unlowered_lifecycles`) is gone.
   byte-identical (CRUD goldens, handler matrix, the canaries, the review
   fixture). The fixture's policy is an inline `actors` block in
   `shop.mox`.
-- **Known gaps**: the cornucopia restore/purge adapter is string-pinned,
-  not compiled (the cornucopia compile gate's fixture carries no
+- **Known gaps**: a soft-cascade stamps a contained date marker with
+  `NOW()` (Postgres casts it on assignment); the root's response still
+  hydrates soft-deleted contained entities; doctor has no graph-free
+  mirror of the `entity_lifecycle` refusal; the cornucopia
+  restore/purge/propagation adapter is string-pinned, not compiled (the cornucopia compile gate's fixture carries no
   lifecycle); `?include=` contract legs of an `ExplicitOnly` entity do not
   state the parameter yet. Building the generated app offline needs
   `SWAGGER_UI_DOWNLOAD_URL` pointing at a local swagger-ui zip
