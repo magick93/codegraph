@@ -43,6 +43,10 @@ pub struct ValidationOptions {
     /// models emit for cornucopia only, so the SeaORM default refuses them
     /// by name — the same provider a plan-less run generates with.
     pub persistence_provider: codegraph_generate::profile::PersistenceProvider,
+    /// True when a build plan is known and does not carry the `rules`
+    /// generator: modeled design invariants then have no enforcement plane
+    /// (issue #1074 — the plane itself runs on both topologies).
+    pub rules_plane_missing: bool,
 }
 
 pub struct ValidationPass;
@@ -133,7 +137,7 @@ impl ValidationPass {
             Self::check_service_op_bodies(db, config),
             Self::check_transition_bindings(db, config),
             Self::check_service_op_guards(db, config, workers_topology),
-            Self::check_invariants(db, config, workers_topology),
+            Self::check_invariants(db, config, options.rules_plane_missing),
             Self::check_child_add_parent_load(db, config),
             Self::check_aggregate_boundaries(db, config),
             Self::check_service_op_throws(db, config),
@@ -857,19 +861,20 @@ impl ValidationPass {
     /// pass is what makes the refusal fail BEFORE any tree is written (the
     /// `check_service_op_bodies` posture).
     ///
-    /// Slice 4d adds the topology half: the rules plane (where the
-    /// predicate fns — and therefore every enforcement call site — live)
-    /// is monolith-only (#338), so under the workers topology modeled
-    /// invariants are NOT enforced. That gap is made VISIBLE as a
-    /// Warning-severity finding naming the counts — never a silent
-    /// no-op.
+    /// The enforcement half: the predicate fns and every handler call
+    /// site live in the `rules` generator's plane (emitted per domain
+    /// worker under the workers topology — issue #1074), so a build plan
+    /// that does not carry `rules` enforces NO modeled invariant. That gap
+    /// is made VISIBLE as a Warning-severity finding naming the counts —
+    /// never a silent no-op. A plan-less run (no plan to consult) stays
+    /// quiet.
     async fn check_invariants(
         db: &dyn GraphQuerier,
         config: &DomainConfig,
-        workers_topology: bool,
+        rules_plane_missing: bool,
     ) -> Vec<ValidationIssue> {
         let mut issues = Vec::new();
-        if workers_topology
+        if rules_plane_missing
             && let Some((entities, invariants)) =
                 codegraph_generate::ddd::invariants::modeled_invariant_counts(db).await
         {
@@ -879,9 +884,10 @@ impl ValidationPass {
                 check: "invariant",
                 message: format!(
                     "{invariants} design invariant(s) on {entities} entity/entities are \
-                     not enforced under the workers topology — the rules plane \
-                     (the predicate fns and their handler call sites) is \
-                     monolith-only (#338)"
+                     not enforced — the build plan does not carry the `rules` \
+                     generator, where the predicate fns and their handler call \
+                     sites live (opt in with `rosetta_backend = true` and \
+                     \"rules\" in the [api] generators)"
                 ),
             });
         }

@@ -501,41 +501,90 @@ async fn invariant_enforcement_off_keeps_the_handler_free_of_the_surface() {
     }
 }
 
+/// Issue #1074: the rules plane runs under the workers topology too, so the
+/// old "monolith-only" warning is gone. The one remaining gap is a build
+/// plan without the `rules` generator — that warns, on either topology.
 #[tokio::test]
-async fn workers_topology_warns_that_invariants_are_not_enforced() {
+async fn invariants_warn_only_when_the_plan_lacks_the_rules_plane() {
     let fixture = write_fixture(GRANTS_DDD);
     let engine = ingest(&fixture).await;
     let config = codegraph_config::config::parse_domain_config(&fixture.config).unwrap();
+    let warns = |issues: &[codegraph::validate::ValidationIssue]| {
+        issues
+            .iter()
+            .filter(|i| {
+                i.check == "invariant"
+                    && matches!(i.severity, codegraph::validate::Severity::Warning)
+            })
+            .map(|i| i.message.clone())
+            .collect::<Vec<_>>()
+    };
 
-    // Under workers: the Warning names the counts and the monolith-only
-    // rules plane.
-    let issues =
-        codegraph::validate::ValidationPass::run_with_topology(&engine, &config, true).await;
-    let warn = issues
-        .iter()
-        .find(|i| {
-            i.check == "invariant" && matches!(i.severity, codegraph::validate::Severity::Warning)
-        })
-        .unwrap_or_else(|| panic!("expected the workers-topology invariant WARN, got: {issues:?}"));
-    assert!(
-        warn.message
-            .contains("not enforced under the workers topology"),
-        "{warn:?}"
-    );
-    assert!(
-        warn.message
-            .contains("1 design invariant(s) on 1 entity/entities"),
-        "the WARN names the counts: {warn:?}"
-    );
-    assert!(warn.message.contains("monolith-only"), "{warn:?}");
+    // Workers with the rules plane planned: quiet, and never "monolith-only".
+    for workers_topology in [true, false] {
+        let issues = codegraph::validate::ValidationPass::run_with_options(
+            &engine,
+            &config,
+            codegraph::validate::ValidationOptions {
+                workers_topology,
+                rules_plane_missing: false,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(
+            warns(&issues).is_empty(),
+            "rules planned stays quiet: {issues:?}"
+        );
+    }
 
-    // Monolith: no Warning-severity invariant finding (the lowering
-    // refusals stay Error-severity; this fixture lowers cleanly).
-    let issues = codegraph::validate::ValidationPass::run(&engine, &config).await;
+    // A plan without `rules`: the Warning names the counts and the opt-in.
+    let issues = codegraph::validate::ValidationPass::run_with_options(
+        &engine,
+        &config,
+        codegraph::validate::ValidationOptions {
+            workers_topology: true,
+            rules_plane_missing: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let found = warns(&issues);
+    assert_eq!(found.len(), 1, "{issues:?}");
     assert!(
-        !issues.iter().any(|i| i.check == "invariant"
-            && matches!(i.severity, codegraph::validate::Severity::Warning)),
-        "monolith runs stay quiet: {issues:?}"
+        found[0].contains("1 design invariant(s) on 1 entity/entities"),
+        "{found:?}"
+    );
+    assert!(found[0].contains("`rules`"), "{found:?}");
+    assert!(!found[0].contains("monolith-only"), "{found:?}");
+}
+
+/// Issue #1074: under the workers topology the handler carries the same
+/// invariant enforcement (409 `INVARIANT_VIOLATION`) as the monolith.
+#[tokio::test]
+async fn workers_topology_handler_enforces_invariants() {
+    let fx = fixture::write_invariant_fixture();
+    let engine = fixture::ingest_invariant(&fx).await;
+    let config = codegraph_config::config::parse_domain_config(&fx.config).unwrap();
+    let tera = codegraph_generate::template_engine::create_tera(Path::new("")).unwrap();
+    let mut project = codegraph_generate::ProjectConfig::default();
+    project.deployment.deployment_topology =
+        codegraph_generate::profile::DeploymentTopology::Workers;
+    assert!(project.is_workers_topology());
+    codegraph::generate::type_registry::register_framework_types();
+    let generator = codegraph_generate::api::handler::HandlerGenerator::new(Path::new(
+        "/tmp/ddd-invariant-handler-workers",
+    ))
+    .with_rules_guards(true);
+    let files = generator
+        .generate(&engine, "PayRunType", "payroll", &config, &tera, &project)
+        .await
+        .expect("handler generation");
+    let handler = &files[0].content;
+    assert!(handler.contains("INVARIANT_VIOLATION"), "{handler}");
+    assert!(
+        handler.contains("crate::domain::payroll::rules::"),
+        "{handler}"
     );
 }
 

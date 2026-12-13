@@ -149,6 +149,7 @@ jobs:
               cargo test -p codegraph --test clearable_update_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_param_types_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test error_mapping_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph --test ddd_sql_numeric_runtime_tests -- --ignored --nocapture
           # The case plane: outbox RLS + SECURITY DEFINER (#875), lifecycle
           # + events (#876), the timer worker (#878), case versioning + audit
           # (#881/#879 — generation + psql only), and the epic #872 MVP

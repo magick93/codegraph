@@ -680,7 +680,13 @@ pub fn render_cornucopia_query(plan: &SqlPlan, fn_name: &str, operation: &str) -
     let select: Vec<String> = plan
         .columns
         .iter()
-        .map(|c| format!("q.\"{f}\"::{cast} AS \"{f}\"", f = c.field, cast = c.cast))
+        .map(|c| {
+            format!(
+                "q.\"{f}\"::{cast} AS \"{f}\"",
+                f = c.field,
+                cast = select_cast(c)
+            )
+        })
         .collect();
     let aliases: Vec<String> = plan
         .columns
@@ -711,6 +717,25 @@ pub fn render_cornucopia_query(plan: &SqlPlan, fn_name: &str, operation: &str) -
         select = select.join(", "),
         aliases = aliases.join(", "),
     )
+}
+
+/// The cast the wrapper SELECT applies to one member's column.
+///
+/// The generated cornucopia crate carries every type the wasm32 build
+/// cannot decode natively as text (writes bind `:x::text::<type>`, reads
+/// cast `::text`). `numeric` is one of them: rust_decimal compiles its
+/// Postgres impls out on wasm32, so cornucopia maps `numeric` to `String`,
+/// and tokio-postgres's `String: FromSql` refuses a `NUMERIC` value. A
+/// decimal member is therefore selected as `::text` (exact — Postgres's own
+/// spelling) and the adapter parses it, as the CRUD SQL does
+/// (`needs_text_cast`; issue #1074). The plan keeps `numeric` as the
+/// member's cast, which the type check reads.
+fn select_cast(column: &SqlColumnPlan) -> String {
+    if column.cast == "numeric" {
+        "text".to_string()
+    } else {
+        column.cast.clone()
+    }
 }
 
 /// The Rust expression the adapter fills one DTO field with from row
@@ -1469,5 +1494,30 @@ mod tests {
             "row.and_then(|v| v.parse().ok())"
         );
         assert!(value_expr(&amount(false, true), "row").starts_with("row.parse()"));
+    }
+
+    /// Issue #1074: a decimal member reads its `NUMERIC` column as text —
+    /// `String: FromSql` refuses `NUMERIC` — and the adapter parses it.
+    #[test]
+    fn decimal_members_select_numeric_as_text() {
+        let mut plan = plan();
+        plan.columns = vec![SqlColumnPlan {
+            parse: true,
+            ..column(
+                "amount",
+                "amount",
+                "rust_decimal::Decimal",
+                false,
+                "numeric",
+            )
+        }];
+        let sql = render_cornucopia_query(&plan, "q", "op");
+        assert!(
+            sql.contains("SELECT q.\"amount\"::text AS \"amount\"\n"),
+            "{sql}"
+        );
+        assert!(value_expr(&plan.columns[0], "row.amount").starts_with("row.amount.parse()"));
+        // The type check still reads the member's own cast.
+        assert_eq!(type_fits("NUMERIC(12,2)", &plan.columns[0]), None);
     }
 }
