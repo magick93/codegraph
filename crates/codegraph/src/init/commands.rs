@@ -1706,7 +1706,8 @@ fn check_ifml_files(ifml_files: &[PathBuf]) -> (usize, usize) {
 /// `Restore` or `Purge` capability is never carried by a `.ddd` operation by
 /// design: codegraph consumes it for the include-deleted gate and the
 /// restore/purge routes (#1049). Upstream pherolang still reports it; the
-/// filter goes once its integrity check exempts scoped capabilities.
+/// filter goes once its integrity check exempts scoped capabilities
+/// (yestechgroup/pherolang#522).
 fn drop_scoped_capability_coverage(
     diagnostics: Vec<(String, phero_driver::Diagnostic)>,
     actors: &[(String, phero_ir::ActorModel)],
