@@ -9442,8 +9442,12 @@ refusal (`unlowered_lifecycles`) is gone.
   `ddd_lifecycle_tests :: a_media_gate_reads_the_modeled_marker`,
   `case_events_tests :: aggregate_triggers_and_emissions_are_generated`.
 - **Upstream gap**: pherolang's union integrity check (X0002) reports a
-  `scope`d capability as "granted but no operation carries it"; doctor
-  shows it as a soft warning.
+  `scope`d capability as "granted but no operation carries it" (still true
+  at `ac3fb4a`). Doctor drops that X0002 for a capability declaring a
+  `scope` (`doctor_graph::drop_scoped_capability_x0002`, issue #1068);
+  every other X0002 stands. Delete the filter once upstream exempts scoped
+  capabilities. Pin: `init_tests ::
+  doctor_union_integrity_ignores_scoped_capabilities`.
 - **Cornucopia compile pin**: `cornucopia_lifecycle_compile_tests --
   --ignored` (ops `runtime` shard, `just ops-cornucopia-lifecycle`)
   generates the fixture with `workers-cornucopia`, migrates a scratch

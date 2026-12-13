@@ -1766,8 +1766,9 @@ fn check_union_integrity(
         .iter()
         .map(|file| (file.display.clone(), file.model.clone()))
         .collect();
-    let diagnostics =
+    let mut diagnostics =
         phero_driver::check_integrity(&designs, &actors, &events, &deploys, &flows, &cases);
+    crate::doctor_graph::drop_scoped_capability_x0002(&mut diagnostics, &actors);
     if diagnostics.is_empty() {
         println!(
             "PASS union integrity — {} design(s), {} actor model(s), {} event contract(s), \
