@@ -536,14 +536,32 @@ pub async fn build_media_plan_for_domain(
                         // both halves ride this ONE value. Computed HERE (not
                         // per entity): an entity with no media field must cost
                         // no query.
-                        let parent_soft_delete = crate::lifecycle::EntityLifecycle::resolve(
+                        let parent_lifecycle = crate::lifecycle::EntityLifecycle::resolve(
                             db,
                             config,
                             domain_name,
                             title,
                         )
-                        .await?
-                        .auditable;
+                        .await?;
+                        // Issue #1049: the media gate tests the synthetic
+                        // `deleted_at` column only. A `.ddd` lifecycle marker
+                        // on another column is refused by name, never a gate
+                        // naming a column the table lacks.
+                        if let Some(marker) = parent_lifecycle
+                            .soft_delete
+                            .as_ref()
+                            .filter(|m| !m.synthetic)
+                        {
+                            return Err(Error::Config(format!(
+                                "media field `{}` of `{title}` (domain `{domain_name}`): the \
+                                 entity's `.ddd` lifecycle marks deleted rows by `{}`, and \
+                                 the media gate supports only the default `deleted_at` \
+                                 marker — drop the lifecycle `marker`, or move the media \
+                                 field to another entity (issue #1049)",
+                                prop.name, marker.column
+                            )));
+                        }
+                        let parent_soft_delete = parent_lifecycle.auditable;
                         fields.push(MediaFieldPlan {
                             entity_title: title.clone(),
                             entity_table: schema.pg_table_name().clone(),

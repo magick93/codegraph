@@ -552,8 +552,8 @@ impl RepositoryImplEmitter {
                 wln!(code, "        if !include_deleted {{");
                 wln!(
                     code,
-                    "            query = query.filter(crate::entity::{}::Column::DeletedAt.is_null());",
-                    tree.entity_module
+                    "            query = query.filter({});",
+                    tree.seaorm_live_filter()
                 );
                 wln!(code, "        }}");
             }
@@ -973,11 +973,7 @@ impl RepositoryImplEmitter {
                 "            .filter(crate::entity::{}::Column::Id.eq(id))",
                 tree.entity_module
             );
-            wln!(
-                code,
-                "            .filter(crate::entity::{}::Column::DeletedAt.is_null())",
-                tree.entity_module
-            );
+            wln!(code, "            .filter({})", tree.seaorm_live_filter());
             wln!(code, "            .one(tx)");
             wln!(code, "            .await?");
             wln!(
@@ -989,10 +985,7 @@ impl RepositoryImplEmitter {
                 "        let mut active: crate::entity::{}::ActiveModel = model.into();",
                 tree.entity_module
             );
-            wln!(
-                code,
-                "        active.deleted_at = sea_orm::ActiveValue::Set(Some(chrono::Utc::now().into()));"
-            );
+            wln!(code, "        {}", tree.seaorm_mark_statement());
             wln!(code, "        match active.update(tx).await {{");
             wln!(code, "            Ok(_) => {{}}");
             wln!(

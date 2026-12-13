@@ -274,7 +274,36 @@ pub async fn plan_case_events_for(
             plan_emissions(case, &evt_models, &mut plan);
         }
     }
+    refuse_modeled_markers(&ddd_models, &mut plan);
     Ok(plan)
+}
+
+/// The consumer re-reads an observed aggregate's row and skips it when the
+/// synthetic `deleted_at` column is set. A `.ddd` lifecycle marking deleted
+/// rows by another column (issue #1049) would read every deleted row as
+/// live, so it is a named refusal until the consumer reads the marker.
+fn refuse_modeled_markers(
+    ddd_models: &[codegraph_core::types::DddModelGraph],
+    plan: &mut CaseEventPlan,
+) {
+    use codegraph_core::types::DddDeletion;
+    let designs = crate::ddd::design::DddDesignSurface::from_models(ddd_models);
+    for trigger in &plan.triggers {
+        let Some(lifecycle) = designs
+            .design_for(&trigger.aggregate)
+            .and_then(|design| design.lifecycle.as_ref())
+        else {
+            continue;
+        };
+        if let (DddDeletion::Soft, Some(marker)) = (lifecycle.deletion, lifecycle.marker.as_ref()) {
+            plan.refusals.push(format!(
+                "case events: `{}` is held by a case and its `.ddd` lifecycle marks \
+                 deleted rows by `{}`; the case-event consumer reads only the default \
+                 `deleted_at` marker — drop the lifecycle `marker` (issue #1049)",
+                trigger.aggregate, marker.field
+            ));
+        }
+    }
 }
 
 /// The case's create start (issue #910): its item must be an observed

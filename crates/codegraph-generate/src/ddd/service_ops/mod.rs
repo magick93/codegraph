@@ -79,10 +79,10 @@
 
 mod execution;
 mod injected_guard;
-mod policy;
+pub(crate) mod policy;
 mod projection;
 pub mod render;
-mod routes;
+pub(crate) mod routes;
 mod sql_read;
 mod transitions;
 mod types;

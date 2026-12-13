@@ -365,6 +365,8 @@ pub(crate) mod fixtures {
             has_embeddings: false,
             fts_language: "english".into(),
             is_auditable: false,
+            soft_delete_override: None,
+            deleted_visible_by_default: false,
             clearable_fields: Default::default(),
             append_only: false,
             filter_fields: vec![],

@@ -9,8 +9,8 @@ CREATE TABLE IF NOT EXISTS {{ table_name | quote_pg }} (
     CONSTRAINT {{ chk.name }} CHECK ({{ chk.expression }}){% if not loop.last or is_auditable %},{% endif %}
 {% endfor %}
 {% if is_auditable %}
-    deleted_at TEXT,
-    deleted_by TEXT,
+{% if soft_delete_synthetic %}    deleted_at TEXT,
+{% endif %}    deleted_by TEXT,
     updated_by TEXT,
     is_demo_data INTEGER NOT NULL DEFAULT 0
 {% endif %}

@@ -105,6 +105,7 @@ async fn dto_create_template_omits_garde_when_disabled() {
                 pattern: None,
                 format: None,
                 collection: Default::default(),
+                example_args: String::new(),
             },
             codegraph::generate::ddd::dto::DtoField {
                 name: "email".to_string(),
@@ -122,6 +123,7 @@ async fn dto_create_template_omits_garde_when_disabled() {
                 pattern: None,
                 format: Some("email".to_string()),
                 collection: Default::default(),
+                example_args: String::new(),
             },
             codegraph::generate::ddd::dto::DtoField {
                 name: "parent".to_string(),
@@ -139,6 +141,7 @@ async fn dto_create_template_omits_garde_when_disabled() {
                 pattern: None,
                 format: None,
                 collection: Default::default(),
+                example_args: String::new(),
             },
         ],
         immutable_fields: vec![],

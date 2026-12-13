@@ -232,13 +232,16 @@ impl EntityGenerator for RepositoryTraitGenerator {
             crate::api::api_model::resolve_entity_operations(db, config, &domain, schema_title)
                 .await
         };
-        let is_auditable = crate::lifecycle::EntityLifecycle::decide(
+        let is_auditable = crate::lifecycle::EntityLifecycle::decide_with(
             entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only()),
             &lifecycle_ops,
             design_surface
                 .design_for(schema_title)
                 .map(|design| design.flags.auditable),
             config.domains.get(&domain).and_then(|d| d.auditable),
+            design_surface
+                .design_for(schema_title)
+                .and_then(|design| design.lifecycle.as_ref()),
         )
         .auditable;
 

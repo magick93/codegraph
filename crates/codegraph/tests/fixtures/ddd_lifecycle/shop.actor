@@ -1,0 +1,18 @@
+import "shop.mox"
+
+actors Shop {
+    actor Clerk
+    actor Customer
+
+    capability SeeDeletedOrders on Order { scope CollectionVisibility }
+    capability RestoreOrder on Order { scope Restore }
+    capability PurgeOrder on Order { scope Purge }
+    capability RestoreInvoice on Invoice { scope Restore }
+
+    grant Clerk {
+        permit SeeDeletedOrders
+        permit RestoreOrder
+        permit PurgeOrder
+        permit RestoreInvoice
+    }
+}

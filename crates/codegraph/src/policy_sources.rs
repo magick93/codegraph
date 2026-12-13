@@ -55,7 +55,15 @@ fn actor_decl(actor: &ActorNode) -> String {
 }
 
 fn capability_decl(capability: &CapabilityNode) -> String {
-    format!("`{} on {}`", capability.name, capability.class)
+    match capability.scope {
+        Some(scope) => format!(
+            "`{} on {} {{ scope {} }}`",
+            capability.name,
+            capability.class,
+            scope.as_str()
+        ),
+        None => format!("`{} on {}`", capability.name, capability.class),
+    }
 }
 
 /// A grant's identity WITHOUT its effect: the permit/forbid set over this key
@@ -148,7 +156,8 @@ pub fn merge_policies_checked(policies: Vec<ActorPolicyModel>) -> Result<ActorPo
                 .iter()
                 .find(|known| known.name == capability.name)
             {
-                Some(known) if known.class == capability.class => {}
+                Some(known)
+                    if known.class == capability.class && known.scope == capability.scope => {}
                 Some(known) => {
                     return Err(Error::PolicyConflict(Box::new(PolicyConflict {
                         what: "capability",
@@ -259,7 +268,7 @@ pub async fn trim_against_graph(
         if let Some(known) = stored_capabilities
             .iter()
             .find(|known| known.name == capability.name)
-            && known.class != capability.class
+            && (known.class != capability.class || known.scope != capability.scope)
         {
             return Err(Error::PolicyConflict(Box::new(PolicyConflict {
                 what: "capability",

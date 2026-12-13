@@ -916,14 +916,20 @@ impl RepositoryImplEmitter {
         // the design flag, else the domain's `auditable`, AND not
         // append-only) — the same function the DDL emits the columns by. The
         // design-overridden operation set above is its input.
-        let lifecycle = crate::lifecycle::EntityLifecycle::decide(
+        let lifecycle = crate::lifecycle::EntityLifecycle::decide_with(
             entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only()),
             &operations,
             design.map(|design| design.flags.auditable),
             config.domains.get(domain).and_then(|d| d.auditable),
+            design.and_then(|design| design.lifecycle.as_ref()),
         );
         let append_only = lifecycle.append_only;
         let is_auditable = lifecycle.auditable;
+        // Issue #1049: a `.ddd` lifecycle's modeled marker, and whether its
+        // reads see deleted rows by default.
+        let soft_delete_override = lifecycle.soft_delete.clone().filter(|m| !m.is_synthetic());
+        let deleted_visible_by_default =
+            lifecycle.visibility == codegraph_core::types::DddDeletedVisibility::IncludeByDefault;
 
         // Workflow-managed fields are excluded from create/update DTOs but
         // included in response DTOs. Mark them so the repository can include
@@ -934,6 +940,12 @@ impl RepositoryImplEmitter {
             if let Some(ref af) = wf.approval_status_field {
                 workflow_managed.insert(codegraph_naming::to_snake_case(af));
             }
+        }
+        // Issue #1049: the lifecycle marker only the delete/restore write.
+        if let Some(column) = crate::ddd::dto::lifecycle_written_marker(
+            design.and_then(|design| design.lifecycle.as_ref()),
+        ) {
+            workflow_managed.insert(column);
         }
 
         let all_props = db.get_properties(schema_title).await?;
@@ -1241,6 +1253,8 @@ impl RepositoryImplEmitter {
             tree_include,
             design_finders,
             is_auditable,
+            soft_delete_override,
+            deleted_visible_by_default,
             clearable_fields,
         })
     }

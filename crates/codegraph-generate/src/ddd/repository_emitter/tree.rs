@@ -581,11 +581,11 @@ impl RepositoryImplEmitter {
             // — the same predicate the CRUD read plane applies. Excluding
             // every row yields the empty collection (`Some(vec![])` on the
             // handler plane), never an error.
-            if target_tree.and_then(include_soft_delete_marker).is_some() {
+            if let Some(sd) = target_tree.and_then(include_soft_delete_marker) {
                 wln!(
                     code,
-                    "            .filter(crate::entity::{}::Column::DeletedAt.is_null())",
-                    target_module
+                    "            .filter({})",
+                    sd.seaorm_live(&target_module)
                 );
             }
             wln!(code, "            .all(db)");
@@ -665,11 +665,11 @@ impl RepositoryImplEmitter {
             // Issue #784: an auditable target excludes its soft-deleted row —
             // the fetch answers `None` (the include field stays null) instead
             // of surfacing a deleted row.
-            if target_tree.and_then(include_soft_delete_marker).is_some() {
+            if let Some(sd) = target_tree.and_then(include_soft_delete_marker) {
                 wln!(
                     code,
-                    "            .filter(crate::entity::{}::Column::DeletedAt.is_null())",
-                    target_module
+                    "            .filter({})",
+                    sd.seaorm_live(&target_module)
                 );
             }
             wln!(code, "            .one(db)");
@@ -813,11 +813,11 @@ impl RepositoryImplEmitter {
             // Issue #784: an auditable target excludes its soft-deleted rows
             // from the batch map too — a source whose whole collection is
             // deleted keeps its (empty) group.
-            if target_tree.and_then(include_soft_delete_marker).is_some() {
+            if let Some(sd) = target_tree.and_then(include_soft_delete_marker) {
                 wln!(
                     code,
-                    "            .filter(crate::entity::{}::Column::DeletedAt.is_null())",
-                    target_module
+                    "            .filter({})",
+                    sd.seaorm_live(&target_module)
                 );
             }
             wln!(code, "            .all(db)");
@@ -921,11 +921,11 @@ impl RepositoryImplEmitter {
             );
             // Issue #784: an auditable target excludes its soft-deleted rows
             // from the batch map too (the source's slot answers `None`).
-            if target_tree.and_then(include_soft_delete_marker).is_some() {
+            if let Some(sd) = target_tree.and_then(include_soft_delete_marker) {
                 wln!(
                     code,
-                    "            .filter(crate::entity::{}::Column::DeletedAt.is_null())",
-                    target_module
+                    "            .filter({})",
+                    sd.seaorm_live(&target_module)
                 );
             }
             wln!(code, "            .all(db)");
@@ -1098,14 +1098,11 @@ impl RepositoryImplEmitter {
         // Issue #784: a soft-deleted INTERMEDIATE hides its leaf — the fetch
         // answers `None` for the whole combined response, mirroring the
         // cornucopia dot SQL's `"i"."deleted_at" IS NULL` hop.
-        if intermediate_tree
-            .and_then(include_soft_delete_marker)
-            .is_some()
-        {
+        if let Some(sd) = intermediate_tree.and_then(include_soft_delete_marker) {
             wln!(
                 code,
-                "            .filter(crate::entity::{}::Column::DeletedAt.is_null())",
-                intermediate_module
+                "            .filter({})",
+                sd.seaorm_live(&intermediate_module)
             );
         }
         wln!(code, "            .one(db)");
@@ -1144,11 +1141,11 @@ impl RepositoryImplEmitter {
         // Issue #784: a soft-deleted LEAF leaves the combined response's leaf
         // field `None` instead of surfacing the deleted row — mirroring the
         // cornucopia dot SQL's `"l"."deleted_at" IS NULL` hop.
-        if leaf_tree.and_then(include_soft_delete_marker).is_some() {
+        if let Some(sd) = leaf_tree.and_then(include_soft_delete_marker) {
             wln!(
                 code,
-                "            .filter(crate::entity::{}::Column::DeletedAt.is_null())",
-                leaf_module
+                "            .filter({})",
+                sd.seaorm_live(&leaf_module)
             );
         }
         wln!(code, "            .one(db)");

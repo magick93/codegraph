@@ -597,6 +597,7 @@ fn pay_run_model(
             aggregate_boundary: None,
             invariants: Vec::new(),
             ordinal: 0,
+            lifecycle: None,
         }],
         repositories: vec![codegraph_core::types::DddRepositoryNode {
             application: "App".to_string(),
@@ -885,6 +886,7 @@ fn second_machine_design() -> codegraph_core::types::DddDesignNode {
         aggregate_boundary: None,
         invariants: Vec::new(),
         ordinal: 1,
+        lifecycle: None,
     }
 }
 
@@ -1726,6 +1728,7 @@ async fn kind_policy_engine() -> codegraph_core::mock::MockEngine {
         class: "PayRunType".into(),
         block: None,
         source: None,
+        scope: None,
     };
     let grant = |actor: &str, cap: &str, effect: &str, kind, when: Option<&str>| GrantEdge {
         actor: actor.into(),

@@ -19,8 +19,8 @@ CREATE TABLE IF NOT EXISTS {{ schema_name }}.{{ table_name | quote_pg }} (
 
 {% endfor %}
 {% if is_auditable %}
-    deleted_at TIMESTAMPTZ NULL,
-    deleted_by UUID NULL,
+{% if soft_delete_synthetic %}    deleted_at TIMESTAMPTZ NULL,
+{% endif %}    deleted_by UUID NULL,
     updated_by UUID NULL,
     is_demo_data BOOLEAN NOT NULL DEFAULT false
 {% endif %}

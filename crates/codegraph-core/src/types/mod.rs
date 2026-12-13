@@ -42,8 +42,9 @@ pub use api::{
 // methods. `EdgeType::InNamespace` stays shared by both features.
 pub use atproto::{AtprotoNamespaceNode, CollectionNode, LexiconNode, RepositoryNode};
 pub use authorization::{
-    ActorNode, ActorPolicyModel, ActorPolicyNode, CapabilityNode, DelegationRecord, GrantEdge,
-    GrantSessionKind, NeverBothGroup, Permit, resolve_effective_permits,
+    ActorNode, ActorPolicyModel, ActorPolicyNode, CapabilityNode, CapabilityScope,
+    DelegationRecord, GrantEdge, GrantSessionKind, NeverBothGroup, Permit,
+    resolve_effective_permits,
 };
 pub use case::{
     CASE_PLAN_ITEM_MILESTONE, CASE_PLAN_ITEM_SERVICE, CASE_PLAN_ITEM_STAGE, CASE_PLAN_ITEM_TASK,
@@ -63,9 +64,10 @@ pub use composition::{
 pub use condition::{ConditionKind, ConditionNode};
 pub use ddd::{
     DddAggregateBoundary, DddAggregateMembership, DddAggregateOrigin, DddApplicationNode,
-    DddChildRef, DddConditionPath, DddConditionScope, DddDecisionRef, DddDesignFlags,
-    DddDesignNode, DddDocumentField, DddDtoMember, DddDtoShapeNode, DddErrorDecl, DddInvariant,
-    DddModelGraph, DddModuleNode, DddPagination, DddParam, DddRepositoryNode,
+    DddChildRef, DddConditionPath, DddConditionScope, DddDecisionRef, DddDeletedVisibility,
+    DddDeletion, DddDeletionMarker, DddDeletionPropagation, DddDesignFlags, DddDesignNode,
+    DddDocumentField, DddDtoMember, DddDtoShapeNode, DddErrorDecl, DddInvariant, DddLifecycle,
+    DddMarkerKind, DddModelGraph, DddModuleNode, DddPagination, DddParam, DddRepositoryNode,
     DddRepositoryOperation, DddSearchField, DddSearchNode, DddServiceNode, DddServiceOperation,
     DddTransitionRef,
 };

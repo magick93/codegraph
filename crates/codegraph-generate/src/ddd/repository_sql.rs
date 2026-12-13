@@ -856,7 +856,9 @@ pub fn schema_from_contexts(contexts: &[crate::db::ddl::DdlContext]) -> Validati
                 };
                 // The audit band `templates/db/table.tera` appends.
                 if ctx.is_auditable {
-                    t.columns.push(extra("deleted_at", "TIMESTAMPTZ", true));
+                    if ctx.soft_delete_synthetic {
+                        t.columns.push(extra("deleted_at", "TIMESTAMPTZ", true));
+                    }
                     t.columns.push(extra("deleted_by", "UUID", true));
                     t.columns.push(extra("updated_by", "UUID", true));
                     t.columns.push(extra("is_demo_data", "BOOLEAN", false));

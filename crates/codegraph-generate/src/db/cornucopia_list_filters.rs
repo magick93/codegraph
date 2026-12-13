@@ -221,12 +221,12 @@ pub(crate) fn list_filter_params(tree: &EntityTree) -> Vec<ListFilterParam> {
 /// The `WHERE` clause of a list/count statement: the soft-delete marker (when
 /// given) AND every filter predicate. Empty when there is neither.
 pub(crate) fn list_where_clause(
-    soft_delete_col: Option<&str>,
+    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
     params: &[ListFilterParam],
 ) -> String {
     let mut conds: Vec<String> = Vec::new();
     if let Some(sd) = soft_delete_col {
-        conds.push(format!("\"{sd}\" IS NULL"));
+        conds.push(sd.sql_live(&format!("\"{}\"", sd.column)));
     }
     conds.extend(params.iter().map(|p| p.predicate.clone()));
     if conds.is_empty() {

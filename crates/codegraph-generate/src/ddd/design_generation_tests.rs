@@ -147,6 +147,7 @@ fn design(class: &str, title: Option<&str>, flags: DddDesignFlags) -> DddDesignN
         aggregate_boundary: None,
         invariants: Vec::new(),
         ordinal: 0,
+        lifecycle: None,
     }
 }
 

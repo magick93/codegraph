@@ -296,6 +296,8 @@ fn sort_test_tree(is_auditable: bool) -> EntityTree {
         has_embeddings: false,
         fts_language: "english".into(),
         is_auditable,
+        soft_delete_override: None,
+        deleted_visible_by_default: false,
         clearable_fields: Default::default(),
         append_only: false,
         filter_fields: vec![],

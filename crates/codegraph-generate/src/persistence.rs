@@ -99,8 +99,8 @@ pub async fn build_persistence_entity(
     add_audit_timestamp_columns(&mut columns, lifecycle.append_only);
 
     // ── Soft-delete / audit band ─────────────────────────────────────────
-    if lifecycle.auditable {
-        push_audit_user_columns(&mut columns);
+    if lifecycle.audit_band {
+        push_audit_user_columns(&mut columns, lifecycle.synthetic_soft_delete());
     }
 
     // ── Final dedup ──────────────────────────────────────────────────────
@@ -417,8 +417,8 @@ fn add_audit_timestamp_columns(columns: &mut Vec<PersistenceColumn>, append_only
     }
 }
 
-fn push_audit_user_columns(columns: &mut Vec<PersistenceColumn>) {
-    {
+fn push_audit_user_columns(columns: &mut Vec<PersistenceColumn>, synthetic_soft_delete: bool) {
+    if synthetic_soft_delete {
         columns.push(make_audit_column("deleted_at", AuditTimestampKind::Deleted));
     }
     columns.push(PersistenceColumn {

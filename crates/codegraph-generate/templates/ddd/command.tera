@@ -182,7 +182,7 @@ impl {{ entity_name }}CommandHandler {
         role: String,
     ) -> Result<Uuid, {{ domain | pascal_case }}Error> {
 {% if machine_create_guard %}{{ machine_create_guard }}
-{% endif %}{% if project.persistence_provider == "cornucopia" %}
+{% endif %}{% if lifecycle_status_guard %}{{ lifecycle_status_guard }}{% endif %}{% if project.persistence_provider == "cornucopia" %}
         let mut client = self.client_source.client().await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         let tx = client.transaction().await

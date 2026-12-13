@@ -427,8 +427,8 @@ impl super::RepositoryImplEmitter {
             // Soft-deleted rows always stay invisible to design queries.
             wln!(
                 code,
-                "        let query = query.filter(crate::entity::{}::Column::DeletedAt.is_null());",
-                tree.entity_module
+                "        let query = query.filter({});",
+                tree.seaorm_live_filter()
             );
         }
         // ORDER BY: declared keys in declaration order, identity last (a
@@ -577,8 +577,8 @@ impl super::RepositoryImplEmitter {
                 wln!(
                     code,
                     "        conditions = \
-                     conditions.add(crate::entity::{}::Column::DeletedAt.is_null());",
-                    tree.entity_module
+                     conditions.add({});",
+                    tree.seaorm_live_filter()
                 );
             }
             wln!(
@@ -728,11 +728,7 @@ impl super::RepositoryImplEmitter {
             if tree.is_auditable {
                 // The declared signature carries no include_deleted
                 // parameter — soft-deleted rows always stay invisible.
-                wln!(
-                    code,
-                    "            .filter(crate::entity::{}::Column::DeletedAt.is_null());",
-                    tree.entity_module
-                );
+                wln!(code, "            .filter({});", tree.seaorm_live_filter());
             }
         }
 

@@ -106,6 +106,7 @@ fn capability(name: &str, class: &str) -> CapabilityNode {
         class: class.to_string(),
         block: Some("core".to_string()),
         source: None,
+        scope: None,
     }
 }
 

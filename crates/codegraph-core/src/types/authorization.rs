@@ -18,6 +18,40 @@ pub struct ActorNode {
     pub source: Option<String>,
 }
 
+/// The scope of a lifecycle capability (the phero-ir `CapabilityScope`
+/// mirror).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityScope {
+    /// Widens collection reads (list, get, include) to soft-deleted records.
+    CollectionVisibility,
+    /// Restores a soft-deleted record.
+    Restore,
+    /// Removes a soft-deleted record for good.
+    Purge,
+}
+
+impl CapabilityScope {
+    /// The snake_case wire spelling (the Grafeo `scope` prop).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CollectionVisibility => "collection_visibility",
+            Self::Restore => "restore",
+            Self::Purge => "purge",
+        }
+    }
+
+    /// Parse the wire spelling.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "collection_visibility" => Some(Self::CollectionVisibility),
+            "restore" => Some(Self::Restore),
+            "purge" => Some(Self::Purge),
+            _ => None,
+        }
+    }
+}
+
 /// A capability bound to a domain class. `class` is the domain class name the
 /// capability guards (e.g. an entity title); it is persisted as a plain string
 /// so the policy can be ingested before/without the schema graph.
@@ -30,6 +64,11 @@ pub struct CapabilityNode {
     /// (issue #238) — diagnostic provenance, see [`ActorNode::source`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// What a scoped capability authorizes (issue #1049 / pherolang#371):
+    /// widening reads to soft-deleted records, restoring one, or purging
+    /// one. `None` for an ordinary per-record action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<CapabilityScope>,
 }
 
 /// Which session kinds a grant entry applies to (pherolang

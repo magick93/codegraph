@@ -1,0 +1,30 @@
+package demo.shop
+
+enum InvoiceStatus {
+    Active = 0
+    Archived = 1
+}
+
+class Order {
+    String orderNo
+    date[0..1] deletedAt
+    contains Line[] lines
+}
+
+class Line {
+    String sku
+}
+
+class Invoice {
+    String invoiceNo
+    InvoiceStatus status
+}
+
+class Note {
+    String body
+    boolean isArchived
+}
+
+class Session {
+    String token
+}

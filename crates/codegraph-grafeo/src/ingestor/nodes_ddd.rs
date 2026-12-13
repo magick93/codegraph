@@ -128,12 +128,14 @@ impl GrafeoEngine {
                 .map(json_string)
                 .transpose()?;
             let invariants_json = json_string(&design.invariants)?;
+            // Issue #1049: the persistence lifecycle, absent without a block.
+            let lifecycle_json = design.lifecycle.as_ref().map(json_string).transpose()?;
             let gql = format!(
                 "INSERT (:DddDesign {{ application: '{}', module: '{}', class: '{}', \
                  resolved_title: {}, stereotype: '{}', is_abstract: {}, \
                  flags_json: '{}', machine_json: {}, machine_ir_json: {}, \
                  machine_provenance_json: {}, child_operations_json: '{}', \
-                 aggregate_json: {}, invariants_json: '{}', ordinal: {} }})",
+                 aggregate_json: {}, invariants_json: '{}', lifecycle_json: {}, ordinal: {} }})",
                 escape_gql(&design.application),
                 escape_gql(&design.module),
                 escape_gql(&design.class),
@@ -147,6 +149,7 @@ impl GrafeoEngine {
                 escape_gql(&child_operations_json),
                 opt_str(&aggregate_json),
                 escape_gql(&invariants_json),
+                opt_str(&lifecycle_json),
                 design.ordinal,
             );
             session

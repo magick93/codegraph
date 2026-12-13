@@ -178,6 +178,18 @@ impl DdlGenerator {
         let has_workflow =
             apply_workflow_defaults(config, &domain, schema_title, &mut artifacts.columns);
 
+        // Issue #1049: a boolean soft-delete marker leaves the create DTO, so
+        // an insert never names it — the column starts `false` (live).
+        if let Some(marker) = lifecycle.soft_delete.as_ref().filter(|m| {
+            !m.is_synthetic() && m.kind == codegraph_core::types::DddMarkerKind::Boolean
+        }) && let Some(col) = artifacts
+            .columns
+            .iter_mut()
+            .find(|c| c.name == marker.column && c.default.is_none())
+        {
+            col.default = Some("false".to_string());
+        }
+
         let resource_name = table_name.replace('_', "-");
 
         // Flatten the recursive child table tree into a depth-first ordered list.
@@ -208,7 +220,11 @@ impl DdlGenerator {
             }
         }
 
-        let is_auditable = lifecycle.auditable;
+        // Issue #1049: the audit band (+ scope policies, demo flag) is the
+        // band decision; the synthetic `deleted_at` column only rides with
+        // the default lifecycle's marker.
+        let is_auditable = lifecycle.audit_band;
+        let soft_delete_synthetic = lifecycle.synthetic_soft_delete();
 
         // Role enforcement (#169): same gate the router used for its
         // permission layers — entities with `permissions.scope` configured —
@@ -307,6 +323,7 @@ impl DdlGenerator {
             roles_hierarchy,
             user_scope_column,
             has_demo_flag: is_auditable,
+            soft_delete_synthetic,
             is_codelist: schema.is_codelist,
             append_only,
             // Parent tables have no legacy zero-tenant rows to repair: their

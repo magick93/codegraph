@@ -408,6 +408,18 @@ pub fn actor_policy_from_source(model: &ActorModel, source: Option<&str>) -> Act
                 class: class_name(&capability.class),
                 block: Some(block.name.clone()),
                 source: source.clone(),
+                // Issue #1049: the lifecycle capability scope rides along.
+                scope: capability.scope.map(|scope| match scope {
+                    phero_ir::CapabilityScope::CollectionVisibility => {
+                        codegraph_core::types::CapabilityScope::CollectionVisibility
+                    }
+                    phero_ir::CapabilityScope::Restore => {
+                        codegraph_core::types::CapabilityScope::Restore
+                    }
+                    phero_ir::CapabilityScope::Purge => {
+                        codegraph_core::types::CapabilityScope::Purge
+                    }
+                }),
             });
         }
         for grant in &block.grants {

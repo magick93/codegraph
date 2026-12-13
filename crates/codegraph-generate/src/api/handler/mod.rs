@@ -304,6 +304,8 @@ pub struct HandlerContext {
     /// surface exists — the byte-identity contract (the #338 block
     /// convention: the guard block starts with a newline and carries no
     /// trailing newline).
+    /// The `include_deleted` default the reads unwrap to (issue #1049).
+    pub include_deleted_default: String,
     #[serde(default)]
     pub include_deleted_helper_fn: String,
     #[serde(default)]
@@ -846,12 +848,16 @@ impl EntityGenerator for HandlerGenerator {
             .as_ref()
             .map(|r| r.hierarchy_or_default())
             .unwrap_or_else(codegraph_config::config::default_roles_hierarchy);
-        let include_deleted_gate = include_deleted::build_include_deleted_gate(
+        let deleted_read_policy =
+            include_deleted::deleted_read_policy(db, config, project, &domain, schema_title)
+                .await?;
+        let include_deleted_gate = include_deleted::build_lifecycle_include_deleted_gate(
             is_auditable,
             operations.contains(&"read".to_string()),
             operations.contains(&"list".to_string()),
             has_fts,
             &roles_hierarchy,
+            &deleted_read_policy,
         );
 
         // Template decisions resolved in Rust (issue #778 wave 1): the guard
@@ -950,6 +956,7 @@ impl EntityGenerator for HandlerGenerator {
             include_doc: include_plan.include_doc,
             handler_imports,
             is_auditable,
+            include_deleted_default: deleted_read_policy.default_literal().to_string(),
             include_deleted_helper_fn: include_deleted_gate.helper_fn,
             include_deleted_guard_block: include_deleted_gate.guard_block,
             ux_sort_fields,
@@ -1580,6 +1587,7 @@ mod ux_sort_handler_template_tests {
             // The `?include_deleted=` gate artifacts (issue #792) are
             // pre-rendered from Rust: the real serializer always emits the
             // keys (empty when inactive), so the key must exist here.
+            "include_deleted_default": "false",
             "include_deleted_helper_fn": "",
             "include_deleted_guard_block": "",
         })

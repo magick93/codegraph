@@ -138,9 +138,7 @@ pub async fn ingest_ddd_files(
         };
         // pherolang#512 `invokes` clauses the graph does not mirror yet
         // (issue #987): refused by name, never silently dropped.
-        // pherolang#371 persistence lifecycles: refused the same way.
-        let mut unlowered = crate::ingest::ddd_invokes::unlowered_invokes_clauses(model);
-        unlowered.extend(crate::ingest::ddd_invokes::unlowered_lifecycles(model));
+        let unlowered = crate::ingest::ddd_invokes::unlowered_invokes_clauses(model);
         if !unlowered.is_empty() {
             return Err(Error::DddModel {
                 file: compiled.path.clone(),
@@ -709,6 +707,8 @@ pub fn ddd_model_graph_from_phero(
                 machine_ir_json: design.machine_ir.clone(),
                 machine_provenance_json: opt_json(design.machine_provenance.as_ref()),
                 ordinal,
+                // Issue #1049: the persistence lifecycle (pherolang#371).
+                lifecycle: design.lifecycle.as_ref().map(lifecycle_node),
             });
             if let Some(repo) = &design.repository {
                 let operations = repo
@@ -1034,6 +1034,44 @@ fn to_json<T: serde::Serialize>(value: &T) -> serde_json::Value {
 
 fn opt_json<T: serde::Serialize>(value: Option<&T>) -> Option<serde_json::Value> {
     value.map(to_json)
+}
+
+/// The graph mirror of an entity design's persistence lifecycle (issue
+/// #1049): closed vocabularies map one to one; the marker keeps its feature
+/// name as authored (planes resolve the column through the class's
+/// properties).
+fn lifecycle_node(lifecycle: &phero_ir::ddd::Lifecycle) -> codegraph_core::types::DddLifecycle {
+    use codegraph_core::types::{
+        DddDeletedVisibility, DddDeletion, DddDeletionMarker, DddDeletionPropagation, DddLifecycle,
+        DddMarkerKind,
+    };
+    use phero_ir::ddd::{DeletedVisibility, DeletionPropagation, DeletionStrategy, MarkerKind};
+    DddLifecycle {
+        deletion: match lifecycle.deletion {
+            DeletionStrategy::Soft => DddDeletion::Soft,
+            DeletionStrategy::Hard => DddDeletion::Hard,
+        },
+        marker: lifecycle.marker.as_ref().map(|marker| DddDeletionMarker {
+            kind: match marker.kind {
+                MarkerKind::Timestamp => DddMarkerKind::Timestamp,
+                MarkerKind::Boolean => DddMarkerKind::Boolean,
+                MarkerKind::Status => DddMarkerKind::Status,
+            },
+            field: marker.field.clone(),
+            value: marker.value.clone(),
+        }),
+        visibility: lifecycle.visibility.map(|visibility| match visibility {
+            DeletedVisibility::ExcludeByDefault => DddDeletedVisibility::ExcludeByDefault,
+            DeletedVisibility::IncludeByDefault => DddDeletedVisibility::IncludeByDefault,
+            DeletedVisibility::ExplicitOnly => DddDeletedVisibility::ExplicitOnly,
+        }),
+        propagation: match lifecycle.propagation {
+            DeletionPropagation::Restrict => DddDeletionPropagation::Restrict,
+            DeletionPropagation::Cascade => DddDeletionPropagation::Cascade,
+            DeletionPropagation::SoftCascade => DddDeletionPropagation::SoftCascade,
+            DeletionPropagation::Ignore => DddDeletionPropagation::Ignore,
+        },
+    }
 }
 
 #[cfg(test)]

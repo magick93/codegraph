@@ -54,6 +54,45 @@ pub struct CommandContext {
     /// The machine-field create guard (crewbase#134): `Some` when the entity
     /// carries a machine whose status field is in the Create DTO.
     pub machine_create_guard: Option<String>,
+    /// The `.ddd` lifecycle's status-marker guard (issue #1049): `Some` when
+    /// the entity soft-deletes by an enum literal its requests could write —
+    /// the create and update commands refuse that literal (422); only the
+    /// delete sets it.
+    #[serde(default)]
+    pub lifecycle_status_guard: Option<String>,
+}
+
+/// The status-marker guard of a `.ddd` lifecycle (issue #1049): a request
+/// that writes the deleted literal is refused before the transaction. Uses
+/// the field's serialized wire value, so it holds for a plain value, an
+/// optional and a merge-patch (`Option<Option<T>>`) field alike.
+fn lifecycle_status_guard(
+    lifecycle: &crate::lifecycle::EntityLifecycle,
+    domain_error: &str,
+    entity_name: &str,
+) -> Option<String> {
+    let marker = lifecycle.soft_delete.as_ref()?;
+    if marker.is_synthetic() || marker.kind != codegraph_core::types::DddMarkerKind::Status {
+        return None;
+    }
+    let value = marker.value.as_deref()?;
+    let field = &marker.column;
+    let message =
+        format!("`{field}` = `{value}` soft-deletes the {entity_name}: use the delete operation");
+    Some(format!(
+        concat!(
+            "        // The lifecycle marks a deleted {entity} by `{field}` = `{value}` (issue\n",
+            "        // #1049): only the delete writes it.\n",
+            "        if serde_json::to_value(&cmd.{field}).ok().as_ref().and_then(|v| v.as_str()) == Some({value:?}) {{\n",
+            "            return Err({err}::Unprocessable({message:?}.to_string()));\n",
+            "        }}\n",
+        ),
+        entity = entity_name,
+        field = field,
+        value = value,
+        err = domain_error,
+        message = message,
+    ))
 }
 
 /// The pre-rendered publishing snippet set for one entity's command module.
@@ -221,6 +260,12 @@ impl EntityGenerator for CommandGenerator {
                     )
                 });
 
+        let lifecycle_status_guard = lifecycle_status_guard(
+            &crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title).await?,
+            &format!("{}Error", codegraph_naming::to_pascal_case(&domain)),
+            &entity_name,
+        );
+
         let ctx = CommandContext {
             has_create: operations.contains(&"create".to_string()),
             has_update: operations.contains(&"update".to_string()),
@@ -240,6 +285,7 @@ impl EntityGenerator for CommandGenerator {
             case_transition_capture,
             case_start,
             machine_create_guard,
+            lifecycle_status_guard,
         };
 
         let content = render_template_with_project(tera, "ddd/command.tera", &ctx, project)?;

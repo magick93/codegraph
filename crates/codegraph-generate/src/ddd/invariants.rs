@@ -650,6 +650,7 @@ postgres_schema = "grants"
             aggregate_boundary: None,
             invariants,
             ordinal: 0,
+            lifecycle: None,
         }
     }
 

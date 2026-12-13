@@ -725,6 +725,7 @@ async fn authored_aggregate_boundary_and_invariants_round_trip_through_the_mock(
             },
         ],
         ordinal: 0,
+        lifecycle: None,
     };
     let member = DddDesignNode {
         application: "Library".to_string(),
@@ -750,6 +751,7 @@ async fn authored_aggregate_boundary_and_invariants_round_trip_through_the_mock(
         }),
         invariants: Vec::new(),
         ordinal: 1,
+        lifecycle: None,
     };
     let graph = DddModelGraph {
         source_path: "design.ddd".to_string(),

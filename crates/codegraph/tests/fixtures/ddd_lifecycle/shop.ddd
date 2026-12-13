@@ -1,0 +1,52 @@
+import "shop.mox";
+
+/// The persistence lifecycle fixture (issue #1049): one entity per marker
+/// kind and visibility, plus a hard-deleting one.
+application Shop {
+    base demo.shop
+    module shop {
+        entity Order repository OrderRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        lifecycle {
+            deletion Soft;
+            marker Timestamp(deletedAt);
+        }
+        entity Invoice repository InvoiceRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        lifecycle {
+            deletion Soft;
+            marker Status(status, Archived);
+            visibility ExplicitOnly;
+            propagation Ignore;
+        }
+        entity Note repository NoteRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        lifecycle {
+            deletion Soft;
+            marker Boolean(isArchived);
+            visibility IncludeByDefault;
+        }
+        entity Session repository SessionRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        lifecycle {
+            deletion Hard;
+            propagation Cascade;
+        }
+    }
+}

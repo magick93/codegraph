@@ -101,6 +101,8 @@ fn tree(
         has_embeddings: false,
         fts_language: "english".into(),
         is_auditable,
+        soft_delete_override: None,
+        deleted_visible_by_default: false,
         clearable_fields: Default::default(),
         append_only: false,
         filter_fields,
@@ -155,11 +157,12 @@ fn filtered_tree(is_auditable: bool) -> EntityTree {
 
 fn list_sql(tree: &EntityTree) -> String {
     let mut sql = String::new();
+    let marker = tree.soft_delete();
     crate::db::cornucopia_queries::write_list_queries(
         &mut sql,
         "\"time\".\"timecard\"",
         "timecard",
-        tree.is_auditable.then_some("deleted_at"),
+        marker.as_ref(),
         &[],
         &std::collections::HashMap::new(),
         tree,
