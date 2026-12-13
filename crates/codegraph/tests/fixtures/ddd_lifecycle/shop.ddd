@@ -65,5 +65,10 @@ application Shop {
             deletion Hard;
             propagation Cascade;
         }
+        entity Refund aggregate Order
+        lifecycle {
+            deletion Soft;
+            marker Boolean(voided);
+        }
     }
 }

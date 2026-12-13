@@ -19,6 +19,12 @@ class Shipment {
 }
 
 
+class Refund {
+    String reason
+    boolean voided
+    refers Order[0..1] order
+}
+
 class Line {
     String sku
 }

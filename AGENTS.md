@@ -9376,7 +9376,11 @@ refusal (`unlowered_lifecycles`) is gone.
   never take a step: they are part of the aggregate and go with the
   parent under every propagation, `Restrict` included (issue #1062 — the
   upstream wording "contained records" read as contained entities); media
-  references are skipped. SeaORM runs the
+  references are skipped. The members of an authored aggregate boundary
+  (`entity X aggregate Root`, `AuthoredBoundaryIndex::members_of`, one
+  routed level) linked by a config/refers FK
+  (`fk::resolve_parent_fk_column_same_domain`) take the same steps as a
+  contained entity (issue #1065). SeaORM runs the
   steps as raw statements (`repository_emitter/lifecycle_ops.rs::
   emit_propagation_steps`); cornucopia gets `propagate_{e}_{soft|hard}_{n}`
   queries (a `Restrict` step returns `found`). Upstream's default is

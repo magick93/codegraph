@@ -474,6 +474,13 @@ async fn propagation_runs_inside_the_delete_on_both_providers() {
         order.contains(r#"UPDATE \"shop\".\"shipment\" SET \"cancelled_on\" = CURRENT_DATE WHERE \"order_id\" = $1 AND \"cancelled_on\" IS NULL"#),
         "{order}"
     );
+    // Issue #1065: the authored member `Refund` (`entity Refund aggregate
+    // Order`, linked by its `refers` FK, not a `contains`) is soft-cascaded
+    // too — by its own marker.
+    assert!(
+        order.contains(r#"UPDATE \"shop\".\"refund\" SET \"voided\" = TRUE WHERE \"order_id\" = $1 AND \"voided\" IS NOT TRUE"#),
+        "{order}"
+    );
     let command = file(&out, "domain/shop/invoice/command.rs");
     assert!(
         command.contains("} else if message == \"Entity has contained records\" {"),
