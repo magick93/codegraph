@@ -71,12 +71,14 @@ fn fixture_policy() -> ActorPolicyModel {
             class: "recruiting::CandidateType".into(),
             block: Some("hiring".into()),
             source: None,
+            scope: None,
         },
         CapabilityNode {
             name: "ArchiveCandidate".into(),
             class: "CandidateType".into(),
             block: Some("hiring".into()),
             source: None,
+            scope: None,
         },
     ];
     let grant = |actor: &str, capability: &str, effect: &str, when: Option<&str>| GrantEdge {

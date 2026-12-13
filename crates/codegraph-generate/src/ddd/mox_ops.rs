@@ -1063,6 +1063,7 @@ mod tests {
             pattern: None,
             format: None,
             collection: Default::default(),
+            example_args: String::new(),
         };
         assert_eq!(mirror_field_type(&required), "String");
         let optional = DtoField {

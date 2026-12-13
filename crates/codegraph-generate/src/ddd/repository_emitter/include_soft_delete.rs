@@ -31,9 +31,17 @@ use super::types::EntityTree;
 /// exactly like a tree the emitter could not resolve. No column is ever
 /// invented — a marker naming a column the table lacks would 500 every
 /// include request.
-pub(crate) fn include_soft_delete_marker(tree: &EntityTree) -> Option<&'static str> {
-    tree.is_auditable
-        .then_some(crate::lifecycle::SOFT_DELETE_COLUMN)
+///
+/// Issue #1049: the marker is the lifecycle's ([`EntityTree::soft_delete`]),
+/// and a target whose lifecycle shows deleted rows by default
+/// (`IncludeByDefault`) hydrates unfiltered.
+pub(crate) fn include_soft_delete_marker(
+    tree: &EntityTree,
+) -> Option<crate::lifecycle::SoftDeleteMarker> {
+    if tree.deleted_visible_by_default {
+        return None;
+    }
+    tree.soft_delete()
 }
 
 #[cfg(test)]
@@ -49,7 +57,10 @@ mod tests {
         // Auditable default: marker present.
         let mut tree = test_tree();
         tree.is_auditable = true;
-        assert_eq!(include_soft_delete_marker(&tree), Some("deleted_at"));
+        assert_eq!(
+            include_soft_delete_marker(&tree).map(|m| m.column),
+            Some("deleted_at".to_string())
+        );
 
         // Explicit `auditable = false`: no marker.
         tree.is_auditable = false;
@@ -83,6 +94,10 @@ mod tests {
             has_embeddings: false,
             fts_language: "english".into(),
             is_auditable: false,
+            soft_delete_override: None,
+            deleted_visible_by_default: false,
+            lifecycle_ops: Default::default(),
+            propagation: Default::default(),
             clearable_fields: Default::default(),
             append_only: false,
             filter_fields: vec![],

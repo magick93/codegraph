@@ -9,6 +9,7 @@ use crate::persistence::build_persistence_entity;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
+use super::cornucopia_lifecycle_ops::write_lifecycle_ops_queries;
 use crate::ddd::repository_emitter::{
     ChildTableInfo, EntityTree, JunctionTableInfo, RepositoryImplEmitter, TreeColumn,
     include_soft_delete_marker,
@@ -231,7 +232,11 @@ fn render_entity_sql(
     // Every writer below — list/count/get/scoped/update/delete/search/
     // embeddings/design finders — filters on it, so the cornucopia plane
     // matches the SeaORM twin's soft-delete semantics exactly.
-    let soft_delete_col = include_soft_delete_marker(tree);
+    // Issue #1049: the CRUD plane filters on the lifecycle's marker even
+    // when its reads show deleted rows by default (the `_including_deleted`
+    // twins and the delete still need it); only includes follow visibility.
+    let soft_delete = tree.soft_delete();
+    let soft_delete_col = soft_delete.as_ref();
 
     // Direct columns participating in row returns. A composite range is
     // read (as text) only when its bounds resolve: the adapter splits it
@@ -296,7 +301,18 @@ fn render_entity_sql(
     );
 
     // ── delete ─────────────────────────────────────────────────────────
-    write_delete_query(&mut sql, &table, &entity_name, soft_delete_col);
+    let marker_rust_type = soft_delete_col
+        .map(|sd| tree.marker_rust_type(sd))
+        .unwrap_or_default();
+    write_delete_query(
+        &mut sql,
+        &table,
+        &entity_name,
+        soft_delete_col,
+        &marker_rust_type,
+    );
+    write_lifecycle_ops_queries(&mut sql, &table, &entity_name, tree);
+    super::cornucopia_lifecycle_ops::write_propagation_queries(&mut sql, &entity_name, tree);
 
     // ── child tables (VO tables) ───────────────────────────────────────
     for child in &tree.child_tables {
@@ -434,7 +450,7 @@ fn write_design_finder_queries(
     table: &str,
     entity_name: &str,
     tree: &EntityTree,
-    soft_delete_col: Option<&str>,
+    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
     row_cols: &[&TreeColumn],
     pg_types: &std::collections::HashMap<String, String>,
 ) {
@@ -591,7 +607,7 @@ fn write_design_finder_queries(
         // soft-deleted rows always stay invisible to design finders
         // (TRUE since #788: the marker derives from the auditable decision).
         if let Some(sd) = soft_delete_col {
-            clauses.push(format!("\"{sd}\" IS NULL"));
+            clauses.push(sd.sql_live(&format!("\"{}\"", sd.column)));
         }
         sql.push_str(&format!(
             "--! {fn_name} ({params}) : ({hints})\n\
@@ -636,14 +652,14 @@ fn write_design_query_sql(
     entity_name: &str,
     finder: &crate::ddd::design::DesignFinder,
     plan: &crate::ddd::repository_query::QueryPlan,
-    soft_delete_col: Option<&str>,
+    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
     cols: &str,
     hints: &str,
 ) {
     let rendered = crate::ddd::repository_query::render_sql(plan, &finder.params);
     let mut clauses = vec![rendered.predicate.clone()];
     if let Some(sd) = soft_delete_col {
-        clauses.push(format!("\"{sd}\" IS NULL"));
+        clauses.push(sd.sql_live(&format!("\"{}\"", sd.column)));
     }
     let mut header_params: Vec<String> = rendered.args.iter().map(|arg| arg.name.clone()).collect();
     if plan.has_page() {
@@ -773,7 +789,7 @@ pub(crate) fn write_list_queries(
     sql: &mut String,
     table: &str,
     entity_name: &str,
-    soft_delete_col: Option<&str>,
+    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
     row_cols: &[&TreeColumn],
     pg_types: &std::collections::HashMap<String, String>,
     tree: &EntityTree,
@@ -826,7 +842,7 @@ fn write_get_scoped_queries(
     sql: &mut String,
     table: &str,
     entity_name: &str,
-    soft_delete_col: Option<&str>,
+    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
     row_cols: &[&TreeColumn],
     parent_fk: &str,
     pg_types: &std::collections::HashMap<String, String>,
@@ -841,7 +857,7 @@ fn write_get_scoped_queries(
             format!("\"{parent_fk}\" = :parent_id"),
         ];
         if !include_deleted && let Some(sd) = soft_delete_col {
-            clauses.push(format!("\"{}\" IS NULL", sd));
+            clauses.push(sd.sql_live(&format!("\"{}\"", sd.column)));
         }
         sql.push_str(&format!(
             "--! get_{entity_name}_scoped{suffix} (id, parent_id) : ({hints})\n\
@@ -858,7 +874,7 @@ fn write_get_queries(
     sql: &mut String,
     table: &str,
     entity_name: &str,
-    soft_delete_col: Option<&str>,
+    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
     row_cols: &[&TreeColumn],
     pg_types: &std::collections::HashMap<String, String>,
     append_only: bool,
@@ -869,7 +885,7 @@ fn write_get_queries(
     for (suffix, include_deleted) in [("", false), ("_including_deleted", true)] {
         let mut clauses = vec!["\"id\" = :id".to_string()];
         if !include_deleted && let Some(sd) = soft_delete_col {
-            clauses.push(format!("\"{}\" IS NULL", sd));
+            clauses.push(sd.sql_live(&format!("\"{}\"", sd.column)));
         }
         sql.push_str(&format!(
             "--! get_{entity_name}{suffix} (id) : ({hints})\n\
@@ -1135,16 +1151,17 @@ fn render_include_sql(tree: &EntityTree, facts: &IncludeQueryFacts<'_>) -> Strin
     let cols = row_col_list(&row_cols, facts.target_pg_types, target.append_only);
     let hints = row_hints(&row_cols, target.append_only);
     let soft_delete = include_soft_delete_marker(target);
+    let soft_delete = soft_delete.as_ref();
 
     match facts.shape {
         crate::api::include_plan::CornucopiaIncludeShape::SingleArray => {
             let reverse_fk = facts.reverse_fk_column;
             // `AND` joins the reverse-FK predicate on both queries.
             let single_soft = soft_delete
-                .map(|sd| format!("\n  AND \"{sd}\" IS NULL"))
+                .map(|sd| format!("\n  AND {}", sd.sql_live(&format!("\"{}\"", sd.column))))
                 .unwrap_or_default();
             let batch_soft = soft_delete
-                .map(|sd| format!("\n  AND \"{sd}\" IS NULL"))
+                .map(|sd| format!("\n  AND {}", sd.sql_live(&format!("\"{}\"", sd.column))))
                 .unwrap_or_default();
             let mut sql = String::new();
             sql.push_str(&format!(
@@ -1197,11 +1214,11 @@ fn render_include_sql(tree: &EntityTree, facts: &IncludeQueryFacts<'_>) -> Strin
             // must not resurrect a deleted intermediate), and the leaf
             // itself is filtered like every other read.
             let mut marker_conds: Vec<String> = Vec::new();
-            if include_soft_delete_marker(target).is_some() {
-                marker_conds.push("\"i\".\"deleted_at\" IS NULL".to_string());
+            if let Some(sd) = include_soft_delete_marker(target) {
+                marker_conds.push(sd.sql_live(&format!("\"i\".\"{}\"", sd.column)));
             }
-            if include_soft_delete_marker(leaf).is_some() {
-                marker_conds.push("\"l\".\"deleted_at\" IS NULL".to_string());
+            if let Some(sd) = include_soft_delete_marker(leaf) {
+                marker_conds.push(sd.sql_live(&format!("\"l\".\"{}\"", sd.column)));
             }
             let single_markers: String = marker_conds
                 .iter()
@@ -1245,10 +1262,15 @@ fn render_include_sql(tree: &EntityTree, facts: &IncludeQueryFacts<'_>) -> Strin
     let batch_cols =
         prefixed_row_col_list("t", &row_cols, facts.target_pg_types, target.append_only);
     let single_soft = soft_delete
-        .map(|sd| format!("\n  AND \"{sd}\" IS NULL"))
+        .map(|sd| format!("\n  AND {}", sd.sql_live(&format!("\"{}\"", sd.column))))
         .unwrap_or_default();
     let batch_soft = soft_delete
-        .map(|sd| format!("\nWHERE \"t\".\"{sd}\" IS NULL"))
+        .map(|sd| {
+            format!(
+                "\nWHERE {}",
+                sd.sql_live(&format!("\"t\".\"{}\"", sd.column))
+            )
+        })
         .unwrap_or_default();
 
     let mut sql = String::new();
@@ -1475,7 +1497,7 @@ fn write_update_query(
     table: &str,
     entity_name: &str,
     tree: &EntityTree,
-    soft_delete_col: Option<&str>,
+    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
     pg_types: &std::collections::HashMap<String, String>,
 ) {
     let updatable: Vec<&TreeColumn> = tree
@@ -1560,7 +1582,7 @@ fn write_update_query(
 
     let mut where_clauses = vec!["\"id\" = :id".to_string()];
     if let Some(sd) = soft_delete_col {
-        where_clauses.push(format!("\"{}\" IS NULL", sd));
+        where_clauses.push(sd.sql_live(&format!("\"{}\"", sd.column)));
     }
 
     sql.push_str(&format!(
@@ -1578,11 +1600,12 @@ fn write_delete_query(
     sql: &mut String,
     table: &str,
     entity_name: &str,
-    soft_delete_col: Option<&str>,
+    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
+    marker_rust_type: &str,
 ) {
     let mut where_clauses = vec!["\"id\" = :id".to_string()];
     if let Some(sd) = soft_delete_col {
-        where_clauses.push(format!("\"{}\" IS NULL", sd));
+        where_clauses.push(sd.sql_live(&format!("\"{}\"", sd.column)));
     }
     match soft_delete_col {
         Some(sd) => {
@@ -1590,8 +1613,9 @@ fn write_delete_query(
                 "--! delete_{entity_name} (id)\n\
                  --- Soft-delete a {entity_name} by setting the deletion marker.\n\
                  UPDATE {table}\n\
-                 SET \"{sd}\" = NOW()\n\
+                 SET {}\n\
                  WHERE {};\n\n",
+                sd.sql_mark(&format!("\"{}\"", sd.column), marker_rust_type),
                 where_clauses.join("\n  AND "),
             ));
         }
@@ -1817,13 +1841,13 @@ fn write_search_queries(
     sql: &mut String,
     table: &str,
     entity_name: &str,
-    soft_delete_col: Option<&str>,
+    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
     fts_language: &str,
 ) {
     for (suffix, include_deleted) in [("", false), ("_including_deleted", true)] {
         let extra = if !include_deleted {
             soft_delete_col
-                .map(|sd| format!(" AND \"{sd}\" IS NULL"))
+                .map(|sd| format!(" AND {}", sd.sql_live(&format!("\"{}\"", sd.column))))
                 .unwrap_or_default()
         } else {
             String::new()
@@ -1851,13 +1875,13 @@ fn write_embedding_queries(
     sql: &mut String,
     table: &str,
     entity_name: &str,
-    soft_delete_col: Option<&str>,
+    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
     emb_col: &str,
 ) {
     for (suffix, include_deleted) in [("", false), ("_including_deleted", true)] {
         let extra = if !include_deleted {
             soft_delete_col
-                .map(|sd| format!(" AND \"{sd}\" IS NULL"))
+                .map(|sd| format!(" AND {}", sd.sql_live(&format!("\"{}\"", sd.column))))
                 .unwrap_or_default()
         } else {
             String::new()

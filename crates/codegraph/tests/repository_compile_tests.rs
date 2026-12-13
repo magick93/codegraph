@@ -1312,3 +1312,84 @@ rust = "DateRange"
     cargo_check(&ws);
     let _ = fs::remove_dir_all(&mox_root);
 }
+
+/// Issue #1049 (the #551 pin): the `.ddd` persistence lifecycle's marker
+/// kinds lower into a SeaORM repository plane that COMPILES — a timestamp
+/// marker on a modeled `date` feature (`date_naive()` write), a boolean
+/// marker, a status marker over a codelist column, and a hard-deleting
+/// entity (`delete_by_id`). The DTO pair omits the timestamp/boolean
+/// markers (only the delete writes them).
+#[tokio::test]
+async fn ddd_lifecycle_repository_plane_compiles() {
+    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ddd_lifecycle");
+    let config = fs::read_to_string(fixture_dir.join("domains.toml")).unwrap();
+    let (app_dir, domain_types_dir) = generate_tree(
+        "ddd-lifecycle",
+        Some(&config),
+        false,
+        Some(&[fixture_dir.join("shop.mox")]),
+        Some("ddd_lifecycle/shop.ddd"),
+    )
+    .await;
+
+    let impl_of = |module: &str| {
+        fs::read_to_string(app_dir.join(format!("src/domain/shop/{module}/repository_impl.rs")))
+            .unwrap_or_else(|e| panic!("{module} repository impl: {e}"))
+    };
+    let order = impl_of("order");
+    assert!(
+        order.contains(
+            "active.deleted_at = sea_orm::ActiveValue::Set(Some(chrono::Utc::now().date_naive()));"
+        ),
+        "a modeled `date` marker is set to today:\n{order}"
+    );
+    let note = impl_of("note");
+    assert!(
+        note.contains("active.is_archived = sea_orm::ActiveValue::Set(true);"),
+        "{note}"
+    );
+    assert!(note.contains("Column::IsArchived.eq(false)"), "{note}");
+    let invoice = impl_of("invoice");
+    assert!(
+        invoice.contains("active.status = sea_orm::ActiveValue::Set(\"Archived\".to_string());"),
+        "{invoice}"
+    );
+    assert!(
+        invoice.contains("Column::Status.ne(\"Archived\")"),
+        "{invoice}"
+    );
+    let session = impl_of("session");
+    assert!(
+        session.contains("Entity::delete_by_id(id)"),
+        "a hard lifecycle deletes:\n{session}"
+    );
+    assert!(!session.contains("include_deleted"), "{session}");
+
+    let create = fs::read_to_string(domain_types_dir.join("src/shop/note/dto_create.rs")).unwrap();
+    assert!(
+        !create.contains("is_archived"),
+        "the boolean marker leaves the create DTO:\n{create}"
+    );
+
+    // Slice B: restore/purge exist where a scoped capability names the
+    // class (`RestoreOrder` / `PurgeOrder` / `RestoreInvoice` in the inline
+    // policy) — trait and impl together, so the scratch crate proves the
+    // impl satisfies the trait.
+    assert!(order.contains("async fn restore("), "{order}");
+    assert!(order.contains("async fn purge("), "{order}");
+    assert!(
+        order.contains("active.deleted_at = sea_orm::ActiveValue::Set(None);"),
+        "{order}"
+    );
+    assert!(invoice.contains("        state: String,"), "{invoice}");
+    assert!(
+        invoice.contains("active.status = sea_orm::ActiveValue::Set(state);"),
+        "{invoice}"
+    );
+    assert!(!invoice.contains("async fn purge("), "{invoice}");
+    assert!(!note.contains("async fn restore("), "{note}");
+
+    let ws = tree_root("ddd-lifecycle").join("ws");
+    assemble_workspace(&app_dir, &domain_types_dir, &ws);
+    cargo_check(&ws);
+}

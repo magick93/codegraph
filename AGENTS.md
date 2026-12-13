@@ -906,7 +906,7 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   `ddd_sql_query_tests` (+ `repository_sql` unit tests). Follow-up:
   pherolang#506 moves the class→table mapping upstream so the LSP can run
   the schema half too. **Checker hardening (issue #978)**: polyglot
-  (`=0.14.4`, the latest release) types `temporal - temporal` as the left
+  (`=0.14.4`, pinned by phero-driver; 0.14.6 is out) types `temporal - temporal` as the left
   operand, so the check validates a COPY of the statement in which every
   `date - date` (operand types from polyglot's own `annotate_types` over the
   same schema) is wrapped in `CAST(… AS INT)` — Postgres' integer day count
@@ -3333,15 +3333,14 @@ its owning design.
   under a codegraph-authored owning `lending.ddd` (the upstream conformance
   `lending.ddd` owns nothing — the copy adds `case "lending.cmmn";`);
   `tests/fixtures/ddd/owned/` + `owned-cases.ddd.json` are the upstream
-  CM1 conformance pair. **The one remaining gap** (#913): the verbatim
-  `raise(NewTicket)` cannot map onto `CreateTicketRequest` — the boundary
-  omits the required `refundCents`, which has no server-side value (the
-  machine `state` and the sole business identity `ticketNo` DO default
-  server-side since #913; the example fix is upstream). Generation-path
-  tests run over a copy that drops `raise` (plus lending's abstract `assess`
-  delegation, `tests/case_runtime_support::patch_support_for_generation`);
-  everything else in `support.ddd`/`support.mox`/`support.cmmn` generates
-  verbatim since #912/#914/#915/#916.
+  CM1 conformance pair. `support.ddd` generates VERBATIM: since
+  pherolang#482 the `NewTicket` boundary carries `refundCents`, so
+  `raise(NewTicket)` maps onto `CreateTicketRequest` (the machine `state`
+  and the sole business identity `ticketNo` default server-side, #913).
+  The only generation copy left is lending's abstract `assess` delegation
+  (`tests/case_runtime_support::patch_support_for_generation`); everything
+  in `support.ddd`/`support.mox`/`support.cmmn` generates verbatim since
+  #912/#914/#915/#916 and pherolang#482.
 - **Gates**: `cargo test -p codegraph --test case_runtime_tests` (13: the
   upstream-golden byte equality for both owned cases, the graph mirror incl.
   every B1 field, upsert, no case node for a case-less design, `.deploy`
@@ -4275,9 +4274,8 @@ the `.deploy` source):
   route is called — the create starts `RefundDesk` (found at its
   deterministic id); the gate then supplies `helper`, `requested_cents`
   and the ticket's derived `needsRefund` through the case-file route (the
-  consumer seeds stored features only). **Recorded gap**: `raise(NewTicket)`
-  omits the required `refundCents` (#913 — the state and identity default
-  server-side; the example fix is upstream), so the copy drops `raise`.
+  consumer seeds stored features only). The design is the verbatim
+  upstream `support.ddd` (`raise(NewTicket)` included, pherolang#482).
 - **Gates**: `cargo test -p codegraph-generate --lib -- cases::` (the
   projection KATs in `cases::deploy` — in-host targets, the connected
   database's engine, an explicit `caseStore`, the edge with and without the
@@ -7294,6 +7292,7 @@ their runtime substitute.
 | media route handler + session module (`api/media_route.tera`, `media/session.tera`) | `media_compile_tests` | native + wasm32 for the storage plane; the route handler and `session.rs` native-only (scratch crate stubs AppState/ApiKeyInfo, compiles the REAL storage trait + `scaffold/error.tera`; the presigned branch has its own leg). The #704 OpenAPI registration rides the same scratch tree as `src/openapi_probe.rs` — a `#[derive(utoipa::OpenApi)]` probe carrying the registration SHAPE (the paths `presign` \| `upload`, `display`, `remove`, and the presigned `PresignRequest` schema entry) with the module stem and handler names derived from the emitted media module — so that shape is COMPILED against the real handlers (the `*_media_route_handler_compiles_in_isolation` legs, through-app + presigned + depth-2 + nested). The probe MIRRORS the templates rather than consuming their output: the emitted registrations' text is held by the `media_pipeline_tests` drift pin, and the document the templates actually emit is compiled by `media_runtime_tests` (builds and boots the generated through-app app, root + nested child). The full per-domain document is not compiled here (it needs the whole app crate: every handler + DTO). Teeth: a probe registering `::bogus`, or `::presign` in through-app mode, fails E0433/E0425 (`__path_*` not found); a schema entry naming a type the module lacks fails E0425. Dropping `PresignRequest` from `components(schemas(...))` does NOT fail compilation (utoipa resolves `request_body` from the annotation) — that half is caught by the probe's derived-shape assertion + the `media_pipeline_tests` text pin |
 | full app (every generator the default plan emits) | `grafeo_e2e_tests -- grafeo_generated_code_compiles` | the whole-tree backstop; failures are not plane-attributable |
 | embedded case runtime (`cases/mod.rs` + `repository.rs` + definitions, #873; the executor/dispatch/outbox/decisions plane, #875) | `case_runtime_compile_tests` + `service_ops_compile_gate -- --ignored generated_app_with_case_executors_compiles` | native, scratch crate over the emitted plane (the app-side `operations.rs` stubbed) + an in-memory `CaseRepository`; it also EXECUTES the generated-project "cases load and start" contract (lending + support) and the executor contract (launch → settle, declared-error fault, real dsntk decision outcome). The ignored leg compiles the whole app so `operations.rs` meets the real `{op}_exec` handlers. The Postgres repository/outbox SQL is emission-pinned; a live round-trip gate is a recorded follow-up |
+| cornucopia `.ddd` lifecycle plane (modeled-marker SQL, restore/purge, propagation, command) | `cornucopia_lifecycle_compile_tests -- --ignored` | the real `cornucopia-queries` build over a migrated scratch database (#1049) — no stub |
 | wrapper binary | `wrapper_compile_tests -- --ignored` | #348 |
 | runtime substitutes for live-DB planes | `hooks_cornucopia_runtime_tests` (cornucopia hooks over real Postgres, #518), `events_producer_workers_runtime_tests` (the worker crate's cornucopia command path + publish seam over real Postgres, #842 — its node-free pin is the assembly-readiness/shape check), `review_api_suite` (real HTTP), `media_runtime_tests` (the media data path over RustFS, #695) | compile pins for these shapes ride the stubs above |
 
@@ -8261,8 +8260,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `34` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v34.md`.
+  `35` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v35.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8276,7 +8275,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 35` while the constant is 34), NOT derived from
+  (`formatVersion 36` while the constant is 35), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -8285,7 +8284,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881, #664, the pherolang ff6dd74 and the #671 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881, #664, the pherolang ff6dd74, the #671 and the #1049 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -8337,7 +8336,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   32→33 `:Property` gains `examples` (the `.mox` `example` values,
   issue #1043),
   33→34 `:Property` gains `open_end` and `:CompositeRange` drops it
-  (range-wrapper open ends, issue #1055) —
+  (range-wrapper open ends, issue #1055),
+  34→35 `:DddDesign` gains `lifecycle_json` and `:Capability` gains
+  `scope` (the `.ddd` persistence lifecycle, issue #1049) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -8594,7 +8595,7 @@ passed through raw into STRICT tables and failed at `sqlite3` apply time):
    unmapped and REFUSED — coercing them to TEXT would silently lose their
    operators. Unrepresentable types are a hard generation error naming the
    table and column.
-2. **Parse gate** (`db/sqlite_gate.rs`, sqlglot-rust `=0.10.30`): every
+2. **Parse gate** (`db/sqlite_gate.rs`, sqlglot-rust `=0.13.2`): every
    generated SQLite statement must parse under the SQLite dialect before the
    file is emitted. Trigger bodies (`CREATE TRIGGER ... BEGIN ... END;`) are
    skipped textually (sqlglot-rust has no trigger grammar); everything else
@@ -9081,6 +9082,41 @@ Tool prerequisites (validated per-suite; missing tools error or skip):
 7. If the generated manifest needs new seed values, extend
    `OpsManifest` in `codegraph-config` + the generator in codegraph-generate `ops.rs`.
 
+## `.mox` examples in OpenAPI and form placeholders (issue #1048)
+
+`PropertyNode.examples` (the `.mox` `example` constraint, pherolang#519) seeds
+the hurl fixtures (#1043). The same values now reach two more planes, from
+ONE helper, `codegraph_generate::examples`:
+
+- **OpenAPI**: `DtoField.example_args` (`schema_examples_arg`) renders
+  `#[schema(examples(json!(a), json!(b)))]` on the create, update and response
+  DTO fields and the child-row DTOs. On a merge-patch update field (#1056) it
+  merges into the existing `#[schema(value_type = Option<T>, …)]` — one
+  attribute. utoipa 6 parses the bare `json!` itself. Strings are rebuilt as
+  Rust literals (`rust_json_tokens`), never pasted as JSON text (`\u0001` is
+  not a Rust escape). Entity references and structured wrappers carry none.
+- **Form placeholders** (text-like inputs only — text, textarea, email, url,
+  tel, number; never select, checkbox, date, range or arrays): the first
+  scalar example (`placeholder_text`) as a TS string literal, rendered
+  `placeholder={"…"}` on the hand-rolled entity form (`UiField.placeholder_ts`),
+  the TanStack entity form (`TanstackFieldPlan.placeholder_ts`, passed to the
+  field component) and both IFML form planes (`RenderInputField.placeholder_ts`,
+  filled from the bound entity's properties; the TanStack slot invocation).
+  The text/email/number/textarea field components of both planes gained an
+  optional `placeholder` prop. **Consumer note**: the entity field components
+  are emitted if-absent, so an existing tree adopting examples regenerates
+  them (or adds the prop by hand).
+- Byte identity: everything is gated on a non-empty example list. The one
+  canary movement is the `ux_rules_pre_feature_tree.sha256` re-bless for the
+  four TanStack field components' new optional prop (proved by reverting
+  exactly those templates).
+- Gates: `cargo test -p codegraph --test mox_examples_tests` (driver: DTO
+  attributes incl. the merged update attribute, placeholders, no attribute on
+  refs/unexemplified fields) + `cargo test -p codegraph-generate --lib --
+  examples:: mox_examples_compile_into_the_openapi_schema` (the #551 pin: the
+  emitted DTOs compile against utoipa 6 and `ApiDoc::openapi()` carries the
+  `examples` arrays).
+
 ## DTO ref-name ergonomics (issues #539 + #554)
 
 The generated create/update request DTOs are a strict, self-describing
@@ -9252,6 +9288,145 @@ design flag now reaches the DDL. Decision record + consumer map:
 `cargo test -p codegraph --test lifecycle_agreement_tests`, plus the
 `lifecycle::tests` KATs. Upstream lifecycle DSL (pherolang#371) would become
 an INPUT of the same resolver.
+
+### The `.ddd` persistence lifecycle (issue #1049)
+
+pherolang#517 lets an entity design declare `lifecycle { deletion Soft|Hard;
+marker Timestamp(f)|Boolean(f)|Status(f, Literal); visibility
+ExcludeByDefault|IncludeByDefault|ExplicitOnly; propagation
+Restrict|Cascade|SoftCascade|Ignore; }` and an `.actor` capability `scope
+CollectionVisibility|Restore|Purge`. Both are now lowered; the pre-#1049
+refusal (`unlowered_lifecycles`) is gone.
+
+- **Graph**: `DddDesignNode.lifecycle: Option<DddLifecycle>` (Grafeo
+  `lifecycle_json`) and `CapabilityNode.scope: Option<CapabilityScope>`
+  (Grafeo `scope`, written only when set; part of the policy divergence
+  check). `GRAPH_FORMAT_VERSION` 34 → 35.
+- **One resolver**: `EntityLifecycle::decide_with(.., lifecycle)` splits the
+  old `auditable` bool in two. `audit_band` (the DDL band, the scope RLS
+  policies, the demo flag) is unchanged by a lifecycle block — a Hard
+  lifecycle keeps the band and its scope enforcement. `auditable` now means
+  "soft-deletes" and equals `soft_delete.is_some()`. `soft_delete:
+  Option<SoftDeleteMarker>` is the synthetic `deleted_at` timestamp with no
+  block (byte-identical output), the modeled feature's column with one,
+  `None` for `deletion Hard`.
+- **`SoftDeleteMarker`** is the one spelling of the marker on every plane:
+  `sql_live` (`IS NULL` / `IS NOT TRUE` / `IS DISTINCT FROM 'Lit'`),
+  `sql_deleted`, `sql_mark(col, rust_type)` (`NOW()`, `CURRENT_DATE` for a
+  date column, `TRUE`, `'Lit'`), `seaorm_live`, `seaorm_mark`. `marks_date`
+  is the one date test both providers' writers use. Consumers: the DDL
+  (`soft_delete_synthetic` gates the band's `deleted_at`; a Boolean marker
+  column gets `DEFAULT false`), the SeaORM entity and persistence IR, the
+  SeaORM repository (`EntityTree::{soft_delete, seaorm_live_filter,
+  seaorm_mark_statement, sql_live_predicate, marker_rust_type}`), the
+  cornucopia CRUD + include SQL, `include_soft_delete_marker`, `ux/sort`
+  (Timestamp markers only), and the checked-SQL physical schema.
+- **Writes**: a Timestamp/Boolean marker field leaves the Create/Update DTOs
+  (the delete operation owns it). A Status marker field stays writable, but
+  the command refuses the deleted literal with 422 on create and update
+  (`CommandContext.lifecycle_status_guard`).
+- **Visibility** (`api/handler/include_deleted.rs::DeletedReadPolicy`):
+  `ExcludeByDefault` is the #792 behaviour; `IncludeByDefault` defaults
+  `include_deleted` to `true` and drops the gate (narrowing is free);
+  `ExplicitOnly` answers 400 when `?include_deleted=` is missing. Includes
+  follow the default (an include-by-default entity's includes do not filter
+  deleted rows; ExplicitOnly includes exclude them — includes stay
+  request-free).
+- **The gate**: a `scope CollectionVisibility` capability on the class
+  (resolved like a service-op capability, `schema_title_for_class`) makes
+  `?include_deleted=true` a capability check — the roles whose effective
+  permits hold it unconditionally (`PolicySurface`), with API keys per
+  `api_key_mode`. No such capability ⇒ the #792 manager role gate plus a
+  `warning: lifecycle: …` line.
+- **Restore + purge** (slice B, `lifecycle_ops.rs` — the ONE derivation):
+  a `scope Restore` / `scope Purge` capability whose class resolves to a
+  soft-deleting entity exposes `restore` (clear the marker; a Status marker
+  takes the target state, refused 422 when missing or the deleted literal)
+  and `purge` (hard-delete a soft-deleted row; child tables cascade by FK).
+  Both refuse an unknown row (404) and a live one (409). Planes: the
+  repository trait (`RepositoryContext.lifecycle_ops`/`restore_state`), the
+  SeaORM impl (`repository_emitter/lifecycle_ops.rs`: `find_by_id`, then
+  `SoftDeleteMarker::seaorm_is_deleted`, then `seaorm_restore` or
+  `delete_by_id`), cornucopia (`db/cornucopia_lifecycle_ops.rs`: a
+  `lifecycle_state_{e}` probe returning `deleted`, then `restore_{e}` /
+  `purge_{e}` limited to deleted rows; adapter
+  `ddd/cornucopia_repo_lifecycle_ops.rs`), the command plane
+  (`ddd/command_lifecycle.tera`, one transaction under the session bundle;
+  `lifecycle_op_error` maps the two refusals), the handlers
+  (`api/handler/lifecycle_ops.rs`, pre-rendered: `POST …/{id}/restore`,
+  `DELETE …/{id}/purge`, 204, each gated on the capability through
+  `lifecycle_ops::capability_holders` — the holder roles plus the API-key
+  bypass per `api_key_mode`, the same resolver as the CollectionVisibility
+  gate), the router and both OpenAPI documents. Non-nested entities only: a
+  nested child's lifecycle operations are not mounted (a warning names
+  it).
+- **Propagation** (slice C, `lifecycle_propagation.rs` — the ONE plan,
+  `EntityTree.propagation`): the lifecycle's `propagation` over the
+  contained records the tree knows — value-object child rows and
+  refers-wins contained ENTITIES (`ChildTableInfo.is_back_ref`) — lowered
+  to steps the repository runs inside the delete transaction before the
+  parent row moves, on both providers, with no DDL change. `Restrict`
+  refuses while a (live, for a soft delete) contained record exists
+  ("Entity has contained records" → Conflict, 409, through
+  `CommandContext.contained_refusal` and the handler's delete arm);
+  `Cascade` soft-deletes contained entities that soft-delete and deletes
+  the rest (value rows stay with the soft-deleted parent; a hard delete
+  keeps the FK cascade); `SoftCascade` marks every contained entity;
+  `Ignore` detaches contained entities on a hard delete/purge. Value rows
+  act only under `Restrict`; media references are skipped. SeaORM runs the
+  steps as raw statements (`repository_emitter/lifecycle_ops.rs::
+  emit_propagation_steps`); cornucopia gets `propagate_{e}_{soft|hard}_{n}`
+  queries (a `Restrict` step returns `found`). Upstream's default is
+  `Restrict`, so a lifecycle block without `propagation` refuses deleting
+  a record that still contains rows.
+- **Contained entities soft-delete**: a declared soft `deletion` is never
+  INFERRED append-only from an empty operation set (upstream lets only
+  roots declare a repository, so a contained entity has none and is
+  deleted through its root's propagation); the explicit `append_only` flag
+  still wins.
+- **`entity_lifecycle`** (validation, Error): `SoftCascade` over a contained
+  entity that deletes hard is a named refusal before any tree is written.
+- **hurl**: under a non-default visibility every item and list read in the
+  entity contract states `include_deleted=false`
+  (`hurl_contract/lifecycle.rs::read_query`). After the contract's DELETE:
+  restore 204, read-back 200, restore again 409; purge on a live row 409,
+  re-delete, purge 204, purge again 404. A Status restore posts the create
+  body's value of the marker field. When the contract's key cannot hold
+  the capability (agent mode without an agent grant) the leg pins 403.
+- **Named refusals** (no plane silently tests a column the table lacks): a
+  media field on an entity with a modeled marker (`media/plan.rs`,
+  `Error::Config`); a case-observed aggregate with a modeled marker
+  (`cases::events::refuse_modeled_markers`, a `case_events` refusal). Both
+  read only the synthetic `deleted_at` today.
+- **Upstream gap**: pherolang's union integrity check (X0002) reports a
+  `scope`d capability as "granted but no operation carries it"; doctor
+  shows it as a soft warning.
+- **Cornucopia compile pin**: `cornucopia_lifecycle_compile_tests --
+  --ignored` (ops `runtime` shard, `just ops-cornucopia-lifecycle`)
+  generates the fixture with `workers-cornucopia`, migrates a scratch
+  database and `cargo check`s the shop worker against the REAL
+  `cornucopia-queries` build (cornucopia over the generated `queries/`).
+  Its first run caught the restore bind order: cornucopia numbers
+  parameters by first occurrence, so `SET "status" = :state WHERE "id" =
+  :id` binds `(state, id)`.
+- **Gates**: `cargo test -p codegraph --test ddd_lifecycle_tests` (DDL,
+  both providers' SQL, the Status guard, the visibility handlers, the media
+  refusal) + `repository_compile_tests :: ddd_lifecycle_repository_plane_compiles`
+  (#551; restore/purge included) + `service_ops_compile_gate --
+  --ignored generated_app_with_ddd_lifecycle_compiles` (the whole SeaORM
+  app: command, handlers, routes) + the `lifecycle::tests` and
+  `lifecycle_ops` KATs + `ddd_ingest_tests` + the Grafeo deep round-trip
+  (both new fields) + `artifact_kit_tests`. Every lifecycle-free tree stays
+  byte-identical (CRUD goldens, handler matrix, the canaries, the review
+  fixture). The fixture's policy is an inline `actors` block in
+  `shop.mox`.
+- **Known gaps**: a soft-cascade stamps a contained date marker with
+  `NOW()` (Postgres casts it on assignment); the root's response still
+  hydrates soft-deleted contained entities; doctor has no graph-free
+  mirror of the `entity_lifecycle` refusal; `?include=` contract legs of an `ExplicitOnly` entity do not
+  state the parameter yet. Building the generated app offline needs
+  `SWAGGER_UI_DOWNLOAD_URL` pointing at a local swagger-ui zip
+  (`utoipa-swagger-ui` downloads one from GitHub).
 
 ### Cornucopia CRUD soft-delete parity (issue #788)
 
@@ -10491,9 +10666,10 @@ enumerated, reviewed diff). Template size budget is 500 lines
 
 - **Cadence**: monthly Tier-0 lockfile refresh (`cargo update`, lockfile-only PR — the #418 shape); quarterly review of Tier-3 majors against the #417 table. Majors are deliberate epic work — no drive-by major bumps.
 - **Deliberate pins** (bump only with their stated gate green):
-  - `sqlglot-rust =0.11.4` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
+  - `sqlglot-rust =0.13.2` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.2` (0.6.3 is BLOCKED: `grafeo-common` 0.6.3 requires `bumpalo ^3.20.4` while restingstate's `xstate-parser` — pulled in by `phero-driver` — pins `oxc_allocator 0.77`, which requires `bumpalo =3.19.0`; it moves once restingstate bumps oxc. 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ 62545ce (yestechgroup/pherolang main, the pherolang#519 squash-merge adding the `example` constraint keyword, on top of pherolang#517; was 74369cc) — `FeatureConstraints.examples` (the `.mox` `example` values) flows into `PropertyNode.examples` (grafeo `:Property.examples`, `GRAPH_FORMAT_VERSION` 32 → 33) and drives the hurl contract fixtures (#1043). pherolang#517 moves `DDD_MODEL_FORMAT_VERSION` 4 → 5 for the entity-design persistence `lifecycle { … }` block: codegraph does not lower it yet, so each one is a named hard error on the run path and in `doctor --ddd-files` (`ingest::ddd_invokes::unlowered_lifecycles`), and `tests/fixtures/ddd/*.ddd.json` were re-blessed for format 5. The generated case-app Cargo templates, the cases worker `PHERO_REV` and the workspace + workers_gate locks move with it.
+  - `phero-*` @ ac3fb4a (yestechgroup/pherolang main, pherolang#520; was 62545ce; still v0.5.0, no FORMAT_VERSION moved) — the CMMN `when` lowering accepts `?.`, `?:` and domain enum literals (pherolang#504), and `examples/support`'s `NewTicket` carries `refundCents` (pherolang#482), so the case-runtime fixture's `support.ddd` is verbatim again and `raise(NewTicket)` generates (#913 closed). `polyglot-sql` stays `=0.14.4`: phero-driver pins it exactly, so it moves only in lockstep with a pherolang bump. The cases worker `PHERO_REV`, the generated case-app Cargo templates and the workspace + workers_gate locks move with it.
+  - Previous pin: `phero-*` @ 62545ce (yestechgroup/pherolang main, the pherolang#519 squash-merge adding the `example` constraint keyword, on top of pherolang#517; was 74369cc) — `FeatureConstraints.examples` (the `.mox` `example` values) flows into `PropertyNode.examples` (grafeo `:Property.examples`, `GRAPH_FORMAT_VERSION` 32 → 33) and drives the hurl contract fixtures (#1043). pherolang#517 moves `DDD_MODEL_FORMAT_VERSION` 4 → 5 for the entity-design persistence `lifecycle { … }` block: codegraph does not lower it yet, so each one is a named hard error on the run path and in `doctor --ddd-files` (`ingest::ddd_invokes::unlowered_lifecycles`, retired by #1049 — see "The `.ddd` persistence lifecycle"), and `tests/fixtures/ddd/*.ddd.json` were re-blessed for format 5. The generated case-app Cargo templates, the cases worker `PHERO_REV` and the workspace + workers_gate locks move with it.
   - Previous pin: `phero-*` @ 74369cc (yestechgroup/pherolang main, pherolang#515 closing pherolang#514; was 658997f; also carries #512/#513) — IFML commands gain a typed `output:` kind (`phero_ir::ifml::CommandOutput { Table, Details, Json, None, Custom }`; an unknown kind is checker error E0112, which the IFML front door treats as a hard error) and `ManifestCommand.output`; `IFML_MANIFEST_FORMAT_VERSION` 2 → 3. Upstream's `IfmlManifest::from_json` accepts only v3, so codegraph reads the stored blob through ONE reader, `codegraph_generate::ifml::manifest::read_manifest`, which accepts v2 (every `output = None`) and v3 and turns anything else into a named error (it replaced a silent `.ok()?` in the IFML action e2e plane). `GRAPH_FORMAT_VERSION` 27 → 28 so warm caches re-ingest the manifest. #512 adds per-call `mappings`, `refuse when` and `effective <field>` to an `invokes` entry (`DecisionRef`); codegraph does not mirror them yet (#987), so `ingest::ddd_invokes::unlowered_invokes_clauses` refuses each by name on the run path (`Error::DddModel`) and in `codegraph doctor --ddd-files` (`FAIL ddd invokes — …`). Gates: `pherolang_fixture_sweep`, `ifml_command_manifest_tests` (upstream `examples/support/cli.ifml` through compile → ingest → `get_ifml_manifest`, mock + Grafeo), the in-crate `ifml::manifest` + `ingest::ddd_invokes` KATs, `artifact_kit_tests`. Epic #578, issue #991.
   - Previous pin: `phero-*` @ 658997f (yestechgroup/pherolang main, pherolang#511 closing pherolang#498 — rule 13; was b0a84e2) — a `logic table` decision may read an information-required decision's result as an input column: `<decision>` for a single-output decision, `<decision>.<output>` for a multi-output one (optional columns; misreads are a precise E0211). The engine evaluates the whole requirement chain in ONE service call; the evaluation value carries only the SERVICE's declared outputs, so an intermediate decision reaches a record field only when the service lists it in `outputs`. No IR, driver signature or FORMAT_VERSION moved. Gate: `pherolang_fixture_sweep` + `ddd_decision_chain_tests` (#987 item 9).
   - Previous pin: `phero-*` @ b0a84e2 (yestechgroup/pherolang main, pherolang#509 closing pherolang#508; was 668f964) — `.dmn` decision-table cells are now checked at compile time: a FEEL name outside the decision's scope (information-required inputs/decisions, knowledge-required models, built-ins) is E0216 (table, rule, column), an unparsable cell is E0208; list-filter names (`orders[amount > 10]`) are not checked. Breaking for models carrying such cells (they used to evaluate to null). No IR, driver signature or FORMAT_VERSION moved. Gate: `pherolang_fixture_sweep` + the case/decision suites (every `.dmn` fixture still compiles).

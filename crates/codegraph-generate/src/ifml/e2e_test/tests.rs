@@ -773,6 +773,7 @@ fn ux_column_checks_pin_dimensions_and_alignment() {
         structured_sub_fields: Vec::new(),
         nested_type_name: None,
         collection: Default::default(),
+        placeholder_ts: String::new(),
     };
     let input = UxPlanInput {
         entity_title: "RefundRequest",

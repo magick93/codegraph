@@ -56,6 +56,7 @@ fn design(class: &str, title: Option<&str>, stereotype: &str) -> DddDesignNode {
         aggregate_boundary: None,
         invariants: Vec::new(),
         ordinal: 0,
+        lifecycle: None,
     }
 }
 

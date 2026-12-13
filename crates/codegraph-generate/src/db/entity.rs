@@ -216,8 +216,11 @@ impl EntityGenerator for SeaOrmEntityGenerator {
 
         // The soft-delete / audit band of auditable tables (issue #786: the
         // same decision the DDL emits the columns by).
-        if lifecycle.auditable {
-            push_audit_columns(&mut columns);
+        // Issue #1049: the band follows `audit_band`; its synthetic
+        // `deleted_at` only the default lifecycle's marker (a `.ddd`
+        // lifecycle marks a modeled feature, already a column).
+        if lifecycle.audit_band {
+            push_audit_columns(&mut columns, lifecycle.synthetic_soft_delete());
         }
 
         // Deduplicate columns by field_name — CompositeWrapper expansion from
@@ -748,17 +751,19 @@ fn add_timestamp_columns(columns: &mut Vec<EntityColumn>, append_only: bool) {
     }
 }
 
-fn push_audit_columns(columns: &mut Vec<EntityColumn>) {
-    columns.push(EntityColumn {
-        field_name: crate::lifecycle::SOFT_DELETE_COLUMN.to_string(),
-        rust_type: "Option<chrono::DateTime<chrono::Utc>>".to_string(),
-        sea_orm_type: "TimestampWithTimeZone".to_string(),
-        column_name: crate::lifecycle::SOFT_DELETE_COLUMN.to_string(),
-        is_primary_key: false,
-        is_nullable: true,
-        pg_cast: None,
-        sea_orm_attr: None,
-    });
+fn push_audit_columns(columns: &mut Vec<EntityColumn>, synthetic_soft_delete: bool) {
+    if synthetic_soft_delete {
+        columns.push(EntityColumn {
+            field_name: crate::lifecycle::SOFT_DELETE_COLUMN.to_string(),
+            rust_type: "Option<chrono::DateTime<chrono::Utc>>".to_string(),
+            sea_orm_type: "TimestampWithTimeZone".to_string(),
+            column_name: crate::lifecycle::SOFT_DELETE_COLUMN.to_string(),
+            is_primary_key: false,
+            is_nullable: true,
+            pg_cast: None,
+            sea_orm_attr: None,
+        });
+    }
     columns.push(EntityColumn {
         field_name: "deleted_by".to_string(),
         rust_type: "Option<Uuid>".to_string(),

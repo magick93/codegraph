@@ -43,7 +43,7 @@ use test_framework::postgres::{GateDb, resolve_base_target};
 /// Lockstep with `templates/scaffold/cargo_toml.tera` (and the compile pin).
 const CMMN_REV: &str = "30245e085bfbf21959272fe696d2f7fe7e445846";
 const CEDAR_REQ: &str = "~4.15";
-const PHERO_REV: &str = "62545ce718069738397ab870220ed6028df09599";
+const PHERO_REV: &str = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6";
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")
@@ -198,7 +198,6 @@ fn stage(root: &Path) {
         root.join("tables/refund-authority.md"),
     )
     .unwrap();
-    case_runtime_support::patch_support_only_for_generation(root);
     // The timers are AUTHORED in `.cmmn` (issue #911).
     case_runtime_support::author_support_timers(root, "PT5S");
 }

@@ -402,6 +402,7 @@ mod tests {
                         class: "Ticket".into(),
                         block: Some("Desk".into()),
                         source: None,
+                        scope: None,
                     })
                     .collect(),
                 grants: vec![

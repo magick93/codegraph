@@ -97,6 +97,7 @@ pub(crate) fn child_table_rls_context(parent: &DdlContext, child: &ChildTableDef
         user_scope_column: None,
         is_codelist: false,
         has_demo_flag: false,
+        soft_delete_synthetic: false,
         append_only: parent.append_only,
         // #700: every child row is a candidate for a legacy zero tenant —
         // the writers never bound the column. The backfill joins the parent

@@ -167,6 +167,11 @@ pub struct UiField {
     /// add. `List` for every other field — byte-identical.
     #[serde(default)]
     pub collection: codegraph_core::types::CollectionKind,
+    /// The input's placeholder as a TS string literal (issue #1048): the
+    /// property's first scalar `.mox` `example` on a text-like input; empty
+    /// otherwise (templates gate on it — byte-identical without examples).
+    #[serde(default)]
+    pub placeholder_ts: String,
 }
 
 /// ux-rules resolved column slot for the list template (issue #297).

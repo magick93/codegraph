@@ -98,7 +98,8 @@ impl GrafeoEngine {
              d.machine_provenance_json AS machine_provenance_json, \
              d.child_operations_json AS child_operations_json, \
              d.aggregate_json AS aggregate_json, \
-             d.invariants_json AS invariants_json, d.ordinal AS ordinal",
+             d.invariants_json AS invariants_json, \
+             d.lifecycle_json AS lifecycle_json, d.ordinal AS ordinal",
         )?;
         let reader = RowReader::from_columns(&result.columns);
         let mut designs: HashMap<String, Vec<DddDesignNode>> = HashMap::new();
@@ -129,6 +130,8 @@ impl GrafeoEngine {
                 aggregate_boundary: parse_json(reader.get_opt_string(row, "aggregate_json")?),
                 invariants: parse_json(reader.get_opt_string(row, "invariants_json")?),
                 ordinal: reader.get_usize(row, "ordinal")?,
+                // Issue #1049: absent without a lifecycle block.
+                lifecycle: parse_json(reader.get_opt_string(row, "lifecycle_json")?),
             });
         }
 

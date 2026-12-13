@@ -186,7 +186,35 @@ impl ValidationPass {
         issues.extend(Self::check_rbac_unreachable_actors(db, config).await);
         issues.extend(Self::check_case_deployment(db, &options).await);
         issues.extend(Self::check_event_transports(db, &options).await);
+        issues.extend(Self::check_entity_lifecycle(db, config).await);
         issues
+    }
+
+    /// `entity_lifecycle` (Error, issue #1049 slice C): a `.ddd` lifecycle's
+    /// propagation the planes cannot lower — `SoftCascade` over a contained
+    /// entity that does not soft-delete — refuses the run BEFORE any tree is
+    /// written (the tree builder plans nothing for it).
+    async fn check_entity_lifecycle(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+    ) -> Vec<ValidationIssue> {
+        let refusals =
+            match codegraph_generate::lifecycle_propagation::propagation_refusals(db, config).await
+            {
+                Ok(refusals) => refusals,
+                Err(error) => vec![format!(
+                    "lifecycle propagation could not be planned: {error}"
+                )],
+            };
+        refusals
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(entity lifecycle)".to_string(),
+                check: "entity_lifecycle",
+                message,
+            })
+            .collect()
     }
 
     /// `rbac_role_actors` (Error, issue #239): a `[rbac.role_actors]` entry

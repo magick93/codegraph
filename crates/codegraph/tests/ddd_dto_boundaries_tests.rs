@@ -1416,6 +1416,7 @@ async fn walker_refuses_an_item_projection_read_over_an_entity_without_read() {
         aggregate_boundary: None,
         invariants: Vec::new(),
         child_operations: Vec::new(),
+        lifecycle: None,
     }];
     model.services = vec![DddServiceNode {
         application: "Library".to_string(),

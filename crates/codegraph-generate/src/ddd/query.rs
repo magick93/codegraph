@@ -206,7 +206,7 @@ impl EntityGenerator for QueryGenerator {
 
         // Issue #786: the ONE lifecycle decision (append-only + auditable),
         // over this plane's own design-overridden operation set.
-        let is_auditable = crate::lifecycle::EntityLifecycle::decide(
+        let is_auditable = crate::lifecycle::EntityLifecycle::decide_with(
             config
                 .domains
                 .get(&domain)
@@ -217,6 +217,9 @@ impl EntityGenerator for QueryGenerator {
                 .design_for(schema_title)
                 .map(|design| design.flags.auditable),
             config.domains.get(&domain).and_then(|d| d.auditable),
+            design_surface
+                .design_for(schema_title)
+                .and_then(|design| design.lifecycle.as_ref()),
         )
         .auditable;
 

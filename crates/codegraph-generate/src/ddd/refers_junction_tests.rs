@@ -1031,3 +1031,129 @@ async fn request_and_response_ref_names_match() {
         }
     }
 }
+
+/// Issue #1048 (the #551 compile pin): the `.mox` `example` values render as
+/// utoipa `#[schema(examples(json!(..)))]` field attributes that COMPILE
+/// against utoipa 6 — including the merge-patch update field, where they
+/// merge into its `value_type` attribute — and reach the derived OpenAPI
+/// schema's `examples` array. Rendered verbatim (no utoipa strip).
+#[tokio::test]
+async fn mox_examples_compile_into_the_openapi_schema() {
+    let site = entity_schema("SiteType", "site", "Site");
+    let mut code = string_prop("code", true);
+    code.examples = vec![serde_json::json!("NZ-AUK"), serde_json::json!("AU-NSW")];
+    let mut note = string_prop("note", false);
+    // A quote and a control character: neither may be pasted as JSON text.
+    note.examples = vec![serde_json::json!("say \"hi\"\u{1}")];
+    let db = codegraph_core::mock::MockEngine::builder()
+        .with_schema(site)
+        .with_properties("SiteType", vec![code, note, string_prop("plain", true)])
+        .build();
+    let project = ProjectConfig::default();
+    let output_dir = TempDir::new().unwrap();
+    let files = crate::domain_types::dto::DomainTypesDtoGenerator::new_with_base(
+        output_dir.path().to_path_buf(),
+    )
+    .generate(&db, "SiteType", "library", &config(), &tera(), &project)
+    .await
+    .expect("dtos generate");
+    let find = |suffix: &str| {
+        files
+            .iter()
+            .find(|f| f.path.to_string_lossy().ends_with(suffix))
+            .unwrap_or_else(|| panic!("{suffix} emitted"))
+            .content
+            .clone()
+    };
+    let update = find("dto_update.rs");
+    assert!(
+        update.contains("#[schema(value_type = Option<String>, examples(json!("),
+        "the merge-patch field merges its examples into one attribute: {update}"
+    );
+    let module = format!(
+        "pub mod dto_create {{\n{}\n}}\npub mod dto_update {{\n{update}\n}}\npub mod dto_response {{\n{}\n}}",
+        find("dto_create.rs"),
+        find("dto_response.rs")
+    );
+    let kat = format!(
+        r##"//! utoipa examples KAT (issue #1048).
+pub mod patch {{
+{patch}
+}}
+pub mod site {{
+{module}
+}}
+
+#[derive(utoipa::OpenApi)]
+#[openapi(components(schemas(
+    site::dto_create::CreateSiteRequest,
+    site::dto_update::UpdateSiteRequest,
+    site::dto_response::SiteResponse
+)))]
+pub struct ApiDoc;
+
+#[cfg(test)]
+mod kat {{
+    use utoipa::OpenApi;
+
+    fn field(schema: &str, field: &str) -> serde_json::Value {{
+        let doc = serde_json::to_value(super::ApiDoc::openapi()).unwrap();
+        doc["components"]["schemas"][schema]["properties"][field].clone()
+    }}
+
+    #[test]
+    fn examples_reach_every_dto_schema() {{
+        for schema in ["CreateSiteRequest", "UpdateSiteRequest", "SiteResponse"] {{
+            let code = field(schema, "code");
+            assert_eq!(
+                code["examples"],
+                serde_json::json!(["NZ-AUK", "AU-NSW"]),
+                "{{schema}}: {{code}}"
+            );
+            let note = field(schema, "note");
+            assert_eq!(note["examples"], serde_json::json!(["say \"hi\"\u{{1}}"]), "{{schema}}: {{note}}");
+            assert!(field(schema, "plain").get("examples").is_none(), "{{schema}}");
+        }}
+    }}
+}}
+"##,
+        patch = crate::domain_types::scaffold::PATCH_FILE.replace("//!", "//"),
+    );
+    let scratch = TempDir::new().unwrap();
+    std::fs::write(
+        scratch.path().join("Cargo.toml"),
+        r#"[package]
+name = "dto-examples-kat"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "kat.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+garde = { version = "0.22", features = ["derive", "regex"] }
+utoipa = { version = "6", features = ["chrono", "uuid"] }
+"#,
+    )
+    .unwrap();
+    std::fs::write(scratch.path().join("kat.rs"), kat).unwrap();
+    let out = std::process::Command::new("cargo")
+        .arg("test")
+        .arg("--manifest-path")
+        .arg(scratch.path().join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", scratch.path().join("target"))
+        .env("CARGO_TERM_COLOR", "never")
+        .output()
+        .expect("cargo test must run for the DTO examples KAT scratch crate");
+    assert!(
+        out.status.success(),
+        "the emitted DTO examples must compile and reach the OpenAPI schema:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}

@@ -74,6 +74,23 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         tx: &C,
         id: Uuid,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% if lifecycle_ops.restore %}
+    /// Clear the soft-delete marker of a deleted row (issue #1049): "not
+    /// found" for an unknown row, "Entity is not deleted" for a live one.
+    async fn restore(
+        &self,
+        tx: &C,
+        id: Uuid,{% if restore_state %}
+        state: String,{% endif %}
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% if lifecycle_ops.purge %}
+    /// Hard-delete a soft-deleted row (issue #1049): "not found" for an
+    /// unknown row, "Entity is not deleted" for a live one.
+    async fn purge(
+        &self,
+        tx: &C,
+        id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}
 
 {% if has_list %}

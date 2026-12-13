@@ -711,6 +711,7 @@ mod tests {
             aggregate_boundary: boundary,
             invariants: Vec::new(),
             ordinal: 0,
+            lifecycle: None,
         }
     }
 

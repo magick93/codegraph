@@ -1068,12 +1068,14 @@ async fn test_actor_policy_round_trip_and_effective_permits() {
                 class: "Expense".to_string(),
                 block: Some("core".to_string()),
                 source: None,
+                scope: Some(CapabilityScope::Restore),
             },
             CapabilityNode {
                 name: "view_report".to_string(),
                 class: "Report".to_string(),
                 block: None,
                 source: None,
+                scope: None,
             },
         ],
         grants: vec![
@@ -1145,6 +1147,13 @@ async fn test_actor_policy_round_trip_and_effective_permits() {
         .find(|c| c.name == "approve_expense")
         .unwrap();
     assert_eq!(approve.class, "Expense");
+    // Issue #1049: the capability scope round-trips (written only when set).
+    assert_eq!(approve.scope, Some(CapabilityScope::Restore));
+    let view = capabilities
+        .iter()
+        .find(|c| c.name == "view_report")
+        .unwrap();
+    assert_eq!(view.scope, None);
 
     let grants = engine.get_grants().await.unwrap();
     assert_eq!(grants.len(), 3);
@@ -1726,6 +1735,17 @@ fn ddd_fixture() -> DddModelGraph {
                 machine_json: None,
                 machine_ir_json: Some(book_machine_ir_json()),
                 machine_provenance_json: Some(book_machine_provenance_json()),
+                // Issue #1049: the persistence lifecycle round-trips whole.
+                lifecycle: Some(DddLifecycle {
+                    deletion: DddDeletion::Soft,
+                    marker: Some(DddDeletionMarker {
+                        kind: DddMarkerKind::Status,
+                        field: "status".to_string(),
+                        value: Some("Archived".to_string()),
+                    }),
+                    visibility: Some(DddDeletedVisibility::ExplicitOnly),
+                    propagation: DddDeletionPropagation::SoftCascade,
+                }),
                 child_operations: Vec::new(),
                 // DD4/DD5 (issue #666): an authored root with two
                 // invariants — the round-trip pin covers both blobs.
@@ -1760,6 +1780,7 @@ fn ddd_fixture() -> DddModelGraph {
                 aggregate_boundary: None,
                 invariants: Vec::new(),
                 ordinal: 1,
+                lifecycle: None,
             },
             DddDesignNode {
                 application: "Library".to_string(),
@@ -1777,6 +1798,7 @@ fn ddd_fixture() -> DddModelGraph {
                 machine_json: None,
                 machine_ir_json: None,
                 machine_provenance_json: None,
+                lifecycle: None,
                 child_operations: Vec::new(),
                 aggregate_boundary: None,
                 invariants: Vec::new(),
@@ -1796,6 +1818,7 @@ fn ddd_fixture() -> DddModelGraph {
                 machine_json: None,
                 machine_ir_json: None,
                 machine_provenance_json: None,
+                lifecycle: None,
                 child_operations: Vec::new(),
                 // DD4: an authored member — the membership's root rides as
                 // phero-ir `TypeRef` JSON and the origin exercises the

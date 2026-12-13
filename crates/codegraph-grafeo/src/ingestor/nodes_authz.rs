@@ -49,7 +49,7 @@ impl GrafeoEngine {
             {
                 continue;
             }
-            let props = HashMap::from([
+            let mut props = HashMap::from([
                 (
                     "name".to_string(),
                     grafeo::Value::String(capability.name.clone().into()),
@@ -64,6 +64,14 @@ impl GrafeoEngine {
                     opt_to_grafeo_value(&capability.source),
                 ),
             ]);
+            // Issue #1049: the lifecycle scope is written only when set, so
+            // an ordinary capability persists exactly as before.
+            if let Some(scope) = capability.scope {
+                props.insert(
+                    "scope".to_string(),
+                    grafeo::Value::String(scope.as_str().into()),
+                );
+            }
             self.create_registered_node(
                 "Capability",
                 &[registry::keys::capability(&capability.name)],

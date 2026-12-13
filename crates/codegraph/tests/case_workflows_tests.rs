@@ -143,7 +143,6 @@ fn prepare_runtime(root: &Path, preview: bool, runtime: &str) {
         root.join("tables/refund-authority.md"),
     )
     .unwrap();
-    case_runtime_support::patch_support_only_for_generation(root);
     let mut profiles = std::fs::read_to_string(fixture_dir().join("profiles.toml")).unwrap();
     profiles.push_str(&edge_profile(preview, runtime));
     std::fs::write(root.join("profiles.toml"), profiles).unwrap();

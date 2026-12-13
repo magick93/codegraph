@@ -213,6 +213,7 @@ async fn ingest_policy(db: &MockEngine) {
             class: "Refund".to_string(),
             block: None,
             source: None,
+            scope: None,
         }],
         grants: vec![GrantEdge {
             actor: "Admin".to_string(),

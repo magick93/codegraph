@@ -103,7 +103,8 @@ const FIELD_TEXT: &str = concat!(
 		message = '',
 		serverMessage = '',
 		testid,
-		type = 'text'
+		type = 'text',
+		placeholder = ''
 	}: {
 		name?: string;
 		required?: boolean;
@@ -111,6 +112,7 @@ const FIELD_TEXT: &str = concat!(
 		serverMessage?: string;
 		testid?: string;
 		type?: string;
+		placeholder?: string;
 	} = $props();
 
 	const field = useFieldContext<string>();
@@ -122,7 +124,7 @@ const FIELD_TEXT: &str = concat!(
 			.find(Boolean) ?? ''
 	);
 	const display = $derived(serverMessage || errorMessage || message);"#,
-    "\n</script>\n\n<label>\n\t{field.name}\n\t<input\n\t\tname={field.name}\n\t\t{type}\n\t\tvalue={field.state.value ?? ''}\n\t\toninput={(e) => field.handleChange(e.currentTarget.value)}\n\t\tonblur={field.handleBlur}\n\t\trequired={required}\n\t\tdata-validate-message={display || undefined}\n\t\tdata-testid={testid}\n\t/>\n</label>\n"
+    "\n</script>\n\n<label>\n\t{field.name}\n\t<input\n\t\tname={field.name}\n\t\t{type}\n\t\tvalue={field.state.value ?? ''}\n\t\toninput={(e) => field.handleChange(e.currentTarget.value)}\n\t\tonblur={field.handleBlur}\n\t\trequired={required}\n\t\tdata-validate-message={display || undefined}\n\t\tplaceholder={placeholder || undefined}\n\t\tdata-testid={testid}\n\t/>\n</label>\n"
 );
 
 const FIELD_EMAIL: &str = concat!(
@@ -135,13 +137,15 @@ const FIELD_EMAIL: &str = concat!(
 		required = false,
 		message = '',
 		serverMessage = '',
-		testid
+		testid,
+		placeholder = ''
 	}: {
 		name?: string;
 		required?: boolean;
 		message?: string;
 		serverMessage?: string;
 		testid?: string;
+		placeholder?: string;
 	} = $props();
 
 	const field = useFieldContext<string>();
@@ -153,7 +157,7 @@ const FIELD_EMAIL: &str = concat!(
 			.find(Boolean) ?? ''
 	);
 	const display = $derived(serverMessage || errorMessage || message);"#,
-    "\n</script>\n\n<label>\n\t{field.name}\n\t<input\n\t\tname={field.name}\n\t\ttype=\"email\"\n\t\tvalue={field.state.value ?? ''}\n\t\toninput={(e) => field.handleChange(e.currentTarget.value)}\n\t\tonblur={field.handleBlur}\n\t\trequired={required}\n\t\tdata-validate-message={display || undefined}\n\t\tdata-testid={testid}\n\t/>\n</label>\n"
+    "\n</script>\n\n<label>\n\t{field.name}\n\t<input\n\t\tname={field.name}\n\t\ttype=\"email\"\n\t\tvalue={field.state.value ?? ''}\n\t\toninput={(e) => field.handleChange(e.currentTarget.value)}\n\t\tonblur={field.handleBlur}\n\t\trequired={required}\n\t\tdata-validate-message={display || undefined}\n\t\tplaceholder={placeholder || undefined}\n\t\tdata-testid={testid}\n\t/>\n</label>\n"
 );
 
 const FIELD_NUMBER: &str = concat!(
@@ -166,13 +170,15 @@ const FIELD_NUMBER: &str = concat!(
 		required = false,
 		message = '',
 		serverMessage = '',
-		testid
+		testid,
+		placeholder = ''
 	}: {
 		name?: string;
 		required?: boolean;
 		message?: string;
 		serverMessage?: string;
 		testid?: string;
+		placeholder?: string;
 	} = $props();
 
 	const field = useFieldContext<number | undefined>();
@@ -184,7 +190,7 @@ const FIELD_NUMBER: &str = concat!(
 			.find(Boolean) ?? ''
 	);
 	const display = $derived(serverMessage || errorMessage || message);"#,
-    "\n</script>\n\n<label>\n\t{field.name}\n\t<input\n\t\tname={field.name}\n\t\ttype=\"number\"\n\t\tvalue={field.state.value ?? ''}\n\t\toninput={(e) => {\n\t\t\tconst raw = e.currentTarget.value;\n\t\t\tfield.handleChange(raw === '' || Number.isNaN(e.currentTarget.valueAsNumber) ? undefined : e.currentTarget.valueAsNumber);\n\t\t}}\n\t\tonblur={field.handleBlur}\n\t\trequired={required}\n\t\tdata-validate-message={display || undefined}\n\t\tdata-testid={testid}\n\t/>\n</label>\n"
+    "\n</script>\n\n<label>\n\t{field.name}\n\t<input\n\t\tname={field.name}\n\t\ttype=\"number\"\n\t\tvalue={field.state.value ?? ''}\n\t\toninput={(e) => {\n\t\t\tconst raw = e.currentTarget.value;\n\t\t\tfield.handleChange(raw === '' || Number.isNaN(e.currentTarget.valueAsNumber) ? undefined : e.currentTarget.valueAsNumber);\n\t\t}}\n\t\tonblur={field.handleBlur}\n\t\trequired={required}\n\t\tdata-validate-message={display || undefined}\n\t\tplaceholder={placeholder || undefined}\n\t\tdata-testid={testid}\n\t/>\n</label>\n"
 );
 
 const FIELD_CHECKBOX: &str = concat!(
@@ -292,13 +298,15 @@ const FIELD_TEXTAREA: &str = concat!(
 		required = false,
 		message = '',
 		serverMessage = '',
-		testid
+		testid,
+		placeholder = ''
 	}: {
 		name?: string;
 		required?: boolean;
 		message?: string;
 		serverMessage?: string;
 		testid?: string;
+		placeholder?: string;
 	} = $props();
 
 	const field = useFieldContext<string>();
@@ -310,7 +318,7 @@ const FIELD_TEXTAREA: &str = concat!(
 			.find(Boolean) ?? ''
 	);
 	const display = $derived(serverMessage || errorMessage || message);"#,
-    "\n</script>\n\n<label>\n\t{field.name}\n\t<textarea\n\t\tname={field.name}\n\t\tvalue={field.state.value ?? ''}\n\t\toninput={(e) => field.handleChange(e.currentTarget.value)}\n\t\tonblur={field.handleBlur}\n\t\trequired={required}\n\t\tdata-validate-message={display || undefined}\n\t\tdata-testid={testid}\n\t></textarea>\n</label>\n"
+    "\n</script>\n\n<label>\n\t{field.name}\n\t<textarea\n\t\tname={field.name}\n\t\tvalue={field.state.value ?? ''}\n\t\toninput={(e) => field.handleChange(e.currentTarget.value)}\n\t\tonblur={field.handleBlur}\n\t\trequired={required}\n\t\tdata-validate-message={display || undefined}\n\t\tplaceholder={placeholder || undefined}\n\t\tdata-testid={testid}\n\t></textarea>\n</label>\n"
 );
 
 const FIELD_RADIO: &str = concat!(

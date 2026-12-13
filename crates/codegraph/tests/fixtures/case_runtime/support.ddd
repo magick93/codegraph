@@ -71,10 +71,14 @@ application SupportDesk {
         value RefundDecision nonPersistent
             invariant cents >= 0;
         /// The transport shape accepted by `raise`: a declared, source-less
-        /// boundary (DD3).
+        /// boundary (DD3). It carries every required stored feature of
+        /// `Ticket` but the identity and the machine state, so a create is
+        /// well-defined: a new ticket states its refund up front, 0 for
+        /// none (pherolang#482).
         dto NewTicket {
             String title;
             boolean internal;
+            int refundCents;
         }
 
         /// Read-side ticket summary: a projection, not a domain class.

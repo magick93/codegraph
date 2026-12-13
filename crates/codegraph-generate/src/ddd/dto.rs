@@ -132,6 +132,12 @@ pub struct DtoField {
     /// `set` as `std::collections::BTreeSet<..>` and every other kind as
     /// `Vec<..>` — a list stays byte-identical.
     pub collection: codegraph_core::types::CollectionKind,
+    /// The field's OpenAPI examples as the utoipa argument
+    /// `examples(json!(..), ..)` (issue #1048, `crate::examples`); empty when
+    /// the property declares no `example` (templates gate on it, so models
+    /// without examples render byte-identically).
+    #[serde(default)]
+    pub example_args: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -233,6 +239,23 @@ pub async fn build_dto_context(
             if !immutable_fields.contains(f) {
                 immutable_fields.push(f.clone());
             }
+        }
+    }
+
+    // Issue #1049: a `.ddd` lifecycle's timestamp/boolean marker is set by
+    // the delete (and cleared by a restore), never by a request — it leaves
+    // the create and update DTOs like a workflow-managed field. A status
+    // marker stays writable (the command refuses the deleted literal).
+    if let Some(column) = lifecycle_written_marker(
+        design_surface
+            .design_for(schema_title)
+            .and_then(|design| design.lifecycle.as_ref()),
+    ) {
+        if !workflow_excluded_fields.contains(&column) {
+            workflow_excluded_fields.push(column.clone());
+        }
+        if !immutable_fields.contains(&column) {
+            immutable_fields.push(column);
         }
     }
 
@@ -509,6 +532,7 @@ fn inject_hierarchy_fields(
             pattern: None,
             format: None,
             collection: Default::default(),
+            example_args: String::new(),
         });
     }
 
@@ -539,6 +563,7 @@ fn inject_hierarchy_fields(
             pattern: None,
             format: None,
             collection: Default::default(),
+            example_args: String::new(),
         });
     }
 }
@@ -1534,4 +1559,24 @@ pub fn strip_code_suffix_safe(name: &str) -> String {
 /// Returns `None` when `ref_target` is `None` or empty.
 pub(crate) fn codelist_enum_name_from_ref(ref_target: &Option<String>) -> Option<String> {
     codegraph_core::types::codelist_enum_name_from_ref(ref_target)
+}
+
+/// The snake_case column of a `.ddd` lifecycle marker only the delete and
+/// restore write (issue #1049): a timestamp or boolean marker. `None`
+/// without a soft-deleting lifecycle, or for a status marker (a business
+/// field the request still writes).
+pub(crate) fn lifecycle_written_marker(
+    lifecycle: Option<&codegraph_core::types::DddLifecycle>,
+) -> Option<String> {
+    use codegraph_core::types::{DddDeletion, DddMarkerKind};
+    let lifecycle = lifecycle?;
+    if lifecycle.deletion != DddDeletion::Soft {
+        return None;
+    }
+    let marker = lifecycle.marker.as_ref()?;
+    matches!(
+        marker.kind,
+        DddMarkerKind::Timestamp | DddMarkerKind::Boolean
+    )
+    .then(|| codegraph_naming::to_snake_case(&marker.field))
 }

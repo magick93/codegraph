@@ -182,7 +182,7 @@ impl {{ entity_name }}CommandHandler {
         role: String,
     ) -> Result<Uuid, {{ domain | pascal_case }}Error> {
 {% if machine_create_guard %}{{ machine_create_guard }}
-{% endif %}{% if project.persistence_provider == "cornucopia" %}
+{% endif %}{% if lifecycle_status_guard %}{{ lifecycle_status_guard }}{% endif %}{% if project.persistence_provider == "cornucopia" %}
         let mut client = self.client_source.client().await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         let tx = client.transaction().await
@@ -344,7 +344,10 @@ impl {{ entity_name }}CommandHandler {
                 let message = e.to_string();
                 if message == "Entity not found or already deleted" || message == "not found" {
                     {{ domain | pascal_case }}Error::NotFound
-                } else {
+                {% if contained_refusal | default(value=false) %}} else if message == "Entity has contained records" {
+                    // Lifecycle `propagation Restrict` (issue #1049).
+                    {{ domain | pascal_case }}Error::Conflict
+                {% endif %}} else {
                     {{ domain | pascal_case }}Error::from_repo_err(e)
                 }
             })?;
@@ -399,5 +402,5 @@ impl {{ entity_name }}CommandHandler {
 
         Ok(())
     }
-{% endif %}
+{% endif %}{% include "ddd/command_lifecycle.tera" %}
 }

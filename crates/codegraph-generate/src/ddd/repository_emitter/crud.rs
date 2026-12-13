@@ -552,8 +552,8 @@ impl RepositoryImplEmitter {
                 wln!(code, "        if !include_deleted {{");
                 wln!(
                     code,
-                    "            query = query.filter(crate::entity::{}::Column::DeletedAt.is_null());",
-                    tree.entity_module
+                    "            query = query.filter({});",
+                    tree.seaorm_live_filter()
                 );
                 wln!(code, "        }}");
             }
@@ -973,26 +973,20 @@ impl RepositoryImplEmitter {
                 "            .filter(crate::entity::{}::Column::Id.eq(id))",
                 tree.entity_module
             );
-            wln!(
-                code,
-                "            .filter(crate::entity::{}::Column::DeletedAt.is_null())",
-                tree.entity_module
-            );
+            wln!(code, "            .filter({})", tree.seaorm_live_filter());
             wln!(code, "            .one(tx)");
             wln!(code, "            .await?");
             wln!(
                 code,
                 "            .ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from(\"Entity not found or already deleted\"))?;"
             );
+            super::lifecycle_ops::emit_propagation_steps(&tree.propagation.soft, code);
             wln!(
                 code,
                 "        let mut active: crate::entity::{}::ActiveModel = model.into();",
                 tree.entity_module
             );
-            wln!(
-                code,
-                "        active.deleted_at = sea_orm::ActiveValue::Set(Some(chrono::Utc::now().into()));"
-            );
+            wln!(code, "        {}", tree.seaorm_mark_statement());
             wln!(code, "        match active.update(tx).await {{");
             wln!(code, "            Ok(_) => {{}}");
             wln!(
@@ -1008,6 +1002,7 @@ impl RepositoryImplEmitter {
                 tree.schema_name,
                 tree.table_name
             );
+            super::lifecycle_ops::emit_propagation_steps(&tree.propagation.hard, code);
             wln!(
                 code,
                 "        crate::entity::{}::Entity::delete_by_id(id)",

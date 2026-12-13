@@ -9,6 +9,7 @@ mod finders;
 mod helpers;
 mod include_soft_delete;
 mod junction;
+mod lifecycle_ops;
 mod lineage;
 mod query_search;
 #[cfg(test)]

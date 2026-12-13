@@ -38,8 +38,13 @@ pub struct DdlContext {
     pub fts: Option<FtsContext>,
     /// Embedding columns for semantic search (pgvector).
     pub embeddings: Vec<EmbeddingContext>,
-    /// Whether this entity tracks soft deletes and audit columns.
+    /// Whether this entity carries the audit band (and its scope policies).
     pub is_auditable: bool,
+    /// The audit band carries the synthetic `deleted_at` column — the
+    /// default lifecycle (issue #1049). `false` when a `.ddd` lifecycle
+    /// marks a modeled feature instead.
+    #[serde(default)]
+    pub soft_delete_synthetic: bool,
     /// Whether the entity has `permissions.scope` configured (#169): gates
     /// the RESTRICTIVE role_enforced_* RLS policies that replace the request
     /// path's permission middleware.

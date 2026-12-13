@@ -28,6 +28,12 @@
 //! emitted helper is the spec fn + the api-key bypass + the hierarchy const,
 //! byte-pinned by the handler matrix.
 
+use codegraph_config::DomainConfig;
+use codegraph_core::traits::GraphQuerier;
+
+use crate::ProjectConfig;
+use crate::error::Result;
+
 /// The spec: does `role` rank `manager`-or-better in `hierarchy`?
 ///
 /// Rank is the index (lower index = higher privilege). `manager` itself
@@ -71,12 +77,63 @@ pub fn build_include_deleted_gate(
     has_fts: bool,
     hierarchy: &[String],
 ) -> IncludeDeletedGate {
+    build_lifecycle_include_deleted_gate(
+        is_auditable,
+        has_read,
+        has_list,
+        has_fts,
+        hierarchy,
+        &DeletedReadPolicy::default(),
+    )
+}
+
+/// How a `.ddd` lifecycle (issue #1049) shapes the deleted-row read: the
+/// default visibility and who may widen it. The default value is the
+/// pre-#1049 contract (exclude by default, the #792 role gate).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeletedReadPolicy {
+    /// `IncludeByDefault`: reads return deleted rows unless narrowed.
+    pub include_by_default: bool,
+    /// `ExplicitOnly`: a read without `?include_deleted=` is a 400.
+    pub explicit_only: bool,
+    /// A `CollectionVisibility`-scoped capability on the class replaces the
+    /// role gate: its name, the session roles holding it unconditionally,
+    /// and whether API-key sessions bypass (the `api_key_mode` reading).
+    pub capability: Option<VisibilityCapability>,
+}
+
+/// The `CollectionVisibility` capability gating the widened read.
+pub type VisibilityCapability = crate::lifecycle_ops::CapabilityHolders;
+
+impl DeletedReadPolicy {
+    /// The handler's `include_deleted` default literal.
+    pub fn default_literal(&self) -> &'static str {
+        if self.include_by_default {
+            "true"
+        } else {
+            "false"
+        }
+    }
+}
+
+/// [`build_include_deleted_gate`] under a lifecycle's [`DeletedReadPolicy`].
+pub fn build_lifecycle_include_deleted_gate(
+    is_auditable: bool,
+    has_read: bool,
+    has_list: bool,
+    has_fts: bool,
+    hierarchy: &[String],
+    policy: &DeletedReadPolicy,
+) -> IncludeDeletedGate {
     let active = is_auditable && (has_read || has_list || has_fts);
     if !active {
         return IncludeDeletedGate {
             helper_fn: String::new(),
             guard_block: String::new(),
         };
+    }
+    if *policy != DeletedReadPolicy::default() {
+        return lifecycle_gate(hierarchy, policy);
     }
     let hierarchy_list = hierarchy
         .iter()
@@ -115,6 +172,107 @@ fn include_deleted_role_allows(auth_info: &ApiKeyInfo) -> bool {{
     }"#
         .to_string(),
     }
+}
+
+/// The gate artifacts of a lifecycle-designed entity (issue #1049).
+fn lifecycle_gate(hierarchy: &[String], policy: &DeletedReadPolicy) -> IncludeDeletedGate {
+    let (helper_fn, requirement) = match &policy.capability {
+        Some(cap) => (
+            cap.helper_fn(
+                "include_deleted_role_allows",
+                &format!(
+                    "`?include_deleted=` widens reads to soft-deleted rows: it needs the\n\
+                     `{}` capability (scope `CollectionVisibility`, issue #1049).",
+                    cap.name
+                ),
+            ),
+            format!("the `{}` capability", cap.name),
+        ),
+        None => (
+            build_include_deleted_gate(true, true, false, false, hierarchy).helper_fn,
+            "a manager-or-better role".to_string(),
+        ),
+    };
+    let mut guard = String::new();
+    if policy.explicit_only {
+        guard.push_str(
+            r#"
+    // The lifecycle's visibility is `ExplicitOnly` (issue #1049): every read
+    // states whether it wants soft-deleted rows.
+    if params.include_deleted.is_none() {
+        return Err(AppError::bad_request(
+            "?include_deleted= is required: pass true or false",
+        )
+        .with_correlation_id(correlation_id));
+    }"#,
+        );
+    }
+    if !policy.include_by_default {
+        guard.push_str(&format!(
+            r#"
+    // `?include_deleted=true` widens the read to soft-deleted rows (issue
+    // #1049): it needs {requirement}.
+    if params.include_deleted == Some(true) && !include_deleted_role_allows(&api_key_info) {{
+        return Err(AppError::forbidden(
+            "?include_deleted=true requires {requirement}",
+        )
+        .with_correlation_id(correlation_id));
+    }}"#
+        ));
+    }
+    IncludeDeletedGate {
+        helper_fn: if policy.include_by_default {
+            String::new()
+        } else {
+            helper_fn
+        },
+        guard_block: guard,
+    }
+}
+
+/// The deleted-row read policy of one entity (issue #1049): the lifecycle's
+/// visibility, and the `CollectionVisibility`-scoped capability on its class
+/// (if the policy declares one) with the session roles that hold it.
+pub(crate) async fn deleted_read_policy(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    project: &ProjectConfig,
+    domain: &str,
+    schema_title: &str,
+) -> Result<DeletedReadPolicy> {
+    use codegraph_core::types::{CapabilityScope, DddDeletedVisibility};
+    let lifecycle =
+        crate::lifecycle::EntityLifecycle::resolve(db, config, domain, schema_title).await?;
+    if !lifecycle.declared || !lifecycle.auditable {
+        return Ok(DeletedReadPolicy::default());
+    }
+    let capability = crate::lifecycle_ops::scoped_capability(
+        db,
+        config,
+        schema_title,
+        CapabilityScope::CollectionVisibility,
+    )
+    .await?;
+    let capability = match capability {
+        Some(name) => {
+            Some(crate::lifecycle_ops::capability_holders(db, config, project, name).await?)
+        }
+        None => {
+            if lifecycle.visibility != DddDeletedVisibility::IncludeByDefault {
+                eprintln!(
+                    "warning: lifecycle: {domain}.{schema_title} soft-deletes but no \
+                     `scope CollectionVisibility` capability names its class; \
+                     `?include_deleted=` keeps the manager role gate (issue #1049)"
+                );
+            }
+            None
+        }
+    };
+    Ok(DeletedReadPolicy {
+        include_by_default: lifecycle.visibility == DddDeletedVisibility::IncludeByDefault,
+        explicit_only: lifecycle.visibility == DddDeletedVisibility::ExplicitOnly,
+        capability,
+    })
 }
 
 #[cfg(test)]

@@ -378,8 +378,8 @@ impl RepositoryImplEmitter {
             wln!(code, "        if !include_deleted {{");
             wln!(
                 code,
-                "            query = query.filter(crate::entity::{}::Column::DeletedAt.is_null());",
-                tree.entity_module
+                "            query = query.filter({});",
+                tree.seaorm_live_filter()
             );
             wln!(code, "        }}");
         }
@@ -487,13 +487,14 @@ impl RepositoryImplEmitter {
         if tree.is_auditable {
             wln!(
                 code,
-                "            if include_deleted {{ \"SELECT COUNT(*) AS count FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1)\" }} else {{ \"SELECT COUNT(*) AS count FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) AND deleted_at IS NULL\" }},",
+                "            if include_deleted {{ \"SELECT COUNT(*) AS count FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1)\" }} else {{ \"SELECT COUNT(*) AS count FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) AND {live}\" }},",
                 tree.schema_name,
                 q(&tree.table_name),
                 tree.fts_language,
                 tree.schema_name,
                 q(&tree.table_name),
                 tree.fts_language,
+                live = tree.sql_live_predicate(),
             );
         } else {
             wln!(
@@ -526,7 +527,7 @@ impl RepositoryImplEmitter {
         if tree.is_auditable {
             wln!(
                 code,
-                "            if include_deleted {{ \"SELECT id FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{}', $1)) DESC LIMIT $2 OFFSET $3\" }} else {{ \"SELECT id FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) AND deleted_at IS NULL ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{}', $1)) DESC LIMIT $2 OFFSET $3\" }},",
+                "            if include_deleted {{ \"SELECT id FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{}', $1)) DESC LIMIT $2 OFFSET $3\" }} else {{ \"SELECT id FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) AND {live} ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{}', $1)) DESC LIMIT $2 OFFSET $3\" }},",
                 tree.schema_name,
                 q(&tree.table_name),
                 tree.fts_language,
@@ -535,6 +536,7 @@ impl RepositoryImplEmitter {
                 q(&tree.table_name),
                 tree.fts_language,
                 tree.fts_language,
+                live = tree.sql_live_predicate(),
             );
         } else {
             wln!(
@@ -594,10 +596,11 @@ impl RepositoryImplEmitter {
         if tree.is_auditable {
             wln!(
                 code,
-                "            if include_deleted {{ \"SELECT id FROM {schema}.{table} ORDER BY {col} <=> $1::vector LIMIT $2\" }} else {{ \"SELECT id FROM {schema}.{table} WHERE deleted_at IS NULL ORDER BY {col} <=> $1::vector LIMIT $2\" }},",
+                "            if include_deleted {{ \"SELECT id FROM {schema}.{table} ORDER BY {col} <=> $1::vector LIMIT $2\" }} else {{ \"SELECT id FROM {schema}.{table} WHERE {live} ORDER BY {col} <=> $1::vector LIMIT $2\" }},",
                 schema = tree.schema_name,
                 table = q(&tree.table_name),
-                col = emb_col
+                col = emb_col,
+                live = tree.sql_live_predicate(),
             );
         } else {
             wln!(

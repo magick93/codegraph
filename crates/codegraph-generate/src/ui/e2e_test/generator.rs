@@ -592,6 +592,7 @@ async fn resolve_fields_and_convention_refs(
             structured_sub_fields: vec![],
             nested_type_name: None,
             collection: Default::default(),
+            placeholder_ts: String::new(),
         });
     }
 

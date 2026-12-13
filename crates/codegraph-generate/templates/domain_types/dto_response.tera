@@ -35,6 +35,9 @@ pub struct {{ entity_name }}Response {
     pub {{ field.name }}: Option<uuid::Uuid>,
 {%- endif %}
 {%- elif field.is_required %}
+{%- if field.example_args %}
+    #[schema({{ field.example_args }})]
+{%- endif %}
 {%- if field.is_array %}
     pub {{ field.name }}: {% if field.collection == "set" %}std::collections::BTreeSet{% else %}Vec{% endif %}<{{ field.rust_type }}>,
 {%- else %}
@@ -42,6 +45,9 @@ pub struct {{ entity_name }}Response {
 {%- endif %}
 {%- else %}
     #[serde(skip_serializing_if = "Option::is_none")]
+{%- if field.example_args %}
+    #[schema({{ field.example_args }})]
+{%- endif %}
 {%- if field.is_array %}
     pub {{ field.name }}: Option<{% if field.collection == "set" %}std::collections::BTreeSet{% else %}Vec{% endif %}<{{ field.rust_type }}>>,
 {%- else %}
@@ -113,6 +119,9 @@ impl {{ entity_name }}Response {
 {% if project.dto_key_casing == "camel" %}#[serde(rename_all = "camelCase")]{% endif %}
 pub struct {{ child.struct_name }}Response {
 {%- for field in child.fields %}
+{%- if field.example_args %}
+    #[schema({{ field.example_args }})]
+{%- endif %}
 {%- if field.is_required %}
     pub {{ field.name }}: {{ field.rust_type }},
 {%- else %}

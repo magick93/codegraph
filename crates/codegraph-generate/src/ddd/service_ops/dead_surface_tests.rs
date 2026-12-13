@@ -88,6 +88,7 @@ fn model(
                 aggregate_boundary: None,
                 invariants: Vec::new(),
                 ordinal: 0,
+                lifecycle: None,
             }]
         },
         repositories: Vec::new(),

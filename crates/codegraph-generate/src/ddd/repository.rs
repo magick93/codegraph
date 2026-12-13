@@ -68,6 +68,10 @@ pub struct RepositoryContext {
     /// the trait declares exactly what both impls emit. `None` renders
     /// nothing (byte-identical for every non-append-only entity).
     pub lineage: Option<crate::ddd::repository_emitter::Lineage>,
+    /// Restore/purge (issue #1049 slice B) — the entity tree's own set.
+    pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
+    /// A Status marker: `restore` takes the target state.
+    pub restore_state: bool,
 }
 
 pub struct RepositoryTraitGenerator {
@@ -232,13 +236,16 @@ impl EntityGenerator for RepositoryTraitGenerator {
             crate::api::api_model::resolve_entity_operations(db, config, &domain, schema_title)
                 .await
         };
-        let is_auditable = crate::lifecycle::EntityLifecycle::decide(
+        let is_auditable = crate::lifecycle::EntityLifecycle::decide_with(
             entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only()),
             &lifecycle_ops,
             design_surface
                 .design_for(schema_title)
                 .map(|design| design.flags.auditable),
             config.domains.get(&domain).and_then(|d| d.auditable),
+            design_surface
+                .design_for(schema_title)
+                .and_then(|design| design.lifecycle.as_ref()),
         )
         .auditable;
 
@@ -260,6 +267,10 @@ impl EntityGenerator for RepositoryTraitGenerator {
             .query_entity_tree(db, schema_title, &domain, config, parent_ref.as_deref())
             .await?;
         let lineage = impl_tree.lineage();
+        let lifecycle_ops = impl_tree.lifecycle_ops.clone();
+        let restore_state = impl_tree
+            .soft_delete()
+            .is_some_and(|marker| marker.restore_takes_state());
         let design_finders = impl_tree.design_finders;
 
         let loaders =
@@ -292,6 +303,8 @@ impl EntityGenerator for RepositoryTraitGenerator {
                 .collect(),
             design_finders,
             lineage,
+            lifecycle_ops,
+            restore_state,
         };
 
         // Issue #268 (namespace_layout): namespaced repositories emit

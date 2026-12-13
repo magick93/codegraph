@@ -233,13 +233,18 @@ impl GrafeoEngine {
     pub(super) async fn query_capabilities(&self) -> Result<Vec<CapabilityNode>, GraphError> {
         query_many(
             self,
-            "MATCH (c:Capability) RETURN c.name, c.class, c.block, c.source ORDER BY c.name",
+            "MATCH (c:Capability) RETURN c.name, c.class, c.block, c.source, c.scope ORDER BY c.name",
             |reader, row| {
                 Ok(CapabilityNode {
                     name: reader.get_string(row, "c.name")?,
                     class: reader.get_string(row, "c.class")?,
                     block: reader.get_opt_string(row, "c.block")?,
                     source: reader.get_opt_string(row, "c.source")?,
+                    // Issue #1049: written only for a scoped capability.
+                    scope: reader
+                        .get_opt_string(row, "c.scope")?
+                        .as_deref()
+                        .and_then(codegraph_core::types::CapabilityScope::parse),
                 })
             },
         )

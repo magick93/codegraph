@@ -593,10 +593,33 @@ pub(super) fn render_form(spec: &FormSpec) -> RenderForm {
                     // Filled by the page context when the field resolves to
                     // a media route (the wiring needs the entity id param).
                     file_markup: String::new(),
+                    // Filled by the page context from the bound entity's
+                    // properties (issue #1048).
+                    placeholder_ts: String::new(),
                 }
             })
             .collect(),
     }
+}
+
+/// The TS-literal placeholder of a text-like input (issue #1048): the bound
+/// property's first scalar `.mox` `example` (`crate::examples`). Empty for
+/// selection, checkbox, temporal and file inputs, and without an example.
+pub(super) fn input_placeholder_ts(
+    input_type: &str,
+    is_choice: bool,
+    prop: Option<&codegraph_core::types::PropertyNode>,
+) -> String {
+    const TEXT_LIKE: &[&str] = &[
+        "text", "email", "url", "tel", "number", "search", "textarea",
+    ];
+    if is_choice || !TEXT_LIKE.contains(&input_type) {
+        return String::new();
+    }
+    prop.filter(|p| !p.is_array)
+        .and_then(|p| crate::examples::placeholder_text(&p.examples))
+        .map(|text| ts_string_literal(&text))
+        .unwrap_or_default()
 }
 
 /// The zod kind for a DSL form field: the control kind mapped onto the
@@ -743,6 +766,15 @@ pub(super) fn render_form_tanstack(
         let html = control_core::html_input_for_dsl(&field.input);
         let component = tanstack_component(&html);
         let testid = format!("{}-{}", sanitize_ident(component_name), field.name);
+        let placeholder = input_placeholder_ts(
+            if html.is_textarea {
+                "textarea"
+            } else {
+                &html.input_type
+            },
+            html.is_select || html.is_radio,
+            props.get(&field.name),
+        );
         let invocation = if component == "TextField"
             && let Some((wiring, export, path)) = &field_wiring
         {
@@ -756,6 +788,9 @@ pub(super) fn render_form_tanstack(
             }
             if prop_required {
                 invocation.push_str(" required");
+            }
+            if !placeholder.is_empty() {
+                invocation.push_str(&format!(" placeholder={{{placeholder}}}"));
             }
             for (k, v) in wiring.iter() {
                 invocation.push_str(&format!(" {k}={{{v}}}"));
@@ -814,6 +849,9 @@ pub(super) fn render_form_tanstack(
                 invocation.push_str(&format!(" message={}", ts_string_literal(message)));
             }
             invocation.push_str(&format!(" serverMessage={{fieldErrors.{}}}", field.name));
+            if !placeholder.is_empty() {
+                invocation.push_str(&format!(" placeholder={{{placeholder}}}"));
+            }
             invocation.push_str(" />");
             invocation
         };

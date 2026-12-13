@@ -200,7 +200,12 @@
 /// `open_end`. A pre-v34 cached graph has no `open_end`, so every configured
 /// open range would render an end-required form field — cold re-ingest
 /// instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 34;
+///
+/// Bumped to 35 for the `.ddd` persistence lifecycle (issue #1049):
+/// `:DddDesign` gains `lifecycle_json` and `:Capability` gains `scope`. A
+/// pre-v35 cached graph would serve no lifecycle, so a soft-deleting design
+/// would silently hard-delete — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 35;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -587,7 +592,8 @@ const AUTHZ_NODE_DDL: &[&str] = &[
             name STRING NOT NULL,
             class STRING NOT NULL,
             block STRING,
-            source STRING
+            source STRING,
+            scope STRING
         )",
     // ActorPolicy — authorization metamodel model-level carrier
     "CREATE NODE TYPE IF NOT EXISTS ActorPolicy (
@@ -737,6 +743,7 @@ const DDD_NODE_DDL: &[&str] = &[
             child_operations_json STRING,
             aggregate_json STRING,
             invariants_json STRING,
+            lifecycle_json STRING,
             ordinal INTEGER NOT NULL
         )",
     // Modeled DTO boundaries (DD3, issue #667). One node per `dto` design —

@@ -2003,6 +2003,7 @@ fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
                 aggregate_boundary: None,
                 invariants: Vec::new(),
                 ordinal: 0,
+                lifecycle: None,
             },
             // WS4: the child entity's own design + repository — the child
             // service ops delegate to it (never to the parent's).
@@ -2021,6 +2022,7 @@ fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
                 aggregate_boundary: None,
                 invariants: Vec::new(),
                 ordinal: 1,
+                lifecycle: None,
             },
         ],
         repositories: vec![
@@ -2073,6 +2075,7 @@ async fn build_worker_fixture() -> codegraph_core::mock::MockEngine {
             class: "PayRun".to_string(),
             block: None,
             source: None,
+            scope: None,
         }],
         grants: vec![codegraph_core::types::GrantEdge {
             actor: "Owner".to_string(),

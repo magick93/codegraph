@@ -1,0 +1,60 @@
+package demo.shop
+
+enum InvoiceStatus {
+    Active = 0
+    Archived = 1
+}
+
+class Order {
+    String orderNo
+    date[0..1] deletedAt
+    contains Line[] lines
+    contains Shipment[] shipments
+    refers Shipment[0..1] primaryShipment
+}
+
+class Shipment {
+    String carrier
+    date[0..1] cancelledOn
+}
+
+
+class Line {
+    String sku
+}
+
+class Invoice {
+    String invoiceNo
+    InvoiceStatus status
+    contains InvoiceLine[] lines
+}
+
+class InvoiceLine {
+    String description
+}
+
+class Note {
+    String body
+    boolean isArchived
+}
+
+class Session {
+    String token
+}
+
+actors Shop {
+    actor Clerk
+    actor Customer
+
+    capability SeeDeletedOrders on Order { scope CollectionVisibility }
+    capability RestoreOrder on Order { scope Restore }
+    capability PurgeOrder on Order { scope Purge }
+    capability RestoreInvoice on Invoice { scope Restore }
+
+    grant Clerk {
+        permit SeeDeletedOrders
+        permit RestoreOrder
+        permit PurgeOrder
+        permit RestoreInvoice
+    }
+}

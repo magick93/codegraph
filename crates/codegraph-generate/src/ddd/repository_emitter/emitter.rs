@@ -518,6 +518,9 @@ impl RepositoryImplEmitter {
         // Append-only lineage (issue #284) — nothing renders unless the
         // entity is append-only and creatable.
         self.emit_lineage_fns(&tree, &mut code);
+        // Restore/purge (issue #1049 slice B) — nothing renders unless a
+        // scoped capability names the soft-deleting class.
+        self.emit_lifecycle_ops_fns(&tree, &mut code);
         self.emit_footer(&mut code);
 
         if !include_paths.is_empty() {
@@ -916,14 +919,44 @@ impl RepositoryImplEmitter {
         // the design flag, else the domain's `auditable`, AND not
         // append-only) — the same function the DDL emits the columns by. The
         // design-overridden operation set above is its input.
-        let lifecycle = crate::lifecycle::EntityLifecycle::decide(
+        let lifecycle = crate::lifecycle::EntityLifecycle::decide_with(
             entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only()),
             &operations,
             design.map(|design| design.flags.auditable),
             config.domains.get(domain).and_then(|d| d.auditable),
+            design.and_then(|design| design.lifecycle.as_ref()),
         );
         let append_only = lifecycle.append_only;
         let is_auditable = lifecycle.auditable;
+        // Issue #1049: a `.ddd` lifecycle's modeled marker, and whether its
+        // reads see deleted rows by default.
+        let soft_delete_override = lifecycle.soft_delete.clone().filter(|m| !m.is_synthetic());
+        let deleted_visible_by_default =
+            lifecycle.visibility == codegraph_core::types::DddDeletedVisibility::IncludeByDefault;
+        // Issue #1049 slice B: restore/purge exist when a scoped capability
+        // names the class (the `lifecycle_ops` rule, inlined over the
+        // lifecycle already decided here).
+        let lifecycle_ops = if lifecycle.soft_delete.is_some() {
+            use codegraph_core::types::CapabilityScope;
+            crate::lifecycle_ops::LifecycleOps {
+                restore: crate::lifecycle_ops::scoped_capability(
+                    db,
+                    config,
+                    schema_title,
+                    CapabilityScope::Restore,
+                )
+                .await?,
+                purge: crate::lifecycle_ops::scoped_capability(
+                    db,
+                    config,
+                    schema_title,
+                    CapabilityScope::Purge,
+                )
+                .await?,
+            }
+        } else {
+            crate::lifecycle_ops::LifecycleOps::default()
+        };
 
         // Workflow-managed fields are excluded from create/update DTOs but
         // included in response DTOs. Mark them so the repository can include
@@ -934,6 +967,12 @@ impl RepositoryImplEmitter {
             if let Some(ref af) = wf.approval_status_field {
                 workflow_managed.insert(codegraph_naming::to_snake_case(af));
             }
+        }
+        // Issue #1049: the lifecycle marker only the delete/restore write.
+        if let Some(column) = crate::ddd::dto::lifecycle_written_marker(
+            design.and_then(|design| design.lifecycle.as_ref()),
+        ) {
+            workflow_managed.insert(column);
         }
 
         let all_props = db.get_properties(schema_title).await?;
@@ -1214,6 +1253,20 @@ impl RepositoryImplEmitter {
             std::collections::BTreeSet::new()
         };
 
+        // Issue #1049 slice C: the lifecycle's propagation over the
+        // contained records (a refusal plans nothing — the validation pass
+        // names it before any tree is written).
+        let propagation = crate::lifecycle_propagation::propagation_plan(
+            db,
+            config,
+            domain,
+            schema_title,
+            &lifecycle,
+            &child_tables,
+        )
+        .await?
+        .unwrap_or_default();
+
         Ok(EntityTree {
             entity_name,
             module_name: module_name.clone(),
@@ -1241,6 +1294,10 @@ impl RepositoryImplEmitter {
             tree_include,
             design_finders,
             is_auditable,
+            soft_delete_override,
+            deleted_visible_by_default,
+            lifecycle_ops,
+            propagation,
             clearable_fields,
         })
     }

@@ -70,7 +70,23 @@ pub struct EntityTree {
     pub has_fts: bool,
     pub has_embeddings: bool,
     pub fts_language: String,
+    /// The entity soft-deletes (its delete marks the row, its reads filter
+    /// deleted rows and take `include_deleted`) — the lifecycle's
+    /// `auditable` (issue #786/#1049).
     pub is_auditable: bool,
+    /// A `.ddd` lifecycle's modeled soft-delete marker (issue #1049);
+    /// `None` keeps the synthetic `deleted_at` of the default lifecycle.
+    /// Read through [`EntityTree::soft_delete`].
+    pub soft_delete_override: Option<crate::lifecycle::SoftDeleteMarker>,
+    /// The lifecycle's visibility is `IncludeByDefault` (issue #1049):
+    /// includes hydrate deleted rows too.
+    pub deleted_visible_by_default: bool,
+    /// The restore/purge operations a `.ddd` lifecycle's scoped
+    /// capabilities unlock (issue #1049 slice B).
+    pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
+    /// The lifecycle's propagation over the contained records (issue #1049
+    /// slice C): steps the delete/purge run before the parent row moves.
+    pub propagation: crate::lifecycle_propagation::PropagationPlan,
     /// The update DTO fields a request may clear (issue #1056) — the DTO
     /// plane's own [`crate::ddd::dto::clearable_update_fields`], keyed by the
     /// DTO field name ([`TreeColumn::dto_name`], a range bound's
@@ -117,6 +133,61 @@ pub struct LineageRoot {
 }
 
 impl EntityTree {
+    /// What marks a deleted row of this entity: `None` when it does not
+    /// soft-delete, else the lifecycle's marker (the synthetic `deleted_at`
+    /// by default).
+    /// The SeaORM "row is live" filter over this entity's marker (the
+    /// synthetic `Column::DeletedAt.is_null()` by default).
+    pub fn seaorm_live_filter(&self) -> String {
+        self.soft_delete()
+            .unwrap_or_else(crate::lifecycle::SoftDeleteMarker::synthetic)
+            .seaorm_live(&self.entity_module)
+    }
+
+    /// The SeaORM ActiveModel statement that soft-deletes a row (the
+    /// marker column's own Rust type decides the value's shape).
+    pub fn seaorm_mark_statement(&self) -> String {
+        let marker = self
+            .soft_delete()
+            .unwrap_or_else(crate::lifecycle::SoftDeleteMarker::synthetic);
+        let rust_type = self.marker_rust_type(&marker);
+        marker.seaorm_mark(&rust_type)
+    }
+
+    /// The Rust type of the marker's column (`Option<…>` when nullable), or
+    /// empty when the tree has no such column (the synthetic band column).
+    #[must_use]
+    pub fn marker_rust_type(&self, marker: &crate::lifecycle::SoftDeleteMarker) -> String {
+        self.direct_columns
+            .iter()
+            .find(|c| c.pg_column_name == marker.column || c.field_name == marker.column)
+            .map(|c| {
+                if c.is_nullable && !c.rust_type.starts_with("Option<") {
+                    format!("Option<{}>", c.rust_type)
+                } else {
+                    c.rust_type.clone()
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    /// The raw-SQL "row is live" predicate over the bare marker column
+    /// (`deleted_at IS NULL` by default).
+    pub fn sql_live_predicate(&self) -> String {
+        let marker = self
+            .soft_delete()
+            .unwrap_or_else(crate::lifecycle::SoftDeleteMarker::synthetic);
+        marker.sql_live(&marker.column)
+    }
+
+    pub fn soft_delete(&self) -> Option<crate::lifecycle::SoftDeleteMarker> {
+        self.is_auditable.then(|| {
+            self.soft_delete_override
+                .clone()
+                .unwrap_or_else(crate::lifecycle::SoftDeleteMarker::synthetic)
+        })
+    }
+
     /// Whether the update DTO carries `col` as a clearable
     /// `Option<Option<T>>` (issue #1056): the tree's clearable set names it,
     /// and it is single-valued.

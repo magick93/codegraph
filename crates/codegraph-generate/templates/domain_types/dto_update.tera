@@ -33,10 +33,13 @@ pub struct Update{{ entity_name }}Request {
 {%- endif %}
 {%- if field.name in clearable_update_fields %}
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::patch::some")]
-    #[schema(value_type = Option<{{ field.rust_type }}>)]
+    #[schema(value_type = Option<{{ field.rust_type }}>{% if field.example_args %}, {{ field.example_args }}{% endif %})]
     pub {{ field.name }}: Option<Option<{{ field.rust_type }}>>,
 {%- else %}
     #[serde(default, skip_serializing_if = "Option::is_none")]
+{%- if field.example_args %}
+    #[schema({{ field.example_args }})]
+{%- endif %}
 {%- if field.is_array %}
     pub {{ field.name }}: Option<{% if field.collection == "set" %}std::collections::BTreeSet{% else %}Vec{% endif %}<{{ field.rust_type }}>>,
 {%- else %}

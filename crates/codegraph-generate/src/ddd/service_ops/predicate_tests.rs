@@ -72,6 +72,7 @@ fn predicate_model() -> codegraph_core::types::DddModelGraph {
             aggregate_boundary: None,
             invariants: Vec::new(),
             child_operations: Vec::new(),
+            lifecycle: None,
         }],
         repositories: Vec::new(),
         services: Vec::new(),

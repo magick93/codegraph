@@ -875,12 +875,14 @@ mod tests {
                         class: "Refund".to_string(),
                         block: None,
                         source: None,
+                        scope: None,
                     },
                     CapabilityNode {
                         name: "approve_expense".to_string(),
                         class: "Expense".to_string(),
                         block: None,
                         source: None,
+                        scope: None,
                     },
                 ],
                 grants: vec![

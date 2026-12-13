@@ -6,16 +6,13 @@ use std::path::Path;
 /// The codegraph-side gaps the verbatim upstream fixtures still trip when
 /// the WHOLE design generates:
 ///
-/// - support: the create-shaped `raise(NewTicket)` cannot map the standalone
-///   boundary onto `CreateTicketRequest` — it omits the required
-///   `refundCents` (issue #913: the machine state and the sole business
-///   identity now default server-side, `refundCents` has no server value; the
-///   example fix is upstream), so the copy drops `raise`;
 /// - lending: `assess` is abstract (a 501 seam the case executor refuses), so
 ///   the copy designs `Borrower` with a repository and makes `assess` its
 ///   `findById` delegation.
 ///
-/// Everything else in `support.ddd` generates verbatim since #912/#914/#915.
+/// `support.ddd` generates verbatim: #912/#914/#915 lowered its bodies, and
+/// pherolang#482 gave `NewTicket` the required `refundCents`, so the
+/// create-shaped `raise(NewTicket)` maps (issue #913 closed).
 /// The verbatim `raiseRefund` declaration (pherolang#465: a statement body
 /// that loads by the business identity and calls the domain op — lowered
 /// since #912/#915). Tests that need a different shape replace it.
@@ -42,13 +39,6 @@ fn strip_from(path: &Path, needle: &str) {
 
 #[allow(dead_code)]
 pub fn patch_support_for_generation(root: &Path) {
-    patch_lending_for_generation(root);
-    patch_support_only_for_generation(root);
-}
-
-/// The lending half of [`patch_support_for_generation`].
-#[allow(dead_code)]
-fn patch_lending_for_generation(root: &Path) {
     let lending = root.join("lending.ddd");
     let source = std::fs::read_to_string(&lending).unwrap();
     let patched = source
@@ -63,20 +53,6 @@ fn patch_lending_for_generation(root: &Path) {
     assert_ne!(patched, source, "the lending.ddd generation patch applies");
     std::fs::write(&lending, patched).unwrap();
     strip_from(&root.join("lending.cmmn"), SCORE_APPLICATION_INPUTS);
-}
-
-/// The support half of [`patch_support_for_generation`] — for runs over the
-/// support design alone (issue #878's deployment tests and MVP gate).
-#[allow(dead_code)]
-pub fn patch_support_only_for_generation(root: &Path) {
-    let path = root.join("support.ddd");
-    let source = std::fs::read_to_string(&path).unwrap();
-    let patched = source.replace(
-        "            Ticket raise(NewTicket draft) emits TicketRaised;\n",
-        "",
-    );
-    assert_ne!(patched, source, "the support.ddd generation patch applies");
-    std::fs::write(&path, patched).unwrap();
 }
 
 /// The verbatim `RefundRaised` milestone (support.cmmn, pherolang#452): a

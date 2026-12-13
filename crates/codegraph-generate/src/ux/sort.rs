@@ -155,11 +155,14 @@ pub async fn collect_ux_plan_context(
     // Soft-delete signal (issue #786): `deleted_at` exactly when the
     // table carries it — the ONE lifecycle decision (an append-only table
     // has no audit band, so inactive rows have nothing to check).
+    // Issue #1049: only a timestamp marker reads as "set when deleted" —
+    // the inactive-row check is a null test.
     let soft_delete_field =
         crate::lifecycle::EntityLifecycle::resolve(db, config, domain, schema_title)
             .await?
-            .soft_delete_marker()
-            .map(str::to_string);
+            .soft_delete
+            .filter(|m| m.kind == codegraph_core::types::DddMarkerKind::Timestamp)
+            .map(|m| m.column);
 
     // Entity config keys on the rust type name (e.g. `Task`), not the
     // schema title (`TaskType`) — mirror the ui-page generator's lookup so
@@ -290,6 +293,7 @@ mod tests {
             structured_sub_fields: vec![],
             nested_type_name: None,
             collection: Default::default(),
+            placeholder_ts: String::new(),
         }
     }
 

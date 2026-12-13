@@ -1200,3 +1200,51 @@ fn main() {{
         "the generated app compiles and the embedded model evaluates"
     );
 }
+
+/// Issue #1049: the `.ddd` persistence lifecycle compiles end to end — the
+/// modeled markers (Timestamp on a date feature, Boolean, Status), the
+/// Status write guard, the visibility handlers and the restore/purge plane
+/// (repository trait + impl, command methods, capability-gated handlers,
+/// routes). The fixture's inline `actors` block carries the scoped
+/// capabilities. Node-free pins: `ddd_lifecycle_tests`.
+#[tokio::test]
+#[ignore = "slow: cargo check over the generated app; needs the full dep stack"]
+async fn generated_app_with_ddd_lifecycle_compiles() {
+    let out_dir = gate_tempdir();
+    let output = out_dir.path().join("app");
+    fs::create_dir_all(&output).unwrap();
+    let fixture_root = out_dir.path().join("fixture");
+    fs::create_dir_all(&fixture_root).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ddd_lifecycle");
+    for file in ["shop.mox", "shop.ddd", "domains.toml"] {
+        fs::copy(src.join(file), fixture_root.join(file)).unwrap();
+    }
+    let profiles_path = write_profiles(&fixture_root);
+    let mox = fixture_root.join("shop.mox");
+    let ddd = fixture_root.join("shop.ddd");
+
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture_root.join("domains.toml"),
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&mox),
+            ddd_files: std::slice::from_ref(&ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("generation over the lifecycle fixture must succeed");
+
+    let handler = fs::read_to_string(output.join("src/api/shop/order_handler.rs")).unwrap();
+    assert!(handler.contains("pub async fn restore("), "{handler}");
+    assert!(handler.contains("pub async fn purge("), "{handler}");
+
+    codegraph::driver::check_generated_output(&output)
+        .expect("the generated app with a .ddd lifecycle must compile");
+}

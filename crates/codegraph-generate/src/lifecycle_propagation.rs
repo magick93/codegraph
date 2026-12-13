@@ -1,0 +1,255 @@
+//! How a `.ddd` lifecycle's delete reaches the records an entity contains
+//! (issue #1049 slice C, the `propagation` member).
+//!
+//! The contained records are the children the repository tree knows: the
+//! value-object rows of `contains` features (their own child tables) and
+//! the contained ENTITIES of a refers-wins `contains` (rows in the target's
+//! own table, linked by the synthetic back-ref FK). The plan lowers each
+//! child to steps the repository runs INSIDE the delete transaction, before
+//! the parent row is marked or removed — on both providers, with no DDL
+//! change (an entity without a lifecycle block plans nothing).
+//!
+//! | propagation | soft delete of the parent | hard delete / purge of the parent |
+//! |---|---|---|
+//! | `Restrict` | refuse (409) while a live child exists | refuse while any child exists |
+//! | `Cascade` | soft-delete children that soft-delete, delete the rest; value rows stay with the parent | the FK cascade (unchanged) |
+//! | `SoftCascade` | soft-delete every contained entity (one that cannot is a named refusal) | refused upstream (E0432) |
+//! | `Ignore` | nothing | contained entities are detached (`fk = NULL`) |
+//!
+//! Value-object rows have no lifecycle of their own: under a soft delete
+//! they stay with (and are hidden with) the parent; under a hard delete
+//! they go with it by FK. Only `Restrict` acts on them. Media references
+//! are owned by the media plane and are skipped.
+
+use codegraph_config::DomainConfig;
+use codegraph_core::traits::GraphQuerier;
+use codegraph_core::types::DddDeletionPropagation;
+
+use crate::ddd::repository_emitter::ChildTableInfo;
+use crate::error::Result;
+use crate::lifecycle::EntityLifecycle;
+
+/// The repository error a `Restrict` refusal raises (the command maps it to
+/// Conflict, 409).
+pub const CONTAINED_RECORDS_ERROR: &str = "Entity has contained records";
+
+/// What one step does to a contained table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContainedAction {
+    /// Refuse while a row exists (`live` narrows to live rows).
+    RefuseIfAny { live: Option<String> },
+    /// Soft-delete the live rows: `SET {assignment} WHERE {live}`.
+    Mark { assignment: String, live: String },
+    /// Delete the rows.
+    Delete,
+    /// Detach the rows (`fk = NULL`).
+    Detach,
+}
+
+/// One step over a contained table, keyed by the parent id (`$1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropagationStep {
+    /// The schema-qualified, quoted table.
+    pub table: String,
+    /// The FK column naming the parent.
+    pub fk: String,
+    pub action: ContainedAction,
+}
+
+impl PropagationStep {
+    /// The step's SQL with the parent id as `param` (`$1` / `:id`).
+    #[must_use]
+    pub fn sql(&self, param: &str) -> String {
+        let (table, fk) = (&self.table, &self.fk);
+        match &self.action {
+            ContainedAction::RefuseIfAny { live } => format!(
+                "SELECT EXISTS (SELECT 1 FROM {table} WHERE \"{fk}\" = {param}{}) AS found",
+                live.as_deref()
+                    .map(|l| format!(" AND {l}"))
+                    .unwrap_or_default()
+            ),
+            ContainedAction::Mark { assignment, live } => {
+                format!("UPDATE {table} SET {assignment} WHERE \"{fk}\" = {param} AND {live}")
+            }
+            ContainedAction::Delete => format!("DELETE FROM {table} WHERE \"{fk}\" = {param}"),
+            ContainedAction::Detach => {
+                format!("UPDATE {table} SET \"{fk}\" = NULL WHERE \"{fk}\" = {param}")
+            }
+        }
+    }
+}
+
+/// The steps of a soft delete and of a hard delete (or purge).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PropagationPlan {
+    pub soft: Vec<PropagationStep>,
+    pub hard: Vec<PropagationStep>,
+}
+
+/// Plan the propagation of `lifecycle` over the tree's top-level children.
+/// Errors are the named refusals ([`propagation_refusals`] surfaces them
+/// before generation).
+pub async fn propagation_plan(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+    title: &str,
+    lifecycle: &EntityLifecycle,
+    children: &[ChildTableInfo],
+) -> Result<std::result::Result<PropagationPlan, String>> {
+    let mut plan = PropagationPlan::default();
+    if !lifecycle.declared {
+        return Ok(Ok(plan));
+    }
+    for child in children.iter().filter(|child| !child.is_media) {
+        let table = format!("\"{}\".\"{}\"", child.sql_schema_name, child.sql_table_name);
+        let step = |action: ContainedAction| PropagationStep {
+            table: table.clone(),
+            fk: child.parent_fk_column.clone(),
+            action,
+        };
+        if !child.is_back_ref {
+            if lifecycle.propagation == DddDeletionPropagation::Restrict {
+                plan.soft
+                    .push(step(ContainedAction::RefuseIfAny { live: None }));
+                plan.hard
+                    .push(step(ContainedAction::RefuseIfAny { live: None }));
+            }
+            continue;
+        }
+        let child_marker = contained_entity_marker(db, config, domain, child).await?;
+        let live = child_marker
+            .as_ref()
+            .map(|marker| marker.sql_live(&format!("\"{}\"", marker.column)));
+        match lifecycle.propagation {
+            DddDeletionPropagation::Restrict => {
+                plan.soft.push(step(ContainedAction::RefuseIfAny { live }));
+                plan.hard
+                    .push(step(ContainedAction::RefuseIfAny { live: None }));
+            }
+            DddDeletionPropagation::Cascade => plan.soft.push(step(match &child_marker {
+                Some(marker) => mark(marker),
+                None => ContainedAction::Delete,
+            })),
+            DddDeletionPropagation::SoftCascade => match &child_marker {
+                Some(marker) => plan.soft.push(step(mark(marker))),
+                None => {
+                    return Ok(Err(format!(
+                        "lifecycle of `{title}` (domain `{domain}`): `propagation SoftCascade` \
+                         soft-deletes the contained `{}` records, but `{}` does not soft-delete \
+                         — give it a soft `lifecycle`, or use `Cascade` (issue #1049)",
+                        child.field_name, child.sql_table_name
+                    )));
+                }
+            },
+            DddDeletionPropagation::Ignore => plan.hard.push(step(ContainedAction::Detach)),
+        }
+    }
+    if lifecycle.soft_delete.is_none() {
+        plan.soft.clear();
+    }
+    Ok(Ok(plan))
+}
+
+fn mark(marker: &crate::lifecycle::SoftDeleteMarker) -> ContainedAction {
+    let col = format!("\"{}\"", marker.column);
+    ContainedAction::Mark {
+        assignment: marker.sql_mark(&col, ""),
+        live: marker.sql_live(&col),
+    }
+}
+
+/// The soft-delete marker of a contained entity (its table is a generated
+/// entity table of the domain), `None` when it hard-deletes.
+async fn contained_entity_marker(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+    child: &ChildTableInfo,
+) -> Result<Option<crate::lifecycle::SoftDeleteMarker>> {
+    for schema in db.list_schemas(Some(domain)).await? {
+        if *schema.pg_table_name() == child.sql_table_name {
+            return Ok(EntityLifecycle::resolve(db, config, domain, &schema.title)
+                .await?
+                .soft_delete);
+        }
+    }
+    Ok(None)
+}
+
+/// Every named propagation refusal over the graph (the validation pass's
+/// `entity_lifecycle` check): each entity whose design declares a
+/// lifecycle is planned over its own repository tree.
+pub async fn propagation_refusals(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+) -> Result<Vec<String>> {
+    let designs = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
+    let mut refusals = Vec::new();
+    for schema in db.list_schemas(None).await? {
+        let Some(domain) = schema.domain.as_deref() else {
+            continue;
+        };
+        if designs
+            .design_for(&schema.title)
+            .and_then(|design| design.lifecycle.as_ref())
+            .is_none()
+        {
+            continue;
+        }
+        let lifecycle = EntityLifecycle::resolve(db, config, domain, &schema.title).await?;
+        let tree = crate::ddd::repository_emitter::RepositoryImplEmitter
+            .query_entity_tree(db, &schema.title, domain, config, None)
+            .await?;
+        if let Err(refusal) = propagation_plan(
+            db,
+            config,
+            domain,
+            &schema.title,
+            &lifecycle,
+            &tree.child_tables,
+        )
+        .await?
+        {
+            refusals.push(refusal);
+        }
+    }
+    Ok(refusals)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_render_parameterised_sql() {
+        let refuse = PropagationStep {
+            table: "\"shop\".\"order_lines\"".into(),
+            fk: "order_id".into(),
+            action: ContainedAction::RefuseIfAny { live: None },
+        };
+        assert_eq!(
+            refuse.sql("$1"),
+            "SELECT EXISTS (SELECT 1 FROM \"shop\".\"order_lines\" WHERE \"order_id\" = $1) AS found"
+        );
+        let mark = PropagationStep {
+            action: ContainedAction::Mark {
+                assignment: "\"deleted_at\" = NOW()".into(),
+                live: "\"deleted_at\" IS NULL".into(),
+            },
+            ..refuse.clone()
+        };
+        assert_eq!(
+            mark.sql(":id"),
+            "UPDATE \"shop\".\"order_lines\" SET \"deleted_at\" = NOW() WHERE \"order_id\" = :id AND \"deleted_at\" IS NULL"
+        );
+        let detach = PropagationStep {
+            action: ContainedAction::Detach,
+            ..refuse
+        };
+        assert_eq!(
+            detach.sql("$1"),
+            "UPDATE \"shop\".\"order_lines\" SET \"order_id\" = NULL WHERE \"order_id\" = $1"
+        );
+    }
+}

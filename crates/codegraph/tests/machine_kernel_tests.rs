@@ -111,6 +111,7 @@ fn machine_design(
         aggregate_boundary: None,
         invariants: Vec::new(),
         ordinal: 0,
+        lifecycle: None,
     }
 }
 
@@ -133,6 +134,7 @@ fn bare_design(domain: &str) -> DddDesignNode {
         aggregate_boundary: None,
         invariants: Vec::new(),
         ordinal: 0,
+        lifecycle: None,
     }
 }
 

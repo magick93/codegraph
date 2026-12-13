@@ -234,8 +234,95 @@ pub struct DddDesignNode {
     /// referenced machine. Same GRAPH_FORMAT_VERSION story as the IR.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_provenance_json: Option<serde_json::Value>,
+    /// The entity design's persistence lifecycle (issue #1049 /
+    /// pherolang#371): how a delete removes the record, which feature marks
+    /// a soft-deleted one, whether reads see deleted records, and how a
+    /// delete reaches contained records. `None` when the design declares no
+    /// `lifecycle { … }` block — the default lifecycle (the synthetic
+    /// `deleted_at` band) applies and the design serializes exactly as
+    /// before. Serde-defaulted for read-compat (GRAPH_FORMAT_VERSION 34 → 35).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<DddLifecycle>,
     /// Declaration order within the module.
     pub ordinal: usize,
+}
+
+/// The persistence lifecycle of an entity design (issue #1049, the
+/// phero-ir `Lifecycle` mirror). The compiler lowers the EFFECTIVE block: a
+/// soft deletion always carries its marker and visibility, a hard deletion
+/// neither, and propagation is always present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DddLifecycle {
+    /// How a delete removes the record.
+    pub deletion: DddDeletion,
+    /// The feature marking a soft-deleted record (soft deletion only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<DddDeletionMarker>,
+    /// Whether reads see soft-deleted records by default (soft only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<DddDeletedVisibility>,
+    /// How a delete reaches the records the entity contains.
+    pub propagation: DddDeletionPropagation,
+}
+
+/// How a delete removes a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DddDeletion {
+    /// The record stays, marked deleted; a purge removes it.
+    Soft,
+    /// The record is removed.
+    Hard,
+}
+
+/// The resolved marker of a soft deletion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DddDeletionMarker {
+    /// The marker kind.
+    pub kind: DddMarkerKind,
+    /// The marked feature's name on the designed class, as authored.
+    pub field: String,
+    /// The enum literal meaning "deleted" (status markers only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+/// The kind of feature that marks a soft-deleted record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DddMarkerKind {
+    /// An optional date/timestamp feature, set when deleted.
+    Timestamp,
+    /// A boolean feature, `true` when deleted.
+    Boolean,
+    /// An enum feature holding [`DddDeletionMarker::value`] when deleted.
+    Status,
+}
+
+/// Whether reads see soft-deleted records by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DddDeletedVisibility {
+    /// Reads skip deleted records unless widened.
+    ExcludeByDefault,
+    /// Reads return deleted records too.
+    IncludeByDefault,
+    /// Every read states whether it wants deleted records.
+    ExplicitOnly,
+}
+
+/// How a deletion reaches the records an entity contains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DddDeletionPropagation {
+    /// A delete is refused while contained records exist.
+    Restrict,
+    /// Contained records are deleted with the same strategy.
+    Cascade,
+    /// Contained records are soft-deleted with the container.
+    SoftCascade,
+    /// Contained records are left alone.
+    Ignore,
 }
 
 /// The authored aggregate boundary of a [`DddDesignNode`] (DD4, issue
