@@ -532,10 +532,9 @@ async fn a_roots_read_skips_soft_deleted_contained_entities() {
     );
 }
 
-/// `propagation SoftCascade` over a contained entity that deletes hard
-/// is refused by name before any tree is written.
-#[tokio::test]
-async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
+/// The fixture with `Shipment` deleting hard under `Order`'s `propagation
+/// SoftCascade` — the shape the `entity_lifecycle` check refuses.
+fn hard_deleting_shipment_fixture() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let dir = fixture();
     let ddd = fs::read_to_string(dir.join("shop.ddd")).unwrap().replace(
@@ -548,6 +547,62 @@ async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
     );
     fs::write(root.path().join("shop.ddd"), ddd).unwrap();
     fs::copy(dir.join("shop.mox"), root.path().join("shop.mox")).unwrap();
+    root
+}
+
+fn doctor_args(dir: &Path) -> codegraph::init::commands::DoctorArgs {
+    codegraph::init::commands::DoctorArgs {
+        config: fixture().join("domains.toml"),
+        schemas: None,
+        classifier: None,
+        profiles_config: None,
+        mox_files: vec![dir.join("shop.mox")],
+        rosetta_files: vec![],
+        ddd_files: vec![dir.join("shop.ddd")],
+        evt_files: vec![],
+        deploy_files: vec![],
+        actor_files: Vec::new(),
+        ifml_files: vec![],
+        extension_points: None,
+        fail_on_findings: false,
+        graph_artifact: None,
+        emit_graph: None,
+        graph_reachability: vec![],
+    }
+}
+
+/// Doctor prints the run path's `entity_lifecycle` refusal as a hard
+/// `FAIL ddd lifecycle` line, with the same text (issue #1067), and stays
+/// silent on the valid fixture.
+#[test]
+fn doctor_reports_the_soft_cascade_refusal() {
+    let config = codegraph_config::config::parse_domain_config_str(
+        &fs::read_to_string(fixture().join("domains.toml")).unwrap(),
+    )
+    .unwrap();
+    let root = hard_deleting_shipment_fixture();
+    let lines =
+        codegraph::doctor_lifecycle::lifecycle_diagnostics(&doctor_args(root.path()), &config);
+    assert_eq!(
+        lines,
+        vec![
+            "FAIL ddd lifecycle — lifecycle of `Order` (domain `shop`): `propagation \
+             SoftCascade` soft-deletes the contained `shipments` records, but `shipment` \
+             does not soft-delete — give it a soft `lifecycle`, or use `Cascade` (issue #1049)"
+                .to_string()
+        ]
+    );
+    let valid =
+        codegraph::doctor_lifecycle::lifecycle_diagnostics(&doctor_args(&fixture()), &config);
+    assert!(valid.is_empty(), "{valid:?}");
+}
+
+/// `propagation SoftCascade` over a contained entity that deletes hard
+/// is refused by name before any tree is written.
+#[tokio::test]
+async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
+    let root = hard_deleting_shipment_fixture();
+    let dir = fixture();
     let mox = vec![root.path().join("shop.mox")];
     let ddd = vec![root.path().join("shop.ddd")];
     let err = codegraph::driver::run(codegraph::driver::RunArgs {

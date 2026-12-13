@@ -9437,10 +9437,16 @@ refusal (`unlowered_lifecycles`) is gone.
   byte-identical (CRUD goldens, handler matrix, the canaries, the review
   fixture). The fixture's policy is an inline `actors` block in
   `shop.mox`.
-- **Known gaps**: doctor has no graph-free
-  mirror of the `entity_lifecycle` refusal. A soft-cascade stamps a
-  contained date marker `CURRENT_DATE`, like the entity's own delete
-  (issue #1066). Building the generated app offline needs
+- **Doctor parity (issue #1067)**: `codegraph doctor --ddd-files`
+  ingests the same `.mox` + `.ddd` into a scratch graph
+  (`doctor_lifecycle.rs`, sharing `doctor_events::ingest_scratch_model`)
+  and runs the run path's `propagation_refusals`, printing each as a hard
+  `FAIL ddd lifecycle — …`. Silent unless a design declares `propagation
+  SoftCascade`. Gate: `ddd_lifecycle_tests ::
+  doctor_reports_the_soft_cascade_refusal`.
+- A soft-cascade stamps a contained date marker `CURRENT_DATE`, like the
+  entity's own delete (issue #1066).
+- **Known gaps**: Building the generated app offline needs
   `SWAGGER_UI_DOWNLOAD_URL` pointing at a local swagger-ui zip
   (`utoipa-swagger-ui` downloads one from GitHub).
 

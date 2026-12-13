@@ -2341,6 +2341,11 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
     // `.ddd` + `.deploy` sources — identical text, hard failures.
     hard_failures += crate::doctor_cases::report(args, config_ref, &cross, build_plan.as_ref());
 
+    // `.ddd` lifecycle propagation parity (issue #1067): the run path's
+    // `check_entity_lifecycle` refusals over a scratch graph of the same
+    // `.mox` + `.ddd` sources — identical text, hard failures.
+    hard_failures += crate::doctor_lifecycle::report(args, config_ref, &cross);
+
     // The graph-analytics plane (issue #673): the upstream semantic graph
     // + the sweep analytics (separation-of-duty across merged policies,
     // monotonicity, dead capabilities) over the SERIALIZED artifact, plus

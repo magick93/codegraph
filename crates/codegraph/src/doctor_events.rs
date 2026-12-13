@@ -127,56 +127,7 @@ fn analyze(
             codegraph_backend::create_backend(&codegraph_backend::BackendConfig::default())
                 .await
                 .map_err(|e| e.to_string())?;
-        let suffix = config.defaults.type_suffix.clone();
-
-        let outcome = crate::ingest::mox_ingest::ingest_mox_files(
-            backend.ingestor(),
-            backend.querier(),
-            &mox_paths,
-            &config,
-            &suffix,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        if !outcome.imported_files.is_empty() {
-            let classifier_config = match &classifier {
-                Some(path) => codegraph_classifier::config::parse_classifier_config(path)
-                    .map_err(|e| e.to_string())?,
-                None => codegraph_classifier::config::parse_classifier_config_str("")
-                    .map_err(|e| e.to_string())?,
-            };
-            crate::ingest::async_ingest::ingest_imported_schemas(
-                backend.ingestor(),
-                &outcome.imported_files,
-                &classifier_config,
-                &codegraph_config::UiOverrideConfig::default(),
-                &suffix,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        }
-        if !outcome.pending_alias_refs.is_empty() {
-            let mut stats = crate::ingest::mox_ingest::MoxIngestStats::default();
-            crate::ingest::mox_ingest::wire_alias_refs(
-                backend.ingestor(),
-                backend.querier(),
-                &outcome.pending_alias_refs,
-                &suffix,
-                &mut stats,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        }
-        if !ddd.is_empty() {
-            crate::ingest::ddd_ingest::ingest_ddd_files(
-                backend.ingestor(),
-                backend.querier(),
-                &ddd,
-                &config,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        }
+        ingest_scratch_model(&backend, &mox_paths, &ddd, &config, classifier.as_deref()).await?;
         if !evt.is_empty() {
             crate::ingest::evt_ingest::ingest_evt_files(
                 backend.ingestor(),
@@ -208,6 +159,70 @@ fn analyze(
         }
         Ok(lines)
     })
+}
+
+/// Ingest the `.mox` model (its imported JSON schemas and alias refs
+/// included) and the `.ddd` designs into a scratch backend: the model half
+/// every doctor scratch-graph check shares (the events producer here, the
+/// lifecycle propagation refusals in `doctor_lifecycle`).
+pub(crate) async fn ingest_scratch_model(
+    backend: &codegraph_backend::Backend,
+    mox_paths: &[PathBuf],
+    ddd: &[PathBuf],
+    config: &DomainConfig,
+    classifier: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let suffix = config.defaults.type_suffix.clone();
+
+    let outcome = crate::ingest::mox_ingest::ingest_mox_files(
+        backend.ingestor(),
+        backend.querier(),
+        mox_paths,
+        config,
+        &suffix,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if !outcome.imported_files.is_empty() {
+        let classifier_config = match classifier {
+            Some(path) => codegraph_classifier::config::parse_classifier_config(path)
+                .map_err(|e| e.to_string())?,
+            None => codegraph_classifier::config::parse_classifier_config_str("")
+                .map_err(|e| e.to_string())?,
+        };
+        crate::ingest::async_ingest::ingest_imported_schemas(
+            backend.ingestor(),
+            &outcome.imported_files,
+            &classifier_config,
+            &codegraph_config::UiOverrideConfig::default(),
+            &suffix,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    if !outcome.pending_alias_refs.is_empty() {
+        let mut stats = crate::ingest::mox_ingest::MoxIngestStats::default();
+        crate::ingest::mox_ingest::wire_alias_refs(
+            backend.ingestor(),
+            backend.querier(),
+            &outcome.pending_alias_refs,
+            &suffix,
+            &mut stats,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    if !ddd.is_empty() {
+        crate::ingest::ddd_ingest::ingest_ddd_files(
+            backend.ingestor(),
+            backend.querier(),
+            ddd,
+            config,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Public helper for tests and embedders: run the doctor producer check
