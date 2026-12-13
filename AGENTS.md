@@ -9393,6 +9393,23 @@ refusal (`unlowered_lifecycles`) is gone.
   re-delete, purge 204, purge again 404. A Status restore posts the create
   body's value of the marker field. When the contract's key cannot hold
   the capability (agent mode without an agent grant) the leg pins 403.
+- **Contained entities in the root's reads (issue #1059)**: a back-ref
+  child whose entity soft-deletes (a modeled marker or the synthetic
+  `deleted_at`) carries `ChildTableInfo.live_filter`
+  (`lifecycle_propagation::contained_entity_read_filter`) and every read of
+  it ANDs the CHILD's live predicate — the SeaORM child read and the
+  cornucopia `list_{e}_{child}[_batch]` (the update's replace DELETE stays
+  unfiltered). An `IncludeByDefault` child reads unfiltered, like its
+  includes. The parent's `include_deleted` does not widen it (design
+  finders, tree and include hydration carry no such parameter); a deleted
+  contained record is read through its own entity.
+- **`?include=` contract legs (issue #1060)**: the GET-by-id include legs
+  and the #784 exclusion leg's read carry the SOURCE's
+  `include_deleted=false` (the list URL already did), and an
+  `IncludeByDefault` TARGET gets no exclusion leg (its include hydrates
+  deleted rows; `SoftDeleteLegFacts::OmittedVisibleByDefault`). Fixture:
+  `Invoice` (ExplicitOnly) with reverse-FK includes over `Comment`
+  (IncludeByDefault) and `Reminder` (auditable default).
 - **Named refusals** (no plane silently tests a column the table lacks): a
   media field on an entity with a modeled marker (`media/plan.rs`,
   `Error::Config`); a case-observed aggregate with a modeled marker
@@ -9421,8 +9438,7 @@ refusal (`unlowered_lifecycles`) is gone.
   fixture). The fixture's policy is an inline `actors` block in
   `shop.mox`.
 - **Known gaps**: a soft-cascade stamps a contained date marker with
-  `NOW()` (Postgres casts it on assignment); the root's response still
-  hydrates soft-deleted contained entities; doctor has no graph-free
+  `NOW()` (Postgres casts it on assignment); doctor has no graph-free
   mirror of the `entity_lifecycle` refusal; `?include=` contract legs of an `ExplicitOnly` entity do not
   state the parameter yet. Building the generated app offline needs
   `SWAGGER_UI_DOWNLOAD_URL` pointing at a local swagger-ui zip

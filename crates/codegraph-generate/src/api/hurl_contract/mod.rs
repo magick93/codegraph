@@ -1303,6 +1303,7 @@ async fn build_entity_contract(
         has("read"),
         has("list"),
         api_version,
+        &lifecycle.read_query,
     )
     .await?;
 

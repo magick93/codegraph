@@ -5,3 +5,9 @@ operations = ["create", "read", "update", "delete", "list"]
 label = "Shop"
 schema_dir = "shop"
 postgres_schema = "shop"
+
+# Issue #1060: `root` + no explicit `allow_include` ⇒ auto-discovery gives
+# the ExplicitOnly Invoice a reverse-FK `?include=comment` collection over
+# the IncludeByDefault Comment.
+[domains.shop.entity_config.Invoice]
+role = "root"

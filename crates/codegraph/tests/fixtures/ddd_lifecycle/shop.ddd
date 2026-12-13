@@ -44,6 +44,17 @@ application Shop {
             marker Boolean(isArchived);
             visibility IncludeByDefault;
         }
+        entity Comment repository CommentRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        lifecycle {
+            deletion Soft;
+            marker Boolean(hidden);
+            visibility IncludeByDefault;
+        }
         entity Session repository SessionRepository {
             findById;
             findAll;

@@ -1643,13 +1643,11 @@ fn write_child_queries(
     // All child columns participate in the row return (the FK is a real
     // property on the child DTO); only the INSERT excludes it.
     let data_cols: Vec<_> = child.columns.iter().collect();
-    // Issue #1059: a soft-deleted contained entity is not part of its
-    // root's response (both the single and the batched read).
+    // Issue #1059: a soft-deleted contained entity is not read into its root.
     let live = child
         .live_filter
-        .as_deref()
-        .map(|l| format!(" AND {l}"))
-        .unwrap_or_default();
+        .as_ref()
+        .map_or(String::new(), |l| format!(" AND {l}"));
     // Aliased to the child DTO field names — same contract as `select_col`
     // (hints name struct fields; the returned columns must match them).
     let col_names: Vec<String> = data_cols

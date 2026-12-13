@@ -161,9 +161,8 @@ fn mark(marker: &crate::lifecycle::SoftDeleteMarker) -> ContainedAction {
 
 /// The soft-delete marker of a contained entity (its table is a generated
 /// entity table of the domain), `None` when it hard-deletes. The one
-/// lookup behind the propagation steps and the root's child reads
-/// (issue #1059), so the two cannot disagree about the marker.
-pub(crate) async fn contained_entity_marker(
+/// lookup behind the propagation steps.
+async fn contained_entity_marker(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     domain: &str,
@@ -174,6 +173,31 @@ pub(crate) async fn contained_entity_marker(
             return Ok(EntityLifecycle::resolve(db, config, domain, &schema.title)
                 .await?
                 .soft_delete);
+        }
+    }
+    Ok(None)
+}
+
+/// The live predicate a root's read of a contained entity ANDs in (issue
+/// #1059): the child's own marker, unless its lifecycle shows deleted rows
+/// by default (`IncludeByDefault`) — the same rule `?include=` follows
+/// (`include_soft_delete_marker`). `None` when the child hard-deletes.
+pub(crate) async fn contained_entity_read_filter(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+    child: &ChildTableInfo,
+) -> Result<Option<String>> {
+    for schema in db.list_schemas(Some(domain)).await? {
+        if *schema.pg_table_name() == child.sql_table_name {
+            let lifecycle = EntityLifecycle::resolve(db, config, domain, &schema.title).await?;
+            if lifecycle.visibility == codegraph_core::types::DddDeletedVisibility::IncludeByDefault
+            {
+                return Ok(None);
+            }
+            return Ok(lifecycle
+                .soft_delete
+                .map(|marker| marker.sql_live(&format!("\"{}\"", marker.column))));
         }
     }
     Ok(None)

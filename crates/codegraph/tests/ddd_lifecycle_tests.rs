@@ -176,7 +176,14 @@ async fn the_cornucopia_queries_filter_and_mark_by_the_marker() {
         invoice.contains(r#"SET "status" = 'Archived'"#),
         "{invoice}"
     );
-    assert!(!invoice.contains("deleted_at"), "{invoice}");
+    // No synthetic marker on the invoice's own queries; the reverse-FK
+    // `reminder` include filters the REMINDER's `deleted_at` (issue #784).
+    for query in invoice.split("--! ").skip(1) {
+        assert!(
+            query.starts_with("include_reminder") || !query.contains("deleted_at"),
+            "{query}"
+        );
+    }
 
     let note = file(&out, "queries/shop/note.sql");
     assert!(note.contains(r#""is_archived" IS NOT TRUE"#), "{note}");
@@ -565,4 +572,45 @@ async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
     let message = format!("{err:?}");
     assert!(message.contains("Validation"), "{message}");
     assert!(!root.path().join("out/src").exists(), "no tree is written");
+}
+
+/// The `?include=` legs follow both lifecycles (issue #1060): every GET of
+/// an `ExplicitOnly` source states `include_deleted=false` (the handler
+/// answers 400 without it), and an `IncludeByDefault` target — whose
+/// include hydrates deleted rows — gets no soft-delete exclusion leg, while
+/// an ordinary auditable target keeps it.
+#[tokio::test]
+async fn include_legs_follow_the_source_and_target_lifecycles() {
+    let (_root, out) = generate(false).await;
+    let invoice = file(&out, "hurl/20_shop_invoice.hurl");
+    for alias in ["comment", "reminder"] {
+        assert!(
+            invoice.contains(&format!(
+                "GET {{{{base_url}}}}/api/v1/shop/invoice/{{{{invoice_id}}}}?include_deleted=false&include={alias}\n"
+            )),
+            "the item include leg states the parameter:\n{invoice}"
+        );
+        assert!(
+            invoice.contains(&format!(
+                "GET {{{{base_url}}}}/api/v1/shop/invoice?page=0&page_size=10&include_deleted=false&include={alias}\n"
+            )),
+            "{invoice}"
+        );
+        assert!(
+            !invoice.contains(&format!("{{{{invoice_id}}}}?include={alias}")),
+            "an include read without the parameter answers 400:\n{invoice}"
+        );
+    }
+    assert!(
+        invoice.contains("# ?include=comment — no soft-delete exclusion leg: the related entity's"),
+        "{invoice}"
+    );
+    assert!(
+        !invoice.contains("a soft-deleted comment is EXCLUDED"),
+        "an IncludeByDefault target's include hydrates deleted rows:\n{invoice}"
+    );
+    assert!(
+        invoice.contains("# ?include=reminder — a soft-deleted reminder is EXCLUDED (issue #784)"),
+        "{invoice}"
+    );
 }

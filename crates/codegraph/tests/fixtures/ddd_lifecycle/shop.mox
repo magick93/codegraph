@@ -38,6 +38,17 @@ class Note {
     boolean isArchived
 }
 
+class Comment {
+    String body
+    boolean hidden
+    refers Invoice[0..1] invoice
+}
+
+class Reminder {
+    String text
+    refers Invoice[0..1] invoice
+}
+
 class Session {
     String token
 }

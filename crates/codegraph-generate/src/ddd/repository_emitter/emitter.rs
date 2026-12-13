@@ -1254,12 +1254,13 @@ impl RepositoryImplEmitter {
         };
 
         // Issue #1059: a contained entity that soft-deletes reads only its
-        // live rows into the root (its marker, not the root's).
+        // live rows into the root (its marker, not the root's) — unless its
+        // lifecycle shows deleted rows by default.
         for child in child_tables.iter_mut().filter(|c| c.is_back_ref) {
-            child.live_filter =
-                crate::lifecycle_propagation::contained_entity_marker(db, config, domain, child)
-                    .await?
-                    .map(|marker| marker.sql_live(&format!("\"{}\"", marker.column)));
+            child.live_filter = crate::lifecycle_propagation::contained_entity_read_filter(
+                db, config, domain, child,
+            )
+            .await?;
         }
 
         // Issue #1049 slice C: the lifecycle's propagation over the
