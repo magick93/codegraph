@@ -57,9 +57,9 @@ pub async fn begin_scoped(
 /// global row.
 ///
 /// `soft_delete` (issue #699) is also a generation-time constant per media
-/// field: it is the DDL's own auditable decision, so it is true when the DDL
-/// calls the owning table auditable — i.e. when that table carries
-/// `deleted_at`. When set, a soft-deleted row is
+/// field: the owning table's live predicate (its soft-delete marker —
+/// `"deleted_at" IS NULL` by default, a `.ddd` lifecycle's own marker since
+/// #1064), `None` when the table deletes hard. When set, a soft-deleted row is
 /// treated as absent — the media of a deleted parent must not be served, and
 /// must not be destructively removed by `remove`.
 pub async fn parent_exists<C: ConnectionTrait>(
@@ -68,13 +68,9 @@ pub async fn parent_exists<C: ConnectionTrait>(
     tenant_column: Option<&str>,
     id: Uuid,
     organization_id: Uuid,
-    soft_delete: bool,
+    soft_delete: Option<&str>,
 ) -> Result<bool, DbErr> {
-    let live_only = if soft_delete {
-        " AND deleted_at IS NULL"
-    } else {
-        ""
-    };
+    let live_only = soft_delete.map_or(String::new(), |live| format!(" AND {live}"));
     let statement = match tenant_column {
         Some(column) => Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
@@ -170,17 +166,13 @@ pub async fn parent_exists_linked<C: ConnectionTrait>(
     id: Uuid,
     parent_id: Uuid,
     organization_id: Uuid,
-    soft_delete: bool,
+    soft_delete: Option<&str>,
 ) -> Result<bool, DbErr> {
-    // Issue #699: `soft_delete` is the DDL's auditable decision for this
-    // table, supplied as a generation-time constant by the route module —
-    // a soft-deleted row is absent here too (no serving, no destructive
-    // delete of a deleted parent's media).
-    let live_only = if soft_delete {
-        " AND deleted_at IS NULL"
-    } else {
-        ""
-    };
+    // Issue #699: `soft_delete` is this table's live predicate, supplied as
+    // a generation-time constant by the route module — a soft-deleted row is
+    // absent here too (no serving, no destructive delete of a deleted
+    // parent's media).
+    let live_only = soft_delete.map_or(String::new(), |live| format!(" AND {live}"));
     let statement = match tenant_column {
         Some(column) => Statement::from_sql_and_values(
             DatabaseBackend::Postgres,

@@ -1,10 +1,14 @@
 //! The restore and purge HTTP handlers (issue #1049 slice B), pre-rendered
 //! here so the handler template carries no lifecycle logic.
 //!
-//! `POST …/{id}/restore` and `DELETE …/{id}/purge` mount on non-nested
-//! entities whose class a `scope Restore` / `scope Purge` capability names
-//! ([`crate::lifecycle_ops::lifecycle_ops`], the set the repository and
-//! command planes read). Each handler checks the capability first
+//! `POST …/{id}/restore` and `DELETE …/{id}/purge` mount on entities whose
+//! class a `scope Restore` / `scope Purge` capability names
+//! ([`crate::lifecycle_ops::mounted_lifecycle_ops`], over the set the
+//! repository and command planes read). A nested child's routes are
+//! addressed by the ancestor ids like its CRUD routes, and prove the row
+//! belongs to the URL parent with the scoped load (deleted rows included)
+//! before the command runs — a row under another parent is 404 (issue
+//! #1063). Each handler checks the capability first
 //! ([`crate::lifecycle_ops::capability_holders`] — the roles holding it
 //! unconditionally, API keys per `api_key_mode`) and answers:
 //! 204 on success, 403 without the capability, 404 for an unknown row, 409
@@ -17,7 +21,7 @@ use codegraph_core::traits::GraphQuerier;
 
 use crate::ProjectConfig;
 use crate::error::Result;
-use crate::lifecycle_ops::{CapabilityHolders, capability_holders, lifecycle_ops};
+use crate::lifecycle_ops::{CapabilityHolders, capability_holders, mounted_lifecycle_ops};
 
 /// The names the rendered handlers use.
 pub(crate) struct LifecycleHandlerNames<'a> {
@@ -27,8 +31,15 @@ pub(crate) struct LifecycleHandlerNames<'a> {
     pub path_segment: &'a str,
     pub param_name: &'a str,
     pub tag: &'a str,
-    /// The handler topology role: nested children get no lifecycle routes.
+    /// The handler topology role (`child` routes nest under the parent).
     pub role: &'a str,
+    /// Ancestor path parameters (1 child, 2+ grandchild).
+    pub depth: usize,
+    /// The parent's domain, entity, path segment and parameter (children).
+    pub parent_domain: Option<&'a str>,
+    pub parent_entity: Option<&'a str>,
+    pub parent_path_segment: Option<&'a str>,
+    pub parent_param_name: Option<&'a str>,
 }
 
 /// Set the handler context's deleted-row surface (issue #792 and #1049):
@@ -83,6 +94,11 @@ pub(crate) async fn attach(
             param_name: &ctx.param_name,
             tag: &ctx.tag,
             role: &ctx.role,
+            depth: ctx.ancestor_path_params,
+            parent_domain: ctx.parent_domain.as_deref(),
+            parent_entity: ctx.parent_entity.as_deref(),
+            parent_path_segment: ctx.parent_path_segment.as_deref(),
+            parent_param_name: ctx.parent_param_name.as_deref(),
         },
     )
     .await?;
@@ -90,7 +106,7 @@ pub(crate) async fn attach(
 }
 
 /// The pre-rendered restore/purge handlers of one entity (empty when it
-/// exposes neither, or is nested under a parent route).
+/// mounts neither).
 pub(crate) async fn lifecycle_ops_block(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
@@ -98,16 +114,8 @@ pub(crate) async fn lifecycle_ops_block(
     schema_title: &str,
     names: &LifecycleHandlerNames<'_>,
 ) -> Result<String> {
-    let ops = lifecycle_ops(db, config, names.domain, schema_title).await?;
+    let ops = mounted_lifecycle_ops(db, config, names.domain, schema_title).await?;
     if ops.is_empty() {
-        return Ok(String::new());
-    }
-    if names.role == "child" {
-        eprintln!(
-            "warning: lifecycle: {}.{schema_title} is nested under a parent route; its \
-             restore/purge operations are not mounted (issue #1049)",
-            names.domain
-        );
         return Ok(String::new());
     }
     let lifecycle =
@@ -139,10 +147,82 @@ fn wire_key(column: &str, project: &ProjectConfig) -> String {
     }
 }
 
+fn nested(names: &LifecycleHandlerNames<'_>) -> bool {
+    names.role == "child" && names.parent_param_name.is_some()
+}
+
+/// The utoipa path. A child's mirrors its CRUD item routes (the immediate
+/// parent hop, the `delete.tera` shape).
 fn item_path(project: &ProjectConfig, names: &LifecycleHandlerNames<'_>, verb: &str) -> String {
+    if let (true, Some(parent_segment), Some(parent_param)) = (
+        nested(names),
+        names.parent_path_segment,
+        names.parent_param_name,
+    ) {
+        return format!(
+            "/api/{}/{}/{parent_segment}/{{{parent_param}}}/{}/{{{}}}/{verb}",
+            project.identity.api_version,
+            names.parent_domain.unwrap_or(names.domain),
+            names.path_segment,
+            names.param_name
+        );
+    }
     format!(
         "/api/{}/{}/{}/{{{}}}/{verb}",
         project.identity.api_version, names.domain, names.path_segment, names.param_name
+    )
+}
+
+/// The utoipa `params(...)` entries.
+fn path_params(names: &LifecycleHandlerNames<'_>) -> String {
+    let own = format!(
+        "(\"{}\" = Uuid, Path, description = \"{} ID\")",
+        names.param_name, names.entity_name
+    );
+    match (nested(names), names.parent_param_name) {
+        (true, Some(parent_param)) => format!(
+            "(\"{parent_param}\" = Uuid, Path, description = \"{} ID\"), {own}",
+            names.parent_entity.unwrap_or("Parent")
+        ),
+        _ => own,
+    }
+}
+
+/// The `Path(…)` binding: the CRUD item routes' ancestor tuple.
+fn path_binding(names: &LifecycleHandlerNames<'_>) -> &'static str {
+    if !nested(names) {
+        "Path(id): Path<Uuid>"
+    } else if names.depth >= 2 {
+        "Path((_grandparent_id, parent_id, id)): Path<(Uuid, Uuid, Uuid)>"
+    } else {
+        "Path((parent_id, id)): Path<(Uuid, Uuid)>"
+    }
+}
+
+/// A nested child's ownership proof (issue #1063): the scoped load, deleted
+/// rows included, must find the row under the URL parent — another
+/// parent's row is 404, never restored or purged. Empty for a root.
+fn ownership_block(names: &LifecycleHandlerNames<'_>) -> String {
+    if !nested(names) {
+        return String::new();
+    }
+    let LifecycleHandlerNames {
+        domain,
+        entity_name,
+        module_name,
+        ..
+    } = names;
+    let error = domain_error(names);
+    format!(
+        "\x20   // Issue #1063: the row must belong to the URL parent — the scoped\n\
+         \x20   // load (deleted rows included) is the ownership proof.\n\
+         \x20   state.{domain}_{module_name}_queries.find_by_id_scoped(id, parent_id, true, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n\
+         \x20       .map_err(|e: {error}| {{\n\
+         \x20           AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity_name}\")\n\
+         \x20               .with_correlation_id(correlation_id)\n\
+         \x20       }})?\n\
+         \x20       .ok_or_else(|| AppError::not_found(format!(\"{entity_name} {{id}} not found under parent {{parent_id}}\"))\n\
+         \x20           .with_correlation_id(correlation_id))?;\n"
     )
 }
 
@@ -160,7 +240,6 @@ fn render_restore(
         domain,
         entity_name,
         module_name,
-        param_name,
         tag,
         ..
     } = names;
@@ -206,6 +285,9 @@ fn render_restore(
     };
     let error = domain_error(names);
     let path = item_path(project, names, "restore");
+    let params = path_params(names);
+    let binding = path_binding(names);
+    let ownership = ownership_block(names);
     let cap = &holders.name;
     format!(
         "\n{helper}\n\n\
@@ -213,7 +295,7 @@ fn render_restore(
          #[utoipa::path(\n\
          \x20   post,\n\
          \x20   path = \"{path}\",\n\
-         \x20   params((\"{param_name}\" = Uuid, Path, description = \"{entity_name} ID\")),\n\
+         \x20   params({params}),\n\
          {body_doc}\
          \x20   tag = \"{tag}\",\n\
          \x20   operation_id = \"{domain}_{module_name}_restore\",\n\
@@ -230,7 +312,7 @@ fn render_restore(
          \x20   State(state): State<AppState>,\n\
          \x20   Extension(api_key_info): Extension<ApiKeyInfo>,\n\
          \x20   headers: HeaderMap,\n\
-         \x20   Path(id): Path<Uuid>,\n\
+         \x20   {binding},\n\
          {body_param}\
          ) -> Result<axum::http::StatusCode, AppError> {{\n\
          \x20   let correlation_id = extract_correlation_id(&headers);\n\
@@ -238,6 +320,7 @@ fn render_restore(
          \x20       return Err(AppError::forbidden(\"restoring a {entity_name} requires the `{cap}` capability\")\n\
          \x20           .with_correlation_id(correlation_id));\n\
          \x20   }}\n\
+         {ownership}\
          {body_extract}\
          \x20   state.{domain}_{module_name}_commands.restore(id{state_arg}, correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n\
          \x20       .map_err(|e: {error}| {{\n\
@@ -258,7 +341,6 @@ fn render_purge(
         domain,
         entity_name,
         module_name,
-        param_name,
         tag,
         ..
     } = names;
@@ -272,6 +354,9 @@ fn render_purge(
     );
     let error = domain_error(names);
     let path = item_path(project, names, "purge");
+    let params = path_params(names);
+    let binding = path_binding(names);
+    let ownership = ownership_block(names);
     let cap = &holders.name;
     format!(
         "\n{helper}\n\n\
@@ -279,7 +364,7 @@ fn render_purge(
          #[utoipa::path(\n\
          \x20   delete,\n\
          \x20   path = \"{path}\",\n\
-         \x20   params((\"{param_name}\" = Uuid, Path, description = \"{entity_name} ID\")),\n\
+         \x20   params({params}),\n\
          \x20   tag = \"{tag}\",\n\
          \x20   operation_id = \"{domain}_{module_name}_purge\",\n\
          \x20   responses(\n\
@@ -294,13 +379,14 @@ fn render_purge(
          \x20   State(state): State<AppState>,\n\
          \x20   Extension(api_key_info): Extension<ApiKeyInfo>,\n\
          \x20   headers: HeaderMap,\n\
-         \x20   Path(id): Path<Uuid>,\n\
+         \x20   {binding},\n\
          ) -> Result<axum::http::StatusCode, AppError> {{\n\
          \x20   let correlation_id = extract_correlation_id(&headers);\n\
          \x20   if !{allowed}(&api_key_info) {{\n\
          \x20       return Err(AppError::forbidden(\"purging a {entity_name} requires the `{cap}` capability\")\n\
          \x20           .with_correlation_id(correlation_id));\n\
          \x20   }}\n\
+         {ownership}\
          \x20   state.{domain}_{module_name}_commands.purge(id, correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n\
          \x20       .map_err(|e: {error}| {{\n\
          \x20           AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to purge {entity_name}\")\n\

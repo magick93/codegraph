@@ -543,25 +543,16 @@ pub async fn build_media_plan_for_domain(
                             title,
                         )
                         .await?;
-                        // Issue #1049: the media gate tests the synthetic
-                        // `deleted_at` column only. A `.ddd` lifecycle marker
-                        // on another column is refused by name, never a gate
-                        // naming a column the table lacks.
-                        if let Some(marker) = parent_lifecycle
+                        // Issue #1064: the gate tests the entity's own
+                        // marker — the synthetic `deleted_at`, or the `.ddd`
+                        // lifecycle's modeled column — through the ONE live
+                        // predicate every read plane uses. A soft-deleted
+                        // parent serves no media whatever its visibility
+                        // (`remove` must never destroy a deleted row's media).
+                        let parent_soft_delete = parent_lifecycle
                             .soft_delete
                             .as_ref()
-                            .filter(|m| !m.synthetic)
-                        {
-                            return Err(Error::Config(format!(
-                                "media field `{}` of `{title}` (domain `{domain_name}`): the \
-                                 entity's `.ddd` lifecycle marks deleted rows by `{}`, and \
-                                 the media gate supports only the default `deleted_at` \
-                                 marker — drop the lifecycle `marker`, or move the media \
-                                 field to another entity (issue #1049)",
-                                prop.name, marker.column
-                            )));
-                        }
-                        let parent_soft_delete = parent_lifecycle.auditable;
+                            .map(|m| m.sql_live(&format!("\"{}\"", m.column)));
                         fields.push(MediaFieldPlan {
                             entity_title: title.clone(),
                             entity_table: schema.pg_table_name().clone(),

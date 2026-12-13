@@ -22,6 +22,8 @@ interface Aggregate {
   items: [string, string][];
   /** The cases its creation starts: `[case, case-file item]`. */
   starts: [string, string][];
+  /** The live predicate over the re-read row (its soft-delete marker), or null. */
+  live: string | null;
 }
 
 export const AGGREGATES: Record<string, Aggregate> = {
@@ -31,6 +33,7 @@ export const AGGREGATES: Record<string, Aggregate> = {
     features: [{% for feature in trigger.features %}["{{ feature[0] }}", "{{ feature[1] }}"]{% if not loop.last %}, {% endif %}{% endfor %}],
     items: [{% for held in trigger.items %}["{{ held.case }}", "{{ held.item }}"]{% if not loop.last %}, {% endif %}{% endfor %}],
     starts: [{% for start in starts %}{% if start.aggregate == trigger.aggregate %}["{{ start.case }}", "{{ start.item }}"], {% endif %}{% endfor %}],
+    live: {% if trigger.live %}`{{ trigger.live | js_template_literal }}`{% else %}null{% endif %},
   },
 {%- endfor %}
 };
@@ -70,13 +73,13 @@ export async function rereadAggregate(
   const row = await withClient(env, (client) =>
     scoped(client, systemPrincipal(organizationId), async (scopedClient) => {
       const found = await scopedClient.query<{ row: Record<string, unknown> }>(
-        `SELECT to_jsonb(t) AS row FROM ${observed.table} t WHERE t.id = $1`,
+        `SELECT to_jsonb(t) AS row FROM ${observed.table} t WHERE t.id = $1${observed.live === null ? "" : ` AND ${observed.live}`}`,
         [id],
       );
       return found.rows[0]?.row ?? null;
     }),
   );
-  if (row === null || (row.deleted_at !== undefined && row.deleted_at !== null)) {
+  if (row === null) {
     return null;
   }
   const value: Record<string, unknown> = {};

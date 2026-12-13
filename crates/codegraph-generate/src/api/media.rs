@@ -67,10 +67,11 @@ struct MediaRouteContext {
     parent_fk_column: String,
     /// The owning table's tenant column (`None` for a global parent).
     parent_tenant_column: Option<String>,
-    /// Whether the owning table carries `deleted_at` (issue #699) — the
-    /// parent gate filters soft-deleted rows on it. Emitted as
-    /// `PARENT_SOFT_DELETE`, a generation-time constant, never request data.
-    parent_soft_delete: bool,
+    /// The owning table's live predicate (issue #699, the modeled marker
+    /// since #1064) — the parent gate filters soft-deleted rows with it.
+    /// Emitted as `PARENT_SOFT_DELETE`, a generation-time constant, never
+    /// request data. `None` when the table deletes hard.
+    parent_soft_delete: Option<String>,
     url_column: String,
     mime_column: String,
     /// Issue #884 gap 5: the optional metadata columns. `None` when the
@@ -208,7 +209,7 @@ impl EntityGenerator for MediaRouteGenerator {
                 child_table: field.child_table.clone(),
                 parent_fk_column: field.parent_fk_column.clone(),
                 parent_tenant_column: field.parent_tenant_column.clone(),
-                parent_soft_delete: field.parent_soft_delete,
+                parent_soft_delete: field.parent_soft_delete.clone(),
                 url_column: field.url_column.clone(),
                 mime_column: field.mime_column.clone(),
                 size_column: field.size_column.clone(),

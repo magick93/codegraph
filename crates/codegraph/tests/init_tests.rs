@@ -3479,3 +3479,82 @@ fn doctor_warns_when_dto_shapes_lack_the_dto_boundaries_generator() {
         "the missing dto_boundaries generator adds exactly one soft warning"
     );
 }
+
+/// A `scope`d capability is never carried by a `.ddd` operation by design
+/// (codegraph consumes it for the include-deleted gate and the
+/// restore/purge routes), so doctor drops upstream's X0002 for it (issue
+/// #1068): granting it adds no warning over leaving it out.
+#[test]
+fn doctor_union_integrity_ignores_scoped_capabilities() {
+    let dir = TempDir::new().unwrap();
+    cmd_init(&init_args(dir.path(), "demo-app", Some(repo_root()), false)).unwrap();
+    let project = dir.path().join("demo-app");
+    let model = project.join("model");
+    cmd_add_domain(&project.join("domains.toml"), "crm", false).unwrap();
+    fs::write(
+        model.join("crm.mox"),
+        "package nz.example.crm\n\nclass Customer {\n    String name\n    date[0..1] deletedAt\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        model.join("crm.ddd"),
+        r#"import "crm.mox";
+
+application Crm {
+    base nz.example.crm
+    module crm {
+        service CustomerService {
+            inject CustomerRepository;
+            activate => CustomerRepository.save capability ManageCustomer;
+        }
+        entity Customer scaffold repository CustomerRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        lifecycle {
+            deletion Soft;
+            marker Timestamp(deletedAt);
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let ifml = "domain \"crm\" {\n    schema \"crm\";\n}\nimport \"crm.actor\";\n\nview \"CustomerList\" {\n    roles: [admin];\n    component \"customers\" {\n        type: list;\n        data: Customer;\n        fields: [name];\n    }\n}\n";
+    fs::write(model.join("crm.ifml"), ifml).unwrap();
+    let run = |actor: &str| {
+        fs::write(model.join("crm.actor"), actor).unwrap();
+        cmd_doctor(&DoctorArgs {
+            config: project.join("domains.toml"),
+            schemas: None,
+            classifier: None,
+            profiles_config: Some(project.join("profiles.toml")),
+            mox_files: vec![model.join("common.mox"), model.join("crm.mox")],
+            rosetta_files: vec![],
+            ddd_files: vec![model.join("crm.ddd")],
+            evt_files: vec![],
+            deploy_files: vec![],
+            actor_files: Vec::new(),
+            ifml_files: vec![model.join("crm.ifml")],
+            extension_points: None,
+            fail_on_findings: false,
+            graph_artifact: None,
+            emit_graph: None,
+            graph_reachability: vec![],
+        })
+        .expect("doctor runs")
+    };
+    let without = run(
+        "import \"crm.mox\"\n\nactors Crm {\n    actor admin\n\n    capability ManageCustomer on Customer\n\n    grant admin {\n        permit ManageCustomer\n    }\n}\n",
+    );
+    let scoped = run(
+        "import \"crm.mox\"\n\nactors Crm {\n    actor admin\n\n    capability ManageCustomer on Customer\n    capability RestoreCustomer on Customer { scope Restore }\n\n    grant admin {\n        permit ManageCustomer\n        permit RestoreCustomer\n    }\n}\n",
+    );
+    assert_eq!(scoped.hard_failures, without.hard_failures, "{scoped:?}");
+    assert_eq!(
+        scoped.soft_warnings, without.soft_warnings,
+        "a scoped capability adds no X0002: {scoped:?} vs {without:?}"
+    );
+}

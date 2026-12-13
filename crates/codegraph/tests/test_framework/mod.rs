@@ -2,6 +2,7 @@
 
 pub mod axum_server;
 pub mod cornucopia_queries_stub;
+pub mod cornucopia_sql;
 pub mod extras;
 pub mod node_project;
 pub mod normalize;

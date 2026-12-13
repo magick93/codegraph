@@ -108,6 +108,10 @@ pub struct AggregateTrigger {
     /// Every case-file item holding it by identity, case then declaration
     /// order.
     pub items: Vec<TriggerItem>,
+    /// The live predicate over the re-read row (`t."col" …`, the entity's
+    /// soft-delete marker — synthetic `deleted_at` or a `.ddd` lifecycle
+    /// marker, issue #1064); `None` when the aggregate deletes hard.
+    pub live: Option<String>,
 }
 
 /// A case started by its aggregate's creation (issue #910, pherolang#463
@@ -268,42 +272,13 @@ pub async fn plan_case_events_for(
     let ddd_models = db.get_ddd_models().await?;
     for model in models {
         for case in &model.cases {
-            plan_triggers(db, case, &type_suffix, &mut plan).await?;
+            plan_triggers(db, config, case, &type_suffix, &mut plan).await?;
             plan_listeners(db, config, body, &ddd_models, case, &mut plan).await?;
             plan_start(case, &mut plan);
             plan_emissions(case, &evt_models, &mut plan);
         }
     }
-    refuse_modeled_markers(&ddd_models, &mut plan);
     Ok(plan)
-}
-
-/// The consumer re-reads an observed aggregate's row and skips it when the
-/// synthetic `deleted_at` column is set. A `.ddd` lifecycle marking deleted
-/// rows by another column (issue #1049) would read every deleted row as
-/// live, so it is a named refusal until the consumer reads the marker.
-fn refuse_modeled_markers(
-    ddd_models: &[codegraph_core::types::DddModelGraph],
-    plan: &mut CaseEventPlan,
-) {
-    use codegraph_core::types::DddDeletion;
-    let designs = crate::ddd::design::DddDesignSurface::from_models(ddd_models);
-    for trigger in &plan.triggers {
-        let Some(lifecycle) = designs
-            .design_for(&trigger.aggregate)
-            .and_then(|design| design.lifecycle.as_ref())
-        else {
-            continue;
-        };
-        if let (DddDeletion::Soft, Some(marker)) = (lifecycle.deletion, lifecycle.marker.as_ref()) {
-            plan.refusals.push(format!(
-                "case events: `{}` is held by a case and its `.ddd` lifecycle marks \
-                 deleted rows by `{}`; the case-event consumer reads only the default \
-                 `deleted_at` marker — drop the lifecycle `marker` (issue #1049)",
-                trigger.aggregate, marker.field
-            ));
-        }
-    }
 }
 
 /// The case's create start (issue #910): its item must be an observed
@@ -370,7 +345,7 @@ pub async fn trigger_for_entity(
     let mut plan = CaseEventPlan::default();
     for model in &models {
         for case in &model.cases {
-            plan_triggers(db, case, &config.defaults.type_suffix, &mut plan).await?;
+            plan_triggers(db, config, case, &config.defaults.type_suffix, &mut plan).await?;
         }
     }
     Ok(plan.trigger_for(title).cloned())
@@ -390,7 +365,7 @@ pub async fn starts_on_create(
     let mut plan = CaseEventPlan::default();
     for model in &models {
         for case in &model.cases {
-            plan_triggers(db, case, &config.defaults.type_suffix, &mut plan).await?;
+            plan_triggers(db, config, case, &config.defaults.type_suffix, &mut plan).await?;
             plan_start(case, &mut plan);
         }
     }
@@ -732,7 +707,7 @@ pub async fn transition_fields_for(
     for model in &models {
         for case in &model.cases {
             let mut plan = CaseEventPlan::default();
-            plan_triggers(db, case, &config.defaults.type_suffix, &mut plan).await?;
+            plan_triggers(db, config, case, &config.defaults.type_suffix, &mut plan).await?;
             for listener in &case.listeners {
                 let CaseListenerTriggerNode::Transition { item, machine, .. } = &listener.trigger
                 else {
@@ -815,6 +790,7 @@ pub fn describe_trigger(trigger: &CaseListenerTriggerNode) -> String {
 
 async fn plan_triggers(
     db: &dyn GraphQuerier,
+    config: &DomainConfig,
     case: &CaseNode,
     type_suffix: &str,
     plan: &mut CaseEventPlan,
@@ -857,6 +833,13 @@ async fn plan_triggers(
             }
             None => {
                 let features = stored_feature_columns(&db.get_properties(&title).await?);
+                // Issue #1064: the re-read skips a soft-deleted row by the
+                // entity's own marker, through the ONE live predicate.
+                let live = crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, &title)
+                    .await
+                    .map_err(|e| GraphError::Query(e.to_string()))?
+                    .soft_delete
+                    .map(|marker| marker.sql_live(&format!("t.\"{}\"", marker.column)));
                 plan.triggers.push(AggregateTrigger {
                     aggregate: title,
                     schema: domain.clone(),
@@ -864,6 +847,7 @@ async fn plan_triggers(
                     table: schema.pg_table_name().clone(),
                     features,
                     items: vec![item],
+                    live,
                 })
             }
         }
@@ -954,6 +938,7 @@ pub fn case_events_module(
                             })
                             .collect::<Vec<_>>(),
                         "items": trigger.items,
+                        "live": trigger.live,
                     })
                 })
                 .collect::<Vec<_>>(),
