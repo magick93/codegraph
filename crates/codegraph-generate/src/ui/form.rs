@@ -34,6 +34,7 @@ pub fn ui_field_from_property(
     let resolved = resolve_field(prop);
     let ts_type = rust_type_to_ts(&prop.rust_field_type(), is_entity_ref);
     let input_type = classify_input_type(prop, is_entity_ref, is_codelist);
+    let input_type_for_placeholder = input_type.clone();
 
     // Strip the Rust `r#` prefix — it is only needed for Rust identifiers,
     // not for TypeScript / Svelte property access.
@@ -72,7 +73,27 @@ pub fn ui_field_from_property(
         structured_sub_fields: vec![],
         nested_type_name: None,
         collection: prop.collection,
+        placeholder_ts: placeholder_ts(
+            prop,
+            &input_type_for_placeholder,
+            is_entity_ref || is_codelist,
+        ),
     }
+}
+
+/// Input kinds a placeholder makes sense on (issue #1048): never a select,
+/// checkbox, date or range control.
+const PLACEHOLDER_INPUT_TYPES: &[&str] = &["text", "textarea", "email", "url", "number", "tel"];
+
+/// The TS-literal placeholder of a text-like input: the property's first
+/// scalar `.mox` `example` (`crate::examples::placeholder_text`), or empty.
+fn placeholder_ts(prop: &PropertyNode, input_type: &str, is_ref_or_codelist: bool) -> String {
+    if is_ref_or_codelist || prop.is_array || !PLACEHOLDER_INPUT_TYPES.contains(&input_type) {
+        return String::new();
+    }
+    crate::examples::placeholder_text(&prop.examples)
+        .map(|text| ts_string_literal(&text))
+        .unwrap_or_default()
 }
 
 pub fn rust_type_to_ts(rust_type: &str, is_entity_ref: bool) -> String {
@@ -145,6 +166,9 @@ pub fn field_name_to_label(name: &str) -> String {
 /// TanStack form component renders (issue #580).
 #[derive(Debug, Clone, Serialize)]
 pub struct TanstackFieldPlan {
+    /// The input placeholder as a TS string literal (issue #1048); empty
+    /// when the property declares no scalar `example`.
+    pub placeholder_ts: String,
     /// The DTO wire name (what zod validates and the payload sends).
     pub name: String,
     /// Human label (raw — HTML text interpolation in the form snippets).
@@ -416,6 +440,7 @@ pub fn tanstack_form_plan(fields: &[UiField], module: &str, entity_name: &str) -
             values_ts,
             structured_sub_fields: field.structured_sub_fields.clone(),
             default_ts,
+            placeholder_ts: field.placeholder_ts.clone(),
         });
     }
 

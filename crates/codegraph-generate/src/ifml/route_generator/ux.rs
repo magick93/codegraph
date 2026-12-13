@@ -106,6 +106,7 @@ fn ux_synth_field(
         structured_sub_fields: Vec::new(),
         nested_type_name: None,
         collection: Default::default(),
+        placeholder_ts: String::new(),
     }
 }
 

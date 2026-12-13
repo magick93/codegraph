@@ -771,6 +771,7 @@ fn dto_field(name: &str, is_array: bool, is_entity_ref: bool) -> crate::ddd::dto
         pattern: None,
         format: None,
         collection: Default::default(),
+        example_args: String::new(),
     }
 }
 

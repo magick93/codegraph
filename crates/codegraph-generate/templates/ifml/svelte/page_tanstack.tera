@@ -717,12 +717,12 @@
 	{% elif field.is_textarea %}
 	<label>
 		{{ field.name }}
-		<textarea name="{{ field.name }}" value={{"{"}}{{ comp.js_name }}_form_state.{{ field.name }}}{% if field.required %} required{% endif %}{% if field.data_validate %} data-validate="{{ field.data_validate }}"{% endif %}{% if field.message %} data-validate-message="{{ field.message }}"{% endif %}></textarea>
+		<textarea name="{{ field.name }}" value={{"{"}}{{ comp.js_name }}_form_state.{{ field.name }}}{% if field.required %} required{% endif %}{% if field.data_validate %} data-validate="{{ field.data_validate }}"{% endif %}{% if field.message %} data-validate-message="{{ field.message }}"{% endif %}{% if field.placeholder_ts %} placeholder={{"{"}}{{ field.placeholder_ts }}}{% endif %}></textarea>
 	</label>
 	{% else %}
 	<label>
 		{{ field.name }}
-		<input name="{{ field.name }}" type="{{ field.input_type }}"{% if field.input_type == "checkbox" %} checked={{"{"}}{{ comp.js_name }}_form_state.{{ field.name }} === true}{% else %} value={{"{"}}{{ comp.js_name }}_form_state.{{ field.name }}}{% endif %}{% if field.required %} required{% endif %}{% if field.data_validate %} data-validate="{{ field.data_validate }}"{% endif %}{% if field.message %} data-validate-message="{{ field.message }}"{% endif %} />
+		<input name="{{ field.name }}" type="{{ field.input_type }}"{% if field.input_type == "checkbox" %} checked={{"{"}}{{ comp.js_name }}_form_state.{{ field.name }} === true}{% else %} value={{"{"}}{{ comp.js_name }}_form_state.{{ field.name }}}{% endif %}{% if field.required %} required{% endif %}{% if field.data_validate %} data-validate="{{ field.data_validate }}"{% endif %}{% if field.message %} data-validate-message="{{ field.message }}"{% endif %}{% if field.placeholder_ts %} placeholder={{"{"}}{{ field.placeholder_ts }}}{% endif %} />
 	</label>
 	{% endif %}
 	{% endfor %}

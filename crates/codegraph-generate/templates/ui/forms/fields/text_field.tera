@@ -9,9 +9,11 @@
 		required?: boolean;
 		description?: string;
 		disabled?: boolean;
+		/** The `.mox` `example` hint (issue #1048). */
+		placeholder?: string;
 	}
 
-	let { label, testid, required = false, description = '', disabled = false }: Props = $props();
+	let { label, testid, required = false, description = '', disabled = false, placeholder = '' }: Props = $props();
 
 	const field = useFieldContext<string>();
 
@@ -39,6 +41,7 @@
 		{required}
 		aria-required={required ? 'true' : undefined}
 		{disabled}
+		placeholder={placeholder || undefined}
 		data-testid={testid}
 		data-validate-message={errors[0] ?? ''}
 		aria-invalid={errors.length > 0 ? 'true' : undefined}

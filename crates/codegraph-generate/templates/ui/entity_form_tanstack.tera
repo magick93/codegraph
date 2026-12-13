@@ -216,7 +216,8 @@
 					testid="{% endraw %}{{ field.testid }}{% raw %}"
 					{% endraw %}{% if field.kind == "select" %}values={% raw %}{{% endraw %}{{ field.values_ts }}{% raw %}}{% endraw %}
 					{% endif %}required={% raw %}{{% endraw %}{{ field.required }}{% raw %}}{% endraw %}{% raw %}
-					description={% endraw %}{{ field.description_ts }}{% raw %}
+					description={% endraw %}{{ field.description_ts }}{% if field.placeholder_ts %}
+					placeholder={{ "{" }}{{ field.placeholder_ts }}{{ "}" }}{% endif %}{% raw %}
 				/>
 			{/snippet}{% endraw %}
 		</form.AppField>

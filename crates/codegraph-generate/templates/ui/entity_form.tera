@@ -231,7 +231,8 @@
 			<Input
 				id="{{ field.name }}"
 				type="{% if field.input_type == "select" or field.input_type == "code" %}text{% else %}{{ field.input_type }}{% endif %}"
-				bind:value={{ "{" }}{{ field.name }}{{ "}" }}
+				bind:value={{ "{" }}{{ field.name }}{{ "}" }}{% if field.placeholder_ts %}
+				placeholder={{ "{" }}{{ field.placeholder_ts }}{{ "}" }}{% endif %}
 				{% if field.is_required and not field.nested_type_name %}required aria-required="true"{% endif %}
 				{% if field.input_type == "number" %}step="any"{% endif %}
 				disabled={mode === 'edit' && {{ field.is_immutable }}}

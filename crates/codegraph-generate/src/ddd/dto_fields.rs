@@ -111,6 +111,7 @@ pub(super) async fn build_child_dto(
             pattern: None,
             format: None,
             collection: Default::default(),
+            example_args: String::new(),
         });
     }
 
@@ -146,6 +147,7 @@ pub(super) async fn build_child_dto(
                             pattern: None,
                             format: None,
                             collection: Default::default(),
+                            example_args: String::new(),
                         });
                     }
                 }
@@ -168,6 +170,7 @@ pub(super) async fn build_child_dto(
                     pattern: None,
                     format: None,
                     collection: Default::default(),
+                    example_args: String::new(),
                 });
             }
             Some(RefClassificationKind::StructuredWrapper) => {
@@ -189,6 +192,7 @@ pub(super) async fn build_child_dto(
                     pattern: None,
                     format: None,
                     collection: Default::default(),
+                    example_args: String::new(),
                 });
             }
             Some(RefClassificationKind::ValueObject) => {
@@ -237,6 +241,7 @@ pub(super) async fn build_child_dto(
                             pattern: None,
                             format: None,
                             collection: Default::default(),
+                            example_args: String::new(),
                         }],
                         is_array: true,
                         child_dtos: vec![],
@@ -263,6 +268,7 @@ pub(super) async fn build_child_dto(
                         pattern: None,
                         format: None,
                         collection: Default::default(),
+                        example_args: crate::examples::schema_examples_arg(&c.examples),
                     });
                 }
             }
@@ -288,6 +294,7 @@ pub(super) async fn build_child_dto(
                     pattern: c.pattern.clone(),
                     format: c.format.clone(),
                     collection: Default::default(),
+                    example_args: crate::examples::schema_examples_arg(&c.examples),
                 });
             }
             None => {
@@ -317,6 +324,7 @@ pub(super) async fn build_child_dto(
                         pattern: c.pattern.clone(),
                         format: c.format.clone(),
                         collection: Default::default(),
+                        example_args: crate::examples::schema_examples_arg(&c.examples),
                     });
                 }
             }
@@ -401,6 +409,7 @@ pub(super) async fn resolve_dto_fields(
                         pattern: None,
                         format: None,
                         collection: Default::default(),
+                        example_args: String::new(),
                     });
                 }
             }
@@ -438,6 +447,7 @@ pub(super) async fn resolve_dto_fields(
                     pattern: None,
                     format: None,
                     collection: Default::default(),
+                    example_args: String::new(),
                 });
             } else {
                 let mut visited = HashSet::new();
@@ -519,6 +529,7 @@ pub(super) async fn resolve_dto_fields(
                     pattern: None,
                     format: None,
                     collection: prop.collection,
+                    example_args: String::new(),
                 });
             }
             continue;
@@ -559,6 +570,7 @@ pub(super) async fn resolve_dto_fields(
                         pattern: None,
                         format: None,
                         collection: Default::default(),
+                        example_args: String::new(),
                     }],
                     is_array: true,
                     child_dtos: vec![],
@@ -626,6 +638,13 @@ pub(super) async fn resolve_dto_fields(
                 prop.collection
             } else {
                 codegraph_core::types::CollectionKind::List
+            },
+            example_args: if is_entity_ref
+                || prop.effective_kind() == Some(RefClassificationKind::StructuredWrapper)
+            {
+                String::new()
+            } else {
+                crate::examples::schema_examples_arg(&prop.examples)
             },
         });
     }

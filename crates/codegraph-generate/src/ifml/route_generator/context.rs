@@ -1191,6 +1191,9 @@ pub struct RenderInputField {
     /// The pre-rendered file slot markup (`<label>…</label>`), empty for
     /// non-file fields.
     pub(super) file_markup: String,
+    /// The input placeholder as a TS string literal (issue #1048): the bound
+    /// property's first scalar `.mox` `example`; empty otherwise.
+    pub(super) placeholder_ts: String,
 }
 
 /// Typed-chart render context derived from a `ComponentSpec::Chart`
@@ -2234,7 +2237,7 @@ pub(super) async fn page_component_context(
     dto_casing: DtoKeyCasing,
     tanstack: bool,
 ) -> PageComponentContext {
-    let (mut table, form, chart) = match c.spec {
+    let (mut table, mut form, chart) = match c.spec {
         Some(ComponentSpec::Table(ref spec)) => (Some(render_table(spec)), None, None),
         Some(ComponentSpec::Form(ref spec)) => (None, Some(render_form(spec)), None),
         Some(ComponentSpec::Chart(ref spec)) => (None, None, Some(render_chart(spec))),
@@ -2246,6 +2249,20 @@ pub(super) async fn page_component_context(
         Some(ComponentSpec::ChartRef(_)) => (None, None, None),
         None => (None, None, None),
     };
+    // `.mox` `example` placeholders (issue #1048) on the hand-rolled form's
+    // text-like inputs, from the bound entity's graph properties.
+    if let Some(form) = form.as_mut()
+        && let Some(entity) = c.entity.as_deref().filter(|e| !e.is_empty())
+    {
+        let props = ux_props_for_entity(db, entity).await;
+        for field in &mut form.fields {
+            field.placeholder_ts = super::render::input_placeholder_ts(
+                &field.input_type,
+                field.is_select || field.is_radio,
+                props.get(&field.name),
+            );
+        }
+    }
 
     // ux-rules fallback-table resolution (issue #300): only when the plane
     // is active — otherwise the ux context keys stay absent and the

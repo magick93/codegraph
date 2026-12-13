@@ -972,6 +972,7 @@ mod tests {
             structured_sub_fields: vec![],
             nested_type_name: None,
             collection: Default::default(),
+            placeholder_ts: String::new(),
         }
     }
 

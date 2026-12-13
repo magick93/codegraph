@@ -6,6 +6,7 @@ pub mod consistency;
 pub mod domain_model;
 pub mod entity_domain;
 pub mod error;
+pub mod examples;
 pub mod filter_fields;
 pub mod forms;
 pub mod ifml;

@@ -132,6 +132,12 @@ pub struct DtoField {
     /// `set` as `std::collections::BTreeSet<..>` and every other kind as
     /// `Vec<..>` — a list stays byte-identical.
     pub collection: codegraph_core::types::CollectionKind,
+    /// The field's OpenAPI examples as the utoipa argument
+    /// `examples(json!(..), ..)` (issue #1048, `crate::examples`); empty when
+    /// the property declares no `example` (templates gate on it, so models
+    /// without examples render byte-identically).
+    #[serde(default)]
+    pub example_args: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -509,6 +515,7 @@ fn inject_hierarchy_fields(
             pattern: None,
             format: None,
             collection: Default::default(),
+            example_args: String::new(),
         });
     }
 
@@ -539,6 +546,7 @@ fn inject_hierarchy_fields(
             pattern: None,
             format: None,
             collection: Default::default(),
+            example_args: String::new(),
         });
     }
 }

@@ -9079,6 +9079,41 @@ Tool prerequisites (validated per-suite; missing tools error or skip):
 7. If the generated manifest needs new seed values, extend
    `OpsManifest` in `codegraph-config` + the generator in codegraph-generate `ops.rs`.
 
+## `.mox` examples in OpenAPI and form placeholders (issue #1048)
+
+`PropertyNode.examples` (the `.mox` `example` constraint, pherolang#519) seeds
+the hurl fixtures (#1043). The same values now reach two more planes, from
+ONE helper, `codegraph_generate::examples`:
+
+- **OpenAPI**: `DtoField.example_args` (`schema_examples_arg`) renders
+  `#[schema(examples(json!(a), json!(b)))]` on the create, update and response
+  DTO fields and the child-row DTOs. On a merge-patch update field (#1056) it
+  merges into the existing `#[schema(value_type = Option<T>, …)]` — one
+  attribute. utoipa 6 parses the bare `json!` itself. Strings are rebuilt as
+  Rust literals (`rust_json_tokens`), never pasted as JSON text (`\u0001` is
+  not a Rust escape). Entity references and structured wrappers carry none.
+- **Form placeholders** (text-like inputs only — text, textarea, email, url,
+  tel, number; never select, checkbox, date, range or arrays): the first
+  scalar example (`placeholder_text`) as a TS string literal, rendered
+  `placeholder={"…"}` on the hand-rolled entity form (`UiField.placeholder_ts`),
+  the TanStack entity form (`TanstackFieldPlan.placeholder_ts`, passed to the
+  field component) and both IFML form planes (`RenderInputField.placeholder_ts`,
+  filled from the bound entity's properties; the TanStack slot invocation).
+  The text/email/number/textarea field components of both planes gained an
+  optional `placeholder` prop. **Consumer note**: the entity field components
+  are emitted if-absent, so an existing tree adopting examples regenerates
+  them (or adds the prop by hand).
+- Byte identity: everything is gated on a non-empty example list. The one
+  canary movement is the `ux_rules_pre_feature_tree.sha256` re-bless for the
+  four TanStack field components' new optional prop (proved by reverting
+  exactly those templates).
+- Gates: `cargo test -p codegraph --test mox_examples_tests` (driver: DTO
+  attributes incl. the merged update attribute, placeholders, no attribute on
+  refs/unexemplified fields) + `cargo test -p codegraph-generate --lib --
+  examples:: mox_examples_compile_into_the_openapi_schema` (the #551 pin: the
+  emitted DTOs compile against utoipa 6 and `ApiDoc::openapi()` carries the
+  `examples` arrays).
+
 ## DTO ref-name ergonomics (issues #539 + #554)
 
 The generated create/update request DTOs are a strict, self-describing
