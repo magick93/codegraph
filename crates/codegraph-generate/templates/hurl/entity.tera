@@ -26,7 +26,7 @@ HTTP 201
 {{ section.body }}
 {% endfor %}{% if has_read %}
 # GET by id — field echo
-GET {{ item_url_base }}/{{ capture_ref }}
+GET {{ item_url_base }}/{{ capture_ref }}{{ read_query | default(value="") }}
 {{ auth_header }}
 
 HTTP 200
@@ -34,7 +34,7 @@ HTTP 200
 {{ echo_asserts }}
 {% endif %}
 # GET zero-uuid — 404
-GET {{ item_url_base }}/00000000-0000-0000-0000-000000000000
+GET {{ item_url_base }}/00000000-0000-0000-0000-000000000000{{ read_query | default(value="") }}
 {{ auth_header }}
 
 HTTP 404
@@ -56,7 +56,7 @@ HTTP 409
 jsonpath "$.error.code" == "INVARIANT_VIOLATION"
 
 # GET — the write never started
-GET {{ item_url_base }}/{{ capture_ref }}
+GET {{ item_url_base }}/{{ capture_ref }}{{ read_query | default(value="") }}
 {{ auth_header }}
 
 HTTP 200
@@ -69,7 +69,7 @@ PUT {{ item_url_base }}/{{ capture_ref }}
 HTTP 200
 
 # GET — the update landed
-GET {{ item_url_base }}/{{ capture_ref }}
+GET {{ item_url_base }}/{{ capture_ref }}{{ read_query | default(value="") }}
 {{ auth_header }}
 
 HTTP 200
@@ -85,8 +85,10 @@ DELETE {{ item_url_base }}/{{ capture_ref }}
 HTTP 204
 
 # GET — gone
-GET {{ item_url_base }}/{{ capture_ref }}
+GET {{ item_url_base }}/{{ capture_ref }}{{ read_query | default(value="") }}
 {{ auth_header }}
 
 HTTP 404
-{% endif %}
+{% endif %}{% for section in lifecycle_sections | default(value=[]) %}
+{{ section.body }}
+{% endfor %}

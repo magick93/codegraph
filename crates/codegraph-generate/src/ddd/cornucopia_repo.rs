@@ -358,6 +358,7 @@ fn emit_adapter(
 
     // ── append-only lineage (issue #284) ────────────────────────────────
     super::cornucopia_repo_lineage::emit_adapter_lineage(tree, &mut code);
+    super::cornucopia_repo_lifecycle_ops::emit_adapter_lifecycle_ops(tree, &mut code);
 
     wln!(code, "}}");
 

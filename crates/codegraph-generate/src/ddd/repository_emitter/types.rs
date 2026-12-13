@@ -81,6 +81,9 @@ pub struct EntityTree {
     /// The lifecycle's visibility is `IncludeByDefault` (issue #1049):
     /// includes hydrate deleted rows too.
     pub deleted_visible_by_default: bool,
+    /// The restore/purge operations a `.ddd` lifecycle's scoped
+    /// capabilities unlock (issue #1049 slice B).
+    pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
     /// The update DTO fields a request may clear (issue #1056) — the DTO
     /// plane's own [`crate::ddd::dto::clearable_update_fields`], keyed by the
     /// DTO field name ([`TreeColumn::dto_name`], a range bound's

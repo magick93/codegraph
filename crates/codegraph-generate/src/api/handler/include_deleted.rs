@@ -103,12 +103,7 @@ pub struct DeletedReadPolicy {
 }
 
 /// The `CollectionVisibility` capability gating the widened read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VisibilityCapability {
-    pub name: String,
-    pub holder_roles: Vec<String>,
-    pub key_bypass: bool,
-}
+pub type VisibilityCapability = crate::lifecycle_ops::CapabilityHolders;
 
 impl DeletedReadPolicy {
     /// The handler's `include_deleted` default literal.
@@ -182,31 +177,17 @@ fn include_deleted_role_allows(auth_info: &ApiKeyInfo) -> bool {{
 /// The gate artifacts of a lifecycle-designed entity (issue #1049).
 fn lifecycle_gate(hierarchy: &[String], policy: &DeletedReadPolicy) -> IncludeDeletedGate {
     let (helper_fn, requirement) = match &policy.capability {
-        Some(cap) => {
-            let holders = cap
-                .holder_roles
-                .iter()
-                .map(|role| format!("\"{role}\""))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let bypass = if cap.key_bypass {
-                "    if matches!(auth_info.auth_mode, crate::middleware::AuthMode::ApiKey { .. }) {\n        return true;\n    }\n"
-            } else {
-                ""
-            };
-            (
-                format!(
-                    "/// `?include_deleted=` widens reads to soft-deleted rows: it needs the\n\
-                     /// `{name}` capability (scope `CollectionVisibility`, issue #1049).\n\
-                     fn include_deleted_role_allows(auth_info: &ApiKeyInfo) -> bool {{\n\
-                     {bypass}    const HOLDERS: &[&str] = &[{holders}];\n\
-                     \x20   HOLDERS.contains(&auth_info.role.as_str())\n\
-                     }}",
-                    name = cap.name,
+        Some(cap) => (
+            cap.helper_fn(
+                "include_deleted_role_allows",
+                &format!(
+                    "`?include_deleted=` widens reads to soft-deleted rows: it needs the\n\
+                     `{}` capability (scope `CollectionVisibility`, issue #1049).",
+                    cap.name
                 ),
-                format!("the `{}` capability", cap.name),
-            )
-        }
+            ),
+            format!("the `{}` capability", cap.name),
+        ),
         None => (
             build_include_deleted_gate(true, true, false, false, hierarchy).helper_fn,
             "a manager-or-better role".to_string(),
@@ -265,44 +246,16 @@ pub(crate) async fn deleted_read_policy(
     if !lifecycle.declared || !lifecycle.auditable {
         return Ok(DeletedReadPolicy::default());
     }
-    let type_suffix = config.defaults.type_suffix.as_str();
-    let mut capability = None;
-    for cap in db.get_capabilities().await? {
-        if cap.scope != Some(CapabilityScope::CollectionVisibility) {
-            continue;
-        }
-        let title =
-            crate::ddd::service_ops::routes::schema_title_for_class(db, &cap.class, type_suffix)
-                .await;
-        if title.as_deref() == Some(schema_title) {
-            capability = Some(cap.name.clone());
-            break;
-        }
-    }
+    let capability = crate::lifecycle_ops::scoped_capability(
+        db,
+        config,
+        schema_title,
+        CapabilityScope::CollectionVisibility,
+    )
+    .await?;
     let capability = match capability {
         Some(name) => {
-            let surface = crate::ddd::service_ops::policy::PolicySurface::from_graph(
-                db,
-                project.api_key_authz(),
-                config.rbac.as_ref(),
-            )
-            .await?
-            .unwrap_or_default();
-            let holder_roles = surface
-                .roles
-                .iter()
-                .filter(|(_, permits)| {
-                    permits
-                        .get(&name)
-                        .is_some_and(|whens| whens.iter().any(Option::is_none))
-                })
-                .map(|(role, _)| role.clone())
-                .collect();
-            Some(VisibilityCapability {
-                name,
-                holder_roles,
-                key_bypass: surface.key_bypass || surface.roles.is_empty(),
-            })
+            Some(crate::lifecycle_ops::capability_holders(db, config, project, name).await?)
         }
         None => {
             if lifecycle.visibility != DddDeletedVisibility::IncludeByDefault {

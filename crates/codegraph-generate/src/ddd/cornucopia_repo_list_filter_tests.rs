@@ -103,6 +103,7 @@ fn tree(
         is_auditable,
         soft_delete_override: None,
         deleted_visible_by_default: false,
+        lifecycle_ops: Default::default(),
         clearable_fields: Default::default(),
         append_only: false,
         filter_fields,

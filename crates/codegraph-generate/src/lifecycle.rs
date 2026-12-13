@@ -165,6 +165,66 @@ impl SoftDeleteMarker {
         )
     }
 
+    /// Whether restoring a row names its target state: a Status marker's
+    /// field has no single "live" value (issue #1049 slice B).
+    #[must_use]
+    pub fn restore_takes_state(&self) -> bool {
+        self.kind == DddMarkerKind::Status
+    }
+
+    /// The enum literal meaning "deleted" (Status markers only).
+    #[must_use]
+    pub fn deleted_literal(&self) -> Option<&str> {
+        (self.kind == DddMarkerKind::Status).then(|| self.status_value())
+    }
+
+    /// The Rust boolean "this loaded row is soft-deleted" over `{var}.{col}`,
+    /// given the column's Rust type (the synthetic band column is optional).
+    #[must_use]
+    pub fn seaorm_is_deleted(&self, var: &str, rust_type: &str) -> String {
+        let optional = self.synthetic || rust_type.trim_start().starts_with("Option<");
+        let field = format!("{var}.{}", self.column);
+        match (self.kind, optional) {
+            (DddMarkerKind::Timestamp, true) => format!("{field}.is_some()"),
+            (DddMarkerKind::Timestamp, false) => "true".to_string(),
+            (DddMarkerKind::Boolean, true) => format!("{field} == Some(true)"),
+            (DddMarkerKind::Boolean, false) => field,
+            (DddMarkerKind::Status, true) => {
+                format!("{field}.as_deref() == Some({:?})", self.status_value())
+            }
+            (DddMarkerKind::Status, false) => format!("{field} == {:?}", self.status_value()),
+        }
+    }
+
+    /// The SeaORM ActiveModel assignment that restores a row: the marker
+    /// cleared, or (Status) set to the `state` variable.
+    #[must_use]
+    pub fn seaorm_restore(&self, rust_type: &str, state_var: &str) -> String {
+        let optional = self.synthetic || rust_type.trim_start().starts_with("Option<");
+        let value = match self.kind {
+            DddMarkerKind::Timestamp => "None".to_string(),
+            DddMarkerKind::Boolean if optional => "Some(false)".to_string(),
+            DddMarkerKind::Boolean => "false".to_string(),
+            DddMarkerKind::Status if optional => format!("Some({state_var})"),
+            DddMarkerKind::Status => state_var.to_string(),
+        };
+        format!(
+            "active.{} = sea_orm::ActiveValue::Set({value});",
+            self.column
+        )
+    }
+
+    /// The SQL assignment that restores a row: `col = NULL`, `col = FALSE`
+    /// or (Status) `col = :state`.
+    #[must_use]
+    pub fn sql_restore(&self, col: &str, state_param: &str) -> String {
+        match self.kind {
+            DddMarkerKind::Timestamp => format!("{col} = NULL"),
+            DddMarkerKind::Boolean => format!("{col} = FALSE"),
+            DddMarkerKind::Status => format!("{col} = {state_param}"),
+        }
+    }
+
     fn status_value(&self) -> &str {
         self.value.as_deref().unwrap_or_default()
     }
@@ -467,6 +527,33 @@ mod tests {
         assert_eq!(
             date.sql_mark("removed_at", "Option<chrono::NaiveDateTime>"),
             "removed_at = NOW()"
+        ); // Restore (slice B): the deleted test and the clearing write.
+        assert_eq!(
+            date.seaorm_is_deleted("model", "Option<chrono::NaiveDate>"),
+            "model.removed_on.is_some()"
+        );
+        assert_eq!(
+            date.seaorm_restore("Option<chrono::NaiveDate>", "state"),
+            "active.removed_on = sea_orm::ActiveValue::Set(None);"
+        );
+        assert_eq!(flag.seaorm_is_deleted("model", "bool"), "model.is_archived");
+        assert_eq!(
+            flag.sql_restore("is_archived", ":state"),
+            "is_archived = FALSE"
+        );
+        assert!(status.restore_takes_state());
+        assert_eq!(status.deleted_literal(), Some("Archived"));
+        assert_eq!(
+            status.seaorm_is_deleted("model", "String"),
+            "model.state == \"Archived\""
+        );
+        assert_eq!(
+            status.seaorm_restore("String", "state"),
+            "active.state = sea_orm::ActiveValue::Set(state);"
+        );
+        assert_eq!(
+            status.sql_restore("\"state\"", ":state"),
+            "\"state\" = :state"
         );
     }
 }

@@ -44,7 +44,11 @@ use utoipa::OpenApi;
         crate::api::{{ domain.name }}::{{ op.module }}_handler::{{ op.fn_name }},
 {%- endfor %}{%- for entity in domain.entities %}{% if entity.has_machine %}
         crate::api::{{ domain.name }}::{{ entity.module_name }}_machine::get_machine,
-{% endif %}{% endfor %}
+{% endif %}{% endfor %}{%- for entity in domain.entities %}{% if entity.role != "child" %}{% if entity.lifecycle_ops.restore %}
+        crate::api::{{ domain.name }}::{{ entity.module_name }}_handler::restore,
+{%- endif %}{% if entity.lifecycle_ops.purge %}
+        crate::api::{{ domain.name }}::{{ entity.module_name }}_handler::purge,
+{%- endif %}{% endif %}{% endfor %}
 {% endfor %}
 {% if cases | length > 0 %}        // The case API (issue #874).
         crate::cases::routes::start_case,

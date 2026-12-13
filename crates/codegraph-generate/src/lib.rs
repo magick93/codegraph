@@ -11,6 +11,7 @@ pub mod filter_fields;
 pub mod forms;
 pub mod ifml;
 pub mod lifecycle;
+pub mod lifecycle_ops;
 pub mod lineage;
 pub mod manifest;
 pub mod media;

@@ -106,6 +106,9 @@ pub struct RouterEntity {
     /// handler to point at. Monolith-only (the media route tree's #703
     /// posture — workers compile no root `src/` tree); false elsewhere.
     pub has_machine: bool,
+    /// Restore/purge (issue #1049 slice B); the routes mount on non-nested
+    /// entities only.
+    pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
     pub has_approval_status: bool,
     pub has_embeddings: bool,
     /// Whether this entity has full-text search enabled.
@@ -418,6 +421,8 @@ impl DomainGenerator for RouterGenerator {
                     has_list: operations.contains(&"list".to_string()),
                     has_workflow,
                     has_machine,
+                    lifecycle_ops: crate::lifecycle_ops::lifecycle_ops(db, config, domain, title)
+                        .await?,
                     has_approval_status,
                     has_embeddings,
                     has_fts,
@@ -860,6 +865,8 @@ pub async fn build_router_context(
                 has_list: operations.contains(&"list".to_string()),
                 has_workflow,
                 has_machine,
+                lifecycle_ops: crate::lifecycle_ops::lifecycle_ops(db, config, domain, title)
+                    .await?,
                 has_approval_status,
                 has_embeddings,
                 has_fts,
@@ -1304,6 +1311,7 @@ mod tests {
                 has_list: true,
                 has_workflow: false,
                 has_machine: false,
+                lifecycle_ops: Default::default(),
                 has_approval_status: false,
                 has_embeddings: false,
                 has_fts: true,

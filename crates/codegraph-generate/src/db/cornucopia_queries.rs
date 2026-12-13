@@ -9,6 +9,7 @@ use crate::persistence::build_persistence_entity;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
+use super::cornucopia_lifecycle_ops::write_lifecycle_ops_queries;
 use crate::ddd::repository_emitter::{
     ChildTableInfo, EntityTree, JunctionTableInfo, RepositoryImplEmitter, TreeColumn,
     include_soft_delete_marker,
@@ -310,6 +311,7 @@ fn render_entity_sql(
         soft_delete_col,
         &marker_rust_type,
     );
+    write_lifecycle_ops_queries(&mut sql, &table, &entity_name, tree);
 
     // ── child tables (VO tables) ───────────────────────────────────────
     for child in &tree.child_tables {

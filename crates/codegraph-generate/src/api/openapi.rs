@@ -111,6 +111,9 @@ pub struct OpenApiEntity {
     /// in this document. Resolved through the router's own helper, so the
     /// documented paths and the mounted ones cannot drift.
     pub has_machine: bool,
+    /// Restore/purge (issue #1049 slice B), registered on non-nested
+    /// entities (the router's rule).
+    pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
     /// `upload_mode = "presigned"` ⇒ the media module exposes `presign`;
     /// otherwise (`through-app`) it exposes the multipart `upload`. Both
     /// always expose `display`/`remove`. Resolved through
@@ -382,6 +385,13 @@ impl GlobalGenerator for OpenApiGenerator {
                             )
                             .await
                             .is_some(),
+                        lifecycle_ops: crate::lifecycle_ops::lifecycle_ops(
+                            db,
+                            config,
+                            domain_name,
+                            title,
+                        )
+                        .await?,
                         media_mode_presigned,
                     });
                 }
@@ -437,6 +447,13 @@ impl GlobalGenerator for OpenApiGenerator {
                         )
                         .await
                         .is_some(),
+                    lifecycle_ops: crate::lifecycle_ops::lifecycle_ops(
+                        db,
+                        config,
+                        domain_name,
+                        title,
+                    )
+                    .await?,
                     media_mode_presigned,
                 });
             }

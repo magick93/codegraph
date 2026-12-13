@@ -1371,6 +1371,24 @@ async fn ddd_lifecycle_repository_plane_compiles() {
         "the boolean marker leaves the create DTO:\n{create}"
     );
 
+    // Slice B: restore/purge exist where a scoped capability names the
+    // class (`RestoreOrder` / `PurgeOrder` / `RestoreInvoice` in the inline
+    // policy) — trait and impl together, so the scratch crate proves the
+    // impl satisfies the trait.
+    assert!(order.contains("async fn restore("), "{order}");
+    assert!(order.contains("async fn purge("), "{order}");
+    assert!(
+        order.contains("active.deleted_at = sea_orm::ActiveValue::Set(None);"),
+        "{order}"
+    );
+    assert!(invoice.contains("        state: String,"), "{invoice}");
+    assert!(
+        invoice.contains("active.status = sea_orm::ActiveValue::Set(state);"),
+        "{invoice}"
+    );
+    assert!(!invoice.contains("async fn purge("), "{invoice}");
+    assert!(!note.contains("async fn restore("), "{note}");
+
     let ws = tree_root("ddd-lifecycle").join("ws");
     assemble_workspace(&app_dir, &domain_types_dir, &ws);
     cargo_check(&ws);

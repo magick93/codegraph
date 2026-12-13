@@ -1,6 +1,7 @@
 pub mod basejump_setup;
 pub mod codelist;
 pub mod cornucopia_config;
+pub mod cornucopia_lifecycle_ops;
 pub(crate) mod cornucopia_list_filters;
 pub mod cornucopia_queries;
 pub mod ddl;

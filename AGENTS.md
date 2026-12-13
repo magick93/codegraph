@@ -9337,6 +9337,35 @@ refusal (`unlowered_lifecycles`) is gone.
   permits hold it unconditionally (`PolicySurface`), with API keys per
   `api_key_mode`. No such capability ⇒ the #792 manager role gate plus a
   `warning: lifecycle: …` line.
+- **Restore + purge** (slice B, `lifecycle_ops.rs` — the ONE derivation):
+  a `scope Restore` / `scope Purge` capability whose class resolves to a
+  soft-deleting entity exposes `restore` (clear the marker; a Status marker
+  takes the target state, refused 422 when missing or the deleted literal)
+  and `purge` (hard-delete a soft-deleted row; child tables cascade by FK).
+  Both refuse an unknown row (404) and a live one (409). Planes: the
+  repository trait (`RepositoryContext.lifecycle_ops`/`restore_state`), the
+  SeaORM impl (`repository_emitter/lifecycle_ops.rs`: `find_by_id`, then
+  `SoftDeleteMarker::seaorm_is_deleted`, then `seaorm_restore` or
+  `delete_by_id`), cornucopia (`db/cornucopia_lifecycle_ops.rs`: a
+  `lifecycle_state_{e}` probe returning `deleted`, then `restore_{e}` /
+  `purge_{e}` limited to deleted rows; adapter
+  `ddd/cornucopia_repo_lifecycle_ops.rs`), the command plane
+  (`ddd/command_lifecycle.tera`, one transaction under the session bundle;
+  `lifecycle_op_error` maps the two refusals), the handlers
+  (`api/handler/lifecycle_ops.rs`, pre-rendered: `POST …/{id}/restore`,
+  `DELETE …/{id}/purge`, 204, each gated on the capability through
+  `lifecycle_ops::capability_holders` — the holder roles plus the API-key
+  bypass per `api_key_mode`, the same resolver as the CollectionVisibility
+  gate), the router and both OpenAPI documents. Non-nested entities only: a
+  nested child's lifecycle operations are not mounted (a warning names
+  it).
+- **hurl**: under a non-default visibility every item and list read in the
+  entity contract states `include_deleted=false`
+  (`hurl_contract/lifecycle.rs::read_query`). After the contract's DELETE:
+  restore 204, read-back 200, restore again 409; purge on a live row 409,
+  re-delete, purge 204, purge again 404. A Status restore posts the create
+  body's value of the marker field. When the contract's key cannot hold
+  the capability (agent mode without an agent grant) the leg pins 403.
 - **Named refusals** (no plane silently tests a column the table lacks): a
   media field on an entity with a modeled marker (`media/plan.rs`,
   `Error::Config`); a case-observed aggregate with a modeled marker
@@ -9348,10 +9377,20 @@ refusal (`unlowered_lifecycles`) is gone.
 - **Gates**: `cargo test -p codegraph --test ddd_lifecycle_tests` (DDL,
   both providers' SQL, the Status guard, the visibility handlers, the media
   refusal) + `repository_compile_tests :: ddd_lifecycle_repository_plane_compiles`
-  (#551) + the `lifecycle::tests` KATs + `ddd_ingest_tests` + the Grafeo
-  deep round-trip (both new fields) + `artifact_kit_tests`. Every
-  lifecycle-free tree stays byte-identical (CRUD goldens, handler matrix,
-  the canaries).
+  (#551; restore/purge included) + `service_ops_compile_gate --
+  --ignored generated_app_with_ddd_lifecycle_compiles` (the whole SeaORM
+  app: command, handlers, routes) + the `lifecycle::tests` and
+  `lifecycle_ops` KATs + `ddd_ingest_tests` + the Grafeo deep round-trip
+  (both new fields) + `artifact_kit_tests`. Every lifecycle-free tree stays
+  byte-identical (CRUD goldens, handler matrix, the canaries, the review
+  fixture). The fixture's policy is an inline `actors` block in
+  `shop.mox`.
+- **Known gaps**: the cornucopia restore/purge adapter is string-pinned,
+  not compiled (the cornucopia compile gate's fixture carries no
+  lifecycle); `?include=` contract legs of an `ExplicitOnly` entity do not
+  state the parameter yet. Building the generated app offline needs
+  `SWAGGER_UI_DOWNLOAD_URL` pointing at a local swagger-ui zip
+  (`utoipa-swagger-ui` downloads one from GitHub).
 
 ### Cornucopia CRUD soft-delete parity (issue #788)
 

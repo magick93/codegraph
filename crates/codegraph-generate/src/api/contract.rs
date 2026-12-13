@@ -383,6 +383,7 @@ mod tests {
             has_list: true,
             has_workflow: false,
             has_machine: false,
+            lifecycle_ops: Default::default(),
             has_approval_status: false,
             has_embeddings: false,
             has_fts: false,

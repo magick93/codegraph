@@ -518,6 +518,9 @@ impl RepositoryImplEmitter {
         // Append-only lineage (issue #284) — nothing renders unless the
         // entity is append-only and creatable.
         self.emit_lineage_fns(&tree, &mut code);
+        // Restore/purge (issue #1049 slice B) — nothing renders unless a
+        // scoped capability names the soft-deleting class.
+        self.emit_lifecycle_ops_fns(&tree, &mut code);
         self.emit_footer(&mut code);
 
         if !include_paths.is_empty() {
@@ -930,6 +933,30 @@ impl RepositoryImplEmitter {
         let soft_delete_override = lifecycle.soft_delete.clone().filter(|m| !m.is_synthetic());
         let deleted_visible_by_default =
             lifecycle.visibility == codegraph_core::types::DddDeletedVisibility::IncludeByDefault;
+        // Issue #1049 slice B: restore/purge exist when a scoped capability
+        // names the class (the `lifecycle_ops` rule, inlined over the
+        // lifecycle already decided here).
+        let lifecycle_ops = if lifecycle.soft_delete.is_some() {
+            use codegraph_core::types::CapabilityScope;
+            crate::lifecycle_ops::LifecycleOps {
+                restore: crate::lifecycle_ops::scoped_capability(
+                    db,
+                    config,
+                    schema_title,
+                    CapabilityScope::Restore,
+                )
+                .await?,
+                purge: crate::lifecycle_ops::scoped_capability(
+                    db,
+                    config,
+                    schema_title,
+                    CapabilityScope::Purge,
+                )
+                .await?,
+            }
+        } else {
+            crate::lifecycle_ops::LifecycleOps::default()
+        };
 
         // Workflow-managed fields are excluded from create/update DTOs but
         // included in response DTOs. Mark them so the repository can include
@@ -1255,6 +1282,7 @@ impl RepositoryImplEmitter {
             is_auditable,
             soft_delete_override,
             deleted_visible_by_default,
+            lifecycle_ops,
             clearable_fields,
         })
     }

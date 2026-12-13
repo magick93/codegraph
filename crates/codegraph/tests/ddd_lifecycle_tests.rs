@@ -15,6 +15,7 @@
 //! literal, and the read handlers follow the declared visibility and gate.
 //! The repository plane is COMPILED by
 //! `repository_compile_tests::ddd_lifecycle_repository_plane_compiles`.
+//! The actor policy rides the model as an inline `actors` block.
 //! Node- and DB-free.
 
 use std::fs;
@@ -49,7 +50,6 @@ async fn generate(cornucopia: bool) -> (tempfile::TempDir, PathBuf) {
     let dir = fixture();
     let mox = vec![dir.join("shop.mox")];
     let ddd = vec![dir.join("shop.ddd")];
-    let actors = vec![dir.join("shop.actor")];
     let output = root.path().join("out");
     let profiles = root.path().join("profiles.toml");
     if cornucopia {
@@ -61,7 +61,6 @@ async fn generate(cornucopia: bool) -> (tempfile::TempDir, PathBuf) {
         sources: codegraph::driver::SourceArgs {
             mox_files: &mox,
             ddd_files: &ddd,
-            actor_files: &actors,
             ..Default::default()
         },
         generation: codegraph::driver::GenerationArgs::default(),
@@ -298,5 +297,135 @@ async fn a_media_field_on_a_modeled_marker_entity_is_refused() {
     assert!(
         message.contains("marks deleted rows by `deleted_at`"),
         "{message}"
+    );
+}
+
+/// Slice B: a `scope Restore` / `scope Purge` capability on the class
+/// exposes `POST …/{id}/restore` and `DELETE …/{id}/purge`, gated in the
+/// handler on the capability, routed, and registered in OpenAPI.
+#[tokio::test]
+async fn scoped_capabilities_expose_capability_gated_restore_and_purge() {
+    let (_root, out) = generate(false).await;
+
+    let order = file(&out, "api/shop/order_handler.rs");
+    assert!(order.contains("pub async fn restore("), "{order}");
+    assert!(order.contains("pub async fn purge("), "{order}");
+    assert!(
+        order.contains("restoring a Order requires the `RestoreOrder` capability"),
+        "{order}"
+    );
+    assert!(
+        order.contains("fn order_purge_allowed(auth_info: &ApiKeyInfo) -> bool"),
+        "{order}"
+    );
+    // Bypass mode (the default): API keys pass; the Clerk role holds it.
+    assert!(order.contains("AuthMode::ApiKey"), "{order}");
+
+    // Status marker: the restore reads its target state and refuses the
+    // deleted literal; there is no purge capability on Invoice.
+    let invoice = file(&out, "api/shop/invoice_handler.rs");
+    assert!(
+        invoice.contains("Json(body): Json<serde_json::Value>"),
+        "{invoice}"
+    );
+    assert!(
+        invoice.contains(r#".filter(|value| *value != "Archived")"#),
+        "{invoice}"
+    );
+    assert!(!invoice.contains("pub async fn purge("), "{invoice}");
+
+    // No scoped capability on Note: no lifecycle operations.
+    let note = file(&out, "api/shop/note_handler.rs");
+    assert!(!note.contains("pub async fn restore("), "{note}");
+
+    let router = file(&out, "api/shop/router.rs");
+    assert!(
+        router.contains(r#"/{order_id}/restore", axum::routing::post(order_handler::restore)"#),
+        "{router}"
+    );
+    assert!(
+        router.contains(r#"/{order_id}/purge", axum::routing::delete(order_handler::purge)"#),
+        "{router}"
+    );
+
+    let openapi = file(&out, "src/api/openapi/shop.rs");
+    assert!(openapi.contains("order_handler::restore,"), "{openapi}");
+    assert!(openapi.contains("order_handler::purge,"), "{openapi}");
+
+    let command = file(&out, "domain/shop/invoice/command.rs");
+    assert!(
+        command.contains("pub async fn restore(&self, id: Uuid, state: String,"),
+        "{command}"
+    );
+    assert!(
+        command.contains("\"Entity is not deleted\" => ShopError::Conflict,"),
+        "{command}"
+    );
+}
+
+/// Slice B on cornucopia: a `lifecycle_state_{e}` probe tells 404 from 409,
+/// then the restoring UPDATE / purging DELETE, limited to deleted rows.
+#[tokio::test]
+async fn the_cornucopia_restore_and_purge_probe_then_write() {
+    let (_root, out) = generate(true).await;
+    let invoice = file(&out, "queries/shop/invoice.sql");
+    assert!(
+        invoice.contains("--! lifecycle_state_invoice (id) : (deleted)"),
+        "{invoice}"
+    );
+    assert!(
+        invoice.contains("--! restore_invoice (id, state)"),
+        "{invoice}"
+    );
+    assert!(invoice.contains(r#"SET "status" = :state"#), "{invoice}");
+    assert!(!invoice.contains("--! purge_invoice"), "{invoice}");
+    let order = file(&out, "queries/shop/order.sql");
+    assert!(order.contains(r#"SET "deleted_at" = NULL"#), "{order}");
+    assert!(order.contains("--! purge_order (id)"), "{order}");
+
+    let adapter = file(&out, "domain/shop/invoice/cornucopia_repository_impl.rs");
+    assert!(
+        adapter.contains("restore_invoice().bind(tx, &id, &state).await.map_err(db_err)?;"),
+        "{adapter}"
+    );
+    assert!(
+        adapter.contains("Some(false) => return Err(\"Entity is not deleted\".into()),"),
+        "{adapter}"
+    );
+}
+
+/// Slice B in the hurl contract: after the DELETE the row is restored, read
+/// back and refused when live; a purge refuses a live row, removes a deleted
+/// one, then answers 404. A non-default visibility makes every read state
+/// `include_deleted=false`.
+#[tokio::test]
+async fn the_contract_drives_restore_purge_and_explicit_reads() {
+    let (_root, out) = generate(false).await;
+    let order = file(&out, "hurl/20_shop_order.hurl");
+    assert!(
+        order.contains("POST {{base_url}}/api/v1/shop/order/{{order_id}}/restore"),
+        "{order}"
+    );
+    assert!(order.trim_end().ends_with("HTTP 404"), "{order}");
+    assert!(
+        !order.contains("include_deleted=false"),
+        "default visibility:\n{order}"
+    );
+
+    let invoice = file(&out, "hurl/20_shop_invoice.hurl");
+    assert!(invoice.contains("{\"status\": \"Active\"}"), "{invoice}");
+    assert!(
+        invoice.contains("/api/v1/shop/invoice?page=0&page_size=10&include_deleted=false"),
+        "an ExplicitOnly list states the parameter:\n{invoice}"
+    );
+    assert!(
+        !invoice.contains("GET {{base_url}}/api/v1/shop/invoice/{{invoice_id}}\n"),
+        "every item read states it:\n{invoice}"
+    );
+
+    let note = file(&out, "hurl/20_shop_note.hurl");
+    assert!(
+        note.contains("GET {{base_url}}/api/v1/shop/note/{{note_id}}?include_deleted=false"),
+        "an IncludeByDefault read narrows explicitly:\n{note}"
     );
 }

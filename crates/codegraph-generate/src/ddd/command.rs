@@ -60,6 +60,10 @@ pub struct CommandContext {
     /// delete sets it.
     #[serde(default)]
     pub lifecycle_status_guard: Option<String>,
+    /// Restore/purge (issue #1049 slice B).
+    pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
+    /// A Status marker: `restore` takes the target state.
+    pub restore_state: bool,
 }
 
 /// The status-marker guard of a `.ddd` lifecycle (issue #1049): a request
@@ -260,11 +264,19 @@ impl EntityGenerator for CommandGenerator {
                     )
                 });
 
+        let lifecycle =
+            crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title).await?;
         let lifecycle_status_guard = lifecycle_status_guard(
-            &crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title).await?,
+            &lifecycle,
             &format!("{}Error", codegraph_naming::to_pascal_case(&domain)),
             &entity_name,
         );
+        let restore_state = lifecycle
+            .soft_delete
+            .as_ref()
+            .is_some_and(|marker| marker.restore_takes_state());
+        let lifecycle_ops =
+            crate::lifecycle_ops::lifecycle_ops(db, config, &domain, schema_title).await?;
 
         let ctx = CommandContext {
             has_create: operations.contains(&"create".to_string()),
@@ -286,6 +298,8 @@ impl EntityGenerator for CommandGenerator {
             case_start,
             machine_create_guard,
             lifecycle_status_guard,
+            lifecycle_ops,
+            restore_state,
         };
 
         let content = render_template_with_project(tera, "ddd/command.tera", &ctx, project)?;

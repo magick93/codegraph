@@ -33,6 +33,7 @@ pub(super) fn sections_for_facts(
     entity_url: &str,
     module: &str,
     create_body: &str,
+    read_query: &str,
 ) -> Vec<super::ContractSection> {
     let capture = format!("{{{{{module}_deleted_id}}}}");
     match facts {
@@ -84,7 +85,7 @@ HTTP 200
 [Asserts]
 jsonpath \"$.data.id\" == \"{capture}\"
 
-GET {entity_url}/{capture}
+GET {entity_url}/{capture}{read_query}
 Authorization: Bearer {{{{api_key}}}}
 
 HTTP 404"
@@ -112,6 +113,7 @@ pub(super) async fn include_deleted_sections(
     has_create: bool,
     has_read: bool,
     has_delete: bool,
+    read_query: &str,
 ) -> crate::error::Result<Vec<super::ContractSection>> {
     let auditable =
         crate::api::handler::resolve_is_auditable(db, &schema.title, config, domain).await?;
@@ -134,7 +136,13 @@ pub(super) async fn include_deleted_sections(
             ToggleLegFacts::Omitted(missing)
         }
     };
-    Ok(sections_for_facts(&facts, entity_url, module, create_body))
+    Ok(sections_for_facts(
+        &facts,
+        entity_url,
+        module,
+        create_body,
+        read_query,
+    ))
 }
 
 #[cfg(test)]
@@ -164,6 +172,7 @@ mod tests {
             ENTITY_URL,
             MODULE,
             BODY,
+            "",
         ));
 
         let expected = "\
@@ -208,6 +217,7 @@ HTTP 404";
             ENTITY_URL,
             MODULE,
             BODY,
+            "",
         ));
         assert_eq!(
             out,
@@ -221,6 +231,7 @@ HTTP 404";
             ENTITY_URL,
             MODULE,
             BODY,
+            "",
         ));
         assert!(
             out.contains("no `create`, no `delete` operation"),
@@ -232,7 +243,8 @@ HTTP 404";
     /// no leg (and no comment) belongs in its contract.
     #[test]
     fn non_auditable_facts_emit_nothing() {
-        let sections = sections_for_facts(&ToggleLegFacts::NotAuditable, ENTITY_URL, MODULE, BODY);
+        let sections =
+            sections_for_facts(&ToggleLegFacts::NotAuditable, ENTITY_URL, MODULE, BODY, "");
         assert!(sections.is_empty());
     }
 
@@ -299,6 +311,7 @@ HTTP 404";
             true,
             true,
             true,
+            "",
         )
         .await
         .unwrap();
@@ -321,6 +334,7 @@ HTTP 404";
             true,
             true,
             true,
+            "",
         )
         .await
         .unwrap();
@@ -338,6 +352,7 @@ HTTP 404";
             true,
             true,
             false,
+            "",
         )
         .await
         .unwrap();
