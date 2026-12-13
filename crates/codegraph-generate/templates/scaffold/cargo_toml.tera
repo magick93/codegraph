@@ -76,9 +76,9 @@ anyhow = "1"{% endif %}{% if has_cases %}
 # Embedded CMMN case runtime (issue #873, epic #872 C1): the cmmn-rs engine
 # (git-consumable since yestechgroup/cmmn-rs#3) and the synchronous Postgres
 # client its CaseRepository port runs on (each call rides a blocking thread).
-cmmn-core = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "30245e085bfbf21959272fe696d2f7fe7e445846" }
-cmmn-json = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "30245e085bfbf21959272fe696d2f7fe7e445846" }
-cmmn-engine = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "30245e085bfbf21959272fe696d2f7fe7e445846" }
+cmmn-core = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "2e39d015c8666b144a1a12fa1897b5e087388257" }
+cmmn-json = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "2e39d015c8666b144a1a12fa1897b5e087388257" }
+cmmn-engine = { git = "https://github.com/yestechgroup/cmmn-rs", rev = "2e39d015c8666b144a1a12fa1897b5e087388257" }
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
 # Cedar case authorization (issue #877, epic #872 C5): the generated gate
 # evaluates the embedded `src/cases/{actor,case}_policies.cedar` with the real
@@ -87,12 +87,12 @@ postgres = { version = "0.19", features = ["with-chrono-0_4", "with-uuid-1", "wi
 cedar-policy = "~4.15"{% if has_case_decisions %}
 # Case decision tasks (issue #875): the embedded `.dmn` models evaluate
 # through pherolang's DecisionEngine over the dsntk fork it pins.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }{% endif %}{% endif %}{% if has_ddd_decisions and not has_case_decisions %}
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }{% endif %}{% endif %}{% if has_ddd_decisions and not has_case_decisions %}
 # Design decisions (issue #671): the embedded `.dmn` models the service ops
 # invoke evaluate through pherolang's DecisionEngine over the dsntk fork it pins.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }{% endif %}
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }{% endif %}
 garde = { version = "0.23", features = ["derive", "regex"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }

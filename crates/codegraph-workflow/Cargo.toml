@@ -22,7 +22,7 @@ tokio-postgres = { version = "0.7", default-features = false, features = ["with-
 # The machine kernel (issue #816): the ONE transition decision-maker both
 # planes share. Same rev as the workspace pin; default features off keeps
 # the decision path tokio-free (wasm32-safe).
-xstate-core = { workspace = true }
+restingstate-core = { workspace = true }
 
 # The SeaORM-backed workflow engine does not compile to wasm32 (sqlx/mio).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

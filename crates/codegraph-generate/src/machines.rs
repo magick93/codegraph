@@ -10,7 +10,7 @@
 //! - **Mirror** (Commit B): the blobs ride `DddDesignNode` through the
 //!   graph (Mock + Grafeo), `GRAPH_FORMAT_VERSION` 14 → 15.
 //! - **Fail-closed validation** (`machine_kernel_refusals`): a
-//!   structurally broken machine (`xstate_core::validate_machine_json` —
+//!   structurally broken machine (`restingstate_core::validate_machine_json` —
 //!   the restingstate fail-closed boundary) or a machine state outside
 //!   its bound codelist enum (the enum correspondence is OURS — the
 //!   artifact validates machine-internal structure only) refuses the run
@@ -60,8 +60,8 @@ use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::DddDesignNode;
 use heck::ToLowerCamelCase;
+use restingstate_core::xstate_ir::{ContextSchema, Machine, StateNode, StateType, Transition};
 use serde_json::Value;
-use xstate_core::xstate_ir::{ContextSchema, Machine, StateNode, StateType, Transition};
 
 use crate::ProjectConfig;
 use crate::error::{Error, Result};
@@ -233,9 +233,11 @@ pub fn workflow_config_to_machine(
                         event: to.clone(),
                         target: Some(to.clone()),
                         targets: Vec::new(),
-                        guard: guard_name_for(to).map(|guard_name| xstate_core::xstate_ir::Guard {
-                            name: guard_name,
-                            params: None,
+                        guard: guard_name_for(to).map(|guard_name| {
+                            restingstate_core::xstate_ir::Guard {
+                                name: guard_name,
+                                params: None,
+                            }
                         }),
                         actions: Vec::new(),
                         description: None,
@@ -1122,7 +1124,7 @@ pub async fn machine_kernel_refusals(
             // (a) The IR must be an xstate-ir `Machine` AND structurally
             // valid — `validate_machine_json` is the fail-closed boundary
             // restingstate ships (`Parse` + `Invalid` arms both named).
-            let typed: std::result::Result<xstate_core::xstate_ir::Machine, _> =
+            let typed: std::result::Result<restingstate_core::xstate_ir::Machine, _> =
                 serde_json::from_value(ir.clone());
             let machine = match typed {
                 Ok(machine) => machine,
@@ -1135,7 +1137,7 @@ pub async fn machine_kernel_refusals(
                 }
             };
             let canonical = canonical_ir_json(&ir);
-            if let Err(e) = xstate_core::validate_machine_json(&canonical) {
+            if let Err(e) = restingstate_core::validate_machine_json(&canonical) {
                 refusals.push(format!(
                     "{where_}: the machine is structurally invalid ({e}) — fix the authored \
                      machine (the TypeScript/XState file, or the inline DSL block) and \
@@ -1487,7 +1489,7 @@ fn registry_module(entries: &[MachineEntry], guard_names: &[String]) -> String {
          //!\n\
          //! Each embed is the CANONICAL xstate-ir `Machine` JSON the compiler\n\
          //! produced (`machineIr` — keys sorted recursively), validated at\n\
-         //! generation time (`xstate_core::validate_machine_json`) and checked\n\
+         //! generation time (`restingstate_core::validate_machine_json`) and checked\n\
          //! against its bound codelist enum. Provenance consts are the\n\
          //! drift-detection seam: the authored source path and the content\n\
          //! SHA-256 over the canonical IR, recomputable from the artifact\n\
@@ -1576,7 +1578,7 @@ fn registry_module(entries: &[MachineEntry], guard_names: &[String]) -> String {
          /// is a defect seam, never an expected path.\n\
          pub fn machine(\n\
          \x20   machine_id: &str,\n\
-         ) -> Option<Result<xstate_core::xstate_ir::Machine, serde_json::Error>> {\n\
+         ) -> Option<Result<restingstate_core::xstate_ir::Machine, serde_json::Error>> {\n\
          \x20   machine_json(machine_id).map(serde_json::from_str)\n\
          }\n\n\
          /// Provenance for `machine_id`: `(authored source path, content\n\
@@ -1601,8 +1603,8 @@ fn registry_module(entries: &[MachineEntry], guard_names: &[String]) -> String {
          /// carries the fail-closed diagnostic.\n\
          pub fn validate_machine(\n\
          \x20   machine_id: &str,\n\
-         ) -> Option<Result<(), xstate_core::ValidateError>> {\n\
-         \x20   machine_json(machine_id).map(xstate_core::validate_machine_json)\n\
+         ) -> Option<Result<(), restingstate_core::ValidateError>> {\n\
+         \x20   machine_json(machine_id).map(restingstate_core::validate_machine_json)\n\
          }\n",
     );
 

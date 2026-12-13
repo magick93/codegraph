@@ -8,7 +8,7 @@
 //! conversions were 64-bit only, the Java evaluator pulled
 //! `reqwest::blocking`, and `uuid` had no wasm randomness source. Upstream
 //! fixed all four: `yestechgroup/dsntk-rs@a7352b9` (a pure-Rust decimal128
-//! backend on wasm32), `yestechgroup/cmmn-rs@30245e0` (the fork, plus
+//! backend on wasm32), `yestechgroup/cmmn-rs@2e39d01` (the fork, plus
 //! `uuid/js` on wasm32) and `yestechgroup/pherolang@ff6dd74` (the same
 //! dsntk rev for `phero-backend-dmn`).
 //!

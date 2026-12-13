@@ -220,7 +220,7 @@ pub struct DddDesignNode {
     /// DSL mirror in [`Self::machine_json`] covers those) and machine-less
     /// designs. Opaque to codegraph-core (no xstate deps here); consumers
     /// that need the structured form deserialize into
-    /// `xstate_core::Machine` (which re-exports `xstate_ir`).
+    /// `restingstate_core::Machine` (which re-exports `xstate_ir`).
     /// Serde-defaulted for read-compat; a warm graph cache persisted
     /// pre-#815 serves none — hence the GRAPH_FORMAT_VERSION 14 → 15
     /// cold-re-ingest.

@@ -763,3 +763,55 @@ async fn include_legs_follow_the_source_and_target_lifecycles() {
         "{invoice}"
     );
 }
+
+/// Issue #1068: pherolang's union integrity reports a lifecycle-scoped
+/// capability (`scope CollectionVisibility | Restore | Purge`) as "granted
+/// but no operation or search carries it" (X0002). Such capabilities are
+/// never carried by a `.ddd` operation by design, so doctor drops the
+/// warning for them. The policy moves to its own `.actor` file here, where
+/// the union check sees it.
+#[test]
+fn doctor_does_not_flag_scoped_capabilities_as_uncarried() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = fixture();
+    let mox = fs::read_to_string(dir.join("shop.mox")).unwrap();
+    let start = mox
+        .find("\nactors Shop {")
+        .expect("the fixture's inline policy");
+    let end = start + mox[start..].find("\n}\n").expect("the policy block's end") + 3;
+    let policy = format!("import \"shop.mox\"\n{}", &mox[start..end]);
+    fs::write(
+        root.path().join("shop.mox"),
+        format!("{}{}", &mox[..start], &mox[end..]),
+    )
+    .unwrap();
+    fs::write(root.path().join("shop.actor"), policy).unwrap();
+    for file in ["shop.ddd", "domains.toml"] {
+        fs::copy(dir.join(file), root.path().join(file)).unwrap();
+    }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_codegraph"))
+        .current_dir(root.path())
+        .args([
+            "doctor",
+            "--config",
+            "domains.toml",
+            "--mox-files",
+            "shop.mox",
+            "--ddd-files",
+            "shop.ddd",
+            "--actor-files",
+            "shop.actor",
+        ])
+        .output()
+        .expect("run codegraph doctor");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains("PASS union integrity"),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("X0002") && !stderr.contains("X0002"),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}

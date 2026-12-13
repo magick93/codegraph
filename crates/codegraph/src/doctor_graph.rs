@@ -980,7 +980,8 @@ action "Unrelated" {
 /// #1068). A lifecycle-scoped capability (`CollectionVisibility`,
 /// `Restore`, `Purge`) is never carried by a `.ddd` operation by design:
 /// codegraph consumes it for the include-deleted gate and the restore/purge
-/// routes. Upstream reports it anyway (a false positive tracked in #1068);
+/// routes. Upstream reports it anyway (a false positive tracked in #1068 and
+/// yestechgroup/pherolang#522);
 /// every other X0002 stands.
 pub(crate) fn drop_scoped_capability_x0002(
     diagnostics: &mut Vec<(String, phero_driver::Diagnostic)>,

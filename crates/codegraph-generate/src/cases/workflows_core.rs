@@ -25,7 +25,7 @@ pub const CASES_CORE_DIR: &str = "workers/cases-core";
 
 /// The cmmn-rs revision the crate pins — the one the in-host app pins
 /// (`templates/scaffold/cargo_toml.tera`; a unit test holds the two equal).
-pub const CMMN_REV: &str = "30245e085bfbf21959272fe696d2f7fe7e445846";
+pub const CMMN_REV: &str = "2e39d015c8666b144a1a12fa1897b5e087388257";
 
 /// The `wasm-bindgen` version the crate pins exactly. The build command's
 /// `wasm-bindgen-cli` must be this version (the CI install pins the same
@@ -34,7 +34,7 @@ pub const WASM_BINDGEN_VERSION: &str = "0.2.130";
 
 /// The pherolang revision the crate's decision evaluator pins — the one the
 /// in-host app pins (a unit test holds the two equal).
-pub const PHERO_REV: &str = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6";
+pub const PHERO_REV: &str = "292acea37c0bb6b01796692040eaf59181c4656e";
 
 /// The rendered case gate the crate embeds.
 #[derive(Debug, Clone)]

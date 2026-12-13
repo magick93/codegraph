@@ -55,4 +55,4 @@ and the gates were green after each one.
   instead of reading it.
 - Restore/purge are not mounted on nested children.
 - pherolang's union-integrity X0002 flags scoped capabilities as uncarried.
-  It is a soft warning in doctor.
+  Doctor filters it for scoped capabilities (#1068) until upstream exempts them.

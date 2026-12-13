@@ -364,7 +364,7 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
 
         // Machine kernel (issue #815) lives in `src/machines/`; the kernel
         // generator writes the module + data files, this declares the
-        // module and gates the xstate-core dep in Cargo.toml. Effective
+        // module and gates the restingstate-core dep in Cargo.toml. Effective
         // presence (issue #818): the artifact IR of a referenced machine
         // or the mirror of an inline one — the lowering is total.
         let has_machines = db

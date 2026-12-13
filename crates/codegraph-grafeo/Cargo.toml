@@ -12,9 +12,9 @@ codegraph-type-contracts = { path = "../codegraph-type-contracts" }
 # 0.6.0 stores WAL durability behind the opt-in `storage` feature (the 0.5.x
 # defaults carried it); without it a persistent open reaches the file only at
 # a checkpoint. See the Dependency policy section in AGENTS.md.
-grafeo = { version = "=0.6.2", features = ["storage"] }
-grafeo-core = "=0.6.2"
-grafeo-common = "=0.6.2"
+grafeo = { version = "=0.6.3", features = ["storage"] }
+grafeo-core = "=0.6.3"
+grafeo-common = "=0.6.3"
 async-trait = "0.1"
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 uuid.workspace = true

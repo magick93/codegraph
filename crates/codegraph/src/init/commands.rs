@@ -1784,7 +1784,6 @@ fn check_union_integrity(
 
     let mut hard = 0usize;
     let mut soft = 0usize;
-    println!("FAIL union integrity — dangling cross-layer wiring:");
     for (_path, diagnostic) in &diagnostics {
         if diagnostic.is_error() {
             hard += 1;
@@ -1792,6 +1791,10 @@ fn check_union_integrity(
             soft += 1;
         }
     }
+    // Warnings alone do not fail the stage (the soft count is what doctor
+    // reports), so the header says WARN rather than FAIL (issue #1068).
+    let verdict = if hard > 0 { "FAIL" } else { "WARN" };
+    println!("{verdict} union integrity — dangling cross-layer wiring:");
     // Group consecutive same-path diagnostics so each file's block renders
     // once against its source (the phero-cli `group_by_path` shape).
     let mut grouped: Vec<(String, Vec<phero_driver::Diagnostic>)> = Vec::new();

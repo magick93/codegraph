@@ -1350,17 +1350,27 @@ mod tests {
             "e.hourly_rate\n",
             "floor((e.effective_from - e.effective_from + 1) / 7.0) AS hourly_rate\n",
         );
-        // Teeth: polyglot alone refuses the authored text.
-        let raw = polyglot_sql::validate_with_schema(
-            statement_body(&plan.source),
-            DialectType::PostgreSQL,
-            &schema(),
-            &SchemaValidationOptions {
-                check_types: true,
-                check_references: true,
-                ..Default::default()
-            },
-        );
+        // Teeth: polyglot alone refuses the authored text. polyglot recurses
+        // per nesting level (0.14.6 overflows the 2 MiB test thread), so the
+        // direct call runs on the checker's own stack size.
+        let body = statement_body(&plan.source).to_string();
+        let raw = std::thread::Builder::new()
+            .stack_size(SQL_CHECK_STACK_BYTES)
+            .spawn(move || {
+                polyglot_sql::validate_with_schema(
+                    &body,
+                    DialectType::PostgreSQL,
+                    &schema(),
+                    &SchemaValidationOptions {
+                        check_types: true,
+                        check_references: true,
+                        ..Default::default()
+                    },
+                )
+            })
+            .expect("spawn the polyglot check thread")
+            .join()
+            .expect("polyglot validation");
         assert!(
             raw.errors
                 .iter()
