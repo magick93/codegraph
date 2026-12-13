@@ -1,6 +1,7 @@
-> **Current pin (2026-12-12).** `phero-*` @ `62545ce` (pherolang#519, the `example`
-> constraint keyword, on top of pherolang#517, whose `.ddd` persistence
-> `lifecycle` block codegraph refuses by name for now). See AGENTS.md
+> **Current pin (2026-12-12).** `phero-*` @ `ac3fb4a` (pherolang#520: optional
+> case-file conditions in CMMN `when`, and `NewTicket.refundCents` in the support
+> example), on top of pherolang#519 (the `example` constraint keyword) and
+> pherolang#517 (the `.ddd` persistence `lifecycle` block, lowered by #1049). See AGENTS.md
 > "Dependency policy".
 
 > **Previous pin (2026-12-09).** `phero-*` @ `74369cc` (pherolang#515: IFML

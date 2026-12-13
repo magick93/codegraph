@@ -45,7 +45,6 @@ fn copy_fixture(root: &Path) {
         root.join("tables/refund-authority.md"),
     )
     .unwrap();
-    case_runtime_support::patch_support_only_for_generation(root);
 }
 
 async fn run(root: &Path, deploy: bool) -> Result<PathBuf, String> {

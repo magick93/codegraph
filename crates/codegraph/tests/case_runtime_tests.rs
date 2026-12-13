@@ -773,23 +773,19 @@ async fn an_unlowerable_mox_op_fails_before_any_tree() {
     );
 }
 
-/// Restore the verbatim `raise(NewTicket)` (the generation copy drops it)
-/// with `new_ticket` as the boundary body; returns the run's outcome.
-async fn generate_with_raise(new_ticket: &str) -> (Fixture, Result<PathBuf, String>) {
+/// Generate the support + lending copy with `NewTicket`'s body replaced by
+/// `new_ticket` (`None` keeps the verbatim boundary); returns the outcome.
+async fn generate_with_raise(new_ticket: Option<&str>) -> (Fixture, Result<PathBuf, String>) {
     let fixture = write_fixture();
     patch_support_for_generation(fixture.root.path());
     let source = std::fs::read_to_string(&fixture.support_ddd).unwrap();
-    let patched = source
-        .replace(
-            "            inject TicketSearch;\n",
-            "            inject TicketSearch;\n            Ticket raise(NewTicket draft) emits TicketRaised;\n",
-        )
-        .replace(
-            "        dto NewTicket {\n            String title;\n            boolean internal;\n        }",
-            new_ticket,
-        );
-    assert!(patched.contains("Ticket raise(NewTicket draft)"));
-    std::fs::write(&fixture.support_ddd, patched).unwrap();
+    assert!(source.contains("Ticket raise(NewTicket draft)"));
+    if let Some(new_ticket) = new_ticket {
+        let at = source.find("        dto NewTicket {").expect("NewTicket");
+        let end = at + source[at..].find("        }").expect("dto end") + "        }".len();
+        let patched = format!("{}{new_ticket}{}", &source[..at], &source[end..]);
+        std::fs::write(&fixture.support_ddd, patched).unwrap();
+    }
     let output = fixture.root.path().join("out");
     let mox_files = vec![fixture.lending_mox.clone(), fixture.support_mox.clone()];
     let ddd_files = vec![fixture.lending_ddd.clone(), fixture.support_ddd.clone()];
@@ -807,16 +803,13 @@ async fn generate_with_raise(new_ticket: &str) -> (Fixture, Result<PathBuf, Stri
     (fixture, result)
 }
 
-/// Issue #913: a create boundary that omits the machine's status field and
-/// the sole `id` business identity maps — the machine starts at its declared
-/// initial state, the identity is generated server-side.
+/// Issue #913 (closed by pherolang#482): the VERBATIM `raise(NewTicket)`
+/// maps — the boundary carries `refundCents`, the machine starts at its
+/// declared initial state and the identity is generated server-side.
 #[tokio::test]
-async fn a_create_boundary_omitting_state_and_identity_sets_them_server_side() {
-    let (_fixture, result) = generate_with_raise(
-        "        dto NewTicket {\n            String title;\n            boolean internal;\n            int refundCents;\n        }",
-    )
-    .await;
-    let output = result.expect("the boundary maps once it carries refundCents");
+async fn the_verbatim_raise_boundary_sets_state_and_identity_server_side() {
+    let (_fixture, result) = generate_with_raise(None).await;
+    let output = result.expect("the verbatim boundary maps");
     let handler = walkdir_files(&output)
         .into_iter()
         .filter(|p| p.extension().is_some_and(|e| e == "rs"))
@@ -835,16 +828,14 @@ async fn a_create_boundary_omitting_state_and_identity_sets_them_server_side() {
     }
 }
 
-/// Issue #913: the VERBATIM `NewTicket` still refuses — `refundCents` has no
-/// server-side value, and the refusal names exactly that field.
+/// Issue #913: a boundary that omits `refundCents` (a required feature with
+/// no server-side value) still refuses pre-tree.
 #[tokio::test]
-async fn the_verbatim_raise_boundary_refuses_only_the_uncovered_refund_cents() {
-    let (_fixture, result) = generate_with_raise(
+async fn a_raise_boundary_omitting_refund_cents_refuses() {
+    let (_fixture, result) = generate_with_raise(Some(
         "        dto NewTicket {\n            String title;\n            boolean internal;\n        }",
-    )
+    ))
     .await;
-    // The validation pass names `refund_cents` alone (stderr); the run fails
-    // pre-tree. The sibling test proves `state`/`ticket_no` no longer refuse.
     let error = result.expect_err("refundCents has no server-side value");
     assert!(error.contains("Validation error"), "{error}");
 }

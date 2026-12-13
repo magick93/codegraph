@@ -424,7 +424,6 @@ async fn generate() -> PathBuf {
         root.join("tables/refund-authority.md"),
     )
     .unwrap();
-    case_runtime_support::patch_support_only_for_generation(root);
     // The JWT personas' BaseJump roles → the policy's actors (issue #922).
     let config = root.join("domains.toml");
     let mut text = fs::read_to_string(&config).unwrap();

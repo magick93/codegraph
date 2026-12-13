@@ -35,7 +35,7 @@ tracing = "0.1"
 pathdiff = "0.2"
 walkdir = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
-sqlglot-rust = "=0.11.4"
+sqlglot-rust = "=0.13.2"
 # `.mox` constraint enforcement (issues #1043, #1044): `validation::pattern`
 # parses and rewrites patterns, `validation::sample` builds and checks
 # fixture values with the same engine garde runs in the generated service.

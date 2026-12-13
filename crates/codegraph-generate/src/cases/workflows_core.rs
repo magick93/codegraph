@@ -34,7 +34,7 @@ pub const WASM_BINDGEN_VERSION: &str = "0.2.130";
 
 /// The pherolang revision the crate's decision evaluator pins — the one the
 /// in-host app pins (a unit test holds the two equal).
-pub const PHERO_REV: &str = "62545ce718069738397ab870220ed6028df09599";
+pub const PHERO_REV: &str = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6";
 
 /// The rendered case gate the crate embeds.
 #[derive(Debug, Clone)]
