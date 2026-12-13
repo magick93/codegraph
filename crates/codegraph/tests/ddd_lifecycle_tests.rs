@@ -177,10 +177,15 @@ async fn the_cornucopia_queries_filter_and_mark_by_the_marker() {
         "{invoice}"
     );
     // No synthetic marker on the invoice's own queries; the reverse-FK
-    // `reminder` include filters the REMINDER's `deleted_at` (issue #784).
+    // `reminder` include filters the REMINDER's `deleted_at` (issue #784),
+    // and the contained `payments` read and Restrict probe test the
+    // PAYMENT's (issues #1059, #1062).
     for query in invoice.split("--! ").skip(1) {
         assert!(
-            query.starts_with("include_reminder") || !query.contains("deleted_at"),
+            query.starts_with("include_reminder")
+                || query.starts_with("list_invoice_payment")
+                || query.starts_with("propagate_invoice")
+                || !query.contains("deleted_at"),
             "{query}"
         );
     }
@@ -440,15 +445,23 @@ async fn the_contract_drives_restore_purge_and_explicit_reads() {
 }
 
 /// Slice C: the lifecycle's propagation runs inside the delete
-/// transaction. `Invoice` (`Restrict`) refuses while it contains lines;
+/// transaction. `Invoice` (`Restrict`) refuses while it contains live
+/// payments (its value-object lines go with it, issue #1062);
 /// `Order` (`SoftCascade`) soft-deletes its contained `Shipment` entities;
 /// the refusal maps to 409 through command and handler.
 #[tokio::test]
 async fn propagation_runs_inside_the_delete_on_both_providers() {
     let (_root, out) = generate(false).await;
     let invoice = file(&out, "domain/shop/invoice/repository_impl.rs");
+    // The (soft) delete refuses over a LIVE contained entity.
     assert!(
-        invoice.contains(r#"SELECT EXISTS (SELECT 1 FROM \"shop\".\"invoice_lines\" WHERE \"invoice_id\" = $1) AS found"#),
+        invoice.contains(r#"SELECT EXISTS (SELECT 1 FROM \"shop\".\"payment\" WHERE \"invoice_id\" = $1 AND \"deleted_at\" IS NULL) AS found"#),
+        "{invoice}"
+    );
+    // Value-object rows go with the parent: no refusal over them (issue
+    // #1062).
+    assert!(
+        !invoice.contains(r#"FROM \"shop\".\"invoice_lines\" WHERE"#),
         "{invoice}"
     );
     assert!(

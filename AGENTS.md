@@ -9366,19 +9366,22 @@ refusal (`unlowered_lifecycles`) is gone.
   refers-wins contained ENTITIES (`ChildTableInfo.is_back_ref`) — lowered
   to steps the repository runs inside the delete transaction before the
   parent row moves, on both providers, with no DDL change. `Restrict`
-  refuses while a (live, for a soft delete) contained record exists
+  refuses while a (live, for a soft delete) contained ENTITY exists
   ("Entity has contained records" → Conflict, 409, through
   `CommandContext.contained_refusal` and the handler's delete arm);
   `Cascade` soft-deletes contained entities that soft-delete and deletes
   the rest (value rows stay with the soft-deleted parent; a hard delete
   keeps the FK cascade); `SoftCascade` marks every contained entity;
   `Ignore` detaches contained entities on a hard delete/purge. Value rows
-  act only under `Restrict`; media references are skipped. SeaORM runs the
+  never take a step: they are part of the aggregate and go with the
+  parent under every propagation, `Restrict` included (issue #1062 — the
+  upstream wording "contained records" read as contained entities); media
+  references are skipped. SeaORM runs the
   steps as raw statements (`repository_emitter/lifecycle_ops.rs::
   emit_propagation_steps`); cornucopia gets `propagate_{e}_{soft|hard}_{n}`
   queries (a `Restrict` step returns `found`). Upstream's default is
   `Restrict`, so a lifecycle block without `propagation` refuses deleting
-  a record that still contains rows.
+  a record that still contains live entities.
 - **Contained entities soft-delete**: a declared soft `deletion` is never
   INFERRED append-only from an empty operation set (upstream lets only
   roots declare a repository, so a contained entity has none and is

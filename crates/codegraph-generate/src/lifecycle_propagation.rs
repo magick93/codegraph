@@ -11,15 +11,17 @@
 //!
 //! | propagation | soft delete of the parent | hard delete / purge of the parent |
 //! |---|---|---|
-//! | `Restrict` | refuse (409) while a live child exists | refuse while any child exists |
+//! | `Restrict` | refuse (409) while a live contained entity exists | refuse while any contained entity exists |
 //! | `Cascade` | soft-delete children that soft-delete, delete the rest; value rows stay with the parent | the FK cascade (unchanged) |
 //! | `SoftCascade` | soft-delete every contained entity (one that cannot is a named refusal) | refused upstream (E0432) |
 //! | `Ignore` | nothing | contained entities are detached (`fk = NULL`) |
 //!
 //! Value-object rows have no lifecycle of their own: under a soft delete
 //! they stay with (and are hidden with) the parent; under a hard delete
-//! they go with it by FK. Only `Restrict` acts on them. Media references
-//! are owned by the media plane and are skipped.
+//! they go with it by FK. No propagation acts on them — `Restrict` refuses
+//! only over contained ENTITIES (issue #1062: a value object is part of the
+//! aggregate, not a record it contains). Media references are owned by the
+//! media plane and are skipped.
 
 use codegraph_config::DomainConfig;
 use codegraph_core::traits::GraphQuerier;
@@ -108,13 +110,10 @@ pub async fn propagation_plan(
             fk: child.parent_fk_column.clone(),
             action,
         };
+        // Value-object rows are part of the aggregate, not contained
+        // records with a lifecycle of their own: they go with the parent
+        // under every propagation, `Restrict` included (issue #1062).
         if !child.is_back_ref {
-            if lifecycle.propagation == DddDeletionPropagation::Restrict {
-                plan.soft
-                    .push(step(ContainedAction::RefuseIfAny { live: None }));
-                plan.hard
-                    .push(step(ContainedAction::RefuseIfAny { live: None }));
-            }
             continue;
         }
         let contained = contained_entity_marker(db, config, domain, child).await?;
