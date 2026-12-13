@@ -469,6 +469,13 @@ pub struct ChildTableInfo {
     /// the DTO's `BTreeSet`; a distinct kind (`set` / unique list) dedupes on
     /// write. `List` for every scalar and every list — byte-identical.
     pub collection: codegraph_core::types::CollectionKind,
+    /// The live predicate of a back-ref child whose entity soft-deletes
+    /// (issue #1059), e.g. `"cancelled_on" IS NULL`: every read of the
+    /// contained rows ANDs it in, so a soft-deleted contained entity never
+    /// hydrates into its root. `None` for value-object rows (they have no
+    /// lifecycle of their own) and for contained entities that hard-delete
+    /// — byte-identical.
+    pub live_filter: Option<String>,
 }
 
 impl ChildTableInfo {

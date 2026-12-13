@@ -483,6 +483,47 @@ async fn propagation_runs_inside_the_delete_on_both_providers() {
     );
 }
 
+/// A soft-deleted contained entity never hydrates into its root
+/// (issue #1059): every read of the back-ref rows ANDs the CHILD's live
+/// predicate, on both providers and in the batched read. Value-object rows
+/// carry no lifecycle of their own and stay unfiltered.
+#[tokio::test]
+async fn a_roots_read_skips_soft_deleted_contained_entities() {
+    let (_root, out) = generate(false).await;
+    let order = file(&out, "domain/shop/order/repository_impl.rs");
+    assert!(
+        order.contains(
+            r#"FROM shop.shipment WHERE order_id = $1 AND \"cancelled_on\" IS NULL ORDER BY id"#
+        ),
+        "{order}"
+    );
+    assert!(
+        !order.contains("WHERE order_id = $1 ORDER BY id"),
+        "an unfiltered back-ref read survived: {order}"
+    );
+    let invoice = file(&out, "domain/shop/invoice/repository_impl.rs");
+    assert!(
+        !invoice.contains("IS NULL ORDER BY created_at"),
+        "value-object rows have no lifecycle: {invoice}"
+    );
+
+    let (_croot, cout) = generate(true).await;
+    let sql = file(&cout, "queries/shop/order.sql");
+    assert!(
+        sql.contains(r#"WHERE "order_id" = :order_id AND "cancelled_on" IS NULL;"#),
+        "{sql}"
+    );
+    assert!(
+        sql.contains(r#"WHERE "order_id" = ANY(:parent_ids::uuid[]) AND "cancelled_on" IS NULL;"#),
+        "{sql}"
+    );
+    // The update's replace DELETE is not a read: it stays unfiltered.
+    assert!(
+        sql.contains("DELETE FROM \"shop\".\"shipment\"\nWHERE \"order_id\" = :order_id;"),
+        "{sql}"
+    );
+}
+
 /// `propagation SoftCascade` over a contained entity that deletes hard
 /// is refused by name before any tree is written.
 #[tokio::test]

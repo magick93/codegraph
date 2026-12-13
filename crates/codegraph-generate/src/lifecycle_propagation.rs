@@ -160,8 +160,10 @@ fn mark(marker: &crate::lifecycle::SoftDeleteMarker) -> ContainedAction {
 }
 
 /// The soft-delete marker of a contained entity (its table is a generated
-/// entity table of the domain), `None` when it hard-deletes.
-async fn contained_entity_marker(
+/// entity table of the domain), `None` when it hard-deletes. The one
+/// lookup behind the propagation steps and the root's child reads
+/// (issue #1059), so the two cannot disagree about the marker.
+pub(crate) async fn contained_entity_marker(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     domain: &str,

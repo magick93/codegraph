@@ -33,6 +33,7 @@ fn child(field: &str, table: &str, fk: &str, grandchildren: Vec<ChildTableInfo>)
         columns: vec![note_column()],
         child_tables: grandchildren,
         is_back_ref: false,
+        live_filter: None,
         is_media: false,
         collection: Default::default(),
     }
