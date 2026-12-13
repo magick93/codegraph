@@ -9422,9 +9422,14 @@ refusal (`unlowered_lifecycles`) is gone.
   `Error::Config`); a case-observed aggregate with a modeled marker
   (`cases::events::refuse_modeled_markers`, a `case_events` refusal). Both
   read only the synthetic `deleted_at` today.
-- **Upstream gap**: pherolang's union integrity check (X0002) reports a
-  `scope`d capability as "granted but no operation carries it"; doctor
-  shows it as a soft warning.
+- **Scoped capabilities and X0002 (issue #1068)**: pherolang's union
+  integrity check still reports a `scope`d capability as "granted but no
+  operation or search carries it" (X0002, a warning) at 292acea. Doctor
+  drops that warning for scoped capabilities
+  (`init/commands.rs::drop_scoped_capability_coverage`), and a union block
+  holding only warnings now prints `WARN`, not `FAIL`. Remove the filter
+  once upstream exempts scoped capabilities. Gate:
+  `ddd_lifecycle_tests::doctor_does_not_flag_scoped_capabilities_as_uncarried`.
 - **Cornucopia compile pin**: `cornucopia_lifecycle_compile_tests --
   --ignored` (ops `runtime` shard, `just ops-cornucopia-lifecycle`)
   generates the fixture with `workers-cornucopia`, migrates a scratch

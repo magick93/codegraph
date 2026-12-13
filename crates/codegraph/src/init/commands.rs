@@ -1700,6 +1700,40 @@ fn check_ifml_files(ifml_files: &[PathBuf]) -> (usize, usize) {
     (hard, soft)
 }
 
+/// Drop pherolang's capability-coverage warning (`X0002`, "capability 'X'
+/// is granted but no operation or search carries it") for capabilities that
+/// declare a lifecycle `scope` (issue #1068). A `CollectionVisibility`,
+/// `Restore` or `Purge` capability is never carried by a `.ddd` operation by
+/// design: codegraph consumes it for the include-deleted gate and the
+/// restore/purge routes (#1049). Upstream pherolang still reports it; the
+/// filter goes once its integrity check exempts scoped capabilities.
+fn drop_scoped_capability_coverage(
+    diagnostics: Vec<(String, phero_driver::Diagnostic)>,
+    actors: &[(String, phero_ir::ActorModel)],
+) -> Vec<(String, phero_driver::Diagnostic)> {
+    let scoped: Vec<String> = actors
+        .iter()
+        .flat_map(|(_, model)| &model.blocks)
+        .flat_map(|block| &block.capabilities)
+        .filter(|capability| capability.scope.is_some())
+        .map(|capability| {
+            format!(
+                "capability '{}' is granted but no operation or search carries it",
+                capability.name
+            )
+        })
+        .collect();
+    if scoped.is_empty() {
+        return diagnostics;
+    }
+    diagnostics
+        .into_iter()
+        .filter(|(_, diagnostic)| {
+            diagnostic.is_error() || !scoped.iter().any(|text| diagnostic.message.contains(text))
+        })
+        .collect()
+}
+
 /// The union integrity pass (pherolang #114) over the gathered artifacts:
 /// the cross-layer lifecycle wiring no per-surface compiler can see.
 /// `phero_driver::check_integrity` diagnoses — across the whole provided
@@ -1768,6 +1802,7 @@ fn check_union_integrity(
         .collect();
     let diagnostics =
         phero_driver::check_integrity(&designs, &actors, &events, &deploys, &flows, &cases);
+    let diagnostics = drop_scoped_capability_coverage(diagnostics, &actors);
     if diagnostics.is_empty() {
         println!(
             "PASS union integrity — {} design(s), {} actor model(s), {} event contract(s), \
@@ -1783,7 +1818,6 @@ fn check_union_integrity(
 
     let mut hard = 0usize;
     let mut soft = 0usize;
-    println!("FAIL union integrity — dangling cross-layer wiring:");
     for (_path, diagnostic) in &diagnostics {
         if diagnostic.is_error() {
             hard += 1;
@@ -1791,6 +1825,10 @@ fn check_union_integrity(
             soft += 1;
         }
     }
+    // Warnings alone do not fail the stage (the soft count is what doctor
+    // reports), so the header says WARN rather than FAIL (issue #1068).
+    let verdict = if hard > 0 { "FAIL" } else { "WARN" };
+    println!("{verdict} union integrity — dangling cross-layer wiring:");
     // Group consecutive same-path diagnostics so each file's block renders
     // once against its source (the phero-cli `group_by_path` shape).
     let mut grouped: Vec<(String, Vec<phero_driver::Diagnostic>)> = Vec::new();
