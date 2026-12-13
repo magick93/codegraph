@@ -456,8 +456,9 @@ async fn propagation_runs_inside_the_delete_on_both_providers() {
         "{invoice}"
     );
     let order = file(&out, "domain/shop/order/repository_impl.rs");
+    // Issue #1066: the contained date marker is stamped like its own delete.
     assert!(
-        order.contains(r#"UPDATE \"shop\".\"shipment\" SET \"cancelled_on\" = NOW() WHERE \"order_id\" = $1 AND \"cancelled_on\" IS NULL"#),
+        order.contains(r#"UPDATE \"shop\".\"shipment\" SET \"cancelled_on\" = CURRENT_DATE WHERE \"order_id\" = $1 AND \"cancelled_on\" IS NULL"#),
         "{order}"
     );
     let command = file(&out, "domain/shop/invoice/command.rs");

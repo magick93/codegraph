@@ -9437,10 +9437,10 @@ refusal (`unlowered_lifecycles`) is gone.
   byte-identical (CRUD goldens, handler matrix, the canaries, the review
   fixture). The fixture's policy is an inline `actors` block in
   `shop.mox`.
-- **Known gaps**: a soft-cascade stamps a contained date marker with
-  `NOW()` (Postgres casts it on assignment); doctor has no graph-free
-  mirror of the `entity_lifecycle` refusal; `?include=` contract legs of an `ExplicitOnly` entity do not
-  state the parameter yet. Building the generated app offline needs
+- **Known gaps**: doctor has no graph-free
+  mirror of the `entity_lifecycle` refusal. A soft-cascade stamps a
+  contained date marker `CURRENT_DATE`, like the entity's own delete
+  (issue #1066). Building the generated app offline needs
   `SWAGGER_UI_DOWNLOAD_URL` pointing at a local swagger-ui zip
   (`utoipa-swagger-ui` downloads one from GitHub).
 

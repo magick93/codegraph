@@ -117,22 +117,23 @@ pub async fn propagation_plan(
             }
             continue;
         }
-        let child_marker = contained_entity_marker(db, config, domain, child).await?;
-        let live = child_marker
+        let contained = contained_entity_marker(db, config, domain, child).await?;
+        let live = contained
             .as_ref()
-            .map(|marker| marker.sql_live(&format!("\"{}\"", marker.column)));
+            .map(|(marker, _)| marker.sql_live(&format!("\"{}\"", marker.column)));
+        let child_marker = contained.as_ref();
         match lifecycle.propagation {
             DddDeletionPropagation::Restrict => {
                 plan.soft.push(step(ContainedAction::RefuseIfAny { live }));
                 plan.hard
                     .push(step(ContainedAction::RefuseIfAny { live: None }));
             }
-            DddDeletionPropagation::Cascade => plan.soft.push(step(match &child_marker {
-                Some(marker) => mark(marker),
+            DddDeletionPropagation::Cascade => plan.soft.push(step(match child_marker {
+                Some((marker, rust_type)) => mark(marker, rust_type),
                 None => ContainedAction::Delete,
             })),
-            DddDeletionPropagation::SoftCascade => match &child_marker {
-                Some(marker) => plan.soft.push(step(mark(marker))),
+            DddDeletionPropagation::SoftCascade => match child_marker {
+                Some((marker, rust_type)) => plan.soft.push(step(mark(marker, rust_type))),
                 None => {
                     return Ok(Err(format!(
                         "lifecycle of `{title}` (domain `{domain}`): `propagation SoftCascade` \
@@ -151,28 +152,46 @@ pub async fn propagation_plan(
     Ok(Ok(plan))
 }
 
-fn mark(marker: &crate::lifecycle::SoftDeleteMarker) -> ContainedAction {
+/// The soft-delete step of a contained entity. `rust_type` is the marker
+/// column's Rust type, so a date marker is stamped `CURRENT_DATE` exactly as
+/// the entity's own delete stamps it (issue #1066).
+fn mark(marker: &crate::lifecycle::SoftDeleteMarker, rust_type: &str) -> ContainedAction {
     let col = format!("\"{}\"", marker.column);
     ContainedAction::Mark {
-        assignment: marker.sql_mark(&col, ""),
+        assignment: marker.sql_mark(&col, rust_type),
         live: marker.sql_live(&col),
     }
 }
 
 /// The soft-delete marker of a contained entity (its table is a generated
-/// entity table of the domain), `None` when it hard-deletes. The one
+/// entity table of the domain) with the marker column's Rust type (empty
+/// for the synthetic band column), `None` when it hard-deletes. The one
 /// lookup behind the propagation steps.
 async fn contained_entity_marker(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     domain: &str,
     child: &ChildTableInfo,
-) -> Result<Option<crate::lifecycle::SoftDeleteMarker>> {
+) -> Result<Option<(crate::lifecycle::SoftDeleteMarker, String)>> {
     for schema in db.list_schemas(Some(domain)).await? {
         if *schema.pg_table_name() == child.sql_table_name {
-            return Ok(EntityLifecycle::resolve(db, config, domain, &schema.title)
+            let Some(marker) = EntityLifecycle::resolve(db, config, domain, &schema.title)
                 .await?
-                .soft_delete);
+                .soft_delete
+            else {
+                return Ok(None);
+            };
+            let rust_type = if marker.synthetic {
+                String::new()
+            } else {
+                db.get_properties(&schema.title)
+                    .await?
+                    .iter()
+                    .find(|p| codegraph_naming::to_snake_case(&p.name) == marker.column)
+                    .map(codegraph_core::types::PropertyNode::rust_field_type)
+                    .unwrap_or_default()
+            };
+            return Ok(Some((marker, rust_type)));
         }
     }
     Ok(None)
