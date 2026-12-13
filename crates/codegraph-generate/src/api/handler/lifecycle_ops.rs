@@ -31,6 +31,64 @@ pub(crate) struct LifecycleHandlerNames<'a> {
     pub role: &'a str,
 }
 
+/// Set the handler context's deleted-row surface (issue #792 and #1049):
+/// the `?include_deleted=` gate (helper + guard block + default) under the
+/// entity's lifecycle visibility, the delete's 409 arm for a
+/// `propagation Restrict` lifecycle, and the restore/purge handlers.
+/// Every field stays empty for a lifecycle-free, non-auditable entity, so
+/// the handler renders byte-identically.
+pub(crate) async fn attach(
+    ctx: &mut super::HandlerContext,
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    project: &ProjectConfig,
+    schema_title: &str,
+) -> Result<()> {
+    // The hierarchy is the domain's `[rbac] roles_hierarchy` (default
+    // basejump) — the same source the DB-level role policies read.
+    let roles_hierarchy = config
+        .rbac
+        .as_ref()
+        .map(|r| r.hierarchy_or_default())
+        .unwrap_or_else(codegraph_config::config::default_roles_hierarchy);
+    let policy =
+        super::include_deleted::deleted_read_policy(db, config, project, &ctx.domain, schema_title)
+            .await?;
+    let gate = super::include_deleted::build_lifecycle_include_deleted_gate(
+        ctx.is_auditable,
+        ctx.has_read,
+        ctx.has_list,
+        ctx.has_fts,
+        &roles_hierarchy,
+        &policy,
+    );
+    ctx.include_deleted_default = policy.default_literal().to_string();
+    ctx.include_deleted_helper_fn = gate.helper_fn;
+    ctx.include_deleted_guard_block = gate.guard_block;
+
+    let lifecycle =
+        crate::lifecycle::EntityLifecycle::resolve(db, config, &ctx.domain, schema_title).await?;
+    ctx.contained_refusal = lifecycle.declared
+        && lifecycle.propagation == codegraph_core::types::DddDeletionPropagation::Restrict;
+    ctx.lifecycle_ops_block = lifecycle_ops_block(
+        db,
+        config,
+        project,
+        schema_title,
+        &LifecycleHandlerNames {
+            domain: &ctx.domain,
+            entity_name: &ctx.entity_name,
+            module_name: &ctx.module_name,
+            path_segment: &ctx.path_segment,
+            param_name: &ctx.param_name,
+            tag: &ctx.tag,
+            role: &ctx.role,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 /// The pre-rendered restore/purge handlers of one entity (empty when it
 /// exposes neither, or is nested under a parent route).
 pub(crate) async fn lifecycle_ops_block(

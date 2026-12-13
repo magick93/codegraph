@@ -843,28 +843,6 @@ impl EntityGenerator for HandlerGenerator {
             .clone()
             .unwrap_or_else(|| guard_blocks.update_ownership_prefix.clone());
 
-        // The `?include_deleted=` role gate (issue #792): the pre-rendered
-        // helper + 403 guard block for auditable entities with a
-        // GET/LIST/SEARCH surface. The hierarchy is the domain's
-        // `[rbac] roles_hierarchy` (default basejump) — the same source the
-        // DB-level role policies read. Empty otherwise: byte-identical.
-        let roles_hierarchy = config
-            .rbac
-            .as_ref()
-            .map(|r| r.hierarchy_or_default())
-            .unwrap_or_else(codegraph_config::config::default_roles_hierarchy);
-        let deleted_read_policy =
-            include_deleted::deleted_read_policy(db, config, project, &domain, schema_title)
-                .await?;
-        let include_deleted_gate = include_deleted::build_lifecycle_include_deleted_gate(
-            is_auditable,
-            operations.contains(&"read".to_string()),
-            operations.contains(&"list".to_string()),
-            has_fts,
-            &roles_hierarchy,
-            &deleted_read_policy,
-        );
-
         // Template decisions resolved in Rust (issue #778 wave 1): the guard
         // presence flags the utoipa 403 docs read, the `?include=`
         // initialiser's deduped field list, and the `Path(…)` parameter
@@ -899,30 +877,7 @@ impl EntityGenerator for HandlerGenerator {
         } else {
             None
         };
-        let contained_refusal = {
-            let lifecycle =
-                crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title)
-                    .await?;
-            lifecycle.declared
-                && lifecycle.propagation == codegraph_core::types::DddDeletionPropagation::Restrict
-        };
-        let lifecycle_ops_block = lifecycle_ops::lifecycle_ops_block(
-            db,
-            config,
-            project,
-            schema_title,
-            &lifecycle_ops::LifecycleHandlerNames {
-                domain: &domain,
-                entity_name: &entity_name,
-                module_name: &module_name,
-                path_segment: &path_segment,
-                param_name: &param_name,
-                tag: &tag,
-                role: &topo.role,
-            },
-        )
-        .await?;
-        let ctx = HandlerContext {
+        let mut ctx = HandlerContext {
             has_create: operations.contains(&"create".to_string()),
             has_producer_events,
             has_read: operations.contains(&"read".to_string()),
@@ -984,11 +939,13 @@ impl EntityGenerator for HandlerGenerator {
             include_doc: include_plan.include_doc,
             handler_imports,
             is_auditable,
-            include_deleted_default: deleted_read_policy.default_literal().to_string(),
-            lifecycle_ops_block,
-            contained_refusal,
-            include_deleted_helper_fn: include_deleted_gate.helper_fn,
-            include_deleted_guard_block: include_deleted_gate.guard_block,
+            // The deleted-row read gate and the lifecycle operations are set
+            // by `lifecycle_ops::attach` below (issues #792 + #1049).
+            include_deleted_default: String::new(),
+            lifecycle_ops_block: String::new(),
+            contained_refusal: false,
+            include_deleted_helper_fn: String::new(),
+            include_deleted_guard_block: String::new(),
             ux_sort_fields,
             update_ownership_prefix,
             update_guard_block: guard_blocks.update_guard_block,
@@ -1006,6 +963,7 @@ impl EntityGenerator for HandlerGenerator {
             media_key_read_block,
             media_cleanup_block,
         };
+        lifecycle_ops::attach(&mut ctx, db, config, project, schema_title).await?;
 
         let content = render_template_with_project(tera, "api/handler.tera", &ctx, project)?;
         Ok(vec![GeneratedFile {
