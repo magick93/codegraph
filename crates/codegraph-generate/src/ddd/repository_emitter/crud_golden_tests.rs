@@ -507,6 +507,7 @@ fn child(field: &str, is_array: bool, columns: Vec<ChildColumn>) -> ChildTableIn
         columns,
         child_tables: Vec::new(),
         is_back_ref: false,
+        live_filter: None,
         is_media: false,
         collection: Default::default(),
     }

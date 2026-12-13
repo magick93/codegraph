@@ -90,6 +90,7 @@ pub(super) async fn include_sections(
     has_read: bool,
     has_list: bool,
     api_version: &str,
+    read_query: &str,
 ) -> Result<Vec<ContractSection>> {
     let entity_cfg = config
         .domains
@@ -106,7 +107,7 @@ pub(super) async fn include_sections(
     .await?;
     let soft_delete_facts =
         soft_delete_leg_facts(db, config, schema, &paths, capture_ref, api_version).await?;
-    Ok(sections_for_paths(
+    Ok(sections_for_paths_with(
         &paths,
         &include_support_for(project),
         item_url_base,
@@ -117,6 +118,7 @@ pub(super) async fn include_sections(
         has_read,
         has_list,
         &soft_delete_facts,
+        read_query,
     ))
 }
 
@@ -158,6 +160,16 @@ async fn soft_delete_leg_facts(
         };
         if !target_tree.is_auditable {
             facts.insert(path.alias.clone(), SoftDeleteLegFacts::OmittedNonAuditable);
+            continue;
+        }
+        // Issue #1060: the include follows the TARGET's visibility — an
+        // `IncludeByDefault` target hydrates its deleted rows, so the
+        // exclusion leg would fail against the app.
+        if target_tree.deleted_visible_by_default {
+            facts.insert(
+                path.alias.clone(),
+                SoftDeleteLegFacts::OmittedVisibleByDefault,
+            );
             continue;
         }
         let ops = crate::api::api_model::resolve_entity_operations(
@@ -260,10 +272,16 @@ pub(super) enum SoftDeleteLegFacts {
     /// Omitted: a non-auditable target hard-deletes on DELETE — the leg
     /// would pass with OR without the #784 filter, proving nothing.
     OmittedNonAuditable,
+    /// Omitted: the target's lifecycle shows deleted rows by default
+    /// (`IncludeByDefault`), so its includes hydrate them (issue #1060).
+    OmittedVisibleByDefault,
 }
 
 /// The pure half: resolved paths + the provider verdict → rendered sections.
 /// Split out so the provability rules are unit-testable without a graph.
+/// [`sections_for_paths_with`] for a source with the default visibility
+/// (the unit KATs' shape).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sections_for_paths(
     paths: &[ResolvedIncludePath],
@@ -276,6 +294,39 @@ pub(super) fn sections_for_paths(
     has_read: bool,
     has_list: bool,
     soft_delete_facts: &std::collections::BTreeMap<String, SoftDeleteLegFacts>,
+) -> Vec<ContractSection> {
+    sections_for_paths_with(
+        paths,
+        support,
+        item_url_base,
+        capture_ref,
+        list_url,
+        create_body,
+        has_create,
+        has_read,
+        has_list,
+        soft_delete_facts,
+        "",
+    )
+}
+
+/// [`sections_for_paths`] with the SOURCE's lifecycle read query (issue
+/// #1060): `?include_deleted=false` under a non-default visibility, which
+/// every GET-by-id leg must state (an `ExplicitOnly` source answers 400
+/// without it). The list URL already carries it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sections_for_paths_with(
+    paths: &[ResolvedIncludePath],
+    support: &IncludeSupport,
+    item_url_base: &str,
+    capture_ref: &str,
+    list_url: &str,
+    create_body: &str,
+    has_create: bool,
+    has_read: bool,
+    has_list: bool,
+    soft_delete_facts: &std::collections::BTreeMap<String, SoftDeleteLegFacts>,
+    read_query: &str,
 ) -> Vec<ContractSection> {
     if paths.is_empty() {
         return Vec::new();
@@ -312,6 +363,7 @@ pub(super) fn sections_for_paths(
             sections.push(section(read_leg(
                 item_url_base,
                 capture_ref,
+                &item_query(read_query, &path.alias),
                 &path.alias,
                 &first.module_name,
             )));
@@ -334,6 +386,7 @@ pub(super) fn sections_for_paths(
                         target_post_url,
                         target_create_body,
                         capture,
+                        &item_query(read_query, &path.alias),
                         &path.alias,
                         &first.module_name,
                     )));
@@ -341,11 +394,24 @@ pub(super) fn sections_for_paths(
                 Some(SoftDeleteLegFacts::OmittedNonAuditable) => {
                     sections.push(section(omitted_soft_delete_non_auditable(path)));
                 }
+                Some(SoftDeleteLegFacts::OmittedVisibleByDefault) => {
+                    sections.push(section(omitted_soft_delete_visible_by_default(path)));
+                }
                 Some(SoftDeleteLegFacts::Omitted) | None => {}
             }
         }
     }
     sections
+}
+
+/// The query string of a GET-by-id include leg: the source's read query
+/// (if any) then `include={alias}`.
+fn item_query(read_query: &str, alias: &str) -> String {
+    if read_query.is_empty() {
+        format!("?include={alias}")
+    } else {
+        format!("{read_query}&include={alias}")
+    }
 }
 
 fn section(body: String) -> ContractSection {
@@ -360,10 +426,10 @@ fn create_body_wires_fk(create_body: &str, fk_column: &str) -> bool {
 }
 
 /// GET-by-id: the include must hydrate the relation on the created row.
-fn read_leg(item_url_base: &str, capture_ref: &str, alias: &str, seg: &str) -> String {
+fn read_leg(item_url_base: &str, capture_ref: &str, query: &str, alias: &str, seg: &str) -> String {
     format!(
         "# ?include={alias} — GET hydrates the relation (issue #781 probe)\n\
-         GET {item_url_base}/{capture_ref}?include={alias}\n\
+         GET {item_url_base}/{capture_ref}{query}\n\
          Authorization: Bearer {{{{api_key}}}}\n\
          \n\
          HTTP 200\n\
@@ -408,6 +474,7 @@ fn soft_delete_leg(
     target_post_url: &str,
     target_create_body: &str,
     capture: &str,
+    query: &str,
     alias: &str,
     seg: &str,
 ) -> String {
@@ -427,7 +494,7 @@ fn soft_delete_leg(
          \n\
          HTTP 204\n\
          \n\
-         GET {item_url_base}/{capture}?include={alias}\n\
+         GET {item_url_base}/{capture}{query}\n\
          Authorization: Bearer {{{{api_key}}}}\n\
          \n\
          HTTP 200\n\
@@ -444,6 +511,17 @@ fn omitted_soft_delete_non_auditable(path: &ResolvedIncludePath) -> String {
         "# ?include={alias} — no soft-delete exclusion leg: the related entity is not\n\
          # auditable, so its DELETE hard-deletes and the leg would prove nothing\n\
          # (the #662 may_refuse rule).",
+        alias = path.alias
+    )
+}
+
+/// A provable array include whose TARGET shows deleted rows by default
+/// (issue #1060): its includes hydrate them, so the exclusion leg would fail.
+fn omitted_soft_delete_visible_by_default(path: &ResolvedIncludePath) -> String {
+    format!(
+        "# ?include={alias} — no soft-delete exclusion leg: the related entity's\n\
+         # lifecycle shows deleted rows by default (IncludeByDefault), so the\n\
+         # include hydrates them (issue #1060).",
         alias = path.alias
     )
 }

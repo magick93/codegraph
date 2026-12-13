@@ -176,7 +176,19 @@ async fn the_cornucopia_queries_filter_and_mark_by_the_marker() {
         invoice.contains(r#"SET "status" = 'Archived'"#),
         "{invoice}"
     );
-    assert!(!invoice.contains("deleted_at"), "{invoice}");
+    // No synthetic marker on the invoice's own queries; the reverse-FK
+    // `reminder` include filters the REMINDER's `deleted_at` (issue #784),
+    // and the contained `payments` read and Restrict probe test the
+    // PAYMENT's (issues #1059, #1062).
+    for query in invoice.split("--! ").skip(1) {
+        assert!(
+            query.starts_with("include_reminder")
+                || query.starts_with("list_invoice_payment")
+                || query.starts_with("propagate_invoice")
+                || !query.contains("deleted_at"),
+            "{query}"
+        );
+    }
 
     let note = file(&out, "queries/shop/note.sql");
     assert!(note.contains(r#""is_archived" IS NOT TRUE"#), "{note}");
@@ -433,15 +445,23 @@ async fn the_contract_drives_restore_purge_and_explicit_reads() {
 }
 
 /// Slice C: the lifecycle's propagation runs inside the delete
-/// transaction. `Invoice` (`Restrict`) refuses while it contains lines;
+/// transaction. `Invoice` (`Restrict`) refuses while it contains live
+/// payments (its value-object lines go with it, issue #1062);
 /// `Order` (`SoftCascade`) soft-deletes its contained `Shipment` entities;
 /// the refusal maps to 409 through command and handler.
 #[tokio::test]
 async fn propagation_runs_inside_the_delete_on_both_providers() {
     let (_root, out) = generate(false).await;
     let invoice = file(&out, "domain/shop/invoice/repository_impl.rs");
+    // The (soft) delete refuses over a LIVE contained entity.
     assert!(
-        invoice.contains(r#"SELECT EXISTS (SELECT 1 FROM \"shop\".\"invoice_lines\" WHERE \"invoice_id\" = $1) AS found"#),
+        invoice.contains(r#"SELECT EXISTS (SELECT 1 FROM \"shop\".\"payment\" WHERE \"invoice_id\" = $1 AND \"deleted_at\" IS NULL) AS found"#),
+        "{invoice}"
+    );
+    // Value-object rows go with the parent: no refusal over them (issue
+    // #1062).
+    assert!(
+        !invoice.contains(r#"FROM \"shop\".\"invoice_lines\" WHERE"#),
         "{invoice}"
     );
     assert!(
@@ -449,8 +469,16 @@ async fn propagation_runs_inside_the_delete_on_both_providers() {
         "{invoice}"
     );
     let order = file(&out, "domain/shop/order/repository_impl.rs");
+    // Issue #1066: the contained date marker is stamped like its own delete.
     assert!(
-        order.contains(r#"UPDATE \"shop\".\"shipment\" SET \"cancelled_on\" = NOW() WHERE \"order_id\" = $1 AND \"cancelled_on\" IS NULL"#),
+        order.contains(r#"UPDATE \"shop\".\"shipment\" SET \"cancelled_on\" = CURRENT_DATE WHERE \"order_id\" = $1 AND \"cancelled_on\" IS NULL"#),
+        "{order}"
+    );
+    // Issue #1065: the authored member `Refund` (`entity Refund aggregate
+    // Order`, linked by its `refers` FK, not a `contains`) is soft-cascaded
+    // too — by its own marker.
+    assert!(
+        order.contains(r#"UPDATE \"shop\".\"refund\" SET \"voided\" = TRUE WHERE \"order_id\" = $1 AND \"voided\" IS NOT TRUE"#),
         "{order}"
     );
     let command = file(&out, "domain/shop/invoice/command.rs");
@@ -483,10 +511,50 @@ async fn propagation_runs_inside_the_delete_on_both_providers() {
     );
 }
 
-/// `propagation SoftCascade` over a contained entity that deletes hard
-/// is refused by name before any tree is written.
+/// A soft-deleted contained entity never hydrates into its root
+/// (issue #1059): every read of the back-ref rows ANDs the CHILD's live
+/// predicate, on both providers and in the batched read. Value-object rows
+/// carry no lifecycle of their own and stay unfiltered.
 #[tokio::test]
-async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
+async fn a_roots_read_skips_soft_deleted_contained_entities() {
+    let (_root, out) = generate(false).await;
+    let order = file(&out, "domain/shop/order/repository_impl.rs");
+    assert!(
+        order.contains(
+            r#"FROM shop.shipment WHERE order_id = $1 AND \"cancelled_on\" IS NULL ORDER BY id"#
+        ),
+        "{order}"
+    );
+    assert!(
+        !order.contains("WHERE order_id = $1 ORDER BY id"),
+        "an unfiltered back-ref read survived: {order}"
+    );
+    let invoice = file(&out, "domain/shop/invoice/repository_impl.rs");
+    assert!(
+        !invoice.contains("IS NULL ORDER BY created_at"),
+        "value-object rows have no lifecycle: {invoice}"
+    );
+
+    let (_croot, cout) = generate(true).await;
+    let sql = file(&cout, "queries/shop/order.sql");
+    assert!(
+        sql.contains(r#"WHERE "order_id" = :order_id AND "cancelled_on" IS NULL;"#),
+        "{sql}"
+    );
+    assert!(
+        sql.contains(r#"WHERE "order_id" = ANY(:parent_ids::uuid[]) AND "cancelled_on" IS NULL;"#),
+        "{sql}"
+    );
+    // The update's replace DELETE is not a read: it stays unfiltered.
+    assert!(
+        sql.contains("DELETE FROM \"shop\".\"shipment\"\nWHERE \"order_id\" = :order_id;"),
+        "{sql}"
+    );
+}
+
+/// The fixture with `Shipment` deleting hard under `Order`'s `propagation
+/// SoftCascade` — the shape the `entity_lifecycle` check refuses.
+fn hard_deleting_shipment_fixture() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let dir = fixture();
     let ddd = fs::read_to_string(dir.join("shop.ddd")).unwrap().replace(
@@ -499,6 +567,62 @@ async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
     );
     fs::write(root.path().join("shop.ddd"), ddd).unwrap();
     fs::copy(dir.join("shop.mox"), root.path().join("shop.mox")).unwrap();
+    root
+}
+
+fn doctor_args(dir: &Path) -> codegraph::init::commands::DoctorArgs {
+    codegraph::init::commands::DoctorArgs {
+        config: fixture().join("domains.toml"),
+        schemas: None,
+        classifier: None,
+        profiles_config: None,
+        mox_files: vec![dir.join("shop.mox")],
+        rosetta_files: vec![],
+        ddd_files: vec![dir.join("shop.ddd")],
+        evt_files: vec![],
+        deploy_files: vec![],
+        actor_files: Vec::new(),
+        ifml_files: vec![],
+        extension_points: None,
+        fail_on_findings: false,
+        graph_artifact: None,
+        emit_graph: None,
+        graph_reachability: vec![],
+    }
+}
+
+/// Doctor prints the run path's `entity_lifecycle` refusal as a hard
+/// `FAIL ddd lifecycle` line, with the same text (issue #1067), and stays
+/// silent on the valid fixture.
+#[test]
+fn doctor_reports_the_soft_cascade_refusal() {
+    let config = codegraph_config::config::parse_domain_config_str(
+        &fs::read_to_string(fixture().join("domains.toml")).unwrap(),
+    )
+    .unwrap();
+    let root = hard_deleting_shipment_fixture();
+    let lines =
+        codegraph::doctor_lifecycle::lifecycle_diagnostics(&doctor_args(root.path()), &config);
+    assert_eq!(
+        lines,
+        vec![
+            "FAIL ddd lifecycle — lifecycle of `Order` (domain `shop`): `propagation \
+             SoftCascade` soft-deletes the contained `shipments` records, but `shipment` \
+             does not soft-delete — give it a soft `lifecycle`, or use `Cascade` (issue #1049)"
+                .to_string()
+        ]
+    );
+    let valid =
+        codegraph::doctor_lifecycle::lifecycle_diagnostics(&doctor_args(&fixture()), &config);
+    assert!(valid.is_empty(), "{valid:?}");
+}
+
+/// `propagation SoftCascade` over a contained entity that deletes hard
+/// is refused by name before any tree is written.
+#[tokio::test]
+async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
+    let root = hard_deleting_shipment_fixture();
+    let dir = fixture();
     let mox = vec![root.path().join("shop.mox")];
     let ddd = vec![root.path().join("shop.ddd")];
     let err = codegraph::driver::run(codegraph::driver::RunArgs {
@@ -524,4 +648,45 @@ async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
     let message = format!("{err:?}");
     assert!(message.contains("Validation"), "{message}");
     assert!(!root.path().join("out/src").exists(), "no tree is written");
+}
+
+/// The `?include=` legs follow both lifecycles (issue #1060): every GET of
+/// an `ExplicitOnly` source states `include_deleted=false` (the handler
+/// answers 400 without it), and an `IncludeByDefault` target — whose
+/// include hydrates deleted rows — gets no soft-delete exclusion leg, while
+/// an ordinary auditable target keeps it.
+#[tokio::test]
+async fn include_legs_follow_the_source_and_target_lifecycles() {
+    let (_root, out) = generate(false).await;
+    let invoice = file(&out, "hurl/20_shop_invoice.hurl");
+    for alias in ["comment", "reminder"] {
+        assert!(
+            invoice.contains(&format!(
+                "GET {{{{base_url}}}}/api/v1/shop/invoice/{{{{invoice_id}}}}?include_deleted=false&include={alias}\n"
+            )),
+            "the item include leg states the parameter:\n{invoice}"
+        );
+        assert!(
+            invoice.contains(&format!(
+                "GET {{{{base_url}}}}/api/v1/shop/invoice?page=0&page_size=10&include_deleted=false&include={alias}\n"
+            )),
+            "{invoice}"
+        );
+        assert!(
+            !invoice.contains(&format!("{{{{invoice_id}}}}?include={alias}")),
+            "an include read without the parameter answers 400:\n{invoice}"
+        );
+    }
+    assert!(
+        invoice.contains("# ?include=comment — no soft-delete exclusion leg: the related entity's"),
+        "{invoice}"
+    );
+    assert!(
+        !invoice.contains("a soft-deleted comment is EXCLUDED"),
+        "an IncludeByDefault target's include hydrates deleted rows:\n{invoice}"
+    );
+    assert!(
+        invoice.contains("# ?include=reminder — a soft-deleted reminder is EXCLUDED (issue #784)"),
+        "{invoice}"
+    );
 }

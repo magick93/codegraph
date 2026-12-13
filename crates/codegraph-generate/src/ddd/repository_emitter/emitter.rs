@@ -1048,7 +1048,7 @@ impl RepositoryImplEmitter {
             media_fields: &media_fields,
             suffix: &config.defaults.type_suffix,
         };
-        let (mut direct_columns, child_tables, junction_tables) =
+        let (mut direct_columns, mut child_tables, junction_tables) =
             build_columns_and_children(db, &props, &cls_ctx).await?;
 
         // Add synthetic hierarchy column (self-referential FK) when configured.
@@ -1252,6 +1252,16 @@ impl RepositoryImplEmitter {
         } else {
             std::collections::BTreeSet::new()
         };
+
+        // Issue #1059: a contained entity that soft-deletes reads only its
+        // live rows into the root (its marker, not the root's) — unless its
+        // lifecycle shows deleted rows by default.
+        for child in child_tables.iter_mut().filter(|c| c.is_back_ref) {
+            child.live_filter = crate::lifecycle_propagation::contained_entity_read_filter(
+                db, config, domain, child,
+            )
+            .await?;
+        }
 
         // Issue #1049 slice C: the lifecycle's propagation over the
         // contained records (a refusal plans nothing — the validation pass

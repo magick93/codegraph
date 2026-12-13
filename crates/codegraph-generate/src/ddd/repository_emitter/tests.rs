@@ -235,6 +235,7 @@ fn child_population_array() {
         columns: vec![],
         child_tables: vec![],
         is_back_ref: false,
+        live_filter: None,
         is_media: false,
         collection: Default::default(),
     }];
@@ -255,6 +256,7 @@ fn child_population_single() {
         columns: vec![],
         child_tables: vec![],
         is_back_ref: false,
+        live_filter: None,
         is_media: false,
         collection: Default::default(),
     }];
@@ -824,6 +826,7 @@ fn replace_child(field: &str, is_array: bool, is_media: bool) -> ChildTableInfo 
         }],
         child_tables: vec![],
         is_back_ref: false,
+        live_filter: None,
         is_media,
         collection: Default::default(),
     }
@@ -1300,6 +1303,7 @@ fn ranged_list_tree() -> EntityTree {
         }],
         child_tables: vec![],
         is_back_ref: false,
+        live_filter: None,
         is_media: false,
         collection: Default::default(),
     }];

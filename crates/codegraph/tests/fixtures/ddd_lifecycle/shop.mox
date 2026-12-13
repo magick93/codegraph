@@ -19,6 +19,12 @@ class Shipment {
 }
 
 
+class Refund {
+    String reason
+    boolean voided
+    refers Order[0..1] order
+}
+
 class Line {
     String sku
 }
@@ -27,6 +33,12 @@ class Invoice {
     String invoiceNo
     InvoiceStatus status
     contains InvoiceLine[] lines
+    contains Payment[] payments
+    refers Payment[0..1] latestPayment
+}
+
+class Payment {
+    String reference
 }
 
 class InvoiceLine {
@@ -36,6 +48,17 @@ class InvoiceLine {
 class Note {
     String body
     boolean isArchived
+}
+
+class Comment {
+    String body
+    boolean hidden
+    refers Invoice[0..1] invoice
+}
+
+class Reminder {
+    String text
+    refers Invoice[0..1] invoice
 }
 
 class Session {

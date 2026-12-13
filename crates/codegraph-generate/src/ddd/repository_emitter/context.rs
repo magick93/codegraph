@@ -179,6 +179,7 @@ async fn build_child_table_info(
                         }],
                         child_tables: vec![],
                         is_back_ref: false,
+                        live_filter: None,
                         is_media: false,
                         collection: Default::default(),
                     });
@@ -338,6 +339,7 @@ async fn build_child_table_info(
         columns: child_columns,
         child_tables: nested_child_tables,
         is_back_ref: table_name_override.is_some(),
+        live_filter: None,
         // The top-level caller knows whether this property is a media field
         // (the plan is per entity/domain); nested children are never media.
         is_media: false,
@@ -524,6 +526,7 @@ pub(crate) async fn build_columns_and_children(
                         }],
                         child_tables: vec![],
                         is_back_ref: false,
+                        live_filter: None,
                         is_media: false,
                         collection: prop.collection,
                     });

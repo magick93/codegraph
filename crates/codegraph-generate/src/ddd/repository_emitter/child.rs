@@ -241,12 +241,20 @@ pub(crate) fn emit_child_reads(
         } else {
             "created_at"
         };
+        // Issue #1059: a soft-deleted contained entity is not part of
+        // its root's response.
+        let live = child
+            .live_filter
+            .as_deref()
+            .map(|l| format!(" AND {}", l.replace('"', "\\\"")))
+            .unwrap_or_default();
         let select_sql = format!(
-            "SELECT {} FROM {}.{} WHERE {} = $1 ORDER BY {}",
+            "SELECT {} FROM {}.{} WHERE {} = $1{} ORDER BY {}",
             select_cols,
             child.sql_schema_name,
             q(&child.sql_table_name),
             child.parent_fk_column,
+            live,
             order_by,
         );
 

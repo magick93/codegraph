@@ -1643,6 +1643,11 @@ fn write_child_queries(
     // All child columns participate in the row return (the FK is a real
     // property on the child DTO); only the INSERT excludes it.
     let data_cols: Vec<_> = child.columns.iter().collect();
+    // Issue #1059: a soft-deleted contained entity is not read into its root.
+    let live = child
+        .live_filter
+        .as_ref()
+        .map_or(String::new(), |l| format!(" AND {l}"));
     // Aliased to the child DTO field names — same contract as `select_col`
     // (hints name struct fields; the returned columns must match them).
     let col_names: Vec<String> = data_cols
@@ -1674,7 +1679,7 @@ fn write_child_queries(
              --- Child rows for {entity_name}.\n\
              SELECT \"id\"\n\
              FROM {table}\n\
-             WHERE \"{fk}\" = :{fk};\n\n",
+             WHERE \"{fk}\" = :{fk}{live};\n\n",
             child = child.sql_table_name,
             table = child_table,
         ));
@@ -1685,7 +1690,7 @@ fn write_child_queries(
              --- Child rows for many {entity_name} parents in one round trip.\n\
              SELECT \"id\", \"{fk}\" AS \"batch_parent_id\"\n\
              FROM {table}\n\
-             WHERE \"{fk}\" = ANY(:parent_ids::uuid[]);\n\n",
+             WHERE \"{fk}\" = ANY(:parent_ids::uuid[]){live};\n\n",
             child = child.sql_table_name,
             table = child_table,
         ));
@@ -1706,7 +1711,7 @@ fn write_child_queries(
              --- Child rows for {entity_name}.\n\
              SELECT \"id\", {cols}\n\
              FROM {table}\n\
-             WHERE \"{fk}\" = :{fk};\n\n",
+             WHERE \"{fk}\" = :{fk}{live};\n\n",
             child = child.sql_table_name,
             hints = hints.join(", "),
             cols = col_names.join(", "),
@@ -1718,7 +1723,7 @@ fn write_child_queries(
              --- Child rows for many {entity_name} parents in one round trip.\n\
              SELECT \"id\", \"{fk}\" AS \"batch_parent_id\", {cols}\n\
              FROM {table}\n\
-             WHERE \"{fk}\" = ANY(:parent_ids::uuid[]);\n\n",
+             WHERE \"{fk}\" = ANY(:parent_ids::uuid[]){live};\n\n",
             child = child.sql_table_name,
             hints = hints.join(", "),
             cols = col_names.join(", "),

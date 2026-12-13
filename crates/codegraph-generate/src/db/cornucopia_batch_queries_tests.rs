@@ -25,6 +25,7 @@ fn child(table: &str, fk: &str, grandchildren: Vec<ChildTableInfo>) -> ChildTabl
         }],
         child_tables: grandchildren,
         is_back_ref: false,
+        live_filter: None,
         is_media: false,
         collection: Default::default(),
     }

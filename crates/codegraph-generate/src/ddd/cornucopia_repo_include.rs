@@ -362,7 +362,7 @@ fn emit_include_adapter_scalar(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &
     );
     wln!(
         code,
-        "        let rows = {qmod}::{batch_query_fn}().bind(db, source_ids).all().await.map_err(|e| e.to_string())?;",
+        "        let rows = {qmod}::{batch_query_fn}().bind(db, &source_ids).all().await.map_err(|e| e.to_string())?;",
         batch_query_fn = inc.batch_query_fn
     );
     wln!(
@@ -442,7 +442,7 @@ fn emit_include_adapter_array(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &m
     );
     wln!(
         code,
-        "        let rows = {qmod}::{batch_query_fn}().bind(db, source_ids).all().await.map_err(|e| e.to_string())?;",
+        "        let rows = {qmod}::{batch_query_fn}().bind(db, &source_ids).all().await.map_err(|e| e.to_string())?;",
         batch_query_fn = inc.batch_query_fn
     );
     wln!(
@@ -559,7 +559,7 @@ fn emit_include_adapter_dot(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &mut
     );
     wln!(
         code,
-        "        let targets = {qmod}::{intermediate_batch}().bind(db, source_ids).all().await.map_err(|e| e.to_string())?;"
+        "        let targets = {qmod}::{intermediate_batch}().bind(db, &source_ids).all().await.map_err(|e| e.to_string())?;"
     );
     wln!(
         code,
@@ -573,7 +573,7 @@ fn emit_include_adapter_dot(inc: &IncludeAdapterPlan<'_>, qmod: &str, code: &mut
     wln!(code, "        }}");
     wln!(
         code,
-        "        let rows = {qmod}::{batch_query_fn}().bind(db, source_ids).all().await.map_err(|e| e.to_string())?;",
+        "        let rows = {qmod}::{batch_query_fn}().bind(db, &source_ids).all().await.map_err(|e| e.to_string())?;",
         batch_query_fn = inc.batch_query_fn
     );
     emit_rows_prefetch(leaf.tree, code, "rows", "        ");
@@ -735,7 +735,7 @@ mod include_adapter_tests {
         );
         assert!(
             out.contains(
-                "let rows = worker::include_person_batch_for_worker().bind(db, source_ids).all().await.map_err(|e| e.to_string())?;"
+                "let rows = worker::include_person_batch_for_worker().bind(db, &source_ids).all().await.map_err(|e| e.to_string())?;"
             ),
             "{out}"
         );
@@ -939,7 +939,7 @@ mod include_adapter_tests {
         );
         assert!(
             out.contains(
-                "let targets = invoice::include_customer_batch_for_invoice().bind(db, source_ids).all().await.map_err(|e| e.to_string())?;"
+                "let targets = invoice::include_customer_batch_for_invoice().bind(db, &source_ids).all().await.map_err(|e| e.to_string())?;"
             ),
             "{out}"
         );

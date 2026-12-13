@@ -9366,19 +9366,26 @@ refusal (`unlowered_lifecycles`) is gone.
   refers-wins contained ENTITIES (`ChildTableInfo.is_back_ref`) — lowered
   to steps the repository runs inside the delete transaction before the
   parent row moves, on both providers, with no DDL change. `Restrict`
-  refuses while a (live, for a soft delete) contained record exists
+  refuses while a (live, for a soft delete) contained ENTITY exists
   ("Entity has contained records" → Conflict, 409, through
   `CommandContext.contained_refusal` and the handler's delete arm);
   `Cascade` soft-deletes contained entities that soft-delete and deletes
   the rest (value rows stay with the soft-deleted parent; a hard delete
   keeps the FK cascade); `SoftCascade` marks every contained entity;
   `Ignore` detaches contained entities on a hard delete/purge. Value rows
-  act only under `Restrict`; media references are skipped. SeaORM runs the
+  never take a step: they are part of the aggregate and go with the
+  parent under every propagation, `Restrict` included (issue #1062 — the
+  upstream wording "contained records" read as contained entities); media
+  references are skipped. The members of an authored aggregate boundary
+  (`entity X aggregate Root`, `AuthoredBoundaryIndex::members_of`, one
+  routed level) linked by a config/refers FK
+  (`fk::resolve_parent_fk_column_same_domain`) take the same steps as a
+  contained entity (issue #1065). SeaORM runs the
   steps as raw statements (`repository_emitter/lifecycle_ops.rs::
   emit_propagation_steps`); cornucopia gets `propagate_{e}_{soft|hard}_{n}`
   queries (a `Restrict` step returns `found`). Upstream's default is
   `Restrict`, so a lifecycle block without `propagation` refuses deleting
-  a record that still contains rows.
+  a record that still contains live entities.
 - **Contained entities soft-delete**: a declared soft `deletion` is never
   INFERRED append-only from an empty operation set (upstream lets only
   roots declare a repository, so a contained entity has none and is
@@ -9393,6 +9400,23 @@ refusal (`unlowered_lifecycles`) is gone.
   re-delete, purge 204, purge again 404. A Status restore posts the create
   body's value of the marker field. When the contract's key cannot hold
   the capability (agent mode without an agent grant) the leg pins 403.
+- **Contained entities in the root's reads (issue #1059)**: a back-ref
+  child whose entity soft-deletes (a modeled marker or the synthetic
+  `deleted_at`) carries `ChildTableInfo.live_filter`
+  (`lifecycle_propagation::contained_entity_read_filter`) and every read of
+  it ANDs the CHILD's live predicate — the SeaORM child read and the
+  cornucopia `list_{e}_{child}[_batch]` (the update's replace DELETE stays
+  unfiltered). An `IncludeByDefault` child reads unfiltered, like its
+  includes. The parent's `include_deleted` does not widen it (design
+  finders, tree and include hydration carry no such parameter); a deleted
+  contained record is read through its own entity.
+- **`?include=` contract legs (issue #1060)**: the GET-by-id include legs
+  and the #784 exclusion leg's read carry the SOURCE's
+  `include_deleted=false` (the list URL already did), and an
+  `IncludeByDefault` TARGET gets no exclusion leg (its include hydrates
+  deleted rows; `SoftDeleteLegFacts::OmittedVisibleByDefault`). Fixture:
+  `Invoice` (ExplicitOnly) with reverse-FK includes over `Comment`
+  (IncludeByDefault) and `Reminder` (auditable default).
 - **Named refusals** (no plane silently tests a column the table lacks): a
   media field on an entity with a modeled marker (`media/plan.rs`,
   `Error::Config`); a case-observed aggregate with a modeled marker
@@ -9420,11 +9444,16 @@ refusal (`unlowered_lifecycles`) is gone.
   byte-identical (CRUD goldens, handler matrix, the canaries, the review
   fixture). The fixture's policy is an inline `actors` block in
   `shop.mox`.
-- **Known gaps**: a soft-cascade stamps a contained date marker with
-  `NOW()` (Postgres casts it on assignment); the root's response still
-  hydrates soft-deleted contained entities; doctor has no graph-free
-  mirror of the `entity_lifecycle` refusal; `?include=` contract legs of an `ExplicitOnly` entity do not
-  state the parameter yet. Building the generated app offline needs
+- **Doctor parity (issue #1067)**: `codegraph doctor --ddd-files`
+  ingests the same `.mox` + `.ddd` into a scratch graph
+  (`doctor_lifecycle.rs`, sharing `doctor_events::ingest_scratch_model`)
+  and runs the run path's `propagation_refusals`, printing each as a hard
+  `FAIL ddd lifecycle — …`. Silent unless a design declares `propagation
+  SoftCascade`. Gate: `ddd_lifecycle_tests ::
+  doctor_reports_the_soft_cascade_refusal`.
+- A soft-cascade stamps a contained date marker `CURRENT_DATE`, like the
+  entity's own delete (issue #1066).
+- **Known gaps**: Building the generated app offline needs
   `SWAGGER_UI_DOWNLOAD_URL` pointing at a local swagger-ui zip
   (`utoipa-swagger-ui` downloads one from GitHub).
 

@@ -5,6 +5,7 @@ pub mod doctor_dependencies;
 pub mod doctor_events;
 pub mod doctor_extras;
 pub mod doctor_graph;
+pub mod doctor_lifecycle;
 pub mod driver;
 pub mod error;
 pub mod expr_json;

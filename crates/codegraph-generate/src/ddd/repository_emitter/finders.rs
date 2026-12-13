@@ -932,6 +932,7 @@ mod tests {
             columns,
             child_tables: Vec::new(),
             is_back_ref: false,
+            live_filter: None,
             is_media: false,
             collection: Default::default(),
         }
