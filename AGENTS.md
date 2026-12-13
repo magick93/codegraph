@@ -7292,6 +7292,7 @@ their runtime substitute.
 | media route handler + session module (`api/media_route.tera`, `media/session.tera`) | `media_compile_tests` | native + wasm32 for the storage plane; the route handler and `session.rs` native-only (scratch crate stubs AppState/ApiKeyInfo, compiles the REAL storage trait + `scaffold/error.tera`; the presigned branch has its own leg). The #704 OpenAPI registration rides the same scratch tree as `src/openapi_probe.rs` — a `#[derive(utoipa::OpenApi)]` probe carrying the registration SHAPE (the paths `presign` \| `upload`, `display`, `remove`, and the presigned `PresignRequest` schema entry) with the module stem and handler names derived from the emitted media module — so that shape is COMPILED against the real handlers (the `*_media_route_handler_compiles_in_isolation` legs, through-app + presigned + depth-2 + nested). The probe MIRRORS the templates rather than consuming their output: the emitted registrations' text is held by the `media_pipeline_tests` drift pin, and the document the templates actually emit is compiled by `media_runtime_tests` (builds and boots the generated through-app app, root + nested child). The full per-domain document is not compiled here (it needs the whole app crate: every handler + DTO). Teeth: a probe registering `::bogus`, or `::presign` in through-app mode, fails E0433/E0425 (`__path_*` not found); a schema entry naming a type the module lacks fails E0425. Dropping `PresignRequest` from `components(schemas(...))` does NOT fail compilation (utoipa resolves `request_body` from the annotation) — that half is caught by the probe's derived-shape assertion + the `media_pipeline_tests` text pin |
 | full app (every generator the default plan emits) | `grafeo_e2e_tests -- grafeo_generated_code_compiles` | the whole-tree backstop; failures are not plane-attributable |
 | embedded case runtime (`cases/mod.rs` + `repository.rs` + definitions, #873; the executor/dispatch/outbox/decisions plane, #875) | `case_runtime_compile_tests` + `service_ops_compile_gate -- --ignored generated_app_with_case_executors_compiles` | native, scratch crate over the emitted plane (the app-side `operations.rs` stubbed) + an in-memory `CaseRepository`; it also EXECUTES the generated-project "cases load and start" contract (lending + support) and the executor contract (launch → settle, declared-error fault, real dsntk decision outcome). The ignored leg compiles the whole app so `operations.rs` meets the real `{op}_exec` handlers. The Postgres repository/outbox SQL is emission-pinned; a live round-trip gate is a recorded follow-up |
+| cornucopia `.ddd` lifecycle plane (modeled-marker SQL, restore/purge, propagation, command) | `cornucopia_lifecycle_compile_tests -- --ignored` | the real `cornucopia-queries` build over a migrated scratch database (#1049) — no stub |
 | wrapper binary | `wrapper_compile_tests -- --ignored` | #348 |
 | runtime substitutes for live-DB planes | `hooks_cornucopia_runtime_tests` (cornucopia hooks over real Postgres, #518), `events_producer_workers_runtime_tests` (the worker crate's cornucopia command path + publish seam over real Postgres, #842 — its node-free pin is the assembly-readiness/shape check), `review_api_suite` (real HTTP), `media_runtime_tests` (the media data path over RustFS, #695) | compile pins for these shapes ride the stubs above |
 
@@ -9400,6 +9401,14 @@ refusal (`unlowered_lifecycles`) is gone.
 - **Upstream gap**: pherolang's union integrity check (X0002) reports a
   `scope`d capability as "granted but no operation carries it"; doctor
   shows it as a soft warning.
+- **Cornucopia compile pin**: `cornucopia_lifecycle_compile_tests --
+  --ignored` (ops `runtime` shard, `just ops-cornucopia-lifecycle`)
+  generates the fixture with `workers-cornucopia`, migrates a scratch
+  database and `cargo check`s the shop worker against the REAL
+  `cornucopia-queries` build (cornucopia over the generated `queries/`).
+  Its first run caught the restore bind order: cornucopia numbers
+  parameters by first occurrence, so `SET "status" = :state WHERE "id" =
+  :id` binds `(state, id)`.
 - **Gates**: `cargo test -p codegraph --test ddd_lifecycle_tests` (DDL,
   both providers' SQL, the Status guard, the visibility handlers, the media
   refusal) + `repository_compile_tests :: ddd_lifecycle_repository_plane_compiles`
@@ -9414,9 +9423,7 @@ refusal (`unlowered_lifecycles`) is gone.
 - **Known gaps**: a soft-cascade stamps a contained date marker with
   `NOW()` (Postgres casts it on assignment); the root's response still
   hydrates soft-deleted contained entities; doctor has no graph-free
-  mirror of the `entity_lifecycle` refusal; the cornucopia
-  restore/purge/propagation adapter is string-pinned, not compiled (the cornucopia compile gate's fixture carries no
-  lifecycle); `?include=` contract legs of an `ExplicitOnly` entity do not
+  mirror of the `entity_lifecycle` refusal; `?include=` contract legs of an `ExplicitOnly` entity do not
   state the parameter yet. Building the generated app offline needs
   `SWAGGER_UI_DOWNLOAD_URL` pointing at a local swagger-ui zip
   (`utoipa-swagger-ui` downloads one from GitHub).

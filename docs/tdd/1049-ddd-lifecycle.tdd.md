@@ -33,6 +33,12 @@ and the gates were green after each one.
 - `cargo test -p codegraph --test service_ops_compile_gate -- --ignored
   generated_app_with_ddd_lifecycle_compiles`: the whole SeaORM app compiles.
   Offline, set `SWAGGER_UI_DOWNLOAD_URL` to a local swagger-ui zip.
+- `cargo test -p codegraph --test cornucopia_lifecycle_compile_tests --
+  --ignored`: the cornucopia half compiles against the REAL
+  `cornucopia-queries` build over a migrated scratch database. Its first
+  run caught the restore bind order: cornucopia numbers parameters by
+  first occurrence, so `SET "status" = :state WHERE "id" = :id` binds
+  `(state, id)`.
 - In-crate KATs: `lifecycle::tests`, `lifecycle_ops::tests`,
   `lifecycle_propagation::tests`, `api::hurl_contract::lifecycle::tests`.
 - Grafeo deep round-trip of `lifecycle_json` and `scope`;
@@ -40,9 +46,6 @@ and the gates were green after each one.
 
 ## Known gaps
 
-- No compile pin covers the cornucopia restore/purge/propagation adapter: the
-  cornucopia compile gate's fixture carries no lifecycle, so it is
-  string-pinned only.
 - A soft-cascade stamps a contained `date` marker with `NOW()`, relying on
   Postgres's assignment cast.
 - A root's response still hydrates soft-deleted contained entities.

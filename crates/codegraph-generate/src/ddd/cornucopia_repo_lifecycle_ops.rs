@@ -27,10 +27,12 @@ pub(crate) fn emit_adapter_lifecycle_ops(tree: &EntityTree, code: &mut CodeWrite
             wln!(code, "        state: String,");
         }
         emit_probe(&qmod, &snake, code);
-        let state_bind = if with_state { ", &state" } else { "" };
+        // cornucopia numbers parameters by FIRST OCCURRENCE in the body:
+        // `SET "col" = :state WHERE "id" = :id` binds the state first.
+        let binds = if with_state { "&state, &id" } else { "&id" };
         wln!(
             code,
-            "        {qmod}::restore_{snake}().bind(tx, &id{state_bind}).await.map_err(db_err)?;"
+            "        {qmod}::restore_{snake}().bind(tx, {binds}).await.map_err(db_err)?;"
         );
         wln!(code, "        Ok(())");
         wln!(code, "    }}");

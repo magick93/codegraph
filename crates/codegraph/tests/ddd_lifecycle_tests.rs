@@ -387,7 +387,7 @@ async fn the_cornucopia_restore_and_purge_probe_then_write() {
 
     let adapter = file(&out, "domain/shop/invoice/cornucopia_repository_impl.rs");
     assert!(
-        adapter.contains("restore_invoice().bind(tx, &id, &state).await.map_err(db_err)?;"),
+        adapter.contains("restore_invoice().bind(tx, &state, &id).await.map_err(db_err)?;"),
         "{adapter}"
     );
     assert!(
