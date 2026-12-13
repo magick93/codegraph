@@ -209,10 +209,18 @@ pub fn cornucopia_toml() -> String {
     toml.push_str("\"pg_catalog.bytea\" = { rust-type = \"Vec<u8>\", is-copy = false }\n");
     // Numeric travels as String through the SQL layer: rust_decimal's
     // postgres FromSql/ToSql impls are gated off on wasm32
-    // (rust_decimal 1.x `mod postgres` is `cfg(not(target_arch = "wasm32"))`),
-    // so mapping to Decimal would break Cloudflare Worker builds. The
-    // repository adapters parse the String back to `rust_decimal::Decimal`
-    // at the DTO boundary (same pattern as every typed column).
+    // (rust_decimal 1.x `mod postgres` is `cfg(not(target_arch = "wasm32"))`,
+    // added with its wasm support, rust-decimal#650), so mapping to Decimal
+    // would break Cloudflare Worker builds. Every read of a numeric column
+    // therefore casts `::text` and every write binds `:x::text::numeric`;
+    // the repository adapters parse the String back to
+    // `rust_decimal::Decimal` at the DTO boundary (the same text transport
+    // dates, codelists and ranges use). The text form is Postgres's own
+    // exact spelling, so nothing is lost. A generated binary NUMERIC codec
+    // was considered and rejected (issue #1074): it would make decimals the
+    // one exception to the text transport for no change in behaviour. If
+    // rust_decimal lifts the gate for `db-tokio-postgres`, map this to
+    // `rust_decimal::Decimal` and drop the casts.
     toml.push_str("\"pg_catalog.numeric\" = { rust-type = \"String\", is-copy = false }\n");
     toml.push_str("\"pg_catalog.inet\" = \"std::net::IpAddr\"\n");
     toml.push_str("\"pg_catalog.tstzrange\" = { rust-type = \"String\", is-copy = false }\n");

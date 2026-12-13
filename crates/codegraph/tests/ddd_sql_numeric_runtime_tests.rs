@@ -82,7 +82,7 @@ async fn a_decimal_member_reads_its_numeric_column() {
     assert_eq!(fee, None);
 
     // The pre-fix shape: the raw `numeric` column cannot be read as String.
-    let raw = sql.replace("::numeric::text", "::numeric");
+    let raw = sql.replace("\"::text AS", "\"::numeric AS");
     assert_ne!(raw, sql, "the rendered query casts decimal members to text");
     let row = client
         .query_one(&raw, &[])

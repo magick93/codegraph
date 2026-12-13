@@ -896,10 +896,14 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   aliases, placeholders renamed snake_case and cast where the bind needs
   it), so the row type follows the DTO; the adapter builds the DTO field by
   field (`numeric`/codelists parse from text — a decimal member selects
-  `q."f"::numeric::text`, because the cornucopia crate reads `numeric` as
-  `String` and tokio-postgres's `String: FromSql` refuses `NUMERIC`; the
-  plan keeps `numeric` as the member's cast for the type check, issue
-  #1074); a one-column statement makes
+  `q."f"::text`, because the cornucopia crate reads `numeric` as `String`
+  (rust_decimal compiles its Postgres impls out on wasm32) and
+  tokio-postgres's `String: FromSql` refuses `NUMERIC`; the plan keeps
+  `numeric` as the member's cast for the type check. Text is the plane's
+  transport for every type wasm32 cannot decode natively, and exact for
+  `NUMERIC`; a generated binary codec was rejected, issue #1074. Gate:
+  `ddd_sql_numeric_runtime_tests -- --ignored`, which reads a row against
+  real Postgres); a one-column statement makes
   cornucopia return the bare scalar, so a single-member DTO is built from the
   row value itself (`amount: row`, issue #984). Wraps-datatype params bind
   the type the ingest recorded under `sql_json.bindTypes` (the evt

@@ -721,14 +721,18 @@ pub fn render_cornucopia_query(plan: &SqlPlan, fn_name: &str, operation: &str) -
 
 /// The cast the wrapper SELECT applies to one member's column.
 ///
-/// The generated cornucopia crate maps `numeric` to `String`, but
-/// tokio-postgres's `String: FromSql` refuses a `NUMERIC` value, so a
-/// decimal member is read as `::numeric::text` and the adapter parses the
-/// string (the CRUD SQL's `needs_text_cast` rule; issue #1074). The plan
-/// keeps `numeric` as the member's cast, which the type check reads.
+/// The generated cornucopia crate carries every type the wasm32 build
+/// cannot decode natively as text (writes bind `:x::text::<type>`, reads
+/// cast `::text`). `numeric` is one of them: rust_decimal compiles its
+/// Postgres impls out on wasm32, so cornucopia maps `numeric` to `String`,
+/// and tokio-postgres's `String: FromSql` refuses a `NUMERIC` value. A
+/// decimal member is therefore selected as `::text` (exact — Postgres's own
+/// spelling) and the adapter parses it, as the CRUD SQL does
+/// (`needs_text_cast`; issue #1074). The plan keeps `numeric` as the
+/// member's cast, which the type check reads.
 fn select_cast(column: &SqlColumnPlan) -> String {
     if column.cast == "numeric" {
-        "numeric::text".to_string()
+        "text".to_string()
     } else {
         column.cast.clone()
     }
@@ -1509,7 +1513,7 @@ mod tests {
         }];
         let sql = render_cornucopia_query(&plan, "q", "op");
         assert!(
-            sql.contains("SELECT q.\"amount\"::numeric::text AS \"amount\"\n"),
+            sql.contains("SELECT q.\"amount\"::text AS \"amount\"\n"),
             "{sql}"
         );
         assert!(value_expr(&plan.columns[0], "row.amount").starts_with("row.amount.parse()"));
