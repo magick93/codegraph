@@ -1700,41 +1700,6 @@ fn check_ifml_files(ifml_files: &[PathBuf]) -> (usize, usize) {
     (hard, soft)
 }
 
-/// Drop pherolang's capability-coverage warning (`X0002`, "capability 'X'
-/// is granted but no operation or search carries it") for capabilities that
-/// declare a lifecycle `scope` (issue #1068). A `CollectionVisibility`,
-/// `Restore` or `Purge` capability is never carried by a `.ddd` operation by
-/// design: codegraph consumes it for the include-deleted gate and the
-/// restore/purge routes (#1049). Upstream pherolang still reports it; the
-/// filter goes once its integrity check exempts scoped capabilities
-/// (yestechgroup/pherolang#522).
-fn drop_scoped_capability_coverage(
-    diagnostics: Vec<(String, phero_driver::Diagnostic)>,
-    actors: &[(String, phero_ir::ActorModel)],
-) -> Vec<(String, phero_driver::Diagnostic)> {
-    let scoped: Vec<String> = actors
-        .iter()
-        .flat_map(|(_, model)| &model.blocks)
-        .flat_map(|block| &block.capabilities)
-        .filter(|capability| capability.scope.is_some())
-        .map(|capability| {
-            format!(
-                "capability '{}' is granted but no operation or search carries it",
-                capability.name
-            )
-        })
-        .collect();
-    if scoped.is_empty() {
-        return diagnostics;
-    }
-    diagnostics
-        .into_iter()
-        .filter(|(_, diagnostic)| {
-            diagnostic.is_error() || !scoped.iter().any(|text| diagnostic.message.contains(text))
-        })
-        .collect()
-}
-
 /// The union integrity pass (pherolang #114) over the gathered artifacts:
 /// the cross-layer lifecycle wiring no per-surface compiler can see.
 /// `phero_driver::check_integrity` diagnoses — across the whole provided
@@ -1801,9 +1766,9 @@ fn check_union_integrity(
         .iter()
         .map(|file| (file.display.clone(), file.model.clone()))
         .collect();
-    let diagnostics =
+    let mut diagnostics =
         phero_driver::check_integrity(&designs, &actors, &events, &deploys, &flows, &cases);
-    let diagnostics = drop_scoped_capability_coverage(diagnostics, &actors);
+    crate::doctor_graph::drop_scoped_capability_x0002(&mut diagnostics, &actors);
     if diagnostics.is_empty() {
         println!(
             "PASS union integrity — {} design(s), {} actor model(s), {} event contract(s), \

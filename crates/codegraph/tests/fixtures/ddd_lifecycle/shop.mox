@@ -61,6 +61,12 @@ class Reminder {
     refers Invoice[0..1] invoice
 }
 
+class Dispute {
+    String reason
+    date[0..1] withdrawnOn
+    refers Invoice[1] invoice
+}
+
 class Session {
     String token
 }
@@ -73,11 +79,15 @@ actors Shop {
     capability RestoreOrder on Order { scope Restore }
     capability PurgeOrder on Order { scope Purge }
     capability RestoreInvoice on Invoice { scope Restore }
+    capability RestoreDispute on Dispute { scope Restore }
+    capability PurgeDispute on Dispute { scope Purge }
 
     grant Clerk {
         permit SeeDeletedOrders
         permit RestoreOrder
         permit PurgeOrder
         permit RestoreInvoice
+        permit RestoreDispute
+        permit PurgeDispute
     }
 }

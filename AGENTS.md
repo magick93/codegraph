@@ -6995,7 +6995,9 @@ operations inference), resolved LAZILY per media field in `media/plan.rs`
 runs once per entity handler too). The route module emits it as
 `PARENT_SOFT_DELETE` — a generation-time constant, never request data — and
 `session.tera`'s `parent_exists` / `parent_exists_linked` take it as
-`soft_delete: bool`, appending `AND deleted_at IS NULL` when set. One value,
+`soft_delete: Option<&str>` — the table's live predicate (`"deleted_at" IS
+NULL`, or a `.ddd` lifecycle's own marker since #1064) — appending
+`AND {predicate}` when set. One value,
 because both disagreements are silent: a gate naming a column the table lacks
 500s every media request, and one ignoring an existing column keeps serving a
 deleted parent's media. Pins:
@@ -9357,9 +9359,20 @@ refusal (`unlowered_lifecycles`) is gone.
   `DELETE …/{id}/purge`, 204, each gated on the capability through
   `lifecycle_ops::capability_holders` — the holder roles plus the API-key
   bypass per `api_key_mode`, the same resolver as the CollectionVisibility
-  gate), the router and both OpenAPI documents. Non-nested entities only: a
-  nested child's lifecycle operations are not mounted (a warning names
-  it).
+  gate), the router and both OpenAPI documents. A nested child (issue
+  #1063) mounts them under its parent like its CRUD item routes:
+  `Path((parent_id, id))` (the depth-2 tuple for a grandchild), the utoipa
+  path through the immediate parent hop, and an ownership proof before the
+  command — the query plane's `find_by_id_scoped(id, parent_id, true, …)`,
+  deleted rows included, so another parent's row is 404. One predicate,
+  `lifecycle_ops::mounted_lifecycle_ops`, feeds the handler, router and
+  OpenAPI: a nested child with no scoped loader (no read/update/delete)
+  mounts nothing, with a warning. Pin: `ddd_lifecycle_tests ::
+  a_nested_childs_restore_and_purge_mount_under_its_parent` (fixture:
+  `Dispute`, `role = "child"` under `Invoice`).
+- **A required parent FK on a SeaORM child create** binds `Set(parent_id)`
+  (it was always `Set(Some(parent_id))`, which does not compile for a `NOT
+  NULL` FK); found by the lifecycle compile gate's `Dispute`.
 - **Propagation** (slice C, `lifecycle_propagation.rs` — the ONE plan,
   `EntityTree.propagation`): the lifecycle's `propagation` over the
   contained records the tree knows — value-object child rows and
@@ -9417,19 +9430,27 @@ refusal (`unlowered_lifecycles`) is gone.
   deleted rows; `SoftDeleteLegFacts::OmittedVisibleByDefault`). Fixture:
   `Invoice` (ExplicitOnly) with reverse-FK includes over `Comment`
   (IncludeByDefault) and `Reminder` (auditable default).
-- **Named refusals** (no plane silently tests a column the table lacks): a
-  media field on an entity with a modeled marker (`media/plan.rs`,
-  `Error::Config`); a case-observed aggregate with a modeled marker
-  (`cases::events::refuse_modeled_markers`, a `case_events` refusal). Both
-  read only the synthetic `deleted_at` today.
-- **Scoped capabilities and X0002 (issue #1068)**: pherolang's union
-  integrity check still reports a `scope`d capability as "granted but no
-  operation or search carries it" (X0002, a warning) at 292acea. Doctor
-  drops that warning for scoped capabilities
-  (`init/commands.rs::drop_scoped_capability_coverage`), and a union block
-  holding only warnings now prints `WARN`, not `FAIL`. Remove the filter
-  once upstream exempts scoped capabilities (yestechgroup/pherolang#522). Gate:
-  `ddd_lifecycle_tests::doctor_does_not_flag_scoped_capabilities_as_uncarried`.
+- **Media and case events read the modeled marker (issue #1064)**: the
+  media parent gate takes the owning table's live predicate as a
+  generation-time constant (`MediaFieldPlan.parent_soft_delete:
+  Option<String>` → `PARENT_SOFT_DELETE: Option<&str>` → the session's
+  `parent_exists[_linked](…, soft_delete: Option<&str>)`), whatever the
+  visibility — a deleted parent's media is neither served nor removed. The
+  case-event consumer's row re-read filters in SQL by
+  `AggregateTrigger.live` (`t."col" …`; both the in-host consumer and the
+  Workflows drain). The two #1049 refusals are gone. Pins:
+  `ddd_lifecycle_tests :: a_media_gate_reads_the_modeled_marker`,
+  `case_events_tests :: aggregate_triggers_and_emissions_are_generated`.
+- **Upstream gap**: pherolang's union integrity check (X0002) reports a
+  `scope`d capability as "granted but no operation carries it" (still true
+  at `292acea`; filed as yestechgroup/pherolang#522). Doctor drops that
+  X0002 for a capability declaring a `scope`
+  (`doctor_graph::drop_scoped_capability_x0002`, issue #1068); every other
+  X0002 stands, and a union block holding only warnings prints `WARN`, not
+  `FAIL`. Delete the filter once upstream exempts scoped capabilities.
+  Pins: `init_tests :: doctor_union_integrity_ignores_scoped_capabilities`,
+  `ddd_lifecycle_tests ::
+  doctor_does_not_flag_scoped_capabilities_as_uncarried`.
 - **Cornucopia compile pin**: `cornucopia_lifecycle_compile_tests --
   --ignored` (ops `runtime` shard, `just ops-cornucopia-lifecycle`)
   generates the fixture with `workers-cornucopia`, migrates a scratch
@@ -9438,6 +9459,21 @@ refusal (`unlowered_lifecycles`) is gone.
   Its first run caught the restore bind order: cornucopia numbers
   parameters by first occurrence, so `SET "status" = :state WHERE "id" =
   :id` binds `(state, id)`.
+- **Runtime pin (issue #1061)**: `ddd_lifecycle_runtime_tests --
+  --ignored` (ops `runtime` shard, `just ops-ddd-lifecycle-runtime`)
+  applies the full emitted band to a scratch database and EXECUTES the
+  emitted cornucopia `queries/shop/*.sql` as `app_user` under the session
+  bundle with a real wildcard API key: soft delete hides the row from the
+  default reads per marker kind (Timestamp/date, Status, Boolean), the
+  lifecycle probe, restore (Status takes the state) and purge touch only
+  deleted rows, `Restrict` finds a live contained entity, `SoftCascade`
+  stamps the contained shipment `CURRENT_DATE` and voids the authored
+  member, the root's shipment read skips the cancelled one, and another
+  organization sees nothing. SeaORM's statements live inside the generated
+  Rust, so that provider stays covered by the whole-app compile gate. The
+  `--!` parser is shared with the include runtime pin
+  (`test_framework::cornucopia_sql`). The functional pgmq stand-in needs
+  `app_user` granted its sequences (the test does it as admin).
 - **Gates**: `cargo test -p codegraph --test ddd_lifecycle_tests` (DDL,
   both providers' SQL, the Status guard, the visibility handlers, the media
   refusal) + `repository_compile_tests :: ddd_lifecycle_repository_plane_compiles`
@@ -9458,9 +9494,6 @@ refusal (`unlowered_lifecycles`) is gone.
   doctor_reports_the_soft_cascade_refusal`.
 - A soft-cascade stamps a contained date marker `CURRENT_DATE`, like the
   entity's own delete (issue #1066).
-- **Known gaps**: Building the generated app offline needs
-  `SWAGGER_UI_DOWNLOAD_URL` pointing at a local swagger-ui zip
-  (`utoipa-swagger-ui` downloads one from GitHub).
 
 ### Cornucopia CRUD soft-delete parity (issue #788)
 
@@ -10723,6 +10756,12 @@ enumerated, reviewed diff). Template size budget is 500 lines
   - Rust toolchain: root `rust-toolchain.toml` pins the channel (currently `1.100.1` — issue #627). `dtolnay/rust-toolchain@stable` reads it, so local and CI compilers cannot drift (the PR #626 clippy-lint-drift class is structurally closed). The pin moves MONTHLY alongside the Tier-0 lockfile refresh, never silently: bump the channel AND the `PINNED_CHANNEL` literal in `crates/codegraph/tests/ci_toolchain_contract.rs` in the same commit (the contract test enforces the pairing and the file's presence/shape — components rustfmt+clippy, target wasm32-unknown-unknown for the #517/#550 gates).
 - **Committed fixture locks move with the pin**. Any PR that moves the `phero-*`/`restingstate-core` rev MUST refresh the committed fixture lock in the same PR — a fixture is its own workspace with its own lock, and cargo does not repair a locked package that conflicts with a newly required one (not even without `--locked`), so a stale lock fails at resolution rather than re-resolving (issue #841: after the pherolang 0.4 pin the `crates/codegraph/tests/fixtures/workers_gate/Cargo.lock` still pinned `phero-* @ 4f497e1`/`bumpalo 3.20.3`, the new `oxc_allocator 0.77` demands `bumpalo =3.19.0`, and `cargo metadata --locked` exited 101 — the nightly Workers Gate was red for days). Refresh with `cd crates/codegraph/tests/fixtures/workers_gate && cargo update` (targeted `-p <pkg> --precise <ver>` keeps the diff small). PR CI pins the class node-free: `cargo test -p codegraph --test workers_gate_fixture_lock_tests` asserts every git package present in both locks (paired by name + repository URL, never by the rev-carrying source string — the original pairing silently skipped exactly the stale revs it existed to catch, fixed in the dependency sweep) resolves to the same commit and that `bumpalo` agrees, so the drift fails on the pin-moving PR instead of in the nightly.
 - **Emitted-contract majors** (sea-orm, utoipa, and friends pinned inside generated `Cargo.toml`s) ship with: review-fixture regeneration, re-blessed byte-identity baselines, an enumerated diff, and a consumer migration note in the PR (#424/#425 shape). Generated apps link `codegraph-workflow` — the workspace crate and the emitted app must stay on ONE sea-orm major.
+- **Generated apps build offline (issue #1069)**: the emitted
+  `utoipa-swagger-ui` dependency enables `vendored`, so its build script
+  takes the Swagger UI assets from `utoipa-swagger-ui-vendored` instead of
+  downloading a zip from GitHub (which failed in sandboxed and offline
+  builds, the compile gates included). `SWAGGER_UI_DOWNLOAD_URL` is no
+  longer needed.
 - **Generated apps need system CA certificates (reqwest 0.13)**: the emitted `reqwest = { version = "0.13", features = ["rustls"] }` verifies TLS against the platform roots — 0.13 dropped the bundled `webpki-roots` option — and the app's HTTP client refuses to build when the host has none (`No CA certificates were loaded from the system`, a boot failure). The generated `Dockerfile` installs `ca-certificates`; a consumer running the binary in a bare image must do the same. `case_mvp_compose_gate`'s `ubuntu:24.04` override mounts the host bundle for the same reason.
 - **Byte-identity discipline**: any template commit that changes generated output MUST re-bless the canaries (`ux_rules_pre_feature_tree.sha256`, `policy_rls` snapshot, review fixture) in the SAME PR with an enumerated diff. Master has shipped un-blessed template changes before (#433 catch-up) — don't repeat it.
 - **cargo-audit**: runs in CI on every PR (the `audit` job). `audit.toml` carries NO ignores (the `RUSTSEC-2026-0459` libsqlite3-sys ignore cleared with the dependency sweep — the lock carries libsqlite3-sys 0.40). Known accepted warnings (non-fatal, watch list — delete the entry when cleared): `RUSTSEC-2025-0141` (bincode unmaintained — transitive via grafeo, #534), `RUSTSEC-2026-0543` (chrono unmaintained) and `RUSTSEC-2026-0555` (chrono-tz unmaintained) — both new with the dependency sweep's lockfile refresh. **Cleared** by that refresh: `RUSTSEC-2026-0386` (tokio, #533), `RUSTSEC-2026-0442` (arrow-data), `RUSTSEC-2026-0486` (rustix, #678); `RUSTSEC-2026-0308` (salsa 0.23) cleared earlier with the pherolang 0.3 pin (#535).

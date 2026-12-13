@@ -974,3 +974,59 @@ action "Unrelated" {
         );
     }
 }
+
+/// Drop pherolang's X0002 ("capability 'X' is granted but no operation or
+/// search carries it") for a capability that declares a `scope` (issue
+/// #1068). A lifecycle-scoped capability (`CollectionVisibility`,
+/// `Restore`, `Purge`) is never carried by a `.ddd` operation by design:
+/// codegraph consumes it for the include-deleted gate and the restore/purge
+/// routes. Upstream reports it anyway (a false positive tracked in #1068 and
+/// yestechgroup/pherolang#522);
+/// every other X0002 stands.
+pub(crate) fn drop_scoped_capability_x0002(
+    diagnostics: &mut Vec<(String, phero_driver::Diagnostic)>,
+    actors: &[(String, phero_ir::ActorModel)],
+) {
+    let scoped: std::collections::BTreeSet<&str> = actors
+        .iter()
+        .flat_map(|(_, model)| model.blocks.iter())
+        .flat_map(|block| block.capabilities.iter())
+        .filter(|capability| capability.scope.is_some())
+        .map(|capability| capability.name.as_str())
+        .collect();
+    if scoped.is_empty() {
+        return;
+    }
+    diagnostics.retain(|(_, diagnostic)| {
+        x0002_capability(&diagnostic.message).is_none_or(|name| !scoped.contains(name))
+    });
+}
+
+/// The capability an X0002 message names (`X0002 capability 'X' is granted
+/// …`), `None` for any other diagnostic.
+fn x0002_capability(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("X0002 capability '")?;
+    let end = rest.find('\'')?;
+    rest[end..]
+        .starts_with("' is granted")
+        .then(|| &rest[..end])
+}
+
+#[cfg(test)]
+mod scoped_x0002_tests {
+    use super::x0002_capability;
+
+    #[test]
+    fn the_capability_name_is_read_from_an_x0002_message_only() {
+        assert_eq!(
+            x0002_capability(
+                "X0002 capability 'RestoreOrder' is granted but no operation or search carries it"
+            ),
+            Some("RestoreOrder")
+        );
+        assert_eq!(
+            x0002_capability("X0003 capability 'RestoreOrder' is granted"),
+            None
+        );
+    }
+}

@@ -32,7 +32,7 @@ impl ApplicationRepository<sea_orm::DatabaseTransaction> for ApplicationReposito
         // Insert into recruiting.application (direct columns)
         let model = crate::entity::recruiting_application::ActiveModel {
             id: Set(id),
-            candidate_id: Set(Some(parent_id)),
+            candidate_id: Set(parent_id),
             ..Default::default()
         };
         model.insert(tx).await?;

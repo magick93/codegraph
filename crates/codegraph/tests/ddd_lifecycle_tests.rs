@@ -263,16 +263,16 @@ async fn read_handlers_follow_the_declared_visibility_and_gate() {
 }
 
 /// A media field on an entity whose lifecycle marks deleted rows by a
-/// modeled column is refused by name: the media gate tests the default
-/// `deleted_at` marker only, and naming a missing column would 500 every
-/// media request.
+/// modeled column gates on THAT marker (issue #1064): the media of a
+/// soft-deleted parent is neither served nor removed. `Invoice` marks by
+/// `Status(status, Archived)`.
 #[tokio::test]
-async fn a_media_field_on_a_modeled_marker_entity_is_refused() {
+async fn a_media_gate_reads_the_modeled_marker() {
     let root = tempfile::tempdir().unwrap();
     let dir = fixture();
     let mox = fs::read_to_string(dir.join("shop.mox")).unwrap().replace(
-        "    contains Line[] lines\n",
-        "    contains Line[] lines\n    contains MediaReference[0..1] photo\n",
+        "    contains InvoiceLine[] lines\n",
+        "    contains InvoiceLine[] lines\n    contains MediaReference[0..1] photo\n",
     ) + "\nclass MediaReference {\n    String url\n    String mimeType\n}\n";
     let config = fs::read_to_string(dir.join("domains.toml")).unwrap()
         + "\nforce_value_objects = [\"MediaReference\"]\n\n\
@@ -287,9 +287,10 @@ async fn a_media_field_on_a_modeled_marker_entity_is_refused() {
     fs::copy(dir.join("shop.ddd"), root.path().join("shop.ddd")).unwrap();
     let mox = vec![root.path().join("shop.mox")];
     let ddd = vec![root.path().join("shop.ddd")];
-    let err = codegraph::driver::run(codegraph::driver::RunArgs {
+    let out = root.path().join("out");
+    codegraph::driver::run(codegraph::driver::RunArgs {
         config_path: &root.path().join("domains.toml"),
-        output: &root.path().join("out"),
+        output: &out,
         sources: codegraph::driver::SourceArgs {
             mox_files: &mox,
             ddd_files: &ddd,
@@ -303,13 +304,34 @@ async fn a_media_field_on_a_modeled_marker_entity_is_refused() {
         },
     })
     .await
-    .expect_err("a media gate over a modeled marker must refuse");
-    let message = err.to_string();
-    assert!(message.contains("media field `photo`"), "{message}");
+    .expect("a media field on a modeled-marker entity generates");
+    let module = walk(&out.join("src"))
+        .into_iter()
+        .find(|path| {
+            fs::read_to_string(path)
+                .is_ok_and(|text| text.contains("Media data-plane handlers for Invoice.photo"))
+        })
+        .expect("the invoice media route module");
+    let text = fs::read_to_string(&module).unwrap();
     assert!(
-        message.contains("marks deleted rows by `deleted_at`"),
-        "{message}"
+        text.contains(
+            r##"const PARENT_SOFT_DELETE: Option<&str> = Some(r#""status" IS DISTINCT FROM 'Archived'"#);"##
+        ),
+        "{text}"
     );
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// Slice B: a `scope Restore` / `scope Purge` capability on the class
@@ -648,6 +670,57 @@ async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
     let message = format!("{err:?}");
     assert!(message.contains("Validation"), "{message}");
     assert!(!root.path().join("out/src").exists(), "no tree is written");
+}
+
+/// A nested child's restore/purge mount under its parent (issue #1063):
+/// the handler binds the CRUD item routes' ancestor tuple and proves the
+/// row belongs to the URL parent with the scoped load (deleted rows
+/// included) before the command runs; the router mounts the routes in the
+/// child's nested route function and both OpenAPI documents register them.
+#[tokio::test]
+async fn a_nested_childs_restore_and_purge_mount_under_its_parent() {
+    let (_root, out) = generate(false).await;
+    let dispute = file(&out, "api/shop/dispute_handler.rs");
+    for (verb, fn_name) in [("restore", "restore"), ("purge", "purge")] {
+        assert!(
+            dispute.contains(&format!(
+                "path = \"/api/v1/shop/invoice/{{invoice_id}}/dispute/{{dispute_id}}/{verb}\""
+            )),
+            "{dispute}"
+        );
+        assert!(
+            dispute.contains(&format!("pub async fn {fn_name}(")),
+            "{dispute}"
+        );
+    }
+    assert!(
+        dispute.contains(
+            "Path((parent_id, id)): Path<(Uuid, Uuid)>,\n) -> Result<axum::http::StatusCode"
+        ),
+        "{dispute}"
+    );
+    // The ownership proof precedes each command; deleted rows are included.
+    let proof = "state.shop_dispute_queries.find_by_id_scoped(id, parent_id, true,";
+    assert_eq!(dispute.matches(proof).count(), 2, "{dispute}");
+    for command in [
+        "shop_dispute_commands.restore(",
+        "shop_dispute_commands.purge(",
+    ] {
+        let at = dispute.find(command).expect(command);
+        assert!(dispute[..at].rfind(proof).is_some(), "{dispute}");
+    }
+    let router = file(&out, "api/shop/router.rs");
+    assert!(
+        router.contains(r#"/{dispute_id}/restore", axum::routing::post(dispute_handler::restore)"#),
+        "{router}"
+    );
+    assert!(
+        router.contains(r#"/{dispute_id}/purge", axum::routing::delete(dispute_handler::purge)"#),
+        "{router}"
+    );
+    let openapi = file(&out, "src/api/openapi/shop.rs");
+    assert!(openapi.contains("dispute_handler::restore,"), "{openapi}");
+    assert!(openapi.contains("dispute_handler::purge,"), "{openapi}");
 }
 
 /// The `?include=` legs follow both lifecycles (issue #1060): every GET of

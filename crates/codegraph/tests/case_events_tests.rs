@@ -159,6 +159,12 @@ async fn aggregate_triggers_and_emissions_are_generated() {
         "{events}"
     );
     assert!(events.contains("(\"refund_cents\", \"refundCents\"),"));
+    // Issue #1064: the re-read skips a soft-deleted row by the entity's own
+    // marker (the default `deleted_at` here), filtered in SQL.
+    assert!(
+        events.contains(r##"live: Some(r#"t."deleted_at" IS NULL"#),"##),
+        "{events}"
+    );
     // Only ACTIVE cases are targets; the ledger + version marker ride the
     // case save; the budget dead-letters.
     assert!(events.contains("AND i.case_state = 'Active'"));

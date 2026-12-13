@@ -426,6 +426,16 @@ pub(crate) fn emit_adapter_create_like(tree: &EntityTree, successor: bool, code:
         if col.is_workflow_managed || col.is_media {
             continue;
         }
+        // The parent FK column rides the trailing `&parent_id` bind; the SQL
+        // keeps it out of the DTO-driven column list (`create_{e}`), so the
+        // adapter must too.
+        if tree
+            .parent_ref
+            .as_ref()
+            .is_some_and(|pr| col.pg_column_name.eq_ignore_ascii_case(pr))
+        {
+            continue;
+        }
         if let Some(bounds) = &col.range_bounds {
             // A composite range is stored from its modeled bounds (issue
             // #1053): the codec builds — and validates — the literal.

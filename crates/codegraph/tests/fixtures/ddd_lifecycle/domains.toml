@@ -11,3 +11,9 @@ postgres_schema = "shop"
 # the IncludeByDefault Comment.
 [domains.shop.entity_config.Invoice]
 role = "root"
+
+# Issue #1063: a nested child whose restore/purge mount under its parent.
+[domains.shop.entity_config.Dispute]
+role = "child"
+parent = "Invoice"
+parent_ref = "invoice_id"

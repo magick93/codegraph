@@ -384,7 +384,8 @@ async fn soft_delete_decisions(engine: &GrafeoEngine, config: &DomainConfig) -> 
         .fields
         .first()
         .expect("one media field")
-        .parent_soft_delete;
+        .parent_soft_delete
+        .is_some();
     (plan_flag, person_table_has_deleted_at(engine, config).await)
 }
 
@@ -551,8 +552,9 @@ async fn media_fields_carry_the_route_path_they_are_mounted_under() {
     // Issue #699: the soft-delete decision is per owning TABLE, so a nested
     // field must carry it too — a resolver that only set it for root entities
     // would leave the child route serving a deleted parent's media.
-    assert!(
-        child.parent_soft_delete,
+    assert_eq!(
+        child.parent_soft_delete.as_deref(),
+        Some("\"deleted_at\" IS NULL"),
         "the nested field carries the DDL-derived soft-delete decision"
     );
 
@@ -561,8 +563,9 @@ async fn media_fields_carry_the_route_path_they_are_mounted_under() {
     assert_eq!(root.entity_path_segment, "persons");
     assert!(root.route_parents.is_empty(), "a root has no parent hops");
     assert_eq!(root.route_prefix("v2", "core"), "/api/v2/core/persons");
-    assert!(
-        root.parent_soft_delete,
+    assert_eq!(
+        root.parent_soft_delete.as_deref(),
+        Some("\"deleted_at\" IS NULL"),
         "the root field's DDL-derived soft-delete decision"
     );
     assert!(

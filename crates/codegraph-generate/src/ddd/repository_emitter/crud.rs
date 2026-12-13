@@ -321,7 +321,18 @@ impl RepositoryImplEmitter {
         wln!(code, "            id: Set(id),");
         if let Some(ref parent_ref) = tree.parent_ref {
             let fk_field = codegraph_naming::to_snake_case(parent_ref);
-            wln!(code, "            {fk_field}: Set(Some(parent_id)),");
+            // A required (`NOT NULL`) parent FK column is a bare `Uuid` on
+            // the entity; the synthetic back-ref FK is nullable.
+            let required = tree.direct_columns.iter().any(|c| {
+                (c.pg_column_name == fk_field || c.field_name == fk_field)
+                    && !c.is_nullable
+                    && !c.rust_type.starts_with("Option<")
+            });
+            if required {
+                wln!(code, "            {fk_field}: Set(parent_id),");
+            } else {
+                wln!(code, "            {fk_field}: Set(Some(parent_id)),");
+            }
         }
         if successor {
             wln!(
