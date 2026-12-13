@@ -68,7 +68,9 @@ opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 utoipa = { version = "6", features = ["axum_extras", "chrono", "uuid", "decimal"] }
-utoipa-swagger-ui = { version = "10", features = ["axum"] }
+# `vendored` bundles the Swagger UI assets (utoipa-swagger-ui-vendored), so
+# the build script downloads nothing and the app builds offline (issue #1069).
+utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
 async-trait = "0.1"{% if has_events %}
 anyhow = "1"{% endif %}
 garde = { version = "0.23", features = ["derive", "regex"] }
