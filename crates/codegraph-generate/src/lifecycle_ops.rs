@@ -86,6 +86,90 @@ pub async fn lifecycle_ops(
     })
 }
 
+/// The restore/purge operations of `title` as they MOUNT over HTTP (issue
+/// #1063). A root entity mounts [`lifecycle_ops`] as is. An entity whose
+/// route nests under its parent mounts them too, addressed by the ancestor
+/// ids, when the query plane carries the scoped loader that proves the row
+/// belongs to the URL parent (`find_by_id_scoped`, the
+/// [`crate::ddd::loaders::QueryLoaders`] rule); without it the operations
+/// are not mounted, with a warning — never an unscoped route. The handler,
+/// the router and both OpenAPI documents read this one function.
+pub async fn mounted_lifecycle_ops(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+    title: &str,
+) -> Result<LifecycleOps> {
+    let ops = lifecycle_ops(db, config, domain, title).await?;
+    if ops.is_empty() || nested_scoped_loader(db, config, domain, title).await? != Some(false) {
+        return Ok(ops);
+    }
+    crate::ddd::design::warn_once(
+        &format!("lifecycle-nested-unmounted:{domain}.{title}"),
+        &format!(
+            "lifecycle: {domain}.{title} is nested under a parent route but exposes no scoped \
+             read (read, update or delete), so nothing proves a row belongs to the URL parent; \
+             its restore/purge operations are not mounted (issue #1063)"
+        ),
+    );
+    Ok(LifecycleOps::default())
+}
+
+/// `None` for an entity whose route does not nest; for a nested one,
+/// whether the query plane carries `find_by_id_scoped`.
+async fn nested_scoped_loader(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+    title: &str,
+) -> Result<Option<bool>> {
+    let Some(schema) = db.get_schema_in_domain(title, domain).await? else {
+        return Ok(None);
+    };
+    let entity_cfg = config
+        .domains
+        .get(domain)
+        .and_then(|d| d.get_entity_config(title));
+    let candidates = db.get_parent_candidates().await?;
+    if crate::api::workflow_action::resolve_route_role(
+        db,
+        config,
+        domain,
+        title,
+        entity_cfg,
+        &candidates,
+    )
+    .await
+        != "child"
+    {
+        return Ok(None);
+    }
+    let has_parent_ref = crate::resolve_parent_fk_column_same_domain(
+        title,
+        &candidates,
+        entity_cfg,
+        domain,
+        config,
+        db,
+    )
+    .await
+    .is_some();
+    let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
+    let operations = crate::ddd::query::effective_operations(
+        db,
+        &design_surface,
+        config,
+        domain,
+        title,
+        &schema.rust_type_name(),
+    )
+    .await;
+    Ok(Some(
+        crate::ddd::loaders::QueryLoaders::for_operations(&operations, has_parent_ref)
+            .find_by_id_scoped,
+    ))
+}
+
 /// Who may exercise a capability at the HTTP surface.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CapabilityHolders {

@@ -65,6 +65,16 @@ application Shop {
             deletion Hard;
             propagation Cascade;
         }
+        entity Dispute repository DisputeRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        lifecycle {
+            deletion Soft;
+            marker Timestamp(withdrawnOn);
+        }
         entity Refund aggregate Order
         lifecycle {
             deletion Soft;

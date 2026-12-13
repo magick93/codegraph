@@ -9359,9 +9359,20 @@ refusal (`unlowered_lifecycles`) is gone.
   `DELETE …/{id}/purge`, 204, each gated on the capability through
   `lifecycle_ops::capability_holders` — the holder roles plus the API-key
   bypass per `api_key_mode`, the same resolver as the CollectionVisibility
-  gate), the router and both OpenAPI documents. Non-nested entities only: a
-  nested child's lifecycle operations are not mounted (a warning names
-  it).
+  gate), the router and both OpenAPI documents. A nested child (issue
+  #1063) mounts them under its parent like its CRUD item routes:
+  `Path((parent_id, id))` (the depth-2 tuple for a grandchild), the utoipa
+  path through the immediate parent hop, and an ownership proof before the
+  command — the query plane's `find_by_id_scoped(id, parent_id, true, …)`,
+  deleted rows included, so another parent's row is 404. One predicate,
+  `lifecycle_ops::mounted_lifecycle_ops`, feeds the handler, router and
+  OpenAPI: a nested child with no scoped loader (no read/update/delete)
+  mounts nothing, with a warning. Pin: `ddd_lifecycle_tests ::
+  a_nested_childs_restore_and_purge_mount_under_its_parent` (fixture:
+  `Dispute`, `role = "child"` under `Invoice`).
+- **A required parent FK on a SeaORM child create** binds `Set(parent_id)`
+  (it was always `Set(Some(parent_id))`, which does not compile for a `NOT
+  NULL` FK); found by the lifecycle compile gate's `Dispute`.
 - **Propagation** (slice C, `lifecycle_propagation.rs` — the ONE plan,
   `EntityTree.propagation`): the lifecycle's `propagation` over the
   contained records the tree knows — value-object child rows and

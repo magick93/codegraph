@@ -672,6 +672,57 @@ async fn soft_cascade_over_a_hard_deleting_child_is_refused() {
     assert!(!root.path().join("out/src").exists(), "no tree is written");
 }
 
+/// A nested child's restore/purge mount under its parent (issue #1063):
+/// the handler binds the CRUD item routes' ancestor tuple and proves the
+/// row belongs to the URL parent with the scoped load (deleted rows
+/// included) before the command runs; the router mounts the routes in the
+/// child's nested route function and both OpenAPI documents register them.
+#[tokio::test]
+async fn a_nested_childs_restore_and_purge_mount_under_its_parent() {
+    let (_root, out) = generate(false).await;
+    let dispute = file(&out, "api/shop/dispute_handler.rs");
+    for (verb, fn_name) in [("restore", "restore"), ("purge", "purge")] {
+        assert!(
+            dispute.contains(&format!(
+                "path = \"/api/v1/shop/invoice/{{invoice_id}}/dispute/{{dispute_id}}/{verb}\""
+            )),
+            "{dispute}"
+        );
+        assert!(
+            dispute.contains(&format!("pub async fn {fn_name}(")),
+            "{dispute}"
+        );
+    }
+    assert!(
+        dispute.contains(
+            "Path((parent_id, id)): Path<(Uuid, Uuid)>,\n) -> Result<axum::http::StatusCode"
+        ),
+        "{dispute}"
+    );
+    // The ownership proof precedes each command; deleted rows are included.
+    let proof = "state.shop_dispute_queries.find_by_id_scoped(id, parent_id, true,";
+    assert_eq!(dispute.matches(proof).count(), 2, "{dispute}");
+    for command in [
+        "shop_dispute_commands.restore(",
+        "shop_dispute_commands.purge(",
+    ] {
+        let at = dispute.find(command).expect(command);
+        assert!(dispute[..at].rfind(proof).is_some(), "{dispute}");
+    }
+    let router = file(&out, "api/shop/router.rs");
+    assert!(
+        router.contains(r#"/{dispute_id}/restore", axum::routing::post(dispute_handler::restore)"#),
+        "{router}"
+    );
+    assert!(
+        router.contains(r#"/{dispute_id}/purge", axum::routing::delete(dispute_handler::purge)"#),
+        "{router}"
+    );
+    let openapi = file(&out, "src/api/openapi/shop.rs");
+    assert!(openapi.contains("dispute_handler::restore,"), "{openapi}");
+    assert!(openapi.contains("dispute_handler::purge,"), "{openapi}");
+}
+
 /// The `?include=` legs follow both lifecycles (issue #1060): every GET of
 /// an `ExplicitOnly` source states `include_deleted=false` (the handler
 /// answers 400 without it), and an `IncludeByDefault` target — whose

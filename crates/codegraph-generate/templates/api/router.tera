@@ -119,7 +119,7 @@ fn {{ entity.module_name }}_routes() -> Router<AppState> {
         // `available_transitions`, never from a declared-edge list.
         .route("/{ {{- entity.param_name -}} }/machine", axum::routing::get({{ entity.module_name }}_machine::get_machine).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
 {% endif %}
-{%- if entity.role != "child" %}{%- if entity.lifecycle_ops.restore %}
+{%- if entity.lifecycle_ops.restore %}
         // Restore a soft-deleted row (issue #1049) — gated in the handler
         // on the `{{ entity.lifecycle_ops.restore }}` capability.
         .route("/{ {{- entity.param_name -}} }/restore", axum::routing::post({{ entity.module_name }}_handler::restore).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
@@ -127,7 +127,7 @@ fn {{ entity.module_name }}_routes() -> Router<AppState> {
         // Hard-delete a soft-deleted row (issue #1049) — gated in the
         // handler on the `{{ entity.lifecycle_ops.purge }}` capability.
         .route("/{ {{- entity.param_name -}} }/purge", axum::routing::delete({{ entity.module_name }}_handler::purge).guard("{{ domain }}:{{ entity.path_segment }}", "delete"))
-{%- endif %}{%- endif %}
+{%- endif %}
 {%- for op in entity.mox_ops | default(value=[]) %}
         .route("/{ {{- entity.param_name -}} }/op/{{ op.snake }}", axum::routing::post({{ entity.module_name }}_handler::mox_op_{{ op.snake }}).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
 {%- endfor %}
