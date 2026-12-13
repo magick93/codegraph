@@ -93,4 +93,4 @@ phero-backend-common = { workspace = true }
 # The machine kernel KATs (issue #815): the artifact IR parses into the
 # restingstate `Machine`, passes `validate_machine_json`, and round-trips
 # through the persisted-snapshot surface.
-xstate-core = { workspace = true }
+restingstate-core = { workspace = true }

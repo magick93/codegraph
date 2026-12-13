@@ -59,7 +59,10 @@ tree-sitter-language = "0.1"
 # auto-lsp 0.6.2, and phero-driver brings 0.28.5 (which clears
 # RUSTSEC-2026-0308). A direct upgrade is still gated on the same auto-lsp
 # release as tree-sitter above (issue #423).
-# phero-* @ ac3fb4a (pherolang#520, still v0.5.0, no FORMAT_VERSION moved): the
+# phero-* @ 292acea (pherolang#521, still v0.5.0, no FORMAT_VERSION moved):
+# restingstate moves to 3f57d52 (oxc 0.162 — no bumpalo, which unblocks
+# grafeo 0.6.3) and phero-driver pins polyglot-sql =0.14.6 (issue #1070).
+# Previous pin: phero-* @ ac3fb4a (pherolang#520, still v0.5.0, no FORMAT_VERSION moved): the
 # CMMN `when` lowering accepts `?.` safe navigation, `?:` coalescing and domain
 # enum literals (pherolang#504), and `examples/support`'s `NewTicket` boundary
 # carries the required `refundCents` (pherolang#482), so `raise(NewTicket)` maps
@@ -195,40 +198,41 @@ tree-sitter-language = "0.1"
 # stays on 69115a7 — upstream's own pin, so lockstep is a no-op.
 # Previous pin (for the history): phero-* @ 1fe0ca9 — the pherolang PR #174
 # dedup sweep; artifacts carried `rexVersion` with formatVersion 1.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
-phero-driver = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
+phero-driver = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
 # `phero-syntax` owns the compiler's PUBLIC word tables (`words::KEYWORDS`,
 # `words::MOX_CONTEXTUAL`) — `codegraph migrate` escapes emitted identifiers
 # from them instead of a hand-copied list (issue #668).
-phero-syntax = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
-phero-expr = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
-phero-ifml = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
+phero-syntax = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
+phero-expr = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
+phero-ifml = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
 # `phero-backend-common` owns the ONE structural-key corpus (`STRUCTURAL_KEYS`)
 # and its inverse `camel_case` — the snake_case-shadow detector in
 # `artifact_check_tests` binary-searches exactly that list (issue #674), so
 # the corpus is not hand-copied. Dependency closure is anyhow + serde_json only.
-phero-backend-common = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
+phero-backend-common = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
 # `phero-backend-cmmn` is the ONE reference lowering from the compiled
 # `phero_ir::cmmn::CmmnModel` (+ the domain model its case-file types resolve
 # against) to the cmmn-rs engine's `CaseDefinition` JSON. Issue #873 (epic
 # #872 C1) consumes it at ingest so the generated case runtime and the
 # compiler's own goldens share one lowering — never a second copy.
-phero-backend-cmmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
+phero-backend-cmmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
 # `phero-backend-dmn` (the dsntk-backed `DecisionEngine`) and
 # `phero-backend-cedar` (Cedar emission from actor models) join the pin set
 # for epic #872's later batches (B3 decision tasks, B5 case authorization);
 # no crate links them yet.
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
-phero-backend-cedar = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
+phero-backend-cedar = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
 # The Rune DSL (`.rosetta`) toolchain — issue #255. yestechgroup/sigil is
 # retired: the Rune model and resolver live in pherolang as `phero-rune-*`,
 # and the parse → lower → resolve front door is
 # `phero_driver::rune::compile_rune`. Depended on from `crates/codegraph`
 # ONLY (no Rune deps may leak into codegraph-generate / codegraph-core).
-phero-rune-model = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
-phero-rune-resolve = { git = "https://github.com/yestechgroup/pherolang.git", rev = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6" }
+phero-rune-model = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
+phero-rune-resolve = { git = "https://github.com/yestechgroup/pherolang.git", rev = "292acea37c0bb6b01796692040eaf59181c4656e" }
 # restingstate (XState-compatible statechart compiler/runtime) — issue #815,
-# Lane 1 of epic #812. `xstate-core` re-exports `xstate_ir` (the `Machine`
+# Lane 1 of epic #812. `restingstate-core` (renamed from `xstate-core` at
+# 3f57d52, same API) re-exports `xstate_ir` (the `Machine`
 # IR the pherolang artifact embeds as `machineIr`), the fail-closed
 # `validate_machine_json` boundary, and the interpreter/snapshot surface
 # Stages 2–3 build on. Pinned by rev like the pherolang crates — pherolang
@@ -237,7 +241,7 @@ phero-rune-resolve = { git = "https://github.com/yestechgroup/pherolang.git", re
 # lockstep with a `phero-*` bump. `default-features = false` drops the
 # `async` feature's tokio dep (the machine kernel is static data + pure
 # validation; wasm32-safe by construction).
-xstate-core = { git = "https://github.com/yestechgroup/restingstate.git", rev = "da0c804d3c30a0bcc938562e39a4b7d7505c663b", default-features = false }
+restingstate-core = { git = "https://github.com/yestechgroup/restingstate.git", rev = "3f57d5246b153cdcf5e3a0311aa6cb11b0f5c8e5", default-features = false }
 
 # Performance profiling profile (issues #469/#471): release optimizations with
 # symbols intact so samply / hotpath-cpu can attribute samples. Build with

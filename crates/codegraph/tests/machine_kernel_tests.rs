@@ -6,7 +6,7 @@
 //! cargo, the #551 precedent):
 //!
 //! 1. **xstate KATs** — the artifact's canonical IR JSON deserializes into
-//!    the `xstate-ir` `Machine` (via `xstate_core`, which re-exports it),
+//!    the `xstate-ir` `Machine` (via `restingstate_core`, which re-exports it),
 //!    passes the fail-closed `validate_machine_json`, and round-trips
 //!    through the interpreter's persisted-snapshot surface (the Stage 2/3
 //!    seam).
@@ -19,7 +19,7 @@
 //!    the domain-types crate (static data, wasm32-safe); machine-less
 //!    graphs emit ZERO files (byte identity).
 //! 4. **The emitted module compiles** — scratch crate, `cargo check`
-//!    native, carrying the domain-types machine dep set (xstate-core,
+//!    native, carrying the domain-types machine dep set (restingstate-core,
 //!    tokio-free).
 
 use std::fs;
@@ -193,26 +193,26 @@ async fn mock_with_payrun_codelist() -> MockEngine {
 fn machine_ir_deserializes_into_the_xstate_machine_and_validates() {
     let json = serde_json::to_string(&payrun_ir_json()).unwrap();
     // The typed form parses…
-    let machine: xstate_core::xstate_ir::Machine =
+    let machine: restingstate_core::xstate_ir::Machine =
         serde_json::from_str(&json).expect("the artifact IR is an xstate-ir Machine");
     assert_eq!(machine.id, "payrun");
     assert_eq!(machine.initial, "Draft");
     let state_names: Vec<&str> = machine.states.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(state_names, vec!["Draft", "Calculating"]);
     // …and passes the fail-closed structural boundary.
-    xstate_core::validate_machine_json(&json)
+    restingstate_core::validate_machine_json(&json)
         .expect("a compiler-produced IR is structurally valid");
 }
 
 #[test]
 fn persisted_snapshot_round_trips_through_a_fresh_interpreter() {
     let json = serde_json::to_string(&payrun_ir_json()).unwrap();
-    let machine: xstate_core::xstate_ir::Machine = serde_json::from_str(&json).unwrap();
+    let machine: restingstate_core::xstate_ir::Machine = serde_json::from_str(&json).unwrap();
 
-    let interpreter = xstate_core::Interpreter::new(machine.clone());
+    let interpreter = restingstate_core::Interpreter::new(machine.clone());
     let state = interpreter.initial_state();
     assert!(
-        matches!(&state, xstate_core::StateValue::Atomic(name) if name == "Draft"),
+        matches!(&state, restingstate_core::StateValue::Atomic(name) if name == "Draft"),
         "the initial state is the declared one: {state:?}"
     );
     let context = serde_json::json!({"total": 42});
@@ -220,7 +220,7 @@ fn persisted_snapshot_round_trips_through_a_fresh_interpreter() {
 
     // A fresh interpreter over the SAME machine restores the persisted
     // state — the Stage 2/3 runtime seam over the embedded artifact.
-    let fresh = xstate_core::Interpreter::new(machine);
+    let fresh = restingstate_core::Interpreter::new(machine);
     let (restored_state, restored_context) = fresh.restore_persisted(&snapshot).unwrap();
     assert_eq!(
         serde_json::to_value(&restored_state).unwrap(),
@@ -259,7 +259,7 @@ fn validate_machine_json_refuses_a_broken_machine() {
             }
         ]
     });
-    let err = xstate_core::validate_machine_json(&serde_json::to_string(&broken).unwrap())
+    let err = restingstate_core::validate_machine_json(&serde_json::to_string(&broken).unwrap())
         .expect_err("an unknown transition target must refuse");
     let text = err.to_string();
     assert!(
@@ -588,7 +588,7 @@ async fn a_ts_authored_machine_ingests_with_ir_and_provenance() {
         .expect("the content hash lands");
     assert_eq!(sha.len(), 64, "a lowercase-hex SHA-256: {sha}");
     let canonical = machines::canonical_ir_json(ir);
-    xstate_core::validate_machine_json(&canonical)
+    restingstate_core::validate_machine_json(&canonical)
         .expect("the compiled embed is structurally valid");
 
     // And the kernel validates it against the mox-bridged codelist: the
@@ -726,9 +726,10 @@ async fn an_inline_machine_lowers_into_a_valid_kernel_ir() {
     let ir = machines::machine_ir_for_design(&design)
         .expect("a mirror lowers")
         .expect("a mirror is a machine");
-    let machine: xstate_core::xstate_ir::Machine = serde_json::from_value(ir.clone()).unwrap();
+    let machine: restingstate_core::xstate_ir::Machine =
+        serde_json::from_value(ir.clone()).unwrap();
     let canonical = machines::canonical_ir_json(&ir);
-    xstate_core::validate_machine_json(&canonical)
+    restingstate_core::validate_machine_json(&canonical)
         .expect("the lowered IR passes the fail-closed boundary");
     // The derived registry id and the shape: states, terminals, events.
     assert_eq!(machine.id, "payroll_status");
@@ -742,7 +743,7 @@ async fn an_inline_machine_lowers_into_a_valid_kernel_ir() {
         .unwrap();
     assert_eq!(
         calculating.node_type,
-        xstate_core::xstate_ir::StateType::Final
+        restingstate_core::xstate_ir::StateType::Final
     );
     let draft = machine.states.iter().find(|s| s.name == "Draft").unwrap();
     let edge = &draft.transitions[0];
@@ -788,7 +789,7 @@ fn inline_bare_arrows_derive_the_binding_plane_vocabulary() {
         ..machine_design("payroll", None, None)
     };
     let ir = machines::machine_ir_for_design(&design).unwrap().unwrap();
-    let machine: xstate_core::xstate_ir::Machine = serde_json::from_value(ir).unwrap();
+    let machine: restingstate_core::xstate_ir::Machine = serde_json::from_value(ir).unwrap();
     let draft = machine.states.iter().find(|s| s.name == "Draft").unwrap();
     assert_eq!(
         draft.transitions[0].event, "calculating",
@@ -1056,11 +1057,11 @@ async fn an_invalid_machine_fails_the_emitter_before_any_tree() {
 }
 
 // ── band 4: the emitted module compiles (the #551 pin) ────────────────
-/// Scratch crate over the emitted machines module: xstate-core (the
+/// Scratch crate over the emitted machines module: restingstate-core (the
 /// generated domain-types dep set — tokio-free, `default-features =
 /// false`) + serde_json. Native only here; the wasm32 story rides the
 /// worker compile gate (`worker_wasm_compile_tests`) — the domain-types
-/// crate is sea_orm-free and xstate-core's default features are off
+/// crate is sea_orm-free and restingstate-core's default features are off
 /// exactly so the wasm target links.
 #[tokio::test]
 async fn the_emitted_machines_module_compiles_in_a_scratch_crate() {
@@ -1080,15 +1081,15 @@ async fn the_emitted_machines_module_compiles_in_a_scratch_crate() {
     .unwrap();
     fs::write(crate_root.join("src/lib.rs"), "pub mod machines;\n").unwrap();
 
-    // The xstate-core pin, exactly as the generated domain-types Cargo.toml
+    // The restingstate-core pin, exactly as the generated domain-types Cargo.toml
     // spells it (the restingstate rev; default features off = tokio-free).
     fs::write(
         crate_root.join("Cargo.toml"),
         concat!(
             "[package]\nname = \"machines_scratch\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n",
             "[dependencies]\nserde_json = \"1\"\n",
-            "xstate-core = { git = \"https://github.com/yestechgroup/restingstate.git\", ",
-            "rev = \"da0c804d3c30a0bcc938562e39a4b7d7505c663b\", default-features = false }\n"
+            "restingstate-core = { git = \"https://github.com/yestechgroup/restingstate.git\", ",
+            "rev = \"3f57d5246b153cdcf5e3a0311aa6cb11b0f5c8e5\", default-features = false }\n"
         ),
     )
     .unwrap();
@@ -1151,13 +1152,16 @@ fn the_workflow_config_lowers_into_a_structurally_valid_machine() {
     for name in ["Approved", "Rejected"] {
         let state = machine.states.iter().find(|s| s.name == name).unwrap();
         assert!(
-            matches!(state.node_type, xstate_core::xstate_ir::StateType::Final),
+            matches!(
+                state.node_type,
+                restingstate_core::xstate_ir::StateType::Final
+            ),
             "{name} is terminal"
         );
     }
     // The lowered machine passes the fail-closed structural boundary.
     let json = serde_json::to_value(&machine).unwrap();
-    xstate_core::validate_machine_json(&machines::canonical_ir_json(&json))
+    restingstate_core::validate_machine_json(&machines::canonical_ir_json(&json))
         .expect("a lowered config machine is structurally valid");
 
     // Draft → Submitted carries the composed engine guard (data + dual).
@@ -1537,7 +1541,7 @@ async fn losing_the_last_guard_sweeps_the_stale_seam() {
 
 /// Band 4b (the #551 pin, guarded shape): the emitted machines module WITH
 /// the guard seam compiles in a scratch crate carrying the domain-types
-/// guard dep set — xstate-core + serde_json + codegraph-workflow (path).
+/// guard dep set — restingstate-core + serde_json + codegraph-workflow (path).
 /// The dispatch implements the workflow crate's `MachineGuards` trait, so
 /// the module cannot compile without it.
 #[tokio::test]
@@ -1576,8 +1580,8 @@ async fn the_guarded_machines_module_compiles_with_the_workflow_dep() {
         format!(
             "[package]\nname = \"machines_guarded_scratch\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
              [dependencies]\nserde_json = \"1\"\n\
-             xstate-core = {{ git = \"https://github.com/yestechgroup/restingstate.git\", \
-             rev = \"da0c804d3c30a0bcc938562e39a4b7d7505c663b\", default-features = false }}\n\
+             restingstate-core = {{ git = \"https://github.com/yestechgroup/restingstate.git\", \
+             rev = \"3f57d5246b153cdcf5e3a0311aa6cb11b0f5c8e5\", default-features = false }}\n\
              codegraph-workflow = {{ path = \"{workspace}/crates/codegraph-workflow\" }}\n"
         ),
     )

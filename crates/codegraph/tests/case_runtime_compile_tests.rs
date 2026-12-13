@@ -25,7 +25,7 @@ mod case_runtime_support;
 
 /// The cmmn-rs rev the emitted `Cargo.toml` pins (kept in lockstep with
 /// `templates/scaffold/cargo_toml.tera` — a drift is a compile failure here).
-const CMMN_REV: &str = "30245e085bfbf21959272fe696d2f7fe7e445846";
+const CMMN_REV: &str = "2e39d015c8666b144a1a12fa1897b5e087388257";
 
 /// The `cedar-policy` requirement the emitted `Cargo.toml` pins (issue
 /// #877) — the scratch crate evaluates against exactly it, and
@@ -47,7 +47,7 @@ fn the_emitted_cedar_pin_is_the_tested_one() {
 
 /// The pherolang rev the emitted `Cargo.toml` pins for the decision-task
 /// dependencies (issue #875; lockstep with `cargo_toml.tera`).
-const PHERO_REV: &str = "ac3fb4ac9e9e4c74b6ed6de9e2064f10e1a137c6";
+const PHERO_REV: &str = "292acea37c0bb6b01796692040eaf59181c4656e";
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")

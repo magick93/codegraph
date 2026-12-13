@@ -3,7 +3,7 @@
 //! ONE machine definition, ONE decision-maker: the restingstate
 //! `Interpreter` decides every transition for both planes (the entity
 //! workflow engine and any direct kernel consumer). This module wraps the
-//! pinned `xstate-core` surface:
+//! pinned `restingstate-core` surface:
 //!
 //! - **Fail-closed guards.** The library's `GuardRegistry` defaults a
 //!   MISSING guard to ALLOW — that default must never govern backend
@@ -27,9 +27,9 @@
 
 use std::collections::BTreeMap;
 
+use restingstate_core::xstate_ir::{Machine, StateNode, StateType, Transition};
+use restingstate_core::{GuardError, Interpreter, MockClock, StateValue};
 use serde_json::Value;
-use xstate_core::xstate_ir::{Machine, StateNode, StateType, Transition};
-use xstate_core::{GuardError, Interpreter, MockClock, StateValue};
 
 /// Why a guard source answered the way it did (the app-side seam's
 /// vocabulary; mirrored by the generated machines module).
@@ -607,7 +607,7 @@ fn collect_guard_params(machine: &Machine) -> BTreeMap<String, Value> {
                     .params
                     .iter()
                     .map(|p| match p {
-                        xstate_core::xstate_ir::actors::GuardParam::Literal(v) => v.clone(),
+                        restingstate_core::xstate_ir::actors::GuardParam::Literal(v) => v.clone(),
                     })
                     .collect();
                 Value::Array(literals)

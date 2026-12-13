@@ -22,7 +22,7 @@ thiserror = "2"
 # compiled artifact's xstate-ir Machine JSON and re-runs the structural
 # validation. Tokio-free (`default-features = false`) — wasm32-safe, the
 # domain-types crate links on both targets.
-xstate-core = { git = "https://github.com/yestechgroup/restingstate.git", rev = "da0c804d3c30a0bcc938562e39a4b7d7505c663b", default-features = false }
+restingstate-core = { git = "https://github.com/yestechgroup/restingstate.git", rev = "3f57d5246b153cdcf5e3a0311aa6cb11b0f5c8e5", default-features = false }
 {%- endif %}
 {%- if has_machine_guards %}
 # The guard seam (issue #816): the generated `MachineGuardImpls` dispatch
