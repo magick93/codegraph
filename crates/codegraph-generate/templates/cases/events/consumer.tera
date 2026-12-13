@@ -373,15 +373,16 @@ fn reread(
 ) -> Result<Option<serde_json::Value>, RepoError> {
     let repository = super::PgCaseRepository::new(Arc::clone(pool), change.tenant_id);
     let sql = format!(
-        "SELECT to_jsonb(t) FROM {} t WHERE t.id = $1",
-        trigger.qualified_table()
+        "SELECT to_jsonb(t) FROM {} t WHERE t.id = $1{}",
+        trigger.qualified_table(),
+        trigger.live.map_or(String::new(), |live| format!(" AND {live}"))
     );
     let row: Option<serde_json::Value> = repository.scoped(|tx| {
         tx.query_opt(sql.as_str(), &[&change.id])
             .map(|row| row.map(|row| row.get(0)))
             .map_err(|error| backend("aggregate re-read", error))
     })?;
-    Ok(row.filter(|row| row.get("deleted_at").is_none_or(serde_json::Value::is_null)))
+    Ok(row)
 }
 
 /// Whether the delivery is already consumed for this instance, or carries

@@ -655,6 +655,9 @@ fn generated_postgres_projection_worker_typechecks() {
                     case: "RefundDesk".into(),
                     item: "ticket".into(),
                 }],
+                // Issue #1064: the re-read skips a soft-deleted row by the
+                // entity's own marker.
+                live: Some("t.\"deleted_at\" IS NULL".into()),
             }],
             starts: vec![codegraph_generate::cases::events::CaseStartTrigger {
                 case: "RefundDesk".into(),

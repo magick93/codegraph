@@ -6995,7 +6995,9 @@ operations inference), resolved LAZILY per media field in `media/plan.rs`
 runs once per entity handler too). The route module emits it as
 `PARENT_SOFT_DELETE` — a generation-time constant, never request data — and
 `session.tera`'s `parent_exists` / `parent_exists_linked` take it as
-`soft_delete: bool`, appending `AND deleted_at IS NULL` when set. One value,
+`soft_delete: Option<&str>` — the table's live predicate (`"deleted_at" IS
+NULL`, or a `.ddd` lifecycle's own marker since #1064) — appending
+`AND {predicate}` when set. One value,
 because both disagreements are silent: a gate naming a column the table lacks
 500s every media request, and one ignoring an existing column keeps serving a
 deleted parent's media. Pins:
@@ -9417,11 +9419,17 @@ refusal (`unlowered_lifecycles`) is gone.
   deleted rows; `SoftDeleteLegFacts::OmittedVisibleByDefault`). Fixture:
   `Invoice` (ExplicitOnly) with reverse-FK includes over `Comment`
   (IncludeByDefault) and `Reminder` (auditable default).
-- **Named refusals** (no plane silently tests a column the table lacks): a
-  media field on an entity with a modeled marker (`media/plan.rs`,
-  `Error::Config`); a case-observed aggregate with a modeled marker
-  (`cases::events::refuse_modeled_markers`, a `case_events` refusal). Both
-  read only the synthetic `deleted_at` today.
+- **Media and case events read the modeled marker (issue #1064)**: the
+  media parent gate takes the owning table's live predicate as a
+  generation-time constant (`MediaFieldPlan.parent_soft_delete:
+  Option<String>` → `PARENT_SOFT_DELETE: Option<&str>` → the session's
+  `parent_exists[_linked](…, soft_delete: Option<&str>)`), whatever the
+  visibility — a deleted parent's media is neither served nor removed. The
+  case-event consumer's row re-read filters in SQL by
+  `AggregateTrigger.live` (`t."col" …`; both the in-host consumer and the
+  Workflows drain). The two #1049 refusals are gone. Pins:
+  `ddd_lifecycle_tests :: a_media_gate_reads_the_modeled_marker`,
+  `case_events_tests :: aggregate_triggers_and_emissions_are_generated`.
 - **Upstream gap**: pherolang's union integrity check (X0002) reports a
   `scope`d capability as "granted but no operation carries it"; doctor
   shows it as a soft warning.

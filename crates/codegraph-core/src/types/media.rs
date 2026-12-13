@@ -450,8 +450,9 @@ pub struct MediaFieldPlan {
     /// format bump.
     #[serde(default)]
     pub parent_link_column: Option<String>,
-    /// Whether the owning table carries the DDL's soft-delete marker
-    /// (`deleted_at`, issue #699). Resolved from the SAME decision the table
+    /// The live predicate of the owning table's soft-delete marker (issue
+    /// #699; `"deleted_at" IS NULL` by default, the `.ddd` lifecycle's own
+    /// marker since #1064), `None` when the table deletes hard. Resolved from the SAME decision the table
     /// DDL uses to emit the column (`db/ddl/query.rs`: the domain's
     /// `auditable` flag — default ON — and not append-only), because both
     /// errors are silent: a gate referencing a missing column 500s every
@@ -460,7 +461,7 @@ pub struct MediaFieldPlan {
     /// parent. This is plan IR, not a graph node, so it carries no graph
     /// format bump.
     #[serde(default)]
-    pub parent_soft_delete: bool,
+    pub parent_soft_delete: Option<String>,
     /// Issue #884 gap 5: the optional metadata columns on the media child
     /// table, populated at upload when the config declares them
     /// (`size_field` / `etag_field` / `original_name_field`). `None` when

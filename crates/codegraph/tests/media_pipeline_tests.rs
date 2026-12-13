@@ -606,7 +606,10 @@ async fn media_routes_ride_the_session_bundle_and_a_tenant_scoped_parent_gate() 
     // Issue #699: the default fixture domain is auditable (no `auditable`
     // key, so the DDL's default ON applies) and not append-only — so the
     // owning table carries `deleted_at` and the gate must filter it.
-    media_route_module_key(module, "const PARENT_SOFT_DELETE: bool = true;");
+    media_route_module_key(
+        module,
+        r##"const PARENT_SOFT_DELETE: Option<&str> = Some(r#""deleted_at" IS NULL"#);"##,
+    );
     media_route_module_key(module, "        PARENT_SOFT_DELETE,\n");
 
     // Every child statement carries the tenant (the child table inherits the
@@ -977,7 +980,7 @@ async fn global_parent_media_route_renders_the_unscoped_variant() {
         "child_table": "org_logo",
         "parent_fk_column": "org_id",
         "parent_tenant_column": serde_json::Value::Null,
-        "parent_soft_delete": true,
+        "parent_soft_delete": "\"deleted_at\" IS NULL",
         "url_column": "url",
         "mime_column": "mime_type",
         "mode_presigned": false,
@@ -1020,7 +1023,9 @@ async fn global_parent_media_route_renders_the_unscoped_variant() {
     );
     // Issue #699: an auditable parent filters soft-deleted rows.
     assert!(
-        rendered.contains("const PARENT_SOFT_DELETE: bool = true;"),
+        rendered.contains(
+            r##"const PARENT_SOFT_DELETE: Option<&str> = Some(r#""deleted_at" IS NULL"#);"##
+        ),
         "an auditable parent declares the filter (#699):\n{rendered}"
     );
     assert!(
@@ -1030,7 +1035,7 @@ async fn global_parent_media_route_renders_the_unscoped_variant() {
 
     // …and a NON-auditable parent (the DDL emits no `deleted_at`) renders the
     // flag OFF, so the gate can never name a column the table lacks.
-    ctx["parent_soft_delete"] = serde_json::json!(false);
+    ctx["parent_soft_delete"] = serde_json::Value::Null;
     let unfiltered = codegraph_generate::render_template_with_project(
         &tera,
         "api/media_route.tera",
@@ -1039,7 +1044,7 @@ async fn global_parent_media_route_renders_the_unscoped_variant() {
     )
     .expect("non-auditable render");
     assert!(
-        unfiltered.contains("const PARENT_SOFT_DELETE: bool = false;"),
+        unfiltered.contains("const PARENT_SOFT_DELETE: Option<&str> = None;"),
         "a non-auditable parent declares no filter (#699):\n{unfiltered}"
     );
     assert!(
@@ -1668,13 +1673,14 @@ async fn media_plane_emits_the_session_bundle_and_a_bound_parent_lookup() {
         "global-parent lookup: {session_rs}"
     );
     assert!(
-        session_rs.contains("let live_only = if soft_delete {")
-            && session_rs.contains("\" AND deleted_at IS NULL\""),
+        session_rs.contains(
+            "let live_only = soft_delete.map_or(String::new(), |live| format!(\" AND {live}\"));"
+        ),
         "the gate must treat a soft-deleted parent as absent (#699): {session_rs}"
     );
     assert!(
-        session_rs.contains("soft_delete: bool,"),
-        "the DDL's auditable decision arrives as a generation-time parameter (#699): {session_rs}"
+        session_rs.contains("soft_delete: Option<&str>,"),
+        "the table's live predicate arrives as a generation-time parameter (#699): {session_rs}"
     );
     assert!(
         session_rs.contains("Statement::from_sql_and_values")
@@ -2127,7 +2133,10 @@ async fn nested_media_handler_extracts_the_ancestor_tuple_before_the_gate() {
     // argument name — a resolver that dropped the DDL-derived decision for
     // nested entities left this route serving a deleted parent's media with
     // every other pin green.
-    media_route_module_key(module, "const PARENT_SOFT_DELETE: bool = true;");
+    media_route_module_key(
+        module,
+        r##"const PARENT_SOFT_DELETE: Option<&str> = Some(r#""deleted_at" IS NULL"#);"##,
+    );
 
     // (a) The extractor mirrors the CRUD plane's `ancestor_path_params`:
     // depth 1 → `(parent_id, id)`.

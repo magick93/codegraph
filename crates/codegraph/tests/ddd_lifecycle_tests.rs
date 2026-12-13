@@ -263,16 +263,16 @@ async fn read_handlers_follow_the_declared_visibility_and_gate() {
 }
 
 /// A media field on an entity whose lifecycle marks deleted rows by a
-/// modeled column is refused by name: the media gate tests the default
-/// `deleted_at` marker only, and naming a missing column would 500 every
-/// media request.
+/// modeled column gates on THAT marker (issue #1064): the media of a
+/// soft-deleted parent is neither served nor removed. `Invoice` marks by
+/// `Status(status, Archived)`.
 #[tokio::test]
-async fn a_media_field_on_a_modeled_marker_entity_is_refused() {
+async fn a_media_gate_reads_the_modeled_marker() {
     let root = tempfile::tempdir().unwrap();
     let dir = fixture();
     let mox = fs::read_to_string(dir.join("shop.mox")).unwrap().replace(
-        "    contains Line[] lines\n",
-        "    contains Line[] lines\n    contains MediaReference[0..1] photo\n",
+        "    contains InvoiceLine[] lines\n",
+        "    contains InvoiceLine[] lines\n    contains MediaReference[0..1] photo\n",
     ) + "\nclass MediaReference {\n    String url\n    String mimeType\n}\n";
     let config = fs::read_to_string(dir.join("domains.toml")).unwrap()
         + "\nforce_value_objects = [\"MediaReference\"]\n\n\
@@ -287,9 +287,10 @@ async fn a_media_field_on_a_modeled_marker_entity_is_refused() {
     fs::copy(dir.join("shop.ddd"), root.path().join("shop.ddd")).unwrap();
     let mox = vec![root.path().join("shop.mox")];
     let ddd = vec![root.path().join("shop.ddd")];
-    let err = codegraph::driver::run(codegraph::driver::RunArgs {
+    let out = root.path().join("out");
+    codegraph::driver::run(codegraph::driver::RunArgs {
         config_path: &root.path().join("domains.toml"),
-        output: &root.path().join("out"),
+        output: &out,
         sources: codegraph::driver::SourceArgs {
             mox_files: &mox,
             ddd_files: &ddd,
@@ -303,13 +304,34 @@ async fn a_media_field_on_a_modeled_marker_entity_is_refused() {
         },
     })
     .await
-    .expect_err("a media gate over a modeled marker must refuse");
-    let message = err.to_string();
-    assert!(message.contains("media field `photo`"), "{message}");
+    .expect("a media field on a modeled-marker entity generates");
+    let module = walk(&out.join("src"))
+        .into_iter()
+        .find(|path| {
+            fs::read_to_string(path)
+                .is_ok_and(|text| text.contains("Media data-plane handlers for Invoice.photo"))
+        })
+        .expect("the invoice media route module");
+    let text = fs::read_to_string(&module).unwrap();
     assert!(
-        message.contains("marks deleted rows by `deleted_at`"),
-        "{message}"
+        text.contains(
+            r##"const PARENT_SOFT_DELETE: Option<&str> = Some(r#""status" IS DISTINCT FROM 'Archived'"#);"##
+        ),
+        "{text}"
     );
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// Slice B: a `scope Restore` / `scope Purge` capability on the class

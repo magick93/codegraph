@@ -102,6 +102,9 @@ pub struct AggregateTrigger {
     pub features: &'static [(&'static str, &'static str)],
     /// Every case-file item holding it.
     pub items: &'static [TriggerItem],
+    /// The live predicate over the re-read row (its soft-delete marker);
+    /// `None` when the aggregate deletes hard.
+    pub live: Option<&'static str>,
 }
 
 impl AggregateTrigger {
@@ -130,6 +133,7 @@ pub const TRIGGERS: &[AggregateTrigger] = &[
                 item: "{{ item.item }}",
             },
 {% endfor %}        ],
+        live: {% if trigger.live %}Some(r#"{{ trigger.live }}"#){% else %}None{% endif %},
     },
 {% endfor %}];
 
