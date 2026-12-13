@@ -262,7 +262,14 @@ impl DomainGeneratorKind {
     pub fn is_worker_routed(self) -> bool {
         matches!(
             self,
-            Self::Errors | Self::Router | Self::Links | Self::MoxOps | Self::Functions
+            Self::Errors
+                | Self::Router
+                | Self::Links
+                | Self::MoxOps
+                | Self::Functions
+                // The rules plane (issue #1074): the eligibility guards and
+                // design-invariant predicates the domain's handlers call.
+                | Self::Rules
         )
     }
 }

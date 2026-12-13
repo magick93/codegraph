@@ -335,8 +335,8 @@ pub struct HandlerContext {
     /// booleans evaluated before the gated operations. Empty = no guard
     /// surface and the handler stays byte-identical. Populated only when
     /// the plan carries the `rules` generator (the emitted `rules.rs`
-    /// module must exist for the call sites to resolve) and the topology
-    /// is monolith (the rules module is not worker-routed).
+    /// module must exist for the call sites to resolve); under the workers
+    /// topology the module is emitted into each domain worker (#1074).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub eligibility_guards: Vec<crate::ddd::rules::EligibilityGuard>,
     /// Guard presence flags (issue #338): true iff ANY entry of
@@ -380,8 +380,7 @@ pub struct HandlerContext {
     /// Pre-rendered design-invariant blocks (DD5, issue #666 slice 4d),
     /// whitespace-exact; empty strings when the entity carries no
     /// enforceable invariants (no plans and no invariant-carrying members),
-    /// the plan lacks the `rules` generator, or the topology is workers
-    /// (the rules plane is monolith-only — the gap is WARNed, never
+    /// or the plan lacks the `rules` generator (the gap is WARNed, never
     /// silent).
     #[serde(default)]
     pub create_invariant_block: String,
@@ -621,11 +620,11 @@ impl EntityGenerator for HandlerGenerator {
         let mox_ops = routable_mox_ops(db, schema_title, &entity_name).await;
 
         // Handler-site eligibility guards (issue #338). Gated on the plan
-        // carrying `rules` (the call targets must exist) and monolith
-        // topology (rules.rs is not worker-routed, so a worker-crate
-        // handler could not resolve the module). Empty otherwise —
-        // byte-identical handler.
-        let eligibility_guards = if self.rules_guards && !project.is_workers_topology() {
+        // carrying `rules` (the call targets must exist). rules.rs is
+        // worker-routed (issue #1074), so a worker-crate handler resolves
+        // the module in its own crate. Empty otherwise — byte-identical
+        // handler.
+        let eligibility_guards = if self.rules_guards {
             crate::ddd::rules::eligibility_guards_for(db, config, &domain, schema_title).await?
         } else {
             Vec::new()
@@ -642,11 +641,12 @@ impl EntityGenerator for HandlerGenerator {
 
         // Design-invariant enforcement (DD5, issue #666 slice 4d). The
         // SAME gating the eligibility guards use: the predicates live in
-        // the `rules` generator's module (plan membership) and the rules
-        // plane is monolith-only. Empty otherwise — byte-identical
+        // the `rules` generator's module (plan membership), emitted into
+        // each domain worker under the workers topology (issue #1074).
+        // Empty otherwise — byte-identical
         // handler. The blocks consume slice 2's lowering (`enforcement_for`)
         // — never re-derived.
-        let invariant_enforcement = if self.rules_guards && !project.is_workers_topology() {
+        let invariant_enforcement = if self.rules_guards {
             crate::ddd::invariants::enforcement_for(db, config, &domain, schema_title).await
         } else {
             crate::ddd::invariants::InvariantEnforcement {
@@ -654,7 +654,7 @@ impl EntityGenerator for HandlerGenerator {
                 plans: Vec::new(),
             }
         };
-        let invariant_members = if self.rules_guards && !project.is_workers_topology() {
+        let invariant_members = if self.rules_guards {
             collect_invariant_members(
                 db,
                 config,

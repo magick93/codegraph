@@ -612,9 +612,9 @@ search row-filtering stay a documented follow-up).
   document the 403.
 - **Flag plumbing**: the handler flag rides the build plan —
   `HandlerGenerator::with_rules_guards(plan.has_domain_gen("rules"))`,
-  registry-wired — plus monolith topology (rules.rs is not
-  worker-routed, so a worker-crate handler could not resolve the module;
-  guards stay doc-only under workers). No rules in the graph ⇒ empty
+  registry-wired. `rules` is a worker-routed domain generator since
+  issue #1074, so under workers each domain worker carries its own
+  `rules.rs` and its handlers call it. No rules in the graph ⇒ empty
   context ⇒ byte-identical handler (ux canaries hold).
 - **Fixture**: `tests/fixtures/rosetta/grant.rosetta` —
   `GrantApplicationType` (auto-scores entity: in_degree 3 + 9 fields) with
@@ -638,7 +638,7 @@ search row-filtering stay a documented follow-up).
   `authz_contract`) → axum boot → hurl 403/201 + psql compensation proof).
 - Deferred: list/search row-filtering (guards evaluate per record only),
   bulk-create guard coverage, rules over pre-load context (auth context +
-  path params), workers-topology guard routing.
+  path params).
 
 
 ## Chart plane (issue #577)
@@ -895,7 +895,11 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   (`SELECT q."f"::<cast> AS "f", … FROM (<sql>) AS q("f", …)`, positional
   aliases, placeholders renamed snake_case and cast where the bind needs
   it), so the row type follows the DTO; the adapter builds the DTO field by
-  field (`numeric`/codelists parse from text); a one-column statement makes
+  field (`numeric`/codelists parse from text — a decimal member selects
+  `q."f"::numeric::text`, because the cornucopia crate reads `numeric` as
+  `String` and tokio-postgres's `String: FromSql` refuses `NUMERIC`; the
+  plan keeps `numeric` as the member's cast for the type check, issue
+  #1074); a one-column statement makes
   cornucopia return the bare scalar, so a single-member DTO is built from the
   row value itself (`amount: row`, issue #984). Wraps-datatype params bind
   the type the ingest recorded under `sql_json.bindTypes` (the evt
@@ -1187,13 +1191,20 @@ re-bless):
   AppError API's structured-detail surface. utoipa documents the 409 on
   every guarded route (create/update + the action route, whose wording
   names both denial classes when a machine-bound op carries invariants).
-- **Workers topology**: the rules plane is monolith-only (#338), so
-  modeled invariants are NOT enforced under workers. The gap is VISIBLE:
-  `check_invariants` gained the topology parameter and emits a
-  Warning-severity finding — "N design invariant(s) on M entity/entities
-  are not enforced under the workers topology — the rules plane
-  (the predicate fns and their handler call sites) is monolith-only
-  (#338)" — never a silent no-op. Monolith runs stay quiet.
+- **Workers topology (issue #1074)**: the rules plane is worker-routed
+  (`DomainGeneratorKind::Rules::is_worker_routed`), so each domain worker
+  carries `src/domain/{domain}/rules.rs` and its handlers enforce the same
+  409 `INVARIANT_VIOLATION` as the monolith (the predicates read only the
+  record's own fields). The remaining gap is a build plan WITHOUT the
+  `rules` generator, on either topology: `check_invariants` emits a
+  Warning-severity finding naming the counts and the opt-in
+  (`ValidationOptions.rules_plane_missing`, set by the driver from the
+  plan; plan-less runs stay quiet). The doctor support-matrix cell for
+  `rules` under workers is gone. Gates:
+  `ddd_invariant_tests :: invariants_warn_only_when_the_plan_lacks_the_rules_plane`
+  + `:: workers_topology_handler_enforces_invariants` +
+  `worker_wasm_compile_tests -- --ignored` (the fixture's PayRun design
+  carries an invariant and the plan lists `rules`: native + wasm32).
 - Gates: `cargo test -p codegraph --test ddd_invariant_tests` (18:
   the slice-2 three + create compensation/409-detail, the candidate
   pre-write ordering pin, the transition-arm pin (state patch before
@@ -1279,8 +1290,7 @@ the suite as hard in either direction). The evaluator lives in
   entity's OWN invariants only), member fetch beyond the first 1000 rows
   (`list_filtered` page cap — documented v1), a member child exposing no
   `list` op skips member validation silently (the fetch does not exist
-  to consume), and enforcement under the workers topology (the WARN is
-  the contract; worker-routed rules.rs is the #338 deferral).
+  to consume).
 
 **Slice 4b — authored boundaries warn on disagreement and drive child
 routing (landed)**: `ddd/aggregate.rs` (codegraph-generate) is the
@@ -11434,7 +11444,7 @@ preserves both.
 
 `codegraph doctor` warns (`WARN support matrix — <feature> under workers:
 …`, +1 soft warning each) when the resolved plan selects a combination the v1
-matrix (#849 §3) does not claim: `[media]`, gRPC generators, `rules`, and
+matrix (#849 §3) does not claim: `[media]`, gRPC generators, and
 `events_producer = true` under `deployment_topology = "workers"`.
 `init/support_matrix.rs::unsupported_combinations` keys on the plan + parsed
 `domains.toml` only; graph-dependent cells stay run-path warnings. The

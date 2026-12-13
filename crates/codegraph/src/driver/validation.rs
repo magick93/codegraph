@@ -37,6 +37,7 @@ pub(super) async fn run_validation_gates(
             persistence_provider: build_plan
                 .map(|plan| plan.persistence_provider)
                 .unwrap_or_default(),
+            rules_plane_missing: build_plan.is_some_and(|plan| !plan.has_domain_gen("rules")),
         },
     )
     .await?;

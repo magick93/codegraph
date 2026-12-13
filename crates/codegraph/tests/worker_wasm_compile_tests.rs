@@ -2001,7 +2001,13 @@ fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
                 // child's plane) must compile natively AND on wasm32.
                 child_operations: fixture_child_operations(),
                 aggregate_boundary: None,
-                invariants: Vec::new(),
+                // Issue #1074: a design invariant — the rules plane (the
+                // predicate fn + the create/update enforcement call sites)
+                // is emitted into the domain worker and must compile
+                // natively AND on wasm32.
+                invariants: vec![codegraph_core::types::DddInvariant {
+                    expression: "name != \"forbidden\"".to_string(),
+                }],
                 ordinal: 0,
                 lifecycle: None,
             },
@@ -2301,6 +2307,8 @@ fn worker_build_plan() -> BuildPlan {
             "router".to_string(),
             "links".to_string(),
             "functions".to_string(),
+            // Issue #1074: the rules plane is worker-routed.
+            "rules".to_string(),
         ],
         global_generators: vec![
             "worker_scaffold".to_string(),
@@ -2397,6 +2405,37 @@ fn assert_generated_surface(output_dir: &Path) {
     // tree (integration_dispatch, app_state, the command modules) plus the
     // gateway catalog surface.
     let worker_src = output_dir.join("workers").join(DOMAIN).join("src");
+    // Issue #1074: the rules plane lands in the domain worker, and the
+    // worker's handler enforces the design invariant (409).
+    let rules = fs::read_to_string(worker_src.join("domain").join(DOMAIN).join("rules.rs"))
+        .unwrap_or_else(|e| panic!("the worker carries rules.rs: {e}"));
+    assert!(
+        rules.contains("pub fn pay_run_invariant_0("),
+        "the invariant predicate fn:\n{rules}"
+    );
+    assert!(
+        !output_dir
+            .join("src")
+            .join("domain")
+            .join(DOMAIN)
+            .join("rules.rs")
+            .exists(),
+        "no root-anchored rules.rs under workers"
+    );
+    let handler = fs::read_to_string(
+        worker_src
+            .join("api")
+            .join(DOMAIN)
+            .join(format!("{TABLE}_handler.rs")),
+    )
+    .unwrap();
+    assert!(
+        handler.contains("INVARIANT_VIOLATION")
+            && handler.contains(&format!(
+                "crate::domain::{DOMAIN}::rules::pay_run_invariant_0"
+            )),
+        "the worker handler enforces the invariant:\n{handler}"
+    );
     // Issue #671: the worker whose op invokes a `.dmn` carries the engine.
     let worker_manifest =
         fs::read_to_string(output_dir.join("workers").join(DOMAIN).join("Cargo.toml")).unwrap();

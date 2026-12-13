@@ -78,16 +78,8 @@ pub fn unsupported_combinations(
         });
     }
 
-    if plan.has_domain_gen("rules") {
-        findings.push(SupportFinding {
-            feature: "design invariants / eligibility rules",
-            reason: "the plan lists `rules`, but the rules plane (predicate fns and their \
-                     handler call sites) is monolith-only (#338/#666) — modeled guards are \
-                     not enforced under workers"
-                .to_string(),
-            hint: "enforce the rules elsewhere, or deploy the guarded domains as a monolith",
-        });
-    }
+    // The rules plane (eligibility guards + design invariants) is
+    // worker-routed since issue #1074 — no cell for it.
 
     if plan.events_producer {
         findings.push(SupportFinding {
@@ -210,15 +202,7 @@ accept = ["image/png"]
             .iter()
             .map(|f| f.feature)
             .collect();
-        assert_eq!(
-            features,
-            vec![
-                "media",
-                "gRPC",
-                "design invariants / eligibility rules",
-                "events producer"
-            ]
-        );
+        assert_eq!(features, vec!["media", "gRPC", "events producer"]);
     }
 
     #[test]
