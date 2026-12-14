@@ -732,7 +732,7 @@ async fn role_gate_follows_the_api_key_mode(admin: PgTarget) {
     scratch.drop_best_effort().await;
 }
 
-/// Issue #857: the key-kind migration (`0004_api_key_kinds.sql`, the
+/// Issue #857: the key-kind migration (`0012_api_key_kinds.sql`, the
 /// delegated render, held byte-equal to `db/api_key_kinds_migration.tera` by
 /// the codegraph-generate `api_key_kinds_migration_mints_per_mode_and_matches_the_live_fixture`
 /// KAT). It applies twice (idempotent); the 4-argument minter stamps the

@@ -66,6 +66,7 @@ pub async fn create_endpoint(
             headers,
             is_active: true,
             last_delivery: None,
+            secret: Some(hmac_secret),
             created_at: now,
             updated_at: now,
         }),

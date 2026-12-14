@@ -453,6 +453,16 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
         report.files.iter().map(|file| file.path.as_path()),
     )?;
 
+    // Issue #1080: a tree generated before the migration renumbering keeps
+    // the old file beside its replacement — remove it.
+    crate::output::sweep_renumbered_migrations(report.files.iter().map(|file| file.path.as_path()));
+
+    // Issue #1080: two emitted migrations sharing a version prefix are a
+    // migration set Supabase refuses to apply.
+    crate::quality_gates::check_migration_versions(
+        report.files.iter().map(|file| file.path.as_path()),
+    )?;
+
     // Post-generation structural gates (issue #468): the emitted tree must
     // not carry the vocabulary the pipeline retired. Hard error, file:line.
     crate::quality_gates::run_structural_gates(ctx.output_dir, ctx.project)?;

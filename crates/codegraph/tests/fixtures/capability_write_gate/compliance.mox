@@ -1,0 +1,42 @@
+package demo.compliance
+
+class ComplianceCheck {
+    String title
+    int severity
+}
+
+class Note {
+    String body
+}
+
+class Policy {
+    String name
+}
+
+actors Compliance {
+    actor Employee
+    actor Owner
+    actor HrAdmin extends Employee
+    actor Auditor
+
+    capability ExecuteCheck on ComplianceCheck
+    capability ReadCheck on ComplianceCheck
+    capability ReadPolicy on Policy
+
+    grant HrAdmin {
+        permit ExecuteCheck
+    }
+
+    grant Auditor {
+        permit ExecuteCheck when (severity < 3)
+    }
+
+    grant Employee {
+        permit ReadCheck
+        permit ReadPolicy
+    }
+
+    grant Owner {
+        permit ExecuteCheck
+    }
+}

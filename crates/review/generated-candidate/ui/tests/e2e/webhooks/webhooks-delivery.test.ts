@@ -30,6 +30,9 @@ test.describe('Webhook Delivery', () => {
     await ownerPage.fill('#url', testServer.url);
     await ownerPage.fill('#description', 'E2E test webhook');
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
     const endpointId = ownerPage.url().split('/').pop();
 
@@ -93,6 +96,9 @@ test.describe('Webhook Delivery', () => {
     await waitForHydration(ownerPage, '[data-testid="webhook-endpoint-submit-btn"]');
     await ownerPage.fill('#url', 'http://localhost:1/webhook');
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
     const endpointId = ownerPage.url().split('/').pop();
 
@@ -127,6 +133,8 @@ test.describe('Webhook Delivery', () => {
     await ownerPage.goto(`/settings/webhooks/${endpointId}`);
     await waitForHydration(ownerPage, 'body.hydrated');
     await expect(ownerPage.getByText('Failed').first()).toBeVisible({ timeout: 60000 });
+    // Issue #1080: a failed delivery carries a retry control.
+    await expect(ownerPage.getByTestId('webhook-delivery-retry').first()).toBeVisible();
   });
 
   test('delivers webhook with custom headers', async ({ ownerPage, orgContext }) => {
@@ -193,6 +201,9 @@ test.describe('Webhook Delivery', () => {
     await ownerPage.fill('#url', testServer.url);
     await ownerPage.fill('#description', 'Filter test');
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
     const endpointId = ownerPage.url().split('/').pop();
 
@@ -242,6 +253,9 @@ test.describe('Webhook Delivery', () => {
     await ownerPage.fill('#url', testServer.url);
     await ownerPage.fill('#description', 'Multi-domain test');
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
     const endpointId = ownerPage.url().split('/').pop();
 

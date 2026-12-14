@@ -1,0 +1,17 @@
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.compliance]
+label = "Compliance"
+schema_dir = "compliance"
+postgres_schema = "compliance"
+
+[rbac]
+roles_hierarchy = ["owner", "admin", "hr_admin", "auditor", "member", "employee"]
+
+[rbac.role_actors]
+owner = ["Owner"]
+hr_admin = ["HrAdmin"]
+auditor = ["Auditor"]
+member = ["Employee"]
+employee = ["Employee"]

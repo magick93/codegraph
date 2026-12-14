@@ -66,6 +66,10 @@ pub struct WebhookEndpointResponse {
     pub headers: serde_json::Value,
     pub is_active: bool,
     pub last_delivery: Option<DeliverySummary>,
+    /// The HMAC signing secret, present ONLY on the create response (issue
+    /// #1080): it is shown once, and every read omits it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -218,6 +222,7 @@ fn endpoint_from_row(r: &QueryResult) -> Result<WebhookEndpointResponse, ApiErro
             }),
             None => None,
         },
+        secret: None,
         created_at: r.try_get_by_index(5).map_err(internal)?,
         updated_at: r.try_get_by_index(6).map_err(internal)?,
     })
@@ -306,6 +311,7 @@ pub async fn create_endpoint(
             headers,
             is_active: true,
             last_delivery: None,
+            secret: Some(hmac_secret),
             created_at: now,
             updated_at: now,
         }),

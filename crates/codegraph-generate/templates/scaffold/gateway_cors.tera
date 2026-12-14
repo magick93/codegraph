@@ -58,6 +58,13 @@ impl Cors {
     }
 }
 
+/// The request headers a cross-origin caller may send: every header the
+/// generated UI client sets (`ui/src/lib/api/client.ts` adds
+/// `X-Correlation-ID` to every write, issue #1080) plus the Supabase-style
+/// auth headers and the W3C trace context.
+pub const ALLOW_HEADERS: &str =
+    "authorization, content-type, apikey, x-api-key, prefer, x-correlation-id, traceparent";
+
 /// The CORS response headers for a request, when CORS is enabled and the
 /// request origin is allowed. `Vary: Origin` rides every allowed response
 /// so caches do not collapse origins.
@@ -75,9 +82,7 @@ pub fn cors_headers(
         ));
         out.push((
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static(
-                "authorization, content-type, apikey, x-api-key, prefer",
-            ),
+            HeaderValue::from_static(ALLOW_HEADERS),
         ));
         out.push((
             header::ACCESS_CONTROL_MAX_AGE,

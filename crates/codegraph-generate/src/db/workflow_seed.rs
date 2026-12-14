@@ -228,7 +228,7 @@ impl GlobalGenerator for WorkflowSeedGenerator {
             render_template_with_project(tera, "db/workflow_machine_seed.tera", &ctx, project)?;
         files.push(GeneratedFile {
             path: crate::db::migrations_root(&self.output_dir)
-                .join("0007_workflow_machine_seed.sql"),
+                .join("0015_workflow_machine_seed.sql"),
             content,
         });
 

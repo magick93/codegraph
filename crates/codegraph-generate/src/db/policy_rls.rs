@@ -179,7 +179,7 @@ fn role_for(actor: &ActorNode) -> String {
 
 /// Strip the pherolang package qualifier: the class name is the last `::`
 /// segment of `capability.class`.
-fn unqualified_class(class: &str) -> String {
+pub(crate) fn unqualified_class(class: &str) -> String {
     class.rsplit("::").next().unwrap_or(class).to_string()
 }
 
@@ -196,7 +196,7 @@ fn join_predicates(predicates: &[String]) -> String {
 
 /// Resolve the schema node for a capability's class: exact title first, then
 /// the configured type suffix (`Candidate` → `CandidateType`).
-async fn schema_for_class(
+pub(crate) async fn schema_for_class(
     db: &dyn GraphQuerier,
     class: &str,
     type_suffix: &str,
@@ -382,7 +382,7 @@ fn class_not_mapped_error(capability: &str, class: &str) -> String {
 
 /// Feature name → column map for a schema: both the property name as
 /// written and its snake_case form resolve to `pg_column_name`.
-async fn fields_for_schema(
+pub(crate) async fn fields_for_schema(
     db: &dyn GraphQuerier,
     schema: &SchemaNode,
 ) -> Result<HashMap<String, String>> {

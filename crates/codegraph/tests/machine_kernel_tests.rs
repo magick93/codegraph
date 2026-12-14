@@ -1376,12 +1376,12 @@ async fn the_seed_emits_the_machine_envelope_migration_and_reconciliation() {
         .collect();
 
     assert!(
-        names.iter().any(|n| n == "0007_workflow_machine_seed.sql"),
+        names.iter().any(|n| n == "0015_workflow_machine_seed.sql"),
         "the machine seed rides 0007 (0006 stays byte-identical for existing bands): {names:?}"
     );
 
     let seed =
-        fs::read_to_string(dir.path().join("migrations/0007_workflow_machine_seed.sql")).unwrap();
+        fs::read_to_string(dir.path().join("migrations/0015_workflow_machine_seed.sql")).unwrap();
     // The envelope carries the machine + its FNV hash.
     assert!(
         seed.contains("\"machine\""),

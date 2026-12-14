@@ -570,6 +570,11 @@ HTTP 404
         ("03_scope_denial_403.hurl", scope_denial),
         ("04_cross_tenant_404.hurl", cross_tenant),
         ("05_api_keys.hurl", api_keys),
+        // Issue #1080: the webhook administration contract.
+        (
+            "06_webhooks.hurl",
+            include_str!("fixtures/hurl_contract/06_webhooks.hurl").to_string(),
+        ),
         ("08_rls_isolation.hurl", rls_isolation),
         ("20_inventory_widget.hurl", widget),
         ("20_inventory_widget_part.hurl", widget_part),
@@ -599,6 +604,14 @@ async fn hurl_contract_generator_emits_the_full_contract_suite() {
     for (name, expected) in expected_hurl_files() {
         let actual =
             fs::read_to_string(hurl_dir.join(name)).unwrap_or_else(|e| panic!("read {name}: {e}"));
+        if std::env::var_os("HURL_CONTRACT_BLESS").is_some() && name == "06_webhooks.hurl" {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/hurl_contract")
+                .join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &actual).unwrap();
+            continue;
+        }
         assert_eq!(actual, expected, "byte mismatch in {name}");
     }
 }

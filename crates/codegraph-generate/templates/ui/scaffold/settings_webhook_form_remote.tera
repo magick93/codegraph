@@ -33,6 +33,15 @@
   let headersJson = $state(existing ? JSON.stringify(existing.headers ?? {}, null, 2) : '{}');
   let saving = $state(false);
   let error = $state<string | null>(null);
+  // Issue #1080: the endpoint's HMAC secret, shown once after create.
+  let created = $state<{ id: string; secret: string | null } | null>(null);
+  let copied = $state(false);
+
+  async function copySecret() {
+    if (!created?.secret) return;
+    await navigator.clipboard.writeText(created.secret);
+    copied = true;
+  }
 
   async function handleSubmit(e: Event) {
     e.preventDefault();
@@ -55,6 +64,10 @@
         throw new Error(result.message ?? 'Request failed');
       }
 
+      if (!isEdit && 'secret' in result && result.secret) {
+        created = { id: result.id, secret: result.secret };
+        return;
+      }
       await goto(`/settings/webhooks/${result.id}`);
     } catch (e) {
       error = e instanceof Error ? e.message : 'Failed to save';
@@ -77,6 +90,20 @@
     <div class="rounded-md bg-destructive/10 p-3 text-sm text-destructive">{error}</div>
   {/if}
 
+  {#if created}
+    <div class="space-y-3 rounded-md border p-4" data-testid="webhook-secret-panel">
+      <p class="text-sm font-medium">Signing secret</p>
+      <p class="text-sm text-muted-foreground">
+        Deliveries carry <code>X-Webhook-Signature: sha256=&lt;HMAC-SHA256(secret, body)&gt;</code>.
+        Copy the secret now — it will not be shown again.
+      </p>
+      <div class="flex gap-2">
+        <Input readonly value={created.secret} class="font-mono text-xs" data-testid="webhook-secret-value" />
+        <Button variant="outline" onclick={copySecret} data-testid="webhook-secret-copy">{copied ? 'Copied' : 'Copy'}</Button>
+      </div>
+      <Button href="/settings/webhooks/{created.id}" data-testid="webhook-secret-continue">Continue to endpoint</Button>
+    </div>
+  {:else}
   <form class="space-y-4">
     <div class="space-y-2">
       <Label for="url">URL</Label>
@@ -100,5 +127,6 @@
       <Button variant="outline" href="/settings/webhooks">Cancel</Button>
     </div>
   </form>
+  {/if}
 </div>
 {% endraw %}

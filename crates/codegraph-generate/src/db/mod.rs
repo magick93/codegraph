@@ -1,4 +1,5 @@
 pub mod basejump_setup;
+pub mod capability_write_rls;
 pub mod codelist;
 pub mod cornucopia_config;
 pub mod cornucopia_lifecycle_ops;

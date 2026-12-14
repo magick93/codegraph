@@ -926,7 +926,13 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   declared type first (`CAST(CAST(:window AS text) AS interval)`,
   `SqlBind.declared`). An UNCAST placeholder whose context forces another
   type is still caught only by cornucopia's live build (recorded limit).
-  **`dto_boundaries` is implied (issue #979)**: `domain_types_scaffold`
+  The same copy wraps every `array_to_string(…)` in `CAST(… AS text)`
+  (issue #1080: polyglot types it as its array argument, so a UNION against
+  a text column was E215). A UNION inside a CTE read through `*` by another
+  CTE's UNION — reported by crewbase as E216 "left 1, right 9" — passes on
+  the pinned polyglot for every shape tried, and is pinned by
+  `repository_sql::tests::a_union_inside_a_cte_is_accepted`; the exact
+  failing query is still to be supplied. **`dto_boundaries` is implied (issue #979)**: `domain_types_scaffold`
   declares `pub mod dto;` from the graph alone, so a plan carrying the
   scaffold but not `dto_boundaries` still runs it (WARN naming the
   generator; the `evt_events` "implied beats omitted" precedent in
@@ -3202,7 +3208,11 @@ component coverage — the second warns, the first is hard).
   exercised these): the gateway carries a CORS layer under the monolith's
   `CORS_ALLOWED_ORIGINS` contract (dependency-free `gateway/src/cors.rs`,
   native middleware + wasm fetch-boundary handling — the inbound wasm body
-  is `worker::Body`, so `from_fn` cannot span the seam); wrangler's
+  is `worker::Body`, so `from_fn` cannot span the seam). Its preflight
+  allow-list (`cors::ALLOW_HEADERS`) must name every header the generated
+  UI client sends — `x-correlation-id` rides every write (issue #1080);
+  `scaffold::worker::tests::gateway_cors_allows_every_header_the_ui_client_sends`
+  scans `ui/scaffold/api_client.tera` and fails on a missing one. wrangler's
   `[build]` assumes `cargo install worker-build` as a prerequisite (the
   per-worker reinstall cost three minutes per worker); `pub mod entity`
   (SeaORM) is `#[cfg(feature = "native")]` — SeaORM cannot link wasm32 and
@@ -6250,7 +6260,7 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     to a Postgres monolith without atproto
     (`ProjectConfig::auth_api_routes_enabled`); the workers gateway is a
     recorded follow-up.
-  - **SQL.** `migrations/0002_api_keys_admin.sql`
+  - **SQL.** `migrations/0011_api_keys_admin.sql`
     (`db/api_key_admin_migration.tera`; 0002 itself is an applied file).
     `list_api_keys()`, `revoke_api_key(id)` and `mint_api_key(name, scopes,
     expires_at)` are `SECURITY DEFINER`, scoped by `get_current_org_id()`,
@@ -10474,7 +10484,7 @@ session_kind_planes = ["handler"]  # "handler" [, "rls"]
   - `agent` keys are agent principals: the `agent` arm, and
     `app.session_kind = agent`.
   - `human` keys are delegated.
-- **One new migration, `0004_api_key_kinds.sql`**
+- **One new migration, `0012_api_key_kinds.sql`**
   (`db/api_key_kinds_migration.tera`), emitted ONLY for those two modes.
   `0002` is an applied file and is never edited. The migration adds:
   - the `api_keys.session_kind` column;
@@ -11317,15 +11327,17 @@ migration-number allocation boundary and always use the `common` schema
 
 The webhook plane is tenant-scoped and admin-gated in both topologies.
 
-- **Subscription lookup.** `migrations/0005_platform_webhook_tenancy_rls.sql`
+- **Subscription lookup.** `migrations/0013_platform_webhook_tenancy_rls.sql`
   (`db/webhook_tenancy_migration.tera`, emitted with the platform schema;
   `db::platform_schema::WEBHOOK_TENANCY_MIGRATION`) replaces
   `platform.find_webhook_subscriptions` with `s.tenant_id = p_tenant_id AND
   e.tenant_id = p_tenant_id`. The function is `SECURITY DEFINER` and the
   table owner bypasses RLS, so before the fix one organization's event
   reached every organization's matching webhook. 0005 is an applied file, so
-  the fix is its own file; the `_rls` suffix puts it in the ops harness's
-  policy phase and its name sorts after 0005 for the boot runner. EXECUTE is
+  the fix is its own file (first shipped as `0005_…`, a duplicate version
+  Supabase refuses — renumbered to `0013` by issue #1080); the `_rls` suffix
+  puts it in the ops harness's policy phase and its name sorts after the
+  platform schema for the boot runner. EXECUTE is
   revoked from PUBLIC and granted to `app_user`.
 - **Management API** (`webhook/api_endpoints.tera`, monolith;
   `webhook/api_endpoints_cornucopia.tera` + its `support.tera` fragment,
@@ -11364,6 +11376,81 @@ The webhook plane is tenant-scoped and admin-gated in both topologies.
   unset ⇒ every row) stays while the dispatchers read without an
   organization; the subscription `filter` is not evaluated; the timestamp is
   unsigned; no SSRF guard or response-body cap; deliveries are not leased.
+
+## Webhook console + contract (issue #1080)
+
+- **Secret once.** `WebhookEndpointResponse.secret` is set only on the
+  create response (both providers; `skip_serializing_if` omits it from every
+  read). The settings form shows it in a copyable panel
+  (`webhook-secret-value` / `-copy` / `-continue`) before navigating; a
+  rotation shows the new one in the same in-page panel, never `alert()`.
+- **Console.** The endpoint detail page (client and remote variants) has a
+  subscribe form (domain required; entity and event type blank = null
+  wildcard; `webhook-subscription-*` testids) and a Retry button on failed
+  deliveries (`webhook-delivery-retry`). A delivery is Failed only once an
+  attempt recorded a response (`response_status` or `response_body`);
+  dispatched-but-unsent reads `Pending (attempt n)`.
+- **Contract.** `hurl/06_webhooks.hurl` (`templates/hurl/webhooks.tera`,
+  `hurl_contract::WEBHOOKS_FILE`) is emitted once per run, at the auth
+  anchor, when the webhook API is mounted (`registry::webhook_api_mounted`:
+  monolith with the webhook plane; workers with a `webhooks = true` domain):
+  create 201 with the secret → read without it → list → update → rotate
+  (a new secret) → subscribe 201 → list subscriptions and deliveries →
+  unknown delivery retry 404 → unknown endpoint 404 → another org's key 404
+  → a key without `platform.webhooks.*` 403 (skipped under atproto) →
+  delete subscription 204 → delete endpoint 204 → 404. Live delivery,
+  signature verification and backoff stay the consumer e2e's job.
+
+## Migration versions are unique (issue #1080)
+
+A migration's version is its numeric filename prefix, and Supabase refuses a
+duplicate. Four collided: `0002`, `0004`, `0005`, `0007`. The later file of
+each moved to the free `0011`–`0015` band: `0011_api_keys_admin`,
+`0012_api_key_kinds`, `0013_platform_webhook_tenancy_rls`,
+`0014_platform_grants`, `0015_workflow_machine_seed` (each depends only on
+earlier files; all are idempotent, so Supabase re-applying one under its new
+version is a no-op and the boot runner adopts the rename by base name and
+checksum). `quality_gates::check_migration_versions` (run from
+`pipeline.rs`, always on) hard-fails a run whose emitted `migrations/`
+files share a version, naming both. Versions compare as written (`0010` and
+`000010` are distinct, as they are to Supabase). A tree generated before the
+renumbering keeps the old file; `output::sweep_renumbered_migrations`
+removes it once the run emits its replacement (`RENUMBERED_MIGRATIONS`).
+
+## Actor capabilities gate CRUD writes (issue #1080)
+
+A class-bound actor capability (`capability ExecuteCheck on ComplianceCheck`)
+now gates the entity's CRUD writes in the database, not only its service
+ops. `db/capability_write_rls.rs` (`capability_write_rls`, a Global
+generator that runs on every plan carrying `ddl`, presence-gated inside)
+emits `migrations/020100_capability_write_rls.sql`:
+
+- `public.capability_write_check(allowed, table, capabilities)` returns true
+  or raises P0403 `CAPABILITY_FORBIDDEN` (→ HTTP 403 via the SQLSTATE
+  classifier). The decision is its argument, so no OR short-circuit order
+  is relied on.
+- Per gated ENTITY table: RESTRICTIVE `capability_write_{insert,update,
+  delete}` `TO app_user, api_key` (UPDATE covers soft delete; reads are not
+  gated). A write passes when `app.role` holds ANY of the class's
+  capabilities — resolved by the service-op `PolicySurface` (BaseJump role →
+  actors via `[rbac.role_actors]`, `extends`, forbid wins, session kinds,
+  `api_key_mode`), so CRUD and service ops agree. A grant `when` lowers onto
+  the row through `db/expr_sql.rs`; one outside that subset is a warning and
+  does NOT admit (fail closed). Bypass-mode API keys and role-less (system)
+  sessions pass.
+- Not write capabilities: `scope`d ones (#1049) and READ capabilities — a
+  name starting with a `READ_VERBS` prefix (`ReadTicket`, `ViewPayslip`,
+  `ListWorkers`, …). A class with only those is not gated.
+- `PolicySurface`'s human arms now skip `forbid` entries (they were counted
+  as held).
+- hurl: under an agent arm that lacks the gate, the entity's contract pins
+  the create 403 and keeps only the LIST (`hurl_contract::deny_writes`), and
+  the auth suite anchors on an ungated entity when one exists.
+- **Consumer migration (breaking):** an entity whose class carries a write
+  capability is now writable only by its holders. Child VO tables ride the
+  parent's write.
+- Gates: `cargo test -p codegraph --test capability_write_gate_tests` + the
+  `db::capability_write_rls` unit KATs.
 
 ## SeaORM JSONB INSERT Workaround
 

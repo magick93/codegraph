@@ -325,10 +325,15 @@ fn ux_rules_flag_off_renders_no_ux_markup() {
     let pages = list_pages(&project);
     assert!(!pages.is_empty(), "flag-off generation still emits pages");
     // Only ENTITY LIST pages are ux-rendered; scaffold-authored pages and
-    // detail pages legitimately carry AlertDialog/dropdowns already.
+    // detail pages legitimately carry AlertDialog/dropdowns already (the
+    // scaffold's `settings/` pages included — e.g. the webhook secret copy
+    // button, issue #1080).
     let list_pages_only: Vec<&PathBuf> = pages
         .iter()
-        .filter(|p| !p.to_string_lossy().contains("/["))
+        .filter(|p| {
+            let p = p.to_string_lossy();
+            !p.contains("/[") && !p.contains("/settings/")
+        })
         .collect();
     for page_path in list_pages_only {
         let page = fs::read_to_string(page_path).unwrap();

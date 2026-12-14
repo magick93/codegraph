@@ -77,6 +77,10 @@ const ENTITY_NN: &str = "20";
 /// The identity + API-key administration contract (issue #993).
 pub const API_KEYS_FILE: &str = "05_api_keys.hurl";
 
+/// The webhook administration contract (issue #1080), generated once per run
+/// when the webhook API is mounted.
+pub const WEBHOOKS_FILE: &str = "06_webhooks.hurl";
+
 pub struct HurlContractGenerator {
     output_dir: PathBuf,
     /// Whether the plan carries the `rules` domain generator: the
@@ -84,6 +88,11 @@ pub struct HurlContractGenerator {
     /// the `RulesGenerator` runs, so the invariant-denied legs resolve
     /// their verdicts only under the same flag the handler uses.
     rules_guards: bool,
+    /// Whether the run mounts the webhook administration API at
+    /// `/api/{version}/webhooks` (monolith: the webhook plane is in the plan;
+    /// workers: a domain declares `webhooks = true`, forwarded by the
+    /// gateway). Gates [`WEBHOOKS_FILE`].
+    webhooks: bool,
     boundaries: crate::ddd::dto_boundaries::BoundaryIndexCache,
 }
 
@@ -93,7 +102,14 @@ impl HurlContractGenerator {
             boundaries: crate::ddd::dto_boundaries::BoundaryIndexCache::new(),
             output_dir: output_dir.to_path_buf(),
             rules_guards: false,
+            webhooks: false,
         }
+    }
+
+    /// Emit the webhook administration contract (issue #1080).
+    pub fn with_webhooks(mut self, enabled: bool) -> Self {
+        self.webhooks = enabled;
+        self
     }
 
     /// Enable the invariant-denied contract legs (issue #666 slice 4e).
@@ -351,9 +367,27 @@ impl DomainGenerator for HurlContractGenerator {
                 .as_deref()
                 == Some("child")
         };
+        // Issue #1080: an entity whose CRUD writes the actor capabilities
+        // gate refuses the contract key unless it holds the gate (agent
+        // modes). Such entities pin the 403 and never anchor the auth suite
+        // while an ungated entity exists.
+        let write_gates = crate::db::capability_write_rls::capability_write_gates(
+            db,
+            config,
+            &order,
+            project.api_key_authz(),
+        )
+        .await?
+        .gates;
+        let key_denied = |title: &str| {
+            write_gates
+                .iter()
+                .any(|g| g.title == title && !g.api_key_holds)
+        };
         let auth_anchor: Option<(String, String)> = entity_order
             .iter()
-            .find(|(t, d)| !is_child(t, d))
+            .find(|(t, d)| !is_child(t, d) && !key_denied(t))
+            .or_else(|| entity_order.iter().find(|(t, d)| !is_child(t, d)))
             .or_else(|| entity_order.first())
             .cloned();
 
@@ -372,7 +406,7 @@ impl DomainGenerator for HurlContractGenerator {
             }
             let nn = ENTITY_NN.to_string();
 
-            let contract = build_entity_contract(
+            let mut contract = build_entity_contract(
                 db,
                 domain,
                 &schema,
@@ -383,6 +417,9 @@ impl DomainGenerator for HurlContractGenerator {
                 self.rules_guards,
             )
             .await?;
+            if key_denied(title) {
+                deny_writes(&mut contract, title);
+            }
 
             files.push(GeneratedFile {
                 path: self.output_dir.join("hurl").join(format!(
@@ -483,11 +520,62 @@ impl DomainGenerator for HurlContractGenerator {
                         )?,
                     });
                 }
+                if self.webhooks {
+                    files.push(GeneratedFile {
+                        path: self.output_dir.join("hurl").join(WEBHOOKS_FILE),
+                        content: render_template(
+                            tera,
+                            "hurl/webhooks.tera",
+                            &serde_json::json!({
+                                "api_version": api_version,
+                                "event_domain": domain,
+                                // atproto sessions carry no key scopes, so the
+                                // webhook API is ungated there.
+                                "scope_gated": !project.integration.has_atproto,
+                            }),
+                        )?,
+                    });
+                }
             }
         }
 
         Ok(files)
     }
+}
+
+/// Issue #1080: the contract key cannot hold the actor capability gating the
+/// entity's CRUD writes (an agent arm without the grant), so the create is
+/// refused 403 and nothing after it can run. The LIST stays.
+fn deny_writes(contract: &mut EntityContractCtx, title: &str) {
+    if contract.has_create {
+        // The required-FK parents still seed first: the refused body names
+        // their captures.
+        let mut sections = std::mem::take(&mut contract.fk_parent_sections);
+        sections.push(ContractSection {
+            body: format!(
+                "# CREATE — 403: the contract's API key holds none of the actor \
+                 capabilities that gate `{title}` writes (issue #1080)\n\
+                 POST {}\n\
+                 {}\n\
+                 {}\n\
+                 \n\
+                 HTTP 403",
+                contract.create_url, contract.auth_header, contract.create_body
+            ),
+        });
+        contract.invariant_sections = sections;
+    } else {
+        contract.invariant_sections.clear();
+    }
+    contract.has_create = false;
+    contract.has_read = false;
+    contract.has_update = false;
+    contract.has_delete = false;
+    contract.fk_parent_sections.clear();
+    contract.include_sections.clear();
+    contract.include_deleted_sections.clear();
+    contract.lifecycle_sections.clear();
+    contract.machine_sections.clear();
 }
 
 impl HurlContractGenerator {

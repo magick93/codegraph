@@ -829,7 +829,7 @@ async fn generated_app_compiles_in_every_api_key_mode() {
             );
         }
         // Issue #857: the key-kind modes verify through the creator-aware
-        // function the `0004_api_key_kinds.sql` migration defines.
+        // function the `0012_api_key_kinds.sql` migration defines.
         let delegated_modes =
             row.features.contains("delegated") || row.features.contains("per_key");
         let middleware = fs::read_to_string(output.join("src/middleware/mod.rs"))

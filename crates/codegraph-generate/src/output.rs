@@ -1071,3 +1071,67 @@ pub(crate) fn prune_entity_mod(src_dir: &Path) -> Result<Option<GeneratedFile>> 
         content,
     }))
 }
+
+/// Migrations renumbered by issue #1080 (old name, new name): the old
+/// numbering shared a version with another migration, which Supabase
+/// refuses. A tree generated before the renumbering still holds the old
+/// file; once this run emitted its replacement the old one is removed, so a
+/// regeneration in place leaves no duplicate version behind.
+pub(crate) const RENUMBERED_MIGRATIONS: &[(&str, &str)] = &[
+    ("0002_api_keys_admin.sql", "0011_api_keys_admin.sql"),
+    ("0004_api_key_kinds.sql", "0012_api_key_kinds.sql"),
+    (
+        "0005_platform_webhook_tenancy_rls.sql",
+        "0013_platform_webhook_tenancy_rls.sql",
+    ),
+    ("0007_platform_grants.sql", "0014_platform_grants.sql"),
+    (
+        "0007_workflow_machine_seed.sql",
+        "0015_workflow_machine_seed.sql",
+    ),
+];
+
+/// Remove the pre-#1080 name of every renumbered migration this run emitted.
+pub(crate) fn sweep_renumbered_migrations<'a>(emitted: impl IntoIterator<Item = &'a Path>) {
+    for path in emitted {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(dir) = path.parent() else { continue };
+        for (old, new) in RENUMBERED_MIGRATIONS {
+            if name == *new {
+                let stale = dir.join(old);
+                if stale.exists() && std::fs::remove_file(&stale).is_ok() {
+                    eprintln!(
+                        "Removed {} (renumbered to {new}, issue #1080)",
+                        stale.display()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod renumbered_migration_tests {
+    use super::*;
+
+    #[test]
+    fn a_renumbered_migration_removes_its_old_name() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let migrations = dir.path().join("migrations");
+        std::fs::create_dir_all(&migrations).unwrap();
+        std::fs::write(migrations.join("0002_api_keys_admin.sql"), "-- old").unwrap();
+        std::fs::write(migrations.join("0011_api_keys_admin.sql"), "-- new").unwrap();
+        std::fs::write(
+            migrations.join("0004_api_key_kinds.sql"),
+            "-- not re-emitted",
+        )
+        .unwrap();
+        sweep_renumbered_migrations([migrations.join("0011_api_keys_admin.sql").as_path()]);
+        assert!(!migrations.join("0002_api_keys_admin.sql").exists());
+        assert!(migrations.join("0011_api_keys_admin.sql").exists());
+        // Only the pair whose replacement this run emitted is swept.
+        assert!(migrations.join("0004_api_key_kinds.sql").exists());
+    }
+}

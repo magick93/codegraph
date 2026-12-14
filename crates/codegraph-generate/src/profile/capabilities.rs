@@ -277,6 +277,7 @@ pub(crate) fn base_capabilities() -> HashMap<String, GeneratorCapability> {
 
         // ── policy-driven RLS (issue #219) ─────────────────────────────
         cap("policy_rls",           Global,  Common, &["rls_from_policy"], &[]),
+        cap("capability_write_rls", Global,  Common, &[], &[]),
 
         // ── public-operations RLS + route gating (issue #279) ──────────
         cap("public_operations_rls", Global, Common, &["public_operations_rls"], &[]),
