@@ -20,6 +20,8 @@ fn test_tera() -> tera::Tera {
 fn project_context() -> tera::Context {
     tera::Context::from_serialize(&serde_json::json!({
         "project": ProjectConfig::default(),
+        // The webhook API's admin-role floor (issue #1076).
+        "admin_roles": ["owner"],
     }))
     .unwrap()
 }
@@ -139,25 +141,26 @@ fn api_endpoints_response_carries_last_delivery_preview() {
 #[test]
 fn api_endpoints_list_and_get_use_lateral_join_for_last_delivery() {
     let out = render("webhook/api_endpoints.tera");
+    // One shared SELECT (issue #1076) joins the latest delivery of the
+    // caller's own tenant; list + get-by-id both read through it.
     assert_eq!(
         out.matches("LEFT JOIN LATERAL").count(),
-        2,
-        "list + get-by-id handlers should each join the latest delivery"
+        1,
+        "the shared endpoint SELECT joins the latest delivery once"
     );
-    assert_eq!(
-        out.matches("ORDER BY created_at DESC\n                LIMIT 1")
-            .count(),
-        2,
+    assert!(
+        out.contains("ORDER BY created_at DESC\n        LIMIT 1"),
         "the LATERAL subquery should pick the single latest delivery"
     );
-    // Both handlers map the joined row into the response.
+    assert!(out.contains("WHERE endpoint_id = e.id AND tenant_id = e.tenant_id"));
     assert_eq!(
-        out.matches("last_delivery: match r.try_get_by_index::<Option<Uuid>>(7)")
-            .count(),
+        out.matches("format!(\"{ENDPOINT_SELECT} WHERE e.").count(),
         2,
-        "list + get handlers should hydrate last_delivery from column 7"
+        "list + get-by-id read through the shared SELECT"
     );
-    // create/update construct (or delegate with) a preview-less response.
+    // The joined row maps into the response from column 7.
+    assert!(out.contains("last_delivery: match r.try_get_by_index::<Option<Uuid>>(7)"));
+    // create constructs a preview-less response.
     assert!(
         out.contains("last_delivery: None,"),
         "create should return last_delivery: None"

@@ -241,7 +241,13 @@ async fn platform_schema_global() {
         .await
         .unwrap();
 
-    assert_eq!(files.len(), 1);
+    // The platform schema plus the webhook tenancy migration (issue #1076).
+    assert_eq!(files.len(), 2);
+    assert!(
+        files[1]
+            .path
+            .ends_with(generate::db::platform_schema::WEBHOOK_TENANCY_MIGRATION)
+    );
     let content = &files[0].content;
     assert!(
         content.contains("CREATE SCHEMA IF NOT EXISTS platform"),
@@ -301,7 +307,13 @@ async fn platform_schema_rls_consistency() {
         .await
         .unwrap();
 
-    assert_eq!(files.len(), 1);
+    // The platform schema plus the webhook tenancy migration (issue #1076).
+    assert_eq!(files.len(), 2);
+    assert!(
+        files[1]
+            .path
+            .ends_with(generate::db::platform_schema::WEBHOOK_TENANCY_MIGRATION)
+    );
     let content = &files[0].content;
 
     // Verify RLS policies use get_current_org_id() instead of app.tenant_id

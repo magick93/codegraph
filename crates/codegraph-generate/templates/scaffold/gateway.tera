@@ -135,8 +135,17 @@ mod worker_impl {
         Path((domain, path)): Path<(String, String)>,
         req: axum::extract::Request,
     ) -> Response {
-        let binding = domain.replace('-', "_").to_ascii_uppercase();
-        let method = req.method().as_str().to_ascii_uppercase();
+{% if webhook_host_binding %}        // Webhook administration (issue #1076): the UI addresses
+        // `/api/v1/webhooks/*`, but webhooks are served by the domain workers
+        // that enable them (the platform tables are shared), so the path
+        // forwards to the first one.
+        let binding = if domain == "webhooks" {
+            "{{ webhook_host_binding }}".to_string()
+        } else {
+            domain.replace('-', "_").to_ascii_uppercase()
+        };
+{% else %}        let binding = domain.replace('-', "_").to_ascii_uppercase();
+{% endif %}        let method = req.method().as_str().to_ascii_uppercase();
         let uri = req.uri().to_string();
         let headers: Vec<(String, String)> = req
             .headers()

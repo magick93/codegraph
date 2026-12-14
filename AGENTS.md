@@ -11276,6 +11276,58 @@ application order is deterministic: codelists are sorted by name at the
 migration-number allocation boundary and always use the `common` schema
 (a non-`common` mox enum is resolved by title and emitted into `common`).
 
+## Webhook tenancy and administration (issue #1076)
+
+The webhook plane is tenant-scoped and admin-gated in both topologies.
+
+- **Subscription lookup.** `migrations/0005_platform_webhook_tenancy_rls.sql`
+  (`db/webhook_tenancy_migration.tera`, emitted with the platform schema;
+  `db::platform_schema::WEBHOOK_TENANCY_MIGRATION`) replaces
+  `platform.find_webhook_subscriptions` with `s.tenant_id = p_tenant_id AND
+  e.tenant_id = p_tenant_id`. The function is `SECURITY DEFINER` and the
+  table owner bypasses RLS, so before the fix one organization's event
+  reached every organization's matching webhook. 0005 is an applied file, so
+  the fix is its own file; the `_rls` suffix puts it in the ops harness's
+  policy phase and its name sorts after 0005 for the boot runner. EXECUTE is
+  revoked from PUBLIC and granted to `app_user`.
+- **Management API** (`webhook/api_endpoints.tera`, monolith;
+  `webhook/api_endpoints_cornucopia.tera` + its `support.tera` fragment,
+  workers). Every handler:
+  1. calls `authorize(info, "read" | "write")`: a JWT role in the
+     `authz::admin_roles` floor (the `[rbac] roles_hierarchy` down to `admin`,
+     else the top role; the same floor as the #993 API-key routes), or an API
+     key holding `*`, `platform.webhooks.*` or `platform.webhooks.<action>`;
+  2. runs in one transaction carrying the organization AND the `app_user`
+     role (`SET LOCAL ROLE` / `set_config('role', …)`), so RLS applies in
+     legacy pool mode;
+  3. names `tenant_id` in every statement. Unknown or foreign ids answer 404
+     (update, delete, rotate, retry, subscription create/list/delete,
+     deliveries). Deleting an endpoint or subscription removes its delivery
+     log first (the FKs do not cascade; the delete used to fail). Database
+     errors are logged, not echoed.
+- **Workers parity.** The gateway forwards `/api/v1/webhooks/*` (the UI's
+  path) to the first gateway-bound domain with `webhooks = true`
+  (`scaffold::worker::webhook_host_binding`; `None` keeps the gateway
+  byte-identical). Endpoint responses carry `last_delivery`. A failed POST is
+  recorded with its backoff and acked; only an unprocessable job is retried,
+  after 30 s (`retry_with_options`), so the queue no longer bypasses the
+  backoff. The native HTTP client has a 30 s timeout and deliveries carry
+  `traceparent`. The settings loaders use `project.api_version`.
+- **Consumer migration.** Webhook administration now needs an admin role or
+  a scoped key (wildcard keys keep working). Generated trees gain the new
+  migration file.
+- **Gates.** `cargo test -p codegraph --test webhook_tenancy_tests` (node-free
+  template pins + the monolith API compile pin) and `-- --ignored` (the live
+  leg on the Supabase image, ops-core shard: the lookup returns only the
+  event tenant's endpoint; the API's delete statements as `app_user` cannot
+  touch another tenant and clear a delivery log). The Workers webhook API,
+  router, queue consumer and gateway forward compile in
+  `worker_wasm_compile_tests` (its fixture sets `webhooks = true`).
+- **Recorded, not fixed.** The fail-open RLS branch (`app.organization_id`
+  unset ⇒ every row) stays while the dispatchers read without an
+  organization; the subscription `filter` is not evaluated; the timestamp is
+  unsigned; no SSRF guard or response-body cap; deliveries are not leased.
+
 ## SeaORM JSONB INSERT Workaround
 
 ### Problem

@@ -154,6 +154,19 @@ fn output_crate_path(base: &str, abs_output: &Path, domain: &str) -> String {
 }
 
 /// Whether any entity in a domain's config declares a workflow with SLA timers.
+/// The service binding that serves `/api/{v}/webhooks/*` behind the gateway
+/// (issue #1076): the first gateway-bound domain with webhooks enabled. A
+/// domain literally named `webhooks` owns that path itself.
+pub fn webhook_host_binding(domains: &[WorkerDomain]) -> Option<String> {
+    if domains.iter().any(|d| d.name == "webhooks") {
+        return None;
+    }
+    domains
+        .iter()
+        .find(|d| d.has_webhooks && d.in_gateway)
+        .map(|d| d.binding.clone())
+}
+
 fn domain_has_workflow_timers(entry: &codegraph_config::DomainEntry) -> bool {
     entry
         .entity_config
@@ -218,6 +231,9 @@ pub struct WorkerDomain {
     /// endpoint/subscription API, emits a cron drain handler, and declares a
     /// Cloudflare Queues producer + consumer for delivery jobs.
     pub has_webhooks: bool,
+    /// Org roles that may administer webhooks (issue #1076): the shared
+    /// `authz::admin_roles` floor the monolith's webhook API uses too.
+    pub webhook_admin_roles: Vec<String>,
     /// Whether any machine IR names a guard (issue #816): the AppState's
     /// workflow service registers the generated machines module's
     /// `DefaultMachineGuards` (`with_guards`).
@@ -327,6 +343,11 @@ pub struct WorkerScaffoldContext {
     /// Cloudflare Workflows (issue #917): the gateway binds it as `CASES`, so
     /// `/api/{v}/cases/*` forwards there. `None` = no binding (byte-identical).
     pub cases_worker: Option<String>,
+    /// The service binding the gateway forwards `/api/{v}/webhooks/*` to
+    /// (issue #1076): the first gateway-bound domain with `webhooks = true`.
+    /// `None` (no webhook domain, or a domain itself named `webhooks`) keeps
+    /// the gateway byte-identical.
+    pub webhook_host_binding: Option<String>,
     /// The gateway's `compatibility_date` (`[workers] compatibility_date`).
     pub compatibility_date: String,
     /// The gateway's `[observability] head_sampling_rate`.
@@ -532,6 +553,7 @@ pub fn build_worker_domains(
                 cron_triggers,
                 has_workflow_timers,
                 has_webhooks,
+                webhook_admin_roles: crate::authz::admin_roles(config.rbac.as_ref()),
                 // The guard seam (issue #816): the AppState's workflow
                 // service registers the generated machines module's
                 // `DefaultMachineGuards` when any machine names a guard.
@@ -768,6 +790,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             },
         );
 
+        let webhook_host_binding = webhook_host_binding(&domains);
         let mut ctx = WorkerScaffoldContext {
             compatibility_date: config.workers.compatibility_date().to_string(),
             head_sampling_rate: config.workers.head_sampling_rate(),
@@ -781,6 +804,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             gateway_observability,
             gateway_observability_destinations,
             cases_worker,
+            webhook_host_binding,
         };
 
         let workers_dir = self.output_dir.join("workers");
@@ -1348,6 +1372,10 @@ service_bindings = ["timecard"]
             (
                 "webhook/api_endpoints_cornucopia.tera",
                 include_str!("../../templates/webhook/api_endpoints_cornucopia.tera"),
+            ),
+            (
+                "webhook/api_endpoints_cornucopia/support.tera",
+                include_str!("../../templates/webhook/api_endpoints_cornucopia/support.tera"),
             ),
             (
                 "webhook/dispatch_worker.tera",
@@ -2072,6 +2100,96 @@ entities = ["CodeType"]
     /// Issue #917: with cases on Cloudflare Workflows the gateway binds the
     /// cases worker as `CASES`, so `/api/v1/cases/*` forwards there; without
     /// them neither template mentions it.
+    /// Issue #1076: the UI addresses `/api/v1/webhooks/*`; the gateway
+    /// forwards it to the first gateway-bound domain with webhooks enabled.
+    /// Without one the gateway renders byte-identically.
+    #[test]
+    fn gateway_forwards_the_webhooks_path_to_a_webhook_domain() {
+        let config = parse_domain_config_str(
+            r#"
+[defaults]
+operations = ["create", "read"]
+
+[domains.payroll]
+label = "Payroll"
+schema_dir = "payroll"
+postgres_schema = "payroll"
+entities = ["PayRunType"]
+
+[domains.timecard]
+label = "Timecard"
+schema_dir = "timecard"
+postgres_schema = "timecard"
+entities = ["TimeEntryType"]
+webhooks = true
+"#,
+        )
+        .unwrap();
+        let build = || {
+            build_worker_domains(
+                "hr",
+                &config,
+                vec![scaffold_domain("payroll"), scaffold_domain("timecard")],
+                None,
+                None,
+                &HashSet::new(),
+                Default::default(),
+                false,
+            )
+        };
+        let domains = build();
+        assert_eq!(webhook_host_binding(&domains).as_deref(), Some("TIMECARD"));
+        assert_eq!(
+            webhook_host_binding(&domains[..1]),
+            None,
+            "no webhook domain"
+        );
+        let mut named = build();
+        named[0].name = "webhooks".to_string();
+        assert_eq!(
+            webhook_host_binding(&named),
+            None,
+            "a `webhooks` domain owns the path"
+        );
+
+        let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+        let tera = crate::template_engine::create_tera(&template_dir).unwrap();
+        let project = ProjectConfig::default();
+        let render = |binding: Option<String>, template: &str| {
+            let ctx = WorkerScaffoldContext {
+                compatibility_date: codegraph_config::DEFAULT_COMPATIBILITY_DATE.to_string(),
+                head_sampling_rate: 1.0,
+                gateway_env_sections: String::new(),
+                app_name: "hr".to_string(),
+                gateway_name: "hr-gateway".to_string(),
+                gateway_lib_name: "hr_gateway".to_string(),
+                domains: build(),
+                codegraph_workflow_path: String::new(),
+                type_contracts_path: String::new(),
+                gateway_observability: false,
+                gateway_observability_destinations: Vec::new(),
+                cases_worker: None,
+                webhook_host_binding: binding,
+            };
+            render_template_with_project(&tera, template, &ctx, &project).unwrap()
+        };
+        for template in ["scaffold/gateway.tera", "scaffold/gateway_main.tera"] {
+            let routed = render(Some("TIMECARD".to_string()), template);
+            assert!(
+                routed.contains("let binding = if domain == \"webhooks\" {\n            \"TIMECARD\".to_string()"),
+                "{template}: {routed}"
+            );
+            let plain = render(None, template);
+            assert!(!plain.contains("domain == \"webhooks\""), "{template}");
+            assert!(
+                plain.contains(
+                    "        let binding = domain.replace('-', \"_\").to_ascii_uppercase();\n"
+                ),
+                "{template}"
+            );
+        }
+    }
+
     #[test]
     fn gateway_binds_the_cases_worker_only_when_cases_run_on_workflows() {
         let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
@@ -2101,6 +2219,7 @@ entities = ["CodeType"]
                 gateway_observability: false,
                 gateway_observability_destinations: Vec::new(),
                 cases_worker: cases_worker.clone(),
+                webhook_host_binding: None,
             };
             let wrangler = render_template_with_project(
                 &tera,
@@ -2163,6 +2282,7 @@ entities = ["CodeType"]
             gateway_observability: false,
             gateway_observability_destinations: Vec::new(),
             cases_worker: None,
+            webhook_host_binding: None,
         };
 
         let rendered =
@@ -2636,6 +2756,7 @@ entities = ["TimeEntryType"]
             gateway_observability: false,
             gateway_observability_destinations: Vec::new(),
             cases_worker: None,
+            webhook_host_binding: None,
         };
         let rendered =
             render_template_with_project(&tera, "scaffold/gateway_wrangler.tera", &ctx, &project)

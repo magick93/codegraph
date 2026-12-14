@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-authz-contract ops-cli-lifecycle
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-webhook-tenancy ops-authz-contract ops-cli-lifecycle
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -423,3 +423,16 @@ ops-webhook-pgmq:
         exit 0
     fi
     cargo test -p codegraph --test webhook_dispatch_pgmq_tests -- --ignored --nocapture
+
+ops-webhook-tenancy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Webhook tenancy (issue #1076): the generated migration set on the
+    # Supabase image; the subscription lookup and the management API's
+    # delete path stay inside the caller's organization.
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+        echo "WARN ops — Postgres unreachable ($DB_URL); skipping webhook_tenancy_tests"
+        exit 0
+    fi
+    cargo test -p codegraph --test webhook_tenancy_tests -- --ignored --nocapture

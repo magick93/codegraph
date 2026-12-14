@@ -307,8 +307,12 @@ mod worker_impl {
             match crate::webhook_dispatch::deliver_job(&state, &job).await {
                 Ok(()) => msg.ack(),
                 Err(e) => {
-                    tracing::warn!(error = %e, delivery_id = %job.delivery_id, "webhook delivery failed; queued for retry");
-                    msg.retry();
+                    // The job could not be processed (a failed POST is
+                    // recorded and acked): retry it after a delay.
+                    tracing::warn!(error = %e, delivery_id = %job.delivery_id, "webhook delivery job failed; retrying in 30s");
+                    msg.retry_with_options(
+                        &worker::QueueRetryOptionsBuilder::new().with_delay_seconds(30).build(),
+                    );
                 }
             }
 {% else %}            tracing::warn!(queue = %queue_name, "message from an unknown queue; dropped");
@@ -342,8 +346,12 @@ mod worker_impl {
             match crate::webhook_dispatch::deliver_job(&state, &job).await {
                 Ok(()) => msg.ack(),
                 Err(e) => {
-                    tracing::warn!(error = %e, delivery_id = %job.delivery_id, "webhook delivery failed; queued for retry");
-                    msg.retry();
+                    // The job could not be processed (a failed POST is
+                    // recorded and acked): retry it after a delay.
+                    tracing::warn!(error = %e, delivery_id = %job.delivery_id, "webhook delivery job failed; retrying in 30s");
+                    msg.retry_with_options(
+                        &worker::QueueRetryOptionsBuilder::new().with_delay_seconds(30).build(),
+                    );
                 }
             }
         }

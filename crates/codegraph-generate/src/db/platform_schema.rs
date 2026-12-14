@@ -12,6 +12,10 @@ use crate::render_template_with_project;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 use codegraph_config::DomainConfig;
 
+/// The migration that scopes the webhook subscription lookup to the event's
+/// tenant (issue #1076).
+pub const WEBHOOK_TENANCY_MIGRATION: &str = "0005_platform_webhook_tenancy_rls.sql";
+
 /// Context for the platform schema migration.
 #[derive(Debug, Serialize)]
 pub struct PlatformSchemaContext {
@@ -70,9 +74,26 @@ impl GlobalGenerator for PlatformSchemaGenerator {
             &ctx,
             project,
         )?;
-        Ok(vec![GeneratedFile {
-            path: crate::db::migrations_root(&self.output_dir).join("0005_platform_schema.sql"),
-            content,
-        }])
+        // Issue #1076: the tenant-scoped webhook subscription lookup. Its own
+        // file because 0005 is applied; the `_rls` suffix puts it in the ops
+        // harness's policy phase, after the tables exist, and its name sorts
+        // after 0005_platform_schema.sql for the boot runner.
+        let webhook_tenancy = render_template_with_project(
+            tera,
+            "db/webhook_tenancy_migration.tera",
+            &serde_json::json!({}),
+            project,
+        )?;
+        let migrations = crate::db::migrations_root(&self.output_dir);
+        Ok(vec![
+            GeneratedFile {
+                path: migrations.join("0005_platform_schema.sql"),
+                content,
+            },
+            GeneratedFile {
+                path: migrations.join(WEBHOOK_TENANCY_MIGRATION),
+                content: webhook_tenancy,
+            },
+        ])
     }
 }

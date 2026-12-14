@@ -748,16 +748,7 @@ impl GlobalGenerator for ScaffoldGenerator {
         // (list / revoke / mint with the scope-subset check) as their own
         // migration — 0002 is an applied file.
         if ctx.has_auth_routes {
-            let hierarchy = crate::authz::hierarchy(config.rbac.as_ref());
-            let floor = hierarchy
-                .iter()
-                .position(|role| role == "admin")
-                .unwrap_or(0);
-            let admin_roles: Vec<&str> = hierarchy
-                .iter()
-                .take(floor + 1)
-                .map(String::as_str)
-                .collect();
+            let admin_roles = crate::authz::admin_roles(config.rbac.as_ref());
             let routes = render_template_with_project(
                 tera,
                 "api/auth_routes.tera",
