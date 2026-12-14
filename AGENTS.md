@@ -11413,7 +11413,9 @@ version is a no-op and the boot runner adopts the rename by base name and
 checksum). `quality_gates::check_migration_versions` (run from
 `pipeline.rs`, always on) hard-fails a run whose emitted `migrations/`
 files share a version, naming both. Versions compare as written (`0010` and
-`000010` are distinct, as they are to Supabase).
+`000010` are distinct, as they are to Supabase). A tree generated before the
+renumbering keeps the old file; `output::sweep_renumbered_migrations`
+removes it once the run emits its replacement (`RENUMBERED_MIGRATIONS`).
 
 ## Actor capabilities gate CRUD writes (issue #1080)
 

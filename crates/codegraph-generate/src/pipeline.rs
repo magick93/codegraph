@@ -453,6 +453,10 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
         report.files.iter().map(|file| file.path.as_path()),
     )?;
 
+    // Issue #1080: a tree generated before the migration renumbering keeps
+    // the old file beside its replacement — remove it.
+    crate::output::sweep_renumbered_migrations(report.files.iter().map(|file| file.path.as_path()));
+
     // Issue #1080: two emitted migrations sharing a version prefix are a
     // migration set Supabase refuses to apply.
     crate::quality_gates::check_migration_versions(
