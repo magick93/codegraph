@@ -122,6 +122,9 @@
     "000607_compensation_pay_run_fts.sql",
     "0006_workflow_seed.sql",
     "0007_workflow_machine_seed.sql",
+    "0011_api_keys_admin.sql",
+    "0013_platform_webhook_tenancy_rls.sql",
+    "0015_workflow_machine_seed.sql",
     "0100_atproto_label.sql",
     "9000_app_user_grants.sql",
     "9900_seed_data.sql"

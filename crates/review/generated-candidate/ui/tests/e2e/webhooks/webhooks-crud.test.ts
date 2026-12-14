@@ -26,6 +26,9 @@ test.describe('Webhook Management', () => {
     await ownerPage.fill('#url', originalUrl);
     await ownerPage.fill('#description', 'URL edit test');
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
 
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
 
@@ -62,6 +65,9 @@ test.describe('Webhook Management', () => {
     await ownerPage.fill('#url', webhookUrl);
     await ownerPage.fill('#description', 'Isolation test');
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
     const endpointUrl = ownerPage.url();
     const endpointId = endpointUrl.split('/').pop();
@@ -89,6 +95,9 @@ test.describe('Webhook Management', () => {
     await ownerPage.fill('#url', webhookUrl);
     await ownerPage.fill('#description', 'Test webhook endpoint');
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
 
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
     await expect(ownerPage.getByText(webhookUrl)).toBeVisible();
@@ -105,6 +114,9 @@ test.describe('Webhook Management', () => {
     await ownerPage.fill('#url', webhookUrl);
     await ownerPage.fill('#description', 'Original description');
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
 
     await ownerPage.click('text="Edit"');
@@ -132,6 +144,9 @@ test.describe('Webhook Management', () => {
     const webhookUrl = `https://webhook-test.example/hooks/${Date.now()}`;
     await ownerPage.fill('#url', webhookUrl);
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
 
     // Navigate to the list page and verify the URL appears
@@ -155,6 +170,9 @@ test.describe('Webhook Management', () => {
     await waitForHydration(ownerPage, '[data-testid="webhook-endpoint-submit-btn"]');
     await ownerPage.fill('#url', `https://webhook-test.example/hooks/${Date.now()}`);
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
     await expect(ownerPage.getByText('Active')).toBeVisible();
 
@@ -172,6 +190,9 @@ test.describe('Webhook Management', () => {
     const webhookUrl = `https://acme-isolation-test.example/hooks/${Date.now()}`;
     await ownerPage.fill('#url', webhookUrl);
     await ownerPage.click('[data-testid="webhook-endpoint-submit-btn"]');
+    // Issue #1080: the create shows the signing secret once before continuing.
+    await expect(ownerPage.getByTestId('webhook-secret-value')).toHaveValue(/.+/, { timeout: 15000 });
+    await ownerPage.click('[data-testid="webhook-secret-continue"]');
     await ownerPage.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 15000 });
     const acmeEndpointUrl = ownerPage.url();
 
