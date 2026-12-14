@@ -305,7 +305,17 @@ fn render_error(def: ErrorDef) -> RenderedError {
         let fields = def
             .fields
             .iter()
-            .map(|field| format!("        {}: {},", field.name, field.rust_type))
+            // The declared name (`ticketNo`) stays the envelope's `field`; the
+            // Rust field is its snake_case identifier.
+            .map(|field| {
+                format!(
+                    "        {}: {},",
+                    codegraph_naming::escape_rust_keyword(&codegraph_naming::to_snake_case(
+                        &field.name
+                    )),
+                    field.rust_type
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n");
         (

@@ -64,6 +64,30 @@ mod test_support;
 /// contribute around an arm stay the template's.
 #[must_use]
 pub fn render_execution_block(op: &ServiceOpRoute) -> String {
+    drop_unwritten_value_mut(render_execution_arm(op))
+}
+
+/// The update arms open a patch accumulator (`let mut value = …`) that the
+/// machine probe, the decision outputs or a request rewrite write into; an
+/// arm none of them touches binds it immutably (`unused_mut` otherwise).
+fn drop_unwritten_value_mut(block: String) -> String {
+    const MUTABLE: &str = "let mut value = ";
+    if !block.contains(MUTABLE) {
+        return block;
+    }
+    let writes = ["value[", "&mut value", "value.as_object_mut(", "value.insert(", "value.pointer_mut("];
+    let reassigned = block.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("value = ") || line.starts_with("value =\n")
+    });
+    if reassigned || writes.iter().any(|write| block.contains(write)) {
+        block
+    } else {
+        block.replace(MUTABLE, "let value = ")
+    }
+}
+
+fn render_execution_arm(op: &ServiceOpRoute) -> String {
     match &op.execution {
         ExecutionKind::Delete => basic::delete_block(op),
         ExecutionKind::Read => basic::READ_BLOCK.to_string(),

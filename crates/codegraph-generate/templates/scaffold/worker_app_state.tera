@@ -26,10 +26,8 @@ pub struct AppState {
     pub db_params: DbConnectionParams,
     /// SeaORM handle — native builds only (sqlx does not compile to wasm32).
     #[cfg(not(target_arch = "wasm32"))]
-    #[allow(dead_code)]
     pub db: DatabaseConnection,
 {% else %}
-    #[allow(dead_code)]
     pub db: DatabaseConnection,
 {% endif %}
     pub jwt_secret: String,

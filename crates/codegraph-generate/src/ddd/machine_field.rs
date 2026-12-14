@@ -104,8 +104,6 @@ impl MachineField {
             concat!(
                 "        // The machine owns `{field}` (crewbase#134): a new {entity} starts in\n",
                 "        // its machine's initial state, and only a transition operation moves it.\n",
-                "        #[allow(unused_mut)]\n",
-                "        let mut cmd = cmd;\n",
                 "        let initial_state = serde_json::Value::String({initial}.to_string());\n",
             ),
             field = field,
@@ -129,6 +127,8 @@ impl MachineField {
             )
         };
         if optional {
+            // Only this arm writes the request (it fills the absent state).
+            block.push_str("        let mut cmd = cmd;\n");
             block.push_str(&format!("        match &cmd.{field} {{\n"));
             block.push_str("            None => {\n");
             block.push_str(&format!(

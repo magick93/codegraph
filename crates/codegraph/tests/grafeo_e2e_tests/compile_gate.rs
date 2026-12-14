@@ -64,6 +64,23 @@ async fn grafeo_generated_code_compiles() {
             stderr
         );
     }
+    // Generated code builds warning-free, without lint suppressions: cargo
+    // prints a `warning: `pkg` (target) generated N warning(s)` summary for
+    // every local package that warned.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let summaries: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: `") && line.contains(" generated "))
+        .collect();
+    if !summaries.is_empty() {
+        let preserved = tmp.keep();
+        panic!(
+            "the generated app compiles with warnings ({})\n\
+             Temp dir preserved at: {}\n--- stderr ---\n{stderr}",
+            summaries.join("; "),
+            preserved.display(),
+        );
+    }
     // On success, tmp drops and cleans up automatically
 }
 

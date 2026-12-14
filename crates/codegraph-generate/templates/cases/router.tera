@@ -36,7 +36,7 @@ use axum::{Extension, Json, Router};
 use chrono::Utc;
 use cmmn_core::ids::{CaseFileItemId, CaseId, PlanItemInstanceId};
 use cmmn_core::runtime::{CaseInstance, TransitionError};
-use cmmn_engine::{CaseAction, EngineError, RepoError, ServiceError};
+use cmmn_engine::{CaseAction, EngineError, RepoError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

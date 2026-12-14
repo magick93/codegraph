@@ -292,9 +292,8 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
         }
 
         // 3. Generate lib.rs with hand-written modules preserved and domain modules appended.
-        // Suppress lints inherent to code-generated domain types:
-        // - module_inception: HR Open entity names sometimes match their domain (e.g. screening::screening)
-        // - unused_imports: Update DTOs import all Create* types for completeness
+        // `clippy::module_inception`: HR Open entity names sometimes match
+        // their domain (e.g. screening::screening).
         self.emit_support_modules(src_dir);
 
         // Collect structured wrapper types used by generated entities so that
@@ -445,7 +444,7 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
 
         let lib_content = format!(
             "// Generated crate — do not edit.\n\
-             #![allow(clippy::module_inception, unused_imports, ambiguous_glob_reexports)]\n\
+             #![allow(clippy::module_inception)]\n\
              \n\
              pub mod codelist;\n\
              pub mod context;\n\

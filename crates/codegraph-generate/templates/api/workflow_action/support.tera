@@ -13,7 +13,6 @@ use crate::error::AppError;
 
 /// Request body for a workflow state transition.
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
-#[allow(dead_code)]
 pub struct TransitionRequest {
     pub target_state: String,
     #[serde(default)]

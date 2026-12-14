@@ -615,5 +615,37 @@ pub(crate) fn render_authorize_fn_with_injected(
             capabilities.join("`, `")
         ))
     ));
-    Ok(Some(out))
+    Ok(Some(spell_unread_response(out)))
+}
+
+/// The record parameter of a sync gate is read only by `when` lowerings; a
+/// gate whose arms read none of them spells it `_response` (the call site
+/// still passes the record — the signature stays uniform).
+fn spell_unread_response(rendered: String) -> String {
+    const PARAM: &str = "    response: &";
+    const SIGNATURE_END: &str = ") -> Result<(), String> {\n";
+    let (Some(param_at), Some(end_at)) = (rendered.find(PARAM), rendered.find(SIGNATURE_END))
+    else {
+        return rendered;
+    };
+    if param_at > end_at || rendered.starts_with("async") || rendered.contains("async fn ") {
+        return rendered;
+    }
+    let body = &rendered[end_at + SIGNATURE_END.len()..];
+    if reads_identifier(body, "response") {
+        return rendered;
+    }
+    let mut out = rendered;
+    out.replace_range(param_at..param_at + PARAM.len(), "    _response: &");
+    out
+}
+
+/// Whether `ident` occurs in `code` as a whole identifier.
+fn reads_identifier(code: &str, ident: &str) -> bool {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    code.match_indices(ident).any(|(at, _)| {
+        let before = code[..at].chars().next_back();
+        let after = code[at + ident.len()..].chars().next();
+        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+    })
 }

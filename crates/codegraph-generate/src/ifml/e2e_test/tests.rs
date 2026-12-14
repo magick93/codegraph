@@ -1471,6 +1471,7 @@ async fn collection_add_plans_ok_then_not_found_legs() {
             payload: None,
         },
         record_load: false,
+        record_unread: false,
         authorize_async: false,
         api_key: Default::default(),
         injected_guard: None,

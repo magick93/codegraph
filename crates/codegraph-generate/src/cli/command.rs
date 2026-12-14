@@ -148,7 +148,17 @@ impl EntityGenerator for CliCommandGenerator {
             nested_filter_fields,
         };
 
-        let content = render_template_with_project(tera, "cli/entity_command.tera", &ctx, project)?;
+        // An entity whose design exposes no CLI command (an empty command
+        // enum) reads neither the client nor its imports.
+        let content = crate::rust_usage::prune_imports_by(
+            &crate::rust_usage::underscore_unused_bindings(&render_template_with_project(
+                tera,
+                "cli/entity_command.tera",
+                &ctx,
+                project,
+            )?),
+            crate::rust_usage::generated_import_used,
+        );
         Ok(vec![GeneratedFile {
             path: self
                 .output_dir

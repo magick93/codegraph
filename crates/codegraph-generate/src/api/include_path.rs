@@ -176,27 +176,19 @@ pub async fn resolve_include_paths_gated(
     schema_title: &str,
     workers_topology: bool,
 ) -> Result<Vec<ResolvedIncludePath>> {
+    // The handler's own gate (`resolve_include_paths_for_entity`): an entity
+    // with no config entry hydrates no includes, so the repository must not
+    // emit fetch methods nothing calls (they compiled as dead code).
     let entity_cfg = config
         .domains
         .get(domain)
         .and_then(|d| d.get_entity_config(schema_title));
-    let has_explicit_include = entity_cfg
-        .and_then(|ec| ec.allow_include.as_ref())
-        .map(|v| !v.is_empty())
-        .unwrap_or(false);
-    let is_root = entity_cfg
-        .and_then(|ec| ec.role.as_deref())
-        .map(|r| r == "root")
-        .unwrap_or(true);
-    if !(has_explicit_include || is_root) {
-        return Ok(Vec::new());
-    }
-    resolve_include_paths_for_topology(
+    resolve_include_paths_for_entity(
         db,
         config,
         domain,
         schema_title,
-        entity_cfg.and_then(|ec| ec.allow_include.as_ref()),
+        entity_cfg,
         workers_topology,
     )
     .await

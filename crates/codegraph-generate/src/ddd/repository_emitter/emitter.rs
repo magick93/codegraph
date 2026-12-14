@@ -487,7 +487,7 @@ impl RepositoryImplEmitter {
         let segments = resolve_include_segments(db, &include_paths).await?;
         let uses_range_codec = !tree.range_kinds().is_empty() || segments.uses_range_codec;
 
-        self.emit_header(&tree, &include_paths, project, uses_range_codec, &mut code);
+        // The body first (`code`); the header's `use` list is read off it.
         // The CRUD block, in declaration order. Which methods exist — and
         // which `find_by_id` the trait's own gate asks for (issue #869,
         // `ddd::loaders`: never an impl method the trait lacks, never a
@@ -537,7 +537,11 @@ impl RepositoryImplEmitter {
             self.emit_include_block(&ctx, &mut code).await?;
         }
 
-        Ok(code.into_string())
+        let body = code.into_string();
+        let mut out = CodeWriter::new();
+        self.emit_header(&tree, project, uses_range_codec, &body, &mut out);
+        out.push_str(&body);
+        Ok(out.into_string())
     }
 
     /// Emit the include-path import surface and the `fetch_*_for_*` methods
@@ -1315,9 +1319,9 @@ impl RepositoryImplEmitter {
     fn emit_header(
         &self,
         tree: &EntityTree,
-        include_paths: &[ResolvedIncludePath],
         project: &ProjectConfig,
         uses_range_codec: bool,
+        body: &str,
         code: &mut CodeWriter,
     ) {
         wln!(
@@ -1332,60 +1336,62 @@ impl RepositoryImplEmitter {
         );
         wln!(code);
         wln!(code, "use async_trait::async_trait;");
-        wln!(code, "use sea_orm::{{");
-        let has_range_cols = tree.has_range_columns();
-        // Only count child tables that actually produce raw SQL inserts
-        // (empty children are skipped by emit_child_inserts).
-        let has_meaningful_children = tree
-            .child_tables
-            .iter()
-            .any(|c| !c.columns.is_empty() || !c.child_tables.is_empty());
-        let needs_raw_sql = has_meaningful_children
-            || !tree.junction_tables.is_empty()
-            || tree.has_fts
-            || tree.has_embeddings
-            || has_range_cols
-            || tree.hierarchy_field.is_some()
-            // Scoped-include hydration emits raw-SQL child fetches
-            // (Statement/DatabaseBackend/db.query_all) even when the CRUD
-            // child tree is empty — the imports must match.
-            || !include_paths.is_empty();
+        // Every import follows the emitted body (`body`): a sea-orm trait is
+        // imported only when a method it provides is called, a type only
+        // when it is named. Predicting the list from the tree's flags left
+        // unused imports (compiler warnings) on op-less and read-only
+        // entities.
+        use crate::rust_usage::{calls_any, uses_ident};
         let needs_active_model =
             tree.has_create || tree.has_update || (tree.is_auditable && tree.has_delete);
-
-        let mut sea_orm_items: Vec<&str> = Vec::new();
-        if needs_active_model {
-            sea_orm_items.push("ActiveModelTrait");
-        }
-        sea_orm_items.push("ColumnTrait");
-        if needs_raw_sql {
-            sea_orm_items.push("ConnectionTrait");
-        }
-        sea_orm_items.push("DatabaseTransaction");
-        sea_orm_items.push("EntityTrait");
-        sea_orm_items.push("PaginatorTrait");
-        sea_orm_items.push("QueryFilter");
-        sea_orm_items.push("QueryOrder");
-        // DD9 queries with a declared page call `.limit(…)`/`.offset(…)`
-        // (`QuerySelect`). Gated so a model without queries keeps the
-        // byte-identical import list.
-        if tree
-            .design_finders
+        let candidates: [(&str, bool); 12] = [
+            ("ActiveModelTrait", needs_active_model),
+            ("ColumnTrait", body.contains("::Column::") && column_method_called(body)),
+            (
+                "ConnectionTrait",
+                calls_any(
+                    body,
+                    &[
+                        "query_all_raw",
+                        "query_one_raw",
+                        "execute_raw",
+                        "execute_unprepared",
+                        "query_all",
+                        "query_one",
+                        "execute",
+                        "get_database_backend",
+                    ],
+                ),
+            ),
+            ("DatabaseTransaction", uses_ident(body, "DatabaseTransaction")),
+            ("EntityTrait", body.contains("::Entity::")),
+            (
+                "PaginatorTrait",
+                calls_any(body, &["paginate", "count", "num_items", "fetch_page"]),
+            ),
+            ("QueryFilter", calls_any(body, &["filter"])),
+            (
+                "QueryOrder",
+                calls_any(body, &["order_by", "order_by_asc", "order_by_desc"]),
+            ),
+            ("QuerySelect", calls_any(body, &["limit", "offset"])),
+            ("Set", needs_active_model),
+            ("DatabaseBackend", uses_ident(body, "DatabaseBackend")),
+            ("Statement", uses_ident(body, "Statement")),
+        ];
+        let sea_orm_items: Vec<&str> = candidates
             .iter()
-            .any(|finder| finder.query.as_ref().is_some_and(|plan| plan.has_page()))
-        {
-            sea_orm_items.push("QuerySelect");
+            .filter(|(_, used)| *used)
+            .map(|(name, _)| *name)
+            .collect();
+        if !sea_orm_items.is_empty() {
+            wln!(code, "use sea_orm::{{");
+            wln!(code, "    {},", sea_orm_items.join(", "));
+            wln!(code, "}};");
         }
-        if needs_active_model {
-            sea_orm_items.push("Set");
+        if uses_ident(body, "Uuid") {
+            wln!(code, "use uuid::Uuid;");
         }
-        if needs_raw_sql {
-            sea_orm_items.push("DatabaseBackend");
-            sea_orm_items.push("Statement");
-        }
-        wln!(code, "    {},", sea_orm_items.join(", "));
-        wln!(code, "}};");
-        wln!(code, "use uuid::Uuid;");
         if uses_range_codec {
             // The shared composite-range codec (issue #1053).
             wln!(
@@ -1414,11 +1420,10 @@ impl RepositoryImplEmitter {
                 tree.entity_name
             );
         }
-        wln!(
-            code,
-            "use super::dto_response::{}Response;",
-            tree.entity_name
-        );
+        let response = format!("{}Response", tree.entity_name);
+        if uses_ident(body, &response) {
+            wln!(code, "use super::dto_response::{response};");
+        }
         // Projection boundary types (issue #768): re-exported by the
         // response module, spelled beside `{Entity}Response`.
         {
@@ -1429,7 +1434,7 @@ impl RepositoryImplEmitter {
                 .collect();
             projection_names.sort_unstable();
             projection_names.dedup();
-            for name in projection_names {
+            for name in projection_names.into_iter().filter(|name| uses_ident(body, name)) {
                 wln!(code, "use super::dto_response::{name};");
             }
         }
@@ -1437,12 +1442,9 @@ impl RepositoryImplEmitter {
         let all_children = flatten_child_tables(&tree.child_tables);
         let mut imported = std::collections::HashSet::new();
         for child in &all_children {
-            if imported.insert(child.struct_name.clone()) {
-                wln!(
-                    code,
-                    "use super::dto_response::{}Response;",
-                    child.struct_name
-                );
+            let child_response = format!("{}Response", child.struct_name);
+            if uses_ident(body, &child_response) && imported.insert(child.struct_name.clone()) {
+                wln!(code, "use super::dto_response::{child_response};");
             }
         }
         wln!(code);
@@ -1460,4 +1462,16 @@ impl RepositoryImplEmitter {
     fn emit_footer(&self, code: &mut CodeWriter) {
         wln!(code, "}}");
     }
+}
+
+/// Whether the body calls a method on an entity column (`…::Column::X.eq(…)`,
+/// `.is_null()`, `.is_in(…)`, …): those are `sea_orm::ColumnTrait` methods.
+fn column_method_called(body: &str) -> bool {
+    body.match_indices("::Column::").any(|(at, marker)| {
+        let rest = &body[at + marker.len()..];
+        let variant_len = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        rest[variant_len..].starts_with('.')
+    })
 }

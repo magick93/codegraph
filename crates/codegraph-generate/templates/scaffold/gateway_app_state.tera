@@ -17,7 +17,6 @@ pub struct AppState {
     /// per-request Hyperdrive client in the Cloudflare Worker slice.
     pub client_source: Arc<dyn ClientSource>,
     /// Database connection parameters (Hyperdrive binding or DATABASE_URL).
-    #[allow(dead_code)]
     pub db_params: DbConnectionParams,
     pub jwt_secret: String,
     /// Supabase URL for ES256 JWT verification (JWKS endpoint). `None` when

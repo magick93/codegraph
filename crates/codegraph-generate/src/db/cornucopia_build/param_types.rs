@@ -154,8 +154,19 @@ pub fn render_param_types(statements: &[(String, Vec<tokio_postgres::types::Type
         "// {} statement(s) with parameters left out: they put a user type's OID on the wire.\n\n",
         skipped
     ));
-    out.push_str("#[allow(unused_imports)]\n");
-    out.push_str("use tokio_postgres::types::{Field, Kind, Type};\n\n");
+    // `Field` and `Kind` appear only in composite/enum/array parameter types.
+    let mut imported = Vec::new();
+    for name in ["Field", "Kind"] {
+        if entries.contains(&format!("{name}::")) {
+            imported.push(name);
+        }
+    }
+    imported.push("Type");
+    if imported.len() == 1 {
+        out.push_str("use tokio_postgres::types::Type;\n\n");
+    } else {
+        out.push_str(&format!("use tokio_postgres::types::{{{}}};\n\n", imported.join(", ")));
+    }
     out.push_str("static PARAM_TYPES: std::sync::OnceLock<std::collections::HashMap<&'static str, Vec<Type>>> =\n");
     out.push_str("    std::sync::OnceLock::new();\n\n");
     out.push_str("/// Parameter types of the generated query with exactly this SQL.\n");

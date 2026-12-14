@@ -59,7 +59,6 @@ pub struct AppState {
     pub {{ domain.name }}_{{ entity.module_name }}_queries: crate::domain::{{ domain.name }}::{{ entity.module_name }}::query::{{ entity.name }}QueryHandler,
 {% endfor %}
 {% endfor %}
-    #[allow(dead_code)]
     pub db: DatabaseConnection,
     pub pool_mode: DbPoolMode,
     pub jwt_secret: String,

@@ -133,7 +133,6 @@ serde_cbor = "0.11"
 {% endif %}
 {% if domain_types_path %}{{ project.domain_types_crate | replace(from="_", to="-") }} = { path = "{{ domain_types_path }}" }{% endif %}
 {% if hooks_api_path %}{{ project.hooks_api_crate | replace(from="_", to="-") }} = { path = "{{ hooks_api_path }}" }{% endif %}
-migration = { path = "migration" }
 {% if has_seed %}
 hr-seed = { path = "{{ seed_crate_path }}" }
 {% if not has_admin_cli %}clap = { version = "4", features = ["derive", "env"] }

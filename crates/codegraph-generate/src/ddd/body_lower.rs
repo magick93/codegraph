@@ -434,6 +434,13 @@ impl BodyPlan {
     }
 }
 
+/// The Rust spelling of a body local or parameter: the model's
+/// (`ticketNo`) as a snake_case identifier (`ticket_no`) — a camelCase
+/// local was a `non_snake_case` warning in the generated handler.
+fn local_ident(name: &str) -> String {
+    codegraph_naming::to_snake_case(name)
+}
+
 /// Parse the canonical `StmtBody` JSON the driver checked.
 ///
 /// # Errors
@@ -467,6 +474,16 @@ struct Lowerer<'a> {
     manages_state: bool,
     /// Local names the body assigns (they need `mut` at binding time).
     mutated: Vec<String>,
+    /// `if` nesting depth of the statement being lowered.
+    depth: usize,
+    /// Saves lowered at depth 0: each one assigns `latest` on every path.
+    top_level_saves: usize,
+    /// Every `latest = …` assignment rendered.
+    latest_assignments: usize,
+    /// The body ends in a top-level `return`: the trailing response — the
+    /// only reader of `latest` — is unreachable, so it is not rendered and
+    /// saves discard their reloaded record.
+    diverges: bool,
 }
 
 impl<'a> Lowerer<'a> {
@@ -484,6 +501,10 @@ impl<'a> Lowerer<'a> {
             may_refuse: false,
             manages_state: false,
             mutated: Vec::new(),
+            depth: 0,
+            top_level_saves: 0,
+            latest_assignments: 0,
+            diverges: false,
         }
     }
 
@@ -518,6 +539,7 @@ impl<'a> Lowerer<'a> {
         self.bind_params()?;
         collect_assigned_roots(&body.stmts, &mut self.mutated);
         collect_used_tokens(&body.stmts, &mut self.used_tokens);
+        self.diverges = matches!(body.stmts.last(), Some(Stmt::Return { .. }));
 
         let statements = self.lower_block(&body.stmts)?;
 
@@ -570,14 +592,25 @@ impl<'a> Lowerer<'a> {
         if self.uses_patch {
             block.push_str("    let mut patch = serde_json::Map::new();\n");
         }
-        if persists {
-            block.push_str("    let mut latest = None;\n");
+        // The trailing flush below assigns `latest` unconditionally too.
+        let trailing_flush = applied_state.is_some() && !self.saves && !self.diverges;
+        let latest_reads = persists && !self.diverges;
+        if latest_reads {
+            let unconditional = self.top_level_saves > 0 || trailing_flush;
+            let assignments = self.latest_assignments + usize::from(trailing_flush);
+            // A `latest` every path assigns needs no `None` (it would never be
+            // read); assigned once, it needs no `mut` either.
+            block.push_str(match (unconditional, assignments) {
+                (true, 1) => "    let latest;\n",
+                (true, _) => "    let mut latest;\n",
+                (false, _) => "    let mut latest = None;\n",
+            });
         }
         if let Some(state) = &applied_state {
             block.push_str(&self.transition_arm(state));
         }
         block.push_str(&statements);
-        if applied_state.is_some() && !self.saves {
+        if trailing_flush {
             // The transition is the plane's, not the model's: flush it even
             // when the body never saves (the #590 P0 update semantics).
             block.push_str("    if !patch.is_empty() {\n");
@@ -585,7 +618,9 @@ impl<'a> Lowerer<'a> {
             block.push_str("    }\n");
             block.push_str(&format!("    latest = Some({});\n", self.reload_expr()));
         }
-        if persists {
+        if self.diverges {
+            // Every path returned above.
+        } else if latest_reads {
             block.push_str("    let data = latest.unwrap_or(response);\n");
             block.push_str(
                 "    Ok(axum::Json(serde_json::json!({\n        \"data\": data,\n        \
@@ -796,9 +831,11 @@ impl<'a> Lowerer<'a> {
         let cond = self.lower_cond(&parsed)?;
         // Branch locals never escape.
         let saved = self.bindings.clone();
+        self.depth += 1;
         let then_block = self.lower_block(then)?;
         self.bindings = saved.clone();
         let else_block = self.lower_block(else_)?;
+        self.depth -= 1;
         self.bindings = saved;
         if else_.is_empty() {
             Ok(format!("    if {cond} {{\n{then_block}    }}\n"))
@@ -889,9 +926,10 @@ impl<'a> Lowerer<'a> {
             .push(format!("{root}.{}", field.rust_name));
         self.uses_patch = true;
         let wire_key = dto_wire_key(&field.rust_name, self.scope.dto_casing);
-        let mut out = format!("    {root}.{} = {};\n", field.rust_name, value.text);
+        let local = local_ident(root);
+        let mut out = format!("    {local}.{} = {};\n", field.rust_name, value.text);
         out.push_str(&format!(
-            "    patch.insert({key}.to_string(), serde_json::json!(&{root}.{field}));\n",
+            "    patch.insert({key}.to_string(), serde_json::json!(&{local}.{field}));\n",
             key = rust_string_literal(wire_key.as_str()),
             field = field.rust_name,
         ));
@@ -923,13 +961,17 @@ impl<'a> Lowerer<'a> {
                 "    // `self.save({target})`: the body assigned nothing, so the save\n    \
                  // is an idempotent read of the addressed record.\n"
             ));
-            if used == "_" {
+            if self.diverges {
+                if used != "_" {
+                    out.push_str(&format!("    let {used} = response.clone();\n"));
+                }
+            } else if used == "_" {
                 out.push_str("    latest = Some(response.clone());\n");
             } else {
                 out.push_str(&format!("    let {used} = response.clone();\n"));
                 out.push_str(&format!("    latest = Some({used}.clone());\n"));
             }
-            self.saves = true;
+            self.note_save();
             return Ok(out);
         }
         self.saves = true;
@@ -940,13 +982,29 @@ impl<'a> Lowerer<'a> {
             text.push_str(&format!("        {}\n    }}", self.reload_expr()));
             text
         };
-        if used == "_" {
+        if self.diverges {
+            // Nothing reads `latest` after a body that returns: the save
+            // still writes, its reloaded record is discarded.
+            out.push_str(&format!("    let {used} = {expression};\n"));
+        } else if used == "_" {
             out.push_str(&format!("    latest = Some({expression});\n"));
         } else {
             out.push_str(&format!("    let {used} = {expression};\n"));
             out.push_str(&format!("    latest = Some({used}.clone());\n"));
         }
+        self.note_save();
         Ok(out)
+    }
+
+    /// Account one lowered save for the `latest` declaration.
+    fn note_save(&mut self) {
+        self.saves = true;
+        if !self.diverges {
+            self.latest_assignments += 1;
+            if self.depth == 0 {
+                self.top_level_saves += 1;
+            }
+        }
     }
 
     fn lower_raise(&mut self, raise: &BodyRaise) -> Result<String, Refusal> {
@@ -1166,11 +1224,11 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Name(name) => match self.bindings.get(name).cloned() {
                 Some(Binding::Record) => Ok(Val {
-                    text: name.clone(),
+                    text: local_ident(name),
                     kind: ValKind::Record,
                 }),
                 Some(Binding::Scalar(kind)) => Ok(Val {
-                    text: name.clone(),
+                    text: local_ident(name),
                     kind,
                 }),
                 None => Err(self.refuse(&format!(
@@ -1280,7 +1338,7 @@ impl<'a> Lowerer<'a> {
                 Ok(format!("(!({inner}))"))
             }
             ExprKind::Name(name) => match self.bindings.get(name).cloned() {
-                Some(Binding::Scalar(ValKind::Copy)) => Ok(name.clone()),
+                Some(Binding::Scalar(ValKind::Copy)) => Ok(local_ident(name)),
                 Some(_) => Err(self.refuse(&format!(
                     "`{name}` as a condition — it is not a boolean scalar"
                 ))),
@@ -1532,10 +1590,11 @@ impl<'a> Lowerer<'a> {
                     self.scope.params.iter().find(|p| &p.name == name),
                 ) {
                     let column = format!("response.{}", identity.rust_name);
+                    let local = local_ident(name);
                     return match (param.kind(), identity.uuid) {
-                        (ValKind::Str, true) => Ok(Some(format!("{column}.to_string() != {name}"))),
+                        (ValKind::Str, true) => Ok(Some(format!("{column}.to_string() != {local}"))),
                         (ValKind::Str, false) | (ValKind::Copy, true) => {
-                            Ok(Some(format!("{column} != {name}")))
+                            Ok(Some(format!("{column} != {local}")))
                         }
                         _ => Err(self.refuse(&format!(
                             "`self.findById({name})` — the parameter's type does not \
@@ -1560,7 +1619,7 @@ impl<'a> Lowerer<'a> {
     /// reads it, `_` otherwise (no dead-name warnings in the handler).
     fn binding_pattern(&self, name: &str) -> String {
         if self.used_tokens.contains(name) {
-            name.to_string()
+            local_ident(name)
         } else {
             "_".to_string()
         }
@@ -1580,10 +1639,11 @@ impl<'a> Lowerer<'a> {
             "cmd",
             "current_state",
         ];
-        if RESERVED.contains(&name) {
+        let local = local_ident(name);
+        if RESERVED.contains(&local.as_str()) {
             return Err(Refusal(format!(
                 "service op `{}` of service `{}`: the body local `{name}` shadows \
-                 the generated handler's `{name}`; rename it in the model",
+                 the generated handler's `{local}`; rename it in the model",
                 self.scope.op_name, self.scope.service
             )));
         }

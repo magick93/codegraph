@@ -370,7 +370,6 @@ fn emit_regulatory_reports(
         "//! dispatch arms return `None` and hooks have empty bodies — so it"
     );
     wln!(code, "//! compiles standalone.");
-    wln!(code, "#![allow(dead_code)]");
     wln!(code);
 
     for corpus in corpora {

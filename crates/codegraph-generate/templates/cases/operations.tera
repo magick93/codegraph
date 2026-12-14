@@ -17,16 +17,14 @@
 //! the Cedar gate admitted `Cases::System` to `invoke` the task (issue
 //! #877) — granted only for operations that declare no capability, so the
 //! actor-policy gates have nothing for the system session to bypass.
-{% if operations | length == 0 %}#![allow(dead_code, unused_imports)]
-{% endif %}
-use axum::http::HeaderMap;
+{% set_global has_item_op = false %}{% for op in operations %}{% if op.addressing.kind == "item" %}{% set_global has_item_op = true %}{% endif %}{% endfor %}{% if operations | length > 0 %}use axum::http::HeaderMap;
 use axum::Json;
 
-use super::executor::{InvocationPrincipal, OperationCall, OperationFailure, OperationTarget};
+{% endif %}use super::executor::{InvocationPrincipal, OperationCall, OperationFailure, OperationTarget};
 use crate::app_state::AppState;
-use crate::middleware::{ApiKeyInfo, AuthMode};
-
-/// The session an operation runs as: the task's launcher, rebuilt with the
+{% if operations | length > 0 %}use crate::middleware::{ApiKeyInfo, AuthMode};
+{% endif %}
+{% if operations | length > 0 %}/// The session an operation runs as: the task's launcher, rebuilt with the
 /// identity the HTTP request carried (user id / key id, role, org), else
 /// the case plane's system session (`principal.system`, #877). An API-key
 /// launcher carries its key id — the scope policies resolve its scopes by
@@ -51,8 +49,7 @@ fn session(principal: &InvocationPrincipal) -> ApiKeyInfo {
         scopes: Vec::new(),
     }
 }
-
-#[allow(dead_code)]
+{% endif %}{% if has_item_op %}
 fn missing_record(target: &OperationTarget) -> OperationFailure {
     OperationFailure {
         status: 422,
@@ -63,7 +60,7 @@ fn missing_record(target: &OperationTarget) -> OperationFailure {
         ),
     }
 }
-
+{% endif %}
 /// Call the operation bound to `target` as `principal`.
 pub async fn invoke(
     state: &AppState,

@@ -67,7 +67,7 @@ struct Cli {
     /// Output format
     #[arg(long, global = true, default_value = "table")]
     output: OutputFormat,
-{% if modeled_roots | length > 0 %}
+{% set_global modeled_prompts = false %}{% for root in modeled_roots %}{% if root.prompts %}{% set_global modeled_prompts = true %}{% endif %}{% endfor %}{% if modeled_prompts %}
     /// Never ask: a prompt without a flag or a default is an error (exit 2)
     #[arg(long, global = true)]
     no_input: bool,
@@ -232,8 +232,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let ctx = modeled::Ctx {
                 client: &client,
                 format: cli.output,
-                no_input: cli.no_input,
-            };
+{% if modeled_prompts %}                no_input: cli.no_input,
+{% endif %}            };
             modeled::{{ root.module }}::{{ root.execute }}(args, &ctx).await
         }
 {% endfor %}
