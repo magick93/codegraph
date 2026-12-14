@@ -75,7 +75,13 @@ fn drop_unwritten_value_mut(block: String) -> String {
     if !block.contains(MUTABLE) {
         return block;
     }
-    let writes = ["value[", "&mut value", "value.as_object_mut(", "value.insert(", "value.pointer_mut("];
+    let writes = [
+        "value[",
+        "&mut value",
+        "value.as_object_mut(",
+        "value.insert(",
+        "value.pointer_mut(",
+    ];
     let reassigned = block.lines().any(|line| {
         let line = line.trim_start();
         line.starts_with("value = ") || line.starts_with("value =\n")

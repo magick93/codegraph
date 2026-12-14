@@ -651,7 +651,11 @@ fn emit_invariants(code: &mut CodeWriter, surface: &InvariantSurface) {
             fn_name = plan.fn_name,
             record = record,
         );
-        wln!(code, "    {}", crate::rust_usage::strip_outer_parens(&plan.predicate_code));
+        wln!(
+            code,
+            "    {}",
+            crate::rust_usage::strip_outer_parens(&plan.predicate_code)
+        );
         wln!(code, "}}");
     }
 }

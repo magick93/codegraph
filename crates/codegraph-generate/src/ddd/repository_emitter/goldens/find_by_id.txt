@@ -63,7 +63,7 @@
         id: Uuid,
         include_deleted: bool,
     ) -> Result<Option<FlatSnapshotResponse>, Box<dyn std::error::Error + Send + Sync>> {
-        let mut query = crate::entity::common_flat_snapshot::Entity::find()
+        let query = crate::entity::common_flat_snapshot::Entity::find()
             .filter(crate::entity::common_flat_snapshot::Column::Id.eq(id));
 
 
@@ -348,7 +348,7 @@
         id: Uuid,
         include_deleted: bool,
     ) -> Result<Option<ParentRefSnapshotResponse>, Box<dyn std::error::Error + Send + Sync>> {
-        let mut query = crate::entity::common_parent_ref_snapshot::Entity::find()
+        let query = crate::entity::common_parent_ref_snapshot::Entity::find()
             .filter(crate::entity::common_parent_ref_snapshot::Column::Id.eq(id));
 
 

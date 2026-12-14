@@ -38,7 +38,9 @@ pub fn calls_any(code: &str, methods: &[&str]) -> bool {
 /// understand (multi-line groups, nested braces, globs, attributes on the
 /// item) is kept verbatim.
 pub fn prune_unused_imports(source: &str, prunable: impl Fn(&str) -> bool) -> String {
-    prune_imports_by(source, |name, rest| !prunable(name) || uses_ident(rest, name))
+    prune_imports_by(source, |name, rest| {
+        !prunable(name) || uses_ident(rest, name)
+    })
 }
 
 /// [`prune_unused_imports`] with the usage decision supplied: `keep(name,
@@ -79,10 +81,20 @@ pub fn prune_imports_by(source: &str, keep: impl Fn(&str, &str) -> bool) -> Stri
         } else if kept.is_empty() {
             continue;
         } else if kept.len() == 1 && parsed.grouped {
-            out.push_str(&format!("{}use {}{};\n", parsed.indent, parsed.prefix, kept[0].text));
+            out.push_str(&format!(
+                "{}use {}{};\n",
+                parsed.indent, parsed.prefix, kept[0].text
+            ));
         } else {
-            let items = kept.iter().map(|item| item.text).collect::<Vec<_>>().join(", ");
-            out.push_str(&format!("{}use {}{{{items}}};\n", parsed.indent, parsed.prefix));
+            let items = kept
+                .iter()
+                .map(|item| item.text)
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!(
+                "{}use {}{{{items}}};\n",
+                parsed.indent, parsed.prefix
+            ));
         }
     }
     out
@@ -176,7 +188,14 @@ pub fn generated_import_used(name: &str, scope: &str) -> bool {
         "PaginatorTrait" => &["paginate", "count", "num_items", "fetch_page"],
         "QueryFilter" => &["filter"],
         "QueryOrder" => &["order_by", "order_by_asc", "order_by_desc"],
-        "QuerySelect" => &["limit", "offset", "select_only", "column", "columns", "group_by"],
+        "QuerySelect" => &[
+            "limit",
+            "offset",
+            "select_only",
+            "column",
+            "columns",
+            "group_by",
+        ],
         "ActiveModelTrait" => &["insert", "update", "save", "delete"],
         _ if name.ends_with("Trait") || name.ends_with("Ext") => return true,
         _ => return uses_ident(scope, name),
@@ -205,7 +224,9 @@ fn parse_use_line(line: &str) -> Option<UseLine<'_>> {
     let trimmed_end = line.trim_end();
     let indent_len = trimmed_end.len() - trimmed_end.trim_start().len();
     let indent = &trimmed_end[..indent_len];
-    let stmt = trimmed_end[indent_len..].strip_prefix("use ")?.strip_suffix(';')?;
+    let stmt = trimmed_end[indent_len..]
+        .strip_prefix("use ")?
+        .strip_suffix(';')?;
     if stmt.contains('*') {
         return None;
     }
@@ -221,11 +242,21 @@ fn parse_use_line(line: &str) -> Option<UseLine<'_>> {
             .filter(|text| !text.is_empty())
             .map(use_item)
             .collect::<Option<Vec<_>>>()?;
-        return Some(UseLine { indent, prefix, items, grouped: true });
+        return Some(UseLine {
+            indent,
+            prefix,
+            items,
+            grouped: true,
+        });
     }
     let split = stmt.rfind("::")? + 2;
     let item = use_item(&stmt[split..])?;
-    Some(UseLine { indent, prefix: &stmt[..split], items: vec![item], grouped: false })
+    Some(UseLine {
+        indent,
+        prefix: &stmt[..split],
+        items: vec![item],
+        grouped: false,
+    })
 }
 
 fn use_item(text: &str) -> Option<UseItem<'_>> {
@@ -246,7 +277,10 @@ fn use_item(text: &str) -> Option<UseItem<'_>> {
 /// parentheses — the first does not enclose the whole expression.
 pub fn strip_outer_parens(expr: &str) -> &str {
     let trimmed = expr.trim();
-    let Some(inner) = trimmed.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')) else {
+    let Some(inner) = trimmed
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
         return expr;
     };
     let mut depth = 0i64;
@@ -391,7 +425,10 @@ mod tests {
 
     #[test]
     fn qualified_paths_do_not_count_as_uses() {
-        assert!(!uses_ident("let s = sea_orm::Statement::new();", "Statement"));
+        assert!(!uses_ident(
+            "let s = sea_orm::Statement::new();",
+            "Statement"
+        ));
         assert!(uses_ident("let s = Statement::new();", "Statement"));
         assert!(!uses_ident("let s = MyStatement;", "Statement"));
         assert!(!uses_ident("let s = Statements;", "Statement"));
@@ -463,7 +500,8 @@ mod tests {
         let source = "fn f() {\n    let fields = parse().map_err(|m| {\n        err(m)\n    })?;\n\
                       \x20   use_it(fields);\n}\n";
         assert_eq!(underscore_unused_bindings(source), source);
-        let paths = "async fn h(\n    crate::q::Q(params): crate::q::Q<P>,\n) -> R {\n    g(params)\n}\n";
+        let paths =
+            "async fn h(\n    crate::q::Q(params): crate::q::Q<P>,\n) -> R {\n    g(params)\n}\n";
         assert_eq!(underscore_unused_bindings(paths), paths);
     }
 

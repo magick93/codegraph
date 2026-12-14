@@ -103,7 +103,10 @@ impl GlobalGenerator for CliModeledCommandsGenerator {
         let rendered = emit::render_roots(&plan, &calls, &project.identity.generator_name);
         // The shared module carries only the helpers the roots call (an
         // unused one is a dead-code warning in the CLI binary).
-        let all: String = rendered.iter().map(|(_, content)| content.as_str()).collect();
+        let all: String = rendered
+            .iter()
+            .map(|(_, content)| content.as_str())
+            .collect();
         let calls_helper = |name: &str| {
             all.contains(&format!("super::{name}(")) || all.contains(&format!("super::{name}::<"))
         };

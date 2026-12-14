@@ -1346,7 +1346,10 @@ impl RepositoryImplEmitter {
             tree.has_create || tree.has_update || (tree.is_auditable && tree.has_delete);
         let candidates: [(&str, bool); 12] = [
             ("ActiveModelTrait", needs_active_model),
-            ("ColumnTrait", body.contains("::Column::") && column_method_called(body)),
+            (
+                "ColumnTrait",
+                body.contains("::Column::") && column_method_called(body),
+            ),
             (
                 "ConnectionTrait",
                 calls_any(
@@ -1363,7 +1366,10 @@ impl RepositoryImplEmitter {
                     ],
                 ),
             ),
-            ("DatabaseTransaction", uses_ident(body, "DatabaseTransaction")),
+            (
+                "DatabaseTransaction",
+                uses_ident(body, "DatabaseTransaction"),
+            ),
             ("EntityTrait", body.contains("::Entity::")),
             (
                 "PaginatorTrait",
@@ -1434,7 +1440,10 @@ impl RepositoryImplEmitter {
                 .collect();
             projection_names.sort_unstable();
             projection_names.dedup();
-            for name in projection_names.into_iter().filter(|name| uses_ident(body, name)) {
+            for name in projection_names
+                .into_iter()
+                .filter(|name| uses_ident(body, name))
+            {
                 wln!(code, "use super::dto_response::{name};");
             }
         }

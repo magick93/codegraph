@@ -82,10 +82,8 @@ pub fn render_roots(
             );
             render_node(&mut out, root, &by_path);
             // A root's commands use a subset of the shared imports.
-            let out = crate::rust_usage::prune_imports_by(
-                &out,
-                crate::rust_usage::generated_import_used,
-            );
+            let out =
+                crate::rust_usage::prune_imports_by(&out, crate::rust_usage::generated_import_used);
             (module_name(root.name()), out)
         })
         .collect()

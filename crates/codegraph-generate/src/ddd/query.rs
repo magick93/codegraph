@@ -519,10 +519,8 @@ impl EntityGenerator for QueryGenerator {
         if !content.contains("pub async fn ") && content.matches("    pub fn ").count() == 1 {
             content = render_template_with_project(tera, "ddd/query_empty.tera", &ctx, project)?;
         }
-        let content = crate::rust_usage::prune_imports_by(
-            &content,
-            crate::rust_usage::generated_import_used,
-        );
+        let content =
+            crate::rust_usage::prune_imports_by(&content, crate::rust_usage::generated_import_used);
         Ok(vec![GeneratedFile {
             path: self
                 .output_dir

@@ -993,10 +993,11 @@ impl EntityGenerator for HandlerGenerator {
             || !ctx.mox_ops.is_empty()
             || !ctx.service_ops.is_empty()
             || ctx.lifecycle_ops_block.contains("extract_correlation_id(");
-        ctx.uses_service_op_seam = ctx
-            .service_ops
-            .iter()
-            .any(|route| route.execution_block.contains("service_op_not_implemented("));
+        ctx.uses_service_op_seam = ctx.service_ops.iter().any(|route| {
+            route
+                .execution_block
+                .contains("service_op_not_implemented(")
+        });
 
         // The handler's imports cover every route shape; an entity whose
         // design exposes a subset (or no route at all) keeps only the ones

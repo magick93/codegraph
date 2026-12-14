@@ -1592,7 +1592,9 @@ impl<'a> Lowerer<'a> {
                     let column = format!("response.{}", identity.rust_name);
                     let local = local_ident(name);
                     return match (param.kind(), identity.uuid) {
-                        (ValKind::Str, true) => Ok(Some(format!("{column}.to_string() != {local}"))),
+                        (ValKind::Str, true) => {
+                            Ok(Some(format!("{column}.to_string() != {local}")))
+                        }
                         (ValKind::Str, false) | (ValKind::Copy, true) => {
                             Ok(Some(format!("{column} != {local}")))
                         }
@@ -2751,7 +2753,7 @@ mod tests {
         let plan = lower_body(&scope, &body(json)).expect("lowering");
         assert!(
             plan.block
-                .contains("if response.ticket_no.to_string() != ticketNo {"),
+                .contains("if response.ticket_no.to_string() != ticket_no {"),
             "{}",
             plan.block
         );

@@ -1049,7 +1049,9 @@ mod tests {
     }
 
     const VERSIONING_MIGRATION_HASH: &str = "82bdd261572ad3b3";
-    const PRE_SPLIT_MODULE_HASH: &str = "706d7d56b9b65f88";
+    // Re-pinned for the warning-free sweep: the module drops the private
+    // `executing_engine` wrapper nothing called (a dead-code warning).
+    const PRE_SPLIT_MODULE_HASH: &str = "1e4a0beb83ea2b55";
     const PRE_SPLIT_REPOSITORY_HASH: &str = "edd63f41ead1b52e";
     const PRE_SPLIT_MIGRATION_HASH: &str = "673ff72002e93ed5";
 }

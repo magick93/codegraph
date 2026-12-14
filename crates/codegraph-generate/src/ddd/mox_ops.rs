@@ -995,7 +995,12 @@ mod tests {
         classes.insert("Shelf".to_string());
         let op = op_with("Shelf", "Shelf");
         assert_eq!(
-            signature(&op, &sig_ctx(&classes, &empty_codelists(), &test_project()), READS_EVERY_SLOT).unwrap(),
+            signature(
+                &op,
+                &sig_ctx(&classes, &empty_codelists(), &test_project()),
+                READS_EVERY_SLOT
+            )
+            .unwrap(),
             "pub fn get_book(&self, res: &Resource, title: uuid::Uuid) -> uuid::Uuid"
         );
     }
@@ -1006,7 +1011,12 @@ mod tests {
         codelists.insert("BookCategory".to_string());
         let op = op_with("BookCategory", "string");
         assert_eq!(
-            signature(&op, &sig_ctx(&empty_classes(), &codelists, &test_project()), READS_EVERY_SLOT).unwrap(),
+            signature(
+                &op,
+                &sig_ctx(&empty_classes(), &codelists, &test_project()),
+                READS_EVERY_SLOT
+            )
+            .unwrap(),
             "pub fn get_book(&self, res: &Resource, title: domain_types::codelist::BookCategory) -> String"
         );
     }
