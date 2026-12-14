@@ -693,9 +693,9 @@ async fn verbatim_support_mox_ops_read_their_parameters() {
         .find(|text| text.contains("pub fn raise_refund"))
         .expect("the support mox plane is emitted");
     for needle in [
-        "pub fn raise_refund(&self, res: &Resource, cents: i32) -> bool {",
+        "pub fn raise_refund(&self, _res: &Resource, cents: i32) -> bool {",
         "(self.refund_cents + cents) <= 5000i32",
-        "pub fn approve_refund(&self, res: &Resource, cents: i32) -> bool {",
+        "pub fn approve_refund(&self, _res: &Resource, cents: i32) -> bool {",
     ] {
         assert!(plane.contains(needle), "missing `{needle}`:\n{plane}");
     }
@@ -725,7 +725,7 @@ async fn the_verbatim_support_bodies_lower() {
         .find(|text| text.contains("pub async fn service_op_update_ticket_exec"))
         .expect("the ticket handler carries updateTicket");
     for needle in [
-        "if response.ticket_no.to_string() != ticketNo {",
+        "if response.ticket_no.to_string() != ticket_no {",
         r#"(format!("{:?}", ticket.state.clone()) != "Resolved")"#,
         "::mox_types::Ticket::from_response(&ticket);",
         "__mox_mirror.raise_refund(&__mox_res, cents)",
