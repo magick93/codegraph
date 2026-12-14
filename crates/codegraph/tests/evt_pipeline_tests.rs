@@ -465,10 +465,6 @@ async fn no_evt_input_generates_no_events_plane() {
         // The post-generation module index: gains `pub mod events;` with
         // the events plane.
         "src/mod.rs",
-        // The binary entry point declares `mod events;` alongside its
-        // webhook modules when the events plane is present — the gated
-        // `webhook_dispatch.rs` references `crate::events::…`.
-        "src/main.rs",
         // The scaffold's gated surface (issue #454): `pub mod events;` in
         // the app lib and the gated `anyhow` dependency — pinned in shape
         // below.

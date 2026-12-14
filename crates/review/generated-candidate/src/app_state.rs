@@ -98,7 +98,6 @@ pub struct AppState {
     pub rsvp_rsvp_queries: crate::domain::rsvp::rsvp::query::RsvpQueryHandler,
 
 
-    #[allow(dead_code)]
     pub db: DatabaseConnection,
     pub pool_mode: DbPoolMode,
     pub jwt_secret: String,

@@ -51,7 +51,6 @@ pub struct StringTypeArrayQueryHandler {
     repo: Arc<dyn StringTypeArrayRepository<sea_orm::DatabaseTransaction>>,
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[allow(dead_code)]
     db: DatabaseConnection,
 
 
@@ -81,7 +80,7 @@ impl StringTypeArrayQueryHandler {
 
         let tx = self.db.begin().await?;
         set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let mut result = self.repo.find_by_id(&tx, id, include_deleted).await
+        let result = self.repo.find_by_id(&tx, id, include_deleted).await
             .map_err(|e| CommonError::from_repo_err(e))?;
         tx.commit().await?;
 
