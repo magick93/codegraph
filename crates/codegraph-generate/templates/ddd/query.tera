@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 {% if project.persistence_provider == "cornucopia" %}
-use cornucopia_queries::client;
 use crate::db_client::ClientSource;
 #[cfg(not(target_arch = "wasm32"))]
 use sea_orm::DatabaseConnection;

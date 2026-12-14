@@ -20,7 +20,7 @@
 // else (a prepared `Statement`, SQL the table does not know) falls back to
 // the named-prepare path, which the Hyperdrive stream repairs (`pg_wire`).
 
-use tokio_postgres::types::{BorrowToSql, ToSql, Type};
+use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::ToStatement;
 
 /// Parameter types of a generated query, by its exact SQL string.
@@ -81,7 +81,7 @@ pub fn plan<'s, 'p, T: ?Sized + ToStatement>(
 pub fn typed_raw<I>(sql: &str, params: I, lookup: ParamTypes) -> RawPlan<I::Item>
 where
     I: IntoIterator,
-    I::Item: BorrowToSql,
+    I::Item: tokio_postgres::types::BorrowToSql,
 {
     let items: Vec<I::Item> = params.into_iter().collect();
     if items.is_empty() {

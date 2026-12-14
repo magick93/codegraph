@@ -198,6 +198,11 @@ pub fn generated_import_used(name: &str, scope: &str) -> bool {
         ],
         "ActiveModelTrait" => &["insert", "update", "save", "delete"],
         _ if name.ends_with("Trait") || name.ends_with("Ext") => return true,
+        // A generated `{Entity}Repository` trait: handlers hold the concrete
+        // `{Entity}RepositoryImpl` and call the trait's methods on it.
+        _ if name.ends_with("Repository") => {
+            return uses_ident(scope, name) || uses_ident(scope, &format!("{name}Impl"));
+        }
         _ => return uses_ident(scope, name),
     };
     uses_ident(scope, name) || calls_any(scope, trait_methods)
@@ -510,5 +515,16 @@ mod tests {
         assert!(calls_any("q.order_by_asc(c)", &["order_by_asc"]));
         assert!(calls_any("x.collect::<Vec<_>>()", &["collect"]));
         assert!(!calls_any("order_by_asc(c)", &["order_by_asc"]));
+    }
+
+    #[test]
+    fn a_repository_trait_stays_when_its_impl_is_called() {
+        let source = "use super::repository::NoteRepository;\nuse super::repository::OtherRepository;\n\nstruct H { repo: Arc<NoteRepositoryImpl> }\nfn f(h: &H) { h.repo.find_by_id(); }\n";
+        let pruned = prune_imports_by(source, generated_import_used);
+        assert!(
+            pruned.contains("use super::repository::NoteRepository;"),
+            "{pruned}"
+        );
+        assert!(!pruned.contains("OtherRepository"), "{pruned}");
     }
 }
