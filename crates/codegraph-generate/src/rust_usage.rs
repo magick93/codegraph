@@ -201,7 +201,8 @@ pub fn generated_import_used(name: &str, scope: &str) -> bool {
         // A generated `{Entity}Repository` trait: handlers hold the concrete
         // `{Entity}RepositoryImpl` and call the trait's methods on it.
         _ if name.ends_with("Repository") => {
-            return uses_ident(scope, name) || uses_ident(scope, &format!("{name}Impl"));
+            // The impl is usually path-qualified (`super::…::{name}Impl`).
+            return uses_ident(scope, name) || scope.contains(&format!("{name}Impl"));
         }
         _ => return uses_ident(scope, name),
     };
@@ -519,7 +520,7 @@ mod tests {
 
     #[test]
     fn a_repository_trait_stays_when_its_impl_is_called() {
-        let source = "use super::repository::NoteRepository;\nuse super::repository::OtherRepository;\n\nstruct H { repo: Arc<NoteRepositoryImpl> }\nfn f(h: &H) { h.repo.find_by_id(); }\n";
+        let source = "use super::repository::NoteRepository;\nuse super::repository::OtherRepository;\n\nstruct H { repo: Arc<super::impls::NoteRepositoryImpl> }\nfn f(h: &H) { h.repo.find_by_id(); }\n";
         let pruned = prune_imports_by(source, generated_import_used);
         assert!(
             pruned.contains("use super::repository::NoteRepository;"),

@@ -496,9 +496,13 @@ fn render_list_cornucopia(
     let queries = cornucopia_queries_handle(ctx);
 
     let mut out = String::new();
-    out.push_str("    for path in &include_paths {\n");
-    push_cornucopia_unsupported_guard(&mut out, &unsupported, "        ");
-    out.push_str("    }\n");
+    // The guard loop only refuses unsupported shapes; with none it would
+    // be an empty loop over an unread binding.
+    if !unsupported.is_empty() {
+        out.push_str("    for path in &include_paths {\n");
+        push_cornucopia_unsupported_guard(&mut out, &unsupported, "        ");
+        out.push_str("    }\n");
+    }
 
     out.push_str("    let included = if !include_paths.is_empty() {\n");
     out.push_str("        let ids: Vec<Uuid> = results.iter().map(|r| r.id).collect();\n");

@@ -5,10 +5,10 @@
 //! unbound channels (database targets without a queue substrate) have no
 //! publish surface — the application must not publish onto them.
 
-{% if project.persistence_provider == "cornucopia" %}use uuid::Uuid;
+{% if project.persistence_provider == "cornucopia" %}{% set_global has_pgmq_channel = false %}{% for c in channels %}{% if not c.cf_binding %}{% set_global has_pgmq_channel = true %}{% endif %}{% endfor %}use uuid::Uuid;
 
-use crate::db_client::DbClient;
-{% if contracts_use %}{{ contracts_use }}
+{% if has_pgmq_channel %}use crate::db_client::DbClient;
+{% endif %}{% if contracts_use %}{{ contracts_use }}
 {% endif %}
 
 /// Per-publish context carried into the event envelope. `traceparent`
