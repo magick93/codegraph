@@ -8,7 +8,7 @@ import { command, query } from '$app/server';
 import { apiFetch } from '$lib/server/api';
 
 export const getEndpointData = query('unchecked', async (id: string) => {
-	const base = `/api/v1/webhooks/webhook-endpoints/${id}`;
+	const base = `/api/{{ project.api_version }}/webhooks/webhook-endpoints/${id}`;
 	const [endpointRes, subsRes, delsRes] = await Promise.all([
 		apiFetch(base),
 		apiFetch(`${base}/subscriptions`),
@@ -34,7 +34,7 @@ export const getEndpointData = query('unchecked', async (id: string) => {
 export const toggleActive = command(
 	'unchecked',
 	async ({ id, isActive }: { id: string; isActive: boolean }) => {
-		const response = await apiFetch(`/api/v1/webhooks/webhook-endpoints/${id}`, {
+		const response = await apiFetch(`/api/{{ project.api_version }}/webhooks/webhook-endpoints/${id}`, {
 			method: 'PUT',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ is_active: isActive })
@@ -55,7 +55,7 @@ export const toggleActive = command(
 
 export const rotateSecret = command('unchecked', async (id: string) => {
 	const response = await apiFetch(
-		`/api/v1/webhooks/webhook-endpoints/${id}/rotate-secret`,
+		`/api/{{ project.api_version }}/webhooks/webhook-endpoints/${id}/rotate-secret`,
 		{
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
@@ -77,7 +77,7 @@ export const rotateSecret = command('unchecked', async (id: string) => {
 export const deleteSubscription = command(
 	'unchecked',
 	async ({ endpointId, subscriptionId }: { endpointId: string; subscriptionId: string }) => {
-		const response = await apiFetch(`/api/v1/webhooks/webhook-subscriptions/${subscriptionId}`, {
+		const response = await apiFetch(`/api/{{ project.api_version }}/webhooks/webhook-subscriptions/${subscriptionId}`, {
 			method: 'DELETE'
 		});
 		if (!response.ok) {
@@ -98,7 +98,7 @@ export const deleteSubscription = command(
 // first argument is kit's input-carrying overload (issue #634).
 export const getDeliveriesLive = query.live('unchecked', async function* (id: string) {
 	while (true) {
-		const res = await apiFetch(`/api/v1/webhooks/webhook-endpoints/${id}/deliveries`);
+		const res = await apiFetch(`/api/{{ project.api_version }}/webhooks/webhook-endpoints/${id}/deliveries`);
 		if (res.ok) {
 			const json = await res.json();
 			yield Array.isArray(json) ? json : json.data ?? [];

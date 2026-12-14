@@ -737,7 +737,7 @@ fn api_endpoints_template_flag_off_is_byte_identical_to_pre_evt() {
     render_pre_evt(
         "webhook/api_endpoints.tera",
         API_ENDPOINTS_PRE_EVT,
-        &serde_json::json!({}),
+        &serde_json::json!({ "admin_roles": ["owner"] }),
         &project(),
     );
 }

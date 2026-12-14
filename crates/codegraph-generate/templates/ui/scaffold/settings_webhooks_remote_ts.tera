@@ -10,7 +10,7 @@ import { apiFetch } from '$lib/server/api';
 // Zero-argument query: kit 3's `query(fn: () => …)` overload — the
 // `'unchecked'` form takes exactly ONE input argument (issue #634).
 export const getEndpoints = query(async () => {
-	const response = await apiFetch('/api/v1/webhooks/webhook-endpoints');
+	const response = await apiFetch('/api/{{ project.api_version }}/webhooks/webhook-endpoints');
 	if (!response.ok) {
 		return [];
 	}
@@ -19,7 +19,7 @@ export const getEndpoints = query(async () => {
 });
 
 export const deleteEndpoint = command('unchecked', async (id: string) => {
-	const response = await apiFetch(`/api/v1/webhooks/webhook-endpoints/${id}`, {
+	const response = await apiFetch(`/api/{{ project.api_version }}/webhooks/webhook-endpoints/${id}`, {
 		method: 'DELETE'
 	});
 	if (!response.ok) {

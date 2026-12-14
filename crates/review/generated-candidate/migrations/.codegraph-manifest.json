@@ -111,6 +111,7 @@
     "000598_recruiting_candidate_personbasetype_rls.sql",
     "000599_recruiting_candidate_trigger.sql",
     "0005_platform_schema.sql",
+    "0005_platform_webhook_tenancy_rls.sql",
     "000600_recruiting_candidate_event_trigger.sql",
     "000601_recruiting_candidate_process_history_view.sql",
     "000602_recruiting_candidate_fts.sql",

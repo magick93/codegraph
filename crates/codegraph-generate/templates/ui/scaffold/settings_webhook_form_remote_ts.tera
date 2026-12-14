@@ -8,7 +8,7 @@ import { command, query } from '$app/server';
 import { apiFetch } from '$lib/server/api';
 
 export const getEndpoint = query('unchecked', async (id: string) => {
-	const response = await apiFetch(`/api/v1/webhooks/webhook-endpoints/${id}`);
+	const response = await apiFetch(`/api/{{ project.api_version }}/webhooks/webhook-endpoints/${id}`);
 	if (!response.ok) {
 		throw new Error(`Failed to load webhook endpoint (${response.status})`);
 	}
@@ -23,7 +23,7 @@ export const createEndpoint = command(
 		description: string | null;
 		headers: Record<string, string>;
 	}) => {
-		const response = await apiFetch('/api/v1/webhooks/webhook-endpoints', {
+		const response = await apiFetch('/api/{{ project.api_version }}/webhooks/webhook-endpoints', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(body)
@@ -53,7 +53,7 @@ export const updateEndpoint = command(
 		// `id` keys the route; it must not ride the JSON body (the update
 		// DTO is `deny_unknown_fields` — a stray `id` is a 422).
 		const { id, ...payload } = body;
-		const response = await apiFetch(`/api/v1/webhooks/webhook-endpoints/${id}`, {
+		const response = await apiFetch(`/api/{{ project.api_version }}/webhooks/webhook-endpoints/${id}`, {
 			method: 'PUT',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(payload)

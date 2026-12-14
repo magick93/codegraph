@@ -42,6 +42,18 @@ pub fn hierarchy(rbac: Option<&RbacConfig>) -> Vec<String> {
         .unwrap_or_else(default_roles_hierarchy)
 }
 
+/// The org roles that may perform administrative acts (API keys, webhooks):
+/// `[rbac] roles_hierarchy` down to `admin`, or only the top role when the
+/// hierarchy declares no `admin`.
+pub fn admin_roles(rbac: Option<&RbacConfig>) -> Vec<String> {
+    let hierarchy = hierarchy(rbac);
+    let floor = hierarchy
+        .iter()
+        .position(|role| role == "admin")
+        .unwrap_or(0);
+    hierarchy.into_iter().take(floor + 1).collect()
+}
+
 /// The actors a session holding `role` acts as (see the module docs).
 pub fn role_actors(rbac: Option<&RbacConfig>, role: &str, actor_names: &[String]) -> Vec<String> {
     if let Some(mapped) = rbac

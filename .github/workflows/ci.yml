@@ -114,6 +114,7 @@ jobs:
               cargo test -p codegraph --test wrapper_compile_tests -- --ignored --nocapture
               cargo test -p codegraph --test hooks_cornucopia_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test webhook_dispatch_pgmq_tests -- --ignored --nocapture
+              cargo test -p codegraph --test webhook_tenancy_tests -- --ignored --nocapture
               cargo test -p codegraph-ops --test authz_contract -- --ignored --nocapture
               cargo test -p codegraph --test cli_connect_lifecycle_tests -- --ignored --nocapture
               cargo test -p codegraph --test cli_modeled_commands_tests -- --ignored --nocapture

@@ -348,6 +348,7 @@ fn gateway_observability_installs_the_console_subscriber() {
             gateway_observability: on,
             gateway_observability_destinations: Vec::new(),
             cases_worker: None,
+            webhook_host_binding: None,
         };
         let gateway =
             render_template_with_project(&tera, "scaffold/gateway.tera", &ctx, &project).unwrap();

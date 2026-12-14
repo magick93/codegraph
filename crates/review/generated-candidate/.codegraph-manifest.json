@@ -220,6 +220,7 @@
     "migrations/000598_recruiting_candidate_personbasetype_rls.sql",
     "migrations/000599_recruiting_candidate_trigger.sql",
     "migrations/0005_platform_schema.sql",
+    "migrations/0005_platform_webhook_tenancy_rls.sql",
     "migrations/000600_recruiting_candidate_event_trigger.sql",
     "migrations/000601_recruiting_candidate_process_history_view.sql",
     "migrations/000602_recruiting_candidate_fts.sql",

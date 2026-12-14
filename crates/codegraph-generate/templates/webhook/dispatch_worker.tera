@@ -54,6 +54,7 @@ fn outbound_headers(
     secret: Option<&str>,
     custom: &serde_json::Value,
     body: &[u8],
+    traceparent: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut headers = vec![(
         "Content-Type".to_string(),
@@ -66,6 +67,11 @@ fn outbound_headers(
         "X-Webhook-Timestamp".to_string(),
         chrono::Utc::now().timestamp().to_string(),
     ));
+    // W3C trace context rides as an unsigned transport header, as on the
+    // monolith dispatcher (issue #613).
+    if let Some(tp) = traceparent {
+        headers.push(("traceparent".to_string(), tp.to_string()));
+    }
     if let Some(obj) = custom.as_object() {
         for (k, v) in obj {
             if let Some(val) = v.as_str() {
@@ -89,7 +95,16 @@ async fn http_post(
     body: Vec<u8>,
     headers: Vec<(String, String)>,
 ) -> (Option<i32>, Option<String>, bool) {
-    let mut req = reqwest::Client::new().post(url);
+    // A bounded call: an endpoint that never answers must not hold the
+    // dispatch loop (the monolith dispatcher uses the same 30s timeout).
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => return (None, Some(e.to_string()), false),
+    };
+    let mut req = client.post(url);
     for (k, v) in &headers {
         req = req.header(k.as_str(), v.as_str());
     }
@@ -133,8 +148,10 @@ async fn http_post(
 
 /// Deliver one job: fetch the delivery + endpoint rows, POST the payload with
 /// an HMAC signature, and record the outcome (delivered / scheduled retry /
-/// endpoint deactivation). Returns `Err` on a failed delivery so the queue
-/// consumer (wasm) retries; the native inline path ignores that `Err`.
+/// endpoint deactivation). A failed POST is an outcome, not an error: the
+/// row carries the backoff. `Err` means the job itself could not be
+/// processed (the database was unreachable), which the queue consumer
+/// retries after a delay.
 pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), String> {
     let client = state.client_source.client().await.map_err(|e| e.to_string())?;
 
@@ -161,7 +178,8 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
     let headers: serde_json::Value = row.try_get(4).map_err(|e| e.to_string())?;
 
     let body = serde_json::to_vec(&event_payload).unwrap_or_default();
-    let outbound = outbound_headers(hmac_secret.as_deref(), &headers, &body);
+    let traceparent = event_payload.get("traceparent").and_then(|v| v.as_str());
+    let outbound = outbound_headers(hmac_secret.as_deref(), &headers, &body, traceparent);
     let (status, response_body, delivered) = http_post(&url, body, outbound).await;
 
     if delivered {
@@ -211,10 +229,18 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
             tracing::warn!(endpoint_id = %job.endpoint_id, "webhook endpoint deactivated after exhausting retries");
         }
 
-        Err(format!(
-            "webhook delivery {} failed (status {status:?})",
-            job.delivery_id
-        ))
+        // The failed attempt and its backoff are recorded on the row, and
+        // the cron drain re-dispatches it once `next_retry_at` passes (issue
+        // #1076). Returning Ok keeps the queue from retrying it a second
+        // time, immediately, which skipped the backoff and burned the
+        // attempt budget within seconds of an outage.
+        tracing::warn!(
+            delivery_id = %job.delivery_id,
+            status = ?status,
+            attempt = new_attempt,
+            "webhook delivery failed; retry scheduled"
+        );
+        Ok(())
     }
 }
 

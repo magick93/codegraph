@@ -2156,6 +2156,9 @@ postgres_schema = "compensation"
 entities = ["PayRunType", "PayRunLineType", "CompensationType"]
 # The gateway compiles its console subscriber + panic hook (issue #960).
 observability = true
+# Issue #1076: the worker compiles its webhook API, router, queue consumer
+# and dispatcher, and the gateway its `/api/v1/webhooks/*` forward.
+webhooks = true
 
 # Issue #781 P1: `root` + NO explicit `allow_include` ⇒ auto-discovery
 # resolves both include shapes (the scalar `compensation` ref and the
