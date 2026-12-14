@@ -13,3 +13,12 @@ role = "root"
 [domains.core.entity_config.PositionType]
 role = "root"
 allow_include = ["job"]
+
+# Configured so the handler hydrates their auto-discovered includes — the
+# reverse-FK fetch shapes this gate pins are emitted only for an entity whose
+# handler calls them (a fetch nothing calls is dead code).
+[domains.core.entity_config.JobType]
+role = "root"
+
+[domains.core.entity_config.WorkerType]
+role = "root"
