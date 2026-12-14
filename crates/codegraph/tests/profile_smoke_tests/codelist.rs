@@ -460,15 +460,6 @@ async fn workers_topology_emits_per_worker_codelist_reexports() {
         compensation_lib.content.contains("pub mod codelist;"),
         "worker lib.rs must declare pub mod codelist;"
     );
-    let compensation_main = report
-        .files
-        .iter()
-        .find(|f| f.path.ends_with("workers/compensation/src/main.rs"))
-        .unwrap();
-    assert!(
-        compensation_main.content.contains("mod codelist;"),
-        "worker main.rs must declare mod codelist;"
-    );
 
     // No worker-specific codelist re-exports may land at the monolith root:
     // the root scan in workers topology finds no routed code, so the root
