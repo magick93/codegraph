@@ -2,7 +2,7 @@
 //!
 //! The generated monolith carries `GET /api/{v}/auth/whoami` and
 //! `/api/{v}/api-keys` (list / mint / revoke), their SQL
-//! (`0002_api_keys_admin.sql`), their OpenAPI registration and a hurl
+//! (`0011_api_keys_admin.sql`), their OpenAPI registration and a hurl
 //! contract — on by default, off with `auth_api_routes = false`.
 //!
 //! - `auth_api_routes_ship_with_the_default_profile` / `…_opt_out_…`: the
@@ -105,7 +105,7 @@ async fn auth_api_routes_ship_with_the_default_profile() {
         );
     }
 
-    let migration = read(&output, "migrations/0002_api_keys_admin.sql");
+    let migration = read(&output, "migrations/0011_api_keys_admin.sql");
     assert!(migration.contains("FUNCTION public.mint_api_key("));
 
     let server = read(&output, "src/server.rs");
@@ -144,7 +144,7 @@ async fn auth_api_routes_ship_with_the_default_profile() {
 async fn auth_api_routes_opt_out_removes_every_surface() {
     let (_root, output) = generate(true).await;
     assert!(!output.join("src/api/auth_routes.rs").exists());
-    assert!(!output.join("migrations/0002_api_keys_admin.sql").exists());
+    assert!(!output.join("migrations/0011_api_keys_admin.sql").exists());
     assert!(!output.join("hurl/05_api_keys.hurl").exists());
     assert!(!read(&output, "src/server.rs").contains("auth_routes"));
     assert!(!read(&output, "src/api/openapi/all.rs").contains("auth_routes"));

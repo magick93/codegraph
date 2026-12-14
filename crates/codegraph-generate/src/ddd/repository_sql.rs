@@ -1296,6 +1296,7 @@ mod tests {
                     col("hourly_rate", "NUMERIC(12,2)", false),
                     col("grade", "INTEGER", false),
                     col("title", "TEXT", true),
+                    col("tags", "TEXT[]", true),
                 ]
                 .iter()
                 .map(|c| SchemaColumn {
@@ -1314,6 +1315,63 @@ mod tests {
             }],
             strict: Some(true),
         }
+    }
+
+    fn two_column_plan(source: &str) -> SqlPlan {
+        let mut plan = plan();
+        plan.source = source.to_string();
+        plan.binds.clear();
+        plan.columns = vec![
+            column(
+                "effective_from",
+                "effectiveFrom",
+                "chrono::NaiveDate",
+                false,
+                "date",
+            ),
+            column("title", "title", "String", true, "text"),
+        ];
+        plan
+    }
+
+    /// Issue #1080: a UNION inside a CTE, read through `*` by another CTE's
+    /// UNION. crewbase reported E216 ("left 1, right 9") for this shape; on
+    /// the pinned polyglot it passes, and this pins that it keeps passing.
+    #[test]
+    fn a_union_inside_a_cte_is_accepted() {
+        let plan = two_column_plan(
+            "WITH decided AS (\n\
+             SELECT e.effective_from, e.title FROM employment e WHERE e.grade > 1\n\
+             UNION ALL\n\
+             SELECT e.effective_from, e.title FROM employment e WHERE e.grade <= 1\n\
+             ), merged AS (\n\
+             SELECT * FROM decided\n\
+             UNION ALL\n\
+             SELECT e.effective_from, e.title FROM employment e\n\
+             )\n\
+             SELECT m.effective_from, m.title FROM merged m;\n",
+        );
+        assert_eq!(
+            check_against_schema(&plan, "sql query `R.op`", &schema()),
+            Vec::<String>::new()
+        );
+    }
+
+    /// Issue #1080: `array_to_string` returns text; polyglot typed it (and a
+    /// `nullif` over it) as the array argument, so a UNION against a text
+    /// column was refused (E215).
+    #[test]
+    fn array_to_string_is_text() {
+        let plan = two_column_plan(
+            "SELECT e.effective_from, nullif(array_to_string(e.tags, '; '), '') AS title\n\
+             FROM employment e\n\
+             UNION ALL\n\
+             SELECT e.effective_from, e.title FROM employment e;\n",
+        );
+        assert_eq!(
+            check_against_schema(&plan, "sql query `R.op`", &schema()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

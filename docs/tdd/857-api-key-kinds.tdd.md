@@ -41,7 +41,7 @@ and `session_kind_planes = ["handler"]`. Three things were left over:
 
 ### One new migration, emitted only for those two modes
 
-`0004_api_key_kinds.sql` (`db/api_key_kinds_migration.tera`):
+`0012_api_key_kinds.sql` (`db/api_key_kinds_migration.tera`):
 
 - `0002_api_key_management.sql` is an applied file, and the boot runner
   refuses a changed checksum (#756), so it is never edited.
@@ -94,7 +94,7 @@ and `session_kind_planes = ["handler"]`. Three things were left over:
   - the hurl 403 set;
   - `app.session_kind` is set outside bypass;
   - the role gate;
-  - `0004_api_key_kinds.sql` exists exactly for the delegated modes;
+  - `0012_api_key_kinds.sql` exists exactly for the delegated modes;
   - the warnings.
 - **`policy_rls_snapshot_tests::rls_plane_emits_one_policy_per_capability_and_kind`**:
   one policy per kind with its predicate, and the plane-off twin.

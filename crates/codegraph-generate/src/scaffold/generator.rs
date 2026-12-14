@@ -770,7 +770,7 @@ impl GlobalGenerator for ScaffoldGenerator {
                 project,
             )?;
             files.push(GeneratedFile {
-                path: crate::db::migrations_root(&self.output_dir).join("0002_api_keys_admin.sql"),
+                path: crate::db::migrations_root(&self.output_dir).join("0011_api_keys_admin.sql"),
                 content: admin,
             });
         }
@@ -785,7 +785,7 @@ impl GlobalGenerator for ScaffoldGenerator {
                 project,
             )?;
             files.push(GeneratedFile {
-                path: crate::db::migrations_root(&self.output_dir).join("0004_api_key_kinds.sql"),
+                path: crate::db::migrations_root(&self.output_dir).join("0012_api_key_kinds.sql"),
                 content: kinds,
             });
         }

@@ -36,7 +36,10 @@ export const createEndpoint = command(
 			};
 		}
 		const json = await response.json();
-		return { ok: true as const, id: (json.data ?? json).id as string };
+		const created = json.data ?? json;
+		// The HMAC secret rides the create response ONCE (issue #1080): the
+		// page shows it for copying; no later read returns it.
+		return { ok: true as const, id: created.id as string, secret: (created.secret ?? null) as string | null };
 	}
 );
 

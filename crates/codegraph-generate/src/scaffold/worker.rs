@@ -837,7 +837,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
                 project,
             )?;
             files.push(GeneratedFile {
-                path: crate::db::migrations_root(&self.output_dir).join("0004_api_key_kinds.sql"),
+                path: crate::db::migrations_root(&self.output_dir).join("0012_api_key_kinds.sql"),
                 content: kinds,
             });
         }
@@ -1349,6 +1349,58 @@ service_bindings = ["timecard"]
         // The read-side repair.
         assert!(wire.contains("self.ready.extend(PARSE_COMPLETE);"));
         assert!(wire.contains("} else if tag == MSG_ERROR {\n                    *owed = 0;"));
+    }
+
+    /// Issue #1080: the gateway answers CORS preflights for every header the
+    /// generated UI client sends. A header missing here makes every browser
+    /// write die in the preflight ("Failed to fetch"), while reads work.
+    #[test]
+    fn gateway_cors_allows_every_header_the_ui_client_sends() {
+        let client = include_str!("../../templates/ui/scaffold/api_client.tera");
+        let cors = include_str!("../../templates/scaffold/gateway_cors.tera");
+        let allow_line = cors
+            .lines()
+            .find(|l| l.contains("authorization, content-type"))
+            .expect("gateway_cors.tera declares the allow-header list");
+        let allowed: Vec<String> = allow_line
+            .trim()
+            .trim_matches(|c| c == '"' || c == ';')
+            .split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .collect();
+        // CORS-safelisted request headers need no allow-list entry.
+        const SAFELISTED: [&str; 3] = ["accept", "accept-language", "content-language"];
+        let mut sent = Vec::new();
+        for line in client.lines() {
+            let t = line.trim_start();
+            let Some(rest) = t.strip_prefix('\'') else {
+                continue;
+            };
+            let Some((name, tail)) = rest.split_once('\'') else {
+                continue;
+            };
+            if !tail.trim_start().starts_with(':') || name.is_empty() {
+                continue;
+            }
+            if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            {
+                sent.push(name.to_ascii_lowercase());
+            }
+        }
+        assert!(
+            sent.contains(&"x-correlation-id".to_string()),
+            "scan found {sent:?}"
+        );
+        for header in sent {
+            if SAFELISTED.contains(&header.as_str()) {
+                continue;
+            }
+            assert!(
+                allowed.contains(&header),
+                "the UI client sends `{header}` but the gateway CORS allow list is {allowed:?}"
+            );
+        }
     }
 
     /// Issue #964: the generated worker's own SQL goes through `TypedClient`

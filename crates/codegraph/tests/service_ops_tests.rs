@@ -3346,10 +3346,10 @@ async fn api_key_mode_matrix() {
         // with delegated keys.
         assert_eq!(
             out.path()
-                .join("migrations/0004_api_key_kinds.sql")
+                .join("migrations/0012_api_key_kinds.sql")
                 .exists(),
             case.mode.has_delegated_keys(),
-            "{label}: 0004_api_key_kinds.sql"
+            "{label}: 0012_api_key_kinds.sql"
         );
 
         // ── run-path warning ──

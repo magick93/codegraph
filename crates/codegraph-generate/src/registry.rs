@@ -259,7 +259,10 @@ pub(crate) fn build_domain_generators(
                 // AUTHORED expressions against the contract's own bodies —
                 // but they only exist when the predicates (and the handler
                 // call sites) do: the `rules` plan membership gates them.
-                .with_rules_guards(ctx.plan_has_domain("rules")),
+                .with_rules_guards(ctx.plan_has_domain("rules"))
+                // Issue #1080: the webhook administration contract rides the
+                // same mounting decision as the API itself.
+                .with_webhooks(webhook_api_mounted(ctx)),
         ) as Box<dyn DomainGenerator>,
         Box::new(ui::domain_layout::UiDomainLayoutGenerator::new(base(
             "ui-domain-layout",
@@ -553,6 +556,13 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
     global_gens.push(Box::new(
         db::policy_rls::PolicyRlsGenerator::new(output_dir).with_dialect(ctx.make_dialect()),
     ) as Box<dyn GlobalGenerator>);
+    // Actor capabilities gate the entity's CRUD writes in the database
+    // (issue #1080). Presence-gated inside (no class-bound capability ⇒ no
+    // file); runs on every plan that emits the DDL it attaches to.
+    global_gens.push(Box::new(
+        db::capability_write_rls::CapabilityWriteRlsGenerator::new(output_dir)
+            .with_dialect(ctx.make_dialect()),
+    ) as Box<dyn GlobalGenerator>);
     // Public-operations RLS + route gating (issue #279) — gated by the
     // `public_operations_rls` capability (Postgres only; sqlite no-op).
     global_gens.push(Box::new(
@@ -657,6 +667,7 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
                     || generator.name() == "functions_sql"
                     || generator.name() == "media_storage"
                     || generator.name() == "machine_kernel"
+                    || generator.name() == "capability_write_rls" && ctx.plan_has_entity("ddl")
                     || generator.name() == "case_runtime"
                     || generator.name() == "webhook_dispatch" && function_event_bindings
                     || { ctx.plan_has_global(generator.name()) }
@@ -789,6 +800,19 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
 /// route-group layout is a SvelteKit device. Plan-less runs never integrate
 /// (there is no plan promising the ui app), and the plan-less `ifml_generate`
 /// path never reaches here anyway.
+/// Whether the run serves the webhook administration API at
+/// `/api/{version}/webhooks` (issue #1080): the monolith mounts it with the
+/// webhook plane; under workers a domain declaring `webhooks = true` hosts it
+/// and the gateway forwards the path there.
+fn webhook_api_mounted(ctx: &GeneratorContext<'_>) -> bool {
+    if ctx.workers_topology {
+        !ctx.config.domains.contains_key("webhooks")
+            && ctx.config.domains.values().any(|d| d.webhooks_or(false))
+    } else {
+        ctx.capabilities.has(Capability::Webhooks) && ctx.plan_has_global("webhook_endpoint_api")
+    }
+}
+
 fn ifml_integrated(ctx: &GeneratorContext<'_>, fw: &str) -> bool {
     if fw != "svelte" {
         return false;

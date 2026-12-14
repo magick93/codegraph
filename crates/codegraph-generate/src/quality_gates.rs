@@ -76,6 +76,59 @@ pub fn check_route_uniqueness<'a>(paths: impl IntoIterator<Item = &'a Path>) -> 
     )))
 }
 
+/// Migration version uniqueness (issue #1080). A migration's version is its
+/// numeric filename prefix (`0005` in `0005_platform_schema.sql`): Supabase
+/// keys `supabase_migrations.schema_migrations` by it and `supabase db reset`
+/// refuses a duplicate, so two emitted migrations sharing a prefix are a
+/// project the consumer cannot apply. Versions compare as written (`0010`
+/// and `000010` are distinct, as they are to Supabase). Always on; reads only
+/// the paths this run emitted.
+pub fn check_migration_versions<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<()> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut versions: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for path in paths {
+        let Some(dir) = path.parent() else { continue };
+        if dir.file_name().and_then(|n| n.to_str()) != Some("migrations") {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".sql") {
+            continue;
+        }
+        let Some((version, _)) = name.split_once('_') else {
+            continue;
+        };
+        if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        versions
+            .entry((dir.to_string_lossy().into_owned(), version.to_string()))
+            .or_default()
+            .insert(name.to_string());
+    }
+    let conflicts: Vec<String> = versions
+        .into_iter()
+        .filter(|(_, names)| names.len() > 1)
+        .map(|((dir, version), names)| {
+            let names: Vec<String> = names.into_iter().collect();
+            format!("  {dir}: version {version}: {}", names.join(" vs "))
+        })
+        .collect();
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Config(format!(
+        "migration version conflict: {} migration version(s) are used by more than one \
+         emitted file (Supabase keys migrations by their numeric prefix and refuses a \
+         duplicate):\n{}",
+        conflicts.len(),
+        conflicts.join("\n")
+    )))
+}
+
 /// One structural rule: a needle that must not appear in files under a
 /// scope, with the phase that owns its absence.
 struct Gate {
@@ -206,6 +259,32 @@ fn walk(root: &Path, dir: &Path, violations: &mut Vec<String>, total: &mut usize
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duplicate_migration_versions_fail_and_distinct_ones_pass() {
+        use std::path::PathBuf;
+        let paths: Vec<PathBuf> = [
+            "out/migrations/0005_platform_schema.sql",
+            "out/migrations/0005_platform_webhook_tenancy_rls.sql",
+            "out/migrations/000010_common_x_codelist.sql",
+            "out/migrations/0010_integration_catalog_seed.sql",
+            "out/src/migrations/0005_not_sql.rs",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        let err = check_migration_versions(paths.iter().map(PathBuf::as_path))
+            .expect_err("two 0005 files must fail");
+        let msg = format!("{err}");
+        assert!(msg.contains("version 0005"), "{msg}");
+        assert!(
+            msg.contains("0005_platform_webhook_tenancy_rls.sql"),
+            "{msg}"
+        );
+        // `0010` and `000010` are distinct versions to Supabase.
+        assert!(!msg.contains("version 0010"), "{msg}");
+        assert!(check_migration_versions(paths[1..].iter().map(PathBuf::as_path)).is_ok());
+    }
+
     use super::*;
 
     fn project(structural_gates: bool, testid_module: bool) -> ProjectConfig {

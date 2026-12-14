@@ -9,6 +9,10 @@
 //! own result type, so nothing the database would refuse is let through.
 //! The EMITTED query keeps the authored text: only the check sees the copy.
 //!
+//! The same copy states `array_to_string(…)` as `text` (issue #1080): the
+//! function returns text in Postgres, but polyglot types it as its array
+//! argument, which refused a UNION against a text column (E215).
+//!
 //! The operand types come from polyglot's own annotator over the same
 //! physical schema the check validates against, so alias resolution and
 //! column typing are polyglot's, not a second copy.
@@ -39,6 +43,13 @@ fn rewrite(body: &str, schema: &ValidationSchema) -> Option<String> {
     );
     let changed = std::cell::Cell::new(false);
     let rewritten = transform_recursive(expression, &|node| {
+        // `array_to_string(…)` returns text (issue #1080); polyglot types it
+        // as its array argument, so a UNION against a text column, or a
+        // `nullif(…, '')` over it, is refused. The copy states the text.
+        if is_array_to_string(&node) {
+            changed.set(true);
+            return Ok(cast_to(node, text()));
+        }
         let Expression::Sub(mut op) = node else {
             return Ok(node);
         };
@@ -50,24 +61,41 @@ fn rewrite(body: &str, schema: &ValidationSchema) -> Option<String> {
         }
         changed.set(true);
         op.inferred_type = Some(int());
-        Ok(Expression::Cast(Box::new(Cast {
-            this: Expression::Paren(Box::new(Paren {
-                this: Expression::Sub(op),
-                trailing_comments: Vec::new(),
-            })),
-            to: int(),
-            trailing_comments: Vec::new(),
-            double_colon_syntax: false,
-            format: None,
-            default: None,
-            inferred_type: Some(int()),
-        })))
+        Ok(cast_to(Expression::Sub(op), int()))
     })
     .ok()?;
     if !changed.get() {
         return None;
     }
     polyglot_sql::generate(&rewritten, DialectType::PostgreSQL).ok()
+}
+
+/// `CAST((expression) AS to)`, typed `to`.
+fn cast_to(expression: Expression, to: DataType) -> Expression {
+    Expression::Cast(Box::new(Cast {
+        this: Expression::Paren(Box::new(Paren {
+            this: expression,
+            trailing_comments: Vec::new(),
+        })),
+        to: to.clone(),
+        trailing_comments: Vec::new(),
+        double_colon_syntax: false,
+        format: None,
+        default: None,
+        inferred_type: Some(to),
+    }))
+}
+
+fn is_array_to_string(node: &Expression) -> bool {
+    match node {
+        Expression::ArrayToString(_) => true,
+        Expression::Function(f) => f.name.eq_ignore_ascii_case("array_to_string"),
+        _ => false,
+    }
+}
+
+fn text() -> DataType {
+    DataType::Text
 }
 
 fn int() -> DataType {

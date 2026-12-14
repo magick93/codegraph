@@ -1,0 +1,113 @@
+# hurl_contract: webhook administration (issue #1080). The run's wildcard
+# key registers an endpoint (the HMAC secret is returned once, on create
+# only), reads, updates and rotates it, subscribes it to events, reads its
+# delivery log, and deletes it; unknown ids, another organization's key and a
+# key without the `platform.webhooks.*` scope are refused. Generated once per
+# run when the webhook API is mounted.
+
+POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+{"url": "https://hooks.example.invalid/hurl-contract", "description": "hurl contract endpoint"}
+
+HTTP 201
+[Captures]
+webhook_id: jsonpath "$.id"
+webhook_secret: jsonpath "$.secret"
+[Asserts]
+jsonpath "$.secret" exists
+jsonpath "$.is_active" == true
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/{% raw %}{{webhook_id}}{% endraw %}
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 200
+[Asserts]
+jsonpath "$.id" == "{% raw %}{{webhook_id}}{% endraw %}"
+jsonpath "$.secret" not exists
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 200
+[Asserts]
+jsonpath "$" isCollection
+jsonpath "$[*].secret" isEmpty
+
+PUT {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/{% raw %}{{webhook_id}}{% endraw %}
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+{"description": "hurl contract endpoint (updated)"}
+
+HTTP 200
+[Asserts]
+jsonpath "$.description" == "hurl contract endpoint (updated)"
+
+POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/{% raw %}{{webhook_id}}{% endraw %}/rotate-secret
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+{}
+
+HTTP 200
+[Asserts]
+jsonpath "$.secret" exists
+jsonpath "$.secret" != "{% raw %}{{webhook_secret}}{% endraw %}"
+
+POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/{% raw %}{{webhook_id}}{% endraw %}/subscriptions
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+{"event_domain": "{{ event_domain }}", "event_entity": null, "event_type": null}
+
+HTTP 201
+[Captures]
+webhook_subscription_id: jsonpath "$.id"
+[Asserts]
+jsonpath "$.event_domain" == "{{ event_domain }}"
+jsonpath "$.event_entity" == null
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/{% raw %}{{webhook_id}}{% endraw %}/subscriptions
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 200
+[Asserts]
+jsonpath "$[*].id" includes "{% raw %}{{webhook_subscription_id}}{% endraw %}"
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/{% raw %}{{webhook_id}}{% endraw %}/deliveries
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 200
+[Asserts]
+jsonpath "$" isCollection
+
+POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/{% raw %}{{webhook_id}}{% endraw %}/deliveries/00000000-0000-0000-0000-000000000000/retry
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+{}
+
+HTTP 404
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/00000000-0000-0000-0000-000000000000
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 404
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/{% raw %}{{webhook_id}}{% endraw %}
+Authorization: Bearer {% raw %}{{api_key_b}}{% endraw %}
+
+HTTP 404
+
+{% if scope_gated %}POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints
+Authorization: Bearer {% raw %}{{api_key_limited}}{% endraw %}
+{"url": "https://hooks.example.invalid/hurl-contract-denied"}
+
+HTTP 403
+
+{% endif %}DELETE {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-subscriptions/{% raw %}{{webhook_subscription_id}}{% endraw %}
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 204
+
+DELETE {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/{% raw %}{{webhook_id}}{% endraw %}
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 204
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints/{% raw %}{{webhook_id}}{% endraw %}
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 404

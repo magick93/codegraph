@@ -355,7 +355,7 @@ async fn a_legacy_shape_definition_is_a_named_error_pointing_at_the_band() {
         "the error names the machine kernel: {text}"
     );
     assert!(
-        text.contains("0007_workflow_machine_seed.sql"),
+        text.contains("0015_workflow_machine_seed.sql"),
         "the error names the upgrade migration: {text}"
     );
 }

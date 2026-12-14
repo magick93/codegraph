@@ -87,7 +87,11 @@ impl PolicySurface {
                 for permit in
                     codegraph_core::types::resolve_effective_permits(&actors, &grants, actor)
                 {
-                    if !authz.admits(permit.session_kind, GrantSessionKind::Human) {
+                    // A `forbid` entry is never a held capability (the
+                    // agent arm below filters the same way).
+                    if permit.effect != "permit"
+                        || !authz.admits(permit.session_kind, GrantSessionKind::Human)
+                    {
                         continue;
                     }
                     let entry = permits.entry(permit.capability.clone()).or_default();

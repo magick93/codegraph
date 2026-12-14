@@ -14,7 +14,7 @@ use codegraph_config::DomainConfig;
 
 /// The migration that scopes the webhook subscription lookup to the event's
 /// tenant (issue #1076).
-pub const WEBHOOK_TENANCY_MIGRATION: &str = "0005_platform_webhook_tenancy_rls.sql";
+pub const WEBHOOK_TENANCY_MIGRATION: &str = "0013_platform_webhook_tenancy_rls.sql";
 
 /// Context for the platform schema migration.
 #[derive(Debug, Serialize)]

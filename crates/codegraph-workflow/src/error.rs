@@ -63,7 +63,7 @@ pub enum WorkflowError {
     #[error(
         "workflow definition for {domain}.{entity_table} carries no machine kernel JSON \
          (a pre-kernel transitions map) — apply the generated migration band \
-         (0007_workflow_machine_seed.sql) to upgrade it, then retry"
+         (0015_workflow_machine_seed.sql) to upgrade it, then retry"
     )]
     DefinitionNotMachineShaped {
         domain: String,

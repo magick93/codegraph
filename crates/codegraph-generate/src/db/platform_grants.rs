@@ -72,7 +72,7 @@ impl GlobalGenerator for PlatformGrantsGenerator {
             project,
         )?;
         Ok(vec![GeneratedFile {
-            path: crate::db::migrations_root(&self.output_dir).join("0007_platform_grants.sql"),
+            path: crate::db::migrations_root(&self.output_dir).join("0014_platform_grants.sql"),
             content,
         }])
     }
