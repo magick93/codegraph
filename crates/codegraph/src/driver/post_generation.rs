@@ -187,6 +187,13 @@ fn find_cargo() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Last `max` lines of `s` (line-based, UTF-8 safe).
+fn last_lines(s: &str, max: usize) -> String {
+    let lines: Vec<&str> = s.lines().collect();
+    let start = lines.len().saturating_sub(max);
+    lines[start..].join("\n")
+}
+
 #[cfg(test)]
 mod warning_summary_tests {
     use super::warning_summaries;
@@ -206,11 +213,4 @@ mod warning_summary_tests {
             ]
         );
     }
-}
-
-/// Last `max` lines of `s` (line-based, UTF-8 safe).
-fn last_lines(s: &str, max: usize) -> String {
-    let lines: Vec<&str> = s.lines().collect();
-    let start = lines.len().saturating_sub(max);
-    lines[start..].join("\n")
 }

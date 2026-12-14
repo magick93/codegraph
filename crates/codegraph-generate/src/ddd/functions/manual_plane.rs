@@ -235,7 +235,7 @@ pub(super) fn emit_function_context(code: &mut CodeWriter, project: &ProjectConf
     wln!(code, "mod session {{");
     // The bundle names `Uuid` in its signatures on every render today;
     // imported only when it does.
-    if crate::rust_usage::uses_ident(&session, "Uuid") {
+    if crate::rust_usage::uses_ident(session, "Uuid") {
         wln!(code, "    use uuid::Uuid;");
     }
     if !cornucopia {

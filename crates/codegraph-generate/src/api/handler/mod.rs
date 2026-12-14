@@ -465,6 +465,34 @@ impl HandlerGenerator {
     }
 }
 
+/// The media deletion cleanup blocks (issues #631 R7 + #884) for one entity:
+/// empty unless a monolith domain declares `[media]`.
+async fn media_cleanup_blocks(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    project: &ProjectConfig,
+    domain: &str,
+    schema_title: &str,
+    is_auditable: bool,
+) -> (String, String) {
+    let media_plans = if !project.is_workers_topology()
+        && config
+            .domains
+            .get(domain)
+            .is_some_and(|d| d.media.is_some())
+    {
+        crate::media::build_media_plans(db, config).await.ok()
+    } else {
+        None
+    };
+    crate::media::keys::handler_cleanup_blocks(
+        domain,
+        media_plans.as_ref().and_then(|plans| plans.get(domain)),
+        schema_title,
+        !is_auditable,
+    )
+}
+
 #[async_trait]
 impl EntityGenerator for HandlerGenerator {
     fn kind(&self) -> EntityGeneratorKind {
@@ -832,23 +860,8 @@ impl EntityGenerator for HandlerGenerator {
         // the repository's delete arm uses — so an auditable entity's
         // media bytes survive the soft delete (comment only). Empty
         // otherwise — byte-identical.
-        let media_plans = if !project.is_workers_topology()
-            && config
-                .domains
-                .get(&domain)
-                .is_some_and(|d| d.media.is_some())
-        {
-            crate::media::build_media_plans(db, config).await.ok()
-        } else {
-            None
-        };
         let (media_key_read_block, media_cleanup_block) =
-            crate::media::keys::handler_cleanup_blocks(
-                &domain,
-                media_plans.as_ref().and_then(|plans| plans.get(&domain)),
-                schema_title,
-                !is_auditable,
-            );
+            media_cleanup_blocks(db, config, project, &domain, schema_title, is_auditable).await;
 
         // The child update arm's ownership prefix: at most one plane
         // claims it (the guards when they gate update, else the invariant

@@ -459,7 +459,7 @@ async fn no_evt_input_generates_no_events_plane() {
     // The gated files exist in BOTH trees and differ exactly by their
     // events-plane content (the evt side's markers are pinned by the
     // typed-events-plane test above; here only the delta shape).
-    const GATED: [&str; 7] = [
+    const GATED: [&str; 6] = [
         "src/webhook_dispatch.rs",
         "src/webhook_api.rs",
         // The post-generation module index: gains `pub mod events;` with
