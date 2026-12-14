@@ -109,6 +109,9 @@ pub struct MoxDerivedExtra {
     /// Lowered accessor body — a Rust expression, or a `todo!(...)` stub
     /// naming what did not lower (the module is the record, never a guess).
     pub body: String,
+    /// The accessor's `res` arena parameter as spelled: `_res` when the
+    /// body never reads it.
+    pub res_param: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -782,7 +785,7 @@ async fn resolve_mox_derived(
         let body = match feature.expr.as_deref() {
             Some(expr) => {
                 match crate::mox_expr::lower_expr_to_rust(expr, &field_bindings, &empty_arena) {
-                    Ok(code) => code,
+                    Ok(code) => crate::rust_usage::strip_outer_parens(&code).to_string(),
                     Err(e) => {
                         failures.push(format!(
                             "derived feature `{}` on `{}`: {} ({})",
@@ -797,11 +800,18 @@ async fn resolve_mox_derived(
                 feature.name
             ),
         };
+        let res_param = if crate::rust_usage::uses_ident(&body, "res") {
+            "res"
+        } else {
+            "_res"
+        }
+        .to_string();
         mox_derived_extras.push(MoxDerivedExtra {
             source_name: feature.name.clone(),
             name,
             rust_type,
             body,
+            res_param,
         });
     }
     if !failures.is_empty() {

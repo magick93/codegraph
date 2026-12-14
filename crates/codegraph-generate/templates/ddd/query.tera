@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 {% if project.persistence_provider == "cornucopia" %}
-use cornucopia_queries::client;
 use crate::db_client::ClientSource;
 #[cfg(not(target_arch = "wasm32"))]
 use sea_orm::DatabaseConnection;
@@ -29,10 +28,9 @@ pub struct {{ entity_name }}QueryHandler {
 {% else %}
     repo: Arc<dyn {{ entity_name }}Repository<sea_orm::DatabaseTransaction>>,
 {% endif %}
-    #[cfg(not(target_arch = "wasm32"))]
-    #[allow(dead_code)]
+{% if project.persistence_provider != "cornucopia" %}    #[cfg(not(target_arch = "wasm32"))]
     db: DatabaseConnection,
-{% set uses_find_by_id = has_find_by_id %}
+{% endif %}{% set uses_find_by_id = has_find_by_id %}
 {% if project.hooks_api_crate %}
 {% if uses_find_by_id %}
     hooks: Option<Arc<dyn {{ project.hooks_api_crate }}::generated::{{ domain }}::{{ module_name }}::{{ entity_name }}Lifecycle>>,
@@ -49,7 +47,7 @@ impl {{ entity_name }}QueryHandler {
         repo: Arc<dyn {{ entity_name }}Repository<sea_orm::DatabaseTransaction>>,
 {% endif %}
         #[cfg(not(target_arch = "wasm32"))]
-        db: DatabaseConnection,
+        {% if project.persistence_provider == "cornucopia" %}_db{% else %}db{% endif %}: DatabaseConnection,
 {% if project.hooks_api_crate %}
 {% if uses_find_by_id %}
         hooks: Option<Arc<dyn {{ project.hooks_api_crate }}::generated::{{ domain }}::{{ module_name }}::{{ entity_name }}Lifecycle>>,
@@ -61,9 +59,9 @@ impl {{ entity_name }}QueryHandler {
 {% if project.persistence_provider == "cornucopia" %}
             client_source,
 {% endif %}
-            #[cfg(not(target_arch = "wasm32"))]
+{% if project.persistence_provider != "cornucopia" %}            #[cfg(not(target_arch = "wasm32"))]
             db,
-{% if project.hooks_api_crate %}
+{% endif %}{% if project.hooks_api_crate %}
 {% if uses_find_by_id %}
             hooks,
 {% endif %}
@@ -80,14 +78,14 @@ impl {{ entity_name }}QueryHandler {
         let tx = client.transaction().await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let mut result = self.repo.find_by_id(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await
+        let {% if project.hooks_api_crate or mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         tx.commit().await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
 {% else %}
         let tx = self.db.begin().await?;
         set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let mut result = self.repo.find_by_id(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await
+        let {% if project.hooks_api_crate or mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         tx.commit().await?;
 {% endif %}

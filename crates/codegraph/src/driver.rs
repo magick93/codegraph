@@ -37,7 +37,7 @@ pub use args::{
 };
 pub use diagnostics::{mox_primary_notice, rosetta_primary_notice, schemas_deprecation_notice};
 pub use outcome::{ClassifyFormat, RunOutcome};
-pub use post_generation::check_generated_output;
+pub use post_generation::{check_generated_output, check_generated_output_warning_free};
 pub use workflows::classify::classify;
 pub use workflows::generate::generate;
 pub use workflows::ifml::ifml_generate;

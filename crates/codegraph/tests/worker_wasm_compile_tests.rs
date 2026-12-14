@@ -2915,30 +2915,30 @@ async fn generated_worker_wasm_check_is_in_ci() {
     fs::write(&dispatch_path, &dispatch_original).unwrap();
 
     // ── Phase 5: mutation B — the #537 module-gap class ─────────────────
-    // Removing `mod integration_dispatch;` from the emitted main.rs (the
-    // bin re-declares the domain modules) leaves the bin's command module
-    // referencing a crate path that no longer resolves: E0433 on the
-    // native whole-package check.
-    let main_path = worker_src.join("main.rs");
-    let main_original = fs::read_to_string(&main_path).unwrap();
+    // Removing `pub mod integration_dispatch;` from the emitted lib.rs (the
+    // one module tree: the binary drives the lib and declares none) leaves
+    // the command module referencing a crate path that no longer resolves:
+    // E0433 on the native whole-package check.
+    let lib_path = worker_src.join("lib.rs");
+    let lib_original = fs::read_to_string(&lib_path).unwrap();
     assert!(
-        main_original.contains("mod integration_dispatch;"),
-        "mutation B prerequisite: the emitted main.rs must declare \
-         `mod integration_dispatch;` (the #537 fix)"
+        lib_original.contains("pub mod integration_dispatch;"),
+        "mutation B prerequisite: the emitted lib.rs must declare \
+         `pub mod integration_dispatch;` (the #537 fix)"
     );
-    let main_mutated = main_original.replace("mod integration_dispatch;\n", "");
+    let lib_mutated = lib_original.replace("pub mod integration_dispatch;\n", "");
     assert_ne!(
-        main_mutated, main_original,
-        "mutation B surgery must change the emitted main.rs"
+        lib_mutated, lib_original,
+        "mutation B surgery must change the emitted lib.rs"
     );
-    fs::write(&main_path, &main_mutated).unwrap();
+    fs::write(&lib_path, &lib_mutated).unwrap();
     let native_mutated = cargo_check(&["check", "-p", WORKER_CRATE]);
     assert_check_red(
         "native whole-package with the #537 module gap re-introduced",
         "E0433",
         &native_mutated,
     );
-    fs::write(&main_path, &main_original).unwrap();
+    fs::write(&lib_path, &lib_original).unwrap();
 
     // ── Phase 6: mutation C — the #813 non-Send error box re-introduced ─
     // PR #811 mapped the cornucopia adapter's errors to

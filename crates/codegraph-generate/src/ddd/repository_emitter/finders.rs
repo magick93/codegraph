@@ -587,19 +587,11 @@ impl super::RepositoryImplEmitter {
                 tree.entity_module
             );
         } else {
-            if tree.is_auditable {
-                wln!(
-                    code,
-                    "        let mut query = crate::entity::{}::Entity::find()",
-                    tree.entity_module
-                );
-            } else {
-                wln!(
-                    code,
-                    "        let query = crate::entity::{}::Entity::find()",
-                    tree.entity_module
-                );
-            }
+            wln!(
+                code,
+                "        let query = crate::entity::{}::Entity::find()",
+                tree.entity_module
+            );
             // Filter chain: direct equality predicates in param order,
             // then one EXISTS per child group (issue #523 — same-child
             // params AND inside ONE EXISTS, same-row semantics).

@@ -4,7 +4,6 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Serialize;
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -37,7 +36,6 @@ pub struct ErrorResponse {
     pub error: ErrorBody,
 }
 
-#[allow(dead_code)]
 impl AppError {
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self { status: StatusCode::BAD_REQUEST, code: "BAD_REQUEST", message: message.into(), details: None, correlation_id: None }

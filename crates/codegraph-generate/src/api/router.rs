@@ -681,7 +681,12 @@ impl DomainGenerator for RouterGenerator {
                 .any(|d| d == domain),
         };
 
-        let content = render_template_with_project(tera, "api/router.tera", &ctx, project)?;
+        // An entity whose design mounts no route still gets its (empty)
+        // routes fn; its handler-module import is then unused.
+        let content = crate::rust_usage::prune_imports_by(
+            &render_template_with_project(tera, "api/router.tera", &ctx, project)?,
+            crate::rust_usage::generated_import_used,
+        );
         let api_dir = self.output_dir.join("src").join("api").join(domain);
         let mut files = vec![GeneratedFile {
             path: api_dir.join("router.rs"),

@@ -7,7 +7,6 @@ use uuid::Uuid;
 
 /// Event payload carrying metadata for ProcessHistoryItem domain events.
 #[derive(Debug, Clone, Serialize)]
-#[allow(dead_code)]
 pub struct ProcessHistoryItemEventPayload {
     pub id: Uuid,
     pub correlation_id: Uuid,
@@ -16,7 +15,6 @@ pub struct ProcessHistoryItemEventPayload {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[allow(dead_code)]
 pub enum ProcessHistoryItemEvent {
 
 

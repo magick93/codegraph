@@ -539,6 +539,12 @@ pub struct ServiceOpRoute {
     /// route body still 501s (no record ⇒ no `read`/`delete` lowering),
     /// so nothing flows past the seam.
     pub record_load: bool,
+    /// `true` when neither the authorize gate nor the execution block reads
+    /// the loaded record: the exec fn still loads it (the 404 existence
+    /// check) but binds it as `_response`. Set by the handler generator
+    /// after the execution block is final.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub record_unread: bool,
     /// The gate is `async` and takes `(&AppState, &ApiKeyInfo, &response)`
     /// (issue #663): the op's `when` guard references an injected
     /// repository, and the rendered fn loads the related records before

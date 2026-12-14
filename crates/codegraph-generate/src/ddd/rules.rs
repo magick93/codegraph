@@ -547,7 +547,6 @@ fn emit_domain_rules(
         "//! graphed `Expr::to_json` payloads; unsupported constructs carry"
     );
     wln!(code, "//! TODO(#264) markers instead of guesses.");
-    wln!(code, "#![allow(dead_code)]");
 
     // Record-type imports (issue #338): every emitted function takes the
     // entity's real `{Entity}Response` from its dto_response module. The
@@ -652,7 +651,11 @@ fn emit_invariants(code: &mut CodeWriter, surface: &InvariantSurface) {
             fn_name = plan.fn_name,
             record = record,
         );
-        wln!(code, "    {}", plan.predicate_code);
+        wln!(
+            code,
+            "    {}",
+            crate::rust_usage::strip_outer_parens(&plan.predicate_code)
+        );
         wln!(code, "}}");
     }
 }

@@ -21,8 +21,6 @@ use crate::app_state::AppState;
 /// Verified auth info stored in request extensions.
 /// Both JWT and API key paths produce this.
 #[derive(Clone, Debug)]
-// Some fields exist for API-surface completeness / serde; suppress dead-code noise.
-#[allow(dead_code)]
 pub struct AuthInfo {
     pub organization_id: Uuid,
     /// API key UUID for API-key auth, or nil for JWT auth.
@@ -40,7 +38,6 @@ pub struct AuthInfo {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub enum AuthMode {
     Jwt { user_id: Uuid },
     ApiKey { api_key_id: Uuid, raw_key: String },
@@ -75,14 +72,11 @@ struct VerifyResult {
     error: Option<String>,
 }
 
-// Fields exist for serde deserialization; expiry/audience are validated by
-// jsonwebtoken via Validation config, not by reading these fields.
+// Only the subject is read: expiry and audience are validated by
+// jsonwebtoken via its Validation config, from the token itself.
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 struct JwtClaims {
     sub: String,
-    exp: u64,
-    aud: Option<String>,
 }
 
 /// Axum middleware that validates auth from Authorization header.

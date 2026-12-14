@@ -50,7 +50,6 @@ async fn version() -> Json<serde_json::Value> {
 async fn db_ok(state: &AppState) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use sea_orm::ConnectionTrait;
         sea_orm::ConnectionTrait::execute_raw(
             &state.db,
             sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Postgres, "SELECT 1"),

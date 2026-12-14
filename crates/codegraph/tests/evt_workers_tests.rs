@@ -344,8 +344,10 @@ async fn events_plane_routes_into_the_owning_worker_crate() {
     let wrangler = read(&files, "workers/sales/wrangler.toml");
     assert!(wrangler.contains("*/1 * * * *"), "{wrangler}");
     // The native loop drains too.
+    // The module tree lives in lib.rs; the binary drives it.
+    let lib = read(&files, "workers/sales/src/lib.rs");
+    assert!(lib.contains("pub mod events;"), "{lib}");
     let main = read(&files, "workers/sales/src/main.rs");
-    assert!(main.contains("mod events;"), "{main}");
     assert!(main.contains("WebhookDispatcher::new"), "{main}");
 }
 

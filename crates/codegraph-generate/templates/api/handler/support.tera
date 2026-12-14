@@ -28,7 +28,7 @@ pub struct BulkCreateResponse {
     pub correlation_id: String,
 }
 {% endif %}
-
+{% if uses_correlation_id | default(value=true) %}
 /// Extract correlation ID from the X-Correlation-ID header, generating one if absent.
 fn extract_correlation_id(headers: &HeaderMap) -> Uuid {
     headers
@@ -37,7 +37,7 @@ fn extract_correlation_id(headers: &HeaderMap) -> Uuid {
         .and_then(|s| s.parse::<Uuid>().ok())
         .unwrap_or_else(Uuid::new_v4)
 }
-{% if has_producer_events %}
+{% endif %}{% if has_producer_events %}
 /// The inbound W3C trace context, when the request supplies one (issue
 /// #820): publishing service ops carry it into the event envelope so the
 /// drain can propagate it to webhook POSTs and downstream hops.

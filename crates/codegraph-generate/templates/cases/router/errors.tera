@@ -25,18 +25,6 @@ fn repo_error(error: RepoError) -> AppError {
     }
 }
 
-/// Engine and store errors onto the shared error vocabulary: unknown →
-/// 404, an illegal lifecycle transition → 409, an unexecutable task → 501.
-#[allow(dead_code)] // the routes apply to the authorized snapshot (#877); kept for service calls
-fn service_error(error: ServiceError) -> AppError {
-    match error {
-        ServiceError::CaseNotFound { .. } => AppError::not_found(error.to_string()),
-        ServiceError::CaseExists { .. } => AppError::conflict(error.to_string()),
-        ServiceError::Repository(repo) => repo_error(repo),
-        ServiceError::Engine(engine) => engine_error(engine),
-    }
-}
-
 /// Exhaustive (no wildcard): a new engine error is a compile error here,
 /// never a silent 500.
 fn engine_error(error: EngineError) -> AppError {

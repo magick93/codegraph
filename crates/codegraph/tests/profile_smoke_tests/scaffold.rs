@@ -291,7 +291,7 @@ async fn workers_topology_generates_worker_scaffold_and_gateway() {
         .unwrap_or_default();
     assert!(
         gateway_main.contains("CORS_ALLOWED_ORIGINS")
-            && gateway_main.contains("crate::cors::Cors::resolve"),
+            && gateway_main.contains("::cors::Cors::resolve"),
         "native gateway must wire the CORS layer"
     );
 
@@ -478,11 +478,6 @@ async fn workers_topology_emits_hooks_reexport_and_api_meta() {
         find("workers/compensation/src/lib.rs")
             .content
             .contains("pub mod hooks;")
-    );
-    assert!(
-        find("workers/compensation/src/main.rs")
-            .content
-            .contains("mod hooks;")
     );
     assert!(
         find("workers/compensation/src/app_state.rs")
@@ -784,15 +779,15 @@ directions = ["push"]
         "worker command module must carry the notify call site:\n{}",
         command.content
     );
-    // ...and the worker main declares the module: the bin target compiles
-    // the domain command modules, which reference `crate::integration_dispatch`
-    // (issue #536 — without this the wasm bin E0433s while the lib compiles).
+    // ...and the worker lib declares the module the domain command modules
+    // reference as `crate::integration_dispatch` (issue #536). The binary
+    // drives the lib, so it no longer re-declares the tree.
     assert!(
-        find("workers/compensation/src/main.rs")
+        find("workers/compensation/src/lib.rs")
             .content
-            .contains("mod integration_dispatch;"),
-        "worker main must declare the integration_dispatch module:\n{}",
-        find("workers/compensation/src/main.rs").content
+            .contains("pub mod integration_dispatch;"),
+        "worker lib must declare the integration_dispatch module:\n{}",
+        find("workers/compensation/src/lib.rs").content
     );
 }
 
@@ -1202,14 +1197,13 @@ directions = ["push"]
             lib.content
         );
     }
+    // The native binary drives the gateway lib instead of re-declaring it.
     let gateway_main = find("workers/gateway/src/main.rs");
-    for module in ["app_state", "db_client", "integration_router", "middleware"] {
-        assert!(
-            gateway_main.content.contains(&format!("mod {module};")),
-            "gateway main must declare `mod {module};`:\n{}",
-            gateway_main.content
-        );
-    }
+    assert!(
+        !gateway_main.content.contains("mod app_state;"),
+        "gateway main must not re-declare the module tree:\n{}",
+        gateway_main.content
+    );
 
     // 4. The gateway router MERGES the catalog router behind the auth
     //    middleware — wasm fetch and the native dev twin both mount it.
@@ -1231,7 +1225,7 @@ directions = ["push"]
     assert!(
         gateway_main
             .content
-            .contains("crate::integration_router::integration_router()"),
+            .contains("::integration_router::integration_router()"),
         "gateway native router must mount the catalog router:\n{}",
         gateway_main.content
     );
@@ -1595,9 +1589,9 @@ directions = ["push"]
     find("src/integration_router.rs");
     find("src/integration_config.rs");
 
-    // main declares every integration module (both the admin-CLI and the
-    // plain binary branches render the same block).
-    let main = find("src/main.rs");
+    // lib declares every integration module (the binary drives the library
+    // crate; it no longer re-declares the module tree).
+    let main = find("src/lib.rs");
     for module in [
         "integration_dispatch",
         "integration_catalog",
@@ -1605,8 +1599,8 @@ directions = ["push"]
         "integration_config",
     ] {
         assert!(
-            main.content.contains(&format!("mod {module};")),
-            "monolith main must declare `mod {module};`:\n{}",
+            main.content.contains(&format!("pub mod {module};")),
+            "monolith lib must declare `pub mod {module};`:\n{}",
             main.content
         );
     }

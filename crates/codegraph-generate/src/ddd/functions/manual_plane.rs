@@ -233,8 +233,11 @@ pub(super) fn emit_function_context(code: &mut CodeWriter, project: &ProjectConf
         "/// The query plane's RLS session bundle (`ddd/_session_context.tera`)."
     );
     wln!(code, "mod session {{");
-    wln!(code, "    #[allow(unused_imports)]");
-    wln!(code, "    use uuid::Uuid;");
+    // The bundle names `Uuid` in its signatures on every render today;
+    // imported only when it does.
+    if crate::rust_usage::uses_ident(session, "Uuid") {
+        wln!(code, "    use uuid::Uuid;");
+    }
     if !cornucopia {
         wln!(code, "    use sea_orm::ConnectionTrait;");
     }
@@ -312,7 +315,6 @@ pub(super) fn emit_manual_stub(
         code,
         "//! alters a signature fails to compile here instead of drifting."
     );
-    wln!(code, "#![allow(dead_code)]");
     wln!(code);
     if !manual_only {
         wln!(code, "use async_trait::async_trait;");

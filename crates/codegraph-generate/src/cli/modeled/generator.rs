@@ -100,17 +100,36 @@ impl GlobalGenerator for CliModeledCommandsGenerator {
 
         let dir = self.output_dir.join("cli").join("src").join("modeled");
         let roots = emit::roots(&plan);
+        let rendered = emit::render_roots(&plan, &calls, &project.identity.generator_name);
+        // The shared module carries only the helpers the roots call (an
+        // unused one is a dead-code warning in the CLI binary).
+        let all: String = rendered
+            .iter()
+            .map(|(_, content)| content.as_str())
+            .collect();
+        let calls_helper = |name: &str| {
+            all.contains(&format!("super::{name}(")) || all.contains(&format!("super::{name}::<"))
+        };
+        let uses = serde_json::json!({
+            "ask": calls_helper("ask") || calls_helper("ask_list"),
+            "ask_list": calls_helper("ask_list"),
+            "confirm": calls_helper("confirm") || calls_helper("require_confirmation"),
+            "require_confirmation": calls_helper("require_confirmation"),
+            "table": all.contains("Rendering::Table"),
+            "details": all.contains("Rendering::Details"),
+            "raw": all.contains("Rendering::Raw"),
+            "silent": all.contains("Rendering::Silent"),
+        });
         let mut files = vec![GeneratedFile {
             path: dir.join("mod.rs"),
             content: render_template_with_project(
                 tera,
                 "cli/modeled_mod.tera",
-                &serde_json::json!({ "modeled_roots": roots }),
+                &serde_json::json!({ "modeled_roots": roots, "uses": uses }),
                 project,
             )?,
         }];
-        for (module, content) in emit::render_roots(&plan, &calls, &project.identity.generator_name)
-        {
+        for (module, content) in rendered {
             files.push(GeneratedFile {
                 path: dir.join(format!("{module}.rs")),
                 content,

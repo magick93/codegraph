@@ -7,7 +7,6 @@ use uuid::Uuid;
 
 /// Event payload carrying metadata for Rsvp domain events.
 #[derive(Debug, Clone, Serialize)]
-#[allow(dead_code)]
 pub struct RsvpEventPayload {
     pub id: Uuid,
     pub correlation_id: Uuid,
@@ -16,7 +15,6 @@ pub struct RsvpEventPayload {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[allow(dead_code)]
 pub enum RsvpEvent {
 
 

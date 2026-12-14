@@ -1,4 +1,5 @@
 {%- if service_ops | default(value=[]) | length > 0 %}
+{%- if uses_service_op_seam | default(value=true) %}
 
 /// The 501 seam for service ops with no executable lowering yet (issue
 /// #590): the route exists and the policy gates it, but the op body has
@@ -13,6 +14,7 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
         correlation_id: None,
     }
 }
+{%- endif %}
 {% for op in service_ops %}
 {{ op.authorize_fn | default(value="") }}
 /// Service operation `{{ op.op_name }}` (service `{{ op.service }}`, issue
@@ -196,7 +198,7 @@ pub async fn {{ op.fn_name }}_exec(
     let correlation_id = extract_correlation_id(&headers);
     let _ = &body;
 {% if op.record_load | default(value=true) %}
-    let response = state.{{ domain }}_{{ module_name }}_queries
+    let {% if op.record_unread | default(value=false) %}_{% endif %}response = state.{{ domain }}_{{ module_name }}_queries
         .{% if role == "child" %}find_by_id_scoped({{ param_name }}, parent_id{% else %}find_by_id({{ param_name }}{% endif %}{% if is_auditable %}, false{% endif %}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())
         .await
         .map_err(|e: {{ domain | pascal_case }}Error| {

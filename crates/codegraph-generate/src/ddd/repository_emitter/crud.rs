@@ -538,9 +538,11 @@ impl RepositoryImplEmitter {
             tree.entity_name
         );
         if tree.is_auditable {
+            // Mutated only by the soft-delete filter below.
+            let query_mut = if tree.append_only { "" } else { "mut " };
             wln!(
                 code,
-                "        let mut query = crate::entity::{}::Entity::find()",
+                "        let {query_mut}query = crate::entity::{}::Entity::find()",
                 tree.entity_module
             );
             // The unscoped filter chain ends on the id filter; the scoped

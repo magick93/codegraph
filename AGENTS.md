@@ -7317,6 +7317,43 @@ Adding a new Rust-emitting generator: add its compile pin in the SAME PR
 backstop, never the pin. Teeth are validated à la #550 — break the
 emission, the pin must fail, revert.
 
+**Generated code compiles warning-free, without lint suppressions.** A
+consumer's `cargo build` of the generated tree prints no warning, and the
+templates carry no `#[allow(dead_code | unused_* | non_snake_case …)]`
+(clippy-only allows aside) — emit only what is used, or spell an
+intentionally unread binding `_x`. The rules that keep it true:
+
+- **One module tree.** The monolith, worker and gateway `main.rs` call into
+  their library crate (`{lib_name}::server::run_server()`) instead of
+  re-declaring every module; a re-declared tree compiled each module twice
+  and made library-public items dead in the bin.
+- **Imports follow the body.** The SeaORM repository emitter writes the body
+  first and derives its `use sea_orm::{…}` list from it; Tera-rendered
+  handlers, routers, query services, repository traits and CLI commands go
+  through `codegraph_generate::rust_usage::prune_imports_by` (scope-aware: a
+  fn-local `use` is checked against its block). `generated_import_used`
+  knows the traits the generators import (`IntoResponse` ⇐
+  `.into_response()`, `TransactionTrait` ⇐ `.begin()`, …) and never prunes
+  any other `…Trait`/`…Ext` on a guess.
+- **Unread bindings.** `rust_usage::underscore_unused_bindings` spells a
+  parameter or `let` local its scope never names `_x` (handler + CLI
+  output); only a textual absence renames, so it cannot break a build.
+- **Op-less entities** render no route helpers, a method-less
+  `{Entity}QueryHandler` (`ddd/query_empty.tera`, same constructor), and an
+  empty CLI command `match`; the repository impl carries only the include
+  fetches the handler calls (one include gate,
+  `resolve_include_paths_for_entity`).
+- **Gates.** `service_ops_compile_gate` (via
+  `driver::check_generated_output_warning_free`) and the default-suite
+  `grafeo_e2e_tests :: grafeo_generated_code_compiles` FAIL on any
+  `warning: \`pkg\` (…) generated N warning(s)` summary of a local package
+  (manifest lints included). A new Rust-emitting generator's compile pin
+  should use the warning-free check.
+- **Recorded, not yet swept:** the cases-core (`cases/workflows/core/lib.tera`)
+  `executor` module allow, the atproto auth re-export allow, the standalone
+  `e2e/` Playwright crate's crate-level allow (#871 — the crate cannot build),
+  and the remaining gates that still call the plain `check_generated_output`.
+
 **Repository-plane error contract (issue #813).** The `{Entity}Repository<C>`
 trait is provider-neutral, so its error type is ONE spelling shared by the
 SeaORM impl and the cornucopia adapter:

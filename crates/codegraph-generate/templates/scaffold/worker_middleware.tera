@@ -26,8 +26,6 @@ use crate::db_client::TypedClient;
 /// Shape matches the monolith middleware so generated handlers can extract
 /// `crate::middleware::ApiKeyInfo` unchanged.
 #[derive(Clone, Debug)]
-// Some fields exist for API-surface completeness; suppress dead-code noise.
-#[allow(dead_code)]
 pub struct AuthInfo {
     pub organization_id: Uuid,
     /// API key UUID for API-key auth, or nil for JWT auth.
@@ -42,7 +40,6 @@ pub struct AuthInfo {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub enum AuthMode {
     Jwt { user_id: Uuid },
     ApiKey { api_key_id: Uuid, raw_key: String },
@@ -59,23 +56,21 @@ struct VerifyResult {
     #[serde(default)]
     scopes: Option<serde_json::Value>,
     error: Option<String>,
-{% if project.api_key_mode == "delegated" or project.api_key_mode == "per_key" %}    /// Issue #857: the key's kind (`agent` | `human`), its creator, and the
+{% if project.api_key_mode == "delegated" or project.api_key_mode == "per_key" %}    /// Issue #857: the key's {% if project.api_key_mode == "per_key" %}kind (`agent` | `human`), its {% endif %}creator, and the
     /// creator's CURRENT org role (`verify_api_key_context`).
-    #[serde(default)]
+{% if project.api_key_mode == "per_key" %}    #[serde(default)]
     session_kind: Option<String>,
-    #[serde(default)]
+{% endif %}    #[serde(default)]
     created_by: Option<Uuid>,
     #[serde(default)]
     creator_role: Option<String>,
 {% endif %}}
 
-// Fields exist for serde deserialization; expiry is validated by jsonwebtoken.
+// Only the subject is read: expiry is validated by jsonwebtoken via its
+// Validation config, from the token itself.
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 struct JwtClaims {
     sub: String,
-    exp: u64,
-    aud: Option<String>,
 }
 
 /// Axum middleware validating the `Authorization: Bearer <token>` header.
@@ -530,12 +525,10 @@ pub mod permission {
     /// Extension-trait guard mirroring the monolith
     /// `middleware/permission.rs`; routers import it as
     /// `crate::middleware::permission::PermissionGuard as _`.
-    #[allow(dead_code)]
     pub trait PermissionGuard<S> {
         fn guard(self, resource: &'static str, action: &'static str) -> Self;
     }
 
-    #[allow(dead_code)]
     impl<S: Clone + 'static> PermissionGuard<S> for axum::routing::MethodRouter<S> {
         fn guard(self, resource: &'static str, action: &'static str) -> Self {
             self

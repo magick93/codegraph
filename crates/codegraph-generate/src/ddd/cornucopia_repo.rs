@@ -163,7 +163,12 @@ impl EntityGenerator for CornucopiaRepoGenerator {
             })
             .collect();
 
-        let code = emit_adapter(&tree, domain, project, ux_sort, &include_plans);
+        // Include targets and child response types are imported up front;
+        // keep only the ones the emitted body names.
+        let code = crate::rust_usage::prune_imports_by(
+            &emit_adapter(&tree, domain, project, ux_sort, &include_plans),
+            crate::rust_usage::generated_import_used,
+        );
 
         Ok(vec![GeneratedFile {
             path: self

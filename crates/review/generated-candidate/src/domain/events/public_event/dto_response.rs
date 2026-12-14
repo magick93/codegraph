@@ -18,9 +18,7 @@ pub struct PublicEventLinkedResponse {
 }
 
 // Builder helpers are part of the generated response API surface; which ones
-// generated handlers actually call varies per entity (root/child/links), so
-// keep them all and suppress dead-code noise.
-#[allow(dead_code)]
+// generated handlers actually call varies per entity (root/child/links).
 impl PublicEventLinkedResponse {
     /// Wrap a response with self-link for a root entity.
     pub fn root(data: PublicEventResponse, domain: &str, path_segment: &str) -> Self {

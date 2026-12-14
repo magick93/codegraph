@@ -459,16 +459,12 @@ async fn no_evt_input_generates_no_events_plane() {
     // The gated files exist in BOTH trees and differ exactly by their
     // events-plane content (the evt side's markers are pinned by the
     // typed-events-plane test above; here only the delta shape).
-    const GATED: [&str; 7] = [
+    const GATED: [&str; 6] = [
         "src/webhook_dispatch.rs",
         "src/webhook_api.rs",
         // The post-generation module index: gains `pub mod events;` with
         // the events plane.
         "src/mod.rs",
-        // The binary entry point declares `mod events;` alongside its
-        // webhook modules when the events plane is present — the gated
-        // `webhook_dispatch.rs` references `crate::events::…`.
-        "src/main.rs",
         // The scaffold's gated surface (issue #454): `pub mod events;` in
         // the app lib and the gated `anyhow` dependency — pinned in shape
         // below.

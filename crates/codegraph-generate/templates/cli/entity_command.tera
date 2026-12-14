@@ -167,9 +167,9 @@ pub async fn execute(
     client: &ApiClient,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
-    let base = format!("/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}");
+{% set has_commands = has_list or has_read or has_create or has_update or has_delete or has_workflow or has_approval_status or has_fts %}{% if has_commands %}    let base = format!("/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}");
 
-    match cmd {
+{% endif %}    match cmd {
 {% if has_list %}
         {{ entity_name }}Command::List(args) => {
             let mut url = format!(
@@ -296,6 +296,6 @@ pub async fn execute(
         }
 {% endif %}
     }
-
+{% if has_commands %}
     Ok(())
-}
+{% endif %}}

@@ -208,7 +208,7 @@ async fn invariant_predicate_fns_emit_into_rules_rs() {
         "the predicate fn signature:\n{rules}"
     );
     assert!(
-        rules.contains("    (input.amount > 0)"),
+        rules.contains("    input.amount > 0\n"),
         "the lowered body over `input`:\n{rules}"
     );
     assert!(

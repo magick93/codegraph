@@ -309,6 +309,13 @@ pub struct HandlerContext {
     pub include_deleted_default: String,
     /// The pre-rendered restore/purge handlers (issue #1049 slice B).
     pub lifecycle_ops_block: String,
+    /// Some emitted route reads the `X-Correlation-ID` header: the
+    /// `extract_correlation_id` helper is emitted only then (an op-less
+    /// entity's handler file carries no route).
+    pub uses_correlation_id: bool,
+    /// Some service op answers the 501 seam: the `service_op_not_implemented`
+    /// helper is emitted only then.
+    pub uses_service_op_seam: bool,
     /// The delete can answer 409 (a lifecycle's `propagation Restrict`).
     pub contained_refusal: bool,
     #[serde(default)]
@@ -456,6 +463,34 @@ impl HandlerGenerator {
         self.rules_guards = enabled;
         self
     }
+}
+
+/// The media deletion cleanup blocks (issues #631 R7 + #884) for one entity:
+/// empty unless a monolith domain declares `[media]`.
+async fn media_cleanup_blocks(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    project: &ProjectConfig,
+    domain: &str,
+    schema_title: &str,
+    is_auditable: bool,
+) -> (String, String) {
+    let media_plans = if !project.is_workers_topology()
+        && config
+            .domains
+            .get(domain)
+            .is_some_and(|d| d.media.is_some())
+    {
+        crate::media::build_media_plans(db, config).await.ok()
+    } else {
+        None
+    };
+    crate::media::keys::handler_cleanup_blocks(
+        domain,
+        media_plans.as_ref().and_then(|plans| plans.get(domain)),
+        schema_title,
+        !is_auditable,
+    )
 }
 
 #[async_trait]
@@ -809,6 +844,14 @@ impl EntityGenerator for HandlerGenerator {
                     }
                 }
             }
+            // The exec fn binds the loaded record for its authorize gate
+            // and execution block; a route whose gate and block read
+            // neither keeps the load (it is the 404 existence check) under
+            // the conventional unused spelling.
+            for route in service_ops.iter_mut() {
+                route.record_unread = route.authorize_fn.as_deref().is_none_or(str::is_empty)
+                    && !crate::rust_usage::uses_ident(&route.execution_block, "response");
+            }
         }
 
         // Media deletion cleanup (issues #631 R7 + #884): monolith only
@@ -817,23 +860,8 @@ impl EntityGenerator for HandlerGenerator {
         // the repository's delete arm uses — so an auditable entity's
         // media bytes survive the soft delete (comment only). Empty
         // otherwise — byte-identical.
-        let media_plans = if !project.is_workers_topology()
-            && config
-                .domains
-                .get(&domain)
-                .is_some_and(|d| d.media.is_some())
-        {
-            crate::media::build_media_plans(db, config).await.ok()
-        } else {
-            None
-        };
         let (media_key_read_block, media_cleanup_block) =
-            crate::media::keys::handler_cleanup_blocks(
-                &domain,
-                media_plans.as_ref().and_then(|plans| plans.get(&domain)),
-                schema_title,
-                !is_auditable,
-            );
+            media_cleanup_blocks(db, config, project, &domain, schema_title, is_auditable).await;
 
         // The child update arm's ownership prefix: at most one plane
         // claims it (the guards when they gate update, else the invariant
@@ -878,6 +906,8 @@ impl EntityGenerator for HandlerGenerator {
             None
         };
         let mut ctx = HandlerContext {
+            uses_correlation_id: true,
+            uses_service_op_seam: true,
             has_create: operations.contains(&"create".to_string()),
             has_producer_events,
             has_read: operations.contains(&"read".to_string()),
@@ -964,8 +994,39 @@ impl EntityGenerator for HandlerGenerator {
             media_cleanup_block,
         };
         lifecycle_ops::attach(&mut ctx, db, config, project, schema_title).await?;
+        // The fragments that call `extract_correlation_id`, under their gates.
+        ctx.uses_correlation_id = ctx.has_create
+            || ctx.has_read
+            || ctx.has_update
+            || ctx.has_delete
+            || ctx.has_list
+            || (ctx.has_fts && matches!(ctx.fts_rest_mode.as_str(), "dedicated" | "both"))
+            || ctx.has_embeddings
+            || ctx.hierarchy_field.is_some()
+            || !ctx.mox_ops.is_empty()
+            || !ctx.service_ops.is_empty()
+            || ctx.lifecycle_ops_block.contains("extract_correlation_id(");
+        ctx.uses_service_op_seam = ctx.service_ops.iter().any(|route| {
+            route
+                .execution_block
+                .contains("service_op_not_implemented(")
+        });
 
-        let content = render_template_with_project(tera, "api/handler.tera", &ctx, project)?;
+        // The handler's imports cover every route shape; an entity whose
+        // design exposes a subset (or no route at all) keeps only the ones
+        // its routes use.
+        // A route shape that reads less than the shared signatures carry (a
+        // 501 seam reads neither the state nor the session) spells the unread
+        // bindings `_x`.
+        let content = crate::rust_usage::prune_imports_by(
+            &crate::rust_usage::underscore_unused_bindings(&render_template_with_project(
+                tera,
+                "api/handler.tera",
+                &ctx,
+                project,
+            )?),
+            crate::rust_usage::generated_import_used,
+        );
         Ok(vec![GeneratedFile {
             path: self
                 .output_dir

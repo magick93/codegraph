@@ -550,7 +550,6 @@ fn emit_mox_types(
         "//! and the operation impls themselves (one model surface, mirroring"
     );
     wln!(code, "//! the phero-backend-rust layout).");
-    wln!(code, "#![allow(dead_code)]");
     wln!(code);
     wln!(code, "use std::collections::HashMap;");
     wln!(code, "use uuid::Uuid;");
@@ -768,7 +767,17 @@ fn emit_resource(code: &mut CodeWriter, surfaces: &[ClassSurface]) {
 }
 
 /// The fixed signature: `pub fn <snake>(&self, res: &Resource<, params>) -> <Ret>`.
-fn signature(op: &MoxOperationNode, ctx: &SigCtx) -> std::result::Result<String, String> {
+/// A slot the body never reads (`body` = `None` for the body-less seam)
+/// keeps its place under the conventional unused spelling (`_res`).
+fn signature(
+    op: &MoxOperationNode,
+    ctx: &SigCtx,
+    body: Option<&str>,
+) -> std::result::Result<String, String> {
+    let slot = |name: String| match body {
+        Some(body) if crate::rust_usage::uses_ident(body, &name) => name,
+        _ => format!("_{name}"),
+    };
     let tt = &ctx.project.identity.domain_types_crate;
     let name = escape_rust_keyword(&to_snake_case(&op.name));
     let mut params = Vec::with_capacity(op.params.len());
@@ -776,7 +785,7 @@ fn signature(op: &MoxOperationNode, ctx: &SigCtx) -> std::result::Result<String,
         let ty = sig_type(&p.type_, ctx.known_classes, ctx.codelists, tt, ctx.suffix)?;
         params.push(format!(
             "{}: {}",
-            escape_rust_keyword(&to_snake_case(&p.name)),
+            slot(escape_rust_keyword(&to_snake_case(&p.name))),
             ty
         ));
     }
@@ -787,8 +796,9 @@ fn signature(op: &MoxOperationNode, ctx: &SigCtx) -> std::result::Result<String,
         tt,
         ctx.suffix,
     )?;
+    let res = slot("res".to_string());
     Ok(format!(
-        "pub fn {name}(&self, res: &Resource{sep}{params}) -> {ret}",
+        "pub fn {name}(&self, {res}: &Resource{sep}{params}) -> {ret}",
         sep = if params.is_empty() { "" } else { ", " },
         params = params.join(", "),
     ))
@@ -804,32 +814,11 @@ fn emit_operation(
     ctx: &SigCtx,
     failures: &mut Vec<String>,
 ) {
-    let sig = match signature(op, ctx) {
-        Ok(sig) => sig,
-        Err(type_ref) => {
-            failures.push(format!(
-                "op `{}` on `{}`: signature type `{type_ref}` does not resolve",
-                op.name, surface.title
-            ));
-            return;
-        }
-    };
-    wln!(code);
-    if let Some(description) = &op.description {
-        code.push_doc_lines("    /// ", description);
-    }
-    wln!(
-        code,
-        "    /// Declared operation `{name}` on mox class `{class}`.",
-        name = op.name,
-        class = op.class,
-    );
-    wln!(code, "    {sig} {{", sig = sig);
-
-    if let Some(body) = op.bodies.get("rust") {
+    // The body first: the signature spells the slots it never reads `_x`.
+    let body: Option<String> = if let Some(body) = op.bodies.get("rust") {
         // Verbatim embedding (the phero-backend-rust Tier 1 contract): the
         // body text byte-identical, on its own line between the braces.
-        code.push_line(body);
+        Some(body.clone())
     } else if let Some(expr) = op.bodies.get("expr") {
         // The op's parameters are in scope beside the class features
         // (issue #916): each binds as a symbol read by its Rust name, and a
@@ -851,21 +840,55 @@ fn emit_operation(
             bindings.insert(snake, binding);
         }
         match lower_expr_to_rust(expr, &bindings, arena) {
-            Ok(lowered) => wln!(code, "        {lowered}"),
-            Err(e) => failures.push(format!(
-                "op `{}` on `{}`: {} ({})",
-                op.name, surface.title, e.detail, e.kind
+            Ok(lowered) => Some(format!(
+                "        {}",
+                crate::rust_usage::strip_outer_parens(&lowered)
             )),
+            Err(e) => {
+                failures.push(format!(
+                    "op `{}` on `{}`: {} ({})",
+                    op.name, surface.title, e.detail, e.kind
+                ));
+                return;
+            }
         }
     } else {
-        // Body-less op: the pherolang "abstract hook" gap class. Emit the
-        // seam — signature-complete, compiling, never a guessed body.
-        // Body-less ops get no route (issue #508 R2).
-        wln!(
-            code,
-            "    todo!(\"body-less mox op '{}' — implement by hand (pherolang gap class)\")",
-            op.name
-        );
+        None
+    };
+    let sig = match signature(op, ctx, body.as_deref()) {
+        Ok(sig) => sig,
+        Err(type_ref) => {
+            failures.push(format!(
+                "op `{}` on `{}`: signature type `{type_ref}` does not resolve",
+                op.name, surface.title
+            ));
+            return;
+        }
+    };
+    wln!(code);
+    if let Some(description) = &op.description {
+        code.push_doc_lines("    /// ", description);
+    }
+    wln!(
+        code,
+        "    /// Declared operation `{name}` on mox class `{class}`.",
+        name = op.name,
+        class = op.class,
+    );
+    wln!(code, "    {sig} {{", sig = sig);
+
+    match &body {
+        Some(body) => code.push_line(body),
+        None => {
+            // Body-less op: the pherolang "abstract hook" gap class. Emit the
+            // seam — signature-complete, compiling, never a guessed body.
+            // Body-less ops get no route (issue #508 R2).
+            wln!(
+                code,
+                "    todo!(\"body-less mox op '{}' — implement by hand (pherolang gap class)\")",
+                op.name
+            );
+        }
     }
 
     wln!(code, "    }}");
@@ -875,6 +898,23 @@ fn emit_operation(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// A body naming every slot the fixtures declare.
+    const READS_EVERY_SLOT: Option<&str> = Some("res title year");
+
+    #[test]
+    fn signature_spells_unread_slots_as_unused() {
+        let op = op_with("string", "int");
+        assert_eq!(
+            signature(
+                &op,
+                &sig_ctx(&empty_classes(), &empty_codelists(), &test_project()),
+                Some("self.x + title.len()"),
+            )
+            .unwrap(),
+            "pub fn get_book(&self, _res: &Resource, title: String) -> i32"
+        );
+    }
 
     fn empty_classes() -> HashSet<String> {
         HashSet::new()
@@ -941,7 +981,8 @@ mod tests {
         assert_eq!(
             signature(
                 &op,
-                &sig_ctx(&empty_classes(), &empty_codelists(), &test_project())
+                &sig_ctx(&empty_classes(), &empty_codelists(), &test_project()),
+                READS_EVERY_SLOT,
             )
             .unwrap(),
             "pub fn get_book(&self, res: &Resource, title: String, year: i64) -> i32"
@@ -954,7 +995,12 @@ mod tests {
         classes.insert("Shelf".to_string());
         let op = op_with("Shelf", "Shelf");
         assert_eq!(
-            signature(&op, &sig_ctx(&classes, &empty_codelists(), &test_project())).unwrap(),
+            signature(
+                &op,
+                &sig_ctx(&classes, &empty_codelists(), &test_project()),
+                READS_EVERY_SLOT
+            )
+            .unwrap(),
             "pub fn get_book(&self, res: &Resource, title: uuid::Uuid) -> uuid::Uuid"
         );
     }
@@ -965,7 +1011,12 @@ mod tests {
         codelists.insert("BookCategory".to_string());
         let op = op_with("BookCategory", "string");
         assert_eq!(
-            signature(&op, &sig_ctx(&empty_classes(), &codelists, &test_project())).unwrap(),
+            signature(
+                &op,
+                &sig_ctx(&empty_classes(), &codelists, &test_project()),
+                READS_EVERY_SLOT
+            )
+            .unwrap(),
             "pub fn get_book(&self, res: &Resource, title: domain_types::codelist::BookCategory) -> String"
         );
     }
@@ -978,7 +1029,8 @@ mod tests {
         assert_eq!(
             signature(
                 &op,
-                &sig_ctx(&empty_classes(), &empty_codelists(), &test_project())
+                &sig_ctx(&empty_classes(), &empty_codelists(), &test_project()),
+                READS_EVERY_SLOT,
             )
             .unwrap_err(),
             "Ghost"
@@ -999,7 +1051,8 @@ mod tests {
         assert_eq!(
             signature(
                 &op,
-                &sig_ctx(&empty_classes(), &empty_codelists(), &test_project())
+                &sig_ctx(&empty_classes(), &empty_codelists(), &test_project()),
+                READS_EVERY_SLOT,
             )
             .unwrap(),
             "pub fn has_short_id(&self, res: &Resource) -> bool"

@@ -512,7 +512,15 @@ impl EntityGenerator for QueryGenerator {
             ));
         }
 
-        let content = render_template_with_project(tera, "ddd/query.tera", &ctx, project)?;
+        let mut content = render_template_with_project(tera, "ddd/query.tera", &ctx, project)?;
+        // A design that exposes no read renders no query method: the handler
+        // then holds nothing it would read (dead fields and an unused session
+        // helper were compiler warnings), so it renders the method-less shape.
+        if !content.contains("pub async fn ") && content.matches("    pub fn ").count() == 1 {
+            content = render_template_with_project(tera, "ddd/query_empty.tera", &ctx, project)?;
+        }
+        let content =
+            crate::rust_usage::prune_imports_by(&content, crate::rust_usage::generated_import_used);
         Ok(vec![GeneratedFile {
             path: self
                 .output_dir

@@ -47,6 +47,7 @@ pub(super) fn route(
         authorize_fn: None,
         execution,
         record_load,
+        record_unread: false,
         authorize_async: false,
         api_key: Default::default(),
         injected_guard: None,

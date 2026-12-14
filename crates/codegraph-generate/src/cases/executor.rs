@@ -847,7 +847,9 @@ mod tests {
                 .contains("pub const TASK_BINDINGS: &[TaskBinding] = &[\n];")
         );
         let operations = file(&files, "operations.rs");
-        assert!(operations.contains("#![allow(dead_code, unused_imports)]"));
+        // The inert plane emits nothing it would not use (no lint allow).
+        assert!(!operations.contains("#![allow"));
+        assert!(!operations.contains("fn session("));
         assert!(!operations.contains("match (target.service, target.operation)"));
         let dispatch = file(&files, "dispatch.rs");
         assert!(dispatch.contains("DecisionUnavailable"));

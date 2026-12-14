@@ -297,7 +297,7 @@ async fn mox_derived_feature_exposed_in_response() {
     // Resource (issue #508 R4) — no placeholder.
     assert!(
         response.contains(
-            "pub fn upper_id(&self, res: &crate::recruiting::mox_types::Resource) -> String"
+            "pub fn upper_id(&self, _res: &crate::recruiting::mox_types::Resource) -> String"
         ),
         "response module must carry the computed accessor:\n{response}"
     );
@@ -427,7 +427,7 @@ async fn mox_op_body_emitted_with_fixed_signature() {
     // param stays owned String) and the body embedded verbatim — byte-equal
     // to the source text between the braces, on its own line.
     assert!(
-        ops_rs.contains("pub fn id_length(&self, res: &Resource, prefix: String) -> i32 {"),
+        ops_rs.contains("pub fn id_length(&self, _res: &Resource, prefix: String) -> i32 {"),
         "rust-bodied op must carry the fixed signature:\n{ops_rs}"
     );
     assert!(
@@ -438,7 +438,7 @@ async fn mox_op_body_emitted_with_fixed_signature() {
     // `expr` body: same fixed signature, lowered through the supported
     // subset (feature ref → self.<field>, comparison, boolean return).
     assert!(
-        ops_rs.contains("pub fn has_short_id(&self, res: &Resource) -> bool {"),
+        ops_rs.contains("pub fn has_short_id(&self, _res: &Resource) -> bool {"),
         "expr-bodied op must carry the fixed signature:\n{ops_rs}"
     );
     assert!(
@@ -554,7 +554,7 @@ async fn mox_bodyless_op_seam_is_visible() {
     // The seam: signature-complete stub naming the gap class — the module is
     // the record of what a hand implementation must provide.
     assert!(
-        ops_rs.contains("pub fn audit_count(&self, res: &Resource) -> i32 {"),
+        ops_rs.contains("pub fn audit_count(&self, _res: &Resource) -> i32 {"),
         "body-less op must still emit its fixed signature:\n{ops_rs}"
     );
     assert!(

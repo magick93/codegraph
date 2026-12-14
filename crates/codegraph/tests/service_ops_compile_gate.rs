@@ -199,7 +199,7 @@ async fn generated_app_with_service_ops_compiles() {
         "the statement body must lower into the handler before the build:\n{handler}"
     );
 
-    codegraph::driver::check_generated_output(&output)
+    codegraph::driver::check_generated_output_warning_free(&output)
         .expect("the generated app with service ops must pass the compile gate");
 }
 
@@ -256,7 +256,7 @@ async fn generated_app_with_authored_transition_bindings_compiles() {
         );
     }
 
-    codegraph::driver::check_generated_output(&output)
+    codegraph::driver::check_generated_output_warning_free(&output)
         .expect("the generated app with authored transition bindings must compile");
 }
 
@@ -324,7 +324,7 @@ async fn generated_app_with_aggregate_child_operations_compiles() {
         "the collection-level add route must emit:\n{router}"
     );
 
-    codegraph::driver::check_generated_output(&output)
+    codegraph::driver::check_generated_output_warning_free(&output)
         .expect("the generated app with aggregate child operations must compile");
 }
 
@@ -405,7 +405,7 @@ async fn generated_app_with_design_invariants_compiles() {
         );
     }
 
-    codegraph::driver::check_generated_output(&output)
+    codegraph::driver::check_generated_output_warning_free(&output)
         .expect("the generated app with design invariants must pass the compile gate");
 }
 
@@ -467,7 +467,7 @@ async fn generated_app_with_injected_guard_compiles() {
         "the id must come from the own-record FK:\n{handler}"
     );
 
-    codegraph::driver::check_generated_output(&output)
+    codegraph::driver::check_generated_output_warning_free(&output)
         .expect("the generated app with an injected-scope guard must compile");
 }
 
@@ -537,7 +537,7 @@ postgres_schema = "library"
         "the boundary must construct the create DTO field by field:\n{handler}"
     );
 
-    codegraph::driver::check_generated_output(&output)
+    codegraph::driver::check_generated_output_warning_free(&output)
         .expect("the generated app with a collection-level create body must compile");
 }
 
@@ -638,7 +638,7 @@ postgres_schema = "library"
          integer division 42/60 = 0):\n{actions}"
     );
 
-    codegraph::driver::check_generated_output(&output)
+    codegraph::driver::check_generated_output_warning_free(&output)
         .expect("the generated app with projection reads must compile");
 }
 
@@ -719,7 +719,7 @@ async fn generated_app_with_machine_read_shapes_compiles() {
         "the read model must address the DTO's own field name:\n{module}"
     );
 
-    codegraph::driver::check_generated_output(&output)
+    codegraph::driver::check_generated_output_warning_free(&output)
         .expect("the generated app with both machine read-model shapes must compile");
 }
 
@@ -841,7 +841,7 @@ async fn generated_app_compiles_in_every_api_key_mode() {
             "{}: the middleware verifies through verify_api_key_context exactly in the key-kind modes",
             row.label
         );
-        codegraph::driver::check_generated_output(&output)
+        codegraph::driver::check_generated_output_warning_free(&output)
             .unwrap_or_else(|e| panic!("{}: the generated app must compile: {e}", row.label));
     }
 }
@@ -954,7 +954,7 @@ async fn generated_app_with_case_executors_compiles() {
     if !text.contains("[workspace]") {
         fs::write(&manifest, format!("{text}\n[workspace]\n")).unwrap();
     }
-    codegraph::driver::check_generated_output(&app)
+    codegraph::driver::check_generated_output_warning_free(&app)
         .expect("the generated app with the case executor plane must compile");
 }
 
@@ -1245,6 +1245,6 @@ async fn generated_app_with_ddd_lifecycle_compiles() {
     assert!(handler.contains("pub async fn restore("), "{handler}");
     assert!(handler.contains("pub async fn purge("), "{handler}");
 
-    codegraph::driver::check_generated_output(&output)
+    codegraph::driver::check_generated_output_warning_free(&output)
         .expect("the generated app with a .ddd lifecycle must compile");
 }

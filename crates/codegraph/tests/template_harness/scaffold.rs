@@ -616,16 +616,21 @@ async fn scaffold_main_has_version_endpoint() {
         .find(|f| f.path.to_string_lossy().ends_with("main.rs"))
         .expect("Should have main.rs");
 
-    // shadow-rs macro invocation — still in main.rs
+    // The binary drives the library crate (no module re-declarations); the
+    // shadow-rs build info is read where it is used, in server.rs.
     assert!(
-        main_file.content.contains("shadow!(build)"),
-        "main.rs should invoke shadow!(build) macro"
+        main_file.content.contains("run_server()"),
+        "main.rs should start the library's server"
     );
 
     let server_file = files
         .iter()
         .find(|f| f.path.to_string_lossy().ends_with("server.rs"))
         .expect("Should have server.rs");
+    assert!(
+        server_file.content.contains("shadow!(build)"),
+        "server.rs should invoke shadow!(build) macro"
+    );
 
     // VersionInfo struct with ToSchema for OpenAPI
     assert!(

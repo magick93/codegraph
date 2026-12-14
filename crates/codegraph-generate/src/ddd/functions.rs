@@ -628,7 +628,6 @@ fn emit_domain_functions(
         "//! from the graphed `Expr::to_json` payloads; unsupported constructs"
     );
     wln!(code, "//! carry TODO(#263) markers instead of guesses.");
-    wln!(code, "#![allow(dead_code)]");
     if cross_module_imports {
         wln!(code);
         wln!(code, "use super::*;");
@@ -719,7 +718,6 @@ fn emit_functions_module(
         "//! transpiled bodies; `manual.rs` is the write-once hand-owned file"
     );
     wln!(code, "//! (regeneration never overwrites it).");
-    wln!(code, "#![allow(dead_code)]");
     wln!(code);
     if has_generated {
         wln!(code, "pub mod generated;");

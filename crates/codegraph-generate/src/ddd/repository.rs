@@ -8,7 +8,7 @@ use codegraph_core::types::ParentCandidate;
 use serde::Serialize;
 
 use crate::api::api_model::resolve_entity_operations;
-use crate::api::include_path::resolve_include_paths_for_topology;
+use crate::api::include_path::resolve_include_paths_for_entity;
 use crate::ddd::design::{DddDesignSurface, DesignFinder};
 use crate::error::Result;
 use crate::filter_fields::{FilterFieldInfo, resolve_filter_fields};
@@ -204,28 +204,18 @@ impl EntityGenerator for RepositoryTraitGenerator {
             .resolve_tree_include(db, schema_title, &domain, config, parent_ref.as_deref())
             .await?;
 
-        // Skip non-root entities unless they have explicit allow_include.
-        let has_explicit_include = entity_cfg
-            .and_then(|ec| ec.allow_include.as_ref())
-            .map(|v| !v.is_empty())
-            .unwrap_or(false);
-        let is_root = entity_cfg
-            .and_then(|ec| ec.role.as_deref())
-            .map(|r| r == "root")
-            .unwrap_or(true);
-        let include_paths = if has_explicit_include || is_root {
-            resolve_include_paths_for_topology(
-                db,
-                config,
-                &domain,
-                schema_title,
-                entity_cfg.and_then(|ec| ec.allow_include.as_ref()),
-                project.is_workers_topology(),
-            )
-            .await?
-        } else {
-            Vec::new()
-        };
+        // The handler's include gate (one function, shared with the hurl
+        // contract): the impl carries exactly the fetch methods the handler
+        // calls — an entity without a config entry hydrates nothing.
+        let include_paths = resolve_include_paths_for_entity(
+            db,
+            config,
+            &domain,
+            schema_title,
+            entity_cfg,
+            project.is_workers_topology(),
+        )
+        .await?;
 
         // Issue #786: the ONE lifecycle decision. A design override feeds its
         // OWN mapped operation set into the append-only inference, exactly as
@@ -323,8 +313,12 @@ impl EntityGenerator for RepositoryTraitGenerator {
 
         // Repository trait (Tera template) — provider-agnostic: both the
         // SeaORM and cornucopia impls target the same generic trait.
-        let trait_content =
-            render_template_with_project(tera, "ddd/repository.tera", &ctx, project)?;
+        // Every import of the trait file is a type or attribute macro, named
+        // where it is used: an op-less trait imports none of them.
+        let trait_content = crate::rust_usage::prune_unused_imports(
+            &render_template_with_project(tera, "ddd/repository.tera", &ctx, project)?,
+            |_| true,
+        );
         files.push(GeneratedFile {
             path: base_dir.join("repository.rs"),
             content: trait_content,

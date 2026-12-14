@@ -55,6 +55,29 @@ const CHECK_FAILURE_TAIL_LINES: usize = 50;
 /// (never fails the run) when `cargo` is absent or the output carries no
 /// `Cargo.toml` (e.g. UI-only generation).
 pub fn check_generated_output(output: &Path) -> Result<()> {
+    run_compile_gate(output, false)
+}
+
+/// [`check_generated_output`] that also fails when the generated code
+/// compiles WITH warnings: generated code is meant to build warning-free,
+/// without lint suppressions. The compile gates over the generated app use
+/// this, so a template that reintroduces a warning fails CI. Warnings of
+/// registry dependencies never count (cargo caps them); every local package
+/// — the generated crates and their path dependencies — does.
+pub fn check_generated_output_warning_free(output: &Path) -> Result<()> {
+    run_compile_gate(output, true)
+}
+
+/// The `warning: \`pkg\` (target) generated N warning(s)` summaries cargo
+/// prints for local packages (including manifest lints, `(manifest)`).
+fn warning_summaries(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: `") && line.contains(" generated "))
+        .collect()
+}
+
+fn run_compile_gate(output: &Path, deny_warnings: bool) -> Result<()> {
     let manifest_path = output.join("Cargo.toml");
     if !manifest_path.exists() {
         eprintln!(
@@ -138,6 +161,15 @@ pub fn check_generated_output(output: &Path) -> Result<()> {
             CHECK_FAILURE_TAIL_LINES
         )));
     }
+    let summaries = warning_summaries(&stderr_collected);
+    if deny_warnings && !summaries.is_empty() {
+        let tail = last_lines(&stderr_collected, CHECK_FAILURE_TAIL_LINES * 4);
+        return Err(crate::error::Error::Config(format!(
+            "compile gate failed: the generated code compiles with warnings ({}) — \
+             generated code must build warning-free:\n{tail}",
+            summaries.join("; ")
+        )));
+    }
     println!("Compile gate passed.");
     Ok(())
 }
@@ -160,4 +192,25 @@ fn last_lines(s: &str, max: usize) -> String {
     let lines: Vec<&str> = s.lines().collect();
     let start = lines.len().saturating_sub(max);
     lines[start..].join("\n")
+}
+
+#[cfg(test)]
+mod warning_summary_tests {
+    use super::warning_summaries;
+
+    #[test]
+    fn local_package_summaries_are_found_and_workspace_lints_are_not() {
+        let stderr = "   Compiling app v0.1.0\n\
+                      warning: unused variable: `x`\n\
+                      warning: `app` (lib) generated 1 warning (run `cargo fix --lib -p app`)\n\
+                      warning: `app` (manifest) generated 1 warning\n\
+                      warning: workspace (manifest) generated 3 warnings\n";
+        assert_eq!(
+            warning_summaries(stderr),
+            vec![
+                "warning: `app` (lib) generated 1 warning (run `cargo fix --lib -p app`)",
+                "warning: `app` (manifest) generated 1 warning",
+            ]
+        );
+    }
 }

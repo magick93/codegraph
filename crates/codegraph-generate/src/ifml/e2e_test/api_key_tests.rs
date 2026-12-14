@@ -22,6 +22,7 @@ async fn agent_mode_key_verdict_decides_the_action_legs() {
         authorize_fn: None,
         execution: crate::ddd::service_ops::ExecutionKind::Read,
         record_load: true,
+        record_unread: false,
         authorize_async: false,
         api_key: ApiKeyGate::Denied {
             reason: "capability `ApprovePayRun` is not granted to agent sessions".to_string(),

@@ -103,9 +103,15 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
         adapter.contains("use crate::domain::shop::customer::dto_response::CustomerResponse;"),
         "the target response DTO import is missing:\n{adapter}"
     );
-    assert!(
+    // The target query module is imported exactly when the adapter calls
+    // it (child hydration); an unused import would warn.
+    let calls_customer_queries = adapter
+        .lines()
+        .any(|line| !line.starts_with("use ") && line.contains(" customer::"));
+    assert_eq!(
         adapter.contains("use cornucopia_queries::queries::shop::customer;"),
-        "the target query module import is missing (child hydration):\n{adapter}"
+        calls_customer_queries,
+        "the target query module import must follow its use:\n{adapter}"
     );
 
     // ── 3. Query handler: the session-owning wrappers ───────────────────

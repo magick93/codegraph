@@ -255,19 +255,10 @@ impl CaseRuntime {
         latest_definition(case)
     }
 
-    /// The case's LATEST engine with its task executors registered over
-    /// `buffer` (issue #875): service/decision tasks launch into the
+    /// The case's engine at an instance's pinned definition `version`
+    /// (issue #881; `None` = the latest) with its task executors registered
+    /// over `buffer` (issue #875): service/decision tasks launch into the
     /// buffer, which the store's save writes as outbox rows.
-    fn executing_engine(
-        &self,
-        case: &str,
-        buffer: Arc<executor::DispatchBuffer>,
-    ) -> Result<CaseEngine, CaseRuntimeError> {
-        self.executing_engine_at(case, None, buffer)
-    }
-
-    /// [`Self::executing_engine`] at an instance's pinned definition
-    /// `version` (issue #881); `None` = the latest.
     pub(crate) fn executing_engine_at(
         &self,
         case: &str,
