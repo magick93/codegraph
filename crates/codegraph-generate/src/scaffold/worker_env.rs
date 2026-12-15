@@ -70,6 +70,13 @@ pub fn validate(config: &DomainConfig, domains: &[WorkerDomain]) -> Result<(), S
                 ));
             }
         }
+        for domain in settings.hyperdrive_nocache_ids.keys() {
+            if !known(domain) {
+                return Err(format!(
+                    "{at}: `hyperdrive_nocache_ids` names `{domain}`, which is not a generated domain"
+                ));
+            }
+        }
         for domain in settings.custom_domains.keys() {
             if !known(domain) {
                 return Err(format!(
@@ -90,6 +97,17 @@ pub fn validate(config: &DomainConfig, domains: &[WorkerDomain]) -> Result<(), S
                 return Err(format!(
                     "{at}: no Hyperdrive id for the `{}` worker; set `hyperdrive_id` \
                      (or `hyperdrive_ids.{}`)",
+                    domain.name, domain.name
+                ));
+            }
+            if domain.needs_fresh_reads()
+                && settings.hyperdrive_nocache_id_for(&domain.name).is_none()
+            {
+                return Err(format!(
+                    "{at}: no cache-disabled Hyperdrive id for the `{}` worker, whose webhook \
+                     or event drain must not read through the query cache (issue #1082); create \
+                     one with `wrangler hyperdrive create <name> --caching-disabled` and set \
+                     `hyperdrive_nocache_id` (or `hyperdrive_nocache_ids.{}`)",
                     domain.name, domain.name
                 ));
             }
@@ -136,6 +154,17 @@ pub fn worker_env_sections(config: &DomainConfig, domain: &WorkerDomain) -> Stri
                 "hyperdrive",
                 &[
                     ("binding", str_lit(&domain.hyperdrive_binding)),
+                    ("id", str_lit(id)),
+                ],
+            );
+        }
+        if domain.needs_fresh_reads()
+            && let Some(id) = settings.hyperdrive_nocache_id_for(&domain.name)
+        {
+            section.array_table(
+                "hyperdrive",
+                &[
+                    ("binding", str_lit(&domain.hyperdrive_nocache_binding())),
                     ("id", str_lit(id)),
                 ],
             );

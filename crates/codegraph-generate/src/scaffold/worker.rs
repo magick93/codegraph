@@ -310,6 +310,19 @@ pub struct WorkerDomain {
     pub evt_delivery: Option<WorkerEvtDelivery>,
 }
 
+impl WorkerDomain {
+    /// Whether the worker drains webhooks or events, whose reads must bypass
+    /// the Hyperdrive query cache (issue #1082).
+    pub fn needs_fresh_reads(&self) -> bool {
+        self.has_webhooks || self.has_events
+    }
+
+    /// The cache-disabled Hyperdrive binding those drains read through.
+    pub fn hyperdrive_nocache_binding(&self) -> String {
+        format!("{}_NOCACHE", self.hyperdrive_binding)
+    }
+}
+
 /// The `[[r2_buckets]]` wrangler facts for one media domain.
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkerMediaR2 {

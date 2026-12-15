@@ -10097,6 +10097,7 @@ head_sampling_rate = 0.1            # [observability]; default 1
 [workers.environments.staging]
 domains = ["core", "payroll"]       # absent: every domain
 hyperdrive_id = "<id>"              # every worker + the gateway's PLATFORM_DB
+hyperdrive_nocache_id = "<id>"      # the <binding>_NOCACHE config of draining workers (#1082)
 hyperdrive_ids = { payroll = "<id>", gateway = "<id>" }  # overrides
 gateway_custom_domain = "staging-api.example.com"
 custom_domains = { payroll = "staging-payroll.example.com" }
@@ -11400,6 +11401,52 @@ The webhook plane is tenant-scoped and admin-gated in both topologies.
   → a key without `platform.webhooks.*` 403 (skipped under atproto) →
   delete subscription 204 → delete endpoint 204 → 404. Live delivery,
   signature verification and backoff stay the consumer e2e's job.
+
+## Webhook drains bypass the Hyperdrive query cache (issue #1082)
+
+Hyperdrive caches every read it does not recognise as a write (default
+`max_age` 60 s), detects uncacheable functions by text matching, and never
+invalidates on a write. On hosted Workers the drain's
+`SELECT … FROM pgmq.read(..)` was served from cache: one event became many
+delivery rows and POSTs, later events stayed hidden, and the consumer wrote
+back a stale `attempt`. (`wrangler dev` has no cache, so it passed locally.)
+
+- **Second binding.** A worker that drains webhooks or events
+  (`WorkerDomain::needs_fresh_reads`) declares `<hyperdrive_binding>_NOCACHE`
+  beside the cached binding in `wrangler.toml`, created with
+  `wrangler hyperdrive create … --caching-disabled`.
+  `AppState.fresh_client_source` holds it (`with_fresh_client_source`, set in
+  `worker.tera`'s `app_state_from_env`; fallback `DATABASE_URL`, else the
+  cached source with a `console_warn!`). Natively it is the same pool. The
+  cached binding keeps serving the API.
+- **Every statement in `webhook/dispatch_worker.tera`** (drain, consumer,
+  dead-letter, archive, typed consumer dispatch) and in the Workers webhook
+  admin API (`webhook/api_endpoints_cornucopia.tera`: the console's delivery
+  log and endpoint reads) runs on the fresh source.
+- **Lease.** A dispatched row's `next_retry_at` is
+  `now() + DISPATCH_LEASE_SECS` (300 s; was 10 s, shorter than hosted Queues'
+  enqueue-to-consumer latency). The re-dispatch (`ready_deliveries`) is one
+  claiming `UPDATE … WHERE id IN (… FOR UPDATE OF r SKIP LOCKED) RETURNING`,
+  so a row is dispatched once per lease and concurrent drains never share
+  one. A failed attempt replaces the lease with its backoff. The consumer
+  reads only an undelivered row (`delivered_at IS NULL`).
+- **`X-Webhook-Id: <delivery id>`** on every POST, both topologies, stable
+  across retries, so receivers can dedupe.
+- **Deploy environments.** `[workers.environments.<env>]` takes
+  `hyperdrive_nocache_id` / `hyperdrive_nocache_ids.<domain>`; a draining
+  worker without one is refused by name.
+- **Consumer migration.** Create the cache-disabled config and fill the
+  generated `<binding>_NOCACHE` id (and the environment key).
+- Gates: `cargo test -p codegraph --test webhook_hyperdrive_cache_tests`
+  (node-free pins) and `-- --ignored` (live: the emitted SQL replayed
+  through a stand-in that caches reads like Hyperdrive reproduces the
+  duplicate rows and hidden events; routed as generated, three events give
+  three rows and three POSTs), plus `worker_env_tests`.
+- **Recorded, not fixed.** The auth middleware's key/JWT lookups still read
+  through the cached binding; a queue send
+  that fails after the insert still re-inserts on the next drain; the
+  `.deploy` model does not name the second binding; no gate runs against a
+  real hosted Hyperdrive.
 
 ## Migration versions are unique (issue #1080)
 

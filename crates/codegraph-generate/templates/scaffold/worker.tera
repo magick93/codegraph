@@ -152,9 +152,45 @@ mod worker_impl {
             .or_else(|_| env.var("PUBLIC_SUPABASE_URL"))
             .map(|v| v.to_string())
             .ok();
-        Ok(AppState::new(client_source, params, jwt_secret, supabase_url, (*env).clone()))
+{% if has_webhooks or has_events %}        let state = AppState::new(client_source, params, jwt_secret, supabase_url, (*env).clone());
+        // The drains read through the cache-disabled binding (issue #1082):
+        // Hyperdrive caches `pgmq.read(..)` and the delivery-row reads, which
+        // re-delivered one event many times and hid the next ones.
+        let fresh = fresh_client_source(env, state.client_source.clone());
+        Ok(state.with_fresh_client_source(fresh))
     }
-{% else %}
+
+    /// The client source for reads that must be fresh: the cache-disabled
+    /// `{{ hyperdrive_binding }}_NOCACHE` binding, else a plain `DATABASE_URL`
+    /// var. Without either the drains keep the cached source and a warning
+    /// says so (that is the issue #1082 failure: one event delivered many
+    /// times, later events hidden).
+    fn fresh_client_source(
+        env: &Env,
+        cached: Arc<dyn crate::db_client::ClientSource>,
+    ) -> Arc<dyn crate::db_client::ClientSource> {
+        let params = env
+            .hyperdrive("{{ hyperdrive_binding }}_NOCACHE")
+            .map(|h| h.connection_string())
+            .or_else(|_| env.var("DATABASE_URL").map(|v| v.to_string()))
+            .ok()
+            .and_then(|s| DbConnectionParams::from_connection_string(&s).ok());
+        match params {
+            Some(params) => Arc::new(HyperdriveClientSource::new(params)),
+            None => {
+                worker::console_warn!(
+                    "{{ hyperdrive_binding }}_NOCACHE hyperdrive binding missing: the webhook and \
+                     event drains read through the cached {{ hyperdrive_binding }} binding, which \
+                     can deliver one event many times; bind a Hyperdrive config created with \
+                     --caching-disabled"
+                );
+                cached
+            }
+        }
+    }
+{% else %}        Ok(AppState::new(client_source, params, jwt_secret, supabase_url, (*env).clone()))
+    }
+{% endif %}{% else %}
     async fn app_state_from_env(env: &Env) -> Result<AppState, worker::Error> {
         // Hyperdrive binding first, DATABASE_URL fallback for local dev.
         let _database_url = env

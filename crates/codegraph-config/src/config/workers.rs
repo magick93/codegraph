@@ -69,6 +69,12 @@ pub struct WorkersEnvironment {
     /// Per-worker Hyperdrive ids that override `hyperdrive_id`, keyed by
     /// domain name (`gateway` for the gateway's `PLATFORM_DB`).
     pub hyperdrive_ids: BTreeMap<String, String>,
+    /// The cache-disabled Hyperdrive config id for the `<binding>_NOCACHE`
+    /// binding of every worker that drains webhooks or events (issue #1082).
+    pub hyperdrive_nocache_id: Option<String>,
+    /// Per-worker cache-disabled ids that override `hyperdrive_nocache_id`,
+    /// keyed by domain name.
+    pub hyperdrive_nocache_ids: BTreeMap<String, String>,
     /// Plain vars for every worker and the gateway.
     pub vars: BTreeMap<String, String>,
     /// Plain vars for the gateway only (`CORS_ALLOWED_ORIGINS`).
@@ -102,6 +108,14 @@ impl WorkersEnvironment {
         self.hyperdrive_ids
             .get(worker)
             .or(self.hyperdrive_id.as_ref())
+            .map(String::as_str)
+    }
+
+    /// The cache-disabled Hyperdrive id for `worker` (a domain name).
+    pub fn hyperdrive_nocache_id_for(&self, worker: &str) -> Option<&str> {
+        self.hyperdrive_nocache_ids
+            .get(worker)
+            .or(self.hyperdrive_nocache_id.as_ref())
             .map(String::as_str)
     }
 

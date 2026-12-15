@@ -335,7 +335,7 @@ async fn events_plane_routes_into_the_owning_worker_crate() {
     let dispatch = read(&files, "workers/sales/src/webhook_dispatch.rs");
     assert!(
         dispatch.contains(
-            "crate::events::consumers::dispatch_registered(\n            &*state.client_source,\n            message.clone(),"
+            "crate::events::consumers::dispatch_registered(\n            &*state.fresh_client_source,\n            message.clone(),"
         ),
         "{dispatch}"
     );
@@ -380,9 +380,13 @@ async fn no_evt_keeps_worker_output_free_of_the_events_plane() {
     // The common worker files are byte-identical across the runs — the
     // events plane adds files and gates exactly these worker surfaces
     // (the module declaration, the native entry, the gated dep, the
-    // scheduled handler, the cron, and the module index).
-    const GATED: [&str; 6] = [
+    // scheduled handler, the cron, the module index and the fresh client
+    // source).
+    // `app_state.rs` gains the cache-disabled client source the drain reads
+    // through (issue #1082).
+    const GATED: [&str; 7] = [
         "workers/sales/Cargo.toml",
+        "workers/sales/src/app_state.rs",
         "workers/sales/src/lib.rs",
         "workers/sales/src/main.rs",
         "workers/sales/src/mod.rs",
