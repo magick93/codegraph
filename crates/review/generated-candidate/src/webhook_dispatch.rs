@@ -273,6 +273,11 @@ impl WebhookDispatcher {
 
         let mut req = self.http_client.post(url).header("Content-Type", "application/json");
 
+        // A stable delivery id (issue #1082): every retry of one delivery
+        // carries the same value, so a receiver can dedupe at-least-once
+        // delivery.
+        req = req.header("X-Webhook-Id", delivery_id.to_string());
+
         if let Some(ref sig) = signature {
             req = req.header("X-Webhook-Signature", format!("sha256={sig}"));
         }

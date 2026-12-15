@@ -11,6 +11,14 @@
 //! - **native** (dev/test): a tokio interval loop performs the same drain and
 //!   delivers inline over `reqwest` (no Cloudflare Queue available), so the
 //!   pipeline is fully testable without a Cloudflare account.
+//!
+//! Every statement here runs on `state.fresh_client_source` (issue #1082).
+//! On Workers that is the cache-disabled Hyperdrive binding: Hyperdrive caches
+//! any read it does not recognise as a write, and `pgmq.read(..)` claims
+//! messages from inside a SELECT. Served from cache, every drain for up to a
+//! minute got the same claimed message back (one event, many delivery rows)
+//! and newer messages stayed hidden; the consumer read a stale `attempt`.
+//! Natively the fresh source is the same deadpool pool.
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
@@ -28,6 +36,13 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Max delivery attempts before an endpoint is auto-deactivated.
 pub const MAX_RETRIES: i32 = {{ queue_max_retries }};
+
+/// How long a dispatched delivery is left to its consumer before the drain
+/// may dispatch it again (issue #1082). Hosted Queues often take tens of
+/// seconds from enqueue to consumer; the old 10 s window re-sent rows that
+/// were still in flight. A failed attempt replaces the lease with its real
+/// backoff, and a delivered row is never re-dispatched.
+pub const DISPATCH_LEASE_SECS: i32 = 300;
 
 /// A delivery job enqueued to (and consumed from) the domain's Cloudflare
 /// Queue. Carries enough to locate the delivery row; the consumer re-reads
@@ -48,9 +63,12 @@ fn hmac_signature(secret: Option<&str>, body: &[u8]) -> Option<String> {
     Some(hex::encode(mac.finalize().into_bytes()))
 }
 
-/// Build the outbound request headers: Content-Type, `X-Webhook-Signature`
-/// (HMAC-SHA256), `X-Webhook-Timestamp`, plus endpoint custom headers.
+/// Build the outbound request headers: Content-Type, `X-Webhook-Id` (the
+/// delivery id, stable across retries, so receivers can dedupe at-least-once
+/// delivery), `X-Webhook-Signature` (HMAC-SHA256), `X-Webhook-Timestamp`,
+/// plus endpoint custom headers.
 fn outbound_headers(
+    delivery_id: Uuid,
     secret: Option<&str>,
     custom: &serde_json::Value,
     body: &[u8],
@@ -60,6 +78,7 @@ fn outbound_headers(
         "Content-Type".to_string(),
         {% if project.event_envelope == "cloudevents" %}"application/cloudevents+json".to_string(){% else %}"application/json".to_string(){% endif %}
     )];
+    headers.push(("X-Webhook-Id".to_string(), delivery_id.to_string()));
     if let Some(sig) = hmac_signature(secret, body) {
         headers.push(("X-Webhook-Signature".to_string(), format!("sha256={sig}")));
     }
@@ -153,21 +172,22 @@ async fn http_post(
 /// processed (the database was unreachable), which the queue consumer
 /// retries after a delay.
 pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), String> {
-    let client = state.client_source.client().await.map_err(|e| e.to_string())?;
+    let client = state.fresh_client_source.client().await.map_err(|e| e.to_string())?;
 
     let row = client
         .query_typed_opt(
             "SELECT d.event_payload, d.attempt, e.url, e.hmac_secret, e.headers \
              FROM platform.webhook_delivery d \
              JOIN platform.webhook_endpoint e ON e.id = d.endpoint_id \
-             WHERE d.id = $1",
+             WHERE d.id = $1 AND d.delivered_at IS NULL",
             &[(&job.delivery_id, Type::UUID)],
         )
         .await
         .map_err(|e| e.to_string())?;
 
     let Some(row) = row else {
-        // Delivery row gone — treat as acknowledged.
+        // Delivery row gone, or already delivered by an earlier job for the
+        // same row (a queue redelivery) — treat as acknowledged.
         return Ok(());
     };
 
@@ -179,7 +199,7 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
 
     let body = serde_json::to_vec(&event_payload).unwrap_or_default();
     let traceparent = event_payload.get("traceparent").and_then(|v| v.as_str());
-    let outbound = outbound_headers(hmac_secret.as_deref(), &headers, &body, traceparent);
+    let outbound = outbound_headers(job.delivery_id, hmac_secret.as_deref(), &headers, &body, traceparent);
     let (status, response_body, delivered) = http_post(&url, body, outbound).await;
 
     if delivered {
@@ -244,20 +264,28 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
     }
 }
 
-/// Deliveries that are due for (re)delivery.
+/// Claim the deliveries that are due for (re)delivery (issue #1082): one
+/// UPDATE moves each claimed row's `next_retry_at` a lease ahead and returns
+/// it, so a row is dispatched once per lease and two concurrent drains never
+/// claim the same row (`FOR UPDATE SKIP LOCKED`). Being a write, it is never
+/// served from a query cache.
 async fn ready_deliveries(state: &AppState) -> Result<Vec<DeliveryJob>, String> {
-    let client = state.client_source.client().await.map_err(|e| e.to_string())?;
+    let client = state.fresh_client_source.client().await.map_err(|e| e.to_string())?;
     let rows = client
         .query_typed(
-            "SELECT d.id, d.tenant_id, d.endpoint_id, d.subscription_id \
-             FROM platform.webhook_delivery d \
-             JOIN platform.webhook_endpoint e ON e.id = d.endpoint_id \
-             WHERE d.delivered_at IS NULL \
-               AND d.attempt < $1 \
-               AND (d.next_retry_at IS NULL OR d.next_retry_at <= now()) \
-               AND e.is_active = true \
-             ORDER BY d.created_at ASC LIMIT 50",
-            &[(&MAX_RETRIES, Type::INT4)],
+            "UPDATE platform.webhook_delivery AS d \
+             SET next_retry_at = now() + make_interval(secs => $2) \
+             WHERE d.id IN ( \
+                 SELECT r.id FROM platform.webhook_delivery r \
+                 JOIN platform.webhook_endpoint e ON e.id = r.endpoint_id \
+                 WHERE r.delivered_at IS NULL \
+                   AND r.attempt < $1 \
+                   AND (r.next_retry_at IS NULL OR r.next_retry_at <= now()) \
+                   AND e.is_active = true \
+                 ORDER BY r.created_at ASC LIMIT 50 \
+                 FOR UPDATE OF r SKIP LOCKED) \
+             RETURNING d.id, d.tenant_id, d.endpoint_id, d.subscription_id",
+            &[(&MAX_RETRIES, Type::INT4), (&DISPATCH_LEASE_SECS, Type::INT4)],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -282,7 +310,7 @@ async fn drain_events_into_jobs(
     state: &AppState,
     domain: &str,
 ) -> Result<Vec<(String, i64{% if has_events %}, i32{% endif %}, Vec<DeliveryJob>{% if has_events %}, bool{% endif %})>, String> {
-    let client = state.client_source.client().await.map_err(|e| e.to_string())?;
+    let client = state.fresh_client_source.client().await.map_err(|e| e.to_string())?;
     let queue_name = format!("events_{domain}");
     let rows = client
         .query_typed(
@@ -340,13 +368,17 @@ async fn drain_events_into_jobs(
                 .execute_typed(
                     "INSERT INTO platform.webhook_delivery \
                      (id, tenant_id, endpoint_id, subscription_id, event_payload, attempt, next_retry_at, created_at) \
-                     VALUES ($1, $2, $3, $4, $5, 1, now() + interval '10 seconds', now())",
+                     VALUES ($1, $2, $3, $4, $5, 1, now() + make_interval(secs => $6), now())",
                     &[
                         (&delivery_id, Type::UUID),
                         (&tenant_id, Type::UUID),
                         (&endpoint_id, Type::UUID),
                         (&subscription_id, Type::UUID),
                         (&message, Type::JSONB),
+                        // The job is enqueued right after this insert: the
+                        // row carries the dispatch lease so a drain in the
+                        // enqueue-to-consumer window does not send it again.
+                        (&DISPATCH_LEASE_SECS, Type::INT4),
                     ],
                 )
                 .await
@@ -367,7 +399,7 @@ async fn drain_events_into_jobs(
         // registry. Trigger envelopes carry no `event` key and dispatch
         // zero consumers.
         let outcomes = crate::events::consumers::dispatch_registered(
-            &*state.client_source,
+            &*state.fresh_client_source,
             message.clone(),{% if project.event_idempotency %}
             msg_id,{% endif %}
         )
@@ -381,7 +413,7 @@ async fn drain_events_into_jobs(
         // attempt budget dead-letters to `{queue}_dlq` — moved is
         // terminal, the source queue drains, siblings unblock.
         let typed_ok = if !all_ok && read_ct >= MAX_RETRIES {
-            match dead_letter(&*state.client_source, &queue_name, msg_id, read_ct, &message, &outcomes)
+            match dead_letter(&*state.fresh_client_source, &queue_name, msg_id, read_ct, &message, &outcomes)
                 .await
             {
                 Ok(true) => true,
@@ -396,7 +428,7 @@ async fn drain_events_into_jobs(
 {% if project.event_archive %}            // Issue #615: archive the delivered envelope (the worker leg
             // archives at drain time — the drain IS the delivery for typed
             // consumers; webhook job failures do not unarchive).
-            let _ = archive_envelope(&state.client_source, &queue_name, msg_id, &event_type, &message).await;
+            let _ = archive_envelope(&*state.fresh_client_source, &queue_name, msg_id, &event_type, &message).await;
 {% endif %}
         } else if typed_ok {
             tracing::warn!(queue = %queue_name, event = %event_type, "events.dead_lettered");
@@ -521,7 +553,7 @@ async fn sweep_archive(source: &dyn crate::db_client::ClientSource) -> Result<()
 /// (see `dead_letter`): without them the delete is ambiguous, the message
 /// is never removed, and every later drain replays it.
 async fn delete_pgmq_msg(state: &AppState, queue_name: &str, msg_id: i64) -> Result<(), String> {
-    let client = state.client_source.client().await.map_err(|e| e.to_string())?;
+    let client = state.fresh_client_source.client().await.map_err(|e| e.to_string())?;
     client
         .execute_typed(
             "SELECT pgmq.delete($1::text, $2::bigint)",
@@ -587,7 +619,7 @@ pub async fn dispatch_cycle(
         count += 1;
     }
 
-{% if project.event_archive %}        let _ = sweep_archive(&state.client_source).await;
+{% if project.event_archive %}        let _ = sweep_archive(&*state.fresh_client_source).await;
 {% endif %}    for (queue_name, msg_id{% if has_events %}, _read_ct{% endif %}, jobs{% if has_events %}, typed_ok{% endif %}) in drain_events_into_jobs(state, domain).await? {
         let mut ok = true;
         for job in &jobs {
@@ -613,7 +645,7 @@ pub async fn dispatch_cycle(state: &AppState, domain: &str) -> Result<usize, Str
         count += 1;
     }
 
-{% if project.event_archive %}        let _ = sweep_archive(&state.client_source).await;
+{% if project.event_archive %}        let _ = sweep_archive(&*state.fresh_client_source).await;
 {% endif %}    for (queue_name, msg_id{% if has_events %}, _read_ct{% endif %}, jobs{% if has_events %}, typed_ok{% endif %}) in drain_events_into_jobs(state, domain).await? {
         let mut ok = true;
         for job in &jobs {

@@ -21,7 +21,13 @@ pub struct AppState {
 {% if project.persistence_provider == "cornucopia" %}
     /// Cornucopia client source: deadpool pool in native dev builds, a
     /// per-request Hyperdrive client in the Cloudflare Worker slice.
-    pub client_source: Arc<dyn ClientSource>,
+    pub client_source: Arc<dyn ClientSource>,{% if has_webhooks or has_events %}
+    /// Client source for reads that must be fresh (issue #1082): the webhook
+    /// and event drains claim work with `pgmq.read(..)`, which a Hyperdrive
+    /// query cache serves again for up to a minute. On Workers this is the
+    /// cache-disabled `{{ hyperdrive_binding }}_NOCACHE` binding; natively (and
+    /// until `with_fresh_client_source` is called) it is `client_source`.
+    pub fresh_client_source: Arc<dyn ClientSource>,{% endif %}
     /// Database connection parameters (Hyperdrive binding or DATABASE_URL).
     pub db_params: DbConnectionParams,
     /// SeaORM handle — native builds only (sqlx does not compile to wasm32).
@@ -109,7 +115,8 @@ impl AppState {
             ){%- if has_machine_guards %}.with_guards(Arc::new(
                 {{ project.domain_types_crate }}::machines::DefaultMachineGuards,
             )){%- endif %}),
-            client_source,
+{% if has_webhooks or has_events %}            fresh_client_source: client_source.clone(),
+{% endif %}            client_source,
             db_params,
             #[cfg(not(target_arch = "wasm32"))]
             db: db.clone(),
@@ -124,7 +131,14 @@ impl AppState {
 {% endif %}
         }
     }
-{% else %}
+{% if has_webhooks or has_events %}
+    /// Route the fresh reads (the webhook and event drains) through their own
+    /// client source — on Workers, the cache-disabled Hyperdrive binding.
+    pub fn with_fresh_client_source(mut self, fresh: Arc<dyn ClientSource>) -> Self {
+        self.fresh_client_source = fresh;
+        self
+    }
+{% endif %}{% else %}
     /// Construct AppState from a connected database handle and JWT secret.
     ///
     /// SeaORM provider: placeholder only — workers topology requires the

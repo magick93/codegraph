@@ -45,6 +45,7 @@ head_sampling_rate = 0.5
 domains = ["core", "payroll"]
 hyperdrive_id = "hd-staging"
 hyperdrive_ids = { payroll = "hd-staging-payroll" }
+hyperdrive_nocache_id = "hd-staging-nocache"
 gateway_custom_domain = "staging-api.example.com"
 custom_domains = { payroll = "staging-payroll.example.com" }
 crons = false
@@ -58,6 +59,7 @@ CORS_ALLOWED_ORIGINS = "https://staging.app.example.com"
 [workers.environments.production]
 name_suffix = ""
 hyperdrive_id = "hd-prod"
+hyperdrive_nocache_ids = { core = "hd-prod-core-nocache" }
 "#;
 
 fn config(extra: &str) -> DomainConfig {
@@ -299,6 +301,53 @@ fn validation_refuses_a_missing_hyperdrive_id() {
         err.contains("no Hyperdrive id for the `core` worker"),
         "{err}"
     );
+}
+
+/// A draining worker (core has webhooks) binds its cache-disabled config
+/// beside the cached one in every environment (issue #1082); a worker with
+/// no drain binds only the cached one.
+#[test]
+fn draining_workers_bind_the_cache_disabled_config() {
+    let wrangler = render_worker(&config(ENVIRONMENTS), "core");
+    let top: Vec<&str> = wrangler["hyperdrive"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["binding"].as_str().unwrap())
+        .collect();
+    assert_eq!(top, ["HYPERDRIVE", "HYPERDRIVE_NOCACHE"]);
+    let staging = env(&wrangler, "staging").expect("[env.staging]");
+    assert_eq!(
+        staging["hyperdrive"][1]["binding"].as_str(),
+        Some("HYPERDRIVE_NOCACHE")
+    );
+    assert_eq!(
+        staging["hyperdrive"][1]["id"].as_str(),
+        Some("hd-staging-nocache")
+    );
+    let production = env(&wrangler, "production").expect("[env.production]");
+    assert_eq!(
+        production["hyperdrive"][1]["id"].as_str(),
+        Some("hd-prod-core-nocache"),
+        "the per-domain id overrides the shared one"
+    );
+
+    let payroll = render_worker(&config(ENVIRONMENTS), "payroll");
+    assert_eq!(payroll["hyperdrive"].as_array().map(Vec::len), Some(1));
+    let staging = env(&payroll, "staging").expect("[env.staging]");
+    assert_eq!(staging["hyperdrive"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn validation_refuses_a_draining_worker_without_a_cache_disabled_id() {
+    let config =
+        config("[workers.environments.staging]\ndomains = [\"core\"]\nhyperdrive_id = \"x\"\n");
+    let err = validate(&config, &domains(&config)).unwrap_err();
+    assert!(
+        err.contains("no cache-disabled Hyperdrive id for the `core` worker"),
+        "{err}"
+    );
+    assert!(err.contains("--caching-disabled"), "{err}");
 }
 
 #[test]

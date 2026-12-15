@@ -6,7 +6,7 @@ pub async fn list_endpoints(
 ) -> Result<Json<Vec<WebhookEndpointResponse>>, ApiError> {
     authorize(&api_key_info, "read")?;
     let tenant_id = api_key_info.organization_id;
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
 
     let sql = format!("{ENDPOINT_SELECT} WHERE e.tenant_id = $1 ORDER BY e.created_at DESC");
@@ -33,7 +33,7 @@ pub async fn create_endpoint(
     let hmac_secret = Uuid::new_v4().to_string();
     let headers = body.headers.unwrap_or(serde_json::json!({}));
 
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
 
     tx
@@ -81,7 +81,7 @@ pub async fn get_endpoint(
 ) -> Result<Json<WebhookEndpointResponse>, ApiError> {
     authorize(&api_key_info, "read")?;
     let tenant_id = api_key_info.organization_id;
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
     let endpoint = load_endpoint(&tx, id, tenant_id).await?;
     tx.commit().await.map_err(internal)?;
@@ -99,7 +99,7 @@ pub async fn update_endpoint(
     let tenant_id = api_key_info.organization_id;
     let now = chrono::Utc::now();
 
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
 
     let updated = tx
@@ -139,7 +139,7 @@ pub async fn delete_endpoint(
 ) -> Result<StatusCode, ApiError> {
     authorize(&api_key_info, "write")?;
     let tenant_id = api_key_info.organization_id;
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
 
     // Deliveries reference the endpoint and its subscriptions (no cascade),
@@ -178,7 +178,7 @@ pub async fn rotate_secret(
     let tenant_id = api_key_info.organization_id;
     let new_secret = Uuid::new_v4().to_string();
 
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
 
     let updated = tx
@@ -205,7 +205,7 @@ pub async fn list_subscriptions(
 ) -> Result<Json<Vec<SubscriptionResponse>>, ApiError> {
     authorize(&api_key_info, "read")?;
     let tenant_id = api_key_info.organization_id;
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
     if !endpoint_exists(&tx, endpoint_id, tenant_id).await? {
         return Err(not_found("webhook endpoint"));
@@ -255,7 +255,7 @@ pub async fn create_subscription(
     let now = chrono::Utc::now();
     let filter = body.filter.unwrap_or(serde_json::json!({}));
 
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
     // The subscription may only point at the caller's own endpoint.
     if !endpoint_exists(&tx, endpoint_id, tenant_id).await? {
@@ -306,7 +306,7 @@ pub async fn delete_subscription(
 ) -> Result<StatusCode, ApiError> {
     authorize(&api_key_info, "write")?;
     let tenant_id = api_key_info.organization_id;
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
 
     tx.execute_typed(
@@ -339,7 +339,7 @@ pub async fn list_deliveries(
 ) -> Result<Json<Vec<DeliveryResponse>>, ApiError> {
     authorize(&api_key_info, "read")?;
     let tenant_id = api_key_info.organization_id;
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
     if !endpoint_exists(&tx, endpoint_id, tenant_id).await? {
         return Err(not_found("webhook endpoint"));
@@ -391,7 +391,7 @@ pub async fn retry_delivery(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&api_key_info, "write")?;
     let tenant_id = api_key_info.organization_id;
-    let mut client = state.client_source.client().await.map_err(internal)?;
+    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
     let tx = org_tx(&mut client, tenant_id).await?;
 
     let updated = tx

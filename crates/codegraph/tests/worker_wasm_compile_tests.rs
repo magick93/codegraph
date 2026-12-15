@@ -2179,6 +2179,7 @@ parent_ref = "pay_run_id"
 # crewbase#111: a deploy environment renders `[env.staging]` sections.
 [workers.environments.staging]
 hyperdrive_id = "hd-staging"
+hyperdrive_nocache_id = "hd-staging-nocache"
 
 [workers.environments.staging.vars]
 SUPABASE_URL = "https://staging.example.com"
