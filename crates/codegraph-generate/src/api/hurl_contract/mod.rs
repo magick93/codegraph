@@ -194,6 +194,12 @@ struct EntityContractCtx {
     /// non-initial state and a PUT moving the state, each 422.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     machine_sections: Vec<ContractSection>,
+    /// One LIST leg per orderable filter of the entity's resolved filter set
+    /// (issue #1085): `filter[x][gte]=<operand>` answers 200, so a declared
+    /// range filter the handler refuses fails the contract. Empty for an
+    /// entity with no orderable filter — byte-identical contract. Never
+    /// skipped on serialization: the template iterates it.
+    range_filter_sections: Vec<ContractSection>,
     /// `true` when the contract's update values PROVABLY violate an
     /// invariant: the PUT roundtrip then pins 409 + INVARIANT_VIOLATION
     /// (the write never starts) instead of the 200 roundtrip.
@@ -576,6 +582,54 @@ fn deny_writes(contract: &mut EntityContractCtx, title: &str) {
     contract.include_deleted_sections.clear();
     contract.lifecycle_sections.clear();
     contract.machine_sections.clear();
+}
+
+/// The range-filter LIST legs (issue #1085), from THE filter resolution the
+/// handler and repository read
+/// ([`crate::filter_fields::entity_filter_fields`]). The operand is a
+/// fixed, parseable lower bound of the field's kind: the leg pins that the
+/// list endpoint SERVES the range operator (200 + a collection), never
+/// which rows match.
+async fn range_filter_sections(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+    schema: &SchemaNode,
+    list_url: &str,
+) -> Result<Vec<ContractSection>> {
+    use crate::db::cornucopia_list_filters::{filter_value_kind, is_orderable_kind};
+    let entity_cfg = config
+        .domains
+        .get(domain)
+        .and_then(|d| d.get_entity_config(&schema.rust_type_name()));
+    let fields = crate::filter_fields::entity_filter_fields(db, &schema.title, entity_cfg).await?;
+    Ok(fields
+        .iter()
+        .filter_map(|f| {
+            let kind = filter_value_kind(&f.rust_type);
+            if !is_orderable_kind(kind) {
+                return None;
+            }
+            let operand = match kind {
+                "date" => "2000-01-01",
+                "datetime" => "2000-01-01T00:00:00Z",
+                _ => "0",
+            };
+            Some(ContractSection {
+                body: format!(
+                    "# LIST — range filter `{field}` (issue #1085): the list endpoint \
+                     serves `filter[{field}][gte]`\n\
+                     GET {list_url}&filter[{field}][gte]={operand}\n\
+                     Authorization: Bearer {{{{api_key}}}}\n\
+                     \n\
+                     HTTP 200\n\
+                     [Asserts]\n\
+                     jsonpath \"$.data\" isCollection",
+                    field = f.field_name,
+                ),
+            })
+        })
+        .collect())
 }
 
 impl HurlContractGenerator {
@@ -1377,6 +1431,11 @@ async fn build_entity_contract(
         "{entity_url}?page=0&page_size=10{}",
         lifecycle.read_query.replace('?', "&")
     );
+    let range_filter_sections = if has("list") {
+        range_filter_sections(db, config, domain, schema, &list_url).await?
+    } else {
+        Vec::new()
+    };
     let include_sections = include::include_sections(
         db,
         config,
@@ -1460,6 +1519,7 @@ async fn build_entity_contract(
         read_query: lifecycle.read_query,
         lifecycle_sections: lifecycle.sections,
         machine_sections,
+        range_filter_sections,
     })
 }
 

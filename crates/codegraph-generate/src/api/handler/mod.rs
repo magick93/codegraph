@@ -7,9 +7,7 @@ use serde::Serialize;
 
 use crate::ProjectConfig;
 use crate::error::Result;
-use crate::filter_fields::{
-    FilterFieldInfo, NestedFilterFieldInfo, resolve_filter_fields, resolve_nested_filter_fields,
-};
+use crate::filter_fields::{FilterFieldInfo, NestedFilterFieldInfo, resolve_nested_filter_fields};
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use crate::type_registry::TypeRegistryHandle;
@@ -542,11 +540,12 @@ impl EntityGenerator for HandlerGenerator {
             .map(|wf| wf.generate_action_endpoints)
             .unwrap_or(false);
 
+        // Issue #1085: the design surface decides FTS and the filter set for
+        // the handler exactly as it does for the repository behind it.
+        let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
         let search = entity_cfg.map(|ec| &ec.search);
-        let has_fts = search
-            .and_then(|s| s.fts_columns.as_ref())
-            .map(|cols| !cols.is_empty())
-            .unwrap_or(false);
+        let has_fts =
+            crate::filter_fields::entity_has_fts(&design_surface, schema_title, entity_cfg);
         let has_embeddings = search
             .map(|s| !s.embedding_columns.is_empty())
             .unwrap_or(false);
@@ -554,12 +553,11 @@ impl EntityGenerator for HandlerGenerator {
             .map(|ec| ec.search.fts_rest_mode.clone())
             .unwrap_or_else(|| "query_param".to_string());
 
-        let filter_fields = resolve_filter_fields(
+        let filter_fields = crate::filter_fields::entity_filter_fields_with(
             db,
+            &design_surface,
             schema_title,
-            entity_cfg
-                .and_then(|ec| ec.filter_fields.as_ref())
-                .map(|v| v.as_slice()),
+            entity_cfg,
         )
         .await?;
 

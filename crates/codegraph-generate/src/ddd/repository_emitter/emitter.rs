@@ -7,7 +7,7 @@ use crate::api::api_model::resolve_entity_operations;
 use crate::api::include_path::{ResolvedIncludePath, resolve_include_paths_gated};
 use crate::code_writer::{CodeWriter, wln};
 use crate::error::Result;
-use crate::filter_fields::{resolve_filter_fields, resolve_nested_filter_fields};
+use crate::filter_fields::resolve_nested_filter_fields;
 use crate::type_registry::TypeRegistryHandle;
 
 use super::child::flatten_child_tables;
@@ -1084,13 +1084,8 @@ impl RepositoryImplEmitter {
         // Issue #449: a design search wins for has_fts and supplies the FTS
         // language from its default analyzer (per-field overrides warn on
         // the surface and fall back to the default analyzer).
-        let has_fts = match design_search {
-            Some(design) => !design.text.is_empty(),
-            None => search
-                .and_then(|s| s.fts_columns.as_ref())
-                .map(|cols| !cols.is_empty())
-                .unwrap_or(false),
-        };
+        let has_fts =
+            crate::filter_fields::entity_has_fts(&design_surface, schema_title, entity_cfg);
         let has_embeddings = search
             .map(|s| !s.embedding_columns.is_empty())
             .unwrap_or(false);
@@ -1101,21 +1096,14 @@ impl RepositoryImplEmitter {
                 .unwrap_or_else(|| "english".to_string()),
         };
 
-        let filter_fields = match design_search {
-            Some(design) => {
-                crate::ddd::design::design_filter_fields(db, schema_title, design).await?
-            }
-            None => {
-                resolve_filter_fields(
-                    db,
-                    schema_title,
-                    entity_cfg
-                        .and_then(|ec| ec.filter_fields.as_ref())
-                        .map(|v| v.as_slice()),
-                )
-                .await?
-            }
-        };
+        // Issue #1085: the ONE filter resolution every plane reads.
+        let filter_fields = crate::filter_fields::entity_filter_fields_with(
+            db,
+            &design_surface,
+            schema_title,
+            entity_cfg,
+        )
+        .await?;
 
         let nested_filter_fields =
             resolve_nested_filter_fields(db, schema_title, &module_name, &schema_name, config)

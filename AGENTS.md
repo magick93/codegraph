@@ -1044,6 +1044,29 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   language (search default analyzer); boosts recorded only. DTO
   create/update emission follows design ops (`dto_response` always).
   Stereotype vs `is_entity` mismatch warns (mox owns entity/VO).
+  **One filter set per entity (issue #1085)**:
+  `filter_fields::entity_filter_fields[_with]` is THE resolution — the
+  design search's `filters` when a search exists (a domains.toml
+  `filter_fields` beside it warns and is ignored), else `filter_fields`,
+  else the auto-discovery heuristic — and `filter_fields::entity_has_fts`
+  the one FTS answer. The list handler (`ALLOWED_FILTER_KEYS` /
+  `ORDERABLE_FILTER_KEYS`), the repository trait + both impls, the query
+  handler, the CLI and the nested-filter plane all read them, so a
+  declared filter is never refused 400 by a handler whose repository
+  would serve it (the pre-#1085 handler and CLI read the heuristic only).
+  A declared filter naming no stored property, or a many-valued one, is a
+  hard pre-generation error (`ValidationPass::check_search_filters`, check
+  `search_filter`; `design::search_filter_refusals`) — never a
+  warn-and-skip. The hurl entity contract gains one LIST leg per
+  orderable resolved filter (`filter[x][gte]=<operand>` → 200 +
+  collection). Gates: `ddd_pipeline_tests ::
+  declared_search_filters_reach_the_list_handler_with_range_operators`
+  (+ the handler/repository agreement sweep), the equivalence gate (now
+  including the handler), and `cargo test -p codegraph-generate --lib --
+  design_generation_tests` (the shared resolution + the refusal over a
+  hand-built graph — pherolang already rejects an unknown filter name at
+  compile, so the refusal guards stale or hand-built artifacts and array
+  filters).
 - **Sculptor semantics (pherolang #47, carried through the pin moves)**: entity designs are
   `auditable` + `optimisticLocking` by DEFAULT — the artifact bools carry
   the effective decision, `!flag` opts out, negating default-off flags is

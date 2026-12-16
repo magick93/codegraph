@@ -182,6 +182,7 @@ impl ValidationPass {
         issues.extend(r24);
         issues.extend(r25);
         issues.extend(r26);
+        issues.extend(Self::check_search_filters(db).await);
         issues.extend(Self::check_mox_ops(db, config).await);
         issues.extend(Self::check_case_executors(db, config, &options).await);
         issues.extend(Self::check_case_events(db, config, &options).await);
@@ -699,6 +700,25 @@ impl ValidationPass {
                 severity: Severity::Error,
                 entity: "(projection boundary)".to_string(),
                 check: "projection_boundary",
+                message,
+            })
+            .collect()
+    }
+
+    /// `search_filter` (Error, issue #1085): a `.ddd` search filter the list
+    /// endpoint cannot serve — naming no stored property, or a many-valued
+    /// one — refuses the run before any tree is written, instead of being
+    /// dropped so the declared filter answers 400 at runtime.
+    async fn check_search_filters(db: &dyn GraphQuerier) -> Vec<ValidationIssue> {
+        let Ok(refusals) = codegraph_generate::ddd::design::search_filter_refusals(db).await else {
+            return Vec::new();
+        };
+        refusals
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "ddd".to_string(),
+                check: "search_filter",
                 message,
             })
             .collect()

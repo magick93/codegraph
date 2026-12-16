@@ -9,7 +9,9 @@ HTTP 200
 [Asserts]
 jsonpath "$.data" exists
 jsonpath "$.meta" exists
-{% endif %}{% if has_create %}{% for parent in fk_parent_sections %}
+{% for section in range_filter_sections %}
+{{ section.body }}
+{% endfor %}{% endif %}{% if has_create %}{% for parent in fk_parent_sections %}
 {{ parent.body }}
 {% endfor %}
 # CREATE — 201, capture the id

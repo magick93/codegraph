@@ -1,9 +1,10 @@
-use codegraph_config::DomainConfig;
+use codegraph_config::{DomainConfig, EntityConfig};
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::resolve_field;
 use codegraph_type_contracts::RefClassificationKind;
 use serde::Serialize;
 
+use crate::ddd::design::DddDesignSurface;
 use crate::error::Result;
 
 /// System columns that should never be exposed as filters.
@@ -20,6 +21,76 @@ pub struct FilterFieldInfo {
     pub rust_type: String,
     /// Whether the column is nullable.
     pub is_nullable: bool,
+}
+
+/// THE filter set of an entity (issue #1085) — the one resolution the list
+/// handler, the repository trait and impls (both providers), the query
+/// handler, the CLI and the nested-filter plane all read, so the HTTP
+/// allow-list and the repository can never disagree about which filters
+/// exist.
+///
+/// A `.ddd` `search` for the entity IS its filter set
+/// ([`crate::ddd::design::design_filter_fields`]; a declared filter that
+/// cannot be served is an error, never a silent drop). Only an entity with
+/// no declaration falls back to `domains.toml` `filter_fields`, then the
+/// auto-discovery heuristic ([`resolve_filter_fields`]).
+pub async fn entity_filter_fields(
+    db: &dyn GraphQuerier,
+    schema_title: &str,
+    entity_cfg: Option<&EntityConfig>,
+) -> Result<Vec<FilterFieldInfo>> {
+    let surface = DddDesignSurface::from_graph(db).await?;
+    entity_filter_fields_with(db, &surface, schema_title, entity_cfg).await
+}
+
+/// [`entity_filter_fields`] over a design surface the caller already holds.
+pub async fn entity_filter_fields_with(
+    db: &dyn GraphQuerier,
+    surface: &DddDesignSurface,
+    schema_title: &str,
+    entity_cfg: Option<&EntityConfig>,
+) -> Result<Vec<FilterFieldInfo>> {
+    match surface.search_for(schema_title) {
+        Some(search) => {
+            if entity_cfg.is_some_and(|ec| ec.filter_fields.is_some()) {
+                crate::ddd::design::warn_once(
+                    &format!("search:filter_fields_shadowed:{schema_title}"),
+                    &format!(
+                        "domains.toml `filter_fields` of `{schema_title}` is ignored: the \
+                         `.ddd` search `{}` declares the entity's filters",
+                        search.name
+                    ),
+                );
+            }
+            crate::ddd::design::design_filter_fields(db, schema_title, search).await
+        }
+        None => {
+            resolve_filter_fields(
+                db,
+                schema_title,
+                entity_cfg.and_then(|ec| ec.filter_fields.as_deref()),
+            )
+            .await
+        }
+    }
+}
+
+/// Whether the entity serves full-text search (issue #1085): a `.ddd`
+/// `search` decides by its `text` fields, otherwise `domains.toml`
+/// `search.fts_columns`. The one answer the handler, repository, query and
+/// CLI planes share.
+#[must_use]
+pub fn entity_has_fts(
+    surface: &DddDesignSurface,
+    schema_title: &str,
+    entity_cfg: Option<&EntityConfig>,
+) -> bool {
+    match surface.search_for(schema_title) {
+        Some(design) => !design.text.is_empty(),
+        None => entity_cfg
+            .and_then(|ec| ec.search.fts_columns.as_ref())
+            .is_some_and(|cols| !cols.is_empty()),
+    }
 }
 
 /// Resolve which entity fields should be exposed as JSON:API `?filter[field]=value` params.
@@ -360,7 +431,7 @@ pub async fn resolve_nested_filter_fields(
 
             // Resolve filterable fields on the child entity.
             let child_filter_fields =
-                resolve_filter_fields(db, config_key, entity_cfg.filter_fields.as_deref()).await?;
+                entity_filter_fields(db, config_key, Some(entity_cfg)).await?;
 
             for ff in child_filter_fields {
                 nested.push(NestedFilterFieldInfo {

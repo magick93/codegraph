@@ -696,29 +696,17 @@ pub async fn design_filter_fields(
     let mut fields = Vec::new();
     let mut seen = HashSet::new();
     for key in &search.filters {
-        let Some(prop) = all_props.iter().find(|p| {
-            let fd = codegraph_core::types::resolve_field(p);
-            &p.name == key || &fd.rust_field_name == key || &fd.column_name == key
-        }) else {
-            warn_once(
-                &format!("search:filter:{}::{}", search.name, key),
-                &format!(
-                    "search `{}`: filter `{key}` does not name a property of `{schema_title}` — skipped",
-                    search.name
-                ),
-            );
-            continue;
+        let prop = match design_filter_property(&all_props, key) {
+            Ok(prop) => prop,
+            Err(reason) => {
+                return Err(crate::error::Error::Config(search_filter_refusal(
+                    search,
+                    schema_title,
+                    key,
+                    &reason,
+                )));
+            }
         };
-        if prop.is_array {
-            warn_once(
-                &format!("search:filter:{}::{}", search.name, key),
-                &format!(
-                    "search `{}`: filter `{key}` is an array property — array filters are not mapped",
-                    search.name
-                ),
-            );
-            continue;
-        }
         let fd = codegraph_core::types::resolve_field(prop);
         if seen.insert(fd.rust_field_name.clone()) {
             fields.push(crate::filter_fields::FilterFieldInfo {
@@ -730,6 +718,61 @@ pub async fn design_filter_fields(
         }
     }
     Ok(fields)
+}
+
+/// The property a declared search filter names, or why it cannot be served
+/// (issue #1085). ONE predicate for the resolver and the pre-generation
+/// refusal walk, so a filter the walk admits always resolves.
+fn design_filter_property<'a>(
+    props: &'a [codegraph_core::types::PropertyNode],
+    key: &str,
+) -> std::result::Result<&'a codegraph_core::types::PropertyNode, String> {
+    let prop = props
+        .iter()
+        .find(|p| {
+            let fd = codegraph_core::types::resolve_field(p);
+            p.name == key || fd.rust_field_name == key || fd.column_name == key
+        })
+        .ok_or_else(|| "names no stored property".to_string())?;
+    if prop.is_array || prop.rust_field_type().starts_with("Vec<") {
+        return Err("is a many-valued property, which a list filter cannot match".to_string());
+    }
+    Ok(prop)
+}
+
+fn search_filter_refusal(
+    search: &DddSearchNode,
+    schema_title: &str,
+    key: &str,
+    reason: &str,
+) -> String {
+    format!(
+        "search `{}`: filter `{key}` of `{schema_title}` {reason}; the list endpoint \
+         cannot serve it (remove it from the search's `filters`)",
+        search.name
+    )
+}
+
+/// Every declared `.ddd` search filter the list endpoint cannot serve
+/// (issue #1085): a key naming no stored property of the searched entity,
+/// or a many-valued one. Run pre-generation by the validation pass so the
+/// run fails before any tree is written — a declared filter never goes
+/// missing at runtime.
+pub async fn search_filter_refusals(db: &dyn GraphQuerier) -> Result<Vec<String>> {
+    let surface = DddDesignSurface::from_graph(db).await?;
+    let mut titles: Vec<&String> = surface.searches.keys().collect();
+    titles.sort();
+    let mut refusals = Vec::new();
+    for title in titles {
+        let search = &surface.searches[title];
+        let props = db.get_properties(title).await?;
+        for key in &search.filters {
+            if let Err(reason) = design_filter_property(&props, key) {
+                refusals.push(search_filter_refusal(search, title, key, &reason));
+            }
+        }
+    }
+    Ok(refusals)
 }
 
 /// The projection return slot of a finder (issue #768): the boundary's

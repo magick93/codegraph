@@ -6,9 +6,7 @@ use codegraph_core::traits::GraphQuerier;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::filter_fields::{
-    FilterFieldInfo, NestedFilterFieldInfo, resolve_filter_fields, resolve_nested_filter_fields,
-};
+use crate::filter_fields::{FilterFieldInfo, NestedFilterFieldInfo, resolve_nested_filter_fields};
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
@@ -100,10 +98,9 @@ impl EntityGenerator for CliCommandGenerator {
             .and_then(|wf| wf.approval_status_field.as_ref())
             .is_some();
 
-        let has_fts = entity_cfg
-            .and_then(|ec| ec.search.fts_columns.as_ref())
-            .map(|cols| !cols.is_empty())
-            .unwrap_or(false);
+        let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
+        let has_fts =
+            crate::filter_fields::entity_has_fts(&design_surface, schema_title, entity_cfg);
 
         // Get properties for field-level CLI args
         let properties = db.get_properties(schema_title).await?;
@@ -118,12 +115,11 @@ impl EntityGenerator for CliCommandGenerator {
             })
             .collect();
 
-        let filter_fields = resolve_filter_fields(
+        let filter_fields = crate::filter_fields::entity_filter_fields_with(
             db,
+            &design_surface,
             schema_title,
-            entity_cfg
-                .and_then(|ec| ec.filter_fields.as_ref())
-                .map(|v| v.as_slice()),
+            entity_cfg,
         )
         .await?;
 

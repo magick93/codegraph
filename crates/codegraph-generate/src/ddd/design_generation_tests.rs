@@ -1335,3 +1335,52 @@ async fn no_designs_keeps_schema_derived_output() {
         .expect("command generates");
     assert!(!command_files.is_empty());
 }
+
+// ── issue #1085: one filter set, refusals instead of drops ─────────────
+
+#[tokio::test]
+async fn declared_filters_are_the_entity_filter_set_for_every_plane() {
+    let db = db_with_model(Some(search_model())).await;
+    // The shared resolution: the search's `status`, nothing heuristic.
+    let fields = crate::filter_fields::entity_filter_fields(&db, "BookType", None)
+        .await
+        .unwrap();
+    let names: Vec<&str> = fields.iter().map(|f| f.field_name.as_str()).collect();
+    assert_eq!(names, ["status"]);
+    // A domains.toml `filter_fields` beside a declaration does not widen it.
+    let cfg: codegraph_config::EntityConfig =
+        toml::from_str("filter_fields = [\"title\"]").expect("entity config parses");
+    let fields = crate::filter_fields::entity_filter_fields(&db, "BookType", Some(&cfg))
+        .await
+        .unwrap();
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].field_name, "status");
+    assert!(
+        crate::ddd::design::search_filter_refusals(&db)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_declared_filter_naming_no_property_is_refused_not_dropped() {
+    // A stale/hand-built artifact: upstream rejects the unknown name at
+    // compile time, the graph mirror can still carry it.
+    let mut model = search_model();
+    model.searches[0].filters.push("birthday".to_string());
+    let db = db_with_model(Some(model)).await;
+    let refusals = crate::ddd::design::search_filter_refusals(&db)
+        .await
+        .unwrap();
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(
+        refusals[0].contains("search `BookSearch`: filter `birthday` of `BookType`"),
+        "{}",
+        refusals[0]
+    );
+    let err = crate::filter_fields::entity_filter_fields(&db, "BookType", None)
+        .await
+        .expect_err("the resolver refuses rather than drops");
+    assert!(err.to_string().contains("filter `birthday`"), "{err}");
+}

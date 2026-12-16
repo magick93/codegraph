@@ -228,6 +228,85 @@ async fn library_design_drives_the_generated_repository_dto_and_search_surface()
     assert!(person_trait.contains("async fn find_by_name("));
 }
 
+// ── issue #1085: declared search filters reach the handler ───────────────
+
+/// The string literals of one `const NAME: &[&str] = &[...];` in a handler.
+fn const_keys(src: &str, name: &str) -> Vec<String> {
+    let start = src
+        .find(&format!("const {name}: &[&str] = &["))
+        .unwrap_or_else(|| panic!("{name} missing: {src}"));
+    let rest = &src[start..];
+    let body = &rest[rest.find("= &[").unwrap() + 4..rest.find("];").unwrap()];
+    body.split(',')
+        .map(|k| k.trim().trim_matches('"').to_string())
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
+#[tokio::test]
+async fn declared_search_filters_reach_the_list_handler_with_range_operators() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("domains.toml"), LIBRARY_DOMAINS_TOML).unwrap();
+    let output = root.path().join("generated");
+    run_pipeline(
+        &root.path().join("domains.toml"),
+        &output,
+        &fixture("library.mox"),
+        &[fixture("library.ddd")],
+    )
+    .await;
+    let files = collect_files(&output);
+
+    // MemberDirectory declares `filters { joinedOn }` (a date): the handler
+    // allows it AND admits range operators on it, and the heuristic adds
+    // nothing beside it.
+    let person = read_out(&files, "src/api/library/person_handler.rs");
+    assert_eq!(const_keys(&person, "ALLOWED_FILTER_KEYS"), ["joined_on"]);
+    assert_eq!(const_keys(&person, "ORDERABLE_FILTER_KEYS"), ["joined_on"]);
+
+    // MediaSearch declares `filters { genre }` (a codelist): allowed,
+    // equality only.
+    let movie = read_out(&files, "src/api/library/movie_handler.rs");
+    assert_eq!(const_keys(&movie, "ALLOWED_FILTER_KEYS"), ["genre"]);
+    assert!(const_keys(&movie, "ORDERABLE_FILTER_KEYS").is_empty());
+
+    // The hurl contract pins the range operator end to end.
+    let person_hurl = read_out(&files, "hurl/20_library_person.hurl");
+    assert!(
+        person_hurl.contains(
+            "&filter[joined_on][gte]=2000-01-01\nAuthorization: Bearer {{api_key}}\n\nHTTP 200"
+        ),
+        "the declared date filter's range leg: {person_hurl}"
+    );
+
+    // Agreement: every direct key the handler allows is one the repository
+    // reads from the filter map, for every entity with a list handler.
+    for (rel, handler) in files
+        .iter()
+        .filter(|(k, _)| k.starts_with("src/api/library/") && k.ends_with("_handler.rs"))
+    {
+        if !handler.contains("const ALLOWED_FILTER_KEYS") {
+            continue;
+        }
+        let module = rel
+            .trim_start_matches("src/api/library/")
+            .trim_end_matches("_handler.rs");
+        let repo = read_out(
+            &files,
+            &format!("src/domain/library/{module}/repository_impl.rs"),
+        );
+        for key in const_keys(handler, "ALLOWED_FILTER_KEYS")
+            .iter()
+            .filter(|k| !k.contains('.'))
+        {
+            assert!(
+                repo.contains(&format!("\"{key}\"")),
+                "{rel} allows `{key}` but {module}'s repository never reads it"
+            );
+        }
+    }
+}
+
 // ── determinism ─────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -316,6 +395,8 @@ async fn design_driven_generation_is_byte_identical_to_config_driven_generation(
         "src/domain/equivalence/widget/dto_update.rs",
         "src/domain/equivalence/widget/dto_response.rs",
         "src/domain/equivalence/widget/query.rs",
+        // Issue #1085: the handler reads the same filter/FTS resolution.
+        "src/api/equivalence/widget_handler.rs",
     ];
     for rel in must_match {
         let a = read_out(&files_a, rel);

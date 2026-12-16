@@ -11,7 +11,7 @@ use crate::api::api_model::resolve_entity_operations;
 use crate::api::include_path::resolve_include_paths_for_entity;
 use crate::ddd::design::{DddDesignSurface, DesignFinder};
 use crate::error::Result;
-use crate::filter_fields::{FilterFieldInfo, resolve_filter_fields};
+use crate::filter_fields::FilterFieldInfo;
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use crate::type_registry::TypeRegistryHandle;
@@ -149,35 +149,22 @@ impl EntityGenerator for RepositoryTraitGenerator {
         if let Some(design_ops) = design_surface.operations_for(schema_title) {
             operations = design_ops;
         }
-        let design_search = design_surface.search_for(schema_title);
 
         let search = entity_cfg.map(|ec| &ec.search);
-        let has_fts = match design_search {
-            Some(design) => !design.text.is_empty(),
-            None => search
-                .and_then(|s| s.fts_columns.as_ref())
-                .map(|cols| !cols.is_empty())
-                .unwrap_or(false),
-        };
+        let has_fts =
+            crate::filter_fields::entity_has_fts(&design_surface, schema_title, entity_cfg);
         let has_embeddings = search
             .map(|s| !s.embedding_columns.is_empty())
             .unwrap_or(false);
 
-        let filter_fields = match design_search {
-            Some(design) => {
-                crate::ddd::design::design_filter_fields(db, schema_title, design).await?
-            }
-            None => {
-                resolve_filter_fields(
-                    db,
-                    schema_title,
-                    entity_cfg
-                        .and_then(|ec| ec.filter_fields.as_ref())
-                        .map(|v| v.as_slice()),
-                )
-                .await?
-            }
-        };
+        // Issue #1085: the ONE filter resolution every plane reads.
+        let filter_fields = crate::filter_fields::entity_filter_fields_with(
+            db,
+            &design_surface,
+            schema_title,
+            entity_cfg,
+        )
+        .await?;
 
         // Resolve parent_ref for child entities (graph-detected or manual config)
         let parent_ref = crate::resolve_parent_fk_column_same_domain(
