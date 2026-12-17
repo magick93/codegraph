@@ -134,7 +134,7 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
     );
     assert!(
         query
-            .contains("let result = self.repo.fetch_customer_for_work_order(&tx, source_id).await"),
+            .contains("self.repo.fetch_customer_for_work_order(tx.conn(), source_id).await"),
         "the wrapper must call the adapter on its transaction:\n{query}"
     );
 
@@ -265,7 +265,7 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
     );
     assert!(
         customer_query
-            .contains("let result = self.repo.fetch_work_order_for_customer(&tx, source_id).await"),
+            .contains("self.repo.fetch_work_order_for_customer(tx.conn(), source_id).await"),
         "the array wrapper must call the adapter on its transaction:\n{customer_query}"
     );
 
@@ -545,7 +545,7 @@ async fn cornucopia_unsupported_shapes_fail_closed_per_path() {
     // …and the implemented hop on the same handler still hydrates.
     assert!(
         invoice_handler.contains(
-            "let leaf_resp = state.shop_invoice_queries.fetch_customer_org_for_invoice(id,"
+            "let leaf_resp = state.shop_invoice_queries.fetch_customer_org_for_invoice_in(&unit, id)"
         ),
         "the implemented hop still hydrates beside the refusal:\n{invoice_handler}"
     );

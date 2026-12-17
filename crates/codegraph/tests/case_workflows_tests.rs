@@ -400,7 +400,7 @@ fn a_workflows_hosting_emits_the_cases_worker_under_the_preview() {
     );
     assert!(commands[0].contains("'created', true"), "{}", commands[0]);
     assert!(
-        commands[0].contains("GenericClient::execute(\n            &tx,"),
+        commands[0].contains("GenericClient::execute(\n            tx,"),
         "the enqueue rides the command transaction: {}",
         commands[0]
     );

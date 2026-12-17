@@ -100,7 +100,11 @@ fn thread_fn(item: &str) -> String {
     if calls == 0 && !rewritten.contains("unit.conn()") {
         return item.to_string();
     }
-    let writes = rewritten.contains("_commands.") || rewritten.contains("_commands\n");
+    // A handler that writes, or queues work for after the commit (a case
+    // domain-event signal), commits; a pure read releases.
+    let writes = rewritten.contains("_commands.")
+        || rewritten.contains("_commands\n")
+        || rewritten.contains("unit.after_commit(");
     let mut out = String::with_capacity(item.len() + 1024);
     out.push_str(head);
     out.push_str(
@@ -281,7 +285,7 @@ pub async fn get_by_id(
         let out = thread_unit(READ);
         assert!(out.contains("let unit = unit_db.begin(crate::uow::Session::new(api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone(), correlation_id))"), "{out}");
         assert!(out.contains(".find_by_id_in(&unit, id, false).await"), "{out}");
-        assert!(!out.contains("api_key_info.role.clone()"), "{out}");
+        assert!(!out.contains("find_by_id(id, false, api_key_info"), "{out}");
         assert!(out.contains("let unit_result: Result<Json<serde_json::Value>, AppError> = async {"), "{out}");
         assert!(out.contains("    unit.release();\n    Ok(value)\n}\n"), "{out}");
         assert!(!out.contains("unit.commit()"), "{out}");

@@ -329,7 +329,7 @@ async fn decision_chains_and_multi_input_read_models_generate() {
         "let evaluated = crate::domain::pay::decisions::apply(",
         "crate::domain::pay::decisions::export(&mut decision_context, &evaluated, \
          &[(\"awe\", \"amount\", \"amount\")], true);",
-        "\"band_service\",\n            &[(\"amount\", \"amount\")],",
+        "\"band_service\",\n                &[(\"amount\", \"amount\")],",
     ] {
         assert!(grade.contains(needle), "`grade` lacks `{needle}`:\n{grade}");
     }
@@ -345,21 +345,21 @@ async fn decision_chains_and_multi_input_read_models_generate() {
     // call and `overtime` of the second — one statement.
     let extras = exec_fn(&handler, "extras");
     assert_eq!(
-        extras.matches("state.pay_timesheet_queries.facts(").count(),
+        extras.matches("state.pay_timesheet_queries.facts_in(").count(),
         1,
         "the read model runs once per evaluation:\n{extras}"
     );
     for needle in [
         "context.insert(\"overtime\".to_string(), serde_json::to_value(row.as_ref().map(|row| row.overtime.clone())).unwrap_or_default());",
         "context.insert(\"allowance\".to_string(), serde_json::to_value(row.as_ref().map(|row| row.allowance.clone())).unwrap_or_default());",
-        "\"flag_service\",\n            &[(\"overtime\", \"overtime\")],",
+        "\"flag_service\",\n                &[(\"overtime\", \"overtime\")],",
     ] {
         assert!(
             extras.contains(needle),
             "`extras` lacks `{needle}`:\n{extras}"
         );
     }
-    let read = extras.find(".facts(").unwrap();
+    let read = extras.find(".facts_in(").unwrap();
     let first = extras.find("\"extra_service\"").unwrap();
     assert!(read < first, "the read precedes the first call:\n{extras}");
 }

@@ -327,7 +327,7 @@ async fn create_handler_evaluates_the_created_record_compensates_and_conflicts_4
         out.contains("design invariant violated on create — compensating"),
         "{out}"
     );
-    assert!(out.contains("payroll_pay_run_commands.delete(id"), "{out}");
+    assert!(out.contains("payroll_pay_run_commands.delete_in(&unit, id"), "{out}");
     // The 409 detail: INVARIANT_VIOLATION + class + invariantIndex.
     assert!(out.contains("code: \"INVARIANT_VIOLATION\""), "{out}");
     assert!(
@@ -360,7 +360,7 @@ async fn root_save_validates_member_invariants_with_the_aggregate_root_detail() 
     // Member rows load through the scoped fetch the repository exposes.
     assert!(
         out.contains(
-            "payroll_pay_run_line_queries.list_filtered(0, 1000, &member_filters_pay_run_line"
+            "payroll_pay_run_line_queries.list_filtered_in(&unit, 0, 1000, &member_filters_pay_run_line"
         ),
         "the root save loads member rows:\n{out}"
     );
@@ -412,7 +412,7 @@ async fn update_handler_builds_the_candidate_before_the_write() {
         .find("let candidate: PayRunResponse")
         .expect("candidate");
     let write_pos = out
-        .find("commands.update(id, body")
+        .find("commands.update_in(&unit, id, body")
         .expect("update command");
     assert!(
         candidate_pos < write_pos,
@@ -421,7 +421,7 @@ async fn update_handler_builds_the_candidate_before_the_write() {
     // The root update arm carries its own load-or-404 (no eligibility
     // guards bound `existing` first).
     assert!(
-        out.contains("let existing = state.payroll_pay_run_queries.find_by_id(id, "),
+        out.contains("let existing = state.payroll_pay_run_queries.find_by_id_in(&unit, id"),
         "{out}"
     );
 }
@@ -468,7 +468,7 @@ async fn child_update_claims_the_ownership_prefix_for_the_candidate() {
     // binding (no eligibility guards claimed it first).
     assert!(
         out.contains(
-            "let existing = state.payroll_pay_run_line_queries.find_by_id_scoped(id, parent_id"
+            "let existing = state.payroll_pay_run_line_queries.find_by_id_scoped_in(&unit, id, parent_id"
         ),
         "{out}"
     );
