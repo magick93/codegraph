@@ -482,6 +482,10 @@ pub struct ExecutionRenderFacts {
     /// collection projection read's `list_filtered` call keeps the arity the
     /// query plane emitted.
     pub ux_sort_fields: bool,
+    /// `true` when independent reads may go out together (issue #1086): the
+    /// cornucopia plane with `db_pipelining` on. A decision op's read models
+    /// then load in one round trip.
+    pub pipelined_reads: bool,
 }
 
 /// How an API-key session fares at a route's actor-policy gate (issue

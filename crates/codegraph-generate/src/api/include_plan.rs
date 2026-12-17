@@ -661,12 +661,7 @@ fn push_cornucopia_unsupported_guard(
 
 fn render_get_sea_orm(paths: &[ResolvedIncludePath], ctx: &IncludePlanCtx<'_>) -> String {
     let mut out = String::new();
-    out.push_str("    use sea_orm::TransactionTrait;\n");
-    out.push_str("    let tx = state.db.begin().await\n");
-    out.push_str(
-        "        .map_err(|e| AppError::internal(format!(\"Failed to begin transaction: {e}\"))\n",
-    );
-    out.push_str("            .with_correlation_id(correlation_id))?;\n");
+    // The fetches run on the request's unit of work (issue #1086).
     out.push_str(&format!(
         "    let repo = crate::domain::{}::{}::repository_impl::{}RepositoryImpl;\n",
         ctx.domain, ctx.module_name, ctx.entity_name
@@ -681,14 +676,14 @@ fn render_get_sea_orm(paths: &[ResolvedIncludePath], ctx: &IncludePlanCtx<'_>) -
         if ipath.segments.len() == 1 {
             if first.is_array {
                 out.push_str(&format!(
-                    "                included.{} = Some(repo.{}(&tx, id).await\n",
+                    "                included.{} = Some(repo.{}(unit.conn(), id).await\n",
                     first.module_name, ipath.fetch_method
                 ));
                 out.push_str(&map_err_line(20, &ipath.alias));
                 out.push_str("                        .with_correlation_id(correlation_id))?);\n");
             } else {
                 out.push_str(&format!(
-                    "                included.{} = repo.{}(&tx, id).await\n",
+                    "                included.{} = repo.{}(unit.conn(), id).await\n",
                     first.module_name, ipath.fetch_method
                 ));
                 out.push_str(&map_err_line(20, &ipath.alias));
@@ -700,7 +695,7 @@ fn render_get_sea_orm(paths: &[ResolvedIncludePath], ctx: &IncludePlanCtx<'_>) -
             let leaf = &ipath.segments[1];
             out.push_str("                // Dot-notation path: merge into combined response\n");
             out.push_str(&format!(
-                "                let leaf_resp = repo.{}(&tx, id).await\n",
+                "                let leaf_resp = repo.{}(unit.conn(), id).await\n",
                 ipath.fetch_method
             ));
             out.push_str(&map_err_line(20, &ipath.alias));
@@ -733,11 +728,7 @@ fn render_get_sea_orm(paths: &[ResolvedIncludePath], ctx: &IncludePlanCtx<'_>) -
     out.push_str("            _ => {}\n");
     out.push_str("        }\n");
     out.push_str("    }\n");
-    out.push_str("    tx.commit().await\n");
-    out.push_str(
-        "        .map_err(|e| AppError::internal(format!(\"Failed to commit transaction: {e}\"))\n",
-    );
-    out.push_str("            .with_correlation_id(correlation_id))?;");
+    out.truncate(out.trim_end_matches('\n').len());
     out
 }
 
@@ -760,12 +751,6 @@ fn render_list_block(
 fn render_list_sea_orm(paths: &[ResolvedIncludePath], ctx: &IncludePlanCtx<'_>) -> String {
     let mut out = String::new();
     out.push_str("    let included = if !include_paths.is_empty() {\n");
-    out.push_str("        use sea_orm::TransactionTrait;\n");
-    out.push_str("        let tx = state.db.begin().await\n");
-    out.push_str(
-        "            .map_err(|e| AppError::internal(format!(\"Failed to begin transaction for includes: {e}\"))\n",
-    );
-    out.push_str("                .with_correlation_id(correlation_id))?;\n");
     out.push_str(&format!(
         "        let repo = crate::domain::{}::{}::repository_impl::{}RepositoryImpl;\n",
         ctx.domain, ctx.module_name, ctx.entity_name
@@ -791,7 +776,7 @@ fn render_list_sea_orm(paths: &[ResolvedIncludePath], ctx: &IncludePlanCtx<'_>) 
                 first.module_name
             ));
             out.push_str(&format!(
-                "                serde_json::to_value(repo.{}(&tx, &ids).await\n",
+                "                serde_json::to_value(repo.{}(unit.conn(), &ids).await\n",
                 ipath.batch_fetch_method
             ));
             out.push_str(&map_err_line(20, &ipath.alias));
@@ -817,7 +802,7 @@ fn render_list_sea_orm(paths: &[ResolvedIncludePath], ctx: &IncludePlanCtx<'_>) 
                 ipath.alias
             ));
             out.push_str(&format!(
-                "            let batch = repo.{}(&tx, &ids).await\n",
+                "            let batch = repo.{}(unit.conn(), &ids).await\n",
                 ipath.batch_fetch_method
             ));
             out.push_str(&map_err_line(16, &ipath.alias));
@@ -853,11 +838,6 @@ fn render_list_sea_orm(paths: &[ResolvedIncludePath], ctx: &IncludePlanCtx<'_>) 
             out.push_str("        }\n");
         }
     }
-    out.push_str("        tx.commit().await\n");
-    out.push_str(
-        "            .map_err(|e| AppError::internal(format!(\"Failed to commit transaction: {e}\"))\n",
-    );
-    out.push_str("                .with_correlation_id(correlation_id))?;\n");
     out.push_str("        included_map\n");
     out.push_str("    } else {\n");
     out.push_str("        std::collections::HashMap::new()\n");
@@ -1046,7 +1026,7 @@ mod tests {
         assert!(plan.support.is_supported());
         assert!(
             plan.get_block
-                .contains("included.person = repo.fetch_person_for_worker(&tx, id).await"),
+                .contains("included.person = repo.fetch_person_for_worker(unit.conn(), id).await"),
             "{}",
             plan.get_block
         );
@@ -1065,24 +1045,17 @@ mod tests {
         let paths = vec![path("person", vec![segment("person", false)])];
         let plan = sea_orm_plan(&paths);
         let expected = [
-            "    use sea_orm::TransactionTrait;",
-            "    let tx = state.db.begin().await",
-            "        .map_err(|e| AppError::internal(format!(\"Failed to begin transaction: {e}\"))",
-            "            .with_correlation_id(correlation_id))?;",
             "    let repo = crate::domain::common::worker::repository_impl::WorkerRepositoryImpl;",
             "    for path in &include_paths {",
             "        match path.as_str() {",
             "            \"person\" => {",
-            "                included.person = repo.fetch_person_for_worker(&tx, id).await",
+            "                included.person = repo.fetch_person_for_worker(unit.conn(), id).await",
             "                    .map_err(|e| AppError::internal(format!(\"Failed to include person: {e}\"))",
             "                        .with_correlation_id(correlation_id))?;",
             "            }",
             "            _ => {}",
             "        }",
             "    }",
-            "    tx.commit().await",
-            "        .map_err(|e| AppError::internal(format!(\"Failed to commit transaction: {e}\"))",
-            "            .with_correlation_id(correlation_id))?;",
         ]
         .join("\n");
         assert_eq!(plan.get_block, expected);
@@ -1096,7 +1069,7 @@ mod tests {
         let plan = sea_orm_plan(&paths);
         assert!(
             plan.get_block.contains(
-                "included.deployment = Some(repo.fetch_deployment_for_worker(&tx, id).await"
+                "included.deployment = Some(repo.fetch_deployment_for_worker(unit.conn(), id).await"
             ),
             "{}",
             plan.get_block
@@ -1123,7 +1096,7 @@ mod tests {
         );
         assert!(
             plan.get_block.contains(
-                "let leaf_resp = repo.fetch_deployment_position_for_worker(&tx, id).await"
+                "let leaf_resp = repo.fetch_deployment_position_for_worker(unit.conn(), id).await"
             )
         );
         assert!(
@@ -1192,7 +1165,7 @@ mod tests {
         );
         assert!(
             plan.list_block.contains(
-                "serde_json::to_value(repo.fetch_person_batch_for_worker(&tx, &ids).await"
+                "serde_json::to_value(repo.fetch_person_batch_for_worker(unit.conn(), &ids).await"
             )
         );
         assert!(plan.list_block.contains(".unwrap_or_default(),"));
@@ -1212,24 +1185,17 @@ mod tests {
         let plan = sea_orm_plan(&paths);
         let expected = [
             "    let included = if !include_paths.is_empty() {",
-            "        use sea_orm::TransactionTrait;",
-            "        let tx = state.db.begin().await",
-            "            .map_err(|e| AppError::internal(format!(\"Failed to begin transaction for includes: {e}\"))",
-            "                .with_correlation_id(correlation_id))?;",
             "        let repo = crate::domain::common::worker::repository_impl::WorkerRepositoryImpl;",
             "        let ids: Vec<Uuid> = results.iter().map(|r| r.id).collect();",
             "        let mut included_map = std::collections::HashMap::<String, serde_json::Value>::new();",
             "        if include_paths.contains(&\"person\".to_string()) {",
             "            included_map.insert(",
             "                \"person\".to_string(),",
-            "                serde_json::to_value(repo.fetch_person_batch_for_worker(&tx, &ids).await",
+            "                serde_json::to_value(repo.fetch_person_batch_for_worker(unit.conn(), &ids).await",
             "                    .map_err(|e| AppError::internal(format!(\"Failed to include person: {e}\"))",
             "                        .with_correlation_id(correlation_id))?).unwrap_or_default(),",
             "            );",
             "        }",
-            "        tx.commit().await",
-            "            .map_err(|e| AppError::internal(format!(\"Failed to commit transaction: {e}\"))",
-            "                .with_correlation_id(correlation_id))?;",
             "        included_map",
             "    } else {",
             "        std::collections::HashMap::new()",

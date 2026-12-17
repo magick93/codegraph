@@ -103,56 +103,68 @@ pub async fn transition(
     Json(body): Json<TransitionRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers, body.correlation_id);
-    let entity = state.recruiting_candidate_queries.find_by_id(id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e| AppError::internal(format!("Failed to find Candidate: {e}")))?
-        .ok_or_else(|| AppError::not_found(format!("Candidate {id} not found")))?;
-    let entity_data = serde_json::to_value(&entity)
-        .map_err(|e| AppError::internal(format!("Serialize error: {e}")))?;
-    let ctx = codegraph_workflow::TransitionContext {
-        tenant_id: api_key_info.organization_id,
-        entity_id: id,
-        domain: "recruiting".to_string(),
-        entity_table: "candidate".to_string(),
-        target_state: body.target_state,
-        actor_id: Some(api_key_info.api_key_id),
-        correlation_id,
-        idempotency_key: body.idempotency_key,
-        comment: body.comment,
-        entity_data,
-        trigger_source: codegraph_workflow::TriggerSource::User,
-        session_user_id: Some(api_key_info.user_id),
-        session_api_key_id: Some(api_key_info.api_key_id),
-    };
-    let ws = state.workflow_service.transition(ctx).await.map_err(|e| {
-        use codegraph_workflow::WorkflowError;
-        match &e {
-            WorkflowError::InvalidTransition { .. } | WorkflowError::AlreadyTerminal => {
-                AppError::conflict(e.to_string()).with_correlation_id(correlation_id)
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = crate::uow::UowClient::open(&state).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::of(&api_key_info, correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<Json<serde_json::Value>, AppError> = async {
+        let entity = state.recruiting_candidate_queries.find_by_id_in(&unit, id, false).await
+            .map_err(|e| AppError::internal(format!("Failed to find Candidate: {e}")))?
+            .ok_or_else(|| AppError::not_found(format!("Candidate {id} not found")))?;
+        let entity_data = serde_json::to_value(&entity)
+            .map_err(|e| AppError::internal(format!("Serialize error: {e}")))?;
+        let ctx = codegraph_workflow::TransitionContext {
+            tenant_id: api_key_info.organization_id,
+            entity_id: id,
+            domain: "recruiting".to_string(),
+            entity_table: "candidate".to_string(),
+            target_state: body.target_state,
+            actor_id: Some(api_key_info.api_key_id),
+            correlation_id,
+            idempotency_key: body.idempotency_key,
+            comment: body.comment,
+            entity_data,
+            trigger_source: codegraph_workflow::TriggerSource::User,
+            session_user_id: Some(api_key_info.user_id),
+            session_api_key_id: Some(api_key_info.api_key_id),
+        };
+        let ws = state.workflow_service.transition(ctx).await.map_err(|e| {
+            use codegraph_workflow::WorkflowError;
+            match &e {
+                WorkflowError::InvalidTransition { .. } | WorkflowError::AlreadyTerminal => {
+                    AppError::conflict(e.to_string()).with_correlation_id(correlation_id)
+                }
+                WorkflowError::NotFound => AppError::not_found(e.to_string()).with_correlation_id(correlation_id),
+                // The machine names a guard the app has not implemented yet —
+                // the fail-closed 501 names the guard (issue #816).
+                WorkflowError::UnimplementedGuard(_) => AppError {
+                    status: axum::http::StatusCode::NOT_IMPLEMENTED,
+                    code: "NOT_IMPLEMENTED",
+                    message: e.to_string(),
+                    details: None,
+                    correlation_id: Some(correlation_id),
+                },
+                _ => AppError::internal(e.to_string()).with_correlation_id(correlation_id),
             }
-            WorkflowError::NotFound => AppError::not_found(e.to_string()).with_correlation_id(correlation_id),
-            // The machine names a guard the app has not implemented yet —
-            // the fail-closed 501 names the guard (issue #816).
-            WorkflowError::UnimplementedGuard(_) => AppError {
-                status: axum::http::StatusCode::NOT_IMPLEMENTED,
-                code: "NOT_IMPLEMENTED",
-                message: e.to_string(),
-                details: None,
-                correlation_id: Some(correlation_id),
-            },
-            _ => AppError::internal(e.to_string()).with_correlation_id(correlation_id),
-        }
-    })?;
-    let response = WorkflowStateResponse {
-        entity_id: ws.entity_id,
-        current_state: ws.current_state,
+        })?;
+        let response = WorkflowStateResponse {
+            entity_id: ws.entity_id,
+            current_state: ws.current_state,
 
-        is_terminal: ws.is_terminal,
-        available_transitions: ws.available_transitions,
-    };
-    Ok(Json(serde_json::json!({
-        "data": response,
-        "meta": { "correlation_id": correlation_id.to_string() }
-    })))
+            is_terminal: ws.is_terminal,
+            available_transitions: ws.available_transitions,
+        };
+        Ok(Json(serde_json::json!({
+            "data": response,
+            "meta": { "correlation_id": correlation_id.to_string() }
+        })))
+    }
+    .await;
+    let value = unit_result?;
+    unit.release();
+    Ok(value)
 }
 
 /// Delegate pending approval for Candidate.

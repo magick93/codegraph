@@ -8,7 +8,7 @@ use crate::db_client::ClientSource;
 #[cfg(not(target_arch = "wasm32"))]
 use sea_orm::DatabaseConnection;
 {% else %}
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use sea_orm::DatabaseConnection;
 {% endif %}
 use uuid::Uuid;
 
@@ -18,7 +18,6 @@ use super::super::errors::{{ domain | pascal_case }}Error;
 {%- if include_response_imports %}
 {{ include_response_imports }}{% endif %}
 
-{% set session_correlation = false %}{% include "ddd/_session_context.tera" %}
 
 #[derive(Clone)]
 pub struct {{ entity_name }}QueryHandler {
@@ -72,23 +71,20 @@ impl {{ entity_name }}QueryHandler {
 {% if uses_find_by_id %}
 
     pub async fn find_by_id(&self, id: Uuid{% if is_auditable %}, include_deleted: bool{% endif %}, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Option<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
-{% if project.persistence_provider == "cornucopia" %}
-        let mut client = self.client_source.client().await
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let tx = client.transaction().await
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let {% if project.hooks_api_crate or mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await
+        let result = self.find_by_id_in(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await?;
+        tx.release();
+        Ok(result)
+    }
+
+    /// [`Self::find_by_id`] on the request's unit of work (issue #1086).
+    pub async fn find_by_id_in(&self, tx: &crate::uow::Tx<'_>, id: Uuid{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<Option<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
+        let {% if project.hooks_api_crate or mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id(tx.conn(), id{% if is_auditable %}, include_deleted{% endif %}).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        tx.commit().await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-{% else %}
-        let tx = self.db.begin().await?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let {% if project.hooks_api_crate or mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        tx.commit().await?;
-{% endif %}
 
         {% if project.hooks_api_crate %}
 {% if project.hooks_api_crate %}
@@ -100,7 +96,7 @@ impl {{ entity_name }}QueryHandler {
                 let post_ctx = {{ project.hooks_api_crate }}::generated::types::PostCommitContext::new(
                     std::sync::Arc::new(crate::hook_adapters::HookConnSourceAdapter(
                         {% if project.persistence_provider == "cornucopia" %}self.client_source.clone(){% else %}self.db.clone(){% endif %})),
-                    query_correlation_id, organization_id, api_key_id, id, source,
+                    query_correlation_id, tx.session().organization_id, tx.session().api_key_id, id, source,
                 );
                 if let Err(e) = hooks.on_query(&post_ctx, resp).await {
                     tracing::error!(entity_id = %id, correlation_id = %query_correlation_id, "on_query hook failed: {e}");
@@ -114,7 +110,7 @@ impl {{ entity_name }}QueryHandler {
         // SELECT-time population of mox derived fields (issue #508).
         {
             let mut __mox_res = {{ project.domain_types_crate }}::{{ domain }}::mox_types::Resource::new(
-                organization_id, Uuid::new_v4(), Some(api_key_id),
+                tx.session().organization_id, Uuid::new_v4(), Some(tx.session().api_key_id),
             );
             if let Some(__resp) = result.as_ref() {
                 let __mirror = {{ project.domain_types_crate }}::{{ domain }}::mox_types::{{ entity_name }}::from_response(__resp);
@@ -134,28 +130,25 @@ impl {{ entity_name }}QueryHandler {
 
     /// Find by ID scoped to a parent entity — returns None if entity doesn't belong to parent.
     pub async fn find_by_id_scoped(&self, id: Uuid, parent_id: Uuid{% if is_auditable %}, include_deleted: bool{% endif %}, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Option<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
-{% if project.persistence_provider == "cornucopia" %}
-        let mut client = self.client_source.client().await
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let tx = client.transaction().await
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id_scoped(&tx, id, parent_id{% if is_auditable %}, include_deleted{% endif %}).await
+        let result = self.find_by_id_scoped_in(&tx, id, parent_id{% if is_auditable %}, include_deleted{% endif %}).await?;
+        tx.release();
+        Ok(result)
+    }
+
+    /// [`Self::find_by_id_scoped`] on the request's unit of work (issue #1086).
+    pub async fn find_by_id_scoped_in(&self, tx: &crate::uow::Tx<'_>, id: Uuid, parent_id: Uuid{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<Option<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
+        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id_scoped(tx.conn(), id, parent_id{% if is_auditable %}, include_deleted{% endif %}).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        tx.commit().await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-{% else %}
-        let tx = self.db.begin().await?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id_scoped(&tx, id, parent_id{% if is_auditable %}, include_deleted{% endif %}).await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        tx.commit().await?;
-{% endif %}
 {% if mox_derived_names | default(value=[]) | length > 0 %}
         // SELECT-time population of mox derived fields (issue #508).
         {
             let mut __mox_res = {{ project.domain_types_crate }}::{{ domain }}::mox_types::Resource::new(
-                organization_id, Uuid::new_v4(), Some(api_key_id),
+                tx.session().organization_id, Uuid::new_v4(), Some(tx.session().api_key_id),
             );
             if let Some(__resp) = result.as_ref() {
                 let __mirror = {{ project.domain_types_crate }}::{{ domain }}::mox_types::{{ entity_name }}::from_response(__resp);
@@ -178,31 +171,33 @@ impl {{ entity_name }}QueryHandler {
         self.list_filtered_sparse(page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, None, api_key_id, organization_id, user_id, role).await
     }
 
+    /// [`Self::list_filtered`] on the request's unit of work (issue #1086).
+    pub async fn list_filtered_in(&self, tx: &crate::uow::Tx<'_>, page: u64, page_size: u64, filters: &std::collections::HashMap<String, String>{% if is_auditable %}, include_deleted: bool{% endif %}{% if ux_sort %}, sort: Option<(String, bool)>{% endif %}) -> Result<(Vec<{{ entity_name }}Response>, u64), {{ domain | pascal_case }}Error> {
+        self.list_filtered_sparse_in(tx, page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, None).await
+    }
+
     /// [`Self::list_filtered`] that hydrates only the child collections in
     /// `children` (`None` = all): a sparse-fieldset list (issue #1002).
     pub async fn list_filtered_sparse(&self, page: u64, page_size: u64, filters: &std::collections::HashMap<String, String>{% if is_auditable %}, include_deleted: bool{% endif %}{% if ux_sort %}, sort: Option<(String, bool)>{% endif %}, children: Option<&std::collections::HashSet<String>>, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(Vec<{{ entity_name }}Response>, u64), {{ domain | pascal_case }}Error> {
-{% if project.persistence_provider == "cornucopia" %}
-        let mut client = self.client_source.client().await
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let tx = client.transaction().await
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.list(&tx, page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, children).await
+        let result = self.list_filtered_sparse_in(&tx, page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, children).await?;
+        tx.release();
+        Ok(result)
+    }
+
+    /// [`Self::list_filtered_sparse`] on the request's unit of work (issue #1086).
+    pub async fn list_filtered_sparse_in(&self, tx: &crate::uow::Tx<'_>, page: u64, page_size: u64, filters: &std::collections::HashMap<String, String>{% if is_auditable %}, include_deleted: bool{% endif %}{% if ux_sort %}, sort: Option<(String, bool)>{% endif %}, children: Option<&std::collections::HashSet<String>>) -> Result<(Vec<{{ entity_name }}Response>, u64), {{ domain | pascal_case }}Error> {
+        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.list(tx.conn(), page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, children).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        tx.commit().await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-{% else %}
-        let tx = self.db.begin().await?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.list(&tx, page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, children).await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        tx.commit().await?;
-{% endif %}
 {% if mox_derived_names | default(value=[]) | length > 0 %}
         // SELECT-time population of mox derived fields (issue #508).
         {
             let mut __mox_res = {{ project.domain_types_crate }}::{{ domain }}::mox_types::Resource::new(
-                organization_id, Uuid::new_v4(), Some(api_key_id),
+                tx.session().organization_id, Uuid::new_v4(), Some(tx.session().api_key_id),
             );
             for __resp in result.0.iter() {
                 let __mirror = {{ project.domain_types_crate }}::{{ domain }}::mox_types::{{ entity_name }}::from_response(__resp);
@@ -223,39 +218,28 @@ impl {{ entity_name }}QueryHandler {
     /// Full-text search with ranking. Uses `websearch_to_tsquery` for natural query syntax
     /// (supports quoted phrases, OR, and -exclude). Hydrates full responses via `find_by_id`.
     pub async fn search(&self, query: &str, page: u64, page_size: u64{% if is_auditable %}, include_deleted: bool{% endif %}, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(Vec<{{ entity_name }}Response>, u64), {{ domain | pascal_case }}Error> {
-{% if project.persistence_provider == "cornucopia" %}
-        let mut client = self.client_source.client().await
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let tx = client.transaction().await
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let (ids, total) = self.repo.search_ids(&tx, query, page, page_size{% if is_auditable %}, include_deleted{% endif %}).await
+        let result = self.search_in(&tx, query, page, page_size{% if is_auditable %}, include_deleted{% endif %}).await?;
+        tx.release();
+        Ok(result)
+    }
+
+    /// [`Self::search`] on the request's unit of work (issue #1086).
+    pub async fn search_in(&self, tx: &crate::uow::Tx<'_>, query: &str, page: u64, page_size: u64{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<(Vec<{{ entity_name }}Response>, u64), {{ domain | pascal_case }}Error> {
+        let (ids, total) = self.repo.search_ids(tx.conn(), query, page, page_size{% if is_auditable %}, include_deleted{% endif %}).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(resp) = self.repo.find_by_id(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await
+            if let Some(resp) = self.repo.find_by_id(tx.conn(), id{% if is_auditable %}, include_deleted{% endif %}).await
                 .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?
             {
                 results.push(resp);
             }
         }
-        tx.commit().await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-{% else %}
-        let tx = self.db.begin().await?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let (ids, total) = self.repo.search_ids(&tx, query, page, page_size{% if is_auditable %}, include_deleted{% endif %}).await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let mut results = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(resp) = self.repo.find_by_id(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await
-                .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?
-            {
-                results.push(resp);
-            }
-        }
-        tx.commit().await?;
-{% endif %}
         Ok((results, total))
     }
 {% endif %}
@@ -264,39 +248,28 @@ impl {{ entity_name }}QueryHandler {
     /// Semantic similarity search. Accepts a pre-computed embedding vector and returns
     /// the closest matches by cosine distance. Hydrates full responses via `find_by_id`.
     pub async fn semantic_search(&self, embedding: &[f32], limit: u64{% if is_auditable %}, include_deleted: bool{% endif %}, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Vec<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
-{% if project.persistence_provider == "cornucopia" %}
-        let mut client = self.client_source.client().await
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let tx = client.transaction().await
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let ids = self.repo.semantic_search_ids(&tx, embedding, limit{% if is_auditable %}, include_deleted{% endif %}).await
+        let result = self.semantic_search_in(&tx, embedding, limit{% if is_auditable %}, include_deleted{% endif %}).await?;
+        tx.release();
+        Ok(result)
+    }
+
+    /// [`Self::semantic_search`] on the request's unit of work (issue #1086).
+    pub async fn semantic_search_in(&self, tx: &crate::uow::Tx<'_>, embedding: &[f32], limit: u64{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<Vec<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
+        let ids = self.repo.semantic_search_ids(tx.conn(), embedding, limit{% if is_auditable %}, include_deleted{% endif %}).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(resp) = self.repo.find_by_id(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await
+            if let Some(resp) = self.repo.find_by_id(tx.conn(), id{% if is_auditable %}, include_deleted{% endif %}).await
                 .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?
             {
                 results.push(resp);
             }
         }
-        tx.commit().await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-{% else %}
-        let tx = self.db.begin().await?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let ids = self.repo.semantic_search_ids(&tx, embedding, limit{% if is_auditable %}, include_deleted{% endif %}).await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let mut results = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(resp) = self.repo.find_by_id(&tx, id{% if is_auditable %}, include_deleted{% endif %}).await
-                .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?
-            {
-                results.push(resp);
-            }
-        }
-        tx.commit().await?;
-{% endif %}
         Ok(results)
     }
 {% endif %}
@@ -307,23 +280,20 @@ impl {{ entity_name }}QueryHandler {
     /// repository runs it as a raw statement — both through one tx with the
     /// RLS session vars applied.
     pub async fn find_tree(&self, id: Uuid, max_depth: Option<i32>, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Vec<{% if tree_include %}serde_json::Value{% else %}{{ entity_name }}Response{% endif %}>, {{ domain | pascal_case }}Error> {
-{% if project.persistence_provider == "cornucopia" %}
-        let mut client = self.client_source.client().await
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let tx = client.transaction().await
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let rows = self.repo.find_tree(&tx, id, max_depth).await
+        let result = self.find_tree_in(&tx, id, max_depth).await?;
+        tx.release();
+        Ok(result)
+    }
+
+    /// [`Self::find_tree`] on the request's unit of work (issue #1086).
+    pub async fn find_tree_in(&self, tx: &crate::uow::Tx<'_>, id: Uuid, max_depth: Option<i32>) -> Result<Vec<{% if tree_include %}serde_json::Value{% else %}{{ entity_name }}Response{% endif %}>, {{ domain | pascal_case }}Error> {
+        let rows = self.repo.find_tree(tx.conn(), id, max_depth).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        tx.commit().await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-{% else %}
-        let tx = self.db.begin().await?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let rows = self.repo.find_tree(&tx, id, max_depth).await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        tx.commit().await?;
-{% endif %}
         Ok(rows)
     }
 {% endif %}

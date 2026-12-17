@@ -140,6 +140,19 @@ impl fmt::Debug for DbClient {
 }
 
 impl DbClient {
+    /// Run one simple-protocol statement (`BEGIN`, `COMMIT`, `ROLLBACK`)
+    /// that takes no parameters and returns no rows. The request unit of
+    /// work (`crate::uow`, issue #1086) drives its transaction with it, so it
+    /// can pipeline `BEGIN` with the session bundle.
+    pub async fn simple(&self, sql: &str) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Deadpool(client) => client.batch_execute(sql).await,
+            #[cfg(target_arch = "wasm32")]
+            Self::Direct(client, trace) => trace.check("simple", Some(sql), client.batch_execute(sql).await),
+        }
+    }
+
     /// Begin a transaction on this client.
     pub async fn transaction(&mut self) -> Result<DbTx<'_>, Error> {
         match self {
@@ -160,6 +173,10 @@ pub enum DbTx<'a> {
     Deadpool(deadpool_postgres::Transaction<'a>),
     #[cfg(target_arch = "wasm32")]
     Direct(tokio_postgres::Transaction<'a>, WireTrace),
+    /// The transaction of a request unit of work (issue #1086): `BEGIN` ran
+    /// on the borrowed client as a plain statement, so statements go to the
+    /// client itself. `crate::uow::Tx` owns its COMMIT/ROLLBACK.
+    Unit(&'a DbClient),
 }
 
 impl fmt::Debug for DbTx<'_> {
@@ -176,6 +193,7 @@ impl DbTx<'_> {
             Self::Deadpool(tx) => tx.commit().await,
             #[cfg(target_arch = "wasm32")]
             Self::Direct(tx, trace) => trace.check("COMMIT", None, tx.commit().await),
+            Self::Unit(client) => client.simple("COMMIT").await,
         }
     }
 
@@ -186,6 +204,7 @@ impl DbTx<'_> {
             Self::Deadpool(tx) => tx.rollback().await,
             #[cfg(target_arch = "wasm32")]
             Self::Direct(tx, trace) => trace.check("ROLLBACK", None, tx.rollback().await),
+            Self::Unit(client) => client.simple("ROLLBACK").await,
         }
     }
 }
@@ -224,7 +243,7 @@ pub trait TypedClient: Send + Sync {
 /// `TypedClient` for a client enum whose variants hold a tokio-postgres
 /// client or transaction (deadpool's derefs to one).
 macro_rules! typed_client {
-    ($target:ty) => {
+    ($target:ty $(, $unit:ident)?) => {
         impl TypedClient for $target {
             fn query_typed(
                 &self,
@@ -237,6 +256,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.query_typed(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("query_typed", Some(sql), c.query_typed(sql, params).await),
+                        $(Self::$unit(c) => c.query_typed(sql, params).await,)?
                     }
                 }
             }
@@ -252,6 +272,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.query_typed_one(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("query_typed_one", Some(sql), c.query_typed_one(sql, params).await),
+                        $(Self::$unit(c) => c.query_typed_one(sql, params).await,)?
                     }
                 }
             }
@@ -267,6 +288,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.query_typed_opt(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("query_typed_opt", Some(sql), c.query_typed_opt(sql, params).await),
+                        $(Self::$unit(c) => c.query_typed_opt(sql, params).await,)?
                     }
                 }
             }
@@ -282,6 +304,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.execute_typed(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("execute_typed", Some(sql), c.execute_typed(sql, params).await),
+                        $(Self::$unit(c) => c.execute_typed(sql, params).await,)?
                     }
                 }
             }
@@ -290,7 +313,7 @@ macro_rules! typed_client {
 }
 
 typed_client!(DbClient);
-typed_client!(DbTx<'_>);
+typed_client!(DbTx<'_>, Unit);
 
 /// Source of per-call database clients.
 ///

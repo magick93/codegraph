@@ -4,45 +4,13 @@
 use std::sync::Arc;
 
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use sea_orm::DatabaseConnection;
 
 use uuid::Uuid;
 
 use super::dto_response::CandidateResponse;
 use super::repository::CandidateRepository;
 use super::super::errors::RecruitingError;
-
-/// Set API key + org + user request context within a transaction so Postgres
-/// RLS policies can enforce tenant isolation and scope checks (#169). The
-/// whole bundle — every `set_config(..., true)` plus the role flip — rides a
-/// SINGLE simple-query payload: one round trip per operation. Values are
-/// server-side UUIDs, inlined with quotes escaped (the simple protocol takes
-/// no bind parameters); `SET LOCAL ROLE app_user` is a no-op when the pool
-/// already connects as app_user.
-
-async fn set_rls_session_vars(
-    tx: &impl ConnectionTrait,
-    api_key_id: Uuid,
-    organization_id: Uuid,
-    user_id: Uuid,
-    role: &str,
-) -> Result<(), RecruitingError> {
-    let sql = format!(
-        "SELECT set_config('app.current_api_key', '{}', true), \
-                set_config('app.current_api_key_id', '{}', true), \
-                set_config('app.organization_id', '{}', true), \
-                set_config('app.user_id', '{}', true), \
-                set_config('app.role', '{}', true); \
-         SET LOCAL ROLE app_user",
-        api_key_id,
-        api_key_id,
-        organization_id,
-        user_id,
-        role.replace('\'', "''"),
-    );
-    tx.execute_unprepared(&sql).await?;
-    Ok(())
-}
 
 
 #[derive(Clone)]
@@ -77,13 +45,18 @@ impl CandidateQueryHandler {
 
 
     pub async fn find_by_id(&self, id: Uuid, include_deleted: bool, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Option<CandidateResponse>, RecruitingError> {
-
-        let tx = self.db.begin().await?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let result = self.repo.find_by_id(&tx, id, include_deleted).await
+        let db = crate::uow::UowClient::from_db(&self.db);
+        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await
             .map_err(|e| RecruitingError::from_repo_err(e))?;
-        tx.commit().await?;
+        let result = self.find_by_id_in(&tx, id, include_deleted).await?;
+        tx.release();
+        Ok(result)
+    }
 
+    /// [`Self::find_by_id`] on the request's unit of work (issue #1086).
+    pub async fn find_by_id_in(&self, tx: &crate::uow::Tx<'_>, id: Uuid, include_deleted: bool) -> Result<Option<CandidateResponse>, RecruitingError> {
+        let result = self.repo.find_by_id(tx.conn(), id, include_deleted).await
+            .map_err(|e| RecruitingError::from_repo_err(e))?;
 
         
 
@@ -98,16 +71,26 @@ impl CandidateQueryHandler {
         self.list_filtered_sparse(page, page_size, filters, include_deleted, None, api_key_id, organization_id, user_id, role).await
     }
 
+    /// [`Self::list_filtered`] on the request's unit of work (issue #1086).
+    pub async fn list_filtered_in(&self, tx: &crate::uow::Tx<'_>, page: u64, page_size: u64, filters: &std::collections::HashMap<String, String>, include_deleted: bool) -> Result<(Vec<CandidateResponse>, u64), RecruitingError> {
+        self.list_filtered_sparse_in(tx, page, page_size, filters, include_deleted, None).await
+    }
+
     /// [`Self::list_filtered`] that hydrates only the child collections in
     /// `children` (`None` = all): a sparse-fieldset list (issue #1002).
     pub async fn list_filtered_sparse(&self, page: u64, page_size: u64, filters: &std::collections::HashMap<String, String>, include_deleted: bool, children: Option<&std::collections::HashSet<String>>, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(Vec<CandidateResponse>, u64), RecruitingError> {
-
-        let tx = self.db.begin().await?;
-        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;
-        let result = self.repo.list(&tx, page, page_size, filters, include_deleted, children).await
+        let db = crate::uow::UowClient::from_db(&self.db);
+        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await
             .map_err(|e| RecruitingError::from_repo_err(e))?;
-        tx.commit().await?;
+        let result = self.list_filtered_sparse_in(&tx, page, page_size, filters, include_deleted, children).await?;
+        tx.release();
+        Ok(result)
+    }
 
+    /// [`Self::list_filtered_sparse`] on the request's unit of work (issue #1086).
+    pub async fn list_filtered_sparse_in(&self, tx: &crate::uow::Tx<'_>, page: u64, page_size: u64, filters: &std::collections::HashMap<String, String>, include_deleted: bool, children: Option<&std::collections::HashSet<String>>) -> Result<(Vec<CandidateResponse>, u64), RecruitingError> {
+        let result = self.repo.list(tx.conn(), page, page_size, filters, include_deleted, children).await
+            .map_err(|e| RecruitingError::from_repo_err(e))?;
         Ok(result)
     }
 

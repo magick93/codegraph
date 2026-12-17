@@ -35,6 +35,7 @@ fn tree(append_only: bool) -> EntityTree {
         lifecycle_ops: Default::default(),
         propagation: Default::default(),
         clearable_fields: Default::default(),
+        pipelined_reads: false,
         append_only,
         filter_fields: vec![],
         nested_filter_fields: vec![],

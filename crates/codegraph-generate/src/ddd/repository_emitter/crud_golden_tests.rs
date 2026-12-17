@@ -394,6 +394,7 @@ fn tree(entity: &str, table: &str) -> EntityTree {
         lifecycle_ops: Default::default(),
         propagation: Default::default(),
         clearable_fields: Default::default(),
+        pipelined_reads: false,
         append_only: false,
         filter_fields: Vec::new(),
         nested_filter_fields: Vec::new(),

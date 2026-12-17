@@ -380,7 +380,7 @@ impl EntityGenerator for WorkflowActionGenerator {
                 entity_ref: format!("{domain}.{module_name}"),
             };
             let content =
-                render_template_with_project(tera, "api/workflow_action.tera", &ctx, project)?;
+                crate::api::unit_of_work::thread_unit(&render_template_with_project(tera, "api/workflow_action.tera", &ctx, project)?);
             files.push(GeneratedFile {
                 path: self
                     .output_dir
@@ -416,7 +416,7 @@ impl EntityGenerator for WorkflowActionGenerator {
                 is_auditable,
             };
             let content =
-                render_template_with_project(tera, "api/machine_read.tera", &ctx, project)?;
+                crate::api::unit_of_work::thread_unit(&render_template_with_project(tera, "api/machine_read.tera", &ctx, project)?);
             files.push(GeneratedFile {
                 path: self
                     .output_dir

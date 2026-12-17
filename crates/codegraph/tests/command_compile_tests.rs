@@ -321,6 +321,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
         "src/error.rs",
         "src/hook_adapters.rs",
         "src/integration_dispatch.rs",
+        "src/uow.rs",
     ] {
         let src = app_dir.join(file);
         assert!(
@@ -335,7 +336,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
     let mut modules = 0usize;
     let mut lib = String::from(
-        "pub mod api {\n    pub mod links;\n    pub mod meta;\n}\npub mod error;\npub mod hook_adapters;\npub mod integration_dispatch;\npub mod domain {\n",
+        "pub mod api {\n    pub mod links;\n    pub mod meta;\n}\npub mod error;\npub mod hook_adapters;\npub mod integration_dispatch;\npub mod uow;\npub mod domain {\n",
     );
     let domain_root = app_dir.join("src").join("domain");
     for domain_entry in fs::read_dir(&domain_root).unwrap() {
@@ -463,7 +464,7 @@ async fn command_query_planes_with_hooks_and_dispatch_compile_in_isolation() {
         "hooks: Option<Arc<dyn",
         "dispatcher: Option<std::sync::Arc<crate::integration_dispatch::IntegrationDispatcher>>",
         "dispatcher.notify(",
-        "crate::hook_adapters::HookTxAdapter(&tx)",
+        "crate::hook_adapters::HookTxAdapter(tx)",
     ] {
         assert!(
             command.contains(fragment),

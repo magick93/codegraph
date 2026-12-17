@@ -290,6 +290,7 @@ async fn regenerate_fixture() -> Result<Vec<PathBuf>, String> {
             events_transport: plan.events_transport.as_str().to_string(),
             event_idempotency: plan.event_idempotency,
             auth_api_routes: plan.auth_api_routes,
+            db_pipelining: true,
             case_workflows_preview: plan.case_workflows_preview,
             case_workflows_runtime: plan.case_workflows_runtime.as_str().to_string(),
             event_archive: plan.event_archive,

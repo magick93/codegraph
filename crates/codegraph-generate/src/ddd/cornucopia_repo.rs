@@ -87,9 +87,10 @@ impl EntityGenerator for CornucopiaRepoGenerator {
         )
         .await;
 
-        let tree = RepositoryImplEmitter
+        let mut tree = RepositoryImplEmitter
             .query_entity_tree(db, schema_title, domain, config, parent_ref.as_deref())
             .await?;
+        tree.pipelined_reads = project.codegen.db_pipelining;
 
         if tree.table_name.is_empty() {
             return Ok(Vec::new());

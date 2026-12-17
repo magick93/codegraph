@@ -45,6 +45,7 @@ fn tree(entity: &str, table: &str, columns: Vec<TreeColumn>, is_auditable: bool)
         lifecycle_ops: Default::default(),
         propagation: Default::default(),
         clearable_fields: Default::default(),
+        pipelined_reads: false,
         append_only: false,
         filter_fields: vec![],
         nested_filter_fields: vec![],

@@ -8465,6 +8465,70 @@ tokio-postgres's named prepare. Rules for worker templates (details in
 - The test stub `test_framework/cornucopia_queries_stub.rs` carries a
   `param_types` module that returns `None`.
 
+## One transaction per request (issue #1086)
+
+Every generated HTTP request runs in ONE database transaction (a unit of
+work): one connection, one `BEGIN`, one RLS session bundle, one `COMMIT`.
+Before, every query/command handler method opened its own transaction, so a
+decision op over five read models ran about 8 transactions and 32 round trips,
+and its inputs and its write were not one snapshot or one rollback scope.
+
+- **`crate::uow`** (`templates/scaffold/uow.tera` → `src/uow.rs`, monolith and
+  every worker). `UowClient::open(&state)` / `from_source` / `from_db`,
+  `begin(Session) -> Tx`, `Tx::{conn, session, after_commit, commit, release}`.
+  A dropped `Tx` rolls back. The session bundle (all `app.*` GUCs incl.
+  `app.correlation_id`, plus the role flip) is installed once per unit.
+  - cornucopia: `Tx` wraps `DbTx::Unit(&DbClient)` (new variant, statements go
+    to the client, which is in the transaction). `BEGIN` is a plain statement
+    so it can be pipelined with the bundle. Rollback is sent without waiting
+    (the connection orders it before the next borrower's `BEGIN`).
+  - SeaORM: `Tx` wraps `DatabaseTransaction`.
+- **Handlers**: every query/command method has a `*_in(&self, tx, …)` twin
+  that runs on the caller's unit; the old method is a wrapper that opens its
+  own unit, so hand-written callers keep compiling. Commands queue post-commit
+  effects (`after_*_commit` hooks, extension-point `notify`, the
+  created/updated/deleted log line) with `after_commit`. `bulk_create` keeps
+  per-item transactions.
+- **The HTTP plane** (`api/unit_of_work.rs::thread_unit`, a post-pass over the
+  rendered handler, workflow-action and machine-read modules): in a fn
+  returning `Result<_, AppError>` that binds `let correlation_id = …;`, every
+  `state.{d}_{m}_{queries|commands}.x(…, <principal>)` becomes
+  `x_in(&unit, …)` (a command's `correlation_id` argument goes with the
+  principal), and the rest of the body runs inside an `async` block: `Ok`
+  commits (the body calls a command) or releases (a read); `Err` and early
+  returns roll back. Service ops, guards, invariants, decisions, includes and
+  `_exec` callables are covered by the same rule. SeaORM include fetches and
+  the SeaORM tree handler use `unit.conn()` instead of their own transactions.
+  Helper fns without the anchor (async injected-guard `authorize`) keep the
+  wrappers.
+- **Behaviour changes**: a failure after a write now rolls the write back
+  (statement bodies — the #844 "a raise after the save leaves the write
+  committed" note no longer holds; create guards' compensating delete is
+  redundant but harmless). `after_*_commit` hooks run once the request
+  commits.
+- **Pipelining** (`[features] db_pipelining`, strict bool, default ON;
+  cornucopia only, sqlx cannot pipeline): `BEGIN` + bundle in one round trip;
+  each child level of a cornucopia hydration (and the root junctions) read
+  with one `futures::try_join!` (`EntityTree.pipelined_reads`,
+  `cornucopia_repo_hydrate::emit_pipelined_level`); a run of checked-SQL read
+  models in one `invokes` entry joined (`decisions::render_sql_providers_joined`,
+  `ExecutionRenderFacts.pipelined_reads`). `COMMIT` is never pipelined with
+  the request's statements: a statement issued after a queued `COMMIT` would
+  run outside the transaction and without the RLS session.
+- **Consumer migration**: hand-written code keeps compiling (wrappers). A test
+  stub or hand impl of a generated command/query handler is unaffected; code
+  matching `DbTx` exhaustively must handle `DbTx::Unit`. The generated
+  `HookTxAdapter` is unchanged.
+- Gates: `cargo test -p codegraph-generate --lib -- unit_of_work
+  a_child_level_reads_in_one_round_trip` and the compile pins
+  (`worker_wasm_compile_tests -- --ignored`, the #536 teeth leg now refused at
+  `after_commit`'s `Send` bound; `grafeo_e2e_tests ::
+  grafeo_generated_code_compiles`). Record:
+  `docs/tdd/1086-unit-of-work.tdd.md`. Recorded follow-ups: a live
+  round-trip-counting gate, hosted-Hyperdrive pipelining verification (the
+  `db_pipelining = false` escape hatch exists for it), and grandchild levels
+  of sibling children joined across siblings.
+
 ## Batched child hydration on cornucopia (issue #997)
 
 On Workers + Hyperdrive every statement is a remote round trip, so the

@@ -7,6 +7,8 @@ pub mod codelist;
 pub mod domain;
 pub mod entity;
 pub mod error;
+/// Request unit of work: one transaction per request (issue #1086).
+pub mod uow;
 pub mod integrations;
 pub mod middleware;
 pub mod metrics_middleware;

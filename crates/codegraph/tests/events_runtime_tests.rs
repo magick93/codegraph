@@ -509,6 +509,7 @@ async fn run_scenarios(target: &PgTarget) -> anyhow::Result<()> {
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: true,
         auth_api_routes: true,
+        db_pipelining: true,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: true,

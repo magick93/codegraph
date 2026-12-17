@@ -803,6 +803,7 @@ fn with_execution_blocks(ctx: &mut Value) {
         nested_child,
         auditable: is_auditable,
         ux_sort_fields,
+        pipelined_reads: false,
     };
     // The handler generator's post-pass copies the handler-level create
     // blocks onto every create-shaped route (the arm splices them).

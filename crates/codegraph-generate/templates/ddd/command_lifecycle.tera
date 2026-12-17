@@ -9,38 +9,50 @@
 
     /// Restore a soft-deleted {{ entity_name }} (issue #1049).
     pub async fn restore(&self, id: Uuid{% if restore_state %}, state: String{% endif %}, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(), {{ domain | pascal_case }}Error> {
-{% if project.persistence_provider == "cornucopia" %}
-        let mut client = self.client_source.client().await
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let tx = client.transaction().await
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-{% else %}
-        let tx = self.db.begin().await?;
-{% endif %}
-        set_rls_session_vars(&tx, api_key_id, organization_id, correlation_id, user_id, &role).await?;
-        self.repo.restore(&tx, id{% if restore_state %}, state{% endif %}).await
+        self.restore_in(&tx, id{% if restore_state %}, state{% endif %}).await?;
+        tx.commit().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        Ok(())
+    }
+
+    /// [`Self::restore`] inside the request's unit of work (issue #1086).
+    pub async fn restore_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid{% if restore_state %}, state: String{% endif %}) -> Result<(), {{ domain | pascal_case }}Error> {
+        let tx = unit.conn();
+        self.repo.restore(tx, id{% if restore_state %}, state{% endif %}).await
             .map_err(lifecycle_op_error)?;
-        tx.commit().await?;
-        tracing::info!(entity_id = %id, event = "restored", "{{ entity_name }}");
+        unit.after_commit(async move {
+            tracing::info!(entity_id = %id, event = "restored", "{{ entity_name }}");
+        });
         Ok(())
     }
 {% endif %}{% if lifecycle_ops.purge %}
 
     /// Hard-delete a soft-deleted {{ entity_name }} (issue #1049).
     pub async fn purge(&self, id: Uuid, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(), {{ domain | pascal_case }}Error> {
-{% if project.persistence_provider == "cornucopia" %}
-        let mut client = self.client_source.client().await
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let tx = client.transaction().await
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-{% else %}
-        let tx = self.db.begin().await?;
-{% endif %}
-        set_rls_session_vars(&tx, api_key_id, organization_id, correlation_id, user_id, &role).await?;
-        self.repo.purge(&tx, id).await
+        self.purge_in(&tx, id).await?;
+        tx.commit().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        Ok(())
+    }
+
+    /// [`Self::purge`] inside the request's unit of work (issue #1086).
+    pub async fn purge_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid) -> Result<(), {{ domain | pascal_case }}Error> {
+        let tx = unit.conn();
+        self.repo.purge(tx, id).await
             .map_err(lifecycle_op_error)?;
-        tx.commit().await?;
-        tracing::info!(entity_id = %id, event = "purged", "{{ entity_name }}");
+        unit.after_commit(async move {
+            tracing::info!(entity_id = %id, event = "purged", "{{ entity_name }}");
+        });
         Ok(())
     }
 {% endif %}{% if lifecycle_ops.restore or lifecycle_ops.purge %}

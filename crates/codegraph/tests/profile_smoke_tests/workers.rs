@@ -54,6 +54,7 @@ async fn run_routing_generators(
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: false,
         auth_api_routes: true,
+        db_pipelining: true,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,

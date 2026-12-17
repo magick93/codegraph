@@ -636,6 +636,14 @@ impl GlobalGenerator for ScaffoldGenerator {
             });
         }
 
+        // Request unit of work (issue #1086): one transaction per request,
+        // both providers.
+        let uow = render_template_with_project(tera, "scaffold/uow.tera", &ctx, project)?;
+        files.push(GeneratedFile {
+            path: self.output_dir.join("src").join("uow.rs"),
+            content: uow,
+        });
+
         // Lifecycle-hook handle adapters (issue #509): adapt the provider's
         // native transaction/connection handles to the hooks crate's
         // persistence-agnostic SPI. Emitted whenever the hooks surface is

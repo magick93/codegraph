@@ -44,6 +44,7 @@ pub(super) fn update_block(op: &ServiceOpRoute, state: Option<&ServiceOpState>) 
         &op.render_facts.domain,
         &op.render_facts.entity_table,
         &op.decision_calls,
+        op.render_facts.pipelined_reads,
     ));
 
     match state {
@@ -669,6 +670,7 @@ mod tests {
             nested_child: true,
             auditable: false,
             ux_sort_fields: false,
+            pipelined_reads: false,
         };
         let block = render_execution_block(&op);
         // The kernel arm shape (probes + verdict) with the child op's own

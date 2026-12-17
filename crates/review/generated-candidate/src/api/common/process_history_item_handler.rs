@@ -168,81 +168,94 @@ pub async fn create(
 ) -> Result<axum::response::Response, AppError> {
     use axum::response::IntoResponse;
     let correlation_id = extract_correlation_id(&headers);
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = crate::uow::UowClient::open(&state).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::of(&api_key_info, correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<axum::response::Response, AppError> = async {
 
-    match body {
-        CreateProcessHistoryItemBody::Single(item) => {
-            // Validate request
-            if let Err(report) = garde::Validate::validate(&item) {
-                let details: Vec<crate::error::FieldError> = report.into_inner()
-                    .into_iter()
-                    .map(|(path, error)| crate::error::FieldError {
-                        field: path.to_string(),
-                        message: error.message().to_string(),
-                    })
-                    .collect();
-                return Err(AppError::validation("Request validation failed", details)
-                    .with_correlation_id(correlation_id));
+        match body {
+            CreateProcessHistoryItemBody::Single(item) => {
+                // Validate request
+                if let Err(report) = garde::Validate::validate(&item) {
+                    let details: Vec<crate::error::FieldError> = report.into_inner()
+                        .into_iter()
+                        .map(|(path, error)| crate::error::FieldError {
+                            field: path.to_string(),
+                            message: error.message().to_string(),
+                        })
+                        .collect();
+                    return Err(AppError::validation("Request validation failed", details)
+                        .with_correlation_id(correlation_id));
+                }
+
+
+                let id = state.common_process_history_item_commands.create_in(&unit, item, domain_types::SourceContext::api()).await
+
+                    .map_err(|e: CommonError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to create ProcessHistoryItem")
+                            .with_correlation_id(correlation_id)
+                    })?;
+                let response = state.common_process_history_item_queries.find_by_id_in(&unit, id, false).await
+                    .map_err(|e: CommonError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find ProcessHistoryItem")
+                            .with_correlation_id(correlation_id)
+                    })?
+                    .ok_or_else(|| AppError::internal("Created entity not found")
+                        .with_correlation_id(correlation_id))?;
+                Ok((StatusCode::CREATED, Json(serde_json::json!({
+                    "data": response,
+                    "meta": { "correlation_id": correlation_id.to_string() }
+                }))).into_response())
             }
+            CreateProcessHistoryItemBody::Bulk(items) => {
+                if items.is_empty() {
+                    return Err(AppError::bad_request("Bulk request must contain at least one item")
+                        .with_correlation_id(correlation_id));
+                }
+                if items.len() > 100 {
+                    return Err(AppError::bad_request("Bulk request exceeds maximum of 100 items")
+                        .with_correlation_id(correlation_id));
+                }
 
 
-            let id = state.common_process_history_item_commands.create(item, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-
-                .map_err(|e: CommonError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to create ProcessHistoryItem")
-                        .with_correlation_id(correlation_id)
-                })?;
-            let response = state.common_process_history_item_queries.find_by_id(id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-                .map_err(|e: CommonError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find ProcessHistoryItem")
-                        .with_correlation_id(correlation_id)
-                })?
-                .ok_or_else(|| AppError::internal("Created entity not found")
-                    .with_correlation_id(correlation_id))?;
-            Ok((StatusCode::CREATED, Json(serde_json::json!({
-                "data": response,
-                "meta": { "correlation_id": correlation_id.to_string() }
-            }))).into_response())
-        }
-        CreateProcessHistoryItemBody::Bulk(items) => {
-            if items.is_empty() {
-                return Err(AppError::bad_request("Bulk request must contain at least one item")
-                    .with_correlation_id(correlation_id));
-            }
-            if items.len() > 100 {
-                return Err(AppError::bad_request("Bulk request exceeds maximum of 100 items")
-                    .with_correlation_id(correlation_id));
-            }
+                let result = state.common_process_history_item_commands.bulk_create(items, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await;
 
 
-            let result = state.common_process_history_item_commands.bulk_create(items, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await;
+                let mut success = Vec::new();
+                let mut failed = Vec::new();
 
-
-            let mut success = Vec::new();
-            let mut failed = Vec::new();
-
-            for item_result in result {
-                match item_result {
-                    Ok(id) => {
-                        match state.common_process_history_item_queries.find_by_id(id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await {
-                            Ok(Some(resp)) => success.push(resp),
-                            Ok(None) => {
-                                tracing::warn!(entity_id = %id, "Bulk-created entity not found during response assembly");
-                            }
-                            Err(e) => {
-                                tracing::warn!(entity_id = %id, "Failed to fetch bulk-created entity: {e}");
+                for item_result in result {
+                    match item_result {
+                        Ok(id) => {
+                            match state.common_process_history_item_queries.find_by_id_in(&unit, id, false).await {
+                                Ok(Some(resp)) => success.push(resp),
+                                Ok(None) => {
+                                    tracing::warn!(entity_id = %id, "Bulk-created entity not found during response assembly");
+                                }
+                                Err(e) => {
+                                    tracing::warn!(entity_id = %id, "Failed to fetch bulk-created entity: {e}");
+                                }
                             }
                         }
-                    }
-                    Err(err) => {
-                        failed.push(err);
+                        Err(err) => {
+                            failed.push(err);
+                        }
                     }
                 }
-            }
 
-            let response = BulkCreateResponse { success, failed, correlation_id: correlation_id.to_string() };
-            Ok((StatusCode::MULTI_STATUS, Json(response)).into_response())
+                let response = BulkCreateResponse { success, failed, correlation_id: correlation_id.to_string() };
+                Ok((StatusCode::MULTI_STATUS, Json(response)).into_response())
+            }
         }
     }
+    .await;
+    let value = unit_result?;
+    unit.commit().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    Ok(value)
 }
 
 
@@ -279,40 +292,52 @@ pub async fn get_by_id(
 
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers);
-    // `?include_deleted=true` needs a `manager`-or-better role (issue #792);
-    // API-key sessions pass (their scopes enforce at the DB tier). Absent or
-    // `false` is the default read and needs no gate.
-    if params.include_deleted == Some(true) && !include_deleted_role_allows(&api_key_info) {
-        return Err(AppError::forbidden(
-            "?include_deleted=true requires a manager-or-better role",
-        )
-        .with_correlation_id(correlation_id));
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = crate::uow::UowClient::open(&state).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::of(&api_key_info, correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<Json<serde_json::Value>, AppError> = async {
+        // `?include_deleted=true` needs a `manager`-or-better role (issue #792);
+        // API-key sessions pass (their scopes enforce at the DB tier). Absent or
+        // `false` is the default read and needs no gate.
+        if params.include_deleted == Some(true) && !include_deleted_role_allows(&api_key_info) {
+            return Err(AppError::forbidden(
+                "?include_deleted=true requires a manager-or-better role",
+            )
+            .with_correlation_id(correlation_id));
+        }
+
+        let response = state.common_process_history_item_queries.find_by_id_in(&unit, id, params.include_deleted.unwrap_or(false)).await
+            .map_err(|e: CommonError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find ProcessHistoryItem")
+                            .with_correlation_id(correlation_id)
+                    })?
+            .ok_or_else(|| AppError::not_found(format!("ProcessHistoryItem {id} not found"))
+                .with_correlation_id(correlation_id))?;
+        let linked = ProcessHistoryItemLinkedResponse::root(response, "common", "process-history-item");
+
+
+        let self_href = linked.links.self_link.clone();
+
+
+
+        let linked = linked.with_related("code", format!("{}/{}", self_href, "code"));
+
+        let linked = linked.with_related("formatted_date_time", format!("{}/{}", self_href, "formatted-date-time"));
+
+
+        Ok(Json(serde_json::json!({
+            "data": linked,
+            "meta": { "correlation_id": correlation_id.to_string() }
+        })))
+
     }
-
-    let response = state.common_process_history_item_queries.find_by_id(id, params.include_deleted.unwrap_or(false), api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: CommonError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find ProcessHistoryItem")
-                        .with_correlation_id(correlation_id)
-                })?
-        .ok_or_else(|| AppError::not_found(format!("ProcessHistoryItem {id} not found"))
-            .with_correlation_id(correlation_id))?;
-    let linked = ProcessHistoryItemLinkedResponse::root(response, "common", "process-history-item");
-
-
-    let self_href = linked.links.self_link.clone();
-
-
-
-    let linked = linked.with_related("code", format!("{}/{}", self_href, "code"));
-
-    let linked = linked.with_related("formatted_date_time", format!("{}/{}", self_href, "formatted-date-time"));
-
-
-    Ok(Json(serde_json::json!({
-        "data": linked,
-        "meta": { "correlation_id": correlation_id.to_string() }
-    })))
-
+    .await;
+    let value = unit_result?;
+    unit.release();
+    Ok(value)
 }
 
 
@@ -344,37 +369,50 @@ pub async fn update(
     JsonPathBody(body): JsonPathBody<UpdateProcessHistoryItemRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers);
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = crate::uow::UowClient::open(&state).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::of(&api_key_info, correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<Json<serde_json::Value>, AppError> = async {
 
 
-    // Validate request
-    if let Err(report) = garde::Validate::validate(&body) {
-        let details: Vec<crate::error::FieldError> = report.into_inner()
-            .into_iter()
-            .map(|(path, error)| crate::error::FieldError {
-                field: path.to_string(),
-                message: error.message().to_string(),
-            })
-            .collect();
-        return Err(AppError::validation("Request validation failed", details)
-            .with_correlation_id(correlation_id));
+        // Validate request
+        if let Err(report) = garde::Validate::validate(&body) {
+            let details: Vec<crate::error::FieldError> = report.into_inner()
+                .into_iter()
+                .map(|(path, error)| crate::error::FieldError {
+                    field: path.to_string(),
+                    message: error.message().to_string(),
+                })
+                .collect();
+            return Err(AppError::validation("Request validation failed", details)
+                .with_correlation_id(correlation_id));
+        }
+
+        state.common_process_history_item_commands.update_in(&unit, id, body, domain_types::SourceContext::api()).await
+            .map_err(|e: CommonError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update ProcessHistoryItem")
+                            .with_correlation_id(correlation_id)
+                    })?;
+        let response = state.common_process_history_item_queries.find_by_id_in(&unit, id, false).await
+            .map_err(|e: CommonError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find ProcessHistoryItem")
+                            .with_correlation_id(correlation_id)
+                    })?
+            .ok_or_else(|| AppError::not_found(format!("ProcessHistoryItem {id} not found"))
+                .with_correlation_id(correlation_id))?;
+        Ok(Json(serde_json::json!({
+            "data": response,
+            "meta": { "correlation_id": correlation_id.to_string() }
+        })))
     }
-
-    state.common_process_history_item_commands.update(id, body, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: CommonError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update ProcessHistoryItem")
-                        .with_correlation_id(correlation_id)
-                })?;
-    let response = state.common_process_history_item_queries.find_by_id(id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: CommonError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find ProcessHistoryItem")
-                        .with_correlation_id(correlation_id)
-                })?
-        .ok_or_else(|| AppError::not_found(format!("ProcessHistoryItem {id} not found"))
-            .with_correlation_id(correlation_id))?;
-    Ok(Json(serde_json::json!({
-        "data": response,
-        "meta": { "correlation_id": correlation_id.to_string() }
-    })))
+    .await;
+    let value = unit_result?;
+    unit.commit().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    Ok(value)
 }
 
 
@@ -403,22 +441,35 @@ pub async fn delete(
 
 ) -> Result<StatusCode, AppError> {
     let correlation_id = extract_correlation_id(&headers);
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = crate::uow::UowClient::open(&state).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::of(&api_key_info, correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<StatusCode, AppError> = async {
 
-    state.common_process_history_item_commands.delete(id, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: CommonError| {
-            let msg = e.to_string();
-            // Repository errors render as "NOT_FOUND: ..." while some paths
-            // say "Entity not found" — treat any not-found phrasing as 404
-            // (an RLS-blocked delete affects 0 rows and must not surface as
-            // a 500).
-            if msg.to_lowercase().contains("not found") {
-                AppError::not_found(format!("ProcessHistoryItem {id} not found"))
-            } else {
-                AppError::internal(format!("Failed to delete ProcessHistoryItem: {e}"))
+        state.common_process_history_item_commands.delete_in(&unit, id, domain_types::SourceContext::api()).await
+            .map_err(|e: CommonError| {
+                let msg = e.to_string();
+                // Repository errors render as "NOT_FOUND: ..." while some paths
+                // say "Entity not found" — treat any not-found phrasing as 404
+                // (an RLS-blocked delete affects 0 rows and must not surface as
+                // a 500).
+                if msg.to_lowercase().contains("not found") {
+                    AppError::not_found(format!("ProcessHistoryItem {id} not found"))
+                } else {
+                    AppError::internal(format!("Failed to delete ProcessHistoryItem: {e}"))
+                }
             }
-        }
-            .with_correlation_id(correlation_id))?;
-    Ok(StatusCode::NO_CONTENT)
+                .with_correlation_id(correlation_id))?;
+        Ok(StatusCode::NO_CONTENT)
+    }
+    .await;
+    let value = unit_result?;
+    unit.commit().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    Ok(value)
 }
 
 
@@ -509,79 +560,91 @@ pub async fn list(
     crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ListParams>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers);
-    // `?include_deleted=true` needs a `manager`-or-better role (issue #792);
-    // API-key sessions pass (their scopes enforce at the DB tier). Absent or
-    // `false` is the default read and needs no gate.
-    if params.include_deleted == Some(true) && !include_deleted_role_allows(&api_key_info) {
-        return Err(AppError::forbidden(
-            "?include_deleted=true requires a manager-or-better role",
-        )
-        .with_correlation_id(correlation_id));
-    }
-    // JSON:API sparse fieldset (issue #1002): validate `?fields[type]=`
-    // against the response's members; children it leaves out are not read.
-    let sparse_fields = sparse_fieldset(&params.fields).map_err(|msg| {
-        AppError::bad_request(msg).with_correlation_id(correlation_id)
-    })?;
-    let hydrate_children: Option<std::collections::HashSet<String>> =
-        sparse_fields.as_ref().map(|set| {
-            ProcessHistoryItemResponse::CHILD_FIELDS
-                .iter()
-                .filter(|(member, _)| set.contains(*member))
-                .map(|(_, field)| field.to_string())
-                .collect()
-        });
-
-    // Validate filter keys and build typed filter map.
-    let mut filters = std::collections::HashMap::new();
-    for (key, param) in &params.filter {
-        if !ALLOWED_FILTER_KEYS.contains(&key.as_str()) {
-            return Err(AppError::bad_request(format!("Unknown filter key: {key}"))
-                .with_correlation_id(correlation_id));
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = crate::uow::UowClient::open(&state).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::of(&api_key_info, correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<Json<serde_json::Value>, AppError> = async {
+        // `?include_deleted=true` needs a `manager`-or-better role (issue #792);
+        // API-key sessions pass (their scopes enforce at the DB tier). Absent or
+        // `false` is the default read and needs no gate.
+        if params.include_deleted == Some(true) && !include_deleted_role_allows(&api_key_info) {
+            return Err(AppError::forbidden(
+                "?include_deleted=true requires a manager-or-better role",
+            )
+            .with_correlation_id(correlation_id));
         }
-        let entries: Vec<(String, &String)> = match param {
-            crate::qs_query::FilterParam::Eq(value) => vec![(key.clone(), value)],
-            crate::qs_query::FilterParam::Ops(ops) => {
-                if !ORDERABLE_FILTER_KEYS.contains(&key.as_str()) {
-                    return Err(AppError::bad_request(format!(
-                        "Filter '{key}' does not support range operators"
-                    ))
+        // JSON:API sparse fieldset (issue #1002): validate `?fields[type]=`
+        // against the response's members; children it leaves out are not read.
+        let sparse_fields = sparse_fieldset(&params.fields).map_err(|msg| {
+            AppError::bad_request(msg).with_correlation_id(correlation_id)
+        })?;
+        let hydrate_children: Option<std::collections::HashSet<String>> =
+            sparse_fields.as_ref().map(|set| {
+                ProcessHistoryItemResponse::CHILD_FIELDS
+                    .iter()
+                    .filter(|(member, _)| set.contains(*member))
+                    .map(|(_, field)| field.to_string())
+                    .collect()
+            });
+
+        // Validate filter keys and build typed filter map.
+        let mut filters = std::collections::HashMap::new();
+        for (key, param) in &params.filter {
+            if !ALLOWED_FILTER_KEYS.contains(&key.as_str()) {
+                return Err(AppError::bad_request(format!("Unknown filter key: {key}"))
                     .with_correlation_id(correlation_id));
-                }
-                let mut entries = Vec::with_capacity(ops.len());
-                for (op, value) in ops {
-                    if !matches!(op.as_str(), "gte" | "lte" | "gt" | "lt") {
+            }
+            let entries: Vec<(String, &String)> = match param {
+                crate::qs_query::FilterParam::Eq(value) => vec![(key.clone(), value)],
+                crate::qs_query::FilterParam::Ops(ops) => {
+                    if !ORDERABLE_FILTER_KEYS.contains(&key.as_str()) {
                         return Err(AppError::bad_request(format!(
-                            "Unknown filter operator '{op}' for '{key}'. Valid operators: gte, lte, gt, lt"
+                            "Filter '{key}' does not support range operators"
                         ))
                         .with_correlation_id(correlation_id));
                     }
-                    entries.push((format!("{key}[{op}]"), value));
+                    let mut entries = Vec::with_capacity(ops.len());
+                    for (op, value) in ops {
+                        if !matches!(op.as_str(), "gte" | "lte" | "gt" | "lt") {
+                            return Err(AppError::bad_request(format!(
+                                "Unknown filter operator '{op}' for '{key}'. Valid operators: gte, lte, gt, lt"
+                            ))
+                            .with_correlation_id(correlation_id));
+                        }
+                        entries.push((format!("{key}[{op}]"), value));
+                    }
+                    entries
                 }
-                entries
+            };
+            for (filter_key, value) in entries {
+                filters.insert(filter_key, value.clone());
             }
-        };
-        for (filter_key, value) in entries {
-            filters.insert(filter_key, value.clone());
         }
+
+
+        let (results, total) = state.common_process_history_item_queries.list_filtered_sparse_in(&unit, params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false), hydrate_children.as_ref()).await
+            .map_err(|e: CommonError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to list ProcessHistoryItem")
+                            .with_correlation_id(correlation_id)
+                    })?;
+
+        let results = sparse_data(&results, sparse_fields.as_ref());
+        Ok(Json(serde_json::json!({
+            "data": results,
+            "total": total,
+            "page": params.page,
+            "page_size": params.page_size,
+            "meta": { "correlation_id": correlation_id.to_string() }
+        })))
+
     }
-
-
-    let (results, total) = state.common_process_history_item_queries.list_filtered_sparse(params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false), hydrate_children.as_ref(), api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: CommonError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to list ProcessHistoryItem")
-                        .with_correlation_id(correlation_id)
-                })?;
-
-    let results = sparse_data(&results, sparse_fields.as_ref());
-    Ok(Json(serde_json::json!({
-        "data": results,
-        "total": total,
-        "page": params.page,
-        "page_size": params.page_size,
-        "meta": { "correlation_id": correlation_id.to_string() }
-    })))
-
+    .await;
+    let value = unit_result?;
+    unit.release();
+    Ok(value)
 }
 
 /// Parse `?fields[process_history_item]=a,b` (issue #1002): `None` when absent;

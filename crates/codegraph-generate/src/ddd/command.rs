@@ -297,10 +297,14 @@ impl EntityGenerator for CommandGenerator {
             module_name: module_name.clone(),
             domain: domain.clone(),
             operations,
-            producer,
-            case_trigger,
-            case_transition_capture,
-            case_start,
+            producer: producer.map(|p| ProducerCommandContext {
+                pre_read: on_unit_conn(&p.pre_read),
+                publish_block: on_unit_conn(&p.publish_block),
+                ..p
+            }),
+            case_trigger: case_trigger.as_deref().map(on_unit_conn),
+            case_transition_capture: case_transition_capture.as_deref().map(on_unit_conn),
+            case_start: case_start.as_deref().map(on_unit_conn),
             machine_create_guard,
             lifecycle_status_guard,
             lifecycle_ops,
@@ -320,6 +324,15 @@ impl EntityGenerator for CommandGenerator {
             content,
         }])
     }
+}
+
+/// A pre-rendered block written against a transaction local (`&tx`), placed
+/// in a `*_in` command body where `tx` is already the unit's connection
+/// reference (issue #1086).
+fn on_unit_conn(block: &str) -> String {
+    static TX_REF: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"&tx\b").expect("static regex"));
+    TX_REF.replace_all(block, "tx").into_owned()
 }
 
 /// The case aggregate-trigger block of an entity a case-file item holds by

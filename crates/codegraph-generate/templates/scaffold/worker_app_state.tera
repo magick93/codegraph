@@ -131,6 +131,11 @@ impl AppState {
 {% endif %}
         }
     }
+
+    /// The database client of one request's unit of work (issue #1086).
+    pub async fn uow_client(&self) -> Result<crate::uow::UowClient, crate::db_client::DbClientError> {
+        crate::uow::UowClient::from_source(&*self.client_source).await
+    }
 {% if has_webhooks or has_events %}
     /// Route the fresh reads (the webhook and event drains) through their own
     /// client source — on Workers, the cache-disabled Hyperdrive binding.

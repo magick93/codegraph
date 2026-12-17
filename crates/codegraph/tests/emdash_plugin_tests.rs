@@ -197,6 +197,7 @@ fn emdash_build_plan() -> BuildPlan {
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: false,
         auth_api_routes: true,
+        db_pipelining: true,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,

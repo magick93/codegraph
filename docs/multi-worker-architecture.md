@@ -180,7 +180,9 @@ for both backends:
 
 Transactions are explicit `BEGIN`/`COMMIT`/`ROLLBACK`, which keeps RLS session
 vars (`set_config('app.organization_id'/'app.user_id'/'app.current_api_key',
-..., true)`) scoped per operation.
+..., true)`) scoped to the transaction. One HTTP request is one transaction
+(issue #1086, `crate::uow`): the handler begins it once (pipelining `BEGIN`
+with the session bundle), every query/command runs on it, and it commits once.
 
 **Workflow engine** (`codegraph-workflow`) is one engine, two clients:
 
