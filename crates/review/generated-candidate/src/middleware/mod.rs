@@ -72,6 +72,29 @@ struct VerifyResult {
     error: Option<String>,
 }
 
+/// The header a request names the organization it acts for with (issue
+/// #1092). A JWT session resolves the caller's role in that organization (a
+/// team account the caller belongs to, else 403 — never another org); an
+/// API-key session keeps its own organization and refuses a header naming a
+/// different one. Absent, the default organization applies.
+pub const ORGANIZATION_HEADER: &str = "x-organization-id";
+
+/// The organization the request names, if any. A header that is not a UUID
+/// is a 400: a malformed selector must not silently act in the default org.
+fn requested_organization(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<Uuid>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(value) = headers.get(ORGANIZATION_HEADER) else {
+        return Ok(None);
+    };
+    value
+        .to_str()
+        .ok()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        .map(Some)
+        .ok_or_else(|| reject_bad_request("X-Organization-Id is not a valid UUID"))
+}
+
 // Only the subject is read: expiry and audience are validated by
 // jsonwebtoken via its Validation config, from the token itself.
 #[derive(Debug, Deserialize)]
@@ -93,10 +116,21 @@ pub async fn auth_middleware(
         .map(|s| s.to_string())
         .ok_or_else(|| reject_unauthorized("Missing or malformed Authorization header"))?;
 
+    let requested_org = requested_organization(request.headers())?;
     let auth_info = if token.starts_with("sk_") {
-        verify_api_key(&state.db, &token).await?
+        let info = verify_api_key(&state.db, &token).await?;
+        // An API key is bound to one organization: a header naming another
+        // is refused, never honoured.
+        if let Some(org) = requested_org {
+            if org != info.organization_id {
+                return Err(reject_forbidden(
+                    "The API key does not belong to the organization named by X-Organization-Id",
+                ));
+            }
+        }
+        info
     } else {
-        verify_jwt(&state.db, &token, &state.jwt_secret).await?
+        verify_jwt(&state.db, &token, &state.jwt_secret, requested_org).await?
     };
 
     let endpoint = request.uri().path().to_string();
@@ -189,7 +223,12 @@ async fn verify_api_key(db: &sea_orm::DatabaseConnection, token: &str) -> Result
     })
 }
 
-async fn verify_jwt(db: &sea_orm::DatabaseConnection, token: &str, jwt_secret: &str) -> Result<AuthInfo, (StatusCode, Json<serde_json::Value>)> {
+async fn verify_jwt(
+    db: &sea_orm::DatabaseConnection,
+    token: &str,
+    jwt_secret: &str,
+    requested_org: Option<Uuid>,
+) -> Result<AuthInfo, (StatusCode, Json<serde_json::Value>)> {
     // Detect algorithm from JWT header
     let header = jsonwebtoken::decode_header(token)
         .map_err(|e| reject_unauthorized(&format!("Invalid JWT header: {e}")))?;
@@ -237,12 +276,13 @@ async fn verify_jwt(db: &sea_orm::DatabaseConnection, token: &str, jwt_secret: &
 
     // Resolve org + role in ONE round trip (#169): the merged SECURITY
     // DEFINER RPC bundles what used to be resolve_user_org and
-    // get_current_user_role wire calls.
+    // get_current_user_role wire calls. A requested organization (#1092)
+    // resolves the caller's role in that organization instead.
     let row = db
         .query_one_raw(Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
-            "SELECT public.resolve_jwt_context($1) as ctx",
-            [user_id.into()],
+            "SELECT public.resolve_jwt_context_for_org($1, $2) as ctx",
+            [user_id.into(), requested_org.into()],
         ))
         .await
         .map_err(|e| reject_unauthorized(&format!("Identity resolution failed: {e}")))?
@@ -251,6 +291,11 @@ async fn verify_jwt(db: &sea_orm::DatabaseConnection, token: &str, jwt_secret: &
     let ctx_json: serde_json::Value = row
         .try_get_by_index(0)
         .map_err(|e| reject_unauthorized(&format!("Identity parse error: {e}")))?;
+    if ctx_json.get("forbidden").and_then(|v| v.as_bool()) == Some(true) {
+        return Err(reject_forbidden(
+            "The user is not a member of the organization named by X-Organization-Id",
+        ));
+    }
     let organization_id: Uuid = serde_json::from_value(
         ctx_json.get("organization_id").cloned().unwrap_or_default(),
     )
@@ -303,6 +348,24 @@ fn reject_unauthorized(msg: &str) -> (StatusCode, Json<serde_json::Value>) {
         StatusCode::UNAUTHORIZED,
         Json(serde_json::json!({
             "error": { "code": "UNAUTHORIZED", "message": msg }
+        })),
+    )
+}
+
+fn reject_forbidden(msg: &str) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": { "code": "FORBIDDEN", "message": msg }
+        })),
+    )
+}
+
+fn reject_bad_request(msg: &str) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error": { "code": "BAD_REQUEST", "message": msg }
         })),
     )
 }

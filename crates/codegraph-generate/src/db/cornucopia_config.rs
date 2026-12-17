@@ -181,7 +181,12 @@ pub fn cornucopia_toml() -> String {
     toml.push_str("[manifest.dependencies]\n");
     toml.push_str("pgvector = \"0.3\"\n\n");
     toml.push_str("[manifest.build-dependencies]\n");
-    toml.push_str("cornucopia = \"1.0\"\n");
+    // `~1.0`, not `1.0`: cornucopia 1.1.0 changed the generated
+    // `GenericClient` trait (`query_raw` takes a parameter slice and gains
+    // the `query_typed_*` methods), which `db_client.rs` implements. Moving
+    // to 1.1 is a deliberate emitted-contract change, never a silent
+    // resolve. Keep in step with `initial_manifest` below.
+    toml.push_str("cornucopia = \"~1.0\"\n");
     toml.push_str("tokio = { version = \"1\", features = [\"rt\", \"macros\"] }\n");
     toml.push_str("tokio-postgres = \"0.7.18\"\n");
     // Parameter-type writer (issue #964): reads the generated sources.
@@ -272,7 +277,7 @@ deadpool = ["dep:deadpool-postgres", "tokio-postgres/default"]
 wasm-async = ["tokio-postgres/js", "chrono/wasmbind"]
 
 [build-dependencies]
-cornucopia = "1.0"
+cornucopia = "~1.0"
 tokio = { version = "1", features = ["rt", "macros"] }
 tokio-postgres = "0.7.18"
 proc-macro2 = "1"

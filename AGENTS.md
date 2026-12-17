@@ -10620,6 +10620,66 @@ session_kind_planes = ["handler"]  # "handler" [, "rls"]
     and `worker_wasm_compile_tests::generated_worker_in_api_key_per_key_mode_checks`.
 - **Record.** `docs/tdd/857-api-key-kinds.tdd.md`.
 
+### Active organization for JWT sessions (issue #1092, part A of #956)
+
+One login can belong to several team organizations (one BaseJump membership
+per org). A request names the organization it acts for with the
+`X-Organization-Id` header.
+
+- **SQL**: `migrations/0016_active_org.sql` (`db/active_org_migration.tera`,
+  `crate::db::ACTIVE_ORG_MIGRATION`), emitted wherever
+  `0002_api_key_management.sql` is (monolith scaffold and the workers
+  scaffold). 0002 is an applied file, so the changes ride their own file.
+  - `resolve_user_org(user)`, the default org: team accounts first, then the
+    oldest account, then `a.id`. The `'member'`-first rule is gone, because a
+    role change in one org moved every request the user made. The `a.id` key
+    settles accounts created in one transaction.
+  - `resolve_jwt_context_for_org(user, org)`: `org` NULL is exactly the default
+    resolution. With an org, the user must be a member of that TEAM account;
+    the result is that org and the user's role in it, else
+    `{"forbidden": true}`. It never falls back. Still one round trip. It is
+    a separate name, not a `resolve_jwt_context` overload: `0002` grants that
+    name with no argument list, which an overload makes ambiguous ("function
+    name is not unique") whenever `0002` is re-applied.
+  - `list_user_memberships()`: the team orgs of `app.user_id`, oldest first,
+    `{organization_id, name, role}`. Personal accounts are left out.
+  - EXECUTE on both new functions is revoked from PUBLIC and the Supabase
+    roles and granted to `app_user`.
+- **Middleware** (`scaffold/middleware.tera`, `worker_middleware.tera`):
+  `ORGANIZATION_HEADER` = `x-organization-id`. A header that is not a UUID is
+  400 `BAD_REQUEST`. JWT sessions call `resolve_jwt_context_for_org($1, $2)`; a
+  non-member org is 403 `FORBIDDEN`. API keys keep their own org and answer
+  403 to a header naming another one. The worker now resolves org and role in
+  one round trip too (it made two before).
+- **Case launcher** (`cases/outbox.tera`): a JWT launcher is re-verified
+  against the task's org (`resolve_jwt_context_for_org(user, tenant)`), not the
+  user's default org.
+- **Gateway CORS** allows `x-organization-id`. The monolith allows any
+  header.
+- **UI server helper** (`server_api.rs`, `$lib/server/api`): beside a user's
+  credentials (never the deployment `API_KEY`), it forwards the org from an
+  explicit caller header, then the incoming request header, then
+  `locals.organizationId`, then the `active_org` cookie. It exports
+  `ORGANIZATION_HEADER` and `ACTIVE_ORG_COOKIE`. The helper is emitted
+  if-absent, so an existing tree keeps its old copy until it is removed.
+- **Route**: `GET /api/{v}/auth/memberships` (with the #993 auth routes;
+  OpenAPI registered). An agent key has no user and lists `[]`.
+- **hurl** (`05_api_keys.hurl`): the key's own org 200, the zero UUID 403, a
+  non-UUID 400, memberships 200.
+- **Behaviour change**: a user with memberships in several team orgs may
+  resolve to a different default org than before (oldest, not `member`-first).
+- **Recorded, not changed**: `app.allow_personal_org` still defaults to
+  `'true'` (issue item 4); the Workflows cases worker
+  (`cases/workflows/auth.tera`) still resolves the default org only.
+- Gates: `cargo test -p codegraph --test auth_api_routes_tests` (wiring +
+  the compile pin), `cargo test -p codegraph-generate --lib --
+  active_org_migration helper_forwards` (the fixture drift pin, re-bless
+  `ACTIVE_ORG_BLESS=1`), and `cargo test -p codegraph-ops --test
+  authz_contract -- --ignored active_organization_resolution_in_db` (live:
+  the oldest org wins regardless of role, equal timestamps resolve by id, a
+  named org resolves its role, another user's org / an unknown org / the
+  user's personal account are refused, memberships list, privileges).
+
 ## Lifecycle hardening phase 2 (Nov 2026)
 
 One integration branch, one PR; workstreams ws0–ws6, red-first TDD, all new
@@ -10911,6 +10971,7 @@ enumerated, reviewed diff). Template size budget is 500 lines
   - Previous pin: `phero-*` @ a0498bf8 (yestechgroup/pherolang) — the Rune + case-citizenship era (28 commits past the 958acd0b machine-reference pin). The Rune epic (pherolang#417–#441, RN8–RN17) makes `.rosetta` a first-class compiler Surface (`phero-rune-model`/`phero-rune-resolve`, the Rune parser in `phero_syntax::rune`, sigil-cli retired) and upstream now VENDORS its staged `sigil-diag`/`sigil-syntax` crates in-tree, so there is no shared sigil rev to lockstep with any more — our rosetta ingest keeps consuming the yestechgroup/sigil pin directly. CM6 (pherolang#436) lands `.cmmn` cross-layer citizenship: `compile_cmmn_str` with the five import buckets, `execute <alias>.Service.op` resolving against the design, criterion graph edges, and the `E0600`–`E0649` diagnostic band — the surface issue #873's C1 consumes (CM1's `DddModel.cases` is still open upstream). Epic EV (pherolang#435) adds `ServiceOperation.emitted_refs` + `emission` (the outbox producer contract) beside the unchanged `emits` string list, so the events-producer mirror (#820) is wire-compatible. Also carried: `E0416` (a repeated `emits` name in one clause is now a compile error — the R5 planner rule stays as the stale-artifact gate, unit-pinned on the planner). `DDD_MODEL_FORMAT_VERSION` stays 3, `phero_syntax::words` (the `migrate` escape tables) and the restingstate pin are unchanged. `phero-backend-cmmn` joins the pin set — the ONE reference lowering from `CmmnModel` to the cmmn-rs engine's `CaseDefinition` JSON. **Stack depth**: the pinned compiler resolves the Rune builtin models on every domain lowering and its Rune expression parser recurses per nesting level — on a 2 MiB thread (the tokio worker default, where the async driver and every consumer's `#[tokio::main]` run the ingest) a model with `import sigil` overflows. Every phero compile therefore runs on a dedicated 32 MiB thread (`ingest/compiler_stack.rs::with_compiler_stack`, with transparent `compile_*` wrappers; the ingest, doctor, LSP, migrate and IFML paths all route through it). Upstream should grow the parser stack (`stacker`) or parse iteratively; the helper can then go. Gate: `pherolang_fixture_sweep` + `ddd_pipeline_tests` (the library fixture imports sigil).
   - Previous pin: `cmmn-rs` @ 1abaa95 (yestechgroup/cmmn-rs; was 4482fed2 — engine fixes: criterion-free milestones, if-part-only sentries, null if-parts, the unsatisfied-sentry audit, and ENFORCED task input mappings: a task whose mapped case-file input is unavailable refuses to start, which the generated case scenarios now seed) — the CMMN 1.1 engine (`cmmn-core`/`cmmn-json`/`cmmn-engine`) generated case runtimes embed (#873), pinned by rev; its `xstate-core`/`xstate-ir` deps are git-pinned to the same restingstate rev codegraph carries (yestechgroup/cmmn-rs#3 made the crates git-consumable), so exactly ONE restingstate version exists in the tree.
   - Previous pin: `phero-*` @ 958acd0b (yestechgroup/pherolang) — the machine-reference era (pherolang#387/#388): `.ddd` machines may be authored in TypeScript/XState (`machine <field>: <Enum> from "path.machine.ts";`) and the compiled artifact embeds the canonical `xstate_ir::Machine` JSON (`machineIr`) + provenance (`machineProvenance`: path/machineId/contentSha256); `DDD_MODEL_FORMAT_VERSION` 2 → 3. Also carried: resolved event identities (`Design.emits` vs `.evt` contracts), intent traceability (`.intent`), DF1–DF4 design-contract hardening, and the `extend` child-op alias RETIRED (the grammar accepts only `children <Class>`). `phero-ir|driver|expr|ifml|syntax|backend-common` are the crates we consume; sigil stays on 69115a7 (upstream's own pin, so lockstep is a no-op). Gate: `pherolang_fixture_sweep` (+ `DDD_GOLDEN_BLESS=1` when the artifact stamps move). Previous pins: `phero-*` @ 4f497e1 (v0.4.0 + the shared surface kernel, epic pherolang#328 SK1–SK6 via PRs #336/#337), `phero-*` @ 298267e (the 0.3 rebrand + DDD epic DD1–DD9, `docs/pherolang-upgrade.md`), and `rex-*` @ 1fe0ca9 (the 0.2-era PR #174 dedup sweep — artifacts then carried `rexVersion` with `formatVersion` 1).
+  - `cornucopia ~1.0` — the build dependency of every generated `cornucopia-queries` crate (`db/cornucopia_config.rs`, both the `cornucopia.toml` manifest and `initial_manifest`). It was `"1.0"` until cornucopia 1.1.0 (2026-12-17) changed the generated `GenericClient` trait: `query_raw` takes a parameter slice and the trait gains `query_typed_one`/`_opt`/`_raw` and `execute_typed`. `db_client.tera` implements the 1.0 trait, so every real-cornucopia build failed (`cornucopia_lifecycle_compile_tests`, E0034/E0046/E0049). Moving to 1.1 is a deliberate emitted-contract change: adapt `db_client.tera` + `db_client/generic_client.tera` and the test stub (`test_framework/cornucopia_queries_stub.rs`) together. Gate: `cornucopia_lifecycle_compile_tests -- --ignored`.
   - `restingstate-core` @ 3f57d52 (yestechgroup/restingstate; renamed from `xstate-core` @ da0c804d, same API — `Interpreter`, `Machine`, `StateValue`, `validate_machine_json`, the `xstate_ir` re-export) — the machine kernel (issue #815, Lane 1 of epic #812): re-exports `xstate_ir` (the `Machine` IR the pherolang artifact embeds as `machineIr`), the fail-closed `validate_machine_json` boundary, and the interpreter/snapshot surface Stages 2–3 build on. Pinned by rev; pherolang itself pins this same rev for its machine-reference work, so exactly ONE restingstate version exists in the tree — **move only in lockstep with a `phero-*` bump**. `default-features = false` (tokio-free, wasm32-safe). Gate: `machine_kernel_tests`.
   - `tree-sitter = "0.25"` and (no direct) `salsa` — **gated on an auto-lsp release > 0.6.2**: `links = "tree-sitter"` forbids version coexistence and auto-lsp re-exports 0.25 / pins salsa 0.22 internally (documented next to the workspace pins, #422/#423).
   - Rust toolchain: root `rust-toolchain.toml` pins the channel (currently `1.100.1` — issue #627). `dtolnay/rust-toolchain@stable` reads it, so local and CI compilers cannot drift (the PR #626 clippy-lint-drift class is structurally closed). The pin moves MONTHLY alongside the Tier-0 lockfile refresh, never silently: bump the channel AND the `PINNED_CHANNEL` literal in `crates/codegraph/tests/ci_toolchain_contract.rs` in the same commit (the contract test enforces the pairing and the file's presence/shape — components rustfmt+clippy, target wasm32-unknown-unknown for the #517/#550 gates).

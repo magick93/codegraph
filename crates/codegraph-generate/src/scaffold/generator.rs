@@ -752,6 +752,18 @@ impl GlobalGenerator for ScaffoldGenerator {
             path: crate::db::migrations_root(&self.output_dir).join("0002_api_key_management.sql"),
             content: api_key_migration,
         });
+        // Issue #1092: the active-organization resolution the auth
+        // middleware calls (0002 is an applied file).
+        files.push(GeneratedFile {
+            path: crate::db::migrations_root(&self.output_dir)
+                .join(crate::db::ACTIVE_ORG_MIGRATION),
+            content: render_template_with_project(
+                tera,
+                "db/active_org_migration.tera",
+                &ctx,
+                project,
+            )?,
+        });
         // Issue #993: the identity + API-key admin routes, and their SQL
         // (list / revoke / mint with the scope-subset check) as their own
         // migration — 0002 is an applied file.
@@ -1147,6 +1159,45 @@ mod tests {
             delegated,
             "the authz_contract key-kind fixture drifted from \
              db/api_key_kinds_migration.tera (re-bless with API_KEY_KINDS_BLESS=1)"
+        );
+    }
+
+    /// Issue #1092: the active-organization migration — the two-argument
+    /// `resolve_jwt_context`, the deterministic default org and the
+    /// memberships list — is the file the `authz_contract` live lane
+    /// applies; the committed fixture cannot drift from the template.
+    #[test]
+    fn active_org_migration_matches_the_live_fixture() {
+        let sql = render_template_with_project(
+            &tera(),
+            "db/active_org_migration.tera",
+            &test_ctx(),
+            &crate::ProjectConfig::default(),
+        )
+        .unwrap();
+        for function in [
+            "FUNCTION public.resolve_user_org(p_user_id uuid)",
+            "FUNCTION public.resolve_jwt_context_for_org(p_user_id uuid, p_org_id uuid)",
+            "FUNCTION public.list_user_memberships()",
+            "REVOKE ALL ON FUNCTION public.resolve_jwt_context_for_org(uuid, uuid) FROM PUBLIC",
+        ] {
+            assert!(sql.contains(function), "missing {function}");
+        }
+        // The default org no longer depends on the role (the `'member'`
+        // tie-break moved a user's requests on a role change) and ends on a
+        // unique key.
+        assert!(!sql.contains("account_role = 'member'"), "{sql}");
+        assert!(sql.contains("a.created_at ASC,\n    a.id ASC"), "{sql}");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../codegraph-ops/tests/fixtures/active_org.sql");
+        if std::env::var_os("ACTIVE_ORG_BLESS").is_some() {
+            std::fs::write(&fixture, &sql).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&fixture).unwrap_or_default(),
+            sql,
+            "the authz_contract active-org fixture drifted from \
+             db/active_org_migration.tera (re-bless with ACTIVE_ORG_BLESS=1)"
         );
     }
 

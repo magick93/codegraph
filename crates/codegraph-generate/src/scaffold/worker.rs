@@ -638,6 +638,56 @@ impl WorkerScaffoldGenerator {
     }
 }
 
+/// The auth migrations the worker middleware depends on: `0002` (API-key
+/// management), `0016` (active organization, #1092) and, in the delegated
+/// key modes, `0012` (key kinds, #857). The monolith scaffold emits the
+/// same files; workers topology gates that scaffold off, so the worker
+/// scaffold owns them here (same numbering, same templates).
+fn auth_migrations(
+    tera: &tera::Tera,
+    project: &ProjectConfig,
+    output_dir: &std::path::Path,
+    grant_schemas: Vec<String>,
+) -> Result<Vec<GeneratedFile>> {
+    let mut files = Vec::new();
+    // `0002`: `public.verify_api_key` / `create_api_key` /
+    // `log_api_key_usage` and the `api_keys_private` schema.
+    let grant_ctx = serde_json::json!({ "grant_schemas": grant_schemas });
+    let api_key_migration =
+        render_template_with_project(tera, "db/api_key_migration.tera", &grant_ctx, project)?;
+    files.push(GeneratedFile {
+        path: crate::db::migrations_root(output_dir).join("0002_api_key_management.sql"),
+        content: api_key_migration,
+    });
+    // Issue #1092: the active-organization resolution the worker auth
+    // middleware calls (0002 is an applied file).
+    files.push(GeneratedFile {
+        path: crate::db::migrations_root(output_dir).join(crate::db::ACTIVE_ORG_MIGRATION),
+        content: render_template_with_project(
+            tera,
+            "db/active_org_migration.tera",
+            &grant_ctx,
+            project,
+        )?,
+    });
+    // Issue #857: the key-kind stamp + delegated-principal resolution
+    // ships as its OWN migration (0002 is an applied file), only for the
+    // modes that need it — every other mode is byte-identical.
+    if project.api_key_authz().mode.has_delegated_keys() {
+        let kinds = render_template_with_project(
+            tera,
+            "db/api_key_kinds_migration.tera",
+            &grant_ctx,
+            project,
+        )?;
+        files.push(GeneratedFile {
+            path: crate::db::migrations_root(output_dir).join("0012_api_key_kinds.sql"),
+            content: kinds,
+        });
+    }
+    Ok(files)
+}
+
 #[async_trait]
 impl GlobalGenerator for WorkerScaffoldGenerator {
     fn kind(&self) -> GlobalGeneratorKind {
@@ -823,37 +873,8 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         let workers_dir = self.output_dir.join("workers");
         let gateway_dir = workers_dir.join("gateway");
 
-        let mut files = Vec::new();
-
-        // ── API-key management migration ─────────────────────────────────
-        // The worker auth middleware depends on `public.verify_api_key` /
-        // `public.create_api_key` / `public.log_api_key_usage` and the
-        // `api_keys_private` schema. The monolith scaffold emits this as
-        // `0002_api_key_management.sql`; workers topology gates the monolith
-        // scaffold off, so the worker scaffold owns it here (same numbering,
-        // same template).
-        let grant_ctx = serde_json::json!({ "grant_schemas": grant_schemas });
-        let api_key_migration =
-            render_template_with_project(tera, "db/api_key_migration.tera", &grant_ctx, project)?;
-        files.push(GeneratedFile {
-            path: crate::db::migrations_root(&self.output_dir).join("0002_api_key_management.sql"),
-            content: api_key_migration,
-        });
-        // Issue #857: the key-kind stamp + delegated-principal resolution
-        // ships as its OWN migration (0002 is an applied file), only for the
-        // modes that need it — every other mode is byte-identical.
-        if project.api_key_authz().mode.has_delegated_keys() {
-            let kinds = render_template_with_project(
-                tera,
-                "db/api_key_kinds_migration.tera",
-                &grant_ctx,
-                project,
-            )?;
-            files.push(GeneratedFile {
-                path: crate::db::migrations_root(&self.output_dir).join("0012_api_key_kinds.sql"),
-                content: kinds,
-            });
-        }
+        // ── API-key management migrations ────────────────────────────────
+        let mut files = auth_migrations(tera, project, &self.output_dir, grant_schemas)?;
 
         // ── Workspace manifest ───────────────────────────────────────────
         let workspace_cargo = render_template_with_project(

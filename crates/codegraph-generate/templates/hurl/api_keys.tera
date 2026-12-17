@@ -1,7 +1,8 @@
 # hurl_contract: identity + API-key administration (issue #993). The run's
 # wildcard key reads its own identity, mints a narrow key, the narrow key is
 # refused a broader one (403) but mints within its scopes, and a revoked key
-# answers 401. Generated once per run.
+# answers 401. The active-organization selector (issue #1092) and the
+# memberships list ride the same file. Generated once per run.
 
 GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/auth/whoami
 Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
@@ -11,6 +12,42 @@ HTTP 200
 jsonpath "$.data.auth_mode" == "api_key"
 jsonpath "$.data.organization_id" exists
 jsonpath "$.data.api_key.prefix" exists
+[Captures]
+own_organization_id: jsonpath "$.data.organization_id"
+
+# The active-organization selector (issue #1092): a key may name its own
+# organization, a header naming another is refused 403 (never honoured),
+# and a header that is not a UUID is a 400.
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/auth/whoami
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+X-Organization-Id: {% raw %}{{own_organization_id}}{% endraw %}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data.organization_id" == "{% raw %}{{own_organization_id}}{% endraw %}"
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/auth/whoami
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+X-Organization-Id: 00000000-0000-0000-0000-000000000000
+
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "FORBIDDEN"
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/auth/whoami
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+X-Organization-Id: not-a-uuid
+
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "BAD_REQUEST"
+
+GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/auth/memberships
+Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data" isCollection
 
 GET {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/api-keys
 Authorization: Bearer {% raw %}{{api_key}}{% endraw %}

@@ -23,6 +23,12 @@ pub mod workflow_seed;
 
 use std::path::{Path, PathBuf};
 
+/// The active-organization migration (issue #1092): `resolve_jwt_context(user,
+/// org)`, the deterministic default org, `list_user_memberships()`. Emitted
+/// wherever `0002_api_key_management.sql` is, because both auth middlewares
+/// call the two-argument resolution.
+pub const ACTIVE_ORG_MIGRATION: &str = "0016_active_org.sql";
+
 /// Resolve the repo-level `migrations` root for SQL migrations.
 ///
 /// Migrations are hand-extended at the repository root (`0000`–`0009` bootstrap
