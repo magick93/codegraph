@@ -2874,23 +2874,24 @@ async fn generated_worker_wasm_check_is_in_ci() {
     ]);
     assert_check_green("wasm32 gateway lib", &wasm_gateway);
 
-    // ── Phase 4: mutation A — revert the #537 spawn_local fix ───────────
+    // ── Phase 4: mutation A — revert the #537 event-loop bridge ─────────
     // Awaiting the wasm fetch leg directly poisons `notify`'s `Send`, so
     // every covered handler future is `!Send` and axum's `Handler` bound
     // refuses the router — the exact consumer failure this gate exists
-    // for. The check must REJECT the mutated tree.
-    const SPAWN_BLOCK: &str = "wasm_bindgen_futures::spawn_local(async move {\n                    this.post_event(&worker_url, &payload, &installation_id, signing_secret.as_deref())\n                        .await;\n                });";
+    // for. The check must REJECT the mutated tree. (Since #1087 the bridge
+    // is awaited over a oneshot, never detached.)
+    const SPAWN_BLOCK: &str = "wasm_bindgen_futures::spawn_local(async move {\n                    this.post_event(&target_url, &payload, &installation_id, signing_secret.as_deref())\n                        .await;\n                    let _ = done_tx.send(());\n                });";
     let dispatch_path = worker_src.join("integration_dispatch.rs");
     let dispatch_original = fs::read_to_string(&dispatch_path).unwrap();
     assert!(
         dispatch_original.contains(SPAWN_BLOCK),
-        "mutation A prerequisite: the #537 spawn_local fix must be present \
-         in the emitted integration_dispatch.rs (the dispatcher.tera shape \
-         moved — update SPAWN_BLOCK)"
+        "mutation A prerequisite: the #537/#1087 event-loop bridge must be \
+         present in the emitted integration_dispatch.rs (the dispatcher.tera \
+         shape moved — update SPAWN_BLOCK)"
     );
     let dispatch_mutated = dispatch_original.replacen(
         SPAWN_BLOCK,
-        "(async move {\n                    this.post_event(&worker_url, &payload, &installation_id, signing_secret.as_deref())\n                        .await;\n                })\n                .await;",
+        "(async move {\n                    this.post_event(&target_url, &payload, &installation_id, signing_secret.as_deref())\n                        .await;\n                    let _ = done_tx.send(());\n                })\n                .await;",
         1,
     );
     assert_ne!(

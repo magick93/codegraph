@@ -9877,9 +9877,20 @@ native `cargo check` cannot see this class.
   `ClientSource` (both emission and construction per-domain since #553 —
   uncovered workers carry no dispatch surface at all) — the monolith
   (SeaORM) constructs from `app_db`; a cornucopia MONOLITH carries
-  `None` (cornucopia is de-facto workers-only). Fire-and-forget with a
-  10s timeout is a documented v1 decision (#340 is the queue-backed
-  path).
+  `None` (cornucopia is de-facto workers-only). Every push is AWAITED
+  before `notify` returns, with a 10s timeout on both legs, and every
+  outcome is logged; nothing is retried (#340 is the queue-backed path).
+  **Issue #1087**: the wasm32 leg used to detach the push with a bare
+  `spawn_local`, so a request that returned first cancelled the
+  subrequest and the event vanished with no log. The fetch still runs in
+  the worker event loop (its future is `!Send`, #536), but the handler
+  awaits a oneshot completion; the subrequest carries an
+  `AbortController` + `worker::Delay` 10s timeout; outcomes go to
+  `worker::console_log!`/`console_warn!` (visible in `wrangler tail`
+  without a tracing subscriber). Gates:
+  `extension_points_tests::workers_integration_push_is_awaited_not_detached`
+  + `worker_wasm_compile_tests -- --ignored` (mutation A now targets the
+  awaited bridge).
 - **Profile lists**: the four integration generators are
   `plan_has_global`-gated but were listed in NO profile — profiled runs
   never emitted the plane at all (only plan-less did). They now ride the
