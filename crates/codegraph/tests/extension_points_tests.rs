@@ -604,3 +604,58 @@ fn dispatcher_supports_cornucopia_and_wasm_legs() {
         );
     }
 }
+
+/// Issue #1087: on the wasm32 worker slice the integration push must be
+/// AWAITED, never detached. A detached `spawn_local` is cancelled when the
+/// triggering request returns first, and the event vanishes with no log on
+/// either side. The fetch still runs in the worker event loop (its future
+/// is `!Send`, #536), but the handler awaits its outcome over a oneshot,
+/// the subrequest carries the native leg's 10s timeout, and every outcome
+/// is logged straight to the worker console. The compile half of this
+/// contract (the bridge keeps covered handlers `Send`) is
+/// `worker_wasm_compile_tests` mutation A.
+#[test]
+fn workers_integration_push_is_awaited_not_detached() {
+    let tpl = include_str!("../../codegraph-generate/templates/integration/dispatcher.tera");
+    let wasm_leg = tpl
+        .split("#[cfg(target_arch = \"wasm32\")]\n            {")
+        .nth(1)
+        .and_then(|rest| rest.split("#[cfg(not(target_arch = \"wasm32\"))]").next())
+        .expect("the dispatch loop's wasm32 leg");
+    let spawn = wasm_leg
+        .find("spawn_local(")
+        .expect("the post runs in the worker event loop");
+    let send = wasm_leg
+        .find("done_tx.send(())")
+        .expect("the event-loop task reports completion");
+    let await_ = wasm_leg
+        .find("done_rx.await")
+        .expect("the handler awaits the push (issue #1087)");
+    assert!(
+        spawn < send && send < await_,
+        "the push must be spawned, report completion, and be awaited:\n{wasm_leg}"
+    );
+    assert!(
+        wasm_leg.contains("console_warn!"),
+        "an abandoned push must be logged:\n{wasm_leg}"
+    );
+
+    let wasm_post = tpl
+        .rsplit("#[cfg(target_arch = \"wasm32\")]\n    async fn post_event(")
+        .next()
+        .expect("the wasm32 post_event");
+    assert!(
+        wasm_post.contains("send_with_signal(&signal)")
+            && wasm_post.contains("Duration::from_secs(10)")
+            && wasm_post.contains("controller.abort()"),
+        "the wasm subrequest must carry the 10s timeout:\n{wasm_post}"
+    );
+    assert!(
+        wasm_post.contains("worker::console_warn!(") && wasm_post.contains("worker::console_log!("),
+        "every wasm push outcome must reach the worker console:\n{wasm_post}"
+    );
+    assert!(
+        !tpl.contains("Fire-and-forget"),
+        "the dispatcher no longer documents a fire-and-forget push"
+    );
+}
