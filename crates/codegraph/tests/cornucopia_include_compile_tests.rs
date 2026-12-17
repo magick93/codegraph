@@ -22,8 +22,9 @@
 //!   inherent `fetch_*` impl the emitter appends after the CRUD trait impl,
 //!   sliced out with its own header imports (the `use crate::domain::…` /
 //!   `use cornucopia_queries::queries::…` lines the emitter wrote);
-//! * the **include wrappers** of `query.rs` — the `set_rls_session_vars`
-//!   function and the pre-rendered `fetch_*` methods, sliced out of the
+//! * the **include wrappers** of `query.rs` — the pre-rendered `fetch_*`
+//!   methods and their `*_in` unit-of-work twins (issue #1086, over a
+//!   `uow.rs` stand-in), sliced out of the
 //!   emitted file and hosted on a harness struct carrying the SAME fields
 //!   (`repo`, `client_source`) under the SAME names;
 //! * the **handler call sites** — every `state.{domain}_{module}_queries.fetch_*`
@@ -225,34 +226,6 @@ fn extract_include_adapter(src: &str, entity: &str) -> String {
          pub struct {entity}RepositoryImpl;\n\n\
          {block}"
     )
-}
-
-/// `async fn {name}(…) { … }` with balanced braces.
-fn extract_function(src: &str, signature_prefix: &str, what: &str) -> String {
-    let start = src
-        .find(signature_prefix)
-        .unwrap_or_else(|| panic!("{what}: `{signature_prefix}` must be emitted"));
-    let rest = &src[start..];
-    let open = rest
-        .find('{')
-        .unwrap_or_else(|| panic!("{what}: no function body"));
-    let mut depth = 0usize;
-    let mut end = None;
-    for (i, ch) in rest[open..].char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = Some(open + i + 1);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let end = end.unwrap_or_else(|| panic!("{what}: unbalanced function body"));
-    rest[..end].to_string()
 }
 
 /// The pre-rendered `fetch_*` wrapper methods: from the first include doc
@@ -1000,6 +973,66 @@ impl TypedClient for tokio_postgres::Transaction<'_> {
 }
 "#;
 
+/// `src/uow.rs` stand-in: the request unit-of-work surface the include
+/// wrappers call (`templates/scaffold/uow.tera`, issue #1086), over the
+/// stand-in client. The generated module needs the scaffold `db_client.rs`,
+/// which this fixture profile does not emit.
+const UOW_RS: &str = r#"//! Check-time stand-in for the scaffold `uow.rs`.
+
+use uuid::Uuid;
+
+use crate::db_client::{ClientSource, DbClientError};
+
+pub struct Session {
+    pub api_key_id: Uuid,
+    pub organization_id: Uuid,
+    pub user_id: Uuid,
+    pub role: String,
+    pub correlation_id: Uuid,
+}
+
+impl Session {
+    pub fn new(
+        api_key_id: Uuid,
+        organization_id: Uuid,
+        user_id: Uuid,
+        role: impl Into<String>,
+        correlation_id: Uuid,
+    ) -> Self {
+        Self { api_key_id, organization_id, user_id, role: role.into(), correlation_id }
+    }
+}
+
+pub struct UowClient(crate::db_client::DbClient);
+
+impl UowClient {
+    pub async fn from_source(source: &dyn ClientSource) -> Result<Self, DbClientError> {
+        Ok(Self(source.client().await?))
+    }
+
+    pub async fn begin(&self, session: Session) -> Result<Tx<'_>, tokio_postgres::Error> {
+        Ok(Tx { client: &self.0 .0, session })
+    }
+}
+
+pub struct Tx<'a> {
+    client: &'a tokio_postgres::Client,
+    session: Session,
+}
+
+impl<'a> Tx<'a> {
+    pub fn conn(&self) -> &'a tokio_postgres::Client {
+        self.client
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub fn release(self) {}
+}
+"#;
+
 /// `src/api/meta.rs` stand-in (`templates/scaffold/meta.tera` verbatim shape).
 const API_META_RS: &str = r#"use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -1142,11 +1175,6 @@ fn entity_mod_rs(entity: &str, with_includes: bool, has_dot: bool) -> String {
 /// function + wrapper methods, hosted on a struct carrying the SAME field
 /// names the generated `{Entity}QueryHandler` carries.
 fn render_include_queries(emitted_query_rs: &str, entity: &str, error_domain: &str) -> String {
-    let session_fn = extract_function(
-        emitted_query_rs,
-        "async fn set_rls_session_vars(",
-        &format!("{entity} query.rs set_rls_session_vars"),
-    );
     let methods = extract_include_methods(emitted_query_rs, entity);
     let dto_imports = extract_dto_imports(emitted_query_rs);
     format!(
@@ -1162,7 +1190,6 @@ fn render_include_queries(emitted_query_rs: &str, entity: &str, error_domain: &s
          use super::include_adapter::{entity}RepositoryImpl;\n\
          use crate::domain::{error_domain}::errors::ShopError;\n\
          {dto_imports}\n\
-         {session_fn}\n\n\
          /// Same field names + types as the generated `{entity}QueryHandler`.\n\
          pub struct {entity}Queries {{\n\
          \x20   pub repo: Arc<{entity}RepositoryImpl>,\n\
@@ -1209,7 +1236,7 @@ fn render_probe(calls: &[String]) -> String {
     for (i, call) in calls.iter().enumerate() {
         s.push_str(&format!(
             "\n#[allow(unused_variables)]\n\
-             pub async fn include_call_{i}(state: &AppState, api_key_info: &ApiKeyInfo) {{\n\
+             pub async fn include_call_{i}(state: &AppState, api_key_info: &ApiKeyInfo, unit: &crate::uow::Tx<'_>) {{\n\
              \x20   let id: Uuid = Uuid::nil();\n\
              \x20   let ids: Vec<Uuid> = Vec::new();\n\
              \x20   let _ = {call}.await;\n\
@@ -1299,9 +1326,10 @@ fn assemble_workspace(output: &Path, ws: &Path) -> PathBuf {
     write_file(&app.join("Cargo.toml"), APP_CARGO_TOML);
     write_file(
         &app.join("src/lib.rs"),
-        "pub mod api;\npub mod db_client;\npub mod domain;\npub mod error;\npub mod probe;\n",
+        "pub mod api;\npub mod db_client;\npub mod domain;\npub mod error;\npub mod probe;\npub mod uow;\n",
     );
     write_file(&app.join("src/db_client.rs"), DB_CLIENT_RS);
+    write_file(&app.join("src/uow.rs"), UOW_RS);
     write_file(&app.join("src/error.rs"), APP_ERROR_RS);
     write_file(
         &app.join("src/api/mod.rs"),

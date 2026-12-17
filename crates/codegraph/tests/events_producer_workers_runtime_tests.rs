@@ -168,6 +168,7 @@ const VERBATIM_FILES: &[&str] = &[
     "domain/payroll/pay_run/dto_response.rs",
     "domain/payroll/pay_run/dto_update.rs",
     "domain/payroll/pay_run/repository.rs",
+    "uow.rs",
 ];
 
 fn manifest_dir() -> PathBuf {
@@ -374,16 +375,15 @@ async fn generated_workers_producer_tree_is_assembly_ready() {
     );
 
     // 3. The command seam: the publish rides the OPEN cornucopia transaction,
-    //    after the repository write and before `commit()` — so a failing
-    //    publish rolls the write (and the earlier publishes) back. Everything
-    //    is checked INSIDE `update_impl`'s own body: a whole-file search finds
-    //    the delete path's commit and passes vacuously when the publish is
-    //    moved past the update path's commit (a mutation the first cut of
-    //    this pin let through).
+    //    after the repository write and before `COMMIT` — so a failing
+    //    publish rolls the write (and the earlier publishes) back. Since issue
+    //    #1086 the write and the publishes live in `update_with_events_in`
+    //    (the request's unit of work, which never commits), and the
+    //    standalone `update_with_events` commits once, after it returns.
     let command = read("domain/payroll/pay_run/command.rs");
-    let update = method_body(&command, "async fn update_impl(");
+    let update = method_body(&command, "async fn update_with_events_in(");
     let write = update
-        .find("self.repo.update(&tx, id, cmd)")
+        .find("self.repo.update(tx, id, cmd)")
         .expect("the update path writes through the open transaction");
     let first_publish = update
         .find("crate::events::emit::publish_payroll_in_tx(")
@@ -391,26 +391,31 @@ async fn generated_workers_producer_tree_is_assembly_ready() {
     let second_publish = update
         .find("crate::events::emit::publish_audit_in_tx(")
         .expect("the update path publishes the audit event");
-    let commit = update
-        .find("tx.commit().await?;")
-        .expect("the update path commits inside update_impl");
     assert!(
-        write < first_publish && first_publish < second_publish && second_publish < commit,
-        "the publish must sit between the write and the commit"
+        write < first_publish && first_publish < second_publish,
+        "the publish must follow the write"
     );
-    assert_eq!(
-        update.matches("tx.commit().await?;").count(),
-        1,
-        "the update path commits exactly once"
+    assert!(
+        !update.contains("commit()"),
+        "the unit-of-work body never commits:\n{update}"
     );
+    let wrapper = method_body(&command, "pub async fn update_with_events(");
+    let delegated = wrapper
+        .find("self.update_with_events_in(&tx, ")
+        .expect("the standalone update runs the unit-of-work body");
+    let commit = wrapper
+        .find("tx.commit().await")
+        .expect("the standalone update commits");
+    assert!(delegated < commit, "the commit follows the publishes");
+    assert_eq!(wrapper.matches("tx.commit()").count(), 1, "commits exactly once");
     for publish in ["publish_payroll_in_tx(", "publish_audit_in_tx("] {
         let after = update
             .split_once(publish)
             .unwrap_or_else(|| panic!("`{publish}` must be called"))
             .1;
         assert!(
-            after.trim_start().starts_with("&tx,"),
-            "`{publish}` must ride the OPEN transaction, binding `&tx` first"
+            after.trim_start().starts_with("tx,"),
+            "`{publish}` must ride the OPEN transaction, binding `tx` first"
         );
     }
     assert!(
@@ -603,6 +608,7 @@ pub mod db_client;
 pub mod domain;
 pub mod error;
 pub mod events;
+pub mod uow;
 "#;
 
 /// The events module index WITHOUT `consumers` (it pulls the drain registry

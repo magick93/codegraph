@@ -41,11 +41,6 @@ impl Session {
         Self { api_key_id, organization_id, user_id, role: role.into(), correlation_id }
     }
 
-    /// The session of an authenticated request.
-    pub fn of(info: &crate::middleware::ApiKeyInfo, correlation_id: Uuid) -> Self {
-        Self::new(info.api_key_id, info.organization_id, info.user_id, info.role.clone(), correlation_id)
-    }
-
     /// `app.session_kind`: `agent` for an agent API-key session, `human`
     /// otherwise (issues #635/#857).
     pub fn session_kind(&self) -> &'static str {
@@ -64,11 +59,6 @@ pub struct UowClient {
 }
 
 impl UowClient {
-    /// The handle of a request handled by this crate's `AppState`.
-    pub async fn open(state: &crate::app_state::AppState) -> Result<Self, DbError> {
-        Ok(Self::from_db(&state.db))
-    }
-
     /// A unit over any connection pool.
     pub fn from_db(db: &DatabaseConnection) -> Self {
         Self { db: db.clone() }

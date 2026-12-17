@@ -105,9 +105,9 @@ pub async fn transition(
     let correlation_id = extract_correlation_id(&headers, body.correlation_id);
     // One transaction for the whole request (issue #1086): every query and
     // command below runs on `unit`; an error or early return rolls it back.
-    let unit_db = crate::uow::UowClient::open(&state).await
+    let unit_db = state.uow_client().await
         .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
-    let unit = unit_db.begin(crate::uow::Session::of(&api_key_info, correlation_id)).await
+    let unit = unit_db.begin(crate::uow::Session::new(api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone(), correlation_id)).await
         .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
     let unit_result: Result<Json<serde_json::Value>, AppError> = async {
         let entity = state.recruiting_candidate_queries.find_by_id_in(&unit, id, false).await

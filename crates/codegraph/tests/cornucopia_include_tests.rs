@@ -128,7 +128,7 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
     );
     assert!(
         query.contains(
-            "set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;"
+            "let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await"
         ),
         "the wrapper must install the RLS session vars:\n{query}"
     );
@@ -142,13 +142,13 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
     let handler = read(&output.join("src/api/shop/work_order_handler.rs"));
     assert!(
         handler.contains(
-            "included.customer = state.shop_work_order_queries.fetch_customer_for_work_order(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+            "included.customer = state.shop_work_order_queries.fetch_customer_for_work_order_in(&unit, id).await"
         ),
         "GET handler must hydrate through the query layer:\n{handler}"
     );
     assert!(
         handler.contains(
-            "state.shop_work_order_queries.fetch_customer_batch_for_work_order(&ids, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+            "state.shop_work_order_queries.fetch_customer_batch_for_work_order_in(&unit, &ids).await"
         ),
         "LIST handler must batch-hydrate through the query layer:\n{handler}"
     );
@@ -274,7 +274,7 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
     // `Option<Vec<…>>` and an empty vec is a present value.
     assert!(
         customer_handler.contains(
-            "included.work_order = Some(state.shop_customer_queries.fetch_work_order_for_customer(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+            "included.work_order = Some(state.shop_customer_queries.fetch_work_order_for_customer_in(&unit, id).await"
         ),
         "array GET handler must wrap the collection in Some:\n{customer_handler}"
     );
@@ -284,14 +284,14 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
     );
     assert!(
         customer_handler.contains(
-            "included.invoice = Some(state.shop_customer_queries.fetch_invoice_for_customer(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+            "included.invoice = Some(state.shop_customer_queries.fetch_invoice_for_customer_in(&unit, id).await"
         ),
         "the required-FK reverse include must hydrate too:\n{customer_handler}"
     );
     // The LIST arm serialises the SAME batch map shape.
     assert!(
         customer_handler.contains(
-            "serde_json::to_value(state.shop_customer_queries.fetch_work_order_batch_for_customer(&ids, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+            "serde_json::to_value(state.shop_customer_queries.fetch_work_order_batch_for_customer_in(&unit, &ids).await"
         ),
         "array LIST handler must batch-hydrate:\n{customer_handler}"
     );
@@ -422,7 +422,7 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
     );
     assert!(
         invoice_query.contains(
-            "set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;"
+            "let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await"
         ),
         "the dot wrappers ride the same RLS session bundle:\n{invoice_query}"
     );
@@ -438,7 +438,7 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
     );
     assert!(
         invoice_handler.contains(
-            "let leaf_resp = state.shop_invoice_queries.fetch_customer_org_for_invoice(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+            "let leaf_resp = state.shop_invoice_queries.fetch_customer_org_for_invoice_in(&unit, id).await"
         ),
         "the dot arm must hydrate through the query layer:\n{invoice_handler}"
     );
@@ -456,7 +456,7 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
     );
     assert!(
         invoice_handler.contains(
-            "let batch = state.shop_invoice_queries.fetch_customer_org_batch_for_invoice(&ids, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+            "let batch = state.shop_invoice_queries.fetch_customer_org_batch_for_invoice_in(&unit, &ids).await"
         ),
         "the LIST dot arm batches through the query layer:\n{invoice_handler}"
     );

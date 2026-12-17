@@ -201,6 +201,7 @@ async fn generated_cornucopia_hooks_tree_is_assembly_ready() {
 
     for required in [
         "src/db_client.rs",
+        "src/uow.rs",
         "src/hook_adapters.rs",
         "src/domain/rsvp/mod.rs",
         "src/domain/rsvp/errors.rs",
@@ -237,7 +238,7 @@ async fn generated_cornucopia_hooks_tree_is_assembly_ready() {
     let command = fs::read_to_string(tree.app_dir.join("src/domain/rsvp/rsvp/command.rs")).unwrap();
     for fragment in [
         "hooks.before_create(",
-        "crate::hook_adapters::HookTxAdapter(&tx)",
+        "crate::hook_adapters::HookTxAdapter(tx)",
         "after_create_tx(",
         "tx.commit()",
         "after_create_commit(",
@@ -403,6 +404,7 @@ pub mod db_client;
 pub mod domain;
 pub mod error;
 pub mod hook_adapters;
+pub mod uow;
 "#;
 
 const APP_RSVP_MOD_RS: &str = r#"pub mod command;
@@ -506,6 +508,7 @@ fn assemble_workspace(tree: &GeneratedTree, ws: &Path) -> PathBuf {
     for src in [
         "src/error.rs",
         "src/db_client.rs",
+        "src/uow.rs",
         "src/hook_adapters.rs",
         "src/api/links.rs",
         "src/domain/mod.rs",
