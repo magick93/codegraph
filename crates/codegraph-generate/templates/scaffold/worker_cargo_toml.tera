@@ -56,6 +56,8 @@ phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev
 tokio-postgres = { workspace = true }
 deadpool-postgres = { workspace = true }
 cornucopia-queries = { path = "../../cornucopia-queries", default-features = false }
+# Pipelined request statements (issue #1086): `try_join!` over one client.
+futures = { workspace = true }
 {% endif %}
 
 # ── Target-specific deps ───────────────────────────────────────────────────

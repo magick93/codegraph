@@ -1017,12 +1017,9 @@ impl EntityGenerator for HandlerGenerator {
         // 501 seam reads neither the state nor the session) spells the unread
         // bindings `_x`.
         let content = crate::rust_usage::prune_imports_by(
-            &crate::rust_usage::underscore_unused_bindings(&render_template_with_project(
-                tera,
-                "api/handler.tera",
-                &ctx,
-                project,
-            )?),
+            &crate::rust_usage::underscore_unused_bindings(&crate::api::unit_of_work::thread_unit(
+                &render_template_with_project(tera, "api/handler.tera", &ctx, project)?,
+            )),
             crate::rust_usage::generated_import_used,
         );
         Ok(vec![GeneratedFile {

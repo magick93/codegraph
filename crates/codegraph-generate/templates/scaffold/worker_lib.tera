@@ -13,6 +13,8 @@ pub mod entity;
 pub mod workflow_client;
 {% endif %}pub mod domain;
 pub mod error;
+/// Request unit of work: one transaction per request (issue #1086).
+pub mod uow;
 pub mod middleware;
 // Routers reference the metrics middleware at the crate root (monolith
 // layout); re-export the nested worker module so both paths resolve.

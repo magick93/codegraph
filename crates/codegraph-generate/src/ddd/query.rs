@@ -282,7 +282,7 @@ impl EntityGenerator for QueryGenerator {
                     .iter()
                     .map(|p| format!("{}: {}, ", p.name, p.rust_type))
                     .collect::<String>();
-                let args = std::iter::once("&tx".to_string())
+                let args = std::iter::once("tx.conn()".to_string())
                     .chain(finder.params.iter().map(|p| p.name.clone()))
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -290,17 +290,17 @@ impl EntityGenerator for QueryGenerator {
                     "\n    /// Checked SQL read model `{}` (issue #977), run inside the request's RLS session.\n",
                     finder.name
                 ));
-                include_query_methods.push_str(&format!(
-                    "    pub async fn {}(&self, {params}api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<{ret}, {error_type}> {{\n",
-                    finder.method_name
-                ));
-                push_cornucopia_query_tx(
+                push_unit_query_method(
                     &mut include_query_methods,
-                    &error_type,
-                    &finder.method_name,
-                    &args,
+                    &UnitQueryMethod {
+                        error_type: &error_type,
+                        name: &finder.method_name,
+                        params: &params,
+                        ret: &ret,
+                        repo_method: &finder.method_name,
+                        repo_args: &args,
+                    },
                 );
-                include_query_methods.push_str("        Ok(result)\n    }\n");
             }
         }
 
@@ -441,62 +441,36 @@ impl EntityGenerator for QueryGenerator {
                     "\n    /// Eager-load `{}` for one {entity_name} row (issue #781 P1).\n",
                     path.alias
                 ));
-                methods.push_str(&format!(
-            "    pub async fn {}(&self, source_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<{get_ret}, {error_type}> {{\n",
-            path.fetch_method
-        ));
-                push_cornucopia_query_tx(
+                push_unit_query_method(
                     &mut methods,
-                    &error_type,
-                    &path.fetch_method,
-                    "&tx, source_id",
+                    &UnitQueryMethod {
+                        error_type: &error_type,
+                        name: &path.fetch_method,
+                        params: "source_id: Uuid, ",
+                        ret: &get_ret,
+                        repo_method: &path.fetch_method,
+                        repo_args: "tx.conn(), source_id",
+                    },
                 );
-                methods.push_str("        Ok(result)\n    }\n");
 
                 methods.push_str(&format!(
             "\n    /// Eager-load `{}` for many {entity_name} rows, keyed by source id (issue #781 P1).\n",
             path.alias
         ));
-                methods.push_str(&format!(
-            "    pub async fn {}(&self, source_ids: &[Uuid], api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<{map_ret}, {error_type}> {{\n",
-            path.batch_fetch_method
-        ));
-                push_cornucopia_query_tx(
+                push_unit_query_method(
                     &mut methods,
-                    &error_type,
-                    &path.batch_fetch_method,
-                    "&tx, source_ids",
+                    &UnitQueryMethod {
+                        error_type: &error_type,
+                        name: &path.batch_fetch_method,
+                        params: "source_ids: &[Uuid], ",
+                        ret: &map_ret,
+                        repo_method: &path.batch_fetch_method,
+                        repo_args: "tx.conn(), source_ids",
+                    },
                 );
-                methods.push_str("        Ok(result)\n    }\n");
             }
 
             (methods, imports)
-        }
-
-        /// The client/transaction/session preamble + fetch + commit shared by both
-        /// include wrappers.
-        fn push_cornucopia_query_tx(out: &mut String, error_type: &str, method: &str, args: &str) {
-            out.push_str("        let mut client = self.client_source.client().await\n");
-            out.push_str(&format!(
-                "            .map_err(|e| {error_type}::from_repo_err(e))?;\n"
-            ));
-            out.push_str("        let tx = client.transaction().await\n");
-            out.push_str(&format!(
-                "            .map_err(|e| {error_type}::from_repo_err(e))?;\n"
-            ));
-            out.push_str(
-        "        set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;\n",
-    );
-            out.push_str(&format!(
-                "        let result = self.repo.{method}({args}).await\n"
-            ));
-            out.push_str(&format!(
-                "            .map_err(|e| {error_type}::from_repo_err(e))?;\n"
-            ));
-            out.push_str("        tx.commit().await\n");
-            out.push_str(&format!(
-                "            .map_err(|e| {error_type}::from_repo_err(e))?;\n"
-            ));
         }
 
         let mut content = render_template_with_project(tera, "ddd/query.tera", &ctx, project)?;
@@ -519,4 +493,67 @@ impl EntityGenerator for QueryGenerator {
             content,
         }])
     }
+}
+
+/// One cornucopia query-handler method over a single repository call (the
+/// `?include=` wrappers, checked SQL read models): `{name}_in` runs on the
+/// request's unit of work, `{name}` opens its own read-only unit (issue
+/// #1086).
+struct UnitQueryMethod<'a> {
+    error_type: &'a str,
+    name: &'a str,
+    /// Parameter declarations, each ending in `, `.
+    params: &'a str,
+    ret: &'a str,
+    repo_method: &'a str,
+    /// The repository call's arguments, starting with `tx.conn()`.
+    repo_args: &'a str,
+}
+
+fn push_unit_query_method(out: &mut String, m: &UnitQueryMethod<'_>) {
+    let UnitQueryMethod {
+        error_type,
+        name,
+        params,
+        ret,
+        repo_method,
+        repo_args,
+    } = m;
+    let arg_names = params
+        .split(", ")
+        .filter_map(|p| p.split(':').next())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>();
+    let call_args = std::iter::once("&tx")
+        .chain(arg_names.iter().copied())
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push_str(&format!(
+        "    pub async fn {name}(&self, {params}api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<{ret}, {error_type}> {{\n"
+    ));
+    out.push_str(
+        "        let db = crate::uow::UowClient::from_source(&*self.client_source).await\n",
+    );
+    out.push_str(&format!(
+        "            .map_err(|e| {error_type}::from_repo_err(e))?;\n"
+    ));
+    out.push_str("        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await\n");
+    out.push_str(&format!(
+        "            .map_err(|e| {error_type}::from_repo_err(e))?;\n"
+    ));
+    out.push_str(&format!(
+        "        let result = self.{name}_in({call_args}).await?;\n"
+    ));
+    out.push_str("        tx.release();\n");
+    out.push_str("        Ok(result)\n    }\n\n");
+    out.push_str(&format!(
+        "    pub async fn {name}_in(&self, tx: &crate::uow::Tx<'_>, {params}) -> Result<{ret}, {error_type}> {{\n"
+    ).replace(", ) ->", ") ->"));
+    out.push_str(&format!(
+        "        self.repo.{repo_method}({repo_args}).await\n"
+    ));
+    out.push_str(&format!(
+        "            .map_err(|e| {error_type}::from_repo_err(e))\n    }}\n"
+    ));
 }

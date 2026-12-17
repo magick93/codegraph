@@ -176,7 +176,7 @@ async fn service_ops_render_routes_handlers_and_policy_gates() {
     // Wired deletion leg: approve delegates to the repository delete
     // builtin → the command plane.
     assert!(
-        handler.contains("_commands.delete(pay_run_id,"),
+        handler.contains("_commands.delete_in(&unit, pay_run_id,"),
         "the delete delegation must lower to the command plane:\n{handler}"
     );
     // Wired read leg.
@@ -184,7 +184,7 @@ async fn service_ops_render_routes_handlers_and_policy_gates() {
     // Executable save/update delegation (P0): `archive` and `submit` patch
     // the loaded row through the update command and return the reloaded row.
     assert!(
-        handler.contains("_commands.update("),
+        handler.contains("_commands.update_in("),
         "the save delegation must lower to the update command:\n{handler}"
     );
     assert!(
@@ -362,7 +362,7 @@ async fn statement_bodies_lower_into_the_action_handler() {
     // `self.save(..)` flushes the patch through the command plane and the
     // response is the RELOADED record.
     assert!(
-        handler.contains("_commands.update("),
+        handler.contains("_commands.update_in("),
         "the save must ride the update command:\n{handler}"
     );
     assert!(
@@ -374,7 +374,7 @@ async fn statement_bodies_lower_into_the_action_handler() {
         "the response must be the RELOADED record (a save happened):\n{handler}"
     );
     assert!(
-        handler.contains("state.payroll_pay_run_queries.find_by_id(pay_run_id, false"),
+        handler.contains("state.payroll_pay_run_queries.find_by_id_in(&unit, pay_run_id, false"),
         "the save must reload through the addressed read:\n{handler}"
     );
     // The bodied op is no longer a seam.
@@ -476,23 +476,23 @@ async fn child_service_ops_emit_nested_routes_and_scoped_loads() {
     // The record load rides the SCOPED read (only emitted for children with
     // a parent_ref) — never the plain find_by_id.
     assert!(
-        handler.contains("find_by_id_scoped(pay_run_line_id, parent_id"),
+        handler.contains("find_by_id_scoped_in(&unit, pay_run_line_id, parent_id"),
         "the child record load must be parent-scoped:\n{handler}"
     );
     // save → the child update command; delete → the child delete command.
     assert!(
-        handler.contains("pay_run_line_commands.update(\n        pay_run_line_id,"),
+        handler.contains("pay_run_line_commands.update_in(&unit, pay_run_line_id,"),
         "the child save delegation must lower to the child command plane:\n{handler}"
     );
     assert!(
-        handler.contains("_commands.delete(pay_run_line_id,"),
+        handler.contains("_commands.delete_in(&unit, pay_run_line_id,"),
         "the child delete delegation must lower to the child command plane:\n{handler}"
     );
     // The post-update reload is scoped too (the child design is auditable
     // by default — the Sculptor semantics — so the `false` include_deleted
     // arg rides along).
     assert!(
-        handler.contains("find_by_id_scoped(pay_run_line_id, parent_id, false, api_key_info"),
+        handler.contains("find_by_id_scoped_in(&unit, pay_run_line_id, parent_id, false)"),
         "the post-update reload must be scoped:\n{handler}"
     );
     // The capability-gated child op renders its authorize fn.
@@ -668,16 +668,16 @@ async fn grandchild_service_ops_emit_depth2_routes_and_scoped_loads() {
     // save → the grandchild update command; delete → the grandchild delete
     // command (the wired delegation legs at depth 2).
     assert!(
-        handler.contains("_commands.update("),
+        handler.contains("_commands.update_in("),
         "the grandchild save delegation must lower to the command plane:\n{handler}"
     );
     assert!(
-        handler.contains("_commands.delete("),
+        handler.contains("_commands.delete_in("),
         "the grandchild delete delegation must lower to the command plane:\n{handler}"
     );
     // The record load rides the SCOPED read — never a plain find_by_id.
     assert!(
-        handler.contains("find_by_id_scoped(pay_run_line_adjustment_id,"),
+        handler.contains("find_by_id_scoped_in(&unit, pay_run_line_adjustment_id,"),
         "the grandchild record load must be parent-scoped:\n{handler}"
     );
     // The authorize fn references the grandchild's DTO module.
@@ -1850,21 +1850,21 @@ async fn child_scoped_operations_lower_to_nested_child_action_routes() {
     );
     // add → the child create command, linked to the parent by the path.
     assert!(
-        handler.contains("_commands.create(\n        item,\n        parent_id,"),
+        handler.contains("_commands.create_in(&unit, item, parent_id,"),
         "child `add` must create through the child's command plane, parent-linked:\n{handler}"
     );
     // save → the child update command; remove → the child delete command.
     assert!(
-        handler.contains("_commands.update(\n        pay_run_line_id,"),
+        handler.contains("_commands.update_in(&unit, pay_run_line_id,"),
         "child `save` must update through the child's command plane:\n{handler}"
     );
     assert!(
-        handler.contains("_commands.delete(pay_run_line_id,"),
+        handler.contains("_commands.delete_in(&unit, pay_run_line_id,"),
         "child `remove` must delete through the child's command plane:\n{handler}"
     );
     // The scoped read is the parent ownership contract for item actions.
     assert!(
-        handler.contains("find_by_id_scoped(pay_run_line_id, parent_id"),
+        handler.contains("find_by_id_scoped_in(&unit, pay_run_line_id, parent_id"),
         "item-level child actions must load the parent-scoped record:\n{handler}"
     );
     // DD3: the fixture's `dto PayRunLineDraft from PayRunLineType` projection
@@ -1872,7 +1872,7 @@ async fn child_scoped_operations_lower_to_nested_child_action_routes() {
     // still sees the entity design, so the audit plane (and its
     // `include_deleted` argument) survives.
     assert!(
-        handler.contains("find_by_id_scoped(pay_run_line_id, parent_id, false, api_key_info"),
+        handler.contains("find_by_id_scoped_in(&unit, pay_run_line_id, parent_id, false)"),
         "a projection DTO must not shadow the entity design (the auditable \
          `include_deleted` argument must survive):\n{handler}"
     );
@@ -2089,12 +2089,13 @@ async fn child_collection_add_loads_the_parent_before_the_create() {
     // (a) The parent load rides the PARENT's own query slot (same domain,
     // the parent's module stem), carrying the parent's auditable arity,
     // and PRECEDES the child create command.
-    let load_needle = "state.payroll_pay_run_queries\n        .find_by_id(parent_id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())";
+    let load_needle =
+        "state.payroll_pay_run_queries\n            .find_by_id_in(&unit, parent_id, false)";
     let load_at = add_arm.find(load_needle).unwrap_or_else(|| {
         panic!("the parent load-or-404 must ride the parent's RLS-scoped query slot:\n{add_arm}")
     });
     let create_at = add_arm
-        .find("_commands.create(")
+        .find("_commands.create_in(")
         .expect("the child create call");
     assert!(
         load_at < create_at,
@@ -2112,7 +2113,7 @@ async fn child_collection_add_loads_the_parent_before_the_create() {
     // reload there (the scoped load IS the parent-ownership contract).
     let save_arm = &handler[handler.find("fn service_op_save_line").expect("save arm")..];
     assert!(
-        save_arm.contains("find_by_id_scoped(pay_run_line_id, parent_id")
+        save_arm.contains("find_by_id_scoped_in(&unit, pay_run_line_id, parent_id")
             && !save_arm.contains("pay_run_queries"),
         "the save arm must keep the scoped child load and gain no parent reload:\n{save_arm}"
     );
@@ -2382,7 +2383,7 @@ async fn authored_boundary_nests_the_child_and_resolves_the_parent_load() {
         "the authored child handler extracts the parent anchor:\n{handler}"
     );
     assert!(
-        handler.contains("find_by_id_scoped(pay_run_line_id, parent_id"),
+        handler.contains("find_by_id_scoped_in(&unit, pay_run_line_id, parent_id"),
         "the authored child's query plane carries the parent-scoped read:\n{handler}"
     );
     let add_at = handler
@@ -2392,7 +2393,9 @@ async fn authored_boundary_nests_the_child_and_resolves_the_parent_load() {
     let load_at = add_arm
         .find("state.payroll_pay_run_queries")
         .expect("the collection add still loads the parent first (issue #692)");
-    let create_at = add_arm.find("_commands.create(").expect("the child create");
+    let create_at = add_arm
+        .find("_commands.create_in(")
+        .expect("the child create");
     assert!(
         load_at < create_at,
         "the parent load must precede the create under the authored nesting:\n{add_arm}"
@@ -3032,7 +3035,7 @@ async fn api_key_agent_mode_gates_key_sessions_in_handler_bundle_and_role_gate()
     assert!(inspect_fn.contains("\"api_key\" => {"), "{inspect_fn}");
 
     // ── the request bundle carries app.session_kind on both planes ──
-    let bundles = files_containing(out.path(), "async fn set_rls_session_vars");
+    let bundles = files_containing(out.path(), "pub fn session_kind(&self)");
     assert!(!bundles.is_empty(), "no session bundle emitted");
     for (path, text) in &bundles {
         assert!(
@@ -3042,7 +3045,7 @@ async fn api_key_agent_mode_gates_key_sessions_in_handler_bundle_and_role_gate()
             path.display()
         );
         assert!(
-            text.contains(r#"(if role == "api_key" { "agent" } else { "human" })"#),
+            text.contains(r#"if self.role == "api_key" { "agent" } else { "human" }"#),
             "{}",
             path.display()
         );

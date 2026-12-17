@@ -356,9 +356,11 @@ async fn refers_links_persist_through_create_and_update() {
         "the junction carries a batched read: {sql}"
     );
     assert!(
+        // Issue #1086: the junction read goes out with the level's child
+        // reads in one `try_join!` round trip.
         adapter.contains(
-            "for link in filing::list_filing_filing_pay_runs_batch().bind(db, &hydrate_ids).all().await.map_err(db_err)? {"
-        ),
+            "filing::list_filing_filing_pay_runs_batch().bind(db, &hydrate_ids).all().await.map(Some)"
+        ) && adapter.contains("futures::try_join!("),
         "response reads junction ids in one batched statement: {adapter}"
     );
     assert!(

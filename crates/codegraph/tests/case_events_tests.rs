@@ -128,19 +128,24 @@ async fn aggregate_triggers_and_emissions_are_generated() {
     let trigger = ticket
         .find("crate::cases::events::aggregate_change_sql(\"Ticket\", id, organization_id")
         .expect("the Ticket command plane enqueues its saves");
-    let write = ticket.find("self.repo.update(&tx, id, cmd)").unwrap();
-    let commit = ticket[trigger..]
-        .find("tx.commit().await?;")
-        .map(|offset| trigger + offset)
-        .expect("a commit follows the trigger");
+    // Issue #1086: the write and the trigger run on the request's unit of
+    // work (`update_in`), which commits once, after the body returns.
+    let body = ticket
+        .find("pub async fn update_in(")
+        .expect("the unit-of-work update");
+    let write = ticket.find("self.repo.update(tx, id, cmd)").unwrap();
     assert!(
-        write < trigger && trigger < commit,
-        "write → trigger → commit"
+        body < write && write < trigger,
+        "write → trigger, inside the unit-of-work body"
+    );
+    assert!(
+        !ticket[body..trigger].contains("commit()"),
+        "nothing commits between the write and the trigger"
     );
     assert!(ticket.contains("sea_orm::ConnectionTrait::execute_raw("));
     assert_eq!(ticket.matches("aggregate_change_sql(").count(), 1);
     // No payload rides the message: the consumer re-reads the record.
-    assert!(!ticket[write..commit].contains("serde_json::to_value"));
+    assert!(!ticket[write..trigger].contains("serde_json::to_value"));
     let borrower = read(&output, "domain/lending/borrower/command.rs");
     assert!(borrower.contains("aggregate_change_sql(\"Borrower\""));
 
@@ -253,16 +258,24 @@ async fn aggregate_triggers_and_emissions_are_generated() {
         .find("crate::cases::events::signal_domain_event(")
         .map(|offset| exec + offset)
         .expect("raiseRefund signals its domain event");
-    let success = handler[exec..signal]
-        .rfind("response.status().is_success()")
-        .expect("only a succeeded call signals");
-    assert!(success > 0);
+    let success = exec
+        + handler[exec..signal]
+            .rfind("response.status().is_success()")
+            .expect("only a succeeded call signals");
+    assert!(success > exec);
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        handler[signal..].starts_with(
-            "crate::cases::events::signal_domain_event(\n            &case_signal_state,\n            \"Ticket\",\n            case_signal_id,\n            case_signal_tenant,\n            \"RefundRequested\",\n            \"TicketService.raiseRefund\","
+        flat(&handler[signal..]).starts_with(
+            "crate::cases::events::signal_domain_event( &case_signal_state, \"Ticket\", case_signal_id, case_signal_tenant, \"RefundRequested\", \"TicketService.raiseRefund\","
         ),
         "{}",
         &handler[signal..]
+    );
+    // Issue #1086: the signal waits for the request's commit.
+    assert!(
+        handler[success..signal].contains("unit.after_commit(async move {"),
+        "the signal is queued for after the commit:\n{}",
+        &handler[exec..signal]
     );
     assert_eq!(
         handler.matches("signal_domain_event(").count(),
@@ -334,14 +347,16 @@ async fn a_transition_listener_signals_from_the_update_transaction() {
     let capture = ticket
         .find("crate::cases::events::machine_state_sql(\"Ticket\", \"state\", id)")
         .expect("the update captures the machine field");
-    let write = ticket.find("self.repo.update(&tx, id, cmd)").unwrap();
+    let write = ticket.find("self.repo.update(tx, id, cmd)").unwrap();
     let signal = ticket
         .find("crate::cases::events::aggregate_transition_sql(")
         .expect("the update signals the move");
+    // Issue #1086: the unit commits after `update_in` returns; the next
+    // `commit()` in the file is past the signal.
     let commit = ticket[signal..]
-        .find("tx.commit().await?;")
+        .find("commit()")
         .map(|offset| signal + offset)
-        .unwrap();
+        .unwrap_or(ticket.len());
     assert!(
         capture < write && write < signal && signal < commit,
         "capture → write → signal → commit"
@@ -389,12 +404,13 @@ async fn a_case_starts_on_its_aggregates_creation() {
         .find("crate::cases::events::aggregate_created_sql(\"Ticket\", id, organization_id)")
         .expect("the Ticket create enqueues the start message");
     let insert = ticket
-        .find("self.repo.create(&tx, cmd)")
+        .find("self.repo.create(tx, cmd)")
         .expect("the create");
+    // Issue #1086: the start message rides the create's unit of work.
     let commit = ticket[start..]
-        .find("tx.commit().await?;")
+        .find("commit()")
         .map(|offset| start + offset)
-        .expect("a commit follows the start message");
+        .unwrap_or(ticket.len());
     assert!(
         insert < start && start < commit,
         "insert → start message → commit"

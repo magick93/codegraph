@@ -1079,6 +1079,13 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
                     content: db_client,
                 });
 
+                // Request unit of work (issue #1086).
+                let uow = render_template_with_project(tera, "scaffold/uow.tera", domain, project)?;
+                files.push(GeneratedFile {
+                    path: base.join("src").join("uow.rs"),
+                    content: uow,
+                });
+
                 // Client-generic workflow engine adapter: bridges
                 // codegraph_workflow's WorkflowTx/WorkflowClient to the
                 // cornucopia client (per-request Hyperdrive client on wasm).

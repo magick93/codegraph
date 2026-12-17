@@ -2346,6 +2346,7 @@ fn worker_build_plan() -> BuildPlan {
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: false,
         auth_api_routes: true,
+        db_pipelining: true,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,
@@ -2465,8 +2466,7 @@ fn assert_generated_surface(output_dir: &Path) {
     // Issue #977: the checked-SQL service op is a QUERY route over the
     // query plane, not a 501 seam.
     assert!(
-        !codegraph_files_containing(&worker_src, ".labels_for(prefix, api_key_info.api_key_id")
-            .is_empty(),
+        !codegraph_files_containing(&worker_src, ".labels_for_in(&unit, prefix)").is_empty(),
         "a worker handler runs the checked-SQL read through the query plane"
     );
     let handlers =
@@ -2532,7 +2532,7 @@ fn assert_generated_surface(output_dir: &Path) {
         "the child action handlers must bind the two-uuid tuple:\n{child_handler}"
     );
     assert!(
-        child_handler.contains("find_by_id_scoped(pay_run_line_id, parent_id"),
+        child_handler.contains("find_by_id_scoped_in(&unit, pay_run_line_id, parent_id"),
         "the child record load must be parent-scoped in the worker crate:\n{child_handler}"
     );
     // Issue #692: the collection-level `add` loads the PARENT through the
@@ -2543,7 +2543,7 @@ fn assert_generated_surface(output_dir: &Path) {
     // no include-deleted argument.
     assert!(
         child_handler.contains(
-            "state.compensation_pay_run_queries\n        .find_by_id(parent_id, api_key_info.api_key_id,"
+            "state.compensation_pay_run_queries\n            .find_by_id_in(&unit, parent_id)"
         ),
         "the collection add must load the parent through the same-domain query \
          slot before its create:\n{child_handler}"
@@ -2718,17 +2718,18 @@ fn assert_include_surface(output_dir: &Path) {
         );
     }
     assert!(
-        queries.contains("set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role)"),
-        "every include wrapper must own the RLS session bundle:\n{queries}"
+        queries.contains("let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4()))")
+            && queries.contains("pub async fn fetch_pay_run_line_for_pay_run_in(&self, tx: &crate::uow::Tx<'_>, "),
+        "every include wrapper opens its own unit and has a unit-of-work twin (issue #1086):\n{queries}"
     );
 
     let handler = fs::read_to_string(worker_src.join(format!("api/{DOMAIN}/pay_run_handler.rs")))
         .expect("pay_run handler emits");
     for call in [
-        "included.pay_run_line = Some(state.compensation_pay_run_queries.fetch_pay_run_line_for_pay_run(id,",
-        "included.compensation = state.compensation_pay_run_queries.fetch_compensation_for_pay_run(id,",
-        "fetch_pay_run_line_batch_for_pay_run(&ids,",
-        "fetch_compensation_batch_for_pay_run(&ids,",
+        "included.pay_run_line = Some(state.compensation_pay_run_queries.fetch_pay_run_line_for_pay_run_in(&unit, id)",
+        "included.compensation = state.compensation_pay_run_queries.fetch_compensation_for_pay_run_in(&unit, id)",
+        "fetch_pay_run_line_batch_for_pay_run_in(&unit, &ids)",
+        "fetch_compensation_batch_for_pay_run_in(&unit, &ids)",
     ] {
         assert!(
             handler.contains(call),
@@ -2909,9 +2910,12 @@ async fn generated_worker_wasm_check_is_in_ci() {
         "--target",
         "wasm32-unknown-unknown",
     ]);
+    // Since issue #1086 the post-commit notification is queued on the unit
+    // (`Tx::after_commit` requires `Send`), so the non-`Send` future is
+    // refused there, before axum's `Handler` bound sees it.
     assert_check_red(
         "wasm32 with the #536 break re-introduced",
-        "Handler",
+        "cannot be sent between threads safely",
         &wasm_mutated,
     );
     fs::write(&dispatch_path, &dispatch_original).unwrap();

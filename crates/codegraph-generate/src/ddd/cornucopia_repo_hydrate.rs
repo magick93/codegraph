@@ -221,6 +221,10 @@ fn emit_children_prefetch(
     pad: &str,
     gate: Option<&str>,
 ) {
+    if level_is_pipelined(tree, &tree.child_tables, tree.junction_tables.len()) {
+        emit_pipelined_level(tree, code, &tree.child_tables, true, ids_var, pad, gate);
+        return;
+    }
     emit_child_level_prefetch(tree, code, &tree.child_tables, ids_var, pad, gate);
     let qmod = qmod(tree);
     let snake = &tree.table_name;
@@ -263,6 +267,10 @@ fn emit_child_level_prefetch(
     pad: &str,
     gate: Option<&str>,
 ) {
+    if level_is_pipelined(tree, children, 0) {
+        emit_pipelined_level(tree, code, children, false, ids_var, pad, gate);
+        return;
+    }
     let qmod = qmod(tree);
     let snake = &tree.table_name;
     for child in children {
@@ -281,7 +289,126 @@ fn emit_child_level_prefetch(
             "{pad}    let rows = {qmod}::list_{snake}_{child_table}_batch().bind(db, &{ids_var}).all().await.map_err(db_err)?;",
             child_table = child.sql_table_name,
         );
-        let inner = format!("{pad}    ");
+        emit_child_rows_grouping(tree, code, child, &format!("{pad}    "));
+        wln!(code, "{pad}}}");
+    }
+}
+
+/// The child tables of a level that are read (content-free ones are not).
+fn read_children(children: &[ChildTableInfo]) -> impl Iterator<Item = &ChildTableInfo> {
+    children
+        .iter()
+        .filter(|c| !(c.columns.is_empty() && c.child_tables.is_empty()))
+}
+
+/// Whether a level's batch reads go out together (issue #1086): the tree is
+/// pipelined and the level reads at least two tables. A single read keeps
+/// the sequential form byte for byte.
+fn level_is_pipelined(tree: &EntityTree, children: &[ChildTableInfo], junctions: usize) -> bool {
+    tree.pipelined_reads && read_children(children).count() + junctions > 1
+}
+
+/// One child level's batch reads in ONE round trip (issue #1086): every
+/// table of the level (and, at the root, every junction) is read for all
+/// parents in `ids_var` by one `try_join!`, then each result is grouped as
+/// the sequential form groups it. Deeper levels follow, one round trip each.
+fn emit_pipelined_level(
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+    children: &[ChildTableInfo],
+    with_junctions: bool,
+    ids_var: &str,
+    pad: &str,
+    gate: Option<&str>,
+) {
+    let qmod = qmod(tree);
+    let snake = &tree.table_name;
+    let read: Vec<&ChildTableInfo> = read_children(children).collect();
+    let junctions = if with_junctions {
+        tree.junction_tables.as_slice()
+    } else {
+        &[]
+    };
+    let mut results = Vec::new();
+    let mut reads = Vec::new();
+    for child in &read {
+        results.push(format!("{}_batch", child.field_name));
+        reads.push((
+            batch_guard(ids_var, gate, &child.field_name),
+            format!("list_{snake}_{}_batch", child.sql_table_name),
+        ));
+    }
+    for j in junctions {
+        results.push(format!("{}_batch", j.field_name));
+        reads.push((
+            batch_guard(ids_var, gate, &j.field_name),
+            format!("list_{snake}_{}_batch", j.sql_table_name),
+        ));
+    }
+    wln!(
+        code,
+        "{pad}// This level's reads go out together: one round trip (issue #1086)."
+    );
+    wln!(
+        code,
+        "{pad}let ({}) = futures::try_join!(",
+        results.join(", ")
+    );
+    for (guard, query) in &reads {
+        wln!(code, "{pad}    async {{");
+        wln!(code, "{pad}        if {guard} {{");
+        wln!(
+            code,
+            "{pad}            {qmod}::{query}().bind(db, &{ids_var}).all().await.map(Some)"
+        );
+        wln!(code, "{pad}        }} else {{");
+        wln!(code, "{pad}            Ok(None)");
+        wln!(code, "{pad}        }}");
+        wln!(code, "{pad}    }},");
+    }
+    wln!(code, "{pad}).map_err(db_err)?;");
+    for child in &read {
+        let field = &child.field_name;
+        let struct_name = &child.struct_name;
+        wln!(
+            code,
+            "{pad}let mut {field}_by_parent: std::collections::HashMap<Uuid, Vec<{struct_name}Response>> = std::collections::HashMap::new();"
+        );
+        wln!(code, "{pad}if let Some(rows) = {field}_batch {{");
+        emit_child_rows_grouping(tree, code, child, &format!("{pad}    "));
+        wln!(code, "{pad}}}");
+    }
+    for j in junctions {
+        wln!(
+            code,
+            "{pad}let mut {field}_by_parent: std::collections::HashMap<Uuid, Vec<uuid::Uuid>> = std::collections::HashMap::new();",
+            field = j.field_name,
+        );
+        wln!(code, "{pad}if let Some(links) = {}_batch {{", j.field_name);
+        wln!(code, "{pad}    for link in links {{");
+        wln!(
+            code,
+            "{pad}        {field}_by_parent.entry(link.batch_parent_id).or_default().push(link.{cfk});",
+            field = j.field_name,
+            cfk = j.child_fk_column,
+        );
+        wln!(code, "{pad}    }}");
+        wln!(code, "{pad}}}");
+    }
+}
+
+/// Group one child level's `rows` by parent into `{field}_by_parent`,
+/// prefetching the next level for all of them first.
+fn emit_child_rows_grouping(
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+    child: &ChildTableInfo,
+    inner: &str,
+) {
+    let field = &child.field_name;
+    let struct_name = &child.struct_name;
+    {
+        let inner = inner.to_string();
         if !child.child_tables.is_empty() {
             wln!(
                 code,
@@ -309,7 +436,6 @@ fn emit_child_level_prefetch(
         wln!(code, "{inner}        ..Default::default()");
         wln!(code, "{inner}    }});");
         wln!(code, "{inner}}}");
-        wln!(code, "{pad}}}");
     }
 }
 

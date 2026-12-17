@@ -27,6 +27,7 @@ pub(super) fn evaluate_block(op: &ServiceOpRoute, plan: &EvaluatePlan) -> String
         &facts.domain,
         &facts.entity_table,
         &op.decision_calls,
+        op.render_facts.pipelined_reads,
     ));
     block.push_str(&format!(
         concat!(

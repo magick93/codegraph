@@ -36,149 +36,84 @@ async fn candidate_command() {
     );
 }
 
-// === RLS session-context single-round-trip bundle (#169 phase 3) ===
+// === RLS session-context single-round-trip bundle (#169 phase 3, #1086) ===
+
+/// Render the request unit of work (`src/uow.rs`): since issue #1086 the
+/// session bundle is installed once per request by `UowClient::begin`, not
+/// per handler method.
+fn render_uow(project: &codegraph::generate::ProjectConfig) -> String {
+    let tera = test_tera();
+    let mut ctx = tera::Context::new();
+    ctx.insert("project", project);
+    tera.render("scaffold/uow.tera", &ctx)
+        .expect("uow.tera renders")
+}
 
 #[tokio::test]
 async fn ddd_session_context_is_one_round_trip() {
+    let uow = render_uow(&test_project_config());
+    let start = uow.find("fn session_sql(").expect("session_sql helper");
+    let helper = &uow[start..start + uow[start..].find("\n}\n").expect("end")];
+    // The context is ONE simple-query payload: the set_config calls and the
+    // role flip, sent by one execute_unprepared right after BEGIN.
+    assert!(helper.contains("SET LOCAL ROLE app_user"), "{helper}");
+    assert!(!helper.contains("from_sql_and_values"), "{helper}");
+    assert_eq!(
+        uow.matches("execute_unprepared(").count(),
+        1,
+        "one round trip for the whole bundle:\n{uow}"
+    );
+    assert!(helper.contains("\"app.correlation_id\"") || helper.contains("app.correlation_id"));
+
+    // The handler planes no longer carry their own bundle.
     let mock = setup_mock().await;
     let config = test_domain_config();
     let tera = test_tera();
-
-    for (label, files) in [
-        (
-            "command.rs",
-            generate::ddd::command::CommandGenerator::new(&std::path::PathBuf::from(
-                "/tmp/hr-graph-test-harness-rls-cmd",
-            ))
-            .generate(
-                &mock,
-                "CandidateType",
-                "recruiting",
-                &config,
-                &tera,
-                &test_project_config(),
-            )
-            .await
-            .unwrap(),
-        ),
-        (
-            "query.rs",
-            generate::ddd::query::QueryGenerator::new(&std::path::PathBuf::from(
-                "/tmp/hr-graph-test-harness-rls-query",
-            ))
-            .generate(
-                &mock,
-                "CandidateType",
-                "recruiting",
-                &config,
-                &tera,
-                &test_project_config(),
-            )
-            .await
-            .unwrap(),
-        ),
-    ] {
-        assert_eq!(files.len(), 1, "{label}: expected one file");
-        let content = &files[0].content;
-        assert!(
-            content.contains("set_rls_session_vars"),
-            "{label}: should keep the set_rls_session_vars helper"
-        );
-        // The context must be delivered as ONE simple-query payload: set_config
-        // calls and the role flip bundled into a single execute_unprepared.
-        assert!(
-            content.contains("execute_unprepared"),
-            "{label}: set_rls_session_vars must use one execute_unprepared round trip"
-        );
-        assert!(
-            content.contains("SET LOCAL ROLE app_user"),
-            "{label}: the role flip must ride the same bundle"
-        );
-        assert!(
-            !content.contains(".to_string(),\n        \"SET LOCAL ROLE"),
-            "{label}: the role flip must NOT be a standalone Statement::from_string execute"
-        );
-        assert!(
-            !content.contains("from_sql_and_values"),
-            "{label}: set_config must not ride a parameterised statement (the bundle is inlined)"
-        );
-    }
+    let command = generate::ddd::command::CommandGenerator::new(&std::path::PathBuf::from(
+        "/tmp/hr-graph-test-harness-rls-cmd",
+    ))
+    .generate(
+        &mock,
+        "CandidateType",
+        "recruiting",
+        &config,
+        &tera,
+        &test_project_config(),
+    )
+    .await
+    .unwrap();
+    let content = &command[0].content;
+    assert!(!content.contains("set_rls_session_vars"), "{content}");
+    assert!(content.contains("crate::uow::Session::new("), "{content}");
 }
 
-/// Issue #215: the cornucopia request-context bundle is ONE round trip.
-/// It runs as one unnamed typed statement (`TypedClient::execute_typed`,
-/// issue #964), which is extended-protocol only, so the role flip
-/// cannot be a second statement in the same payload — it rides the SAME
-/// parameterised SELECT as the `role` GUC (`set_config('role', 'app_user',
-/// true)` ≡ `SET LOCAL ROLE app_user`), in both pool modes.
+/// Issue #215 + #1086: the cornucopia request-context bundle is ONE
+/// statement (`TypedClient::execute_typed`, issue #964). The role flip rides
+/// the same parameterised SELECT as the `role` GUC (`set_config('role',
+/// 'app_user', true)` ≡ `SET LOCAL ROLE app_user`); BEGIN is pipelined with
+/// it, so a unit costs one round trip to open.
 #[tokio::test]
 async fn cornucopia_context_bundle_is_one_round_trip() {
-    let mock = setup_mock().await;
-    let config = test_domain_config();
-    let tera = test_tera();
     let project =
         hooks_project_config(codegraph::generate::profile::PersistenceProvider::Cornucopia);
-
-    let command = generate::ddd::command::CommandGenerator::new(&std::path::PathBuf::from(
-        "/tmp/hr-graph-test-harness-rls-cornucopia-command",
-    ))
-    .generate(
-        &mock,
-        "CandidateType",
-        "recruiting",
-        &config,
-        &tera,
-        &project,
-    )
-    .await
-    .unwrap();
-    let query = generate::ddd::query::QueryGenerator::new(&std::path::PathBuf::from(
-        "/tmp/hr-graph-test-harness-rls-cornucopia-query",
-    ))
-    .generate(
-        &mock,
-        "CandidateType",
-        "recruiting",
-        &config,
-        &tera,
-        &project,
-    )
-    .await
-    .unwrap();
-
-    for (label, files, has_correlation) in
-        [("command.rs", command, true), ("query.rs", query, false)]
-    {
-        assert_eq!(files.len(), 1, "{label}: expected one file");
-        let content = &files[0].content;
-        let start = content
-            .find("async fn set_rls_session_vars(")
-            .unwrap_or_else(|| panic!("{label}: set_rls_session_vars missing:\n{content}"));
-        let end = start
-            + content[start..]
-                .find("\n}\n")
-                .unwrap_or_else(|| panic!("{label}: unterminated helper"));
-        let helper = &content[start..end];
-
-        assert_eq!(
-            helper.matches("tx.execute_typed(").count(),
-            1,
-            "{label}: the context bundle must be exactly ONE execute (one round trip):\n{helper}"
-        );
-        assert!(
-            helper.contains("set_config('role', 'app_user', true)\""),
-            "{label}: the role flip must ride the bundle as the role GUC, last:\n{helper}"
-        );
-        assert!(
-            !content.contains("\"SET LOCAL ROLE"),
-            "{label}: no standalone SET LOCAL ROLE statement may remain:\n{content}"
-        );
-        assert_eq!(
-            helper.contains("\"app.correlation_id\""),
-            has_correlation,
-            "{label}: correlation_id rides the command bundle only:\n{helper}"
-        );
-    }
+    let uow = render_uow(&project);
+    let start = uow
+        .find("async fn install_session(")
+        .unwrap_or_else(|| panic!("install_session missing:\n{uow}"));
+    let helper = &uow[start..start + uow[start..].find("\n}\n").expect("end")];
+    assert_eq!(
+        helper.matches("execute_typed(").count(),
+        1,
+        "the context bundle must be exactly ONE execute:\n{helper}"
+    );
+    assert!(
+        helper.contains("set_config('role', 'app_user', true)\""),
+        "the role flip must ride the bundle as the role GUC, last:\n{helper}"
+    );
+    assert!(!uow.contains("\"SET LOCAL ROLE"), "{uow}");
+    assert!(helper.contains("\"app.correlation_id\""), "{helper}");
+    // BEGIN and the bundle go out together when pipelining is on.
+    assert!(uow.contains("futures::try_join!("), "{uow}");
 }
 
 // === RLS denial → HTTP 403 mapping (#169 phase 4b) ===
@@ -627,126 +562,39 @@ async fn candidate_command_correlation_id() {
 // === Security: session-context inlining tests (#169) ===
 
 #[tokio::test]
-async fn command_inlines_typed_uuid_context_bundle() {
-    let mock = setup_mock().await;
-    let config = test_domain_config();
-    let tera = test_tera();
-    let output_dir = std::path::PathBuf::from("/tmp/hr-graph-test-harness-cmd-security");
+async fn unit_session_bundle_inlines_typed_uuids() {
+    // Since issue #1086 the bundle lives in the request unit of work
+    // (`src/uow.rs`), installed once per request for commands and queries.
+    let uow = render_uow(&test_project_config());
+    let start = uow.find("fn session_sql(").expect("session_sql helper");
+    let helper = &uow[start..start + uow[start..].find("\n}\n").expect("end")];
 
-    let generator = generate::ddd::command::CommandGenerator::new(&output_dir);
-    let files = generator
-        .generate(
-            &mock,
-            "CandidateType",
-            "recruiting",
-            &config,
-            &tera,
-            &test_project_config(),
-        )
-        .await
-        .unwrap();
-
-    let cmd_file = files
-        .iter()
-        .find(|f| f.path.to_string_lossy().contains("command"))
-        .expect("Should have a command file");
-
-    // The context bundle inlines values (simple query protocol takes no bind
-    // parameters) — but ONLY typed Uuid fields, so the interpolation surface
-    // is injection-proof by construction.
+    // The bundle inlines values (simple query protocol takes no bind
+    // parameters) — but ONLY typed Uuid fields and the escaped role, so the
+    // interpolation surface is injection-proof by construction.
+    for key in [
+        "app.current_api_key",
+        "app.organization_id",
+        "app.correlation_id",
+        "app.user_id",
+    ] {
+        assert!(
+            helper.contains(&format!("set_config('{key}', '{{}}', true)")),
+            "the bundle must inline {key}:\n{helper}"
+        );
+    }
     assert!(
-        cmd_file
-            .content
-            .contains("set_config('app.current_api_key', '{}', true)"),
-        "Command should inline the api_key context value. Got:\n{}",
-        cmd_file.content
+        helper.contains("        session.api_key_id,\n        session.api_key_id,\n        session.organization_id,"),
+        "the bundle must interpolate the typed Uuid fields:\n{helper}"
     );
     assert!(
-        cmd_file
-            .content
-            .contains("set_config('app.organization_id', '{}', true)"),
-        "Command should inline the org_id context value"
+        helper.contains("session.role.replace('\\'', \"''\")"),
+        "the role is quote-escaped:\n{helper}"
     );
+    assert!(helper.contains("SET LOCAL ROLE app_user"), "{helper}");
     assert!(
-        cmd_file
-            .content
-            .contains("set_config('app.correlation_id', '{}', true)"),
-        "Command should inline the correlation_id context value"
-    );
-    // The format! args must be the typed Uuid locals, never user strings.
-    assert!(
-        cmd_file
-            .content
-            .contains("        api_key_id,\n        organization_id,"),
-        "Command must interpolate typed Uuid locals, not arbitrary strings"
-    );
-    // One round trip: the role flip rides the same payload.
-    assert!(
-        cmd_file.content.contains("SET LOCAL ROLE app_user"),
-        "Command should keep the app_user role flip in the bundle"
-    );
-    assert!(
-        !cmd_file.content.contains("$1"),
-        "Command must not use parameter placeholders ($1) for the context bundle"
-    );
-}
-
-#[tokio::test]
-async fn query_inlines_typed_uuid_context_bundle() {
-    let mock = setup_mock().await;
-    let config = test_domain_config();
-    let tera = test_tera();
-    let output_dir = std::path::PathBuf::from("/tmp/hr-graph-test-harness-query-security");
-
-    let generator = generate::ddd::query::QueryGenerator::new(&output_dir);
-    let files = generator
-        .generate(
-            &mock,
-            "CandidateType",
-            "recruiting",
-            &config,
-            &tera,
-            &test_project_config(),
-        )
-        .await
-        .unwrap();
-
-    let query_file = files
-        .iter()
-        .find(|f| f.path.to_string_lossy().contains("query"))
-        .expect("Should have a query file");
-
-    // Query sets 2 vars inlined (no correlation_id on reads).
-    assert!(
-        query_file
-            .content
-            .contains("set_config('app.current_api_key', '{}', true)"),
-        "Query should inline the api_key context value. Got:\n{}",
-        query_file.content
-    );
-    assert!(
-        query_file
-            .content
-            .contains("set_config('app.organization_id', '{}', true)"),
-        "Query should inline the org_id context value"
-    );
-    assert!(
-        query_file
-            .content
-            .contains("set_config('app.user_id', '{}', true)"),
-        "Query should inline the user_id context value"
-    );
-    // One round trip: the role flip rides the same payload.
-    assert!(
-        query_file.content.contains("SET LOCAL ROLE app_user"),
-        "Query should keep the app_user role flip in the bundle"
-    );
-    // Must NOT use parameter placeholders (the bundle rides the simple protocol).
-    assert!(
-        !query_file
-            .content
-            .contains("set_config('app.current_api_key', $1"),
-        "Query must not use parameter placeholders for the context bundle"
+        !helper.contains("$1"),
+        "no placeholders in the simple-protocol bundle"
     );
 }
 
@@ -783,7 +631,7 @@ async fn child_command_accepts_parent_id() {
 
     // Must pass parent_id to repo.create
     assert!(
-        content.contains("repo.create(&tx, cmd, parent_id"),
+        content.contains("repo.create(tx, cmd, parent_id"),
         "Child command must pass parent_id to repo.create. Got:\n{content}"
     );
 }
@@ -885,7 +733,7 @@ async fn cornucopia_command_keeps_all_hooks_without_wasm_gates() {
     // end while the context still borrows it (E0716; the #518 runtime pin
     // executes this path against real Postgres).
     assert!(
-        content.contains("let tx_adapter = crate::hook_adapters::HookTxAdapter(&tx);"),
+        content.contains("let tx_adapter = crate::hook_adapters::HookTxAdapter(tx);"),
         "tx hooks must bind the adapter to a local before the context borrows it:\n{content}"
     );
     assert!(

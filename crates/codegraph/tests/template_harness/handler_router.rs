@@ -162,7 +162,7 @@ async fn handler_fts_rest_dedicated_generates_search_endpoint() {
         "Search handler should pass user_id to queries.search"
     );
     assert!(
-        content.contains("candidate_queries.search("),
+        content.contains("candidate_queries.search_in("),
         "Search handler should delegate to candidate_queries.search"
     );
     // The ?q= param should still be present on the list route
@@ -598,7 +598,7 @@ async fn child_handler_uses_find_by_id_scoped_for_ownership() {
 
     // Must pass parent_id to command.create for child entities
     assert!(
-        content.contains("commands.create(item, parent_id,"),
+        content.contains("commands.create_in(&unit, item, parent_id,"),
         "Child handler must pass parent_id to command.create. Got:\n{content}"
     );
 }

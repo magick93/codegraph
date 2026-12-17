@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use sea_orm::DatabaseConnection;
 
 use uuid::Uuid;
 
@@ -18,42 +18,6 @@ use super::dto_update::UpdatePublicEventRequest;
 
 
 use super::super::errors::EventsError;
-
-/// Set API key + org + user request context within a transaction so Postgres
-/// RLS policies can enforce tenant isolation and scope checks (#169). The
-/// whole bundle — every `set_config(..., true)` plus the role flip — rides a
-/// SINGLE simple-query payload: one round trip per operation. Values are
-/// server-side UUIDs, inlined with quotes escaped (the simple protocol takes
-/// no bind parameters); `SET LOCAL ROLE app_user` is a no-op when the pool
-/// already connects as app_user.
-
-async fn set_rls_session_vars(
-    tx: &impl ConnectionTrait,
-    api_key_id: Uuid,
-    organization_id: Uuid,
-    correlation_id: Uuid,
-    user_id: Uuid,
-    role: &str,
-) -> Result<(), EventsError> {
-    let sql = format!(
-        "SELECT set_config('app.current_api_key', '{}', true), \
-                set_config('app.current_api_key_id', '{}', true), \
-                set_config('app.organization_id', '{}', true), \
-                set_config('app.correlation_id', '{}', true), \
-                set_config('app.user_id', '{}', true), \
-                set_config('app.role', '{}', true); \
-         SET LOCAL ROLE app_user",
-        api_key_id,
-        api_key_id,
-        organization_id,
-        correlation_id,
-        user_id,
-        role.replace('\'', "''"),
-    );
-    tx.execute_unprepared(&sql).await?;
-    Ok(())
-}
-
 
 #[derive(Clone)]
 pub struct PublicEventCommandHandler {
@@ -84,11 +48,16 @@ impl PublicEventCommandHandler {
     }
 
 
-
+    /// Create a PublicEvent in its own unit of work (issue #1086).
     pub async fn create(&self, cmd: CreatePublicEventRequest, source: domain_types::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Uuid, EventsError> {
-        self.create_single_in_tx(cmd, &source, correlation_id, api_key_id, organization_id, user_id, role).await
+        let db = crate::uow::UowClient::from_db(&self.db);
+        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
+            .map_err(|e| EventsError::from_repo_err(e))?;
+        let id = self.create_in(&tx, cmd, source).await?;
+        tx.commit().await
+            .map_err(|e| EventsError::from_repo_err(e))?;
+        Ok(id)
     }
-
 
     /// Bulk-create multiple PublicEvent records with partial-success semantics.
     /// Each item is processed in its own transaction. Returns per-item results.
@@ -122,9 +91,7 @@ impl PublicEventCommandHandler {
                 continue;
             }
 
-
-            match self.create_single_in_tx(item, &source, correlation_id, api_key_id, organization_id, user_id, role.clone()).await {
-
+            match self.create(item, source.clone(), correlation_id, api_key_id, organization_id, user_id, role.clone()).await {
                 Ok(id) => results.push(Ok(id)),
                 Err(e) => results.push(Err(crate::error::BulkItemError {
                     index: idx,
@@ -138,28 +105,26 @@ impl PublicEventCommandHandler {
         results
     }
 
-    /// Internal: create a single entity in its own transaction.
-    /// Used by `bulk_create` to isolate per-item failures.
-    async fn create_single_in_tx(
+    /// Create a PublicEvent inside the request's unit of work (issue
+    /// #1086): nothing commits here; post-commit effects wait for the unit.
+    pub async fn create_in(
         &self,
+        unit: &crate::uow::Tx<'_>,
         cmd: CreatePublicEventRequest,
 
-        _source: &domain_types::SourceContext,
-        correlation_id: Uuid,
-        api_key_id: Uuid,
-        organization_id: Uuid,
-        user_id: Uuid,
-        role: String,
+        _source: domain_types::SourceContext,
     ) -> Result<Uuid, EventsError> {
 
-        let tx = self.db.begin().await?;
-
-        set_rls_session_vars(&tx, api_key_id, organization_id, correlation_id, user_id, &role).await?;
+        let tx = unit.conn();
+        let crate::uow::Session { correlation_id, organization_id, api_key_id, .. } = unit.session().clone();
+        // Hooks, notifications, events and case triggers read the session's
+        // ids; a configuration without them reads none.
+        let _ = (&correlation_id, &organization_id, &api_key_id);
 
         
 
 
-        let id = self.repo.create(&tx, cmd).await
+        let id = self.repo.create(tx, cmd).await
             .map_err(|e| {
                 // 23505 / 23503 / P0403 are classified by SQLSTATE inside
                 // `from_repo_err` (issue #828) — never by Display text: a
@@ -175,9 +140,9 @@ impl PublicEventCommandHandler {
 
         
 
-        tx.commit().await?;
-        tracing::info!(entity_id = %id, event = "created", "PublicEvent");
-
+        unit.after_commit(async move {
+            tracing::info!(entity_id = %id, event = "created", "PublicEvent");
+        });
         
 
         Ok(id)
@@ -185,15 +150,29 @@ impl PublicEventCommandHandler {
 
 
 
-    pub async fn update(&self, id: Uuid, cmd: UpdatePublicEventRequest, _source: domain_types::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(), EventsError> {
+    /// Update a PublicEvent in its own unit of work (issue #1086).
+    pub async fn update(&self, id: Uuid, cmd: UpdatePublicEventRequest, source: domain_types::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(), EventsError> {
+        let db = crate::uow::UowClient::from_db(&self.db);
+        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
+            .map_err(|e| EventsError::from_repo_err(e))?;
+        self.update_in(&tx, id, cmd, source).await?;
+        tx.commit().await
+            .map_err(|e| EventsError::from_repo_err(e))?;
+        Ok(())
+    }
 
-        let tx = self.db.begin().await?;
+    /// Update a PublicEvent inside the request's unit of work (issue #1086).
+    pub async fn update_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: UpdatePublicEventRequest, _source: domain_types::SourceContext) -> Result<(), EventsError> {
 
-        set_rls_session_vars(&tx, api_key_id, organization_id, correlation_id, user_id, &role).await?;
+        let tx = unit.conn();
+        let crate::uow::Session { correlation_id, organization_id, api_key_id, .. } = unit.session().clone();
+        // Hooks, notifications, events and case triggers read the session's
+        // ids; a configuration without them reads none.
+        let _ = (&correlation_id, &organization_id, &api_key_id);
 
         
 
-        self.repo.update(&tx, id, cmd).await
+        self.repo.update(tx, id, cmd).await
             .map_err(|e| {
                 let message = e.to_string();
                 if message == "Entity not found or already deleted" || message == "not found" {
@@ -205,9 +184,9 @@ impl PublicEventCommandHandler {
 
         
 
-        tx.commit().await?;
-        tracing::info!(entity_id = %id, event = "updated", "PublicEvent");
-
+        unit.after_commit(async move {
+            tracing::info!(entity_id = %id, event = "updated", "PublicEvent");
+        });
         
 
         Ok(())
@@ -215,15 +194,29 @@ impl PublicEventCommandHandler {
 
 
 
-    pub async fn delete(&self, id: Uuid, _source: domain_types::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(), EventsError> {
+    /// Delete a PublicEvent in its own unit of work (issue #1086).
+    pub async fn delete(&self, id: Uuid, source: domain_types::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(), EventsError> {
+        let db = crate::uow::UowClient::from_db(&self.db);
+        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
+            .map_err(|e| EventsError::from_repo_err(e))?;
+        self.delete_in(&tx, id, source).await?;
+        tx.commit().await
+            .map_err(|e| EventsError::from_repo_err(e))?;
+        Ok(())
+    }
 
-        let tx = self.db.begin().await?;
+    /// Delete a PublicEvent inside the request's unit of work (issue #1086).
+    pub async fn delete_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, _source: domain_types::SourceContext) -> Result<(), EventsError> {
 
-        set_rls_session_vars(&tx, api_key_id, organization_id, correlation_id, user_id, &role).await?;
+        let tx = unit.conn();
+        let crate::uow::Session { correlation_id, organization_id, api_key_id, .. } = unit.session().clone();
+        // Hooks, notifications, events and case triggers read the session's
+        // ids; a configuration without them reads none.
+        let _ = (&correlation_id, &organization_id, &api_key_id);
 
         
 
-        self.repo.delete(&tx, id).await
+        self.repo.delete(tx, id).await
             .map_err(|e| {
                 let message = e.to_string();
                 if message == "Entity not found or already deleted" || message == "not found" {
@@ -235,9 +228,9 @@ impl PublicEventCommandHandler {
 
         
 
-        tx.commit().await?;
-        tracing::info!(entity_id = %id, event = "deleted", "PublicEvent");
-
+        unit.after_commit(async move {
+            tracing::info!(entity_id = %id, event = "deleted", "PublicEvent");
+        });
         
 
         Ok(())

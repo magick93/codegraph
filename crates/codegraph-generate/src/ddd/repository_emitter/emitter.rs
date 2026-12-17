@@ -1301,6 +1301,7 @@ impl RepositoryImplEmitter {
             lifecycle_ops,
             propagation,
             clearable_fields,
+            pipelined_reads: false,
         })
     }
 

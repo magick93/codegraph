@@ -55,6 +55,9 @@ pub struct BodyRenderContext {
     /// agent principals; `unmodified_grants` is what a kind-less grant
     /// admits. Default = today's bypass, byte-identical.
     pub api_key_authz: crate::profile::ApiKeyAuthz,
+    /// Independent reads may go out together (issue #1086): cornucopia with
+    /// `db_pipelining` on. Default `false`.
+    pub pipelined_reads: bool,
 }
 
 impl Default for BodyRenderContext {
@@ -69,6 +72,7 @@ impl Default for BodyRenderContext {
             boundary_cache: None,
             ux: None,
             api_key_authz: crate::profile::ApiKeyAuthz::default(),
+            pipelined_reads: false,
         }
     }
 }
@@ -84,6 +88,7 @@ impl BodyRenderContext {
             boundary_cache: None,
             ux: project.ux.ux.clone(),
             api_key_authz: project.api_key_authz(),
+            pipelined_reads: project.is_cornucopia() && project.codegen.db_pipelining,
         }
     }
 
@@ -381,6 +386,7 @@ pub async fn routes_for_entity(
         nested_child: scoped.is_some(),
         auditable,
         ux_sort_fields,
+        pipelined_reads: body.pipelined_reads,
     };
     let machine_states: Vec<String> = machine
         .as_ref()

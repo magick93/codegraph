@@ -53,7 +53,7 @@ async fn auditable_get_forwards_the_include_deleted_param() {
     let content = render_handler(&mock, &include_domain_config()).await;
 
     assert!(
-        content.contains("find_by_id(id, params.include_deleted.unwrap_or(false)"),
+        content.contains("find_by_id_in(&unit, id, params.include_deleted.unwrap_or(false)"),
         "auditable GET must forward the resolved toggle into find_by_id. Got:\n{content}"
     );
 }
@@ -101,20 +101,20 @@ fts_rest_mode = "both"
 
     assert!(
         content.contains(
-            "list_filtered_sparse(params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false)"
+            "list_filtered_sparse_in(&unit, params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false)"
         ),
         "auditable LIST must forward the resolved toggle into list_filtered. Got:\n{content}"
     );
     assert!(
         content.contains(
-            "search(q, params.page, params.page_size, params.include_deleted.unwrap_or(false)"
+            "search_in(&unit, q, params.page, params.page_size, params.include_deleted.unwrap_or(false)"
         ),
         "the ?q= FTS delegation must forward the resolved toggle. Got:\n{content}"
     );
     // The dedicated /search endpoint forwards the same param (SearchParams
     // carries the toggle too).
     assert!(
-        content.contains("search(&params.q, params.page, params.page_size, params.include_deleted.unwrap_or(false)"),
+        content.contains("search_in(&unit, &params.q, params.page, params.page_size, params.include_deleted.unwrap_or(false)"),
         "the dedicated /search endpoint must forward the resolved toggle. Got:\n{content}"
     );
     assert!(
@@ -174,7 +174,7 @@ async fn auditable_get_without_include_still_extracts_list_params() {
         "the auditable GET still extracts ListParams for the toggle. Got:\n{content}"
     );
     assert!(
-        content.contains("find_by_id(id, params.include_deleted.unwrap_or(false)"),
+        content.contains("find_by_id_in(&unit, id, params.include_deleted.unwrap_or(false)"),
         "the toggle is forwarded on the no-include GET too. Got:\n{content}"
     );
     assert!(
@@ -215,7 +215,7 @@ operations = ["create", "read", "update", "list"]
         "non-auditable handlers must not reference the toggle. Got:\n{content}"
     );
     assert!(
-        content.contains("find_by_id(id, api_key_info.api_key_id"),
+        content.contains("find_by_id_in(&unit, id)"),
         "the query call keeps today's shape (no include-deleted arg). Got:\n{content}"
     );
 }

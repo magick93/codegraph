@@ -439,7 +439,7 @@ async fn flag_on_generates_the_publishing_command_and_handler() {
 
     let handler = fs::read_to_string(output.join("src/api/orders/order_handler.rs")).unwrap();
     assert!(
-        handler.contains("update_with_events("),
+        handler.contains("update_with_events_in("),
         "handler must call the publishing seam: {handler}"
     );
     assert!(
@@ -543,7 +543,7 @@ async fn a_module_not_named_after_its_domain_still_publishes() {
     .expect("flag-on generation with a module not named after its domain");
     let handler = fs::read_to_string(output.join("src/api/orders/order_handler.rs")).unwrap();
     assert!(
-        handler.contains("update_with_events("),
+        handler.contains("update_with_events_in("),
         "the handler must call the publishing seam: {handler}"
     );
 }

@@ -24,6 +24,7 @@ pub(super) fn facts(
         auditable,
         // The arm KATs that exercise the sort arity set it explicitly.
         ux_sort_fields: false,
+        pipelined_reads: false,
     }
 }
 

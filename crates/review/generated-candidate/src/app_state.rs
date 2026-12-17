@@ -105,3 +105,10 @@ pub struct AppState {
 
 
 }
+
+impl AppState {
+    /// The database client of one request's unit of work (issue #1086).
+    pub async fn uow_client(&self) -> Result<crate::uow::UowClient, crate::uow::DbError> {
+        Ok(crate::uow::UowClient::from_db(&self.db))
+    }
+}

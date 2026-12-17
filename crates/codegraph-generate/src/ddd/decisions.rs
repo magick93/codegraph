@@ -732,7 +732,12 @@ pub(crate) fn check_route(
 
 /// The update arm's decision splice: one `apply` per call, glued after the
 /// patch accumulator. Empty for an op that invokes nothing.
-pub(crate) fn render_decision_block(domain: &str, table: &str, calls: &[DecisionCall]) -> String {
+pub(crate) fn render_decision_block(
+    domain: &str,
+    table: &str,
+    calls: &[DecisionCall],
+    pipelined: bool,
+) -> String {
     if calls.is_empty() {
         return String::new();
     }
@@ -749,12 +754,32 @@ pub(crate) fn render_decision_block(domain: &str, table: &str, calls: &[Decision
         "        }\n",
     ));
     for call in calls {
-        for provider in &call.providers {
-            block.push_str(&if !provider.sql_members.is_empty() {
-                render_sql_provider(domain, table, provider)
+        let mut index = 0;
+        while index < call.providers.len() {
+            let provider = &call.providers[index];
+            if provider.sql_members.is_empty() {
+                block.push_str(&render_provider(domain, provider));
+                index += 1;
+                continue;
+            }
+            // A run of checked-SQL read models binds only record fields, never
+            // each other's rows: pipelined, they load in one round trip
+            // (issue #1086).
+            let run = call.providers[index..]
+                .iter()
+                .take_while(|p| !p.sql_members.is_empty())
+                .count();
+            if pipelined && run > 1 {
+                block.push_str(&render_sql_providers_joined(
+                    domain,
+                    table,
+                    &call.providers[index..index + run],
+                ));
+                index += run;
             } else {
-                render_provider(domain, provider)
-            });
+                block.push_str(&render_sql_provider(domain, table, provider));
+                index += 1;
+            }
         }
         let inputs = call
             .inputs
@@ -910,6 +935,79 @@ fn render_sql_provider(domain: &str, table: &str, provider: &InputProvider) -> S
         out.push_str(&format!(
             "                context.insert({input:?}.to_string(), serde_json::to_value(row.as_ref().map(|row| row.{member}.clone())).unwrap_or_default());\n",
         ));
+    }
+    out.push_str("            }\n        }\n");
+    out
+}
+
+/// Several checked-SQL reads of one `invokes` entry, loaded together on the
+/// request's unit of work (issue #1086): each decodes its parameters, the
+/// reads go out in one `try_join!` (one round trip), then each row's members
+/// join the decision context exactly as [`render_sql_provider`] lays them.
+fn render_sql_providers_joined(domain: &str, table: &str, providers: &[InputProvider]) -> String {
+    let fail = |what: &str| {
+        format!(
+            concat!(
+                ".map_err(|e| AppError {{\n",
+                "                status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,\n",
+                "                code: \"DECISION_INPUT_FAILED\",\n",
+                "                message: format!(\"{what}: {{e}}\"),\n",
+                "                details: None,\n",
+                "                correlation_id: Some(correlation_id),\n",
+                "            }})?"
+            ),
+            what = what,
+        )
+    };
+    let names = providers
+        .iter()
+        .map(|p| format!("`{}`", p.function))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut out = format!(
+        concat!(
+            "        // The checked SQL read models {names} (issue #980), loaded together\n",
+            "        // in one round trip (issue #1086).\n",
+            "        {{\n",
+        ),
+        names = names,
+    );
+    let mut calls = Vec::new();
+    for (read, provider) in providers.iter().enumerate() {
+        let mut args = vec!["&unit".to_string()];
+        for (index, (param, wire, ty)) in provider.args.iter().enumerate() {
+            let local = format!("arg_{read}_{index}");
+            out.push_str(&format!(
+                "            let {local}: {ty} = serde_json::from_value(decision_context.get({wire:?}).cloned().unwrap_or_default()){};\n",
+                fail(&format!("read model `{}` parameter `{param}`", provider.function)),
+            ));
+            args.push(local);
+        }
+        calls.push(format!(
+            "                state.{domain}_{table}_queries.{}_in({}),\n",
+            provider.fn_name,
+            args.join(", ")
+        ));
+    }
+    let rows = (0..providers.len())
+        .map(|read| format!("row_{read}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push_str(&format!("            let ({rows}) = futures::try_join!(\n"));
+    for call in calls {
+        out.push_str(&call);
+    }
+    out.push_str(&format!(
+        "            ){};\n",
+        fail(&format!("read models {names}"))
+    ));
+    out.push_str("            if let Some(context) = decision_context.as_object_mut() {\n");
+    for (read, provider) in providers.iter().enumerate() {
+        for (member, input) in &provider.sql_members {
+            out.push_str(&format!(
+                "                context.insert({input:?}.to_string(), serde_json::to_value(row_{read}.as_ref().map(|row| row.{member}.clone())).unwrap_or_default());\n",
+            ));
+        }
     }
     out.push_str("            }\n        }\n");
     out
@@ -1337,7 +1435,7 @@ mod tests {
                 sql_members: Vec::new(),
             }]
         );
-        let block = render_decision_block("shop", "order", &calls);
+        let block = render_decision_block("shop", "order", &calls, false);
         assert!(
             block.contains("crate::domain::shop::functions::provide::manual_impls()"),
             "{block}"
@@ -1369,7 +1467,7 @@ mod tests {
 
     #[test]
     fn no_invokes_renders_nothing() {
-        assert_eq!(render_decision_block("shop", "order", &[]), "");
+        assert_eq!(render_decision_block("shop", "order", &[], false), "");
         let calls = decision_calls_for(
             &bare_op(Vec::new()),
             &graph(),
@@ -1397,6 +1495,7 @@ mod tests {
                 providers: Vec::new(),
                 ..Default::default()
             }],
+            false,
         );
         assert!(block.contains("crate::domain::shop::decisions::apply("));
         assert!(block.contains("\"rules/pricing.dmn\","));
@@ -1526,7 +1625,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        let block = render_decision_block("shop", "product", &calls);
+        let block = render_decision_block("shop", "product", &calls, false);
         assert_eq!(block.matches("let evaluated = ").count(), 1, "{block}");
         assert!(
             block.contains(

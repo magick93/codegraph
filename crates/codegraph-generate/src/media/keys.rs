@@ -310,10 +310,15 @@ pub fn render_cleanup_block(
           \x20   // sweep).\n"
             .to_string();
     }
+    // The prefix guard needs the session org inside the post-commit effect.
+    let capture = if org_prefix.is_some() {
+        "        let org = api_key_info.organization_id.to_string();\n"
+    } else {
+        ""
+    };
     let loop_body = if let Some(prefix) = org_prefix {
         format!(
-            "        let org = api_key_info.organization_id.to_string();\n\
-             \x20       let org_prefix = \"{prefix}\".replace(\"{{org}}\", &org);\n\
+            "        let org_prefix = \"{prefix}\".replace(\"{{org}}\", &org);\n\
              \x20       for (stored, _expected) in &media_keys {{\n\
              \x20           if !stored.starts_with(&org_prefix) {{\n\
              \x20               continue;\n\
@@ -348,10 +353,14 @@ pub fn render_cleanup_block(
          \x20   // modes — issue #707), so each STORED key is deleted best-effort\n\
          \x20   // after the delete commits; the `testkit storage --gc` sweep is\n\
          \x20   // the backstop.\n\
-         \x20   if let Some(storage) = &state.{domain}_media_storage {{\n\
+         \x20   if let Some(storage) = state.{domain}_media_storage.clone() {{\n\
+         {capture}\
+         \x20       unit.after_commit(async move {{\n\
          {loop_body}\
+         \x20       }});\n\
          \x20   }}\n",
         domain = domain,
+        capture = capture,
         loop_body = loop_body,
     )
 }
@@ -604,9 +613,12 @@ mod tests {
         )];
         let block = render_cleanup_block("core", &fields, Some("{org}/"), true);
         assert!(
-            block.contains("if let Some(storage) = &state.core_media_storage {"),
+            block.contains("if let Some(storage) = state.core_media_storage.clone() {"),
             "{block}"
         );
+        // Issue #1086: the delete runs in the request unit, so the bytes are
+        // deleted only once that unit commits.
+        assert!(block.contains("unit.after_commit(async move {"), "{block}");
         // The prefix is rendered from the session org — a PLAIN string
         // replace, never a format! over runtime text.
         assert!(

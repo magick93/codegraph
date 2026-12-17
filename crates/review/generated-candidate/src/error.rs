@@ -136,6 +136,21 @@ pub struct BulkItemError {
 
 
 
+impl AppError {
+    /// The response for a database error outside any domain command: the
+    /// request unit of work's own `BEGIN`/session/`COMMIT` (issue #1086).
+    /// Classified by SQLSTATE like every other database error; a 5xx never
+    /// echoes the server's message.
+    pub fn from_db_error(e: impl std::fmt::Display + std::fmt::Debug + 'static) -> Self {
+        match classify_db_error(&e) {
+            DbErrorClass::Forbidden(message) => Self::forbidden(message),
+            DbErrorClass::Conflict(message) => Self::conflict(message),
+            DbErrorClass::Unprocessable(message) => Self::validation(message, Vec::new()),
+            DbErrorClass::Internal(_) => Self::internal("Database error"),
+        }
+    }
+}
+
 /// The HTTP class a database error lowers to (issue #828).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DbErrorClass {

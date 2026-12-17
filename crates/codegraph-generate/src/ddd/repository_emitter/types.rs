@@ -92,6 +92,10 @@ pub struct EntityTree {
     /// DTO field name ([`TreeColumn::dto_name`], a range bound's
     /// `dto_field`). Each is an `Option<Option<T>>` in the update DTO.
     pub clearable_fields: std::collections::BTreeSet<String>,
+    /// The cornucopia adapter pipelines each child level's independent batch
+    /// reads in one round trip (issue #1086, `db_pipelining`). Set by the
+    /// cornucopia generator; `false` everywhere else.
+    pub pipelined_reads: bool,
     /// Append-only snapshot semantics (issue #284): explicit entity-config
     /// flag or inferred from effective operations excluding update AND
     /// delete. Mirrors the DDL inference (ddl.rs) — when true the table has

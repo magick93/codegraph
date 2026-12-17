@@ -86,6 +86,13 @@ pub struct BuildPlan {
     /// `GET /api/{v}/auth/whoami` and `/api/{v}/api-keys`. Default ON;
     /// a profile opts out with `auth_api_routes = false`.
     pub auth_api_routes: bool,
+    /// Pipelined request transactions (issue #1086): on the cornucopia
+    /// plane the unit of work sends `BEGIN` with the RLS session bundle in
+    /// one round trip, and independent reads (a child level of a nested GET,
+    /// a decision op's read models) go out together. Default ON; a profile
+    /// opts out with `db_pipelining = false` (every statement then waits for
+    /// the previous one).
+    pub db_pipelining: bool,
     /// Cloudflare Workflows case backend preview (issue #917, W3 #931):
     /// when true, a case hosted on `cloudflare.workflows` emits the
     /// TypeScript cases worker instead of the pending named refusal. Its
@@ -354,6 +361,12 @@ impl BuildPlan {
             })?,
             None => true,
         };
+        let db_pipelining = match profile.features.get("db_pipelining") {
+            Some(v) => v.as_bool().ok_or_else(|| {
+                Error::Config("feature \"db_pipelining\" must be a boolean".to_string())
+            })?,
+            None => true,
+        };
         let case_workflows_preview = match profile.features.get("case_workflows_preview") {
             Some(v) => v.as_bool().ok_or_else(|| {
                 Error::Config("feature \"case_workflows_preview\" must be a boolean".to_string())
@@ -570,6 +583,7 @@ impl BuildPlan {
             api_key_authz,
             event_idempotency,
             auth_api_routes,
+            db_pipelining,
             case_workflows_preview,
             case_workflows_runtime,
             event_archive,
@@ -646,6 +660,7 @@ impl BuildPlan {
             api_key_authz: ApiKeyAuthz::default(),
             event_idempotency: false,
             auth_api_routes: true,
+            db_pipelining: true,
             case_workflows_preview: false,
             case_workflows_runtime: CaseWorkflowsRuntime::default(),
             event_archive: false,

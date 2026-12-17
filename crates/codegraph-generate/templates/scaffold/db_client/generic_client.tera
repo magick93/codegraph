@@ -196,6 +196,9 @@ impl GenericClient for DbTx<'_> {
     fn prepare(&self, query: &str) -> impl Future<Output = Result<Statement, Error>> + Send {
         async move {
             match self {
+                // A request unit of work (issue #1086): the client itself is in
+                // the transaction, so its typed dispatch applies unchanged.
+                Self::Unit(client) => GenericClient::prepare(*client, query).await,
                 #[cfg(not(target_arch = "wasm32"))]
                 Self::Deadpool(tx) => GenericClient::prepare(tx, query).await,
                 #[cfg(target_arch = "wasm32")]
@@ -214,6 +217,9 @@ impl GenericClient for DbTx<'_> {
     {
         async move {
             match self {
+                // A request unit of work (issue #1086): the client itself is in
+                // the transaction, so its typed dispatch applies unchanged.
+                Self::Unit(client) => GenericClient::execute(*client, query, params).await,
                 #[cfg(not(target_arch = "wasm32"))]
                 Self::Deadpool(tx) => match typed::plan(query, params, PARAM_TYPES) {
                     Some((sql, params)) => tx.execute_typed(sql, &params).await,
@@ -244,6 +250,9 @@ impl GenericClient for DbTx<'_> {
     {
         async move {
             match self {
+                // A request unit of work (issue #1086): the client itself is in
+                // the transaction, so its typed dispatch applies unchanged.
+                Self::Unit(client) => GenericClient::query_one(*client, statement, params).await,
                 #[cfg(not(target_arch = "wasm32"))]
                 Self::Deadpool(tx) => match typed::plan(statement, params, PARAM_TYPES) {
                     Some((sql, params)) => tx.query_typed_one(sql, &params).await,
@@ -274,6 +283,9 @@ impl GenericClient for DbTx<'_> {
     {
         async move {
             match self {
+                // A request unit of work (issue #1086): the client itself is in
+                // the transaction, so its typed dispatch applies unchanged.
+                Self::Unit(client) => GenericClient::query_opt(*client, statement, params).await,
                 #[cfg(not(target_arch = "wasm32"))]
                 Self::Deadpool(tx) => match typed::plan(statement, params, PARAM_TYPES) {
                     Some((sql, params)) => tx.query_typed_opt(sql, &params).await,
@@ -304,6 +316,9 @@ impl GenericClient for DbTx<'_> {
     {
         async move {
             match self {
+                // A request unit of work (issue #1086): the client itself is in
+                // the transaction, so its typed dispatch applies unchanged.
+                Self::Unit(client) => GenericClient::query(*client, query, params).await,
                 #[cfg(not(target_arch = "wasm32"))]
                 Self::Deadpool(tx) => match typed::plan(query, params, PARAM_TYPES) {
                     Some((sql, params)) => tx.query_typed(sql, &params).await,
@@ -337,6 +352,9 @@ impl GenericClient for DbTx<'_> {
     {
         let fut = async move {
             match self {
+                // A request unit of work (issue #1086): the client itself is in
+                // the transaction, so its typed dispatch applies unchanged.
+                Self::Unit(client) => GenericClient::query_raw(*client, statement, params).await,
                 #[cfg(not(target_arch = "wasm32"))]
                 Self::Deadpool(tx) => GenericClient::query_raw(tx, statement, params).await,
                 #[cfg(target_arch = "wasm32")]

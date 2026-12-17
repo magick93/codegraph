@@ -1055,23 +1055,27 @@ pub fn wrap_with_signals(
     out.push_str(
         "    if outcome.as_ref().is_ok_and(|response| response.status().is_success()) {\n",
     );
+    // The request's unit of work (issue #1086) commits after this block, so
+    // the signal waits for the commit: a consumer re-reading the row must
+    // see the write.
+    out.push_str("        unit.after_commit(async move {\n");
     for event in events {
         out.push_str(&format!(
-            "        crate::cases::events::signal_domain_event(\n\
-             \x20           &case_signal_state,\n\
-             \x20           \"{}\",\n\
-             \x20           case_signal_id,\n\
-             \x20           case_signal_tenant,\n\
-             \x20           \"{}\",\n\
-             \x20           \"{}\",\n\
-             \x20       )\n\
-             \x20       .await;\n",
+            "            crate::cases::events::signal_domain_event(\n\
+             \x20               &case_signal_state,\n\
+             \x20               \"{}\",\n\
+             \x20               case_signal_id,\n\
+             \x20               case_signal_tenant,\n\
+             \x20               \"{}\",\n\
+             \x20               \"{}\",\n\
+             \x20           )\n\
+             \x20           .await;\n",
             literal(aggregate),
             literal(event),
             literal(operation)
         ));
     }
-    out.push_str("    }\n    outcome");
+    out.push_str("        });\n    }\n    outcome");
     out
 }
 

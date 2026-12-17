@@ -194,7 +194,7 @@ async fn generated_app_with_service_ops_compiles() {
     // error, not a silent seam).
     assert!(
         handler.contains("statement body for `applyPayRun`")
-            && handler.contains("_commands.update(")
+            && handler.contains("_commands.update_in(")
             && handler.contains("dto_update::UpdatePayRunRequest"),
         "the statement body must lower into the handler before the build:\n{handler}"
     );
@@ -384,7 +384,7 @@ async fn generated_app_with_design_invariants_compiles() {
         "let candidate: PayRunResponse = serde_json::from_value(candidate_json)",
         "pay_run_type_invariant_0(&candidate)",
         "pay_run_type_invariant_0(&response)",
-        "payroll_pay_run_line_queries.list_filtered(0, 1000, &member_filters_pay_run_line",
+        "payroll_pay_run_line_queries.list_filtered_in(&unit, 0, 1000, &member_filters_pay_run_line",
         "pay_run_line_type_invariant_0(&member_row)",
         "design invariant violated on create — compensating",
     ] {
@@ -396,7 +396,7 @@ async fn generated_app_with_design_invariants_compiles() {
     let child_handler =
         fs::read_to_string(output.join("src/api/payroll/pay_run_line_handler.rs")).unwrap();
     for needle in [
-        "let existing = state.payroll_pay_run_line_queries.find_by_id_scoped(id, parent_id",
+        "let existing = state.payroll_pay_run_line_queries.find_by_id_scoped_in(&unit, id, parent_id",
         "pay_run_line_type_invariant_0(&candidate)",
     ] {
         assert!(
@@ -1081,16 +1081,19 @@ decision_model Measure {
         "            true,\n",
         "        )\n",
     );
+    // Whitespace-insensitive: the call sits inside the request unit's body
+    // (issue #1086), one indentation level deeper.
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        handler.contains(expected_call),
+        squash(&handler).contains(&squash(expected_call)),
         "the annotate arm splices the decision call:\n{handler}"
     );
     // Issue #987: `shout` lays `NoteForTotal`'s decided `note` into the
     // context before `MeasureNote` reads it.
     assert!(
-        handler.contains(
-            "        crate::domain::payroll::decisions::export(&mut decision_context, &evaluated, &[(\"note\", \"note\", \"note\")], true);\n"
-        ),
+        squash(&handler).contains(&squash(
+            "crate::domain::payroll::decisions::export(&mut decision_context, &evaluated, &[(\"note\", \"note\", \"note\")], true);"
+        )),
         "the shout arm exports between its calls:\n{handler}"
     );
     let decisions_rs = output.join("src/domain/payroll/decisions.rs");

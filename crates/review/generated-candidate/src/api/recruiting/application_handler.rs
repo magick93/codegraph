@@ -170,81 +170,94 @@ pub async fn create(
 ) -> Result<axum::response::Response, AppError> {
     use axum::response::IntoResponse;
     let correlation_id = extract_correlation_id(&headers);
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = state.uow_client().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::new(api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone(), correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<axum::response::Response, AppError> = async {
 
-    match body {
-        CreateApplicationBody::Single(item) => {
-            // Validate request
-            if let Err(report) = garde::Validate::validate(&item) {
-                let details: Vec<crate::error::FieldError> = report.into_inner()
-                    .into_iter()
-                    .map(|(path, error)| crate::error::FieldError {
-                        field: path.to_string(),
-                        message: error.message().to_string(),
-                    })
-                    .collect();
-                return Err(AppError::validation("Request validation failed", details)
-                    .with_correlation_id(correlation_id));
+        match body {
+            CreateApplicationBody::Single(item) => {
+                // Validate request
+                if let Err(report) = garde::Validate::validate(&item) {
+                    let details: Vec<crate::error::FieldError> = report.into_inner()
+                        .into_iter()
+                        .map(|(path, error)| crate::error::FieldError {
+                            field: path.to_string(),
+                            message: error.message().to_string(),
+                        })
+                        .collect();
+                    return Err(AppError::validation("Request validation failed", details)
+                        .with_correlation_id(correlation_id));
+                }
+
+
+                let id = state.recruiting_application_commands.create_in(&unit, item, domain_types::SourceContext::api()).await
+
+                    .map_err(|e: RecruitingError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to create Application")
+                            .with_correlation_id(correlation_id)
+                    })?;
+                let response = state.recruiting_application_queries.find_by_id_in(&unit, id, false).await
+                    .map_err(|e: RecruitingError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find Application")
+                            .with_correlation_id(correlation_id)
+                    })?
+                    .ok_or_else(|| AppError::internal("Created entity not found")
+                        .with_correlation_id(correlation_id))?;
+                Ok((StatusCode::CREATED, Json(serde_json::json!({
+                    "data": response,
+                    "meta": { "correlation_id": correlation_id.to_string() }
+                }))).into_response())
             }
+            CreateApplicationBody::Bulk(items) => {
+                if items.is_empty() {
+                    return Err(AppError::bad_request("Bulk request must contain at least one item")
+                        .with_correlation_id(correlation_id));
+                }
+                if items.len() > 100 {
+                    return Err(AppError::bad_request("Bulk request exceeds maximum of 100 items")
+                        .with_correlation_id(correlation_id));
+                }
 
 
-            let id = state.recruiting_application_commands.create(item, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-
-                .map_err(|e: RecruitingError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to create Application")
-                        .with_correlation_id(correlation_id)
-                })?;
-            let response = state.recruiting_application_queries.find_by_id(id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-                .map_err(|e: RecruitingError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find Application")
-                        .with_correlation_id(correlation_id)
-                })?
-                .ok_or_else(|| AppError::internal("Created entity not found")
-                    .with_correlation_id(correlation_id))?;
-            Ok((StatusCode::CREATED, Json(serde_json::json!({
-                "data": response,
-                "meta": { "correlation_id": correlation_id.to_string() }
-            }))).into_response())
-        }
-        CreateApplicationBody::Bulk(items) => {
-            if items.is_empty() {
-                return Err(AppError::bad_request("Bulk request must contain at least one item")
-                    .with_correlation_id(correlation_id));
-            }
-            if items.len() > 100 {
-                return Err(AppError::bad_request("Bulk request exceeds maximum of 100 items")
-                    .with_correlation_id(correlation_id));
-            }
+                let result = state.recruiting_application_commands.bulk_create(items, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await;
 
 
-            let result = state.recruiting_application_commands.bulk_create(items, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await;
+                let mut success = Vec::new();
+                let mut failed = Vec::new();
 
-
-            let mut success = Vec::new();
-            let mut failed = Vec::new();
-
-            for item_result in result {
-                match item_result {
-                    Ok(id) => {
-                        match state.recruiting_application_queries.find_by_id(id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await {
-                            Ok(Some(resp)) => success.push(resp),
-                            Ok(None) => {
-                                tracing::warn!(entity_id = %id, "Bulk-created entity not found during response assembly");
-                            }
-                            Err(e) => {
-                                tracing::warn!(entity_id = %id, "Failed to fetch bulk-created entity: {e}");
+                for item_result in result {
+                    match item_result {
+                        Ok(id) => {
+                            match state.recruiting_application_queries.find_by_id_in(&unit, id, false).await {
+                                Ok(Some(resp)) => success.push(resp),
+                                Ok(None) => {
+                                    tracing::warn!(entity_id = %id, "Bulk-created entity not found during response assembly");
+                                }
+                                Err(e) => {
+                                    tracing::warn!(entity_id = %id, "Failed to fetch bulk-created entity: {e}");
+                                }
                             }
                         }
-                    }
-                    Err(err) => {
-                        failed.push(err);
+                        Err(err) => {
+                            failed.push(err);
+                        }
                     }
                 }
-            }
 
-            let response = BulkCreateResponse { success, failed, correlation_id: correlation_id.to_string() };
-            Ok((StatusCode::MULTI_STATUS, Json(response)).into_response())
+                let response = BulkCreateResponse { success, failed, correlation_id: correlation_id.to_string() };
+                Ok((StatusCode::MULTI_STATUS, Json(response)).into_response())
+            }
         }
     }
+    .await;
+    let value = unit_result?;
+    unit.commit().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    Ok(value)
 }
 
 
@@ -281,78 +294,83 @@ pub async fn get_by_id(
 
 ) -> Result<Json<ApplicationWithIncludeResponse>, AppError> {
     let correlation_id = extract_correlation_id(&headers);
-    // `?include_deleted=true` needs a `manager`-or-better role (issue #792);
-    // API-key sessions pass (their scopes enforce at the DB tier). Absent or
-    // `false` is the default read and needs no gate.
-    if params.include_deleted == Some(true) && !include_deleted_role_allows(&api_key_info) {
-        return Err(AppError::forbidden(
-            "?include_deleted=true requires a manager-or-better role",
-        )
-        .with_correlation_id(correlation_id));
-    }
-
-    let response = state.recruiting_application_queries.find_by_id(id, params.include_deleted.unwrap_or(false), api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: RecruitingError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find Application")
-                        .with_correlation_id(correlation_id)
-                })?
-        .ok_or_else(|| AppError::not_found(format!("Application {id} not found"))
-            .with_correlation_id(correlation_id))?;
-    let linked = ApplicationLinkedResponse::root(response, "recruiting", "applications");
-
-
-    let self_href = linked.links.self_link.clone();
-
-
-    let linked = linked.with_child("candidate", format!("{}/{}", self_href, "candidate"));
-
-
-
-    let include_paths: Vec<String> = params.include
-        .as_ref()
-        .map(|s| s.split(',').map(|p| p.trim().to_string()).collect())
-        .unwrap_or_default();
-    
-    for path in &include_paths {
-        if !ALLOWED_INCLUDE_KEYS.contains(&path.as_str()) {
-            return Err(AppError::bad_request(format!("Unknown include path: {path}"))
-                .with_correlation_id(correlation_id));
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = state.uow_client().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::new(api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone(), correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<Json<ApplicationWithIncludeResponse>, AppError> = async {
+        // `?include_deleted=true` needs a `manager`-or-better role (issue #792);
+        // API-key sessions pass (their scopes enforce at the DB tier). Absent or
+        // `false` is the default read and needs no gate.
+        if params.include_deleted == Some(true) && !include_deleted_role_allows(&api_key_info) {
+            return Err(AppError::forbidden(
+                "?include_deleted=true requires a manager-or-better role",
+            )
+            .with_correlation_id(correlation_id));
         }
-        if path.split('.').count() > 3 {
-            return Err(AppError::bad_request("Max include depth is 3")
-                .with_correlation_id(correlation_id));
-        }
-    }
+
+        let response = state.recruiting_application_queries.find_by_id_in(&unit, id, params.include_deleted.unwrap_or(false)).await
+            .map_err(|e: RecruitingError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find Application")
+                            .with_correlation_id(correlation_id)
+                    })?
+            .ok_or_else(|| AppError::not_found(format!("Application {id} not found"))
+                .with_correlation_id(correlation_id))?;
+        let linked = ApplicationLinkedResponse::root(response, "recruiting", "applications");
+
+
+        let self_href = linked.links.self_link.clone();
+
+
+        let linked = linked.with_child("candidate", format!("{}/{}", self_href, "candidate"));
+
+
+
+        let include_paths: Vec<String> = params.include
+            .as_ref()
+            .map(|s| s.split(',').map(|p| p.trim().to_string()).collect())
+            .unwrap_or_default();
     
-    let mut included = ApplicationIncludedData {
-        candidate: None,
-    };
-    
-    use sea_orm::TransactionTrait;
-    let tx = state.db.begin().await
-        .map_err(|e| AppError::internal(format!("Failed to begin transaction: {e}"))
-            .with_correlation_id(correlation_id))?;
-    let repo = crate::domain::recruiting::application::repository_impl::ApplicationRepositoryImpl;
-    for path in &include_paths {
-        match path.as_str() {
-            "candidate" => {
-                included.candidate = Some(repo.fetch_candidate_for_application(&tx, id).await
-                    .map_err(|e| AppError::internal(format!("Failed to include candidate: {e}"))
-                        .with_correlation_id(correlation_id))?);
+        for path in &include_paths {
+            if !ALLOWED_INCLUDE_KEYS.contains(&path.as_str()) {
+                return Err(AppError::bad_request(format!("Unknown include path: {path}"))
+                    .with_correlation_id(correlation_id));
             }
-            _ => {}
+            if path.split('.').count() > 3 {
+                return Err(AppError::bad_request("Max include depth is 3")
+                    .with_correlation_id(correlation_id));
+            }
         }
-    }
-    tx.commit().await
-        .map_err(|e| AppError::internal(format!("Failed to commit transaction: {e}"))
-            .with_correlation_id(correlation_id))?;
     
-    Ok(Json(ApplicationWithIncludeResponse {
-        data: linked,
-        included: Some(included),
-        meta: crate::api::meta::Meta { correlation_id: correlation_id.to_string() },
-    }))
+        let mut included = ApplicationIncludedData {
+            candidate: None,
+        };
+    
+        let repo = crate::domain::recruiting::application::repository_impl::ApplicationRepositoryImpl;
+        for path in &include_paths {
+            match path.as_str() {
+                "candidate" => {
+                    included.candidate = Some(repo.fetch_candidate_for_application(unit.conn(), id).await
+                        .map_err(|e| AppError::internal(format!("Failed to include candidate: {e}"))
+                            .with_correlation_id(correlation_id))?);
+                }
+                _ => {}
+            }
+        }
+    
+        Ok(Json(ApplicationWithIncludeResponse {
+            data: linked,
+            included: Some(included),
+            meta: crate::api::meta::Meta { correlation_id: correlation_id.to_string() },
+        }))
 
+    }
+    .await;
+    let value = unit_result?;
+    unit.release();
+    Ok(value)
 }
 
 
@@ -384,37 +402,50 @@ pub async fn update(
     JsonPathBody(body): JsonPathBody<UpdateApplicationRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers);
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = state.uow_client().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::new(api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone(), correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<Json<serde_json::Value>, AppError> = async {
 
 
-    // Validate request
-    if let Err(report) = garde::Validate::validate(&body) {
-        let details: Vec<crate::error::FieldError> = report.into_inner()
-            .into_iter()
-            .map(|(path, error)| crate::error::FieldError {
-                field: path.to_string(),
-                message: error.message().to_string(),
-            })
-            .collect();
-        return Err(AppError::validation("Request validation failed", details)
-            .with_correlation_id(correlation_id));
+        // Validate request
+        if let Err(report) = garde::Validate::validate(&body) {
+            let details: Vec<crate::error::FieldError> = report.into_inner()
+                .into_iter()
+                .map(|(path, error)| crate::error::FieldError {
+                    field: path.to_string(),
+                    message: error.message().to_string(),
+                })
+                .collect();
+            return Err(AppError::validation("Request validation failed", details)
+                .with_correlation_id(correlation_id));
+        }
+
+        state.recruiting_application_commands.update_in(&unit, id, body, domain_types::SourceContext::api()).await
+            .map_err(|e: RecruitingError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update Application")
+                            .with_correlation_id(correlation_id)
+                    })?;
+        let response = state.recruiting_application_queries.find_by_id_in(&unit, id, false).await
+            .map_err(|e: RecruitingError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find Application")
+                            .with_correlation_id(correlation_id)
+                    })?
+            .ok_or_else(|| AppError::not_found(format!("Application {id} not found"))
+                .with_correlation_id(correlation_id))?;
+        Ok(Json(serde_json::json!({
+            "data": response,
+            "meta": { "correlation_id": correlation_id.to_string() }
+        })))
     }
-
-    state.recruiting_application_commands.update(id, body, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: RecruitingError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update Application")
-                        .with_correlation_id(correlation_id)
-                })?;
-    let response = state.recruiting_application_queries.find_by_id(id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: RecruitingError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find Application")
-                        .with_correlation_id(correlation_id)
-                })?
-        .ok_or_else(|| AppError::not_found(format!("Application {id} not found"))
-            .with_correlation_id(correlation_id))?;
-    Ok(Json(serde_json::json!({
-        "data": response,
-        "meta": { "correlation_id": correlation_id.to_string() }
-    })))
+    .await;
+    let value = unit_result?;
+    unit.commit().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    Ok(value)
 }
 
 
@@ -443,22 +474,35 @@ pub async fn delete(
 
 ) -> Result<StatusCode, AppError> {
     let correlation_id = extract_correlation_id(&headers);
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = state.uow_client().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::new(api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone(), correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<StatusCode, AppError> = async {
 
-    state.recruiting_application_commands.delete(id, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: RecruitingError| {
-            let msg = e.to_string();
-            // Repository errors render as "NOT_FOUND: ..." while some paths
-            // say "Entity not found" — treat any not-found phrasing as 404
-            // (an RLS-blocked delete affects 0 rows and must not surface as
-            // a 500).
-            if msg.to_lowercase().contains("not found") {
-                AppError::not_found(format!("Application {id} not found"))
-            } else {
-                AppError::internal(format!("Failed to delete Application: {e}"))
+        state.recruiting_application_commands.delete_in(&unit, id, domain_types::SourceContext::api()).await
+            .map_err(|e: RecruitingError| {
+                let msg = e.to_string();
+                // Repository errors render as "NOT_FOUND: ..." while some paths
+                // say "Entity not found" — treat any not-found phrasing as 404
+                // (an RLS-blocked delete affects 0 rows and must not surface as
+                // a 500).
+                if msg.to_lowercase().contains("not found") {
+                    AppError::not_found(format!("Application {id} not found"))
+                } else {
+                    AppError::internal(format!("Failed to delete Application: {e}"))
+                }
             }
-        }
-            .with_correlation_id(correlation_id))?;
-    Ok(StatusCode::NO_CONTENT)
+                .with_correlation_id(correlation_id))?;
+        Ok(StatusCode::NO_CONTENT)
+    }
+    .await;
+    let value = unit_result?;
+    unit.commit().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    Ok(value)
 }
 
 
@@ -576,121 +620,126 @@ pub async fn list(
     crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ListParams>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers);
-    // `?include_deleted=true` needs a `manager`-or-better role (issue #792);
-    // API-key sessions pass (their scopes enforce at the DB tier). Absent or
-    // `false` is the default read and needs no gate.
-    if params.include_deleted == Some(true) && !include_deleted_role_allows(&api_key_info) {
-        return Err(AppError::forbidden(
-            "?include_deleted=true requires a manager-or-better role",
-        )
-        .with_correlation_id(correlation_id));
-    }
-    // JSON:API sparse fieldset (issue #1002): validate `?fields[type]=`
-    // against the response's members; children it leaves out are not read.
-    let sparse_fields = sparse_fieldset(&params.fields).map_err(|msg| {
-        AppError::bad_request(msg).with_correlation_id(correlation_id)
-    })?;
-    let hydrate_children: Option<std::collections::HashSet<String>> =
-        sparse_fields.as_ref().map(|set| {
-            ApplicationResponse::CHILD_FIELDS
-                .iter()
-                .filter(|(member, _)| set.contains(*member))
-                .map(|(_, field)| field.to_string())
-                .collect()
-        });
-
-    // Validate filter keys and build typed filter map.
-    let mut filters = std::collections::HashMap::new();
-    for (key, param) in &params.filter {
-        if !ALLOWED_FILTER_KEYS.contains(&key.as_str()) {
-            return Err(AppError::bad_request(format!("Unknown filter key: {key}"))
-                .with_correlation_id(correlation_id));
+    // One transaction for the whole request (issue #1086): every query and
+    // command below runs on `unit`; an error or early return rolls it back.
+    let unit_db = state.uow_client().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit = unit_db.begin(crate::uow::Session::new(api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone(), correlation_id)).await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+    let unit_result: Result<Json<serde_json::Value>, AppError> = async {
+        // `?include_deleted=true` needs a `manager`-or-better role (issue #792);
+        // API-key sessions pass (their scopes enforce at the DB tier). Absent or
+        // `false` is the default read and needs no gate.
+        if params.include_deleted == Some(true) && !include_deleted_role_allows(&api_key_info) {
+            return Err(AppError::forbidden(
+                "?include_deleted=true requires a manager-or-better role",
+            )
+            .with_correlation_id(correlation_id));
         }
-        let entries: Vec<(String, &String)> = match param {
-            crate::qs_query::FilterParam::Eq(value) => vec![(key.clone(), value)],
-            crate::qs_query::FilterParam::Ops(ops) => {
-                if !ORDERABLE_FILTER_KEYS.contains(&key.as_str()) {
-                    return Err(AppError::bad_request(format!(
-                        "Filter '{key}' does not support range operators"
-                    ))
+        // JSON:API sparse fieldset (issue #1002): validate `?fields[type]=`
+        // against the response's members; children it leaves out are not read.
+        let sparse_fields = sparse_fieldset(&params.fields).map_err(|msg| {
+            AppError::bad_request(msg).with_correlation_id(correlation_id)
+        })?;
+        let hydrate_children: Option<std::collections::HashSet<String>> =
+            sparse_fields.as_ref().map(|set| {
+                ApplicationResponse::CHILD_FIELDS
+                    .iter()
+                    .filter(|(member, _)| set.contains(*member))
+                    .map(|(_, field)| field.to_string())
+                    .collect()
+            });
+
+        // Validate filter keys and build typed filter map.
+        let mut filters = std::collections::HashMap::new();
+        for (key, param) in &params.filter {
+            if !ALLOWED_FILTER_KEYS.contains(&key.as_str()) {
+                return Err(AppError::bad_request(format!("Unknown filter key: {key}"))
                     .with_correlation_id(correlation_id));
-                }
-                let mut entries = Vec::with_capacity(ops.len());
-                for (op, value) in ops {
-                    if !matches!(op.as_str(), "gte" | "lte" | "gt" | "lt") {
+            }
+            let entries: Vec<(String, &String)> = match param {
+                crate::qs_query::FilterParam::Eq(value) => vec![(key.clone(), value)],
+                crate::qs_query::FilterParam::Ops(ops) => {
+                    if !ORDERABLE_FILTER_KEYS.contains(&key.as_str()) {
                         return Err(AppError::bad_request(format!(
-                            "Unknown filter operator '{op}' for '{key}'. Valid operators: gte, lte, gt, lt"
+                            "Filter '{key}' does not support range operators"
                         ))
                         .with_correlation_id(correlation_id));
                     }
-                    entries.push((format!("{key}[{op}]"), value));
+                    let mut entries = Vec::with_capacity(ops.len());
+                    for (op, value) in ops {
+                        if !matches!(op.as_str(), "gte" | "lte" | "gt" | "lt") {
+                            return Err(AppError::bad_request(format!(
+                                "Unknown filter operator '{op}' for '{key}'. Valid operators: gte, lte, gt, lt"
+                            ))
+                            .with_correlation_id(correlation_id));
+                        }
+                        entries.push((format!("{key}[{op}]"), value));
+                    }
+                    entries
                 }
-                entries
+            };
+            for (filter_key, value) in entries {
+                if invalid_filter_value(key, value) {
+                    return Err(AppError::bad_request(format!("Invalid value for filter '{key}'"))
+                        .with_correlation_id(correlation_id));
+                }
+                filters.insert(filter_key, value.clone());
             }
-        };
-        for (filter_key, value) in entries {
-            if invalid_filter_value(key, value) {
-                return Err(AppError::bad_request(format!("Invalid value for filter '{key}'"))
+        }
+
+
+        let (results, total) = state.recruiting_application_queries.list_filtered_sparse_in(&unit, params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false), hydrate_children.as_ref()).await
+            .map_err(|e: RecruitingError| {
+                        AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to list Application")
+                            .with_correlation_id(correlation_id)
+                    })?;
+
+        let include_paths: Vec<String> = params.include
+            .as_ref()
+            .map(|s| s.split(',').map(|p| p.trim().to_string()).collect())
+            .unwrap_or_default();
+        // Validate the requested paths ONCE, before the provider block (issue
+        // #778 wave 2): same ALLOWED_INCLUDE_KEYS allow-list the SeaORM branch
+        // used to check inside `if !include_paths.is_empty()` and the cornucopia
+        // branch checked in its own copy — an empty list loops zero times.
+        for path in &include_paths {
+            if !ALLOWED_INCLUDE_KEYS.contains(&path.as_str()) {
+                return Err(AppError::bad_request(format!("Unknown include path: {path}"))
                     .with_correlation_id(correlation_id));
             }
-            filters.insert(filter_key, value.clone());
         }
+        let included = if !include_paths.is_empty() {
+            let repo = crate::domain::recruiting::application::repository_impl::ApplicationRepositoryImpl;
+            let ids: Vec<Uuid> = results.iter().map(|r| r.id).collect();
+            let mut included_map = std::collections::HashMap::<String, serde_json::Value>::new();
+            if include_paths.contains(&"candidate".to_string()) {
+                included_map.insert(
+                    "candidate".to_string(),
+                    serde_json::to_value(repo.fetch_candidate_batch_for_application(unit.conn(), &ids).await
+                        .map_err(|e| AppError::internal(format!("Failed to include candidate: {e}"))
+                            .with_correlation_id(correlation_id))?).unwrap_or_default(),
+                );
+            }
+            included_map
+        } else {
+            std::collections::HashMap::new()
+        };
+        let results = sparse_data(&results, sparse_fields.as_ref());
+        Ok(Json(serde_json::json!({
+            "data": results,
+            "total": total,
+            "page": params.page,
+            "page_size": params.page_size,
+            "included": included,
+            "meta": { "correlation_id": correlation_id.to_string() }
+        })))
+
     }
-
-
-    let (results, total) = state.recruiting_application_queries.list_filtered_sparse(params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false), hydrate_children.as_ref(), api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: RecruitingError| {
-                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to list Application")
-                        .with_correlation_id(correlation_id)
-                })?;
-
-    let include_paths: Vec<String> = params.include
-        .as_ref()
-        .map(|s| s.split(',').map(|p| p.trim().to_string()).collect())
-        .unwrap_or_default();
-    // Validate the requested paths ONCE, before the provider block (issue
-    // #778 wave 2): same ALLOWED_INCLUDE_KEYS allow-list the SeaORM branch
-    // used to check inside `if !include_paths.is_empty()` and the cornucopia
-    // branch checked in its own copy — an empty list loops zero times.
-    for path in &include_paths {
-        if !ALLOWED_INCLUDE_KEYS.contains(&path.as_str()) {
-            return Err(AppError::bad_request(format!("Unknown include path: {path}"))
-                .with_correlation_id(correlation_id));
-        }
-    }
-    let included = if !include_paths.is_empty() {
-        use sea_orm::TransactionTrait;
-        let tx = state.db.begin().await
-            .map_err(|e| AppError::internal(format!("Failed to begin transaction for includes: {e}"))
-                .with_correlation_id(correlation_id))?;
-        let repo = crate::domain::recruiting::application::repository_impl::ApplicationRepositoryImpl;
-        let ids: Vec<Uuid> = results.iter().map(|r| r.id).collect();
-        let mut included_map = std::collections::HashMap::<String, serde_json::Value>::new();
-        if include_paths.contains(&"candidate".to_string()) {
-            included_map.insert(
-                "candidate".to_string(),
-                serde_json::to_value(repo.fetch_candidate_batch_for_application(&tx, &ids).await
-                    .map_err(|e| AppError::internal(format!("Failed to include candidate: {e}"))
-                        .with_correlation_id(correlation_id))?).unwrap_or_default(),
-            );
-        }
-        tx.commit().await
-            .map_err(|e| AppError::internal(format!("Failed to commit transaction: {e}"))
-                .with_correlation_id(correlation_id))?;
-        included_map
-    } else {
-        std::collections::HashMap::new()
-    };
-    let results = sparse_data(&results, sparse_fields.as_ref());
-    Ok(Json(serde_json::json!({
-        "data": results,
-        "total": total,
-        "page": params.page,
-        "page_size": params.page_size,
-        "included": included,
-        "meta": { "correlation_id": correlation_id.to_string() }
-    })))
-
+    .await;
+    let value = unit_result?;
+    unit.release();
+    Ok(value)
 }
 
 /// Parse `?fields[application]=a,b` (issue #1002): `None` when absent;

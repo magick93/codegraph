@@ -163,12 +163,12 @@ async fn hard_delete_reads_the_stored_keys_then_deletes_them_after_the_commit() 
         "the (stored, expected) sink:\n{handler}"
     );
     assert!(
-        handler.contains("crate::media::session::begin_scoped(\n            &state.db,"),
+        handler.contains("crate::media::session::begin_scoped(\n                &state.db,"),
         "the #690 bundle:\n{handler}"
     );
     assert!(
         handler.contains(
-            "crate::media::session::read_stored_keys(\n                    &tx,\n                    \"vault.vault_item_attachment\",\n                    \"url\",\n                    \"vault_item_id\",\n                    Some(\"platform_organization_id\"),"
+            "crate::media::session::read_stored_keys(\n                        &tx,\n                        \"vault.vault_item_attachment\",\n                        \"url\",\n                        \"vault_item_id\",\n                        Some(\"platform_organization_id\"),"
         ),
         "the bound-param read of the media child table:\n{handler}"
     );
@@ -188,7 +188,7 @@ async fn hard_delete_reads_the_stored_keys_then_deletes_them_after_the_commit() 
         .find("let mut media_keys")
         .expect("the key read block");
     let delete_idx = handler
-        .find("vault_vault_item_commands.delete(id")
+        .find("vault_vault_item_commands.delete_in(&unit, id")
         .expect("the delete command");
     let storage_idx = handler
         .find("storage.delete(stored)")
@@ -196,6 +196,14 @@ async fn hard_delete_reads_the_stored_keys_then_deletes_them_after_the_commit() 
     assert!(
         read_idx < delete_idx && delete_idx < storage_idx,
         "read → row delete → byte delete, in that order"
+    );
+    // Issue #1086: the byte delete is a post-commit effect of the request unit.
+    let effect_idx = handler
+        .find("unit.after_commit(async move {")
+        .expect("the post-commit effect");
+    assert!(
+        effect_idx < storage_idx,
+        "the byte delete runs after the commit"
     );
 
     // The org-first guard: only keys under THIS session's org segment.
@@ -208,7 +216,8 @@ async fn hard_delete_reads_the_stored_keys_then_deletes_them_after_the_commit() 
         "the #707 prefix guard:\n{handler}"
     );
     assert!(
-        handler.contains("if let Some(storage) = &state.vault_media_storage {"),
+        handler.contains("if let Some(storage) = state.vault_media_storage.clone() {")
+            && handler.contains("unit.after_commit(async move {"),
         "fail-closed on the storage slot:\n{handler}"
     );
     assert!(
@@ -236,7 +245,7 @@ async fn non_org_first_template_guards_on_render_key_equality() {
 
     assert!(
         handler.contains(
-            "\"stow.stow_box_label\",\n                    \"url\",\n                    \"stow_box_id\",\n                    Some(\"platform_organization_id\"),"
+            "\"stow.stow_box_label\",\n                        \"url\",\n                        \"stow_box_id\",\n                        Some(\"platform_organization_id\"),"
         ),
         "the bound-param read:\n{handler}"
     );

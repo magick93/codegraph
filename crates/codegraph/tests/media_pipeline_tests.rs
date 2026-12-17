@@ -1240,7 +1240,8 @@ async fn delete_handler_carries_media_cleanup_when_media_declared() {
     .expect("toml");
     let handler = run_handler_generator(&engine, &config, false).await;
     assert!(
-        handler.contains("if let Some(storage) = &state.core_media_storage {"),
+        handler.contains("if let Some(storage) = state.core_media_storage.clone() {")
+            && handler.contains("unit.after_commit(async move {"),
         "the cleanup dispatches through the domain slot: {handler}"
     );
     assert!(
@@ -3512,6 +3513,7 @@ async fn run_media_pipeline(
         api_key_authz: codegraph_generate::profile::ApiKeyAuthz::default(),
         event_idempotency: false,
         auth_api_routes: true,
+        db_pipelining: true,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,

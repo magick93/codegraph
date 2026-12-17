@@ -70,6 +70,7 @@ fn tree(children: Vec<ChildTableInfo>) -> EntityTree {
         lifecycle_ops: Default::default(),
         propagation: Default::default(),
         clearable_fields: Default::default(),
+        pipelined_reads: false,
         append_only: false,
         filter_fields: vec![],
         nested_filter_fields: vec![],
@@ -246,4 +247,35 @@ fn list_child_reads_are_gated_by_the_sparse_fieldset() {
 fn childless_list_ignores_the_sparse_fieldset() {
     let list = list_body(&tree(vec![]));
     assert!(list.contains("let _ = children;"), "{list}");
+}
+
+/// Issue #1086: with `db_pipelining` on, the reads of one child level go out
+/// together in ONE `try_join!` (one round trip); the next level follows. With
+/// it off the level keeps its sequential statements byte for byte.
+#[test]
+fn a_child_level_reads_in_one_round_trip_when_pipelined() {
+    let mut pipelined = two_level_tree();
+    pipelined.pipelined_reads = true;
+    let body = list_body(&pipelined);
+    assert_eq!(body.matches("futures::try_join!(").count(), 1, "{body}");
+    let join = &body[body.find("futures::try_join!(").unwrap()..];
+    let join = &join[..join.find(").map_err(db_err)?;").unwrap()];
+    assert!(
+        join.contains("list_timecard_timecard_items_batch()"),
+        "{join}"
+    );
+    assert!(
+        join.contains("list_timecard_timecard_rates_batch()"),
+        "{join}"
+    );
+    // The grandchild level depends on the item ids: read after, not joined.
+    assert!(!join.contains("timecard_items_allowances"), "{join}");
+    assert!(body.contains("if let Some(rows) = items_batch {"), "{body}");
+
+    let sequential = list_body(&two_level_tree());
+    assert!(!sequential.contains("try_join!"), "{sequential}");
+    assert!(
+        sequential.contains("let rows = timecard::list_timecard_timecard_items_batch()"),
+        "{sequential}"
+    );
 }

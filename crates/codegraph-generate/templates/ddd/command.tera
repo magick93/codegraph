@@ -10,7 +10,7 @@ use crate::db_client::ClientSource;
 #[cfg(not(target_arch = "wasm32"))]
 use sea_orm::DatabaseConnection;
 {% else %}
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use sea_orm::DatabaseConnection;
 {% endif %}
 use uuid::Uuid;
 
@@ -23,8 +23,6 @@ use super::dto_update::Update{{ entity_name }}Request;
 {% endif %}
 
 use super::super::errors::{{ domain | pascal_case }}Error;
-
-{% set session_correlation = true %}{% include "ddd/_session_context.tera" %}
 
 {% if producer %}{{ producer.enum_definition }}
 {% endif %}#[derive(Clone)]
@@ -76,15 +74,18 @@ impl {{ entity_name }}CommandHandler {
     }
 {% if has_create %}
 
-{% if parent_ref %}
-    pub async fn create(&self, cmd: Create{{ entity_name }}Request, parent_id: Uuid, source: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Uuid, {{ domain | pascal_case }}Error> {
-        self.create_single_in_tx(cmd, Some(parent_id), &source, correlation_id, api_key_id, organization_id, user_id, role).await
+    /// Create a {{ entity_name }} in its own unit of work (issue #1086).
+    pub async fn create(&self, cmd: Create{{ entity_name }}Request, {% if parent_ref %}parent_id: Uuid, {% endif %}source: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Uuid, {{ domain | pascal_case }}Error> {
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        let id = self.create_in(&tx, cmd, {% if parent_ref %}parent_id, {% endif %}source).await?;
+        tx.commit().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        Ok(id)
     }
-{% else %}
-    pub async fn create(&self, cmd: Create{{ entity_name }}Request, source: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Uuid, {{ domain | pascal_case }}Error> {
-        self.create_single_in_tx(cmd, &source, correlation_id, api_key_id, organization_id, user_id, role).await
-    }
-{% endif %}
 
     /// Bulk-create multiple {{ entity_name }} records with partial-success semantics.
     /// Each item is processed in its own transaction. Returns per-item results.
@@ -136,11 +137,7 @@ impl {{ entity_name }}CommandHandler {
                 continue;
             }
 
-{% if parent_ref %}
-            match self.create_single_in_tx(item, Some(parent_id), &source, correlation_id, api_key_id, organization_id, user_id, role.clone()).await {
-{% else %}
-            match self.create_single_in_tx(item, &source, correlation_id, api_key_id, organization_id, user_id, role.clone()).await {
-{% endif %}
+            match self.create(item, {% if parent_ref %}parent_id, {% endif %}source.clone(), correlation_id, api_key_id, organization_id, user_id, role.clone()).await {
                 Ok(id) => results.push(Ok(id)),
                 Err(e) => results.push(Err(crate::error::BulkItemError {
                     index: idx,
@@ -166,51 +163,42 @@ impl {{ entity_name }}CommandHandler {
         results
     }
 
-    /// Internal: create a single entity in its own transaction.
-    /// Used by `bulk_create` to isolate per-item failures.
-    async fn create_single_in_tx(
+    /// Create a {{ entity_name }} inside the request's unit of work (issue
+    /// #1086): nothing commits here; post-commit effects wait for the unit.
+    pub async fn create_in(
         &self,
+        unit: &crate::uow::Tx<'_>,
         cmd: Create{{ entity_name }}Request,
 {% if parent_ref %}
-        parent_id: Option<Uuid>,
+        parent_id: Uuid,
 {% endif %}
-        {{ source_param }}: &{{ project.domain_types_crate }}::SourceContext,
-        correlation_id: Uuid,
-        api_key_id: Uuid,
-        organization_id: Uuid,
-        user_id: Uuid,
-        role: String,
+        {{ source_param }}: {{ project.domain_types_crate }}::SourceContext,
     ) -> Result<Uuid, {{ domain | pascal_case }}Error> {
 {% if machine_create_guard %}{{ machine_create_guard }}
-{% endif %}{% if lifecycle_status_guard %}{{ lifecycle_status_guard }}{% endif %}{% if project.persistence_provider == "cornucopia" %}
-        let mut client = self.client_source.client().await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let tx = client.transaction().await
-            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-{% else %}
-        let tx = self.db.begin().await?;
-{% endif %}
-        set_rls_session_vars(&tx, api_key_id, organization_id, correlation_id, user_id, &role).await?;
+{% endif %}{% if lifecycle_status_guard %}{{ lifecycle_status_guard }}{% endif %}
+        let tx = unit.conn();
+        let crate::uow::Session { correlation_id, organization_id, api_key_id, .. } = unit.session().clone();
+        // Hooks, notifications, events and case triggers read the session's
+        // ids; a configuration without them reads none.
+        let _ = (&correlation_id, &organization_id, &api_key_id);
 
         {% if project.hooks_api_crate %}
         // --- before_create hook ---
         if let Some(hooks) = &self.hooks {
-            // Bind the adapter to a local first — `&HookTxAdapter(&tx)` as a
+            // Bind the adapter to a local first — `&HookTxAdapter(tx)` as a
             // call argument drops the temporary at the end of the statement
             // while `ctx` still borrows it (E0716; caught by the #518
             // hooks runtime pin — this site never compiled as a one-liner).
-            let tx_adapter = crate::hook_adapters::HookTxAdapter(&tx);
+            let tx_adapter = crate::hook_adapters::HookTxAdapter(tx);
             let mut ctx = {{ project.hooks_api_crate }}::generated::types::TxContext::new(
                 &tx_adapter,
-                correlation_id, organization_id, api_key_id, source,
+                correlation_id, organization_id, api_key_id, &source,
             );
             match hooks.before_create(&mut ctx, &cmd).await {
                 Ok({{ project.hooks_api_crate }}::generated::types::HookControl::Abort { reason: _ }) => {
-                    {% if project.persistence_provider == "cornucopia" %}tx.rollback().await.map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% else %}tx.rollback().await?;{% endif %}
                     return Err({{ domain | pascal_case }}Error::Conflict);
                 }
                 Err(e) => {
-                    {% if project.persistence_provider == "cornucopia" %}tx.rollback().await.map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% else %}tx.rollback().await?;{% endif %}
                     return Err({{ domain | pascal_case }}Error::from_repo_err(e));
                 }
                 Ok({{ project.hooks_api_crate }}::generated::types::HookControl::Continue) => {}
@@ -220,7 +208,7 @@ impl {{ entity_name }}CommandHandler {
         {% endif %}
 
 {% if parent_ref %}
-        let id = self.repo.create(&tx, cmd, parent_id.expect("parent_id required for child entity")).await
+        let id = self.repo.create(tx, cmd, parent_id).await
             .map_err(|e| {
                 // 23505 / 23503 / P0403 are classified by SQLSTATE inside
                 // `from_repo_err` (issue #828) — never by Display text: a
@@ -233,7 +221,7 @@ impl {{ entity_name }}CommandHandler {
                 }
             })?;
 {% else %}
-        let id = self.repo.create(&tx, cmd).await
+        let id = self.repo.create(tx, cmd).await
             .map_err(|e| {
                 // 23505 / 23503 / P0403 are classified by SQLSTATE inside
                 // `from_repo_err` (issue #828) — never by Display text: a
@@ -250,22 +238,20 @@ impl {{ entity_name }}CommandHandler {
         {% if project.hooks_api_crate %}
         // --- after_create_tx hook ---
         if let Some(hooks) = &self.hooks {
-            // Bind the adapter to a local first — `&HookTxAdapter(&tx)` as a
+            // Bind the adapter to a local first — `&HookTxAdapter(tx)` as a
             // call argument drops the temporary at the end of the statement
             // while `ctx` still borrows it (E0716; caught by the #518
             // hooks runtime pin — this site never compiled as a one-liner).
-            let tx_adapter = crate::hook_adapters::HookTxAdapter(&tx);
+            let tx_adapter = crate::hook_adapters::HookTxAdapter(tx);
             let mut ctx = {{ project.hooks_api_crate }}::generated::types::TxContext::new(
                 &tx_adapter,
-                correlation_id, organization_id, api_key_id, source,
+                correlation_id, organization_id, api_key_id, &source,
             );
             match hooks.after_create_tx(&mut ctx, id).await {
                 Ok({{ project.hooks_api_crate }}::generated::types::HookControl::Abort { reason: _ }) => {
-                    {% if project.persistence_provider == "cornucopia" %}tx.rollback().await.map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% else %}tx.rollback().await?;{% endif %}
                     return Err({{ domain | pascal_case }}Error::Conflict);
                 }
                 Err(e) => {
-                    {% if project.persistence_provider == "cornucopia" %}tx.rollback().await.map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% else %}tx.rollback().await?;{% endif %}
                     return Err({{ domain | pascal_case }}Error::from_repo_err(e));
                 }
                 Ok({{ project.hooks_api_crate }}::generated::types::HookControl::Continue) => {}
@@ -274,25 +260,29 @@ impl {{ entity_name }}CommandHandler {
 
         {% endif %}
 
-{% if case_start %}{{ case_start }}{% endif %}        tx.commit().await?;
-        tracing::info!(entity_id = %id, event = "created", "{{ entity_name }}");
-
+{% if case_start %}{{ case_start }}{% endif %}        unit.after_commit(async move {
+            tracing::info!(entity_id = %id, event = "created", "{{ entity_name }}");
+        });
         {% if project.hooks_api_crate %}
-        // --- after_create_commit hook ---
-        if let Some(hooks) = &self.hooks {
-            let post_ctx = {{ project.hooks_api_crate }}::generated::types::PostCommitContext::new(
-                std::sync::Arc::new(crate::hook_adapters::HookConnSourceAdapter(
-                    {% if project.persistence_provider == "cornucopia" %}self.client_source.clone(){% else %}self.db.clone(){% endif %})),
-                correlation_id, organization_id, api_key_id, id, source.clone(),
-            );
-            if let Err(e) = hooks.after_create_commit(&post_ctx).await {
-                tracing::error!(entity_id = %id, correlation_id = %correlation_id, "after_create_commit hook failed: {e}");
-            }
+        // --- after_create_commit hook: runs once the request's unit commits ---
+        if let Some(hooks) = self.hooks.clone() {
+            let conn = std::sync::Arc::new(crate::hook_adapters::HookConnSourceAdapter(
+                {% if project.persistence_provider == "cornucopia" %}self.client_source.clone(){% else %}self.db.clone(){% endif %}));
+            let source = source.clone();
+            unit.after_commit(async move {
+                let post_ctx = {{ project.hooks_api_crate }}::generated::types::PostCommitContext::new(
+                    conn, correlation_id, organization_id, api_key_id, id, source,
+                );
+                if let Err(e) = hooks.after_create_commit(&post_ctx).await {
+                    tracing::error!(entity_id = %id, correlation_id = %correlation_id, "after_create_commit hook failed: {e}");
+                }
+            });
         }
-
         {% endif %}{% if has_extension_points %}
-        if let Some(dispatcher) = &self.dispatcher {
-            dispatcher.notify(organization_id, "{{ entity_ref }}", "created", id, correlation_id).await;
+        if let Some(dispatcher) = self.dispatcher.clone() {
+            unit.after_commit(async move {
+                dispatcher.notify(organization_id, "{{ entity_ref }}", "created", id, correlation_id).await;
+            });
         }
         {% endif %}
 
@@ -301,36 +291,45 @@ impl {{ entity_name }}CommandHandler {
 {% endif %}
 {% include "ddd/command_update.tera" %}{% if has_delete %}
 
-    pub async fn delete(&self, id: Uuid, {{ source_param }}: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(), {{ domain | pascal_case }}Error> {
-{% if project.persistence_provider == "cornucopia" %}
-        let mut client = self.client_source.client().await
+    /// Delete a {{ entity_name }} in its own unit of work (issue #1086).
+    pub async fn delete(&self, id: Uuid, source: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(), {{ domain | pascal_case }}Error> {
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let tx = client.transaction().await
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-{% else %}
-        let tx = self.db.begin().await?;
-{% endif %}
-        set_rls_session_vars(&tx, api_key_id, organization_id, correlation_id, user_id, &role).await?;
+        self.delete_in(&tx, id, source).await?;
+        tx.commit().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        Ok(())
+    }
+
+    /// Delete a {{ entity_name }} inside the request's unit of work (issue #1086).
+    pub async fn delete_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, {{ source_param }}: {{ project.domain_types_crate }}::SourceContext) -> Result<(), {{ domain | pascal_case }}Error> {
+
+        let tx = unit.conn();
+        let crate::uow::Session { correlation_id, organization_id, api_key_id, .. } = unit.session().clone();
+        // Hooks, notifications, events and case triggers read the session's
+        // ids; a configuration without them reads none.
+        let _ = (&correlation_id, &organization_id, &api_key_id);
 
         {% if project.hooks_api_crate %}
         // --- before_delete hook ---
         if let Some(hooks) = &self.hooks {
-            // Bind the adapter to a local first — `&HookTxAdapter(&tx)` as a
+            // Bind the adapter to a local first — `&HookTxAdapter(tx)` as a
             // call argument drops the temporary at the end of the statement
             // while `ctx` still borrows it (E0716; caught by the #518
             // hooks runtime pin — this site never compiled as a one-liner).
-            let tx_adapter = crate::hook_adapters::HookTxAdapter(&tx);
+            let tx_adapter = crate::hook_adapters::HookTxAdapter(tx);
             let mut ctx = {{ project.hooks_api_crate }}::generated::types::TxContext::new(
                 &tx_adapter,
                 correlation_id, organization_id, api_key_id, &source,
             );
             match hooks.before_delete(&mut ctx, id).await {
                 Ok({{ project.hooks_api_crate }}::generated::types::HookControl::Abort { reason: _ }) => {
-                    {% if project.persistence_provider == "cornucopia" %}tx.rollback().await.map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% else %}tx.rollback().await?;{% endif %}
                     return Err({{ domain | pascal_case }}Error::Conflict);
                 }
                 Err(e) => {
-                    {% if project.persistence_provider == "cornucopia" %}tx.rollback().await.map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% else %}tx.rollback().await?;{% endif %}
                     return Err({{ domain | pascal_case }}Error::from_repo_err(e));
                 }
                 Ok({{ project.hooks_api_crate }}::generated::types::HookControl::Continue) => {}
@@ -339,7 +338,7 @@ impl {{ entity_name }}CommandHandler {
 
         {% endif %}
 
-        self.repo.delete(&tx, id).await
+        self.repo.delete(tx, id).await
             .map_err(|e| {
                 let message = e.to_string();
                 if message == "Entity not found or already deleted" || message == "not found" {
@@ -355,22 +354,20 @@ impl {{ entity_name }}CommandHandler {
         {% if project.hooks_api_crate %}
         // --- after_delete_tx hook ---
         if let Some(hooks) = &self.hooks {
-            // Bind the adapter to a local first — `&HookTxAdapter(&tx)` as a
+            // Bind the adapter to a local first — `&HookTxAdapter(tx)` as a
             // call argument drops the temporary at the end of the statement
             // while `ctx` still borrows it (E0716; caught by the #518
             // hooks runtime pin — this site never compiled as a one-liner).
-            let tx_adapter = crate::hook_adapters::HookTxAdapter(&tx);
+            let tx_adapter = crate::hook_adapters::HookTxAdapter(tx);
             let mut ctx = {{ project.hooks_api_crate }}::generated::types::TxContext::new(
                 &tx_adapter,
                 correlation_id, organization_id, api_key_id, &source,
             );
             match hooks.after_delete_tx(&mut ctx, id).await {
                 Ok({{ project.hooks_api_crate }}::generated::types::HookControl::Abort { reason: _ }) => {
-                    {% if project.persistence_provider == "cornucopia" %}tx.rollback().await.map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% else %}tx.rollback().await?;{% endif %}
                     return Err({{ domain | pascal_case }}Error::Conflict);
                 }
                 Err(e) => {
-                    {% if project.persistence_provider == "cornucopia" %}tx.rollback().await.map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% else %}tx.rollback().await?;{% endif %}
                     return Err({{ domain | pascal_case }}Error::from_repo_err(e));
                 }
                 Ok({{ project.hooks_api_crate }}::generated::types::HookControl::Continue) => {}
@@ -379,24 +376,29 @@ impl {{ entity_name }}CommandHandler {
 
         {% endif %}
 
-        tx.commit().await?;
-        tracing::info!(entity_id = %id, event = "deleted", "{{ entity_name }}");
-
+        unit.after_commit(async move {
+            tracing::info!(entity_id = %id, event = "deleted", "{{ entity_name }}");
+        });
         {% if project.hooks_api_crate %}
-        // --- after_delete_commit hook ---
-        if let Some(hooks) = &self.hooks {
-            let post_ctx = {{ project.hooks_api_crate }}::generated::types::PostCommitContext::new(
-                std::sync::Arc::new(crate::hook_adapters::HookConnSourceAdapter(
-                    {% if project.persistence_provider == "cornucopia" %}self.client_source.clone(){% else %}self.db.clone(){% endif %})),
-                correlation_id, organization_id, api_key_id, id, source,
-            );
-            if let Err(e) = hooks.after_delete_commit(&post_ctx).await {
-                tracing::error!(entity_id = %id, correlation_id = %correlation_id, "after_delete_commit hook failed: {e}");
-            }
+        // --- after_delete_commit hook: runs once the request's unit commits ---
+        if let Some(hooks) = self.hooks.clone() {
+            let conn = std::sync::Arc::new(crate::hook_adapters::HookConnSourceAdapter(
+                {% if project.persistence_provider == "cornucopia" %}self.client_source.clone(){% else %}self.db.clone(){% endif %}));
+            let source = source;
+            unit.after_commit(async move {
+                let post_ctx = {{ project.hooks_api_crate }}::generated::types::PostCommitContext::new(
+                    conn, correlation_id, organization_id, api_key_id, id, source,
+                );
+                if let Err(e) = hooks.after_delete_commit(&post_ctx).await {
+                    tracing::error!(entity_id = %id, correlation_id = %correlation_id, "after_delete_commit hook failed: {e}");
+                }
+            });
         }
         {% endif %}{% if has_extension_points %}
-        if let Some(dispatcher) = &self.dispatcher {
-            dispatcher.notify(organization_id, "{{ entity_ref }}", "deleted", id, correlation_id).await;
+        if let Some(dispatcher) = self.dispatcher.clone() {
+            unit.after_commit(async move {
+                dispatcher.notify(organization_id, "{{ entity_ref }}", "deleted", id, correlation_id).await;
+            });
         }
         {% endif %}
 
