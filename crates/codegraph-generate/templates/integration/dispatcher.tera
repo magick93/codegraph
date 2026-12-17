@@ -18,9 +18,14 @@
 //! `verify_event_signature`. Installations without a secret are
 //! delivered unsigned — the documented back-compat shape.
 //!
-//! Reliability: dispatch is fire-and-forget with a 10s per-target timeout
-//! — errors are logged, never propagated. That is a deliberate v1
-//! decision; the queue-backed path (pgmq) is tracked in issue #340.
+//! Reliability: every push is AWAITED before `notify` returns, with a 10s
+//! per-target timeout — errors are logged, never propagated, so a push
+//! that fails, times out or is cancelled is always visible on the
+//! producer side. On the wasm32 worker slice the fetch runs in the worker
+//! event loop (its future is `!Send`) and the handler awaits its outcome
+//! over a oneshot channel: a detached `spawn_local` is cancelled when the
+//! request returns first, which silently lost events (issue #1087). There
+//! is no retry; the queue-backed path (pgmq outbox) is tracked in #340.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
@@ -99,8 +104,9 @@ impl IntegrationDispatcher {
         }
     }
 
-    /// Notify active integrations that an entity event occurred.
-    /// Fire-and-forget — errors are logged, never propagated.
+    /// Notify active integrations that an entity event occurred. Every
+    /// push is awaited before this returns (issue #1087); errors are
+    /// logged, never propagated.
     pub async fn notify(
         &self,
         org_id: Uuid,
@@ -160,20 +166,32 @@ impl IntegrationDispatcher {
                 "correlation_id": correlation_id.to_string(),
             });
 
-            // wasm32: the bindgen fetch future is !Send, and the handler
-            // future must stay Send — notify is fire-and-forget by contract,
-            // so the post_event leg is spawned locally instead of awaited
-            // (issue #536). Native awaits unchanged.
+            // wasm32: the bindgen fetch future is !Send while the handler
+            // future must stay Send (issue #536), so the post runs in the
+            // worker event loop. The handler still AWAITS its outcome over
+            // a oneshot channel: a detached task is cancelled when the
+            // request returns first, and the event is lost without a trace
+            // (issue #1087). Native awaits directly.
             #[cfg(target_arch = "wasm32")]
             {
                 let this = self.clone();
-                let worker_url = worker_url.clone();
+                let target_url = worker_url.clone();
                 let payload = payload.clone();
                 let signing_secret = signing_secret.clone();
+                let (done_tx, done_rx) = futures_channel::oneshot::channel::<()>();
                 wasm_bindgen_futures::spawn_local(async move {
-                    this.post_event(&worker_url, &payload, &installation_id, signing_secret.as_deref())
+                    this.post_event(&target_url, &payload, &installation_id, signing_secret.as_deref())
                         .await;
+                    let _ = done_tx.send(());
                 });
+                if done_rx.await.is_err() {
+                    worker::console_warn!(
+                        "integration event dispatch abandoned: worker_url={} installation_id={} \
+                         (the event-loop task was dropped before it finished)",
+                        worker_url,
+                        installation_id
+                    );
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             self.post_event(&worker_url, &payload, &installation_id, signing_secret.as_deref())
@@ -217,8 +235,8 @@ impl IntegrationDispatcher {
         {% endif %}
     }
 
-    /// POST one event to an integration worker. Fire-and-forget per
-    /// installation: success and failure are logged, never propagated.
+    /// POST one event to an integration worker. Success and failure are
+    /// logged per installation, never propagated.
     /// Signed with the installation's HMAC secret when it carries one
     /// (issue #511); the signature covers the exact bytes sent.
     #[cfg(not(target_arch = "wasm32"))]
@@ -301,30 +319,41 @@ impl IntegrationDispatcher {
             let req = worker::Fetch::Request(
                 worker::Request::new_with_init(&format!("{worker_url}/events"), &init)?,
             );
-            let mut resp = req.send().await?;
+            // The native leg's 10s timeout: abort the subrequest so a slow
+            // or cold receiver cannot hold the triggering request open.
+            let controller = worker::AbortController::default();
+            let signal = controller.signal();
+            wasm_bindgen_futures::spawn_local(async move {
+                worker::Delay::from(std::time::Duration::from_secs(10)).await;
+                controller.abort();
+            });
+            let mut resp = req.send_with_signal(&signal).await?;
             let status = resp.status_code();
             if status < 400 {
-                Ok(())
+                Ok(status)
             } else {
                 Err(worker::Error::from(format!("integration worker returned {status}")))
             }
         })()
         .await;
 
+        // Logged straight to the worker console, so the outcome shows in
+        // `wrangler tail` whether or not a tracing subscriber is installed.
         match outcome {
-            Ok(()) => {
-                tracing::info!(
-                    worker_url = worker_url,
-                    installation_id = %installation_id,
-                    "integration event dispatched"
+            Ok(status) => {
+                worker::console_log!(
+                    "integration event dispatched: worker_url={} installation_id={} status={}",
+                    worker_url,
+                    installation_id,
+                    status
                 );
             }
             Err(e) => {
-                tracing::warn!(
-                    worker_url = worker_url,
-                    installation_id = %installation_id,
-                    error = %e,
-                    "integration event dispatch failed"
+                worker::console_warn!(
+                    "integration event dispatch failed: worker_url={} installation_id={} error={}",
+                    worker_url,
+                    installation_id,
+                    e
                 );
             }
         }
