@@ -213,10 +213,10 @@ fn rewrite_calls(body: &str) -> (String, usize) {
         };
         let mut before = flat[..cut].to_string();
         let after = &flat[cut + principal.len()..];
-        if field.ends_with("_commands") {
-            if let Some(trimmed) = before.strip_suffix(", correlation_id") {
-                before = trimmed.to_string();
-            }
+        if field.ends_with("_commands")
+            && let Some(trimmed) = before.strip_suffix(", correlation_id")
+        {
+            before = trimmed.to_string();
         }
         let new_args = if before.is_empty() {
             format!("&{UNIT}{after}")
