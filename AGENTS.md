@@ -10620,6 +10620,63 @@ session_kind_planes = ["handler"]  # "handler" [, "rls"]
     and `worker_wasm_compile_tests::generated_worker_in_api_key_per_key_mode_checks`.
 - **Record.** `docs/tdd/857-api-key-kinds.tdd.md`.
 
+### Active organization for JWT sessions (issue #1092, part A of #956)
+
+One login can belong to several team organizations (one BaseJump membership
+per org). A request names the organization it acts for with the
+`X-Organization-Id` header.
+
+- **SQL**: `migrations/0016_active_org.sql` (`db/active_org_migration.tera`,
+  `crate::db::ACTIVE_ORG_MIGRATION`), emitted wherever
+  `0002_api_key_management.sql` is (monolith scaffold and the workers
+  scaffold). 0002 is an applied file, so the changes ride their own file.
+  - `resolve_user_org(user)`, the default org: team accounts first, then the
+    oldest account, then `a.id`. The `'member'`-first rule is gone, because a
+    role change in one org moved every request the user made. The `a.id` key
+    settles accounts created in one transaction.
+  - `resolve_jwt_context(user, org)`: `org` NULL is exactly the default
+    resolution. With an org, the user must be a member of that TEAM account;
+    the result is that org and the user's role in it, else
+    `{"forbidden": true}`. It never falls back. Still one round trip.
+  - `list_user_memberships()`: the team orgs of `app.user_id`, oldest first,
+    `{organization_id, name, role}`. Personal accounts are left out.
+  - EXECUTE on both new functions is revoked from PUBLIC and the Supabase
+    roles and granted to `app_user`.
+- **Middleware** (`scaffold/middleware.tera`, `worker_middleware.tera`):
+  `ORGANIZATION_HEADER` = `x-organization-id`. A header that is not a UUID is
+  400 `BAD_REQUEST`. JWT sessions call `resolve_jwt_context($1, $2)`; a
+  non-member org is 403 `FORBIDDEN`. API keys keep their own org and answer
+  403 to a header naming another one. The worker now resolves org and role in
+  one round trip too (it made two before).
+- **Case launcher** (`cases/outbox.tera`): a JWT launcher is re-verified
+  against the task's org (`resolve_jwt_context(user, tenant)`), not the
+  user's default org.
+- **Gateway CORS** allows `x-organization-id`. The monolith allows any
+  header.
+- **UI server helper** (`server_api.rs`, `$lib/server/api`): beside a user's
+  credentials (never the deployment `API_KEY`), it forwards the org from an
+  explicit caller header, then the incoming request header, then
+  `locals.organizationId`, then the `active_org` cookie. It exports
+  `ORGANIZATION_HEADER` and `ACTIVE_ORG_COOKIE`. The helper is emitted
+  if-absent, so an existing tree keeps its old copy until it is removed.
+- **Route**: `GET /api/{v}/auth/memberships` (with the #993 auth routes;
+  OpenAPI registered). An agent key has no user and lists `[]`.
+- **hurl** (`05_api_keys.hurl`): the key's own org 200, the zero UUID 403, a
+  non-UUID 400, memberships 200.
+- **Behaviour change**: a user with memberships in several team orgs may
+  resolve to a different default org than before (oldest, not `member`-first).
+- **Recorded, not changed**: `app.allow_personal_org` still defaults to
+  `'true'` (issue item 4); the Workflows cases worker
+  (`cases/workflows/auth.tera`) still resolves the default org only.
+- Gates: `cargo test -p codegraph --test auth_api_routes_tests` (wiring +
+  the compile pin), `cargo test -p codegraph-generate --lib --
+  active_org_migration helper_forwards` (the fixture drift pin, re-bless
+  `ACTIVE_ORG_BLESS=1`), and `cargo test -p codegraph-ops --test
+  authz_contract -- --ignored active_organization_resolution_in_db` (live:
+  the oldest org wins regardless of role, equal timestamps resolve by id, a
+  named org resolves its role, another user's org / an unknown org / the
+  user's personal account are refused, memberships list, privileges).
+
 ## Lifecycle hardening phase 2 (Nov 2026)
 
 One integration branch, one PR; workstreams ws0–ws6, red-first TDD, all new

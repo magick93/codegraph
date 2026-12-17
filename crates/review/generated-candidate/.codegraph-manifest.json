@@ -232,6 +232,7 @@
     "migrations/0011_api_keys_admin.sql",
     "migrations/0013_platform_webhook_tenancy_rls.sql",
     "migrations/0015_workflow_machine_seed.sql",
+    "migrations/0016_active_org.sql",
     "migrations/0100_atproto_label.sql",
     "migrations/9000_app_user_grants.sql",
     "migrations/9900_seed_data.sql",

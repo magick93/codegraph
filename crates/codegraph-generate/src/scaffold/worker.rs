@@ -839,6 +839,18 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             path: crate::db::migrations_root(&self.output_dir).join("0002_api_key_management.sql"),
             content: api_key_migration,
         });
+        // Issue #1092: the active-organization resolution the worker auth
+        // middleware calls (0002 is an applied file).
+        files.push(GeneratedFile {
+            path: crate::db::migrations_root(&self.output_dir)
+                .join(crate::db::ACTIVE_ORG_MIGRATION),
+            content: render_template_with_project(
+                tera,
+                "db/active_org_migration.tera",
+                &grant_ctx,
+                project,
+            )?,
+        });
         // Issue #857: the key-kind stamp + delegated-principal resolution
         // ships as its OWN migration (0002 is an applied file), only for the
         // modes that need it — every other mode is byte-identical.

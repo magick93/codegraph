@@ -487,7 +487,8 @@ HTTP 200
         r#"# hurl_contract: identity + API-key administration (issue #993). The run's
 # wildcard key reads its own identity, mints a narrow key, the narrow key is
 # refused a broader one (403) but mints within its scopes, and a revoked key
-# answers 401. Generated once per run.
+# answers 401. The active-organization selector (issue #1092) and the
+# memberships list ride the same file. Generated once per run.
 
 GET {{base_url}}/api/v1/auth/whoami
 Authorization: Bearer {{api_key}}
@@ -497,6 +498,42 @@ HTTP 200
 jsonpath "$.data.auth_mode" == "api_key"
 jsonpath "$.data.organization_id" exists
 jsonpath "$.data.api_key.prefix" exists
+[Captures]
+own_organization_id: jsonpath "$.data.organization_id"
+
+# The active-organization selector (issue #1092): a key may name its own
+# organization, a header naming another is refused 403 (never honoured),
+# and a header that is not a UUID is a 400.
+GET {{base_url}}/api/v1/auth/whoami
+Authorization: Bearer {{api_key}}
+X-Organization-Id: {{own_organization_id}}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data.organization_id" == "{{own_organization_id}}"
+
+GET {{base_url}}/api/v1/auth/whoami
+Authorization: Bearer {{api_key}}
+X-Organization-Id: 00000000-0000-0000-0000-000000000000
+
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "FORBIDDEN"
+
+GET {{base_url}}/api/v1/auth/whoami
+Authorization: Bearer {{api_key}}
+X-Organization-Id: not-a-uuid
+
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "BAD_REQUEST"
+
+GET {{base_url}}/api/v1/auth/memberships
+Authorization: Bearer {{api_key}}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data" isCollection
 
 GET {{base_url}}/api/v1/api-keys
 Authorization: Bearer {{api_key}}

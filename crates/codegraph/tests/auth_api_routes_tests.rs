@@ -140,6 +140,58 @@ async fn auth_api_routes_ship_with_the_default_profile() {
     assert!(output.join("hurl/05_api_keys.hurl").exists());
 }
 
+/// Issue #1092: a JWT session names the organization it acts for with
+/// `X-Organization-Id`. The middleware resolves it in the same single round
+/// trip, an API key refuses a header naming another org, the switcher can
+/// list the memberships, and the hurl contract pins the 200/403/400 legs.
+#[tokio::test]
+async fn active_organization_selector_is_wired_end_to_end() {
+    let (_root, output) = generate(false).await;
+
+    let middleware = read(&output, "src/middleware/mod.rs");
+    for needle in [
+        r#"pub const ORGANIZATION_HEADER: &str = "x-organization-id";"#,
+        "let requested_org = requested_organization(request.headers())?;",
+        r#""SELECT public.resolve_jwt_context($1, $2) as ctx""#,
+        "[user_id.into(), requested_org.into()]",
+        r#"ctx_json.get("forbidden").and_then(|v| v.as_bool()) == Some(true)"#,
+        "if org != info.organization_id {",
+        "reject_bad_request(\"X-Organization-Id is not a valid UUID\")",
+    ] {
+        assert!(
+            middleware.contains(needle),
+            "middleware lacks {needle}:\n{middleware}"
+        );
+    }
+    // Still exactly one identity round trip on the JWT path.
+    assert!(!middleware.contains("resolve_user_org("));
+
+    let migration = read(&output, "migrations/0016_active_org.sql");
+    assert!(
+        migration.contains("FUNCTION public.resolve_jwt_context(p_user_id uuid, p_org_id uuid)")
+    );
+    assert!(migration.contains("FUNCTION public.list_user_memberships()"));
+
+    let routes = read(&output, "src/api/auth_routes.rs");
+    assert!(routes.contains(r#".route("/auth/memberships", axum::routing::get(memberships))"#));
+    assert!(routes.contains("SELECT public.list_user_memberships() AS row"));
+    let openapi = read(&output, "src/api/openapi/all.rs");
+    assert!(openapi.contains("crate::api::auth_routes::memberships,"));
+
+    let hurl = read(&output, "hurl/05_api_keys.hurl");
+    for needle in [
+        "X-Organization-Id: {{own_organization_id}}",
+        "X-Organization-Id: 00000000-0000-0000-0000-000000000000\n\nHTTP 403",
+        "X-Organization-Id: not-a-uuid\n\nHTTP 400",
+        "/auth/memberships",
+    ] {
+        assert!(
+            hurl.contains(needle),
+            "05_api_keys.hurl lacks {needle}:\n{hurl}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn auth_api_routes_opt_out_removes_every_surface() {
     let (_root, output) = generate(true).await;
@@ -187,6 +239,7 @@ const OPENAPI_PROBE_RS: &str = r#"#[derive(utoipa::OpenApi)]
 #[openapi(
     paths(
         crate::api::auth_routes::whoami,
+        crate::api::auth_routes::memberships,
         crate::api::auth_routes::list_api_keys,
         crate::api::auth_routes::create_api_key,
         crate::api::auth_routes::revoke_api_key,
@@ -195,6 +248,8 @@ const OPENAPI_PROBE_RS: &str = r#"#[derive(utoipa::OpenApi)]
         crate::api::auth_routes::Whoami,
         crate::api::auth_routes::WhoamiApiKey,
         crate::api::auth_routes::WhoamiResponse,
+        crate::api::auth_routes::Membership,
+        crate::api::auth_routes::MembershipListResponse,
         crate::api::auth_routes::ApiKeyView,
         crate::api::auth_routes::ApiKeyListResponse,
         crate::api::auth_routes::CreateApiKeyRequest,

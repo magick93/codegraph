@@ -14,6 +14,15 @@
 //      locals.apiKey),
 //   4. the deployment's API_KEY env (deprecated IFML_API_KEY spelling
 //      still accepted).
+// The active organization (issue #1092) rides X-Organization-Id beside a
+// user's credentials (legs 1-3, never the deployment key) and resolves in
+// order:
+//   1. an explicit caller X-Organization-Id header,
+//   2. the incoming request's X-Organization-Id header,
+//   3. locals.organizationId (an app's hooks.server.ts may set it),
+//   4. the `active_org` cookie (an organization switcher sets it).
+// The API answers 403 when the user is not a member of the named team
+// organization; it never falls back to another one.
 
 import { getRequestEvent } from '$app/server';
 
@@ -51,14 +60,42 @@ function forwardedAuth(): string | null {
 	}
 }
 
+export const ORGANIZATION_HEADER = 'X-Organization-Id';
+export const ACTIVE_ORG_COOKIE = 'active_org';
+
+function activeOrganization(): string | null {
+	try {
+		const event = getRequestEvent();
+		const header = event.request.headers.get(ORGANIZATION_HEADER);
+		if (header) {
+			return header;
+		}
+		const locals = event.locals as { organizationId?: string } | undefined;
+		if (locals?.organizationId) {
+			return locals.organizationId;
+		}
+		return event.cookies.get(ACTIVE_ORG_COOKIE) ?? null;
+	} catch {
+		return null;
+	}
+}
+
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
 	const headers = new Headers(init.headers);
+	let userCredentials = headers.has('Authorization');
 	if (!headers.has('Authorization')) {
 		const forwarded = forwardedAuth();
 		if (forwarded) {
 			headers.set('Authorization', forwarded);
+			userCredentials = true;
 		} else if (deploymentApiKey()) {
 			headers.set('Authorization', `Bearer ${deploymentApiKey()}`);
+		}
+	}
+	if (userCredentials && !headers.has(ORGANIZATION_HEADER)) {
+		const organization = activeOrganization();
+		if (organization) {
+			headers.set(ORGANIZATION_HEADER, organization);
 		}
 	}
 	if (!headers.has('Accept')) {

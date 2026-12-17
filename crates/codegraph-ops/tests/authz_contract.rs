@@ -1078,6 +1078,216 @@ async fn api_key_admin_functions(admin: PgTarget) {
 
 // ─── Positive paths: in-scope access keeps working ┈────────────────────────
 
+/// BaseJump on a plain Postgres target (the Supabase image installs the
+/// real one): only the columns the auth readers touch. Skipped when the
+/// band already left the tables.
+const BASEJUMP_STAND_IN: &str = r"
+DO $outer$ BEGIN
+  IF to_regclass('basejump.account_user') IS NULL THEN
+    CREATE SCHEMA IF NOT EXISTS auth;
+    CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text);
+    CREATE SCHEMA IF NOT EXISTS basejump;
+    IF to_regtype('basejump.account_role') IS NULL THEN
+      CREATE TYPE basejump.account_role AS ENUM ('owner', 'member');
+    END IF;
+    CREATE TABLE basejump.accounts (
+      id uuid PRIMARY KEY,
+      name text,
+      slug text,
+      personal_account boolean NOT NULL DEFAULT false,
+      primary_owner_user_id uuid,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE basejump.account_user (
+      account_id uuid NOT NULL REFERENCES basejump.accounts (id),
+      user_id uuid NOT NULL REFERENCES auth.users (id),
+      account_role basejump.account_role NOT NULL,
+      PRIMARY KEY (account_id, user_id)
+    );
+  END IF;
+END $outer$;
+";
+
+/// Issue #1092: one login, several team organizations. Charles owns the
+/// OLDER bakery and is a `member` of the newer diner; Dana belongs to two
+/// orgs created in ONE statement (equal `created_at`).
+async fn active_organization_resolution(admin: PgTarget) {
+    if skip_if_no_psql() {
+        return;
+    }
+    let _guard = DB_LOCK.lock().await;
+    let (scratch, ..) = setup(&admin).await;
+    let owner = PgTarget {
+        db: scratch.db.clone(),
+        role: "fixture".into(),
+        ..admin.clone()
+    };
+    const CHARLES: &str = "c0000000-0000-4000-8000-000000000001";
+    const DANA: &str = "d0000000-0000-4000-8000-000000000001";
+    const BAKERY: &str = "b0000000-0000-4000-8000-0000000000b1";
+    const DINER: &str = "10000000-0000-4000-8000-0000000000d1";
+    const TIE_LOW: &str = "20000000-0000-4000-8000-000000000001";
+    const TIE_HIGH: &str = "30000000-0000-4000-8000-000000000001";
+    const STRANGER_ORG: &str = "40000000-0000-4000-8000-000000000001";
+
+    psql_exec(&owner, BASEJUMP_STAND_IN)
+        .await
+        .expect("BaseJump stand-in");
+    // 0002 creates its BaseJump readers; re-apply it over the stand-in
+    // (statement by statement: a plain target lacks the Supabase roles some
+    // of its grants name), then the #1092 migration twice (it is re-applied
+    // on every harness run).
+    codegraph_ops::db::psql_exec_file(
+        &owner,
+        &migrations_dir().join("0002_api_key_management.sql"),
+    )
+    .await
+    .expect("re-apply 0002");
+    let migration = include_str!("fixtures/active_org.sql");
+    for pass in ["first", "second"] {
+        psql_exec(&owner, migration)
+            .await
+            .unwrap_or_else(|e| panic!("{pass} apply of the active-org migration: {e}"));
+    }
+
+    // Users (the real BaseJump gives each a personal account by trigger; the
+    // stand-in gets one by hand), then the team accounts. The bakery is
+    // created first, so it is the older one.
+    let seed = [
+        format!(
+            "INSERT INTO auth.users (id, email) VALUES ('{CHARLES}', 'charles@example.test'), \
+             ('{DANA}', 'dana@example.test') ON CONFLICT (id) DO NOTHING;"
+        ),
+        format!(
+            "INSERT INTO basejump.accounts (id, name, slug, personal_account, primary_owner_user_id) \
+             SELECT gen_random_uuid(), 'charles', NULL, true, '{CHARLES}' \
+             WHERE NOT EXISTS (SELECT 1 FROM basejump.accounts \
+               WHERE personal_account AND primary_owner_user_id = '{CHARLES}');"
+        ),
+        format!(
+            "INSERT INTO basejump.account_user (account_id, user_id, account_role) \
+             SELECT id, '{CHARLES}', 'owner' FROM basejump.accounts \
+             WHERE personal_account AND primary_owner_user_id = '{CHARLES}' \
+             ON CONFLICT DO NOTHING;"
+        ),
+        format!(
+            "INSERT INTO basejump.accounts (id, name, slug, personal_account, primary_owner_user_id) \
+             VALUES ('{BAKERY}', 'Billy''s Bakery', 'bakery-1092', false, '{CHARLES}');"
+        ),
+        "SELECT pg_sleep(0.01);".to_string(),
+        format!(
+            "INSERT INTO basejump.accounts (id, name, slug, personal_account, primary_owner_user_id) \
+             VALUES ('{DINER}', 'Kevin''s Diner', 'diner-1092', false, '{DANA}'), \
+                    ('{TIE_HIGH}', 'Tie high', 'tie-high-1092', false, '{DANA}'), \
+                    ('{TIE_LOW}', 'Tie low', 'tie-low-1092', false, '{DANA}');"
+        ),
+        format!(
+            "INSERT INTO basejump.account_user (account_id, user_id, account_role) VALUES \
+             ('{BAKERY}', '{CHARLES}', 'owner'), ('{DINER}', '{CHARLES}', 'member'), \
+             ('{TIE_HIGH}', '{DANA}', 'owner'), ('{TIE_LOW}', '{DANA}', 'owner') \
+             ON CONFLICT DO NOTHING;"
+        ),
+    ];
+    for sql in &seed {
+        psql_exec(&owner, sql)
+            .await
+            .unwrap_or_else(|e| panic!("seed `{sql}`: {e}"));
+    }
+
+    // Every probe runs as the app's own role, as the middleware does.
+    let resolve = |user: &str, org: Option<&str>| {
+        let org = org.map_or("NULL".to_string(), |org| format!("'{org}'::uuid"));
+        format!("SET ROLE app_user; SELECT public.resolve_jwt_context('{user}'::uuid, {org})::text")
+    };
+    let query = |sql: String| {
+        let owner = owner.clone();
+        async move {
+            let out = psql_query(&owner, &sql)
+                .await
+                .unwrap_or_else(|e| panic!("`{sql}`: {e}"));
+            let value: serde_json::Value = serde_json::from_str(out.lines().last().unwrap_or(""))
+                .unwrap_or_else(|e| panic!("`{sql}` answered non-JSON ({e}): {out}"));
+            value
+        }
+    };
+
+    // No header: the OLDEST team org, whatever the role. The pre-#1092 rule
+    // preferred a `member` role and would have picked the diner.
+    let default = query(resolve(CHARLES, None)).await;
+    assert_eq!(default["organization_id"], BAKERY, "{default}");
+    assert_eq!(default["role"], "owner", "{default}");
+
+    // Equal `created_at`: the account id decides, every time.
+    let tie = query(resolve(DANA, None)).await;
+    assert_eq!(tie["organization_id"], TIE_LOW, "{tie}");
+
+    // A named org the user belongs to: that org, the role IN it.
+    let diner = query(resolve(CHARLES, Some(DINER))).await;
+    assert_eq!(diner["organization_id"], DINER, "{diner}");
+    assert_eq!(diner["role"], "member", "{diner}");
+    let bakery = query(resolve(CHARLES, Some(BAKERY))).await;
+    assert_eq!(bakery["role"], "owner", "{bakery}");
+
+    // A named org the user does NOT belong to — another user's, an unknown
+    // one, or the user's own PERSONAL account — grants nothing, and never
+    // falls back to another org.
+    let personal = psql_query(
+        &owner,
+        &format!(
+            "SELECT id FROM basejump.accounts WHERE personal_account \
+             AND primary_owner_user_id = '{CHARLES}' LIMIT 1"
+        ),
+    )
+    .await
+    .expect("personal account");
+    for org in [TIE_LOW, STRANGER_ORG, personal.trim()] {
+        let refused = query(resolve(CHARLES, Some(org))).await;
+        assert_eq!(refused["forbidden"], true, "{org}: {refused}");
+        assert!(refused.get("role").is_none(), "{org}: {refused}");
+    }
+
+    // The switcher's list: team orgs only, oldest first, with names.
+    let memberships = query(format!(
+        "SET ROLE app_user; SELECT set_config('app.user_id', '{CHARLES}', false); \
+         SELECT public.list_user_memberships()::text"
+    ))
+    .await;
+    let listed: Vec<(&str, &str)> = memberships
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|m| {
+            (
+                m["organization_id"].as_str().unwrap_or(""),
+                m["role"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        vec![(BAKERY, "owner"), (DINER, "member")],
+        "{memberships}"
+    );
+    let nobody =
+        query("SET ROLE app_user; SELECT public.list_user_memberships()::text".to_string()).await;
+    assert_eq!(nobody, serde_json::json!([]), "no user, no memberships");
+
+    // Only the app's own role may call the new functions.
+    let privileges = psql_query(
+        &owner,
+        "SELECT has_function_privilege('app_user', 'public.resolve_jwt_context(uuid, uuid)', 'EXECUTE') \
+           AND has_function_privilege('app_user', 'public.list_user_memberships()', 'EXECUTE') \
+           AND NOT EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a \
+             WHERE p.proname IN ('resolve_jwt_context', 'list_user_memberships') \
+               AND p.pronargs IN (0, 2) AND a.grantee = 0)",
+    )
+    .await
+    .expect("privileges");
+    assert_eq!(privileges, "t", "EXECUTE must be app_user's, not PUBLIC's");
+
+    scratch.drop_best_effort().await;
+}
+
 async fn in_scope_access_still_works(admin: PgTarget) {
     if skip_if_no_psql() {
         return;
@@ -1208,4 +1418,10 @@ async fn api_key_kinds_stamp_the_creator_in_db() {
 #[ignore = "requires a running Postgres (set DATABASE_URL or default localhost:5432)"]
 async fn api_key_admin_functions_in_db() {
     api_key_admin_functions(admin_target()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a running Postgres (set DATABASE_URL or default localhost:5432)"]
+async fn active_organization_resolution_in_db() {
+    active_organization_resolution(admin_target()).await;
 }

@@ -73,6 +73,29 @@ struct JwtClaims {
     sub: String,
 }
 
+/// The header a request names the organization it acts for with (issue
+/// #1092). A JWT session resolves the caller's role in that organization (a
+/// team account the caller belongs to, else 403 — never another org); an
+/// API-key session keeps its own organization and refuses a header naming a
+/// different one. Absent, the default organization applies.
+pub const ORGANIZATION_HEADER: &str = "x-organization-id";
+
+/// The organization the request names, if any. A header that is not a UUID
+/// is a 400: a malformed selector must not silently act in the default org.
+fn requested_organization(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<Uuid>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(value) = headers.get(ORGANIZATION_HEADER) else {
+        return Ok(None);
+    };
+    value
+        .to_str()
+        .ok()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        .map(Some)
+        .ok_or_else(|| reject_bad_request("X-Organization-Id is not a valid UUID"))
+}
+
 /// Axum middleware validating the `Authorization: Bearer <token>` header.
 /// `sk_` prefix → API-key verification; otherwise JWT (HS256 via
 /// `SUPABASE_JWT_SECRET`, or ES256 via the Supabase JWKS endpoint).
@@ -89,10 +112,21 @@ pub async fn auth_middleware(
         .map(|s| s.to_string())
         .ok_or_else(|| reject_unauthorized("Missing or malformed Authorization header"))?;
 
+    let requested_org = requested_organization(request.headers())?;
     let auth_info = if token.starts_with("sk_") {
-        verify_api_key(&state, &token).await?
+        let info = verify_api_key(&state, &token).await?;
+        // An API key is bound to one organization: a header naming another
+        // is refused, never honoured.
+        if let Some(org) = requested_org {
+            if org != info.organization_id {
+                return Err(reject_forbidden(
+                    "The API key does not belong to the organization named by X-Organization-Id",
+                ));
+            }
+        }
+        info
     } else {
-        verify_jwt(&state, &token).await?
+        verify_jwt(&state, &token, requested_org).await?
     };
 
     let endpoint = request.uri().path().to_string();
@@ -200,6 +234,7 @@ async fn verify_api_key(
 async fn verify_jwt(
     state: &AppState,
     token: &str,
+    requested_org: Option<Uuid>,
 ) -> Result<AuthInfo, (StatusCode, Json<serde_json::Value>)> {
     let header = decode_header(token)
         .map_err(|e| reject_unauthorized(&format!("Invalid JWT header: {e}")))?;
@@ -257,35 +292,40 @@ async fn verify_jwt(
         .parse()
         .map_err(|_| reject_unauthorized("JWT sub is not a valid UUID"))?;
 
-    // Resolve organization + role through the per-request client. These
-    // SECURITY DEFINER functions bypass basejump RLS (monolith parity), so the
-    // resolved `organization_id` drives `set_config(...)` tenant scoping in
-    // generated handlers and the workflow engine.
+    // Resolve organization + role in ONE round trip through the per-request
+    // client (monolith parity, #169): the SECURITY DEFINER
+    // `resolve_jwt_context` bypasses basejump RLS, and the resolved
+    // `organization_id` drives `set_config(...)` tenant scoping in generated
+    // handlers and the workflow engine. A requested organization (#1092)
+    // resolves the caller's role in that organization instead.
     let client = state
         .client_source
         .client()
         .await
         .map_err(|e| reject_unauthorized(&format!("Org lookup failed: {e}")))?;
 
-    let row = client
-        .query_typed_opt("SELECT public.resolve_user_org($1)", &[(&user_id, Type::UUID)])
+    let params: [(&(dyn ToSql + Sync), Type); 2] =
+        [(&user_id, Type::UUID), (&requested_org, Type::UUID)];
+    let ctx_json: serde_json::Value = client
+        .query_typed_opt("SELECT public.resolve_jwt_context($1, $2)", &params)
         .await
         .map_err(|e| reject_unauthorized(&format!("Org lookup failed: {e}")))?
+        .and_then(|row| row.try_get::<_, Option<serde_json::Value>>(0).ok().flatten())
         .ok_or_else(|| reject_unauthorized("User has no organization membership"))?;
-    let organization_id: Uuid = row
-        .try_get::<_, Uuid>(0)
-        .map_err(|e| reject_unauthorized(&format!("Org parse error: {e}")))?;
-
-    let role = client
-        .query_typed_opt(
-            "SELECT account_role::text FROM basejump.account_user WHERE account_id = $1 AND user_id = $2",
-            &[(&organization_id, Type::UUID), (&user_id, Type::UUID)],
-        )
-        .await
-        .ok()
-        .flatten()
-        .and_then(|r| r.try_get::<_, String>(0).ok())
-        .unwrap_or_else(|| "member".to_string());
+    if ctx_json.get("forbidden").and_then(|v| v.as_bool()) == Some(true) {
+        return Err(reject_forbidden(
+            "The user is not a member of the organization named by X-Organization-Id",
+        ));
+    }
+    let organization_id: Uuid = serde_json::from_value(
+        ctx_json.get("organization_id").cloned().unwrap_or_default(),
+    )
+    .map_err(|_| reject_unauthorized("Missing organization_id in identity context"))?;
+    let role = ctx_json
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("member")
+        .to_string();
 
     Ok(AuthInfo {
         organization_id,
@@ -444,6 +484,24 @@ fn reject_unauthorized(msg: &str) -> (StatusCode, Json<serde_json::Value>) {
         StatusCode::UNAUTHORIZED,
         Json(serde_json::json!({
             "error": { "code": "UNAUTHORIZED", "message": msg }
+        })),
+    )
+}
+
+fn reject_forbidden(msg: &str) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": { "code": "FORBIDDEN", "message": msg }
+        })),
+    )
+}
+
+fn reject_bad_request(msg: &str) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error": { "code": "BAD_REQUEST", "message": msg }
         })),
     )
 }
