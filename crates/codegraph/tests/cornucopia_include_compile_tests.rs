@@ -367,6 +367,7 @@ fn render_dot_merge_probe(blocks: &[String], entity: &str) -> String {
              \x20   included: &mut {entity}IncludedData,\n\
              \x20   id: Uuid,\n\
              \x20   correlation_id: Uuid,\n\
+             \x20   unit: &crate::uow::Tx<'_>,\n\
              ) -> Result<(), AppError> {{\n\
              {block}\n\
              \x20   Ok(())\n\
@@ -1469,7 +1470,9 @@ async fn cornucopia_include_plane_compiles_in_isolation() {
         .iter()
         .filter_map(|call| {
             let rest = call.split(".fetch_").nth(1)?;
+            // Handlers call the `_in` twin on the request unit (#1086).
             let name = rest.split('(').next()?;
+            let name = name.strip_suffix("_in").unwrap_or(name);
             Some(format!("include_{name}"))
         })
         .collect();

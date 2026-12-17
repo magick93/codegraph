@@ -544,7 +544,7 @@ async fn a_service_op_over_a_checked_sql_read_is_a_query_route() {
         "if method.as_str() != \"QUERY\" && !overridden {",
         "let worker_id: uuid::Uuid = serde_json::from_value(args.get(\"workerId\").cloned().unwrap_or_default())",
         "let period_start: chrono::NaiveDate =",
-        ".history_for(worker_id, period_start, period_end, api_key_info.api_key_id",
+        ".history_for_in(&unit, worker_id, period_start, period_end)",
         "body = [domain_types::dto::employment::EmploymentHistory]",
     ] {
         assert!(
@@ -567,8 +567,12 @@ async fn a_service_op_over_a_checked_sql_read_is_a_query_route() {
         "{query}"
     );
     assert!(
-        query.contains("set_rls_session_vars(&tx, api_key_id, organization_id, user_id, &role).await?;\n        let result = self.repo.history_for(&tx, worker_id, period_start, period_end).await"),
-        "the finder runs inside the RLS session: {query}"
+        query.contains(
+            "let result = self.history_for_in(&tx, worker_id, period_start, period_end).await?;"
+        ) && query.contains(
+            "self.repo.history_for(tx.conn(), worker_id, period_start, period_end).await"
+        ),
+        "the finder runs inside the request unit (the session bundle rides its begin): {query}"
     );
     let hurl = std::fs::read_dir(output.join("hurl"))
         .unwrap()
@@ -684,7 +688,7 @@ async fn a_decision_input_reads_a_checked_sql_model_and_an_evaluation_is_a_query
         "path = \"/api/v1/crew/worker/{worker_id}/actions/rate\"",
         "`QUERY …/{id}/actions/rate`",
         "extensions((\"x-http-method\" = json!(\"QUERY\")))",
-        "state.crew_worker_queries.hours_worked(",
+        "state.crew_worker_queries.hours_worked_in(&unit, ",
         "domain_types::dto::employment::WorkerRating",
         "DECISION_RESULT_FAILED",
     ] {

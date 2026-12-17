@@ -327,7 +327,10 @@ async fn create_handler_evaluates_the_created_record_compensates_and_conflicts_4
         out.contains("design invariant violated on create — compensating"),
         "{out}"
     );
-    assert!(out.contains("payroll_pay_run_commands.delete_in(&unit, id"), "{out}");
+    assert!(
+        out.contains("payroll_pay_run_commands.delete_in(&unit, id"),
+        "{out}"
+    );
     // The 409 detail: INVARIANT_VIOLATION + class + invariantIndex.
     assert!(out.contains("code: \"INVARIANT_VIOLATION\""), "{out}");
     assert!(

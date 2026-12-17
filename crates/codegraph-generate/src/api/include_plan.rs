@@ -1094,11 +1094,9 @@ mod tests {
             plan.get_block
                 .contains("// Dot-notation path: merge into combined response")
         );
-        assert!(
-            plan.get_block.contains(
-                "let leaf_resp = repo.fetch_deployment_position_for_worker(unit.conn(), id).await"
-            )
-        );
+        assert!(plan.get_block.contains(
+            "let leaf_resp = repo.fetch_deployment_position_for_worker(unit.conn(), id).await"
+        ));
         assert!(
             plan.get_block
                 .contains("if let Some(ref mut combined) = included.deployment {")
@@ -1163,11 +1161,9 @@ mod tests {
             plan.list_block
                 .contains("if include_paths.contains(&\"person\".to_string()) {")
         );
-        assert!(
-            plan.list_block.contains(
-                "serde_json::to_value(repo.fetch_person_batch_for_worker(unit.conn(), &ids).await"
-            )
-        );
+        assert!(plan.list_block.contains(
+            "serde_json::to_value(repo.fetch_person_batch_for_worker(unit.conn(), &ids).await"
+        ));
         assert!(plan.list_block.contains(".unwrap_or_default(),"));
         assert!(
             plan.list_block

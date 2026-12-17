@@ -497,7 +497,7 @@ async fn clean_subset_publishes_and_the_catalogue_carries_the_exact_marks() {
         .and_then(|tail| tail.split("\npub async fn ").next())
         .expect("the relabel handler body");
     assert!(
-        relabel.contains("_commands.update_with_events(")
+        relabel.contains("_commands.update_with_events_in(")
             && relabel.contains("JobOutgoingEvent::JobRelabelled")
             && relabel.contains("extract_traceparent(&headers)"),
         "the body's single save publishes inside its transaction:\n{relabel}"

@@ -133,8 +133,7 @@ async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
         "the wrapper must install the RLS session vars:\n{query}"
     );
     assert!(
-        query
-            .contains("self.repo.fetch_customer_for_work_order(tx.conn(), source_id).await"),
+        query.contains("self.repo.fetch_customer_for_work_order(tx.conn(), source_id).await"),
         "the wrapper must call the adapter on its transaction:\n{query}"
     );
 

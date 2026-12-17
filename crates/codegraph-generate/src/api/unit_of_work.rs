@@ -170,7 +170,11 @@ fn rewrite_calls(body: &str) -> (String, usize) {
         let at = search + found;
         search = at + "state.".len();
         // `state.` must start an expression (not `self.state.` / `xstate.`).
-        if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_' || bytes[at - 1] == b'.') {
+        if at > 0
+            && (bytes[at - 1].is_ascii_alphanumeric()
+                || bytes[at - 1] == b'_'
+                || bytes[at - 1] == b'.')
+        {
             continue;
         }
         let field_start = at + "state.".len();
@@ -192,7 +196,10 @@ fn rewrite_calls(body: &str) -> (String, usize) {
             .unwrap_or(0);
         let method = &body[method_start..method_start + method_len];
         let paren = method_start + method_len;
-        if method.is_empty() || !body[paren..].starts_with('(') || KEEP_OWN_TRANSACTIONS.contains(&method) {
+        if method.is_empty()
+            || !body[paren..].starts_with('(')
+            || KEEP_OWN_TRANSACTIONS.contains(&method)
+        {
             continue;
         }
         let Some(close) = matching_paren(body, paren) else {
@@ -284,10 +291,19 @@ pub async fn get_by_id(
     fn a_read_runs_on_one_unit_and_releases_it() {
         let out = thread_unit(READ);
         assert!(out.contains("let unit = unit_db.begin(crate::uow::Session::new(api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone(), correlation_id))"), "{out}");
-        assert!(out.contains(".find_by_id_in(&unit, id, false).await"), "{out}");
+        assert!(
+            out.contains(".find_by_id_in(&unit, id, false).await"),
+            "{out}"
+        );
         assert!(!out.contains("find_by_id(id, false, api_key_info"), "{out}");
-        assert!(out.contains("let unit_result: Result<Json<serde_json::Value>, AppError> = async {"), "{out}");
-        assert!(out.contains("    unit.release();\n    Ok(value)\n}\n"), "{out}");
+        assert!(
+            out.contains("let unit_result: Result<Json<serde_json::Value>, AppError> = async {"),
+            "{out}"
+        );
+        assert!(
+            out.contains("    unit.release();\n    Ok(value)\n}\n"),
+            "{out}"
+        );
         assert!(!out.contains("unit.commit()"), "{out}");
     }
 
@@ -308,8 +324,14 @@ pub async fn update(
 }
 ";
         let out = thread_unit(src);
-        assert!(out.contains(".update_in(&unit, id, body, domain_types::SourceContext::api()).await?"), "{out}");
-        assert!(out.contains("\n            .find_by_id_in(&unit, id)\n"), "{out}");
+        assert!(
+            out.contains(".update_in(&unit, id, body, domain_types::SourceContext::api()).await?"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\n            .find_by_id_in(&unit, id)\n"),
+            "{out}"
+        );
         assert_eq!(out.matches("unit.commit()").count(), 1, "{out}");
         assert_eq!(out.matches("unit_db.begin(").count(), 1, "{out}");
     }
@@ -337,7 +359,10 @@ async fn helper(state: &AppState, api_key_info: &ApiKeyInfo) -> Result<(), Strin
 
     #[test]
     fn a_function_without_a_handler_anchor_is_untouched() {
-        let src = READ.replace("    let correlation_id = extract_correlation_id(&headers);\n", "");
+        let src = READ.replace(
+            "    let correlation_id = extract_correlation_id(&headers);\n",
+            "",
+        );
         assert_eq!(thread_unit(&src), src);
     }
 }

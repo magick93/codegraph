@@ -345,7 +345,9 @@ async fn decision_chains_and_multi_input_read_models_generate() {
     // call and `overtime` of the second — one statement.
     let extras = exec_fn(&handler, "extras");
     assert_eq!(
-        extras.matches("state.pay_timesheet_queries.facts_in(").count(),
+        extras
+            .matches("state.pay_timesheet_queries.facts_in(")
+            .count(),
         1,
         "the read model runs once per evaluation:\n{extras}"
     );

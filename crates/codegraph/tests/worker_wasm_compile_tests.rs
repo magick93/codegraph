@@ -2466,8 +2466,7 @@ fn assert_generated_surface(output_dir: &Path) {
     // Issue #977: the checked-SQL service op is a QUERY route over the
     // query plane, not a 501 seam.
     assert!(
-        !codegraph_files_containing(&worker_src, ".labels_for_in(&unit, prefix)")
-            .is_empty(),
+        !codegraph_files_containing(&worker_src, ".labels_for_in(&unit, prefix)").is_empty(),
         "a worker handler runs the checked-SQL read through the query plane"
     );
     let handlers =

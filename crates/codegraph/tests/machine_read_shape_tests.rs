@@ -353,7 +353,10 @@ async fn code_typed_status_field_is_addressed_by_its_dto_name() {
 
     // And it is a real read model: routed, registered, loading through the
     // query handler's unscoped `find_by_id`.
-    assert!(module.contains("_queries.find_by_id("), "{module}");
+    assert!(
+        module.contains("_queries.find_by_id_in(&unit, "),
+        "{module}"
+    );
     let router = read(&tree, "src/api/recruiting/router.rs");
     assert!(
         router.contains("position_opening_machine::get_machine") && router.contains("/machine"),
@@ -504,7 +507,7 @@ async fn nested_member_read_model_loads_through_the_scoped_loader() {
 
     let module = read(&tree, "src/api/recruiting/interview_machine.rs");
     assert!(
-        module.contains("_queries.find_by_id_scoped(id, parent_id"),
+        module.contains("_queries.find_by_id_scoped_in(&unit, id, parent_id"),
         "the read model loads through the scoped loader:\n{module}"
     );
     assert!(
@@ -548,7 +551,7 @@ async fn nested_member_read_model_loads_through_the_scoped_loader() {
 
     // Roots keep the unscoped loader, byte-for-byte the pre-#827 call.
     let root = read(&tree, "src/api/recruiting/position_opening_machine.rs");
-    assert!(root.contains("_queries.find_by_id(id"), "{root}");
+    assert!(root.contains("_queries.find_by_id_in(&unit, id"), "{root}");
     assert!(!root.contains("parent_id"), "{root}");
 }
 
@@ -579,11 +582,11 @@ async fn query_loaders_exist_wherever_a_handler_calls_them() {
     );
     let note_handler = read(&tree, "src/api/recruiting/interview_note_handler.rs");
     assert!(
-        note_handler.contains("_queries.find_by_id("),
+        note_handler.contains("_queries.find_by_id_in(&unit, "),
         "{note_handler}"
     );
     assert!(
-        note_handler.contains("_queries.find_by_id_scoped("),
+        note_handler.contains("_queries.find_by_id_scoped_in(&unit, "),
         "{note_handler}"
     );
     // No `read` op: no GET route, and still no machine read model.
@@ -605,7 +608,7 @@ async fn query_loaders_exist_wherever_a_handler_calls_them() {
     );
     let referral_handler = read(&tree, "src/api/recruiting/referral_handler.rs");
     assert!(
-        referral_handler.contains("_queries.find_by_id("),
+        referral_handler.contains("_queries.find_by_id_in(&unit, "),
         "{referral_handler}"
     );
 }

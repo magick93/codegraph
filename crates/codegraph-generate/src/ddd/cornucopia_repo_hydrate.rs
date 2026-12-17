@@ -324,7 +324,11 @@ fn emit_pipelined_level(
     let qmod = qmod(tree);
     let snake = &tree.table_name;
     let read: Vec<&ChildTableInfo> = read_children(children).collect();
-    let junctions = if with_junctions { tree.junction_tables.as_slice() } else { &[] };
+    let junctions = if with_junctions {
+        tree.junction_tables.as_slice()
+    } else {
+        &[]
+    };
     let mut results = Vec::new();
     let mut reads = Vec::new();
     for child in &read {
@@ -341,8 +345,15 @@ fn emit_pipelined_level(
             format!("list_{snake}_{}_batch", j.sql_table_name),
         ));
     }
-    wln!(code, "{pad}// This level's reads go out together: one round trip (issue #1086).");
-    wln!(code, "{pad}let ({}) = futures::try_join!(", results.join(", "));
+    wln!(
+        code,
+        "{pad}// This level's reads go out together: one round trip (issue #1086)."
+    );
+    wln!(
+        code,
+        "{pad}let ({}) = futures::try_join!(",
+        results.join(", ")
+    );
     for (guard, query) in &reads {
         wln!(code, "{pad}    async {{");
         wln!(code, "{pad}        if {guard} {{");

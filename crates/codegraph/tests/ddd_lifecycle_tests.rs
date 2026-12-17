@@ -700,11 +700,11 @@ async fn a_nested_childs_restore_and_purge_mount_under_its_parent() {
         "{dispute}"
     );
     // The ownership proof precedes each command; deleted rows are included.
-    let proof = "state.shop_dispute_queries.find_by_id_scoped(id, parent_id, true,";
+    let proof = "state.shop_dispute_queries.find_by_id_scoped_in(&unit, id, parent_id, true";
     assert_eq!(dispute.matches(proof).count(), 2, "{dispute}");
     for command in [
-        "shop_dispute_commands.restore(",
-        "shop_dispute_commands.purge(",
+        "shop_dispute_commands.restore_in(",
+        "shop_dispute_commands.purge_in(",
     ] {
         let at = dispute.find(command).expect(command);
         assert!(dispute[..at].rfind(proof).is_some(), "{dispute}");

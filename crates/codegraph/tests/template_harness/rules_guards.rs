@@ -155,7 +155,7 @@ async fn create_evaluates_created_record_compensates_and_denies_403() {
         "create handler must evaluate the rule over the created record:\n{out}"
     );
     assert!(
-        out.contains("recruiting_candidate_commands.delete(id"),
+        out.contains("recruiting_candidate_commands.delete_in(&unit, id"),
         "an ineligible create is compensated (row removed):\n{out}"
     );
     assert!(out.contains("AppError::forbidden"), "{out}");

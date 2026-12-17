@@ -997,7 +997,10 @@ fn render_sql_providers_joined(domain: &str, table: &str, providers: &[InputProv
     for call in calls {
         out.push_str(&call);
     }
-    out.push_str(&format!("            ){};\n", fail(&format!("read models {names}"))));
+    out.push_str(&format!(
+        "            ){};\n",
+        fail(&format!("read models {names}"))
+    ));
     out.push_str("            if let Some(context) = decision_context.as_object_mut() {\n");
     for (read, provider) in providers.iter().enumerate() {
         for (member, input) in &provider.sql_members {

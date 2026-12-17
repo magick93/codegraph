@@ -130,7 +130,9 @@ async fn aggregate_triggers_and_emissions_are_generated() {
         .expect("the Ticket command plane enqueues its saves");
     // Issue #1086: the write and the trigger run on the request's unit of
     // work (`update_in`), which commits once, after the body returns.
-    let body = ticket.find("pub async fn update_in(").expect("the unit-of-work update");
+    let body = ticket
+        .find("pub async fn update_in(")
+        .expect("the unit-of-work update");
     let write = ticket.find("self.repo.update(tx, id, cmd)").unwrap();
     assert!(
         body < write && write < trigger,

@@ -260,8 +260,14 @@ fn a_child_level_reads_in_one_round_trip_when_pipelined() {
     assert_eq!(body.matches("futures::try_join!(").count(), 1, "{body}");
     let join = &body[body.find("futures::try_join!(").unwrap()..];
     let join = &join[..join.find(").map_err(db_err)?;").unwrap()];
-    assert!(join.contains("list_timecard_timecard_items_batch()"), "{join}");
-    assert!(join.contains("list_timecard_timecard_rates_batch()"), "{join}");
+    assert!(
+        join.contains("list_timecard_timecard_items_batch()"),
+        "{join}"
+    );
+    assert!(
+        join.contains("list_timecard_timecard_rates_batch()"),
+        "{join}"
+    );
     // The grandchild level depends on the item ids: read after, not joined.
     assert!(!join.contains("timecard_items_allowances"), "{join}");
     assert!(body.contains("if let Some(rows) = items_batch {"), "{body}");

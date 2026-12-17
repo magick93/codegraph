@@ -407,7 +407,11 @@ async fn generated_workers_producer_tree_is_assembly_ready() {
         .find("tx.commit().await")
         .expect("the standalone update commits");
     assert!(delegated < commit, "the commit follows the publishes");
-    assert_eq!(wrapper.matches("tx.commit()").count(), 1, "commits exactly once");
+    assert_eq!(
+        wrapper.matches("tx.commit()").count(),
+        1,
+        "commits exactly once"
+    );
     for publish in ["publish_payroll_in_tx(", "publish_audit_in_tx("] {
         let after = update
             .split_once(publish)

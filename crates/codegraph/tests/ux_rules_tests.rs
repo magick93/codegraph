@@ -913,7 +913,7 @@ fn ux_rules_sort_plane_wires_handler_query_and_list_page() {
     // #792) sits before the sort spec.
     assert!(
         handler.contains(
-            "list_filtered_sparse(params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false), ux_sort, hydrate_children.as_ref(),"
+            "list_filtered_sparse_in(&unit, params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false), ux_sort, hydrate_children.as_ref())"
         ),
         "{handler}"
     );
@@ -924,7 +924,7 @@ fn ux_rules_sort_plane_wires_handler_query_and_list_page() {
     assert!(query.contains("sort: Option<(String, bool)>"), "{query}");
     assert!(
         query.contains(
-            "self.repo.list(&tx, page, page_size, filters, include_deleted, sort, children)"
+            "self.repo.list(tx.conn(), page, page_size, filters, include_deleted, sort, children)"
         ),
         "{query}"
     );
@@ -1097,7 +1097,7 @@ fn ux_rules_flag_off_emits_no_sort_plane() {
     }
     assert!(
         handler.contains(
-            "list_filtered_sparse(params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false), hydrate_children.as_ref(), api_key_info"
+            "list_filtered_sparse_in(&unit, params.page, params.page_size, &filters, params.include_deleted.unwrap_or(false), hydrate_children.as_ref())"
         ),
         "pre-#306 call shape must stay:\n{handler}"
     );

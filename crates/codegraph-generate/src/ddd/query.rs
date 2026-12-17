@@ -511,7 +511,14 @@ struct UnitQueryMethod<'a> {
 }
 
 fn push_unit_query_method(out: &mut String, m: &UnitQueryMethod<'_>) {
-    let UnitQueryMethod { error_type, name, params, ret, repo_method, repo_args } = m;
+    let UnitQueryMethod {
+        error_type,
+        name,
+        params,
+        ret,
+        repo_method,
+        repo_args,
+    } = m;
     let arg_names = params
         .split(", ")
         .filter_map(|p| p.split(':').next())
@@ -525,16 +532,28 @@ fn push_unit_query_method(out: &mut String, m: &UnitQueryMethod<'_>) {
     out.push_str(&format!(
         "    pub async fn {name}(&self, {params}api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<{ret}, {error_type}> {{\n"
     ));
-    out.push_str("        let db = crate::uow::UowClient::from_source(&*self.client_source).await\n");
-    out.push_str(&format!("            .map_err(|e| {error_type}::from_repo_err(e))?;\n"));
+    out.push_str(
+        "        let db = crate::uow::UowClient::from_source(&*self.client_source).await\n",
+    );
+    out.push_str(&format!(
+        "            .map_err(|e| {error_type}::from_repo_err(e))?;\n"
+    ));
     out.push_str("        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await\n");
-    out.push_str(&format!("            .map_err(|e| {error_type}::from_repo_err(e))?;\n"));
-    out.push_str(&format!("        let result = self.{name}_in({call_args}).await?;\n"));
+    out.push_str(&format!(
+        "            .map_err(|e| {error_type}::from_repo_err(e))?;\n"
+    ));
+    out.push_str(&format!(
+        "        let result = self.{name}_in({call_args}).await?;\n"
+    ));
     out.push_str("        tx.release();\n");
     out.push_str("        Ok(result)\n    }\n\n");
     out.push_str(&format!(
         "    pub async fn {name}_in(&self, tx: &crate::uow::Tx<'_>, {params}) -> Result<{ret}, {error_type}> {{\n"
     ).replace(", ) ->", ") ->"));
-    out.push_str(&format!("        self.repo.{repo_method}({repo_args}).await\n"));
-    out.push_str(&format!("            .map_err(|e| {error_type}::from_repo_err(e))\n    }}\n"));
+    out.push_str(&format!(
+        "        self.repo.{repo_method}({repo_args}).await\n"
+    ));
+    out.push_str(&format!(
+        "            .map_err(|e| {error_type}::from_repo_err(e))\n    }}\n"
+    ));
 }
