@@ -18,7 +18,7 @@ use std::future::Future;
 use async_trait::async_trait;
 use cornucopia_queries::client::GenericClient;
 use tokio_postgres::config::SslMode;
-use tokio_postgres::types::{BorrowToSql, ToSql, Type};
+use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Error, Row, RowStream, Statement, ToStatement};
 
 
@@ -256,7 +256,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.query_typed(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("query_typed", Some(sql), c.query_typed(sql, params).await),
-                        $(Self::$unit(c) => c.query_typed(sql, params).await,)?
+                        $(Self::$unit(c) => TypedClient::query_typed(*c, sql, params).await,)?
                     }
                 }
             }
@@ -272,7 +272,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.query_typed_one(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("query_typed_one", Some(sql), c.query_typed_one(sql, params).await),
-                        $(Self::$unit(c) => c.query_typed_one(sql, params).await,)?
+                        $(Self::$unit(c) => TypedClient::query_typed_one(*c, sql, params).await,)?
                     }
                 }
             }
@@ -288,7 +288,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.query_typed_opt(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("query_typed_opt", Some(sql), c.query_typed_opt(sql, params).await),
-                        $(Self::$unit(c) => c.query_typed_opt(sql, params).await,)?
+                        $(Self::$unit(c) => TypedClient::query_typed_opt(*c, sql, params).await,)?
                     }
                 }
             }
@@ -304,7 +304,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.execute_typed(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("execute_typed", Some(sql), c.execute_typed(sql, params).await),
-                        $(Self::$unit(c) => c.execute_typed(sql, params).await,)?
+                        $(Self::$unit(c) => TypedClient::execute_typed(*c, sql, params).await,)?
                     }
                 }
             }
