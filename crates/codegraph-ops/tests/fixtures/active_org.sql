@@ -3,7 +3,7 @@
 --
 -- One login may hold memberships in several team organizations. A request
 -- names the organization it acts for with the `X-Organization-Id` header;
--- the auth middleware passes it to `resolve_jwt_context(user, org)`, which
+-- the auth middleware passes it to `resolve_jwt_context_for_org(user, org)`, which
 -- resolves the caller's role in THAT organization in the same single round
 -- trip. Without a header the default resolution applies.
 --
@@ -29,13 +29,15 @@ RETURNS uuid AS $$
   LIMIT 1;
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public;
 
--- resolve_jwt_context(user, org): with `p_org_id` NULL, exactly the default
--- resolution (`resolve_jwt_context(user)`). With an organization named, the
+-- resolve_jwt_context_for_org(user, org): a name of its own, not an overload
+-- of `resolve_jwt_context` (`0002` grants that name without an argument list,
+-- which an overload would make ambiguous when `0002` is re-applied). With
+-- `p_org_id` NULL, exactly the default resolution (`resolve_jwt_context(user)`). With an organization named, the
 -- user must be a member of that TEAM account: the result carries that
 -- organization and the user's role in it. Otherwise the result is
 -- `{"forbidden": true}` — the middleware answers 403 and never falls back to
 -- another organization.
-CREATE OR REPLACE FUNCTION public.resolve_jwt_context(p_user_id uuid, p_org_id uuid)
+CREATE OR REPLACE FUNCTION public.resolve_jwt_context_for_org(p_user_id uuid, p_org_id uuid)
 RETURNS jsonb AS $$
 DECLARE
     v_role text;
@@ -80,7 +82,7 @@ RETURNS jsonb AS $$
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public;
 
 -- Only the app's own role calls these: a function's default grant is PUBLIC.
-REVOKE ALL ON FUNCTION public.resolve_jwt_context(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.resolve_jwt_context_for_org(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.list_user_memberships() FROM PUBLIC;
 DO $$
 DECLARE
@@ -88,12 +90,12 @@ DECLARE
 BEGIN
     FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated', 'api_key'] LOOP
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
-            EXECUTE format('REVOKE ALL ON FUNCTION public.resolve_jwt_context(uuid, uuid) FROM %I', role_name);
+            EXECUTE format('REVOKE ALL ON FUNCTION public.resolve_jwt_context_for_org(uuid, uuid) FROM %I', role_name);
             EXECUTE format('REVOKE ALL ON FUNCTION public.list_user_memberships() FROM %I', role_name);
         END IF;
     END LOOP;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
-        GRANT EXECUTE ON FUNCTION public.resolve_jwt_context(uuid, uuid) TO app_user;
+        GRANT EXECUTE ON FUNCTION public.resolve_jwt_context_for_org(uuid, uuid) TO app_user;
         GRANT EXECUTE ON FUNCTION public.list_user_memberships() TO app_user;
     END IF;
 END $$;

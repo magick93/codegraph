@@ -152,7 +152,7 @@ async fn active_organization_selector_is_wired_end_to_end() {
     for needle in [
         r#"pub const ORGANIZATION_HEADER: &str = "x-organization-id";"#,
         "let requested_org = requested_organization(request.headers())?;",
-        r#""SELECT public.resolve_jwt_context($1, $2) as ctx""#,
+        r#""SELECT public.resolve_jwt_context_for_org($1, $2) as ctx""#,
         "[user_id.into(), requested_org.into()]",
         r#"ctx_json.get("forbidden").and_then(|v| v.as_bool()) == Some(true)"#,
         "if org != info.organization_id {",
@@ -168,7 +168,8 @@ async fn active_organization_selector_is_wired_end_to_end() {
 
     let migration = read(&output, "migrations/0016_active_org.sql");
     assert!(
-        migration.contains("FUNCTION public.resolve_jwt_context(p_user_id uuid, p_org_id uuid)")
+        migration
+            .contains("FUNCTION public.resolve_jwt_context_for_org(p_user_id uuid, p_org_id uuid)")
     );
     assert!(migration.contains("FUNCTION public.list_user_memberships()"));
 

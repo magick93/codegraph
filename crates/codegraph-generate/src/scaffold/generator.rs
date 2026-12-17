@@ -1177,9 +1177,9 @@ mod tests {
         .unwrap();
         for function in [
             "FUNCTION public.resolve_user_org(p_user_id uuid)",
-            "FUNCTION public.resolve_jwt_context(p_user_id uuid, p_org_id uuid)",
+            "FUNCTION public.resolve_jwt_context_for_org(p_user_id uuid, p_org_id uuid)",
             "FUNCTION public.list_user_memberships()",
-            "REVOKE ALL ON FUNCTION public.resolve_jwt_context(uuid, uuid) FROM PUBLIC",
+            "REVOKE ALL ON FUNCTION public.resolve_jwt_context_for_org(uuid, uuid) FROM PUBLIC",
         ] {
             assert!(sql.contains(function), "missing {function}");
         }

@@ -10634,22 +10634,25 @@ per org). A request names the organization it acts for with the
     oldest account, then `a.id`. The `'member'`-first rule is gone, because a
     role change in one org moved every request the user made. The `a.id` key
     settles accounts created in one transaction.
-  - `resolve_jwt_context(user, org)`: `org` NULL is exactly the default
+  - `resolve_jwt_context_for_org(user, org)`: `org` NULL is exactly the default
     resolution. With an org, the user must be a member of that TEAM account;
     the result is that org and the user's role in it, else
-    `{"forbidden": true}`. It never falls back. Still one round trip.
+    `{"forbidden": true}`. It never falls back. Still one round trip. It is
+    a separate name, not a `resolve_jwt_context` overload: `0002` grants that
+    name with no argument list, which an overload makes ambiguous ("function
+    name is not unique") whenever `0002` is re-applied.
   - `list_user_memberships()`: the team orgs of `app.user_id`, oldest first,
     `{organization_id, name, role}`. Personal accounts are left out.
   - EXECUTE on both new functions is revoked from PUBLIC and the Supabase
     roles and granted to `app_user`.
 - **Middleware** (`scaffold/middleware.tera`, `worker_middleware.tera`):
   `ORGANIZATION_HEADER` = `x-organization-id`. A header that is not a UUID is
-  400 `BAD_REQUEST`. JWT sessions call `resolve_jwt_context($1, $2)`; a
+  400 `BAD_REQUEST`. JWT sessions call `resolve_jwt_context_for_org($1, $2)`; a
   non-member org is 403 `FORBIDDEN`. API keys keep their own org and answer
   403 to a header naming another one. The worker now resolves org and role in
   one round trip too (it made two before).
 - **Case launcher** (`cases/outbox.tera`): a JWT launcher is re-verified
-  against the task's org (`resolve_jwt_context(user, tenant)`), not the
+  against the task's org (`resolve_jwt_context_for_org(user, tenant)`), not the
   user's default org.
 - **Gateway CORS** allows `x-organization-id`. The monolith allows any
   header.

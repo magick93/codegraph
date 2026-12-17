@@ -307,7 +307,7 @@ async fn verify_jwt(
     let params: [(&(dyn ToSql + Sync), Type); 2] =
         [(&user_id, Type::UUID), (&requested_org, Type::UUID)];
     let ctx_json: serde_json::Value = client
-        .query_typed_opt("SELECT public.resolve_jwt_context($1, $2)", &params)
+        .query_typed_opt("SELECT public.resolve_jwt_context_for_org($1, $2)", &params)
         .await
         .map_err(|e| reject_unauthorized(&format!("Org lookup failed: {e}")))?
         .and_then(|row| row.try_get::<_, Option<serde_json::Value>>(0).ok().flatten())

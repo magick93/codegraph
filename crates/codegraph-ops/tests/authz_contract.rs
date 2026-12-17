@@ -1149,6 +1149,16 @@ async fn active_organization_resolution(admin: PgTarget) {
             .await
             .unwrap_or_else(|e| panic!("{pass} apply of the active-org migration: {e}"));
     }
+    // 0002 is re-applied on every harness run, after 0016: its grant names
+    // `resolve_jwt_context` with no argument list, which must stay
+    // unambiguous (an overload in 0016 broke this; issue #1092).
+    psql_exec(
+        &owner,
+        "GRANT EXECUTE ON FUNCTION public.resolve_jwt_context TO app_user; \
+         GRANT EXECUTE ON FUNCTION public.resolve_user_org TO app_user;",
+    )
+    .await
+    .expect("0002's argument-less grants stay unambiguous after 0016");
 
     // Users (the real BaseJump gives each a personal account by trigger; the
     // stand-in gets one by hand), then the team accounts. The bakery is
@@ -1197,7 +1207,9 @@ async fn active_organization_resolution(admin: PgTarget) {
     // Every probe runs as the app's own role, as the middleware does.
     let resolve = |user: &str, org: Option<&str>| {
         let org = org.map_or("NULL".to_string(), |org| format!("'{org}'::uuid"));
-        format!("SET ROLE app_user; SELECT public.resolve_jwt_context('{user}'::uuid, {org})::text")
+        format!(
+            "SET ROLE app_user; SELECT public.resolve_jwt_context_for_org('{user}'::uuid, {org})::text"
+        )
     };
     let query = |sql: String| {
         let owner = owner.clone();
@@ -1275,10 +1287,10 @@ async fn active_organization_resolution(admin: PgTarget) {
     // Only the app's own role may call the new functions.
     let privileges = psql_query(
         &owner,
-        "SELECT has_function_privilege('app_user', 'public.resolve_jwt_context(uuid, uuid)', 'EXECUTE') \
+        "SELECT has_function_privilege('app_user', 'public.resolve_jwt_context_for_org(uuid, uuid)', 'EXECUTE') \
            AND has_function_privilege('app_user', 'public.list_user_memberships()', 'EXECUTE') \
            AND NOT EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a \
-             WHERE p.proname IN ('resolve_jwt_context', 'list_user_memberships') \
+             WHERE p.proname IN ('resolve_jwt_context_for_org', 'list_user_memberships') \
                AND p.pronargs IN (0, 2) AND a.grantee = 0)",
     )
     .await

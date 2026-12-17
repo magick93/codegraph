@@ -281,7 +281,7 @@ async fn verify_jwt(
     let row = db
         .query_one_raw(Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
-            "SELECT public.resolve_jwt_context($1, $2) as ctx",
+            "SELECT public.resolve_jwt_context_for_org($1, $2) as ctx",
             [user_id.into(), requested_org.into()],
         ))
         .await
