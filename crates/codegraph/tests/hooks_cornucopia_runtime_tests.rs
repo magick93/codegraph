@@ -445,6 +445,7 @@ chrono = { version = "0.4", features = ["serde"] }
 cornucopia-queries = { path = "../cornucopia-queries", features = ["deadpool"] }
 deadpool-postgres = "0.14"
 domain-types = { path = "../domain-types" }
+futures = "0.3"
 garde = { version = "0.23", features = ["derive", "regex"] }
 my-hooks = { path = "../my-hooks" }
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls"] }

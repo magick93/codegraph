@@ -40,12 +40,6 @@ impl Session {
     ) -> Self {
         Self { api_key_id, organization_id, user_id, role: role.into(), correlation_id }
     }
-
-    /// `app.session_kind`: `agent` for an agent API-key session, `human`
-    /// otherwise (issues #635/#857).
-    pub fn session_kind(&self) -> &'static str {
-        if self.role == "api_key" { "agent" } else { "human" }
-    }
 }
 
 /// A post-commit effect (an `after_*_commit` hook, an extension-point

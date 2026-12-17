@@ -1240,7 +1240,8 @@ async fn delete_handler_carries_media_cleanup_when_media_declared() {
     .expect("toml");
     let handler = run_handler_generator(&engine, &config, false).await;
     assert!(
-        handler.contains("if let Some(storage) = &state.core_media_storage {"),
+        handler.contains("if let Some(storage) = state.core_media_storage.clone() {")
+            && handler.contains("unit.after_commit(async move {"),
         "the cleanup dispatches through the domain slot: {handler}"
     );
     assert!(

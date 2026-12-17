@@ -8504,8 +8504,8 @@ and its inputs and its write were not one snapshot or one rollback scope.
 - **Behaviour changes**: a failure after a write now rolls the write back
   (statement bodies — the #844 "a raise after the save leaves the write
   committed" note no longer holds; create guards' compensating delete is
-  redundant but harmless). `after_*_commit` hooks run once the request
-  commits.
+  redundant but harmless). `after_*_commit` hooks, the case domain-event
+  signal and the media byte delete (#884) run once the request commits.
 - **Pipelining** (`[features] db_pipelining`, strict bool, default ON;
   cornucopia only, sqlx cannot pipeline): `BEGIN` + bundle in one round trip;
   each child level of a cornucopia hydration (and the root junctions) read

@@ -659,6 +659,7 @@ chrono = { version = "0.4", features = ["serde"] }
 cornucopia-queries = { path = "../cornucopia-queries", features = ["deadpool"] }
 deadpool-postgres = "0.14"
 domain-types = { path = "../domain-types" }
+futures = "0.3"
 garde = { version = "0.23", features = ["derive", "regex"] }
 sea-orm = { version = "2", features = ["sqlx-postgres", "runtime-tokio-rustls"] }
 serde = { version = "1", features = ["derive"] }
@@ -771,10 +772,13 @@ async fn approve(
         .await
 }
 
+/// The typed (producer) envelopes on a queue. A channel named like its
+/// domain shares the domain queue with the per-table trigger plane, whose
+/// envelopes carry no `event` key; they are not this gate's subject.
 async fn queue_messages(admin: &Client, queue: &str) -> Vec<serde_json::Value> {
     admin
         .query(
-            &format!("SELECT message FROM pgmq.{queue} ORDER BY msg_id"),
+            &format!("SELECT message FROM pgmq.{queue} WHERE message ? 'event' ORDER BY msg_id"),
             &[],
         )
         .await
@@ -1041,6 +1045,14 @@ async fn producer_events_publish_inside_the_cornucopia_transaction() {
 
     let result = async {
         apply_pgmq_band(&db, &scratch, &output).await?;
+        // The functional pgmq stand-in (plain Postgres) creates its queue
+        // tables without the sequence privilege real pgmq's queues hand the
+        // publishing role (the `ddd_lifecycle_runtime_tests` precedent); a
+        // no-op on the Supabase image.
+        db.exec_as_admin(
+            "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA pgmq TO app_user;",
+        )
+        .await?;
         assert_eq!(
             scalar(
                 &scratch,
