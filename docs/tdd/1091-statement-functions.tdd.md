@@ -358,8 +358,8 @@ generated UIs send it in the same slice.
   is unchanged.
 - **Teeth.** Disabling the stale comparison in both the command and the
   function makes the gate fail on the stale `If-Match` leg.
-- **Recorded, not done.** `workflow_action` transitions, child-entity writes,
-  soft delete and restore do not bump the version; the legacy entity
+- **Recorded, not done.** Child-entity writes, soft delete and restore do
+  not bump the version; the legacy entity
   client-plane stores send no `If-Match`; dot-path includes of a versioned
   target leave `lock_version` at its default.
 
@@ -528,3 +528,26 @@ read model.
   their `created_at` is equal. List order among them falls to the id
   tiebreaker.
 
+
+## Workflow transitions bump the version (landed)
+
+- **Where.** The workflow engine writes the entity's status column itself
+  (`codegraph-workflow/src/engine.rs::write_entity_status`, shared by user
+  transitions, approval completion, rejection and timers). With the
+  optimistic-lock column present it now also runs
+  `"lock_version" = "lock_version" + 1` in the same UPDATE.
+- **How the engine knows.** The definition load adds one column to its
+  existing statement: `EXISTS (… pg_attribute WHERE attrelid =
+  to_regclass(format('%I.%I', domain, table)) AND attname = 'lock_version')
+  AS versioned`. No extra round trip. Not in the seed envelope: that file is
+  an applied migration and a changed checksum is a hard boot error. Not on
+  `TransitionContext`: timers build their own context. A modeled feature
+  named `lock_version` is refused, so the catalog fact is exact. The column
+  is read leniently (`WfRow::get_opt_bool`), so a `WorkflowTx` that omits
+  it keeps the plain write.
+- **Decision.** The workflow routes take no `If-Match` (user decision).
+- **Gates.** `write_both_tests`: the bumped statement, the plain statement
+  for an absent/false column, the catalog check in the load query; the live
+  pin's versioned `pay_slip` table reads `lock_version = 2` after a
+  transition. Teeth: dropping the bump fails the node-free pin and the live
+  assertion (1 vs 2).

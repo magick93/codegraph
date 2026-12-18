@@ -310,6 +310,21 @@ impl WfRow {
             WfRow::Memory(_) => Ok(self.mem_col(col)?.as_i32()),
         }
     }
+
+    /// A nullable boolean that is also `None` when the row has no such
+    /// column, so a `WorkflowTx` written before the column existed keeps
+    /// working.
+    pub fn get_opt_bool(&self, col: &str) -> Result<Option<bool>, WorkflowError> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            WfRow::SeaOrm(r) => Ok(r.try_get::<Option<bool>>("", col).ok().flatten()),
+            WfRow::Postgres(r) => Ok(self
+                .pg_col(col)
+                .ok()
+                .and_then(|idx| r.try_get::<_, Option<bool>>(idx).ok().flatten())),
+            WfRow::Memory(_) => Ok(self.mem_col(col).ok().and_then(WfValue::as_bool)),
+        }
+    }
 }
 
 /// A scoped database transaction against which the workflow engine runs.

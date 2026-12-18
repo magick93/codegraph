@@ -8759,8 +8759,16 @@ versioned. Byte-identical for trees without designs.
 - **hurl**: after the PUT roundtrip, a stale `If-Match: "0"` PUT pins 412,
   then the captured `ETag` PUT pins 200 with a new `ETag`
   (`api/hurl_contract/version.rs`; only when the roundtrip pins 200).
-- **Not bumped**: `workflow_action` transitions, child-entity writes, soft
-  delete and restore.
+- **Workflow transitions bump it**: the workflow engine's write-both
+  status UPDATE (`codegraph-workflow` `engine.rs::write_entity_status` —
+  user transitions, approve/reject, timers) also sets
+  `"lock_version" = "lock_version" + 1` when the entity's table has the
+  column. The definition load asks the catalog in the same statement
+  (`pg_attribute` over `to_regclass(domain.table)`, `AS versioned`), so no
+  extra round trip and no seed change. The workflow routes take no
+  `If-Match`. Gate: `cargo test -p codegraph-workflow --test
+  write_both_tests` (+ `-- --ignored`, the live pin's `pay_slip` leg).
+- **Not bumped**: child-entity writes, soft delete and restore.
 - **Consumer migration**: regenerate; existing rows get `lock_version = 1`. A
   hand-written `*Repository` impl for a versioned entity adds `bump_version`;
   a struct-literal `{E}Response` without `..Default::default()` sets

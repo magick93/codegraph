@@ -60,6 +60,11 @@ fn definition_envelope() -> Value {
 #[derive(Default)]
 struct FakeState {
     definition: Option<(Uuid, String, Vec<String>, Value, String)>,
+    /// The definition load's `versioned` column; `None` leaves it out of
+    /// the row (a `WorkflowTx` predating the column).
+    versioned: Option<bool>,
+    /// The SQL of the definition load, for the catalog-check pin.
+    definition_sql: Option<String>,
     instance: Option<(Uuid, String, bool)>,
     executed: Vec<(String, Vec<WfParam>)>,
     committed: bool,
@@ -104,10 +109,11 @@ impl WorkflowTx for FakeTx {
         sql: &str,
         _params: &[WfParam],
     ) -> Result<Option<WfRow>, WorkflowError> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         if sql.contains("FROM platform.workflow_definition") {
+            state.definition_sql = Some(sql.to_string());
             if let Some((id, initial, terminal, sm, status_field)) = &state.definition {
-                return Ok(Some(WfRow::Memory(vec![
+                let mut cols = vec![
                     ("id".to_string(), WfValue::Uuid(*id)),
                     (
                         "initial_state".to_string(),
@@ -122,7 +128,11 @@ impl WorkflowTx for FakeTx {
                         "status_field".to_string(),
                         WfValue::String(status_field.clone()),
                     ),
-                ])));
+                ];
+                if let Some(versioned) = state.versioned {
+                    cols.push(("versioned".to_string(), WfValue::Bool(versioned)));
+                }
+                return Ok(Some(WfRow::Memory(cols)));
             }
             return Ok(None);
         }
@@ -267,6 +277,60 @@ async fn a_failed_entity_write_rolls_back_the_whole_transition() {
     let guard = state.lock().unwrap();
     assert!(guard.rolled_back, "the whole transaction rolled back");
     assert!(!guard.committed, "nothing landed");
+}
+
+#[tokio::test]
+async fn a_versioned_entity_bumps_its_lock_version_with_the_status() {
+    let state = fixture_state();
+    state.lock().unwrap().versioned = Some(true);
+    let service = GenericWorkflowService::new(FakeClient(state.clone()));
+    service
+        .transition(ctx(Uuid::new_v4(), "Calculating"))
+        .await
+        .expect("the kernel advances the transition");
+    let guard = state.lock().unwrap();
+    let (sql, _) = &guard.executed[entity_write_index(&guard).expect("entity write")];
+    assert_eq!(
+        sql,
+        "UPDATE \"payroll\".\"pay_run\" SET \"status\" = $1, \"lock_version\" = \"lock_version\" + 1 WHERE id = $2"
+    );
+}
+
+#[tokio::test]
+async fn an_unversioned_entity_keeps_the_plain_status_write() {
+    for versioned in [None, Some(false)] {
+        let state = fixture_state();
+        state.lock().unwrap().versioned = versioned;
+        let service = GenericWorkflowService::new(FakeClient(state.clone()));
+        service
+            .transition(ctx(Uuid::new_v4(), "Calculating"))
+            .await
+            .expect("the kernel advances the transition");
+        let guard = state.lock().unwrap();
+        let (sql, _) = &guard.executed[entity_write_index(&guard).expect("entity write")];
+        assert_eq!(
+            sql, "UPDATE \"payroll\".\"pay_run\" SET \"status\" = $1 WHERE id = $2",
+            "versioned = {versioned:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_definition_load_asks_the_catalog_for_the_lock_column() {
+    let state = fixture_state();
+    let service = GenericWorkflowService::new(FakeClient(state.clone()));
+    service
+        .transition(ctx(Uuid::new_v4(), "Calculating"))
+        .await
+        .expect("the kernel advances the transition");
+    let guard = state.lock().unwrap();
+    let sql = guard.definition_sql.as_deref().expect("definition loaded");
+    assert!(
+        sql.contains("pg_catalog.pg_attribute")
+            && sql.contains("a.attname = 'lock_version'")
+            && sql.contains("AS versioned"),
+        "{sql}"
+    );
 }
 
 #[tokio::test]
@@ -465,7 +529,11 @@ async fn run_live_pin(url: &str) -> Result<(), String> {
         CREATE TABLE payroll.pay_run (\
             id UUID PRIMARY KEY, \
             status TEXT NOT NULL, \
-            total NUMERIC NOT NULL DEFAULT 0);";
+            total NUMERIC NOT NULL DEFAULT 0); \
+        CREATE TABLE payroll.pay_slip (\
+            id UUID PRIMARY KEY, \
+            status TEXT NOT NULL, \
+            lock_version BIGINT NOT NULL DEFAULT 1);";
     db.execute_unprepared(ddl)
         .await
         .map_err(|e| e.to_string())?;
@@ -567,6 +635,55 @@ async fn run_live_pin(url: &str) -> Result<(), String> {
         .expect("entity row");
     let status: String = row.try_get::<String>("", "status").expect("status column");
     assert_eq!(status, "Calculating", "the refusal moved nothing");
+
+    // 3. A versioned table (the optimistic-lock column exists) bumps its
+    // lock_version in the same write (issue #1091).
+    db.execute_unprepared(&format!(
+        "INSERT INTO platform.workflow_definition \
+         (tenant_id, name, domain, entity_table, status_field, initial_state, terminal_states, state_machine) \
+         VALUES ('00000000-0000-0000-0000-000000000000', 'payroll.pay_slip', 'payroll', 'pay_slip', \
+                 'status', 'Draft', ARRAY['Calculating']::TEXT[], '{envelope}'::jsonb)"
+    ))
+    .await
+    .map_err(|e| e.to_string())?;
+    let slip_id = Uuid::new_v4();
+    db.execute_unprepared(&format!(
+        "INSERT INTO payroll.pay_slip (id, status) VALUES ('{slip_id}', 'Draft')"
+    ))
+    .await
+    .map_err(|e| e.to_string())?;
+    service
+        .transition(TransitionContext {
+            tenant_id: tenant,
+            entity_id: slip_id,
+            domain: "payroll".into(),
+            entity_table: "pay_slip".into(),
+            target_state: "Calculating".into(),
+            actor_id: None,
+            correlation_id: Uuid::new_v4(),
+            idempotency_key: None,
+            comment: None,
+            entity_data: json!({}),
+            trigger_source: TriggerSource::User,
+            session_user_id: None,
+            session_api_key_id: None,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    let row = db
+        .query_one_raw(Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            format!("SELECT status, lock_version FROM payroll.pay_slip WHERE id = '{slip_id}'"),
+        ))
+        .await
+        .map_err(|e| e.to_string())?
+        .expect("pay_slip row");
+    let status: String = row.try_get::<String>("", "status").expect("status column");
+    let version: i64 = row
+        .try_get::<i64>("", "lock_version")
+        .expect("lock_version column");
+    assert_eq!(status, "Calculating");
+    assert_eq!(version, 2, "the transition bumped the lock version");
 
     Ok(())
 }
