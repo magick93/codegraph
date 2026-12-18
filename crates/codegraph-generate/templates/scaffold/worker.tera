@@ -152,6 +152,9 @@ mod worker_impl {
             .or_else(|_| env.var("PUBLIC_SUPABASE_URL"))
             .map(|v| v.to_string())
             .ok();
+        // The bearer-token verifier reads its settings (SUPABASE_URL, or the
+        // OIDC_* overrides) from the Worker's bindings (issue #1097).
+        crate::middleware::init_identity_settings(|key| env.var(key).ok().map(|v| v.to_string()));
 {% if has_webhooks or has_events %}        let state = AppState::new(client_source, params, jwt_secret, supabase_url, (*env).clone());
         // The drains read through the cache-disabled binding (issue #1082):
         // Hyperdrive caches `pgmq.read(..)` and the delivery-row reads, which
@@ -217,6 +220,9 @@ mod worker_impl {
             .or_else(|_| env.var("PUBLIC_SUPABASE_URL"))
             .map(|v| v.to_string())
             .ok();
+        // The bearer-token verifier reads its settings (SUPABASE_URL, or the
+        // OIDC_* overrides) from the Worker's bindings (issue #1097).
+        crate::middleware::init_identity_settings(|key| env.var(key).ok().map(|v| v.to_string()));
         Ok(AppState::new(db, jwt_secret, supabase_url))
     }
 {% endif %}

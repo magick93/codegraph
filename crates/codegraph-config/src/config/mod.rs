@@ -9,6 +9,7 @@ mod charts;
 mod domain;
 mod entity;
 mod functions;
+mod identity;
 mod media;
 mod namespace;
 mod workers;
@@ -29,6 +30,7 @@ pub use entity::{
     default_min_roles, default_roles_hierarchy,
 };
 pub use functions::{FunctionBinding, FunctionBindings, FunctionExposure, FunctionImplementation};
+pub use identity::{DEFAULT_JWKS_TTL_SECS, IdentityConfig, SUPPORTED_ALGORITHMS};
 pub use media::{
     MediaConfig, MediaProvider, MediaUploadMode, R2MediaConfig, S3MediaConfig, SupabaseMediaConfig,
     validate_media_config,
@@ -96,6 +98,10 @@ pub struct DomainConfig {
     /// wrangler configs.
     #[serde(default)]
     pub workers: WorkersConfig,
+    /// The OpenID Connect provider settings (issue #1097), read when the
+    /// profile selects `identity_provider = "oidc"`.
+    #[serde(default)]
+    pub identity: Option<IdentityConfig>,
 }
 
 /// `[cases]` — the embedded case runtime's versioning declarations.
@@ -232,6 +238,9 @@ pub fn parse_domain_config_str(content: &str) -> Result<DomainConfig, DomainConf
     validate_append_only_config(&config)?;
     validate_dependencies(&config)?;
     validate_media_config(&config)?;
+    if let Some(identity) = &config.identity {
+        identity.validate().map_err(DomainConfigError::Invalid)?;
+    }
     Ok(config)
 }
 

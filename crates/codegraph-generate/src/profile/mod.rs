@@ -1,5 +1,6 @@
 mod api_key_authz;
 pub(crate) mod capabilities;
+mod identity;
 mod plan;
 mod resolve;
 mod types;
@@ -9,6 +10,7 @@ pub use capabilities::{
     CapabilityRegistry, GeneratorCapability, GeneratorKind, GeneratorTarget, RETIRED_GENERATORS,
     retired_generator_reason,
 };
+pub use identity::{IdentityProvider, IdentityTenancy, TenancyProvider};
 pub use plan::BuildPlan;
 pub use resolve::{
     IfmlFrameworkTarget, ProfileDef, ProfileIfmlConfig, ProfileMeta, ProfileScripts,

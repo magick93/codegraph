@@ -109,6 +109,7 @@ fn domain_config(domain: &str, entities: &[&str]) -> DomainConfig {
         functions: Default::default(),
         charts: Default::default(),
         rbac: None,
+        identity: None,
         domains,
     }
 }

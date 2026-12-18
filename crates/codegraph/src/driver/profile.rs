@@ -110,6 +110,9 @@ pub(super) fn resolve_run_profile(
                 api_key_mode: plan.api_key_authz.mode,
                 unmodified_grants: plan.api_key_authz.unmodified_grants,
                 session_kind_rls: plan.api_key_authz.rls_plane,
+                identity_provider: plan.identity_tenancy.identity,
+                tenancy_provider: plan.identity_tenancy.tenancy,
+                oidc: resolve_oidc(&plan.identity_tenancy, domain_config)?,
                 event_envelope: plan.event_envelope.as_str().to_string(),
                 events_transport: plan.events_transport.as_str().to_string(),
                 event_idempotency: plan.event_idempotency,
@@ -289,6 +292,9 @@ pub(super) fn resolve_ifml_profile(
         project_config.codegen.api_key_mode = plan.api_key_authz.mode;
         project_config.codegen.unmodified_grants = plan.api_key_authz.unmodified_grants;
         project_config.codegen.session_kind_rls = plan.api_key_authz.rls_plane;
+        project_config.codegen.identity_provider = plan.identity_tenancy.identity;
+        project_config.codegen.tenancy_provider = plan.identity_tenancy.tenancy;
+        project_config.codegen.oidc = resolve_oidc(&plan.identity_tenancy, domain_config)?;
         project_config.codegen.event_envelope = plan.event_envelope.as_str().to_string();
         project_config.codegen.events_transport = plan.events_transport.as_str().to_string();
         project_config.codegen.event_idempotency = plan.event_idempotency;
@@ -337,6 +343,19 @@ pub(super) fn resolve_ifml_profile(
 /// embedded checkout rev when the invocation cwd carries no git metadata —
 /// a generated `codegraph-*` dep pin must never render empty (issue #447:
 /// an empty rev drops the dependency lines the generated code needs).
+/// Check `domains.toml [identity]` against the selected providers and
+/// resolve the OIDC verifier settings (issue #1097).
+fn resolve_oidc(
+    identity: &crate::profile::IdentityTenancy,
+    domain_config: &codegraph_config::config::DomainConfig,
+) -> Result<Option<crate::generate::OidcSettings>> {
+    identity.check_identity_config(domain_config.identity.as_ref())?;
+    match (&domain_config.identity, identity.identity.is_oidc()) {
+        (Some(config), true) => Ok(Some(crate::generate::OidcSettings::from_config(config)?)),
+        _ => Ok(None),
+    }
+}
+
 fn current_git_rev() -> String {
     std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])

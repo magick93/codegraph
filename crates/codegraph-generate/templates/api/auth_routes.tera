@@ -216,7 +216,7 @@ pub async fn memberships(
     let tx = scoped(&state, &info).await?;
     let rows = query_json(
         &tx,
-        "SELECT public.list_user_memberships() AS row",
+        "SELECT platform.list_memberships() AS row",
         Vec::new(),
     )
     .await?;

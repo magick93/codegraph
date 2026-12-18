@@ -1863,6 +1863,31 @@ fn report_api_key_authz(plan: &crate::profile::BuildPlan) {
     );
 }
 
+/// The resolved identity and tenancy providers (issue #1097): an INFO line,
+/// or a FAIL when domains.toml's `[identity]` table does not fit them.
+/// Returns the hard failures contributed.
+fn report_identity_tenancy(
+    plan: &crate::profile::BuildPlan,
+    domain_config: Option<&codegraph_config::config::DomainConfig>,
+) -> usize {
+    let pair = plan.identity_tenancy;
+    println!(
+        "INFO identity — identity_provider = \"{}\", tenancy_provider = \"{}\"",
+        pair.identity.as_str(),
+        pair.tenancy.as_str()
+    );
+    let Some(config) = domain_config else {
+        return 0;
+    };
+    match pair.check_identity_config(config.identity.as_ref()) {
+        Ok(()) => 0,
+        Err(e) => {
+            println!("FAIL identity — {e}");
+            1
+        }
+    }
+}
+
 /// Profile/target vs topology cross-check (pherolang #49): a
 /// `cloudflareWorkers` profile needs the Workers deployment topology and
 /// vice versa — a deploy file and a profiles.toml that disagree describe
@@ -2123,6 +2148,12 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
     soft_warnings += profiles.soft_warnings;
     let build_plan = profiles.plan;
     let ui_package_scope = profiles.ui_package_scope;
+
+    // Identity and tenancy providers (issue #1097): name the pair, and check
+    // domains.toml [identity] against it (the run path's own check).
+    if let Some(plan) = build_plan.as_ref() {
+        hard_failures += report_identity_tenancy(plan, domain_config.as_ref().ok());
+    }
 
     // The v1 support matrix (issue #849 §3): warn when the plan selects a
     // topology × feature combination v1 does not claim.

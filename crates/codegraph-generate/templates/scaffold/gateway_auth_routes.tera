@@ -234,7 +234,7 @@ pub async fn memberships(
 ) -> Result<Json<MembershipListResponse>, AppError> {
     let mut client = db_client(&state).await?;
     let tx = scoped(&mut client, &info).await?;
-    let rows = query_json(&tx, "SELECT public.list_user_memberships() AS row", &[]).await?;
+    let rows = query_json(&tx, "SELECT platform.list_memberships() AS row", &[]).await?;
     tx.commit().await.map_err(db_error)?;
     let data = match rows {
         Some(rows) => decode(rows)?,

@@ -10716,6 +10716,81 @@ per org). A request names the organization it acts for with the
   named org resolves its role, another user's org / an unknown org / the
   user's personal account are refused, memberships list, privileges).
 
+### Identity and tenancy providers (issue #1097, slices S1–S3)
+
+Two `[features]` switches pick who signs bearer tokens and where memberships
+live; every combination yields the same `AuthInfo` + `app.*` session bundle, so
+RLS and every gate are unchanged. Decision record: `docs/adr/0002-pluggable-identity-and-tenancy.md`;
+contracts, S0 Zitadel findings and the remaining slices:
+`docs/tdd/1097-identity-tenancy-providers.tdd.md`.
+
+```toml
+identity_provider = "supabase"   # "supabase" (default) | "oidc"
+tenancy_provider  = "basejump"   # "basejump" (default) | "directory" | "claims"
+```
+
+- **Config** (`codegraph-generate/src/profile/identity.rs`, the
+  `api_key_authz.rs` pattern): strict closed enums on
+  `BuildPlan.identity_tenancy` → `CodegenConfig.identity_provider` /
+  `.tenancy_provider` / `.oidc` (templates read `project.*`). `oidc` needs a
+  `domains.toml [identity]` table (`codegraph-config/src/config/identity.rs`:
+  `preset = "zitadel"`, `issuer`, `audience`, `jwks_url`, `algorithms`,
+  `jwks_ttl_secs`; strict). Refused by name before any tree: `oidc × basejump`,
+  `claims` (slice S6), `oidc` without `[identity]` issuer/audience, `[identity]`
+  with `supabase`, `oidc` + `case_workflows_preview` (the TS cases worker is
+  HS256-only), `delegated`/`per_key` keys with a non-BaseJump tenancy.
+  Doctor prints `INFO identity — …` and FAILs the same mismatches.
+- **One verifier** (`templates/scaffold/middleware/jwt_verify.tera`, included by
+  the monolith and worker/gateway middleware): `verify_token(settings, token,
+  jwt_secret) -> VerifiedToken { issuer, subject, claims }`. RSA and EC keys from
+  a JWKS picked by `kid` (one refetch on an unknown `kid`), a per-process
+  (per-isolate) JWKS cache, an algorithm allow-list, `exp`/`sub`/`aud` (+ `iss`
+  when configured) REQUIRED — jsonwebtoken checks `aud` only when present, so
+  before #1097 a token with no audience was accepted — and a named 401 for
+  opaque/JWE bearers. `IdentitySettings::from_lookup` builds the settings once
+  (`identity_settings()` reads the process env; Workers call
+  `init_identity_settings` with their bindings in `worker.tera` /
+  `gateway.tera`). Supabase preset: audience `authenticated`, no issuer check,
+  JWKS `{SUPABASE_URL}/auth/v1/.well-known/jwks.json`, HS256/ES256/RS256 (the
+  monolith gained the JWKS cache and RSA). OIDC: `[identity]` defaults,
+  overridable with `OIDC_ISSUER`, `OIDC_AUDIENCE` (comma-separated),
+  `OIDC_JWKS_URL`; values are refused if they would break the rendered literal.
+- **Resolver contract** (`templates/db/identity_migration.tera` →
+  `0017_identity.sql`, every tree, beside 0016; `crate::db::identity_migrations`
+  used by both scaffolds): `platform.app_user`, `platform.user_identity
+  (issuer, subject → user_id)`, and `SECURITY DEFINER`
+  `platform.resolve_session(issuer, subject, requested_org, claims)` (identity
+  lookup with JIT insert, then the membership; one round trip),
+  `platform.resolve_membership(user, org)`, `platform.list_memberships()`.
+  Supabase subjects keep their GoTrue UUID (`issuer = 'supabase'`); an OIDC
+  subject gets a new UUID on first sight. Answers: `{user_id, organization_id,
+  role}` | `{"forbidden": true}` (403) | `{"unknown": true}` (401). The BaseJump
+  bodies delegate to `resolve_jwt_context_for_org` / `list_user_memberships`
+  (no behaviour change). Callers: both middlewares, the case launcher
+  re-verify (`cases/outbox.tera`), `/auth/memberships` (monolith + gateway).
+- **Directory tenancy** (`templates/db/tenancy_directory_migration.tera` →
+  `0018_tenancy_directory.sql`, only for `directory`): `platform.tenant`,
+  `platform.tenant_membership (tenant, user, role CHECK IN roles_hierarchy)`,
+  RLS on with no app_user policy, and the directory bodies of the two
+  membership functions (oldest tenant default, the #1092 rule). Memberships
+  are inserted by SQL until slice S5 adds admin routes.
+- **Consumer note**: every tree gains `0017_identity.sql`; the middleware now
+  requires `exp`, `sub` and `aud` on every JWT (GoTrue tokens carry all three).
+- **Gates**: `cargo test -p codegraph-generate --lib -- profile::identity
+  identity_migrations_match` (+ re-bless `IDENTITY_BLESS=1`), `cargo test -p
+  codegraph-config --lib -- identity`, `cargo test -p codegraph --test
+  jwt_verify_tests` (renders the verifier for both providers into a scratch
+  crate and runs 7 token KATs against a local JWKS: kid selection, cache,
+  rotation refetch, aud/iss/exp/signature, opaque, allow-list, Supabase HS256 +
+  ES256/RS256; keys in `tests/fixtures/jwt_verify/`), `--test init_tests --
+  doctor_resolves_identity`, `cargo test -p codegraph-ops --test
+  authz_contract -- --ignored identity_resolution_in_db` (live: BaseJump
+  answers equal #1092's; directory JIT identity, default/named/forbidden,
+  issuer isolation, role CHECK, privileges) and `cargo test -p codegraph --test
+  oidc_directory_live_gate -- --ignored` (live: an `oidc × directory` app
+  boots, a Zitadel-shaped RS256 token resolves through the directory over
+  HTTP, wrong aud/iss/kid and opaque tokens 401, a foreign org 403).
+
 ## Lifecycle hardening phase 2 (Nov 2026)
 
 One integration branch, one PR; workstreams ws0–ws6, red-first TDD, all new

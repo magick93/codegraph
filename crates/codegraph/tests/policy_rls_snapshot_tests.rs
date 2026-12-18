@@ -202,6 +202,7 @@ fn domain_config_with_postgres_schema(pg_schema: &str) -> DomainConfig {
         functions: Default::default(),
         charts: Default::default(),
         rbac: None,
+        identity: None,
         domains,
     }
 }

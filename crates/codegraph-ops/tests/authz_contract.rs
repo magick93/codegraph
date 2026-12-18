@@ -1432,6 +1432,226 @@ async fn api_key_admin_functions_in_db() {
     api_key_admin_functions(admin_target()).await;
 }
 
+/// Issue #1097: `platform.resolve_session` answers exactly what the #1092
+/// resolution answers for Supabase users (plus the user id), and — once the
+/// directory migration replaces the BaseJump answers — maps an OIDC subject
+/// to one app user and resolves it through `platform.tenant_membership`.
+async fn identity_resolution(admin: PgTarget) {
+    if skip_if_no_psql() {
+        return;
+    }
+    let _guard = DB_LOCK.lock().await;
+    let (scratch, ..) = setup(&admin).await;
+    let owner = PgTarget {
+        db: scratch.db.clone(),
+        role: "fixture".into(),
+        ..admin.clone()
+    };
+    const CHARLES: &str = "c0000000-0000-4000-8000-000000000001";
+    const BAKERY: &str = "b0000000-0000-4000-8000-0000000000b1";
+    const DINER: &str = "10000000-0000-4000-8000-0000000000d1";
+    const STRANGER_ORG: &str = "40000000-0000-4000-8000-000000000001";
+    const ISSUER: &str = "https://auth.example.test";
+    const SUBJECT: &str = "404445741314998275";
+
+    psql_exec(&owner, BASEJUMP_STAND_IN)
+        .await
+        .expect("BaseJump stand-in");
+    codegraph_ops::db::psql_exec_file(
+        &owner,
+        &migrations_dir().join("0002_api_key_management.sql"),
+    )
+    .await
+    .expect("re-apply 0002");
+    psql_exec(&owner, include_str!("fixtures/active_org.sql"))
+        .await
+        .expect("0016");
+    for pass in ["first", "second"] {
+        psql_exec(&owner, include_str!("fixtures/identity.sql"))
+            .await
+            .unwrap_or_else(|e| panic!("{pass} apply of 0017: {e}"));
+    }
+    for sql in [
+        format!(
+            "INSERT INTO auth.users (id, email) VALUES ('{CHARLES}', 'charles@example.test') \
+             ON CONFLICT (id) DO NOTHING;"
+        ),
+        format!(
+            "INSERT INTO basejump.accounts (id, name, slug, personal_account, primary_owner_user_id) \
+             VALUES ('{BAKERY}', 'Bakery', 'bakery-1097', false, '{CHARLES}');"
+        ),
+        "SELECT pg_sleep(0.01);".to_string(),
+        format!(
+            "INSERT INTO basejump.accounts (id, name, slug, personal_account, primary_owner_user_id) \
+             VALUES ('{DINER}', 'Diner', 'diner-1097', false, '{CHARLES}');"
+        ),
+        format!(
+            "INSERT INTO basejump.account_user (account_id, user_id, account_role) VALUES \
+             ('{BAKERY}', '{CHARLES}', 'owner'), ('{DINER}', '{CHARLES}', 'member') \
+             ON CONFLICT DO NOTHING;"
+        ),
+    ] {
+        psql_exec(&owner, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("seed `{sql}`: {e}"));
+    }
+
+    let query = |sql: String| {
+        let owner = owner.clone();
+        async move {
+            let out = psql_query(&owner, &sql)
+                .await
+                .unwrap_or_else(|e| panic!("`{sql}`: {e}"));
+            let value: serde_json::Value = serde_json::from_str(out.lines().last().unwrap_or(""))
+                .unwrap_or_else(|e| panic!("`{sql}` answered non-JSON ({e}): {out}"));
+            value
+        }
+    };
+    let session = |issuer: &str, subject: &str, org: Option<&str>| {
+        let org = org.map_or("NULL".to_string(), |org| format!("'{org}'::uuid"));
+        format!(
+            "SET ROLE app_user; SELECT platform.resolve_session('{issuer}', '{subject}', {org}, \
+             '{{}}'::jsonb)::text"
+        )
+    };
+    let legacy = |org: Option<&str>| {
+        let org = org.map_or("NULL".to_string(), |org| format!("'{org}'::uuid"));
+        format!(
+            "SET ROLE app_user; SELECT public.resolve_jwt_context_for_org('{CHARLES}'::uuid, {org})::text"
+        )
+    };
+
+    // BaseJump: the same answers as #1092, with the GoTrue UUID as user id.
+    for org in [None, Some(DINER), Some(STRANGER_ORG)] {
+        let new = query(session("supabase", CHARLES, org)).await;
+        let old = query(legacy(org)).await;
+        assert_eq!(new["user_id"], CHARLES, "{org:?}: {new}");
+        assert_eq!(
+            new["organization_id"], old["organization_id"],
+            "{org:?}: {new} vs {old}"
+        );
+        assert_eq!(new["role"], old["role"], "{org:?}: {new} vs {old}");
+        assert_eq!(
+            new["forbidden"], old["forbidden"],
+            "{org:?}: {new} vs {old}"
+        );
+    }
+    let default = query(session("supabase", CHARLES, None)).await;
+    assert_eq!(default["organization_id"], BAKERY, "{default}");
+    // A GoTrue subject that is not a UUID resolves to nobody.
+    let bogus = query(session("supabase", "not-a-uuid", None)).await;
+    assert_eq!(bogus, serde_json::json!({ "unknown": true }), "{bogus}");
+    // The identity row was recorded with the GoTrue UUID.
+    let mapped = psql_query(
+        &owner,
+        &format!("SELECT user_id FROM platform.user_identity WHERE issuer = 'supabase' AND subject = '{CHARLES}'"),
+    )
+    .await
+    .expect("identity row");
+    assert_eq!(mapped.trim(), CHARLES);
+
+    // Directory: 0018 replaces the BaseJump answers.
+    for pass in ["first", "second"] {
+        psql_exec(&owner, include_str!("fixtures/tenancy_directory.sql"))
+            .await
+            .unwrap_or_else(|e| panic!("{pass} apply of 0018: {e}"));
+    }
+    // First sight of an OIDC subject: a new app user, no membership yet.
+    let first = query(session(ISSUER, SUBJECT, None)).await;
+    assert_eq!(first["unknown"], true, "{first}");
+    let user = first["user_id"].as_str().expect("a user id").to_string();
+    let again = query(session(ISSUER, SUBJECT, None)).await;
+    assert_eq!(
+        again["user_id"],
+        user.as_str(),
+        "the same subject maps to the same user"
+    );
+    for sql in [
+        format!("INSERT INTO platform.tenant (id, name) VALUES ('{BAKERY}', 'Bakery');"),
+        "SELECT pg_sleep(0.01);".to_string(),
+        format!("INSERT INTO platform.tenant (id, name) VALUES ('{DINER}', 'Diner');"),
+        format!(
+            "INSERT INTO platform.tenant_membership (tenant_id, user_id, role) VALUES \
+             ('{DINER}', '{user}', 'member'), ('{BAKERY}', '{user}', 'manager');"
+        ),
+    ] {
+        psql_exec(&owner, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("seed `{sql}`: {e}"));
+    }
+    let default = query(session(ISSUER, SUBJECT, None)).await;
+    assert_eq!(
+        default["organization_id"], BAKERY,
+        "oldest tenant: {default}"
+    );
+    assert_eq!(default["role"], "manager", "{default}");
+    let diner = query(session(ISSUER, SUBJECT, Some(DINER))).await;
+    assert_eq!(diner["organization_id"], DINER, "{diner}");
+    assert_eq!(diner["role"], "member", "{diner}");
+    let foreign = query(session(ISSUER, SUBJECT, Some(STRANGER_ORG))).await;
+    assert_eq!(foreign["forbidden"], true, "{foreign}");
+    // The same subject under another issuer is another person.
+    let other = query(session("https://other.example.test", SUBJECT, None)).await;
+    assert_ne!(other["user_id"], user.as_str(), "{other}");
+    // A role outside the hierarchy is refused by the CHECK.
+    let bad_role = psql_exec(
+        &owner,
+        &format!(
+            "INSERT INTO platform.tenant_membership (tenant_id, user_id, role) \
+             VALUES ('{DINER}', '{CHARLES}', 'superuser');"
+        ),
+    )
+    .await;
+    assert!(bad_role.is_err(), "an unranked role must be refused");
+
+    let memberships = query(format!(
+        "SET ROLE app_user; SELECT set_config('app.user_id', '{user}', false); \
+         SELECT platform.list_memberships()::text"
+    ))
+    .await;
+    let listed: Vec<&str> = memberships
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|m| m["organization_id"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(listed, vec![BAKERY, DINER], "{memberships}");
+
+    // The app role cannot read the directory or identities directly, and
+    // only it may call the resolver.
+    let direct = psql_query(
+        &owner,
+        "SET ROLE app_user; SELECT count(*) FROM platform.tenant_membership",
+    )
+    .await;
+    let hidden = match &direct {
+        Err(_) => true,
+        Ok(rows) => rows.lines().last().map(str::trim) == Some("0"),
+    };
+    assert!(
+        hidden,
+        "the directory must not be readable by app_user: {direct:?}"
+    );
+    let privileges = psql_query(
+        &owner,
+        "SELECT has_function_privilege('app_user', 'platform.resolve_session(text, text, uuid, jsonb)', 'EXECUTE') \
+           AND NOT EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a \
+             WHERE p.proname IN ('resolve_session', 'resolve_membership', 'list_memberships') \
+               AND a.grantee = 0)",
+    )
+    .await
+    .expect("privileges");
+    assert_eq!(privileges, "t", "EXECUTE must be app_user's, not PUBLIC's");
+
+    scratch.drop_best_effort().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a running Postgres (set DATABASE_URL or default localhost:5432)"]
+async fn identity_resolution_in_db() {
+    identity_resolution(admin_target()).await;
+}
+
 #[tokio::test]
 #[ignore = "requires a running Postgres (set DATABASE_URL or default localhost:5432)"]
 async fn active_organization_resolution_in_db() {

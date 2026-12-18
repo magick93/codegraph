@@ -295,8 +295,9 @@ pub fn finish(pool: &CasePool, row: &DispatchRow, status: &DispatchStatus) -> Re
 /// Re-verify a task's launcher at dispatch time (the session may have been
 /// revoked since it launched the task). An API-key launcher: the key is
 /// still active, unexpired and of the task's organization
-/// (`platform.case_launcher_key_active`). A JWT launcher: the middleware's
-/// own `public.resolve_jwt_context` still resolves the user into the task's
+/// (`platform.case_launcher_key_active`). A JWT launcher: the tenancy
+/// provider (`platform.resolve_membership`, issue #1097) still resolves the
+/// user into the task's
 /// organization (named explicitly, issue #1092: a user of several
 /// organizations is checked against the task's, not their default one) — its
 /// CURRENT role replaces the recorded one. `None` = the launcher no longer
@@ -319,7 +320,7 @@ pub fn verify_launcher(
         }
         let context: Option<serde_json::Value> = client
             .query_one(
-                "SELECT public.resolve_jwt_context_for_org($1, $2)",
+                "SELECT platform.resolve_membership($1, $2)",
                 &[&launcher.user_id, &tenant_id],
             )
             .map_err(|error| backend("verify user launcher", error))?

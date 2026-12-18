@@ -2,7 +2,7 @@
 
 Decision record: [ADR 0002](../adr/0002-pluggable-identity-and-tenancy.md).
 This file holds the contracts, the coupling inventory each slice removes, and
-the slices with their gates. Status: design; no slice has landed.
+the slices with their gates. Status: S0–S3 landed (see "Landed" below); S4–S8 open.
 
 ## Coupling inventory (master, 2026-12-18)
 
@@ -145,14 +145,55 @@ fixture drift pin).
 | Slice | Scope | Gates |
 |---|---|---|
 | **S0** Zitadel spike — **done** | Zitadel in docker; token alg, `iss`/`aud`, `sub` format, org ids, role claim shape per scope, JWT vs opaque access tokens, refresh behaviour, machine users. Findings below. | `scripts/zitadel-spike/` (reproducible) |
-| **S1** Config | enums + `[identity]` parsing, matrix refusals, doctor line | profile KATs; `init_tests` doctor pin |
-| **S2** Verifier | `VerifiedToken`; issuer/aud/alg allow-list; RSA+EC JWKS; TTL cache in the monolith; cases worker aud check | in-crate KATs over a local RSA/EC key and JWKS stub; `worker_wasm_compile_tests`; `case_workflows_tests` typecheck |
-| **S3** Identity + resolver | `0017_identity.sql`; `resolve_session` / `list_memberships`; basejump implementation wrapping today's functions; middleware/worker/gateway call the contract; `minting_user()` reads `app.user_id` | `authz_contract -- --ignored` (live: same answers as `resolve_jwt_context_for_org` for every #1092 case); `auth_api_routes_tests` |
+| **S1** Config — **done** | enums + `[identity]` parsing, matrix refusals, doctor line | profile KATs; `init_tests` doctor pin |
+| **S2** Verifier — **done** | `VerifiedToken`; issuer/aud/alg allow-list; RSA+EC JWKS; TTL cache in the monolith; cases worker aud check | in-crate KATs over a local RSA/EC key and JWKS stub; `worker_wasm_compile_tests`; `case_workflows_tests` typecheck |
+| **S3** Identity + resolver — **done** (with a minimal `directory`) | `0017_identity.sql`; `resolve_session` / `list_memberships`; basejump implementation wrapping today's functions; middleware/worker/gateway call the contract; `minting_user()` reads `app.user_id` | `authz_contract -- --ignored` (live: same answers as `resolve_jwt_context_for_org` for every #1092 case); `auth_api_routes_tests` |
 | **S4** Role decoupling | `platform.role`; enum extension only for basejump; `authz.rs` provider defaults; hydration via `/auth/whoami` | `authz::tests`; `rbac_permission_guard_tests`; IFML hydration pins |
 | **S5** `directory` | tenancy migration, membership/invitation routes, hurl contract | node-free emission pins; live leg on plain Postgres |
 | **S6** `claims` | claim extraction (preset paths), tenant mirroring, staleness doc | resolver KATs over recorded S0 tokens; live leg with minted tokens |
 | **S7** UI adapter | OIDC login (auth code + PKCE in `hooks.server.ts`), retire PostgREST RPCs in layouts and `packages/ui` | `entity_codegen_gate`; `ifml_codegen_gate` |
 | **S8** Harness + bench | persona provider trait (GoTrue / Zitadel / minted-token); per-combination live gates; `testkit bench auth` (latency + round trips per request); Zitadel in the nightly lane only | `codegraph-ops` unit tests; nightly gate |
+
+## Landed: S1–S3 (2026-12-18)
+
+S3 was pulled into the same batch, with a minimal `directory` (tables and
+resolver, no admin routes), so an OIDC token works end to end.
+
+- **What differs from the plan above.**
+  - Migration numbers: `0017_identity.sql` is emitted in every tree;
+    `0018_tenancy_directory.sql` only for `directory`. The `0018` functions
+    replace the BaseJump bodies `0017` installs, so a tree that switches
+    tenancy later just appends `0018`.
+  - The resolver contract has three functions: `platform.resolve_session`
+    (the middleware), `platform.resolve_membership(user, org)` (also the
+    case launcher re-verify, which holds an app UUID, not a token) and
+    `platform.list_memberships()`.
+  - The verifier settings are a per-process `OnceLock` (`identity_settings()`
+    from the process env; Workers call `init_identity_settings` with their
+    bindings), not an `AppState` field. This avoided touching six
+    `AppState` constructors.
+  - No `[identity.claims]` yet (it belongs to S6).
+- **Found while building it.**
+  - jsonwebtoken validates `aud`/`iss` only when the token carries them, so
+    the pre-#1097 middleware accepted an HS256 token with no audience. The
+    verifier now requires `exp`, `sub`, `aud` (and `iss` when configured).
+    Caught by the verifier KAT.
+  - `DecodingKey::from_secret` returns a `Result` in jsonwebtoken 12; caught
+    by the same KAT's compile step.
+- **Recorded refusals (lift in later slices).**
+  - `claims` (S6).
+  - `delegated`/`per_key` API keys with a non-BaseJump tenancy (S5).
+  - `oidc` with `case_workflows_preview`: the TS cases worker verifies HS256
+    only.
+- **Gates.**
+  - `jwt_verify_tests`: 7 KATs over a rendered verifier, including RS256
+    `kid` rotation.
+  - `authz_contract -- --ignored identity_resolution_in_db`.
+  - `oidc_directory_live_gate -- --ignored` (CI `live-a`,
+    `just ops-oidc-directory`).
+  - Fixture drift pins `IDENTITY_BLESS=1`.
+  - Compile: `grafeo_generated_code_compiles`, `worker_wasm_compile_tests`
+    and `workers_gateway_compile_tests`.
 
 ## S0 findings (Zitadel v4.22.1, 2026-12-18)
 

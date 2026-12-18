@@ -286,6 +286,15 @@ async fn regenerate_fixture() -> Result<Vec<PathBuf>, String> {
             api_key_mode: plan.api_key_authz.mode,
             unmodified_grants: plan.api_key_authz.unmodified_grants,
             session_kind_rls: plan.api_key_authz.rls_plane,
+            identity_provider: plan.identity_tenancy.identity,
+            tenancy_provider: plan.identity_tenancy.tenancy,
+            oidc: match (&config.identity, plan.identity_tenancy.identity.is_oidc()) {
+                (Some(identity), true) => Some(
+                    codegraph::generate::OidcSettings::from_config(identity)
+                        .map_err(|e| format!("[identity]: {e}"))?,
+                ),
+                _ => None,
+            },
             event_envelope: plan.event_envelope.as_str().to_string(),
             events_transport: plan.events_transport.as_str().to_string(),
             event_idempotency: plan.event_idempotency,

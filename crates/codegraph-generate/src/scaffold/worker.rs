@@ -654,6 +654,7 @@ fn auth_migrations(
     project: &ProjectConfig,
     output_dir: &std::path::Path,
     grant_schemas: Vec<String>,
+    rbac: Option<&codegraph_config::config::RbacConfig>,
 ) -> Result<Vec<GeneratedFile>> {
     let mut files = Vec::new();
     // `0002`: `public.verify_api_key` / `create_api_key` /
@@ -676,6 +677,11 @@ fn auth_migrations(
             project,
         )?,
     });
+    // Issue #1097: the identity mapping + session resolver the worker auth
+    // middleware calls, and the directory tenancy when selected.
+    files.extend(crate::db::identity_migrations(
+        tera, project, output_dir, rbac,
+    )?);
     // Issue #1094: the API-key admin functions the gateway's `/api-keys`
     // and `whoami` call (the monolith scaffold emits the same file).
     if project.workers_gateway_auth_routes_enabled() {
@@ -994,7 +1000,13 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         let gateway_dir = workers_dir.join("gateway");
 
         // ── API-key management migrations ────────────────────────────────
-        let mut files = auth_migrations(tera, project, &self.output_dir, grant_schemas)?;
+        let mut files = auth_migrations(
+            tera,
+            project,
+            &self.output_dir,
+            grant_schemas,
+            config.rbac.as_ref(),
+        )?;
 
         // ── Workspace manifest ───────────────────────────────────────────
         let workspace_cargo = render_template_with_project(

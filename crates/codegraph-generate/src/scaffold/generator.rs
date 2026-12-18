@@ -764,6 +764,14 @@ impl GlobalGenerator for ScaffoldGenerator {
                 project,
             )?,
         });
+        // Issue #1097: the identity mapping + session resolver the auth
+        // middleware calls, and the directory tenancy when selected.
+        files.extend(crate::db::identity_migrations(
+            tera,
+            project,
+            &self.output_dir,
+            config.rbac.as_ref(),
+        )?);
         // Issue #993: the identity + API-key admin routes, and their SQL
         // (list / revoke / mint with the scope-subset check) as their own
         // migration — 0002 is an applied file.
@@ -1199,6 +1207,69 @@ mod tests {
             "the authz_contract active-org fixture drifted from \
              db/active_org_migration.tera (re-bless with ACTIVE_ORG_BLESS=1)"
         );
+    }
+
+    /// Issue #1097: the identity migration (`0017`) and the directory
+    /// tenancy migration (`0018`) are the files the `authz_contract` live
+    /// lane applies — the committed fixtures cannot drift from the templates.
+    #[test]
+    fn identity_migrations_match_the_live_fixtures() {
+        let rbac: codegraph_config::config::RbacConfig =
+            toml::from_str("roles_hierarchy = [\"owner\", \"manager\", \"member\", \"employee\"]")
+                .unwrap();
+        let mut project = crate::ProjectConfig::default();
+        project.codegen.tenancy_provider = crate::profile::TenancyProvider::Directory;
+        let files = crate::db::identity_migrations(
+            &tera(),
+            &project,
+            std::path::Path::new("out"),
+            Some(&rbac),
+        )
+        .unwrap();
+        assert_eq!(files.len(), 2, "directory emits 0017 and 0018");
+        assert!(files[0].path.ends_with(crate::db::IDENTITY_MIGRATION));
+        assert!(
+            files[1]
+                .path
+                .ends_with(crate::db::TENANCY_DIRECTORY_MIGRATION)
+        );
+        assert!(files[0].content.contains(
+            "FUNCTION platform.resolve_session(\n    p_issuer text,\n    p_subject text,"
+        ));
+        assert!(
+            files[1]
+                .content
+                .contains("CHECK (role IN ('owner', 'manager', 'member', 'employee'))")
+        );
+        // The default provider emits 0017 only.
+        let basejump = crate::db::identity_migrations(
+            &tera(),
+            &crate::ProjectConfig::default(),
+            std::path::Path::new("out"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(basejump.len(), 1);
+        assert_eq!(basejump[0].content, files[0].content);
+
+        let bless = std::env::var_os("IDENTITY_BLESS").is_some();
+        for (file, name) in [
+            (&files[0], "identity.sql"),
+            (&files[1], "tenancy_directory.sql"),
+        ] {
+            let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../codegraph-ops/tests/fixtures")
+                .join(name);
+            if bless {
+                std::fs::write(&fixture, &file.content).unwrap();
+            }
+            assert_eq!(
+                std::fs::read_to_string(&fixture).unwrap_or_default(),
+                file.content,
+                "the authz_contract fixture {name} drifted from its template \
+                 (re-bless with IDENTITY_BLESS=1)"
+            );
+        }
     }
 
     /// Issue #993: the API-key admin migration (list / revoke / mint with

@@ -52,6 +52,7 @@ async fn run_routing_generators(
         event_envelope: codegraph::generate::events::EnvelopeVariant::Native,
         events_transport: codegraph::generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
+        identity_tenancy: codegraph::profile::IdentityTenancy::default(),
         event_idempotency: false,
         auth_api_routes: true,
         db_pipelining: true,

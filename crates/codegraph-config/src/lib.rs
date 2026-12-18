@@ -17,6 +17,7 @@ pub use config::{
     parse_ui_domains_config_str, parse_ui_overrides_config, parse_ui_overrides_config_str,
 };
 pub use config::{DEFAULT_COMPATIBILITY_DATE, WORKER_SECRETS, WorkersConfig, WorkersEnvironment};
+pub use config::{DEFAULT_JWKS_TTL_SECS, IdentityConfig, SUPPORTED_ALGORITHMS};
 pub use error::DomainConfigError;
 pub use ifml_components::{
     IfmlComponentMapping, IfmlComponentMappings, SemanticRole, built_in_pack, built_in_pack_names,
