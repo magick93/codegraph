@@ -537,13 +537,40 @@ impl ProjectConfig {
     /// True when the generated monolith carries the identity + API-key admin
     /// routes (issue #993): the `auth_api_routes` flag, on a Postgres
     /// monolith whose auth stack is the generated middleware (atproto apps
-    /// authenticate through cosmos-extensions, and the workers gateway is a
-    /// recorded follow-up).
+    /// authenticate through cosmos-extensions). The workers twin is
+    /// [`Self::workers_gateway_auth_routes_enabled`].
     pub fn auth_api_routes_enabled(&self) -> bool {
         self.codegen.auth_api_routes
             && !self.is_workers_topology()
             && !self.integration.has_atproto
             && self.database.database_target == DatabaseTarget::Postgres
+    }
+
+    /// True when the workers gateway serves the identity + API-key admin
+    /// routes itself (issue #1094): the same flag, under the workers
+    /// topology (cornucopia, the provider it mandates). The paths name no
+    /// domain, so no domain worker could serve them.
+    pub fn workers_gateway_auth_routes_enabled(&self) -> bool {
+        self.codegen.auth_api_routes
+            && self.is_workers_topology()
+            && self.is_cornucopia()
+            && !self.integration.has_atproto
+            && self.database.database_target == DatabaseTarget::Postgres
+    }
+
+    /// True when the generated app serves `/auth/*` and `/api-keys` on
+    /// either topology: what the hurl contract tests.
+    pub fn auth_api_routes_served(&self) -> bool {
+        self.auth_api_routes_enabled() || self.workers_gateway_auth_routes_enabled()
+    }
+
+    /// True when the workers gateway carries its DB-backed platform surface
+    /// (the `PLATFORM_DB` binding, the cornucopia client, the shared auth
+    /// middleware): for the integration catalog (issue #521) or the auth
+    /// routes (issue #1094).
+    pub fn gateway_hosts_platform(&self) -> bool {
+        self.is_cornucopia()
+            && (self.integration.has_extension_points || self.workers_gateway_auth_routes_enabled())
     }
 
     /// True when the generated app is split into per-domain Cloudflare Workers.

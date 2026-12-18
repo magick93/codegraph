@@ -1,7 +1,9 @@
-//! Compile gate for the gateway-hosted integration catalog surface
-//! (issue #521): the generated gateway worker crate must type-check with
-//! the catalog modules, the lean platform AppState, the shared worker auth
-//! middleware, and the cornucopia client plumbing all in its Cargo graph.
+//! Compile gate for the gateway-hosted platform surface: the integration
+//! catalog (issue #521) and the identity + API-key routes (issue #1094).
+//! The generated gateway worker crate must type-check with those modules,
+//! the lean platform AppState, the shared worker auth middleware, and the
+//! cornucopia client plumbing all in its Cargo graph — with and without
+//! extension points.
 //!
 //! The generated `cornucopia-queries` crate is replaced by a check stub:
 //! its real build.rs runs cornucopia codegen against a live migrated
@@ -34,6 +36,20 @@ use test_framework::cornucopia_queries_stub::{
 #[tokio::test]
 #[ignore = "compiles a generated workers workspace: downloads crates.io deps, ~1-2 min"]
 async fn workers_gateway_catalog_surface_compiles() {
+    // With extension points the gateway carries the catalog AND (the
+    // default) the identity + API-key routes (issue #1094).
+    check_gateway(true).await;
+}
+
+/// Issue #1094: without extension points the gateway carries only the
+/// identity + API-key routes and the platform plumbing they ride on.
+#[tokio::test]
+#[ignore = "compiles a generated workers workspace: downloads crates.io deps, ~1-2 min"]
+async fn workers_gateway_auth_surface_compiles() {
+    check_gateway(false).await;
+}
+
+async fn check_gateway(with_extension_points: bool) {
     // ── Fixture: workers topology + extension points, cornucopia provider ──
     let pay_run = codegraph_core::types::SchemaNode {
         namespace: None,
@@ -149,7 +165,7 @@ directions = ["push"]
             deployment_topology: codegraph::profile::DeploymentTopology::Workers,
         },
         integration: codegraph::generate::IntegrationFlags {
-            has_extension_points: true,
+            has_extension_points: with_extension_points,
             ..Default::default()
         },
         paths: codegraph::generate::PathsConfig {
@@ -240,7 +256,7 @@ directions = ["push"]
             schema_base_dir: Path::new(""),
             domain_types_base: Some(domain_types_tmp.path()),
             hooks_base: Some(hooks_tmp.path()),
-            ext_points: Some(&ext),
+            ext_points: with_extension_points.then_some(&ext),
             integration_manifests: None,
             seed_config: None,
             build_plan: Some(&plan),
@@ -260,16 +276,31 @@ directions = ["push"]
         report.summary()
     );
 
-    // The gateway must have the full catalog surface on disk.
-    for required in [
-        "workers/gateway/src/integration_catalog.rs",
-        "workers/gateway/src/integration_router.rs",
-        "workers/gateway/src/integration_config.rs",
+    // The gateway must have the full platform surface on disk.
+    let mut required = vec![
         "workers/gateway/src/app_state.rs",
         "workers/gateway/src/db_client.rs",
         "workers/gateway/src/middleware.rs",
         "workers/gateway/src/error.rs",
-    ] {
+        "workers/gateway/src/auth_routes.rs",
+        "workers/gateway/src/openapi.rs",
+    ];
+    let catalog = [
+        "workers/gateway/src/integration_catalog.rs",
+        "workers/gateway/src/integration_router.rs",
+        "workers/gateway/src/integration_config.rs",
+    ];
+    if with_extension_points {
+        required.extend(catalog);
+    } else {
+        for absent in catalog {
+            assert!(
+                !output_dir.path().join(absent).exists(),
+                "unexpected {absent}"
+            );
+        }
+    }
+    for required in required {
         let path = output_dir.path().join(required);
         assert!(path.exists(), "missing generated file: {required}");
     }
@@ -305,4 +336,10 @@ directions = ["push"]
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    // Generated code compiles warning-free (the compile-pin policy).
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains(&format!("warning: `{gateway_crate}`")),
+        "the generated gateway compiles with warnings:\n{stderr}"
+    );
 }

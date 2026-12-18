@@ -12,16 +12,16 @@ command = "worker-build --release --no-default-features --features cloudflare-wo
 
 # Secrets are never vars: set them per environment with
 # `wrangler secret put <NAME> [--env <env>]`, or in a local .dev.vars file.
-{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}
-# Auth for the integration catalog surface (issue #521) — monolith parity
+{% if gateway_platform %}
+# Auth for the gateway's platform surface (issues #521, #1094) — monolith parity
 # naming; the shared worker auth middleware reads these. SUPABASE_JWT_SECRET
 # is the primary HS256 signing secret (JWT_SECRET is a fallback);
 # SUPABASE_URL (or PUBLIC_SUPABASE_URL) is required only for ES256 JWT
 # verification via the Supabase JWKS endpoint. DATABASE_URL is the
 # no-Hyperdrive fallback.
 
-# Platform database for the integration catalog/installations surface: the
-# gateway serves /api/v1/{version}/integrations/* directly (issue #521).
+# Platform database for the routes the gateway serves directly: the
+# integration catalog (issue #521) and /auth/*, /api-keys (issue #1094).
 # Local dev: point hyperdrive at your local Postgres.
 # localConnectionString = "postgres://user:pass@localhost:5432/postgres"
 [[hyperdrive]]

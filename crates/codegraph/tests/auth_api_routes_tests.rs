@@ -82,6 +82,55 @@ async fn generate(opt_out: bool) -> (tempfile::TempDir, PathBuf) {
     (root, output)
 }
 
+/// Generate the fixture under the `workers-cornucopia` profile (issue
+/// #1094), with the hurl contract added to its plan and its
+/// `domain_types_base` pointed inside the temp root.
+async fn generate_workers() -> (tempfile::TempDir, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("domains.toml"), DOMAINS_TOML).unwrap();
+    fs::create_dir_all(root.path().join("model")).unwrap();
+    let mox = root.path().join("model/inventory.mox");
+    fs::write(&mox, MOX).unwrap();
+    let profiles = fs::read_to_string("../../profiles.toml").unwrap();
+    let base = "domain_types_base = \"crates/hr-domain-types\"";
+    assert!(profiles.contains(base));
+    let domain_types = root.path().join("domain-types");
+    let profiles = profiles
+        .replacen(
+            base,
+            &format!("domain_types_base = {:?}", domain_types.to_string_lossy()),
+            1,
+        )
+        .replacen(
+            "    \"report_views\", \"openapi\",\n]\noutput = \"review/generated-candidate/\"",
+            "    \"report_views\", \"openapi\", \"hurl_contract\",\n]\noutput = \"review/generated-candidate/\"",
+            1,
+        );
+    assert!(profiles.contains("\"hurl_contract\",\n]\noutput"));
+    let profiles_path = root.path().join("profiles.toml");
+    fs::write(&profiles_path, profiles).unwrap();
+    let config = root.path().join("domains.toml");
+    let output = root.path().join("generated");
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &config,
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&mox),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: "workers-cornucopia",
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("pipeline run must succeed");
+    (root, output)
+}
+
 fn read(output: &Path, rel: &str) -> String {
     fs::read_to_string(output.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))
 }
@@ -334,4 +383,50 @@ async fn emitted_auth_routes_compile_in_isolation() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// Issue #1094: `/auth/*` and `/api-keys` name no domain, so under the
+/// workers topology the GATEWAY serves them (before, the gateway forwarded
+/// `/api/v1/auth/memberships` to a non-existent `AUTH` binding: 404). The
+/// gateway carries the routes, their OpenAPI document and the platform
+/// binding, the `0011` key-admin functions ship, and the hurl contract the
+/// monolith runs (`05_api_keys.hurl`) runs through the gateway too.
+#[tokio::test]
+async fn workers_gateway_serves_the_auth_routes() {
+    let (_root, output) = generate_workers().await;
+
+    let routes = read(&output, "workers/gateway/src/auth_routes.rs");
+    for needle in [
+        r#""/api/v1/auth/whoami""#,
+        r#""/api/v1/auth/memberships""#,
+        r#""/api/v1/api-keys""#,
+        r#""/api/v1/api-keys/{id}""#,
+        "SELECT public.list_user_memberships() AS row",
+        r#"const ADMIN_ROLES: &[&str] = &["owner"];"#,
+    ] {
+        assert!(
+            routes.contains(needle),
+            "auth_routes.rs lacks {needle}:\n{routes}"
+        );
+    }
+    let worker = read(&output, "workers/gateway/src/worker.rs");
+    assert!(worker.contains("crate::auth_routes::auth_routes()"));
+    assert!(worker.contains("crate::openapi::openapi_json"));
+    let wrangler = read(&output, "workers/gateway/wrangler.toml");
+    assert!(wrangler.contains("binding = \"PLATFORM_DB\""), "{wrangler}");
+
+    let migration = read(&output, "migrations/0011_api_keys_admin.sql");
+    assert!(migration.contains("FUNCTION public.mint_api_key("));
+    assert!(output.join("migrations/0016_active_org.sql").exists());
+
+    let hurl = read(&output, "hurl/05_api_keys.hurl");
+    for needle in [
+        "/api/v1/auth/memberships",
+        "/api/v1/auth/whoami",
+        "/api/v1/api-keys",
+    ] {
+        assert!(hurl.contains(needle), "05_api_keys.hurl lacks {needle}");
+    }
+    // The monolith route module is never emitted under workers.
+    assert!(!output.join("src/api/auth_routes.rs").exists());
 }

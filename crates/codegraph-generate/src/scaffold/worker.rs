@@ -367,6 +367,12 @@ pub struct WorkerScaffoldContext {
     pub head_sampling_rate: f64,
     /// The gateway's rendered `[env.*]` deploy sections (crewbase#111).
     pub gateway_env_sections: String,
+    /// The gateway carries its DB-backed platform surface: the
+    /// `PLATFORM_DB` binding, the cornucopia client, the shared auth
+    /// middleware and a lean AppState (`ProjectConfig::gateway_hosts_platform`).
+    pub gateway_platform: bool,
+    /// The gateway serves `/auth/*` and `/api-keys` itself (issue #1094).
+    pub gateway_auth_routes: bool,
 }
 
 /// One Cloudflare-Queues-bound event channel as a worker sees it (issue
@@ -670,6 +676,19 @@ fn auth_migrations(
             project,
         )?,
     });
+    // Issue #1094: the API-key admin functions the gateway's `/api-keys`
+    // and `whoami` call (the monolith scaffold emits the same file).
+    if project.workers_gateway_auth_routes_enabled() {
+        files.push(GeneratedFile {
+            path: crate::db::migrations_root(output_dir).join("0011_api_keys_admin.sql"),
+            content: render_template_with_project(
+                tera,
+                "db/api_key_admin_migration.tera",
+                &grant_ctx,
+                project,
+            )?,
+        });
+    }
     // Issue #857: the key-kind stamp + delegated-principal resolution
     // ships as its OWN migration (0002 is an applied file), only for the
     // modes that need it — every other mode is byte-identical.
@@ -683,6 +702,105 @@ fn auth_migrations(
         files.push(GeneratedFile {
             path: crate::db::migrations_root(output_dir).join("0012_api_key_kinds.sql"),
             content: kinds,
+        });
+    }
+    Ok(files)
+}
+
+/// The gateway's DB-backed platform surface (issues #521, #1094): the lean
+/// AppState, the cornucopia client, the error plane, the auth middleware,
+/// and — with the auth routes — `auth_routes.rs` + `openapi.rs`.
+fn gateway_platform_files(
+    tera: &tera::Tera,
+    config: &DomainConfig,
+    project: &ProjectConfig,
+    ctx: &WorkerScaffoldContext,
+    gateway_dir: &std::path::Path,
+    gateway_observability: bool,
+) -> Result<Vec<GeneratedFile>> {
+    let mut files = Vec::new();
+    let gateway_shared_ctx = serde_json::json!({
+        "gateway_name": &ctx.gateway_name,
+        "worker_name": &ctx.gateway_name,
+        "name": "gateway",
+        "observability": gateway_observability,
+        // The gateway carries no tokio-postgres/deadpool/sea-orm
+        // dependencies, so the app error plane skips the SQLSTATE
+        // classifier there (issue #828). The catalog handlers only
+        // use `AppError`.
+        "is_gateway": true,
+        "gateway_auth_routes": ctx.gateway_auth_routes,
+    });
+    let mut gateway_project = project.clone();
+    gateway_project.identity.hooks_api_crate = String::new();
+
+    let gateway_app_state = render_template_with_project(
+        tera,
+        "scaffold/gateway_app_state.tera",
+        &gateway_shared_ctx,
+        &gateway_project,
+    )?;
+    files.push(GeneratedFile {
+        path: gateway_dir.join("src").join("app_state.rs"),
+        content: gateway_app_state,
+    });
+
+    let gateway_db_client = render_template_with_project(
+        tera,
+        "scaffold/db_client.tera",
+        &gateway_shared_ctx,
+        &gateway_project,
+    )?;
+    files.push(GeneratedFile {
+        path: gateway_dir.join("src").join("db_client.rs"),
+        content: gateway_db_client,
+    });
+
+    let gateway_error = render_template_with_project(
+        tera,
+        "scaffold/error.tera",
+        &gateway_shared_ctx,
+        &gateway_project,
+    )?;
+    files.push(GeneratedFile {
+        path: gateway_dir.join("src").join("error.rs"),
+        content: gateway_error,
+    });
+
+    let gateway_middleware = render_template_with_project(
+        tera,
+        "scaffold/worker_middleware.tera",
+        &gateway_shared_ctx,
+        &gateway_project,
+    )?;
+    files.push(GeneratedFile {
+        path: gateway_dir.join("src").join("middleware.rs"),
+        content: gateway_middleware,
+    });
+
+    // Issue #1094: `/auth/*` and `/api-keys` name no domain, so the
+    // gateway answers them, with its own OpenAPI document.
+    if ctx.gateway_auth_routes {
+        let admin_roles = crate::authz::admin_roles(config.rbac.as_ref());
+        let routes = render_template_with_project(
+            tera,
+            "scaffold/gateway_auth_routes.tera",
+            &serde_json::json!({ "admin_roles": admin_roles }),
+            &gateway_project,
+        )?;
+        files.push(GeneratedFile {
+            path: gateway_dir.join("src").join("auth_routes.rs"),
+            content: routes,
+        });
+        let openapi = render_template_with_project(
+            tera,
+            "scaffold/gateway_openapi.tera",
+            &gateway_shared_ctx,
+            &gateway_project,
+        )?;
+        files.push(GeneratedFile {
+            path: gateway_dir.join("src").join("openapi.rs"),
+            content: openapi,
         });
     }
     Ok(files)
@@ -848,7 +966,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             &domains,
             &super::worker_env::GatewayEnvFacts {
                 gateway_name: &gateway_name,
-                platform_db: project.integration.has_extension_points && project.is_cornucopia(),
+                platform_db: project.gateway_hosts_platform(),
                 cases_worker: cases_worker.as_deref(),
             },
         );
@@ -868,6 +986,8 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             gateway_observability_destinations,
             cases_worker,
             webhook_host_binding,
+            gateway_platform: project.gateway_hosts_platform(),
+            gateway_auth_routes: project.workers_gateway_auth_routes_enabled(),
         };
 
         let workers_dir = self.output_dir.join("workers");
@@ -926,74 +1046,25 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             content: gateway_wrangler,
         });
 
-        // ── Gateway platform surface (issue #521) ─────────────────────────
-        // With extension points (and the cornucopia provider workers
-        // topology mandates) the gateway hosts the integration
-        // catalog/installations API directly: it gains the cornucopia client
-        // plumbing, the shared worker auth middleware, and a lean AppState.
-        // The catalog handler/router/config FILES themselves are emitted by
-        // the integration generators' gateway branch; this block is the
-        // shared compile closure they ride on. The gateway crate never
-        // depends on the hooks-api crate, so the shared templates render
-        // with the hooks re-export stripped.
-        if project.integration.has_extension_points && project.is_cornucopia() {
-            let gateway_shared_ctx = serde_json::json!({
-                "gateway_name": &ctx.gateway_name,
-                "worker_name": &ctx.gateway_name,
-                "name": "gateway",
-                "observability": gateway_observability,
-                // The gateway carries no tokio-postgres/deadpool/sea-orm
-                // dependencies, so the app error plane skips the SQLSTATE
-                // classifier there (issue #828). The catalog handlers only
-                // use `AppError`.
-                "is_gateway": true,
-            });
-            let mut gateway_project = project.clone();
-            gateway_project.identity.hooks_api_crate = String::new();
-
-            let gateway_app_state = render_template_with_project(
+        // ── Gateway platform surface (issues #521, #1094) ─────────────────
+        // The gateway hosts the integration catalog/installations API (with
+        // extension points) and the identity + API-key routes (#1094)
+        // directly: it gains the cornucopia client plumbing, the shared
+        // worker auth middleware, and a lean AppState. The catalog
+        // handler/router/config FILES themselves are emitted by the
+        // integration generators' gateway branch; this block is the shared
+        // compile closure they ride on. The gateway crate never depends on
+        // the hooks-api crate, so the shared templates render with the hooks
+        // re-export stripped.
+        if ctx.gateway_platform {
+            files.extend(gateway_platform_files(
                 tera,
-                "scaffold/gateway_app_state.tera",
-                &gateway_shared_ctx,
-                &gateway_project,
-            )?;
-            files.push(GeneratedFile {
-                path: gateway_dir.join("src").join("app_state.rs"),
-                content: gateway_app_state,
-            });
-
-            let gateway_db_client = render_template_with_project(
-                tera,
-                "scaffold/db_client.tera",
-                &gateway_shared_ctx,
-                &gateway_project,
-            )?;
-            files.push(GeneratedFile {
-                path: gateway_dir.join("src").join("db_client.rs"),
-                content: gateway_db_client,
-            });
-
-            let gateway_error = render_template_with_project(
-                tera,
-                "scaffold/error.tera",
-                &gateway_shared_ctx,
-                &gateway_project,
-            )?;
-            files.push(GeneratedFile {
-                path: gateway_dir.join("src").join("error.rs"),
-                content: gateway_error,
-            });
-
-            let gateway_middleware = render_template_with_project(
-                tera,
-                "scaffold/worker_middleware.tera",
-                &gateway_shared_ctx,
-                &gateway_project,
-            )?;
-            files.push(GeneratedFile {
-                path: gateway_dir.join("src").join("middleware.rs"),
-                content: gateway_middleware,
-            });
+                config,
+                project,
+                &ctx,
+                &gateway_dir,
+                gateway_observability,
+            )?);
         }
 
         // ── Per-domain worker crates ─────────────────────────────────────
@@ -2283,6 +2354,8 @@ webhooks = true
                 gateway_observability_destinations: Vec::new(),
                 cases_worker: None,
                 webhook_host_binding: binding,
+                gateway_platform: false,
+                gateway_auth_routes: false,
             };
             render_template_with_project(&tera, template, &ctx, &project).unwrap()
         };
@@ -2333,6 +2406,8 @@ webhooks = true
                 gateway_observability_destinations: Vec::new(),
                 cases_worker: cases_worker.clone(),
                 webhook_host_binding: None,
+                gateway_platform: false,
+                gateway_auth_routes: false,
             };
             let wrangler = render_template_with_project(
                 &tera,
@@ -2396,6 +2471,8 @@ webhooks = true
             gateway_observability_destinations: Vec::new(),
             cases_worker: None,
             webhook_host_binding: None,
+            gateway_platform: false,
+            gateway_auth_routes: false,
         };
 
         let rendered =
@@ -2870,6 +2947,8 @@ entities = ["TimeEntryType"]
             gateway_observability_destinations: Vec::new(),
             cases_worker: None,
             webhook_host_binding: None,
+            gateway_platform: false,
+            gateway_auth_routes: false,
         };
         let rendered =
             render_template_with_project(&tera, "scaffold/gateway_wrangler.tera", &ctx, &project)

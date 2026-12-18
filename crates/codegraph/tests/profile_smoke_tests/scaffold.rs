@@ -1222,7 +1222,7 @@ directions = ["push"]
     assert!(
         worker
             .content
-            .contains("integration_state.clone(), crate::middleware::auth_middleware"),
+            .contains("platform_state.clone(), crate::middleware::auth_middleware"),
         "gateway catalog routes must sit behind the auth middleware:\n{}",
         worker.content
     );
@@ -1271,12 +1271,11 @@ directions = ["push"]
     );
 }
 
-/// Flag-off byte-identity (issue #521): without `--extension-points` the
-/// workers gateway stays EXACTLY the thin proxy it was — no catalog files,
-/// no platform modules, no DB/auth deps, no hyperdrive binding. Same
-/// fixture as the mount test (cornucopia + workers topology), flag off.
-#[tokio::test]
-async fn workers_topology_without_extension_points_keeps_gateway_clean() {
+/// Generate the cornucopia + workers fixture without extension points,
+/// with the identity + API-key routes (issue #1094) on or off.
+async fn workers_scaffold_without_extension_points(
+    auth_api_routes: bool,
+) -> codegraph::generate::report::GenerationReport {
     let (mock, config, tera, output_dir) = workers_scaffold_test_setup();
     let domain_types_tmp = tempfile::TempDir::new().unwrap();
     let hooks_tmp = tempfile::TempDir::new().unwrap();
@@ -1288,6 +1287,10 @@ async fn workers_topology_without_extension_points_keeps_gateway_clean() {
         },
         deployment: codegraph::generate::DeploymentConfig {
             deployment_topology: codegraph::profile::DeploymentTopology::Workers,
+        },
+        codegen: codegraph::generate::CodegenConfig {
+            auth_api_routes,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -1339,7 +1342,7 @@ async fn workers_topology_without_extension_points_keeps_gateway_clean() {
         events_transport: codegraph::generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph::profile::ApiKeyAuthz::default(),
         event_idempotency: false,
-        auth_api_routes: true,
+        auth_api_routes,
         db_pipelining: true,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
@@ -1382,6 +1385,19 @@ async fn workers_topology_without_extension_points_keeps_gateway_clean() {
         })
         .await
         .unwrap();
+    // The output dir is dropped here: the report carries every file.
+    drop(output_dir);
+    report
+}
+
+/// Flag-off byte-identity (issue #521): without `--extension-points` (and
+/// with the identity + API-key routes, issue #1094, switched off) the
+/// workers gateway stays EXACTLY the thin proxy it was — no catalog files,
+/// no platform modules, no DB/auth deps, no hyperdrive binding. Same
+/// fixture as the mount test (cornucopia + workers topology), flag off.
+#[tokio::test]
+async fn workers_topology_without_extension_points_keeps_gateway_clean() {
+    let report = workers_scaffold_without_extension_points(false).await;
 
     // No integration file lands anywhere in the tree — not at the root (the
     // pre-#521 dead output), not in the gateway crate.
@@ -1453,6 +1469,130 @@ async fn workers_topology_without_extension_points_keeps_gateway_clean() {
     assert!(
         !wrangler.content.contains("PLATFORM_DB") && !wrangler.content.contains("hyperdrive"),
         "flag-off gateway wrangler must stay proxy-only:\n{}",
+        wrangler.content
+    );
+}
+
+/// Issue #1094: `/auth/whoami`, `/auth/memberships` and `/api-keys` name no
+/// domain, so under the workers topology the GATEWAY answers them (they
+/// used to forward to a non-existent `AUTH` binding and 404). Without
+/// extension points the gateway gains exactly the platform surface those
+/// routes need — the auth module, its OpenAPI document, the shared auth
+/// middleware, the cornucopia client and the `PLATFORM_DB` binding — and no
+/// integration catalog. The `0011` key-admin functions ship with it.
+#[tokio::test]
+async fn workers_gateway_serves_the_auth_routes() {
+    let report = workers_scaffold_without_extension_points(true).await;
+    let find = |needle: &str| {
+        report
+            .files
+            .iter()
+            .find(|f| f.path.to_string_lossy().ends_with(needle))
+            .unwrap_or_else(|| panic!("missing generated file: {needle}"))
+    };
+    let has = |needle: &str| {
+        report
+            .files
+            .iter()
+            .any(|f| f.path.to_string_lossy().ends_with(needle))
+    };
+
+    for required in [
+        "workers/gateway/src/app_state.rs",
+        "workers/gateway/src/db_client.rs",
+        "workers/gateway/src/middleware.rs",
+        "workers/gateway/src/error.rs",
+        "migrations/0011_api_keys_admin.sql",
+        "migrations/0016_active_org.sql",
+    ] {
+        assert!(has(required), "missing {required}");
+    }
+    assert!(
+        !report
+            .files
+            .iter()
+            .any(|f| f.path.to_string_lossy().contains("integration_")),
+        "no integration catalog without extension points"
+    );
+
+    let routes = find("workers/gateway/src/auth_routes.rs");
+    for needle in [
+        "\"/api/v1/auth/whoami\"",
+        "\"/api/v1/auth/memberships\"",
+        "\"/api/v1/api-keys\"",
+        "\"/api/v1/api-keys/{id}\"",
+        "SELECT public.list_user_memberships() AS row",
+        "set_config('app.user_id', $3, true)",
+        "set_config('role', 'app_user', true)",
+        "public.mint_api_key($1, $2::text::jsonb, $3::text::timestamptz)",
+        "public.revoke_api_key($1)",
+        // Typed protocol only (issue #964).
+        "query_typed_opt",
+    ] {
+        assert!(
+            routes.content.contains(needle),
+            "auth_routes.rs lacks {needle}"
+        );
+    }
+    assert!(
+        !routes.content.contains(".query(") && !routes.content.contains(".execute("),
+        "the gateway's hand-written SQL must stay on the typed protocol"
+    );
+
+    let openapi = find("workers/gateway/src/openapi.rs");
+    assert!(openapi.content.contains("crate::auth_routes::memberships"));
+    assert!(openapi.content.contains("crate::auth_routes::whoami"));
+
+    let lib = find("workers/gateway/src/lib.rs");
+    for module in [
+        "pub mod auth_routes;",
+        "pub mod openapi;",
+        "pub mod middleware;",
+    ] {
+        assert!(
+            lib.content.contains(module),
+            "lib.rs lacks {module}:\n{}",
+            lib.content
+        );
+    }
+    assert!(!lib.content.contains("integration_"), "{}", lib.content);
+
+    for (file, mount) in [
+        (
+            "workers/gateway/src/worker.rs",
+            "crate::auth_routes::auth_routes()",
+        ),
+        (
+            "workers/gateway/src/main.rs",
+            "::auth_routes::auth_routes()",
+        ),
+    ] {
+        let content = &find(file).content;
+        assert!(
+            content.contains(mount),
+            "{file} does not mount the auth routes"
+        );
+        assert!(
+            content.contains("\"/api-docs/openapi.json\""),
+            "{file} does not serve the gateway OpenAPI document"
+        );
+        assert!(
+            !content.contains("integration_router"),
+            "{file} must not mount the catalog"
+        );
+    }
+
+    let cargo = find("workers/gateway/Cargo.toml");
+    assert!(
+        cargo.content.contains("cornucopia-queries"),
+        "{}",
+        cargo.content
+    );
+    assert!(cargo.content.contains("jsonwebtoken"), "{}", cargo.content);
+    let wrangler = find("workers/gateway/wrangler.toml");
+    assert!(
+        wrangler.content.contains("binding = \"PLATFORM_DB\""),
+        "{}",
         wrangler.content
     );
 }
