@@ -401,8 +401,8 @@ generated UIs send it in the same slice.
   names a missing method. The route plane gets the flag through
   `BodyRenderContext.statement_functions` and builds the tree with
   `served_writes_with`.
-- **Kept expanded.** Publishing ops (`update_with_events`, #820): the
-  publish must ride the write's transaction. Deletes were already one
+- **Publishing ops** (#820) were kept expanded here and landed later (see
+  "Publishing ops write through the function"). Deletes were already one
   statement (`delete_in`, slice 3).
 - **Measured** (`DocumentService.rename` / `.discard` on the versioned
   `DocumentType`): action save 9 → 4 statements on both function legs (key
@@ -551,3 +551,34 @@ read model.
   pin's versioned `pay_slip` table reads `lock_version = 2` after a
   transition. Teeth: dropping the bump fails the node-free pin and the live
   assertion (1 vs 2).
+
+## Publishing ops write through the function (landed)
+
+- **Command.** `update_with_events_returning[_in]` (emitted when the update
+  is served and the entity has producer plans,
+  `templates/ddd/command_update_events_returning.tera`): the lifecycle
+  guard, the producer's pre-read (only for `previousState`), ONE
+  `update_aggregate` call, then the publishes from the row it returned, then
+  the after-commit log and notify. `None` (no row updated) publishes
+  nothing; a stale `If-Match` is 412 as on the PUT.
+- **Same transaction.** The write must commit with its publishes, so it
+  never uses `fn_write_conn`'s fresh source. Cornucopia calls the new
+  `Tx::fn_tx_conn` (begins the unit, returns its client); SeaORM begins with
+  `unit.conn()` and `fn_conn()` is then the transaction.
+- **Payloads.** `render_publish_block_bound` is the publish block with the
+  post-write `find_by_id` replaced by `let after = &updated;`.
+- **Handlers.** The update arm and the single-write statement body call it
+  with the outgoing events and the traceparent; neither re-reads.
+- **Extras.** Hooks or case triggers beside the publish: the expanded
+  update, then a read-back through the GET function.
+- **Gates.** `events_producer_live_gate` now runs twice, flag off then on,
+  over one app directory (typed envelope, rollback of the write and the
+  first message when the second publish fails, replay). Teeth: running the
+  function on the pool instead of the unit fails the rollback leg. The
+  worker compile leg with statement functions publishes from `annotate`
+  (native + wasm32); a type mutation in the cornucopia branch fails it.
+- **Gate fixes found on a plain Postgres.** The pgmq stand-in's `msg_id`
+  is an identity column, as in pgmq 1.5.1 (a `BIGSERIAL` needed a sequence
+  grant the band never gives). The live gate counts only producer
+  envelopes (`message ? 'event'`): the CRUD trigger also enqueues on the
+  domain's queue.

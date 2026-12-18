@@ -1876,7 +1876,10 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     capabilities: vec!["ApprovePayRun".to_string()],
                     is_protected: false,
                     condition: None,
-                    emits: Vec::new(),
+                    // Issue #1091: with `events_producer` on (the statement
+                    // functions leg) the save publishes `PayRunAnnotated`
+                    // through `update_with_events_returning`. Inert otherwise.
+                    emits: vec!["PayRunAnnotated".to_string()],
                     invokes: vec!["NoteForName".to_string()],
                     decision_refs: vec![codegraph_core::types::DddDecisionRef {
                         service: "NoteForName".to_string(),
@@ -3663,8 +3666,44 @@ async fn generated_worker_with_statement_functions_checks() {
     let repo = repo_root();
     let mut project = worker_project_config(&repo);
     project.codegen.db_statement_functions = true;
+    project.codegen.events_producer = true;
     let mut plan = worker_build_plan();
     plan.db_statement_functions = true;
+    plan.events_producer = true;
+    // The publishing op (`annotate` emits `PayRunAnnotated`): its write runs
+    // the statement function on the unit's transaction and publishes after
+    // it (issue #1091). The channel is named like the domain, so it shares
+    // the domain's pgmq queue.
+    {
+        use codegraph_core::traits::GraphIngestor;
+        use codegraph_core::types::{EvtChannelNode, EvtEventField, EvtEventNode, EvtModelGraph};
+        mock.ingest_evt_model(&EvtModelGraph {
+            source_path: "compensation.evt".to_string(),
+            events: vec![EvtEventNode {
+                source_path: "compensation.evt".to_string(),
+                name: "PayRunAnnotated".to_string(),
+                version: Some("1.0.0".to_string()),
+                fields: vec![EvtEventField {
+                    name: "name".to_string(),
+                    type_json: serde_json::json!({"type": "primitive", "value": "string"}),
+                    resolved_title: None,
+                    datatype: None,
+                }],
+                cloud_events: None,
+                ordinal: 0,
+            }],
+            channels: vec![EvtChannelNode {
+                source_path: "compensation.evt".to_string(),
+                name: DOMAIN.to_string(),
+                publishes: vec!["PayRunAnnotated".to_string()],
+                scope: None,
+                ordinal: 0,
+            }],
+            subscriptions: Vec::new(),
+        })
+        .await
+        .unwrap();
+    }
 
     let report =
         codegraph::generate::run_generators_with_opts(codegraph::generate::GeneratorOpts {
@@ -3796,6 +3835,21 @@ async fn generated_worker_with_statement_functions_checks() {
     assert!(
         !codegraph_files_containing(&worker_src, ".gather_grade_in(&unit,").is_empty(),
         "the `grade` handler loads its record through the gather"
+    );
+    // The publishing op (issue #1091): the command writes through the
+    // statement function on the unit's own transaction, then publishes.
+    let publishing =
+        codegraph_files_containing(&worker_src, "pub async fn update_with_events_returning_in(");
+    assert!(!publishing.is_empty(), "the publishing command method");
+    assert!(
+        !codegraph_files_containing(&worker_src, "unit.fn_tx_conn().await").is_empty(),
+        "the publishing write joins the unit's transaction"
+    );
+    assert!(uow.contains("pub async fn fn_tx_conn("), "{uow}");
+    assert!(
+        !codegraph_files_containing(&worker_src, ".update_with_events_returning_in(&unit,")
+            .is_empty(),
+        "the `annotate` handler writes through update_with_events_returning"
     );
     // The one-statement update (issue #1091 Phase 2), when the root's shape
     // is served, writes through the unit's write connection.

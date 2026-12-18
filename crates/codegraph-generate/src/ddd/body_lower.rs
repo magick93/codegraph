@@ -1774,9 +1774,22 @@ impl<'a> Lowerer<'a> {
     /// patch decode, then the call as the block's final expression (no
     /// trailing newline). `None` keeps [`Self::flush`] + [`Self::reload_expr`].
     fn returning_write(&mut self, pad: &str) -> Option<String> {
-        if !self.scope.returning.update || self.publish_slot {
+        if !self.scope.returning.update {
             return None;
         }
+        // A publishing rendering calls the command's
+        // `update_with_events_returning`: the same one call, with the
+        // publishes on the unit's transaction (issue #1091).
+        let (method, publish_args) = if self.publish_slot {
+            (
+                "update_with_events_returning",
+                format!(
+                    "{pad}    {PUBLISH_OUTGOING_SLOT},\n{pad}    extract_traceparent(&headers),\n"
+                ),
+            )
+        } else {
+            ("update_returning", String::new())
+        };
         self.write_sites += 1;
         let domain_error = format!(
             "{}Error",
@@ -1794,7 +1807,7 @@ impl<'a> Lowerer<'a> {
              {pad}        AppError::bad_request(format!(\"invalid {entity} update body: {{error}}\"))\n\
              {pad}            .with_correlation_id(correlation_id)\n\
              {pad}    }})?;\n\
-             {pad}state.{domain}_{module}_commands.update_returning(\n\
+             {pad}state.{domain}_{module}_commands.{method}(\n\
              {pad}    {id},\n\
              {pad}    cmd,\n\
              {expected}\
@@ -1804,7 +1817,7 @@ impl<'a> Lowerer<'a> {
              {pad}    api_key_info.organization_id,\n\
              {pad}    api_key_info.user_id,\n\
              {pad}    api_key_info.role.clone(),\n\
-             {pad}).await.map_err(|error: {domain_error}| {{\n\
+             {publish_args}{pad}).await.map_err(|error: {domain_error}| {{\n\
              {pad}    AppError::from_domain_error(error.http_status(), error.to_string(), \"Failed to update {entity}\")\n\
              {pad}        .with_correlation_id(correlation_id)\n\
              {pad}}})?\n\
@@ -2744,11 +2757,21 @@ mod tests {
             .publishing_block
             .as_deref()
             .expect("publishing variant");
+        // The publishing variant writes through the same one call and
+        // passes its events (issue #1091); still no reload.
         assert!(
-            publishing.contains("_commands.update_with_events("),
+            publishing.contains(
+                "state.payroll_pay_run_commands.update_with_events_returning(\n            pay_run_id,\n            cmd,\n            None,"
+            ),
             "{publishing}"
         );
-        assert!(!publishing.contains("update_returning"), "{publishing}");
+        assert!(
+            publishing.contains(&format!(
+                "            {PUBLISH_OUTGOING_SLOT},\n            extract_traceparent(&headers),\n        ).await"
+            )),
+            "{publishing}"
+        );
+        assert!(!publishing.contains("Failed to reload"), "{publishing}");
     }
 
     /// Issue #844: a body with ONE write site carries a publishing variant —

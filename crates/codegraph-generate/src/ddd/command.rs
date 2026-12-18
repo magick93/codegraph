@@ -77,6 +77,17 @@ pub struct CommandContext {
     /// expanded update and reads the row back through the GET function.
     #[serde(default)]
     pub update_extras: bool,
+    /// `update_with_events_returning`: the publishing update writes through
+    /// the statement function inside the unit's transaction and publishes
+    /// from the row it returns (issue #1091). Set with `one_statement_update`
+    /// and a producer.
+    #[serde(default)]
+    pub publish_returning: bool,
+    /// The publishing update has in-transaction work besides the publish
+    /// (hooks, a case trigger): `update_with_events_returning` then runs the
+    /// expanded update and reads the row back through the GET function.
+    #[serde(default)]
+    pub publish_extras: bool,
     /// `create_returning` runs the single-item create as ONE generated
     /// statement function call ([`crate::db::statement_fns::serves_create`]).
     #[serde(default)]
@@ -145,6 +156,9 @@ pub struct ProducerCommandContext {
     /// The publish block (empty only when no plans exist, which never
     /// reaches here).
     pub publish_block: String,
+    /// The publish block over the row a statement-function write returned
+    /// (`updated`, issue #1091): no re-read.
+    pub publish_block_bound: String,
 }
 
 pub struct CommandGenerator {
@@ -281,6 +295,16 @@ impl EntityGenerator for CommandGenerator {
                     auditable,
                     &module_name,
                 ),
+                publish_block_bound: crate::events::producer::render::render_publish_block_bound(
+                    &plans,
+                    &domain,
+                    &module_name,
+                    &entity_name,
+                    &domain_error,
+                    auditable,
+                    &module_name,
+                    "updated",
+                ),
             })
         };
 
@@ -334,10 +358,10 @@ impl EntityGenerator for CommandGenerator {
         let one_statement_delete =
             served.delete && operations.contains(&"delete".to_string()) && !has_hooks;
         let is_auditable = served.is_auditable;
-        let update_extras = has_hooks
-            || producer.is_some()
-            || case_trigger.is_some()
-            || case_transition_capture.is_some();
+        let publish_extras =
+            has_hooks || case_trigger.is_some() || case_transition_capture.is_some();
+        let update_extras = publish_extras || producer.is_some();
+        let publish_returning = one_statement_update && producer.is_some();
         let create_extras = has_hooks || case_start.is_some();
         let ctx = CommandContext {
             optimistic_lock: lifecycle.optimistic_lock,
@@ -347,6 +371,8 @@ impl EntityGenerator for CommandGenerator {
             one_statement_delete,
             is_auditable,
             update_extras,
+            publish_returning,
+            publish_extras,
             has_create: operations.contains(&"create".to_string()),
             has_update: operations.contains(&"update".to_string()),
             has_delete: operations.contains(&"delete".to_string()),
@@ -363,6 +389,7 @@ impl EntityGenerator for CommandGenerator {
             producer: producer.map(|p| ProducerCommandContext {
                 pre_read: on_unit_conn(&p.pre_read),
                 publish_block: on_unit_conn(&p.publish_block),
+                publish_block_bound: on_unit_conn(&p.publish_block_bound),
                 ..p
             }),
             case_trigger: case_trigger.as_deref().map(on_unit_conn),

@@ -237,6 +237,15 @@ impl<'a> Tx<'a> {
         Ok(DbTx::Unit(self.client(), None))
     }
 
+    /// The unit's own transaction, begun now, for a generated WRITE
+    /// function whose work must commit with later statements of the same
+    /// unit (the events producer's publishes, issue #1091). Never the fresh
+    /// source: inside a transaction no query cache answers.
+    pub async fn fn_tx_conn(&self) -> Result<DbTx<'_>, Box<dyn std::error::Error + Send + Sync>> {
+        self.lazy.ensure(self.client()).await?;
+        Ok(DbTx::Unit(self.client(), None))
+    }
+
     /// The session as the JSON object a statement function installs.
     pub fn session_json(&self) -> String {
         let pairs: serde_json::Map<String, serde_json::Value> = session_pairs(&self.session)

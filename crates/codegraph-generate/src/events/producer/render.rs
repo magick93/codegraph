@@ -321,6 +321,42 @@ pub fn render_publish_block(
     out
 }
 
+/// [`render_publish_block`] for a write that already returned the updated
+/// row (issue #1091, `db_statement_functions`): the payloads read `row`
+/// instead of re-reading the entity, so the block issues only the publishes.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn render_publish_block_bound(
+    plans: &[ProducerPlan],
+    domain: &str,
+    table: &str,
+    entity: &str,
+    domain_error: &str,
+    auditable: bool,
+    entity_table: &str,
+    row: &str,
+) -> String {
+    let block = render_publish_block(
+        plans,
+        domain,
+        table,
+        entity,
+        domain_error,
+        auditable,
+        entity_table,
+    );
+    let include_deleted = if auditable { ", false" } else { "" };
+    let reread = format!(
+        "            let after = self\n\
+         \x20               .repo\n\
+         \x20               .find_by_id(&tx, id{include_deleted})\n\
+         \x20               .await\n\
+         \x20               .map_err({domain_error}::from_repo_err)?\n\
+         \x20               .ok_or({domain_error}::NotFound)?;\n"
+    );
+    block.replacen(&reread, &format!("            let after = &{row};\n"), 1)
+}
+
 fn binding_payload_field(binding: &ProducerBinding) -> &str {
     match binding {
         ProducerBinding::Record { payload_field, .. }
@@ -557,6 +593,47 @@ mod tests {
         ));
         assert!(rendered.contains("entity_table: Some(\"order\")"));
         assert!(rendered.contains("map_err(OrdersError::from_repo_err)?"));
+    }
+
+    /// Issue #1091: a write that returned the row binds `after` to it; the
+    /// block keeps the publishes and drops the re-read.
+    #[test]
+    fn the_bound_publish_block_reads_the_returned_row() {
+        let plans = [plan(vec![record("name", "String", "name", "String")])];
+        let bound = render_publish_block_bound(
+            &plans,
+            "orders",
+            "order",
+            "Order",
+            "OrdersError",
+            true,
+            "order",
+            "updated",
+        );
+        assert!(
+            bound.contains("            let after = &updated;\n"),
+            "{bound}"
+        );
+        assert!(!bound.contains("find_by_id"), "{bound}");
+        assert!(bound.contains("name: after.name.clone(),"), "{bound}");
+        assert!(bound.contains("publish_orders_in_tx("), "{bound}");
+        let reread = render_publish_block(
+            &plans,
+            "orders",
+            "order",
+            "Order",
+            "OrdersError",
+            true,
+            "order",
+        );
+        assert_eq!(
+            bound,
+            reread.replacen(
+                "            let after = self\n                .repo\n                .find_by_id(&tx, id, false)\n                .await\n                .map_err(OrdersError::from_repo_err)?\n                .ok_or(OrdersError::NotFound)?;\n",
+                "            let after = &updated;\n",
+                1
+            )
+        );
     }
 
     #[test]

@@ -290,7 +290,7 @@ impl {{ entity_name }}CommandHandler {
     }
 {%- if one_statement_create %}{% include "ddd/command_create_returning.tera" %}{% include "ddd/command_bulk_returning.tera" %}{% endif %}
 {% endif %}
-{% include "ddd/command_update.tera" %}{% if has_delete %}
+{% include "ddd/command_update.tera" %}{% if publish_returning %}{% include "ddd/command_update_events_returning.tera" %}{% endif %}{% if has_delete %}
 
     /// Delete a {{ entity_name }} in its own unit of work (issue #1086).
     pub async fn delete(&self, id: Uuid, source: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(), {{ domain | pascal_case }}Error> {

@@ -213,8 +213,8 @@ fn update_tail(op: &ServiceOpRoute) -> String {
     if facts.auditable {
         reload_call.push_str(", false");
     }
-    if facts.update_returning && op.publish_arg.is_none() {
-        return update_returning_tail(facts, &domain_error);
+    if facts.update_returning {
+        return update_returning_tail(facts, op.publish_arg.as_deref(), &domain_error);
     }
     let method = if op.publish_arg.is_some() {
         "update_with_events"
@@ -279,14 +279,26 @@ fn update_tail(op: &ServiceOpRoute) -> String {
 /// already proved ownership with its (scoped) load; the function updates by
 /// id. A versioned entity's action passes no expected version (actions take
 /// no `If-Match`) and still bumps `lock_version`.
+///
+/// A publishing op (issue #820) calls `update_with_events_returning`: the
+/// same one-call write on the unit's transaction, with the publishes after
+/// it.
 fn update_returning_tail(
     facts: &super::super::types::ExecutionRenderFacts,
+    publish_arg: Option<&str>,
     domain_error: &str,
 ) -> String {
     let expected = if facts.optimistic_lock {
         "        None,\n"
     } else {
         ""
+    };
+    let (method, publish_args) = match publish_arg {
+        Some(arg) => (
+            "update_with_events_returning",
+            format!("        {arg},\n        extract_traceparent(&headers),\n"),
+        ),
+        None => ("update_returning", String::new()),
     };
     format!(
         concat!(
@@ -296,7 +308,7 @@ fn update_returning_tail(
             "                .with_correlation_id(correlation_id)\n",
             "        }})?;\n",
             "    // One statement-function call writes and returns the row (issue #1091).\n",
-            "    let updated = state.{domain}_{table}_commands.update_returning(\n",
+            "    let updated = state.{domain}_{table}_commands.{method}(\n",
             "        {param},\n",
             "        cmd,\n",
             "{expected}",
@@ -306,6 +318,7 @@ fn update_returning_tail(
             "        api_key_info.organization_id,\n",
             "        api_key_info.user_id,\n",
             "        api_key_info.role.clone(),\n",
+            "{publish_args}",
             "    ).await.map_err(|e: {domain_error}| {{\n",
             "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to update {entity}\")\n",
             "            .with_correlation_id(correlation_id)\n",
@@ -323,6 +336,8 @@ fn update_returning_tail(
         types = facts.domain_types_crate,
         domain_error = domain_error,
         expected = expected,
+        method = method,
+        publish_args = publish_args,
     )
 }
 
@@ -904,13 +919,32 @@ mod tests {
             "{locked}"
         );
 
-        // A publishing op keeps the expanded write + re-read.
+        // A publishing op writes through the same one call and passes its
+        // events; no queries re-read.
         op.publish_arg = Some("&[]".to_string());
         let publishing = render_execution_block(&op);
         assert!(
-            publishing.contains("_commands.update_with_events("),
+            publishing.contains(
+                "let updated = state.common_task_commands.update_with_events_returning(\n"
+            ),
             "{publishing}"
         );
-        assert!(!publishing.contains("update_returning"), "{publishing}");
+        assert!(
+            publishing.contains(
+                "        api_key_info.role.clone(),\n        &[],\n        extract_traceparent(&headers),\n    ).await"
+            ),
+            "{publishing}"
+        );
+        assert!(!publishing.contains("_queries"), "{publishing}");
+
+        // Without the statement functions a publishing op keeps the
+        // expanded write + re-read.
+        op.render_facts.update_returning = false;
+        let expanded = render_execution_block(&op);
+        assert!(
+            expanded.contains("_commands.update_with_events("),
+            "{expanded}"
+        );
+        assert!(expanded.contains("_queries"), "{expanded}");
     }
 }

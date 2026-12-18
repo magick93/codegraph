@@ -8659,8 +8659,17 @@ byte-identical when off) turns a GET into ONE statement, on both providers:
   passes `None` for the expected version) and come from
   `statement_fns::ReturningWrites::decide`, the rule the command generator
   uses to emit those methods (`routes.rs::returning_writes`, gated on
-  `BodyRenderContext.statement_functions`). Publishing ops
-  (`update_with_events`) keep the expanded write + re-read. Service-op
+  `BodyRenderContext.statement_functions`). Publishing ops (#820) call
+  `update_with_events_returning`: the same function call, but on the unit's
+  own transaction (`Tx::fn_tx_conn`, cornucopia — never the fresh source;
+  SeaORM begins with `unit.conn()`), then the publishes on that transaction
+  built from the returned row (`render_publish_block_bound`, no re-read), so
+  a failed publish still rolls the write back. A `previousState` binding
+  keeps its pre-write read; hooks or case triggers keep the expanded write.
+  Gates: `events_producer_live_gate` runs both flag settings (teeth: the
+  write off the transaction fails the rollback leg) and
+  `worker_wasm_compile_tests :: generated_worker_with_statement_functions_checks`
+  (the fixture's `annotate` publishes). Service-op
   deletes already rode `delete_in` (slice 3). Action save: 9 statements → 4
   (key check, record load, the write, usage log) on both function legs.
 - **Decision-op gather** (Phase 3 part A, `db/statement_fns_gather.rs`): a
