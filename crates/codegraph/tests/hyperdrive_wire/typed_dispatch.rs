@@ -81,24 +81,6 @@ fn typed_params_pairs_known_queries_only() {
     assert!(typed::typed_params("SELECT $1::text AS echo", &[text, n], lookup).is_none());
 }
 
-#[test]
-fn typed_raw_hands_items_back_on_fallback() {
-    let typed = typed::typed_raw("UPDATE people SET n = $1", vec![5i32], lookup).unwrap();
-    assert_eq!(typed, vec![(5i32, Type::INT4)]);
-    assert_eq!(
-        typed::typed_raw("SELECT 1", Vec::<i32>::new(), lookup).unwrap(),
-        vec![]
-    );
-    assert_eq!(
-        typed::typed_raw("SELECT nope($1)", vec![9i32], lookup).unwrap_err(),
-        vec![9i32]
-    );
-    assert_eq!(
-        typed::typed_raw("UPDATE people SET n = $1", vec![1i32, 2], lookup).unwrap_err(),
-        vec![1, 2]
-    );
-}
-
 #[tokio::test]
 async fn planned_calls_run_without_parse_complete() {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -136,15 +118,12 @@ async fn planned_calls_run_without_parse_complete() {
         42
     );
 
-    let typed = typed::typed_raw("SELECT $1::text AS echo", vec!["raw"], lookup).unwrap();
-    let rows: Vec<_> = futures::TryStreamExt::try_collect(
-        client
-            .query_typed_raw("SELECT $1::text AS echo", typed)
+    let raw: &(dyn ToSql + Sync) = &"raw";
+    let (sql, params) = typed::plan("SELECT $1::text AS echo", &[raw], lookup).unwrap();
+    let rows: Vec<_> =
+        futures::TryStreamExt::try_collect(client.query_typed_raw(sql, params).await.unwrap())
             .await
-            .unwrap(),
-    )
-    .await
-    .unwrap();
+            .unwrap();
     assert_eq!(rows[0].get::<_, &str>(0), "raw");
 
     assert_eq!(

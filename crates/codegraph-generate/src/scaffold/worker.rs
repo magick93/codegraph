@@ -1328,10 +1328,12 @@ service_bindings = ["timecard"]
         assert!(trace.contains("if err.as_db_error().is_some() {"));
         assert!(trace.contains("std::mem::replace(&mut state.dumped, true)"));
         assert!(trace.contains("worker::console_error!("));
-        // Every wasm32 GenericClient arm goes through the trace.
+        // Every wasm32 GenericClient arm goes through the trace: one per
+        // method of cornucopia 1.1's trait, in the one `generic_client!` body
+        // both client enums expand.
         let direct_arms = generic.matches("Self::Direct(").count();
         let checked_arms = generic.matches("trace.check(").count();
-        assert_eq!(direct_arms, 12);
+        assert_eq!(direct_arms, 10);
         assert_eq!(
             checked_arms, direct_arms,
             "a wasm32 GenericClient arm skips the wire trace"
@@ -1355,30 +1357,48 @@ service_bindings = ["timecard"]
         assert!(db_client.contains(
             "const PARAM_TYPES: typed::ParamTypes = cornucopia_queries::param_types::param_types;"
         ));
-        // query / query_one / query_opt / execute on both enums, both targets.
-        assert_eq!(generic.matches("match typed::plan(").count(), 16);
-        for typed_call in [
-            "execute_typed(sql, &params)",
-            "query_typed_one(sql, &params)",
-            "query_typed_opt(sql, &params)",
-            "query_typed(sql, &params)",
+        // The untyped calls (query / query_one / query_opt / execute /
+        // query_raw) plan against the table on both targets.
+        assert_eq!(generic.matches("match typed::plan(").count(), 10);
+        for (native, wasm) in [
+            (
+                "GenericClient::execute_typed(client, sql, &params)",
+                "client.execute_typed(sql, &params)",
+            ),
+            (
+                "GenericClient::query_typed_one(client, sql, &params)",
+                "client.query_typed_one(sql, &params)",
+            ),
+            (
+                "GenericClient::query_typed_opt(client, sql, &params)",
+                "client.query_typed_opt(sql, &params)",
+            ),
+            (
+                "client.query_typed(sql, &params)",
+                "client.query_typed(sql, &params)",
+            ),
+            (
+                "GenericClient::query_typed_raw(client, sql, &params)",
+                "client.query_typed_raw(sql, params)",
+            ),
         ] {
-            assert_eq!(generic.matches(typed_call).count(), 4, "{typed_call}");
+            assert!(generic.contains(native), "{native}");
+            assert!(generic.contains(wasm), "{wasm}");
         }
-        // wasm32 query_raw: typed when the table knows the SQL, Send-marked.
-        assert_eq!(
-            generic
-                .matches("match typed::typed_raw(sql, params, PARAM_TYPES)")
-                .count(),
-            2
-        );
-        assert_eq!(generic.matches(".query_typed_raw(sql, params)").count(), 2);
-        assert_eq!(
-            generic.matches("let fut = typed::AssertSend(fut);").count(),
-            2
-        );
+        // cornucopia's own typed calls forward to tokio-postgres's typed
+        // protocol on wasm32 too.
+        for typed_call in [
+            "client.execute_typed(statement, typed_params)",
+            "client.query_typed_one(statement, typed_params)",
+            "client.query_typed_opt(statement, typed_params)",
+            "client.query_typed_raw(statement, typed_params.iter().cloned())",
+        ] {
+            assert!(generic.contains(typed_call), "{typed_call}");
+        }
+        assert!(generic.contains("generic_client!(DbClient);"));
+        assert!(generic.contains("generic_client!(DbTx<'_>, Unit);"));
         // Every fallback is counted in the wire trace.
-        assert_eq!(generic.matches("trace.fallback(").count(), 12);
+        assert_eq!(generic.matches("trace.fallback(").count(), 5);
         assert!(typed.contains("pub fn sql_of<T: ?Sized + ToStatement>"));
         // The included templates must stay free of template syntax: the
         // codegraph tests `include!` them verbatim.

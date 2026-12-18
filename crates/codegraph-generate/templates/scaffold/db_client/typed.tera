@@ -46,10 +46,6 @@ pub fn sql_of<T: ?Sized + ToStatement>(statement: &T) -> Option<&str> {
 /// Parameters paired with their types, as the typed calls take them.
 pub type TypedParams<'p> = Vec<(&'p (dyn ToSql + Sync), Type)>;
 
-/// `query_raw` items paired with their types, or handed back untouched.
-#[cfg(any(target_arch = "wasm32", test))]
-pub type RawPlan<T> = Result<Vec<(T, Type)>, Vec<T>>;
-
 /// `params` paired with their types, or `None` when the types are unknown.
 pub fn typed_params<'p>(
     sql: &str,
@@ -71,64 +67,4 @@ pub fn plan<'s, 'p, T: ?Sized + ToStatement>(
 ) -> Option<(&'s str, TypedParams<'p>)> {
     let sql = sql_of(statement)?;
     Some((sql, typed_params(sql, params, lookup)?))
-}
-
-/// `typed_params` for `query_raw`'s iterator: `Ok` with the typed items, or
-/// `Err` with the items untouched, for the fallback. Used on wasm32 only
-/// (native `query_raw` keeps the named path), so compiled only there and in
-/// the unit tests that `include!` this file.
-#[cfg(any(target_arch = "wasm32", test))]
-pub fn typed_raw<I>(sql: &str, params: I, lookup: ParamTypes) -> RawPlan<I::Item>
-where
-    I: IntoIterator,
-    I::Item: tokio_postgres::types::BorrowToSql,
-{
-    let items: Vec<I::Item> = params.into_iter().collect();
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    match lookup(sql) {
-        Some(types) if types.len() == items.len() => Ok(items.into_iter().zip(types.iter().cloned()).collect()),
-        _ => Err(items),
-    }
-}
-
-/// Marks a future `Send`. `GenericClient` requires `Send` futures, and
-/// `query_raw`'s parameters need not be `Send`; wasm32 Workers run on one
-/// thread, so nothing ever crosses one.
-#[cfg(target_arch = "wasm32")]
-pub struct AssertSend<F>(pub F);
-
-// SAFETY: wasm32-unknown-unknown Workers are single-threaded.
-#[cfg(target_arch = "wasm32")]
-unsafe impl<F> Send for AssertSend<F> {}
-
-#[cfg(target_arch = "wasm32")]
-impl<F: std::future::Future> std::future::Future for AssertSend<F> {
-    type Output = F::Output;
-    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
-        // SAFETY: structural pinning of the only field.
-        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
-    }
-}
-
-/// The collected `query_raw` parameters, handed back to the fallback, which
-/// requires a `Send + Sync` iterator.
-#[cfg(target_arch = "wasm32")]
-pub struct SendVec<T>(pub Vec<T>);
-
-// SAFETY: wasm32-unknown-unknown Workers are single-threaded.
-#[cfg(target_arch = "wasm32")]
-unsafe impl<T> Send for SendVec<T> {}
-// SAFETY: as above.
-#[cfg(target_arch = "wasm32")]
-unsafe impl<T> Sync for SendVec<T> {}
-
-#[cfg(target_arch = "wasm32")]
-impl<T> IntoIterator for SendVec<T> {
-    type Item = T;
-    type IntoIter = std::vec::IntoIter<T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
-    }
 }

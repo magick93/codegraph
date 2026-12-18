@@ -46,12 +46,12 @@ chrono = { version = "0.4", features = ["serde"] }
 "#;
 
 pub const LIB_RS: &str = r#"//! Check-time stub (test scaffold): `client::GenericClient` with the exact
-//! signature set the generated `db_client.rs` implements.
+//! signature set the generated `db_client.rs` implements (cornucopia 1.1).
 
 pub mod client {
     use std::future::Future;
 
-    use tokio_postgres::types::{BorrowToSql, ToSql};
+    use tokio_postgres::types::{ToSql, Type};
     use tokio_postgres::{Error, Row, RowStream, Statement, ToStatement};
 
     pub trait GenericClient: Send + Sync {
@@ -59,7 +59,7 @@ pub mod client {
         where
             Self: Sized,
         {
-            true
+            false
         }
 
         fn prepare(&self, query: &str)
@@ -73,6 +73,12 @@ pub mod client {
         where
             T: ?Sized + ToStatement + Sync + Send;
 
+        fn execute_typed(
+            &self,
+            statement: &str,
+            typed_params: &[(&(dyn ToSql + Sync), Type)],
+        ) -> impl Future<Output = Result<u64, Error>> + Send;
+
         fn query_one<T>(
             &self,
             statement: &T,
@@ -80,6 +86,12 @@ pub mod client {
         ) -> impl Future<Output = Result<Row, Error>> + Send
         where
             T: ?Sized + ToStatement + Sync + Send;
+
+        fn query_typed_one(
+            &self,
+            statement: &str,
+            typed_params: &[(&(dyn ToSql + Sync), Type)],
+        ) -> impl Future<Output = Result<Row, Error>> + Send;
 
         fn query_opt<T>(
             &self,
@@ -89,6 +101,12 @@ pub mod client {
         where
             T: ?Sized + ToStatement + Sync + Send;
 
+        fn query_typed_opt(
+            &self,
+            statement: &str,
+            typed_params: &[(&(dyn ToSql + Sync), Type)],
+        ) -> impl Future<Output = Result<Option<Row>, Error>> + Send;
+
         fn query<T>(
             &self,
             query: &T,
@@ -97,325 +115,116 @@ pub mod client {
         where
             T: ?Sized + ToStatement + Sync + Send;
 
-        fn query_raw<T, I>(
+        fn query_raw<T>(
             &self,
             statement: &T,
-            params: I,
+            params: &[&(dyn ToSql + Sync)],
         ) -> impl Future<Output = Result<RowStream, Error>> + Send
         where
-            T: ?Sized + ToStatement + Sync + Send,
-            I: IntoIterator + Sync + Send,
-            I::IntoIter: ExactSizeIterator,
-            I::Item: BorrowToSql;
+            T: ?Sized + ToStatement + Sync + Send;
+
+        fn query_typed_raw(
+            &self,
+            statement: &str,
+            typed_params: &[(&(dyn ToSql + Sync), Type)],
+        ) -> impl Future<Output = Result<RowStream, Error>> + Send;
     }
 
     // The real cornucopia provides GenericClient impls for the raw
-    // tokio-postgres handles (the generated `DbClient::Direct` /
-    // `DbTx::Direct` arms delegate to them)...
-    impl GenericClient for tokio_postgres::Client {
-        fn stmt_cache() -> bool
-        where
-            Self: Sized,
-        {
-            false
-        }
+    // tokio-postgres and deadpool clients and transactions; each forwards to
+    // the tokio-postgres method of the same name. `$target` is the
+    // tokio-postgres type the receiver derefs to.
+    macro_rules! forward {
+        ($ty:ty, $target:ty) => {
+            impl GenericClient for $ty {
+                async fn prepare(&self, query: &str) -> Result<Statement, Error> {
+                    <$target>::prepare(self, query).await
+                }
 
-        fn prepare(
-            &self,
-            query: &str,
-        ) -> impl Future<Output = Result<Statement, Error>> + Send {
-            async move { tokio_postgres::Client::prepare(self, query).await }
-        }
+                async fn execute<T>(&self, query: &T, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Error>
+                where
+                    T: ?Sized + ToStatement + Sync + Send,
+                {
+                    <$target>::execute(self, query, params).await
+                }
 
-        fn execute<T>(
-            &self,
-            query: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<u64, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Client::execute(self, query, params).await }
-        }
+                async fn execute_typed(
+                    &self,
+                    statement: &str,
+                    typed_params: &[(&(dyn ToSql + Sync), Type)],
+                ) -> Result<u64, Error> {
+                    <$target>::execute_typed(self, statement, typed_params).await
+                }
 
-        fn query_one<T>(
-            &self,
-            statement: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Row, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Client::query_one(self, statement, params).await }
-        }
+                async fn query_one<T>(&self, statement: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Row, Error>
+                where
+                    T: ?Sized + ToStatement + Sync + Send,
+                {
+                    <$target>::query_one(self, statement, params).await
+                }
 
-        fn query_opt<T>(
-            &self,
-            statement: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Client::query_opt(self, statement, params).await }
-        }
+                async fn query_typed_one(
+                    &self,
+                    statement: &str,
+                    typed_params: &[(&(dyn ToSql + Sync), Type)],
+                ) -> Result<Row, Error> {
+                    <$target>::query_typed_one(self, statement, typed_params).await
+                }
 
-        fn query<T>(
-            &self,
-            query: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Client::query(self, query, params).await }
-        }
+                async fn query_opt<T>(
+                    &self,
+                    statement: &T,
+                    params: &[&(dyn ToSql + Sync)],
+                ) -> Result<Option<Row>, Error>
+                where
+                    T: ?Sized + ToStatement + Sync + Send,
+                {
+                    <$target>::query_opt(self, statement, params).await
+                }
 
-        fn query_raw<T, I>(
-            &self,
-            statement: &T,
-            params: I,
-        ) -> impl Future<Output = Result<RowStream, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-            I: IntoIterator + Sync + Send,
-            I::IntoIter: ExactSizeIterator,
-            I::Item: BorrowToSql,
-        {
-            async move { tokio_postgres::Client::query_raw(self, statement, params).await }
-        }
-    }
+                async fn query_typed_opt(
+                    &self,
+                    statement: &str,
+                    typed_params: &[(&(dyn ToSql + Sync), Type)],
+                ) -> Result<Option<Row>, Error> {
+                    <$target>::query_typed_opt(self, statement, typed_params).await
+                }
 
-    impl GenericClient for tokio_postgres::Transaction<'_> {
-        fn stmt_cache() -> bool
-        where
-            Self: Sized,
-        {
-            false
-        }
+                async fn query<T>(&self, query: &T, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Error>
+                where
+                    T: ?Sized + ToStatement + Sync + Send,
+                {
+                    <$target>::query(self, query, params).await
+                }
 
-        fn prepare(
-            &self,
-            query: &str,
-        ) -> impl Future<Output = Result<Statement, Error>> + Send {
-            async move { tokio_postgres::Transaction::prepare(self, query).await }
-        }
+                async fn query_raw<T>(
+                    &self,
+                    statement: &T,
+                    params: &[&(dyn ToSql + Sync)],
+                ) -> Result<RowStream, Error>
+                where
+                    T: ?Sized + ToStatement + Sync + Send,
+                {
+                    <$target>::query_raw(self, statement, params.iter().copied()).await
+                }
 
-        fn execute<T>(
-            &self,
-            query: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<u64, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Transaction::execute(self, query, params).await }
-        }
-
-        fn query_one<T>(
-            &self,
-            statement: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Row, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Transaction::query_one(self, statement, params).await }
-        }
-
-        fn query_opt<T>(
-            &self,
-            statement: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Transaction::query_opt(self, statement, params).await }
-        }
-
-        fn query<T>(
-            &self,
-            query: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Transaction::query(self, query, params).await }
-        }
-
-        fn query_raw<T, I>(
-            &self,
-            statement: &T,
-            params: I,
-        ) -> impl Future<Output = Result<RowStream, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-            I: IntoIterator + Sync + Send,
-            I::IntoIter: ExactSizeIterator,
-            I::Item: BorrowToSql,
-        {
-            async move { tokio_postgres::Transaction::query_raw(self, statement, params).await }
-        }
-    }
-
-    // ...and for the deadpool handle types (the generated
-    // `DbClient::Deadpool` arms delegate to them); the stub mirrors that
-    // surface by deref-delegating to Client.
-    #[cfg(all(not(target_arch = "wasm32"), feature = "deadpool"))]
-    impl GenericClient for deadpool_postgres::Object {
-        fn stmt_cache() -> bool
-        where
-            Self: Sized,
-        {
-            false
-        }
-
-        fn prepare(
-            &self,
-            query: &str,
-        ) -> impl Future<Output = Result<Statement, Error>> + Send {
-            async move { tokio_postgres::Client::prepare(self, query).await }
-        }
-
-        fn execute<T>(
-            &self,
-            query: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<u64, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Client::execute(self, query, params).await }
-        }
-
-        fn query_one<T>(
-            &self,
-            statement: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Row, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Client::query_one(self, statement, params).await }
-        }
-
-        fn query_opt<T>(
-            &self,
-            statement: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Client::query_opt(self, statement, params).await }
-        }
-
-        fn query<T>(
-            &self,
-            query: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Client::query(self, query, params).await }
-        }
-
-        fn query_raw<T, I>(
-            &self,
-            statement: &T,
-            params: I,
-        ) -> impl Future<Output = Result<RowStream, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-            I: IntoIterator + Sync + Send,
-            I::IntoIter: ExactSizeIterator,
-            I::Item: BorrowToSql,
-        {
-            async move { tokio_postgres::Client::query_raw(self, statement, params).await }
-        }
-    }
-
-    #[cfg(all(not(target_arch = "wasm32"), feature = "deadpool"))]
-    impl GenericClient for deadpool_postgres::Transaction<'_> {
-        fn stmt_cache() -> bool
-        where
-            Self: Sized,
-        {
-            false
-        }
-
-        fn prepare(
-            &self,
-            query: &str,
-        ) -> impl Future<Output = Result<Statement, Error>> + Send {
-            async move { tokio_postgres::Transaction::prepare(&**self, query).await }
-        }
-
-        fn execute<T>(
-            &self,
-            query: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<u64, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Transaction::execute(&**self, query, params).await }
-        }
-
-        fn query_one<T>(
-            &self,
-            statement: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Row, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move {
-                tokio_postgres::Transaction::query_one(&**self, statement, params).await
+                async fn query_typed_raw(
+                    &self,
+                    statement: &str,
+                    typed_params: &[(&(dyn ToSql + Sync), Type)],
+                ) -> Result<RowStream, Error> {
+                    <$target>::query_typed_raw(self, statement, typed_params.iter().cloned()).await
+                }
             }
-        }
-
-        fn query_opt<T>(
-            &self,
-            statement: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move {
-                tokio_postgres::Transaction::query_opt(&**self, statement, params).await
-            }
-        }
-
-        fn query<T>(
-            &self,
-            query: &T,
-            params: &[&(dyn ToSql + Sync)],
-        ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-        {
-            async move { tokio_postgres::Transaction::query(&**self, query, params).await }
-        }
-
-        fn query_raw<T, I>(
-            &self,
-            statement: &T,
-            params: I,
-        ) -> impl Future<Output = Result<RowStream, Error>> + Send
-        where
-            T: ?Sized + ToStatement + Sync + Send,
-            I: IntoIterator + Sync + Send,
-            I::IntoIter: ExactSizeIterator,
-            I::Item: BorrowToSql,
-        {
-            async move { tokio_postgres::Transaction::query_raw(&**self, statement, params).await }
-        }
+        };
     }
+
+    forward!(tokio_postgres::Client, tokio_postgres::Client);
+    forward!(tokio_postgres::Transaction<'_>, tokio_postgres::Transaction<'_>);
+    #[cfg(all(not(target_arch = "wasm32"), feature = "deadpool"))]
+    forward!(deadpool_postgres::Object, tokio_postgres::Client);
+    #[cfg(all(not(target_arch = "wasm32"), feature = "deadpool"))]
+    forward!(deadpool_postgres::Transaction<'_>, tokio_postgres::Transaction<'_>);
 }
 
 /// Stub of the parameter-type table the real crate's build script writes

@@ -1,383 +1,282 @@
 // ── GenericClient impls (cornucopia query/repo compatibility) ──────────────
 //
-// String SQL with known parameter types goes through tokio-postgres's unnamed
-// typed protocol (`query_typed*`, `execute_typed`; issue #964): `typed::plan`
-// pairs the parameters with the types the `cornucopia-queries` build script
-// recorded in `param_types`. Hyperdrive sometimes leaves out `ParseComplete`,
-// which breaks the named prepare that plain `query`/`execute` run, and the
-// typed protocol does not need it. Calls the table does not cover keep the
-// named-prepare path (repaired on the Hyperdrive stream, see `pg_wire`); on
-// wasm32 they are counted in the connection's wire trace. Native builds take
-// the same typed path, so the ops suites run it against real Postgres;
-// native `query_raw` keeps the named path, because its parameters need not
-// be `Send` (on wasm32 the future is marked `Send`, see `typed::AssertSend`).
+// cornucopia 1.1 passes the Postgres type of every parameter it can map
+// (`typed_params`) and calls the typed methods below, which go straight to
+// tokio-postgres's unnamed typed protocol (`query_typed*`, `execute_typed`).
+// Hyperdrive sometimes leaves out `ParseComplete`, which breaks the named
+// prepare that plain `query`/`execute` run; the typed protocol does not need
+// it (issue #964).
+//
+// When cornucopia cannot type a parameter it calls the untyped methods. They
+// still try the typed protocol, through `typed::plan`, which pairs the
+// parameters with the types the `cornucopia-queries` build script recorded in
+// `param_types`. Calls the table does not cover keep the named-prepare path
+// (repaired on the Hyperdrive stream, see `pg_wire`); on wasm32 they are
+// counted in the connection's wire trace. Native builds take the same paths,
+// so the ops suites run them against real Postgres.
+//
+// `generic_client!` writes the impl for a client enum whose variants hold a
+// deadpool handle (native) or a tokio-postgres client or transaction with its
+// wire trace (wasm32). `$unit` names the variant that borrows a `DbClient`
+// already inside a request's transaction (issue #1086): it forwards to the
+// client's own impl, so the dispatch above applies unchanged.
 
-impl GenericClient for DbClient {
-    fn stmt_cache() -> bool {
-        false
-    }
-
-    fn prepare(&self, query: &str) -> impl Future<Output = Result<Statement, Error>> + Send {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => GenericClient::prepare(client, query).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client, trace) => trace.check("prepare", Some(query), GenericClient::prepare(client, query).await),
+macro_rules! generic_client {
+    ($target:ty $(, $unit:ident)?) => {
+        impl GenericClient for $target {
+            fn stmt_cache() -> bool {
+                false
             }
-        }
-    }
 
-    fn execute<T>(
-        &self,
-        query: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<u64, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => match typed::plan(query, params, PARAM_TYPES) {
-                    Some((sql, params)) => client.execute_typed(sql, &params).await,
-                    None => GenericClient::execute(client, query, params).await,
-                },
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client, trace) => {
-                    let result = match typed::plan(query, params, PARAM_TYPES) {
-                        Some((sql, params)) => client.execute_typed(sql, &params).await,
-                        None => {
-                            trace.fallback("execute", typed::sql_of(query));
-                            GenericClient::execute(client, query, params).await
-                        }
-                    };
-                    trace.check("execute", None, result)
+            fn prepare(&self, query: &str) -> impl Future<Output = Result<Statement, Error>> + Send {
+                async move {
+                    match self {
+                        $(Self::$unit(client) => GenericClient::prepare(*client, query).await,)?
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(client) => GenericClient::prepare(client, query).await,
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(client, trace) => trace.check("prepare", Some(query), client.prepare(query).await),
+                    }
                 }
             }
-        }
-    }
 
-    fn query_one<T>(
-        &self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Row, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => match typed::plan(statement, params, PARAM_TYPES) {
-                    Some((sql, params)) => client.query_typed_one(sql, &params).await,
-                    None => GenericClient::query_one(client, statement, params).await,
-                },
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client, trace) => {
-                    let result = match typed::plan(statement, params, PARAM_TYPES) {
-                        Some((sql, params)) => client.query_typed_one(sql, &params).await,
-                        None => {
-                            trace.fallback("query_one", typed::sql_of(statement));
-                            GenericClient::query_one(client, statement, params).await
-                        }
-                    };
-                    trace.check("query_one", None, result)
-                }
-            }
-        }
-    }
-
-    fn query_opt<T>(
-        &self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => match typed::plan(statement, params, PARAM_TYPES) {
-                    Some((sql, params)) => client.query_typed_opt(sql, &params).await,
-                    None => GenericClient::query_opt(client, statement, params).await,
-                },
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client, trace) => {
-                    let result = match typed::plan(statement, params, PARAM_TYPES) {
-                        Some((sql, params)) => client.query_typed_opt(sql, &params).await,
-                        None => {
-                            trace.fallback("query_opt", typed::sql_of(statement));
-                            GenericClient::query_opt(client, statement, params).await
-                        }
-                    };
-                    trace.check("query_opt", None, result)
-                }
-            }
-        }
-    }
-
-    fn query<T>(
-        &self,
-        query: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => match typed::plan(query, params, PARAM_TYPES) {
-                    Some((sql, params)) => client.query_typed(sql, &params).await,
-                    None => GenericClient::query(client, query, params).await,
-                },
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client, trace) => {
-                    let result = match typed::plan(query, params, PARAM_TYPES) {
-                        Some((sql, params)) => client.query_typed(sql, &params).await,
-                        None => {
-                            trace.fallback("query", typed::sql_of(query));
-                            GenericClient::query(client, query, params).await
-                        }
-                    };
-                    trace.check("query", None, result)
-                }
-            }
-        }
-    }
-
-    fn query_raw<T, I>(
-        &self,
-        statement: &T,
-        params: I,
-    ) -> impl Future<Output = Result<RowStream, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-        I: IntoIterator + Sync + Send,
-        I::IntoIter: ExactSizeIterator,
-        I::Item: BorrowToSql,
-    {
-        let fut = async move {
-            match self {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(client) => GenericClient::query_raw(client, statement, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(client, trace) => {
-                    let result = match typed::sql_of(statement) {
-                        Some(sql) => match typed::typed_raw(sql, params, PARAM_TYPES) {
-                            Ok(params) => client.query_typed_raw(sql, params).await,
-                            Err(items) => {
-                                trace.fallback("query_raw", Some(sql));
-                                GenericClient::query_raw(client, statement, typed::SendVec(items)).await
-                            }
+            fn execute<T>(
+                &self,
+                query: &T,
+                params: &[&(dyn ToSql + Sync)],
+            ) -> impl Future<Output = Result<u64, Error>> + Send
+            where
+                T: ?Sized + ToStatement + Sync + Send,
+            {
+                async move {
+                    match self {
+                        $(Self::$unit(client) => GenericClient::execute(*client, query, params).await,)?
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(client) => match typed::plan(query, params, PARAM_TYPES) {
+                            Some((sql, params)) => GenericClient::execute_typed(client, sql, &params).await,
+                            None => GenericClient::execute(client, query, params).await,
                         },
-                        None => {
-                            trace.fallback("query_raw", None);
-                            GenericClient::query_raw(client, statement, params).await
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(client, trace) => {
+                            let result = match typed::plan(query, params, PARAM_TYPES) {
+                                Some((sql, params)) => client.execute_typed(sql, &params).await,
+                                None => {
+                                    trace.fallback("execute", typed::sql_of(query));
+                                    client.execute(query, params).await
+                                }
+                            };
+                            trace.check("execute", None, result)
                         }
-                    };
-                    trace.check("query_raw", None, result)
+                    }
                 }
             }
-        };
-        #[cfg(target_arch = "wasm32")]
-        let fut = typed::AssertSend(fut);
-        fut
-    }
+
+            fn execute_typed(
+                &self,
+                statement: &str,
+                typed_params: &[(&(dyn ToSql + Sync), Type)],
+            ) -> impl Future<Output = Result<u64, Error>> + Send {
+                async move {
+                    match self {
+                        $(Self::$unit(client) => GenericClient::execute_typed(*client, statement, typed_params).await,)?
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(client) => GenericClient::execute_typed(client, statement, typed_params).await,
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(client, trace) => trace.check(
+                            "execute_typed",
+                            Some(statement),
+                            client.execute_typed(statement, typed_params).await,
+                        ),
+                    }
+                }
+            }
+
+            fn query_one<T>(
+                &self,
+                statement: &T,
+                params: &[&(dyn ToSql + Sync)],
+            ) -> impl Future<Output = Result<Row, Error>> + Send
+            where
+                T: ?Sized + ToStatement + Sync + Send,
+            {
+                async move {
+                    match self {
+                        $(Self::$unit(client) => GenericClient::query_one(*client, statement, params).await,)?
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(client) => match typed::plan(statement, params, PARAM_TYPES) {
+                            Some((sql, params)) => GenericClient::query_typed_one(client, sql, &params).await,
+                            None => GenericClient::query_one(client, statement, params).await,
+                        },
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(client, trace) => {
+                            let result = match typed::plan(statement, params, PARAM_TYPES) {
+                                Some((sql, params)) => client.query_typed_one(sql, &params).await,
+                                None => {
+                                    trace.fallback("query_one", typed::sql_of(statement));
+                                    client.query_one(statement, params).await
+                                }
+                            };
+                            trace.check("query_one", None, result)
+                        }
+                    }
+                }
+            }
+
+            fn query_typed_one(
+                &self,
+                statement: &str,
+                typed_params: &[(&(dyn ToSql + Sync), Type)],
+            ) -> impl Future<Output = Result<Row, Error>> + Send {
+                async move {
+                    match self {
+                        $(Self::$unit(client) => GenericClient::query_typed_one(*client, statement, typed_params).await,)?
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(client) => GenericClient::query_typed_one(client, statement, typed_params).await,
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(client, trace) => trace.check(
+                            "query_typed_one",
+                            Some(statement),
+                            client.query_typed_one(statement, typed_params).await,
+                        ),
+                    }
+                }
+            }
+
+            fn query_opt<T>(
+                &self,
+                statement: &T,
+                params: &[&(dyn ToSql + Sync)],
+            ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
+            where
+                T: ?Sized + ToStatement + Sync + Send,
+            {
+                async move {
+                    match self {
+                        $(Self::$unit(client) => GenericClient::query_opt(*client, statement, params).await,)?
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(client) => match typed::plan(statement, params, PARAM_TYPES) {
+                            Some((sql, params)) => GenericClient::query_typed_opt(client, sql, &params).await,
+                            None => GenericClient::query_opt(client, statement, params).await,
+                        },
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(client, trace) => {
+                            let result = match typed::plan(statement, params, PARAM_TYPES) {
+                                Some((sql, params)) => client.query_typed_opt(sql, &params).await,
+                                None => {
+                                    trace.fallback("query_opt", typed::sql_of(statement));
+                                    client.query_opt(statement, params).await
+                                }
+                            };
+                            trace.check("query_opt", None, result)
+                        }
+                    }
+                }
+            }
+
+            fn query_typed_opt(
+                &self,
+                statement: &str,
+                typed_params: &[(&(dyn ToSql + Sync), Type)],
+            ) -> impl Future<Output = Result<Option<Row>, Error>> + Send {
+                async move {
+                    match self {
+                        $(Self::$unit(client) => GenericClient::query_typed_opt(*client, statement, typed_params).await,)?
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(client) => GenericClient::query_typed_opt(client, statement, typed_params).await,
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(client, trace) => trace.check(
+                            "query_typed_opt",
+                            Some(statement),
+                            client.query_typed_opt(statement, typed_params).await,
+                        ),
+                    }
+                }
+            }
+
+            fn query<T>(
+                &self,
+                query: &T,
+                params: &[&(dyn ToSql + Sync)],
+            ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
+            where
+                T: ?Sized + ToStatement + Sync + Send,
+            {
+                async move {
+                    match self {
+                        $(Self::$unit(client) => GenericClient::query(*client, query, params).await,)?
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(client) => match typed::plan(query, params, PARAM_TYPES) {
+                            Some((sql, params)) => client.query_typed(sql, &params).await,
+                            None => GenericClient::query(client, query, params).await,
+                        },
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(client, trace) => {
+                            let result = match typed::plan(query, params, PARAM_TYPES) {
+                                Some((sql, params)) => client.query_typed(sql, &params).await,
+                                None => {
+                                    trace.fallback("query", typed::sql_of(query));
+                                    client.query(query, params).await
+                                }
+                            };
+                            trace.check("query", None, result)
+                        }
+                    }
+                }
+            }
+
+            fn query_raw<T>(
+                &self,
+                statement: &T,
+                params: &[&(dyn ToSql + Sync)],
+            ) -> impl Future<Output = Result<RowStream, Error>> + Send
+            where
+                T: ?Sized + ToStatement + Sync + Send,
+            {
+                async move {
+                    match self {
+                        $(Self::$unit(client) => GenericClient::query_raw(*client, statement, params).await,)?
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(client) => match typed::plan(statement, params, PARAM_TYPES) {
+                            Some((sql, params)) => GenericClient::query_typed_raw(client, sql, &params).await,
+                            None => GenericClient::query_raw(client, statement, params).await,
+                        },
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(client, trace) => {
+                            let result = match typed::plan(statement, params, PARAM_TYPES) {
+                                Some((sql, params)) => client.query_typed_raw(sql, params).await,
+                                None => {
+                                    trace.fallback("query_raw", typed::sql_of(statement));
+                                    client.query_raw(statement, params.iter().copied()).await
+                                }
+                            };
+                            trace.check("query_raw", None, result)
+                        }
+                    }
+                }
+            }
+
+            fn query_typed_raw(
+                &self,
+                statement: &str,
+                typed_params: &[(&(dyn ToSql + Sync), Type)],
+            ) -> impl Future<Output = Result<RowStream, Error>> + Send {
+                async move {
+                    match self {
+                        $(Self::$unit(client) => GenericClient::query_typed_raw(*client, statement, typed_params).await,)?
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Self::Deadpool(client) => GenericClient::query_typed_raw(client, statement, typed_params).await,
+                        #[cfg(target_arch = "wasm32")]
+                        Self::Direct(client, trace) => trace.check(
+                            "query_typed_raw",
+                            Some(statement),
+                            client.query_typed_raw(statement, typed_params.iter().cloned()).await,
+                        ),
+                    }
+                }
+            }
+        }
+    };
 }
 
-impl GenericClient for DbTx<'_> {
-    fn stmt_cache() -> bool {
-        false
-    }
-
-    fn prepare(&self, query: &str) -> impl Future<Output = Result<Statement, Error>> + Send {
-        async move {
-            match self {
-                // A request unit of work (issue #1086): the client itself is in
-                // the transaction, so its typed dispatch applies unchanged.
-                Self::Unit(client) => GenericClient::prepare(*client, query).await,
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => GenericClient::prepare(tx, query).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx, trace) => trace.check("prepare", Some(query), GenericClient::prepare(tx, query).await),
-            }
-        }
-    }
-
-    fn execute<T>(
-        &self,
-        query: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<u64, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                // A request unit of work (issue #1086): the client itself is in
-                // the transaction, so its typed dispatch applies unchanged.
-                Self::Unit(client) => GenericClient::execute(*client, query, params).await,
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => match typed::plan(query, params, PARAM_TYPES) {
-                    Some((sql, params)) => tx.execute_typed(sql, &params).await,
-                    None => GenericClient::execute(tx, query, params).await,
-                },
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx, trace) => {
-                    let result = match typed::plan(query, params, PARAM_TYPES) {
-                        Some((sql, params)) => tx.execute_typed(sql, &params).await,
-                        None => {
-                            trace.fallback("execute", typed::sql_of(query));
-                            GenericClient::execute(tx, query, params).await
-                        }
-                    };
-                    trace.check("execute", None, result)
-                }
-            }
-        }
-    }
-
-    fn query_one<T>(
-        &self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Row, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                // A request unit of work (issue #1086): the client itself is in
-                // the transaction, so its typed dispatch applies unchanged.
-                Self::Unit(client) => GenericClient::query_one(*client, statement, params).await,
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => match typed::plan(statement, params, PARAM_TYPES) {
-                    Some((sql, params)) => tx.query_typed_one(sql, &params).await,
-                    None => GenericClient::query_one(tx, statement, params).await,
-                },
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx, trace) => {
-                    let result = match typed::plan(statement, params, PARAM_TYPES) {
-                        Some((sql, params)) => tx.query_typed_one(sql, &params).await,
-                        None => {
-                            trace.fallback("query_one", typed::sql_of(statement));
-                            GenericClient::query_one(tx, statement, params).await
-                        }
-                    };
-                    trace.check("query_one", None, result)
-                }
-            }
-        }
-    }
-
-    fn query_opt<T>(
-        &self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Option<Row>, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                // A request unit of work (issue #1086): the client itself is in
-                // the transaction, so its typed dispatch applies unchanged.
-                Self::Unit(client) => GenericClient::query_opt(*client, statement, params).await,
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => match typed::plan(statement, params, PARAM_TYPES) {
-                    Some((sql, params)) => tx.query_typed_opt(sql, &params).await,
-                    None => GenericClient::query_opt(tx, statement, params).await,
-                },
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx, trace) => {
-                    let result = match typed::plan(statement, params, PARAM_TYPES) {
-                        Some((sql, params)) => tx.query_typed_opt(sql, &params).await,
-                        None => {
-                            trace.fallback("query_opt", typed::sql_of(statement));
-                            GenericClient::query_opt(tx, statement, params).await
-                        }
-                    };
-                    trace.check("query_opt", None, result)
-                }
-            }
-        }
-    }
-
-    fn query<T>(
-        &self,
-        query: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-    {
-        async move {
-            match self {
-                // A request unit of work (issue #1086): the client itself is in
-                // the transaction, so its typed dispatch applies unchanged.
-                Self::Unit(client) => GenericClient::query(*client, query, params).await,
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => match typed::plan(query, params, PARAM_TYPES) {
-                    Some((sql, params)) => tx.query_typed(sql, &params).await,
-                    None => GenericClient::query(tx, query, params).await,
-                },
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx, trace) => {
-                    let result = match typed::plan(query, params, PARAM_TYPES) {
-                        Some((sql, params)) => tx.query_typed(sql, &params).await,
-                        None => {
-                            trace.fallback("query", typed::sql_of(query));
-                            GenericClient::query(tx, query, params).await
-                        }
-                    };
-                    trace.check("query", None, result)
-                }
-            }
-        }
-    }
-
-    fn query_raw<T, I>(
-        &self,
-        statement: &T,
-        params: I,
-    ) -> impl Future<Output = Result<RowStream, Error>> + Send
-    where
-        T: ?Sized + ToStatement + Sync + Send,
-        I: IntoIterator + Sync + Send,
-        I::IntoIter: ExactSizeIterator,
-        I::Item: BorrowToSql,
-    {
-        let fut = async move {
-            match self {
-                // A request unit of work (issue #1086): the client itself is in
-                // the transaction, so its typed dispatch applies unchanged.
-                Self::Unit(client) => GenericClient::query_raw(*client, statement, params).await,
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::Deadpool(tx) => GenericClient::query_raw(tx, statement, params).await,
-                #[cfg(target_arch = "wasm32")]
-                Self::Direct(tx, trace) => {
-                    let result = match typed::sql_of(statement) {
-                        Some(sql) => match typed::typed_raw(sql, params, PARAM_TYPES) {
-                            Ok(params) => tx.query_typed_raw(sql, params).await,
-                            Err(items) => {
-                                trace.fallback("query_raw", Some(sql));
-                                GenericClient::query_raw(tx, statement, typed::SendVec(items)).await
-                            }
-                        },
-                        None => {
-                            trace.fallback("query_raw", None);
-                            GenericClient::query_raw(tx, statement, params).await
-                        }
-                    };
-                    trace.check("query_raw", None, result)
-                }
-            }
-        };
-        #[cfg(target_arch = "wasm32")]
-        let fut = typed::AssertSend(fut);
-        fut
-    }
-}
+generic_client!(DbClient);
+generic_client!(DbTx<'_>, Unit);
