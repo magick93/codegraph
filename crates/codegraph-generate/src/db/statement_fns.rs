@@ -70,6 +70,52 @@ pub fn serves_list(project: &crate::ProjectConfig, has_list: bool) -> bool {
     project.codegen.db_statement_functions && project.is_cornucopia() && has_list
 }
 
+/// Whether the one-statement scoped GET serves this entity: the flag is on,
+/// the plane is cornucopia, and the query handler has a `find_by_id_scoped`
+/// loader (a nested child, issue #869's `QueryLoaders`).
+#[must_use]
+pub fn serves_get_scoped(
+    project: &crate::ProjectConfig,
+    loaders: crate::ddd::loaders::QueryLoaders,
+) -> bool {
+    project.codegen.db_statement_functions && project.is_cornucopia() && loaders.find_by_id_scoped
+}
+
+/// Whether the one-statement search serves this entity: the flag is on, the
+/// plane is cornucopia, and the entity has full-text search.
+#[must_use]
+pub fn serves_search(project: &crate::ProjectConfig, has_fts: bool) -> bool {
+    project.codegen.db_statement_functions && project.is_cornucopia() && has_fts
+}
+
+/// The reads an entity's statement functions serve (one `serves_*`
+/// predicate each).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServedReads {
+    pub get: bool,
+    pub get_scoped: bool,
+    pub list: bool,
+    pub search: bool,
+}
+
+impl ServedReads {
+    /// Every predicate for one entity.
+    #[must_use]
+    pub fn for_tree(project: &crate::ProjectConfig, tree: &EntityTree) -> Self {
+        let loaders = tree.query_loaders();
+        Self {
+            get: serves_get(project, loaders),
+            get_scoped: serves_get_scoped(project, loaders),
+            list: serves_list(project, tree.has_list),
+            search: serves_search(project, tree.has_fts),
+        }
+    }
+
+    fn any(self) -> bool {
+        self.get || self.get_scoped || self.list || self.search
+    }
+}
+
 /// Where one aggregate read's parent ids come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ParentIds {
@@ -151,6 +197,18 @@ pub fn get_query_name(tree: &EntityTree) -> String {
     format!("cg_get_{}", tree.table_name)
 }
 
+/// The cornucopia query that calls the scoped GET function.
+#[must_use]
+pub fn get_scoped_query_name(tree: &EntityTree) -> String {
+    format!("cg_get_scoped_{}", tree.table_name)
+}
+
+/// The cornucopia query that calls the search function.
+#[must_use]
+pub fn search_query_name(tree: &EntityTree) -> String {
+    format!("cg_search_{}", tree.table_name)
+}
+
 /// The cornucopia query that calls the list function.
 #[must_use]
 pub fn list_query_name(tree: &EntityTree) -> String {
@@ -177,22 +235,21 @@ struct Function {
 }
 
 /// Build the entity's statement functions from its generated queries
-/// (`queries`, the rendered `queries/{domain}/{e}.sql`): the GET when
-/// `get`, the list when `list`. `None` when neither is served.
+/// (`queries`, the rendered `queries/{domain}/{e}.sql`): one per read
+/// `served` names. `None` when none is served.
 pub fn entity_functions(
     tree: &EntityTree,
     domain: &str,
     queries: &str,
-    get: bool,
-    list: bool,
+    served: ServedReads,
 ) -> Result<Option<EntityFunctions>> {
-    if !get && !list {
+    if !served.any() {
         return Ok(None);
     }
     refuse_undecodable_columns(tree)?;
     let mut functions = Vec::new();
     let mut query_sql = String::new();
-    if get {
+    if served.get {
         let f = get_function(tree, queries)?;
         let _ = write!(
             query_sql,
@@ -204,7 +261,19 @@ pub fn entity_functions(
         );
         functions.push(f);
     }
-    if list {
+    if served.get_scoped {
+        let f = get_scoped_function(tree, queries)?;
+        let _ = write!(
+            query_sql,
+            "--! {query} (session, id, parent_id, include_deleted) : (aggregate?)\n\
+             --- One-statement scoped GET (issue #1091): the session, the row under its parent and its children.\n\
+             SELECT {name}(:session::text::jsonb, :id, :parent_id, :include_deleted) AS \"aggregate\";\n\n",
+            query = get_scoped_query_name(tree),
+            name = f.qualified_name,
+        );
+        functions.push(f);
+    }
+    if served.list {
         let f = list_function(tree, queries)?;
         let _ = write!(
             query_sql,
@@ -213,6 +282,18 @@ pub fn entity_functions(
              SELECT {name}(:session::text::jsonb, :filters::text::jsonb, :page_size, :offset, \
              :include_deleted, :children::text::jsonb) AS \"aggregate\";\n\n",
             query = list_query_name(tree),
+            name = f.qualified_name,
+        );
+        functions.push(f);
+    }
+    if served.search {
+        let f = search_function(tree, queries)?;
+        let _ = write!(
+            query_sql,
+            "--! {query} (session, q, page_size, offset, include_deleted) : (aggregate)\n\
+             --- One-statement search (issue #1091): the session, the total, the hits in rank order and their children.\n\
+             SELECT {name}(:session::text::jsonb, :q, :page_size, :offset, :include_deleted) AS \"aggregate\";\n\n",
+            query = search_query_name(tree),
             name = f.qualified_name,
         );
         functions.push(f);
@@ -303,8 +384,55 @@ fn emit_reads(
 /// boolean)`, the root under `root` (NULL when no row).
 fn get_function(tree: &EntityTree, queries: &str) -> Result<Function> {
     let snake = &tree.table_name;
-    let root_live = query_body(queries, &format!("get_{snake}"))?;
-    let root_all = query_body(queries, &format!("get_{snake}_including_deleted"))?;
+    let create = get_definition(
+        tree,
+        queries,
+        &format!("get_{snake}"),
+        &[("id", "p_id")],
+        "(p_session jsonb, p_id uuid, p_include_deleted boolean)",
+    )?;
+    Ok(Function {
+        qualified_name: function_name(tree, &format!("cg_get_{snake}"), &create),
+        signature: "jsonb, uuid, boolean",
+        create,
+    })
+}
+
+/// The scoped GET function of a nested child: `(p_session jsonb, p_id uuid,
+/// p_parent_id uuid, p_include_deleted boolean)` — the `get_{e}_scoped`
+/// bodies, so a row under another parent is NULL.
+fn get_scoped_function(tree: &EntityTree, queries: &str) -> Result<Function> {
+    let snake = &tree.table_name;
+    let create = get_definition(
+        tree,
+        queries,
+        &format!("get_{snake}_scoped"),
+        &[("id", "p_id"), ("parent_id", "p_parent_id")],
+        "(p_session jsonb, p_id uuid, p_parent_id uuid, p_include_deleted boolean)",
+    )?;
+    Ok(Function {
+        qualified_name: function_name(tree, &format!("cg_get_scoped_{snake}"), &create),
+        signature: "jsonb, uuid, uuid, boolean",
+        create,
+    })
+}
+
+/// A GET definition over the root query `root` (and `{root}_including_deleted`),
+/// its placeholders bound by `binds`, then every child read under `p_id`.
+fn get_definition(
+    tree: &EntityTree,
+    queries: &str,
+    root: &str,
+    binds: &[(&str, &str)],
+    params: &str,
+) -> Result<String> {
+    let bind_all = |sql: String| {
+        binds
+            .iter()
+            .fold(sql, |sql, (param, value)| bind(&sql, param, value))
+    };
+    let root_live = bind_all(query_body(queries, root)?);
+    let root_all = bind_all(query_body(queries, &format!("{root}_including_deleted"))?);
     let mut declare = String::from("    v_root jsonb;\n");
     let mut body = String::from(SESSION_INSTALL);
     let _ = write!(
@@ -317,8 +445,8 @@ fn get_function(tree: &EntityTree, queries: &str) -> Result<Function> {
          \x20   IF v_root IS NULL THEN\n\
          \x20       RETURN NULL;\n\
          \x20   END IF;\n",
-        indent(&bind(&root_all, "id", "p_id"), 12),
-        indent(&bind(&root_live, "id", "p_id"), 12),
+        indent(&root_all, 12),
+        indent(&root_live, 12),
     );
     let mut object = vec!["'root', v_root".to_string()];
     object.extend(emit_reads(
@@ -329,15 +457,77 @@ fn get_function(tree: &EntityTree, queries: &str) -> Result<Function> {
         &mut declare,
         &mut body,
     )?);
+    Ok(definition(params, &declare, &body, &object))
+}
+
+/// The search function: `(p_session jsonb, p_q text, p_page_size bigint,
+/// p_offset bigint, p_include_deleted boolean)` → `{total, rows,
+/// <batches>}`. The hits are the `search_{e}` ids in rank order; each row is
+/// the `get_{e}` body's row for its id (a hit with no row is skipped) — what
+/// the expanded path's per-hit `find_by_id` returns, without the round trips.
+fn search_function(tree: &EntityTree, queries: &str) -> Result<Function> {
+    let snake = &tree.table_name;
+    let search = |suffix: &str| -> Result<(String, String, String)> {
+        let bind_page = |sql: String| {
+            let sql = bind(&sql, "q", "p_q");
+            let sql = bind(&sql, "page_size", "p_page_size");
+            bind(&sql, "offset", "p_offset")
+        };
+        Ok((
+            bind_page(query_body(queries, &format!("search_{snake}{suffix}"))?),
+            bind_page(query_body(
+                queries,
+                &format!("search_count_{snake}{suffix}"),
+            )?),
+            bind(
+                &query_body(queries, &format!("get_{snake}{suffix}"))?,
+                "id",
+                "v_id",
+            ),
+        ))
+    };
+    let (ids_live, count_live, row_live) = search("")?;
+    let (ids_all, count_all, row_all) = search("_including_deleted")?;
+    let hits = |ids: &str, count: &str, row: &str| {
+        format!(
+            "        v_ids := ARRAY(\n{}\n        );\n\
+             \x20       v_total := (\n{}\n        );\n\
+             \x20       FOREACH v_id IN ARRAY v_ids LOOP\n\
+             \x20           v_rows := v_rows || coalesce((SELECT jsonb_agg(to_jsonb(r)) FROM (\n{}\n            ) AS r), '[]'::jsonb);\n\
+             \x20       END LOOP;\n",
+            indent(ids, 12),
+            indent(count, 12),
+            indent(row, 16),
+        )
+    };
+    let mut declare = String::from(
+        "    v_ids uuid[];\n    v_id uuid;\n    v_total bigint;\n    v_rows jsonb := '[]'::jsonb;\n",
+    );
+    let mut body = String::from(SESSION_INSTALL);
+    let _ = write!(
+        body,
+        "    IF p_include_deleted THEN\n{}    ELSE\n{}    END IF;\n",
+        hits(&ids_all, &count_all, &row_all),
+        hits(&ids_live, &count_live, &row_live),
+    );
+    let mut object = vec!["'total', v_total".to_string(), "'rows', v_rows".to_string()];
+    object.extend(emit_reads(
+        tree,
+        queries,
+        "ARRAY(SELECT (e->>'id')::uuid FROM jsonb_array_elements(v_rows) AS e)",
+        false,
+        &mut declare,
+        &mut body,
+    )?);
     let create = definition(
-        "(p_session jsonb, p_id uuid, p_include_deleted boolean)",
+        "(p_session jsonb, p_q text, p_page_size bigint, p_offset bigint, p_include_deleted boolean)",
         &declare,
         &body,
         &object,
     );
     Ok(Function {
-        qualified_name: function_name(tree, &format!("cg_get_{snake}"), &create),
-        signature: "jsonb, uuid, boolean",
+        qualified_name: function_name(tree, &format!("cg_search_{snake}"), &create),
+        signature: "jsonb, text, bigint, bigint, boolean",
         create,
     })
 }

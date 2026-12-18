@@ -3265,8 +3265,72 @@ async fn generated_worker_with_cloudflare_event_queues_checks() {
 /// constructor + bind + `.one()` (the JSON aggregate), inserted into module
 /// `{t}`; the row structs derive `Deserialize` (the real cornucopia row
 /// structs do, `derive-traits` in `cornucopia.toml`).
-fn statement_fns_queries_rs(cg_tables: &[String], list_tables: &[String]) -> String {
+fn statement_fns_queries_rs(
+    cg_tables: &[String],
+    list_tables: &[String],
+    scoped_tables: &[String],
+    search_tables: &[String],
+) -> String {
     let mut text = QUERIES_RS.replace("#[derive(Debug)]", "#[derive(Debug, serde::Deserialize)]");
+    // (query, struct stem, bind parameters, `one()` result) per stub.
+    let mut extra: Vec<(String, String, String, &str)> = Vec::new();
+    for table in scoped_tables {
+        extra.push((
+            table.clone(),
+            "CgGetScoped".to_string(),
+            "_session: &'a S, _id: &'a uuid::Uuid, _parent_id: &'a uuid::Uuid, _include_deleted: &'a bool"
+                .to_string(),
+            "Option<serde_json::Value>",
+        ));
+    }
+    for table in search_tables {
+        extra.push((
+            table.clone(),
+            "CgSearch".to_string(),
+            "_session: &'a S, _q: &'a String, _page_size: &'a i64, _offset: &'a i64, _include_deleted: &'a bool"
+                .to_string(),
+            "serde_json::Value",
+        ));
+    }
+    for (table, stem, params, result) in &extra {
+        let pascal = codegraph_naming::to_pascal_case(table);
+        let func = codegraph_naming::to_snake_case(stem);
+        let marker = format!("    pub mod {table} {{\n");
+        // Real cornucopia names a row struct per query; this stub's scoped
+        // query reuses the `get` row, so the scoped name is an alias.
+        let alias = if stem == "CgGetScoped"
+            && !text.contains(&format!("pub struct Get{pascal}Scoped {{"))
+        {
+            format!("        pub type Get{pascal}Scoped = Get{pascal};\n")
+        } else {
+            String::new()
+        };
+        let items = format!(
+            "{alias}        pub struct {stem}{pascal}Stmt;\n\
+             \x20       pub fn {func}_{table}() -> {stem}{pascal}Stmt {{\n\
+             \x20           {stem}{pascal}Stmt\n\
+             \x20       }}\n\
+             \x20       pub struct {stem}{pascal}Query<'c, C: crate::client::GenericClient> {{\n\
+             \x20           _marker: std::marker::PhantomData<&'c C>,\n\
+             \x20       }}\n\
+             \x20       impl {stem}{pascal}Stmt {{\n\
+             \x20           #[allow(clippy::too_many_arguments)]\n\
+             \x20           pub fn bind<'c, 'a, C: crate::client::GenericClient, S: ?Sized>(&self, _client: &'c C, {params}) -> {stem}{pascal}Query<'c, C> {{\n\
+             \x20               {stem}{pascal}Query {{ _marker: std::marker::PhantomData }}\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20       impl<'c, C: crate::client::GenericClient> {stem}{pascal}Query<'c, C> {{\n\
+             \x20           pub async fn one(&self) -> Result<{result}, tokio_postgres::Error> {{\n\
+             \x20               unreachable!(\"check stub never executes\")\n\
+             \x20           }}\n\
+             \x20       }}\n"
+        );
+        assert!(
+            text.contains(&marker),
+            "the stub has no `{table}` query module"
+        );
+        text = text.replacen(&marker, &format!("{marker}{items}"), 1);
+    }
     for table in list_tables {
         let pascal = codegraph_naming::to_pascal_case(table);
         let marker = format!("    pub mod {table} {{\n");
@@ -3401,7 +3465,16 @@ async fn generated_worker_with_statement_functions_checks() {
     let emitted = emitted_query_fns(&output_dir);
     let cg_tables: Vec<String> = emitted
         .iter()
+        .filter(|name| !name.starts_with("cg_get_scoped_"))
         .filter_map(|name| name.strip_prefix("cg_get_").map(str::to_string))
+        .collect();
+    let scoped_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_get_scoped_").map(str::to_string))
+        .collect();
+    let search_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_search_").map(str::to_string))
         .collect();
     assert!(
         cg_tables.contains(&TABLE.to_string()),
@@ -3421,8 +3494,12 @@ async fn generated_worker_with_statement_functions_checks() {
         list_tables.contains(&TABLE.to_string()),
         "the root entity must list through a statement function: {emitted:?}"
     );
-    let served: std::collections::BTreeSet<&String> =
-        cg_tables.iter().chain(&list_tables).collect();
+    let served: std::collections::BTreeSet<&String> = cg_tables
+        .iter()
+        .chain(&list_tables)
+        .chain(&scoped_tables)
+        .chain(&search_tables)
+        .collect();
     assert_eq!(migrations.len(), served.len(), "{migrations:?}");
     let worker_src = output_dir.join("workers").join(DOMAIN).join("src");
     let uow = fs::read_to_string(worker_src.join("uow.rs")).unwrap();
@@ -3451,11 +3528,13 @@ async fn generated_worker_with_statement_functions_checks() {
         ),
     )
     .unwrap();
-    let stub = statement_fns_queries_rs(&cg_tables, &list_tables);
+    let stub = statement_fns_queries_rs(&cg_tables, &list_tables, &scoped_tables, &search_tables);
     fs::write(queries_dir.join("src").join("queries.rs"), &stub).unwrap();
     let mut expected = stub_query_fns();
     expected.extend(cg_tables.iter().map(|t| format!("cg_get_{t}")));
     expected.extend(list_tables.iter().map(|t| format!("cg_list_{t}")));
+    expected.extend(scoped_tables.iter().map(|t| format!("cg_get_scoped_{t}")));
+    expected.extend(search_tables.iter().map(|t| format!("cg_search_{t}")));
     expected.sort();
     assert_eq!(
         emitted, expected,

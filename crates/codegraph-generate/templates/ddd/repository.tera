@@ -70,7 +70,20 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         include_deleted: bool,
 {% endif %}
     ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+{% if one_statement_get_scoped %}
+    /// `find_by_id_scoped` as ONE generated statement function call (issue
+    /// #1091): the function installs `session` itself.
+    async fn find_aggregate_by_id_scoped(
+        &self,
+        db: &C,
+        session: &str,
+        id: Uuid,
+        parent_id: Uuid,
+{% if is_auditable %}
+        include_deleted: bool,
 {% endif %}
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% endif %}
 {% endif %}
 
 {% if has_update %}
@@ -155,7 +168,22 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         include_deleted: bool,
 {% endif %}
     ) -> Result<(Vec<Uuid>, u64), Box<dyn std::error::Error + Send + Sync>>;
+{% if one_statement_search %}
+    /// `search` as ONE generated statement function call (issue #1091): the
+    /// total and the hydrated hits in rank order; the function installs
+    /// `session` itself.
+    async fn search_aggregate(
+        &self,
+        db: &C,
+        session: &str,
+        query: &str,
+        page: u64,
+        page_size: u64,
+{% if is_auditable %}
+        include_deleted: bool,
 {% endif %}
+    ) -> Result<(Vec<{{ entity_name }}Response>, u64), Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% endif %}
 {% if has_embeddings %}
 
     /// Semantic similarity search: returns matching IDs ordered by cosine similarity.

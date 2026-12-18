@@ -181,3 +181,43 @@ file by file against the committed code's output.
   fixture gained `filter_fields = ["label"]`). Teeth: binding the filters as
   `NULL` in the function makes the non-matching filter differ and the gate
   fail. The wasm leg's stub gains `cg_list_*`, pinned to the emitted names.
+
+## Phase 1, slice 3 — the one-statement search and scoped GET (landed)
+
+- **Scoped GET**: `cg_get_scoped_{e}_v{hash}(p_session jsonb, p_id uuid,
+  p_parent_id uuid, p_include_deleted boolean)` — the GET builder
+  (`get_definition`) over the `get_{e}_scoped` bodies instead of `get_{e}`,
+  so a row under another parent is `NULL` (404). The plain GET renders
+  byte-identically (its function name, a hash of the body, did not move).
+  Adapter `find_aggregate_by_id_scoped` decodes `{Entity}ScopedAggregate`;
+  predicate `serves_get_scoped(project, loaders)` (the query handler's
+  `find_by_id_scoped` loader).
+- **Search**: `cg_search_{e}_v{hash}(p_session jsonb, p_q text,
+  p_page_size bigint, p_offset bigint, p_include_deleted boolean)` →
+  `{total, rows, <batches>}`. The hit ids are the `search_{e}` body
+  (`ARRAY(...)`, rank order) and the total `search_count_{e}`; each row is
+  the `get_{e}` body's row for its id, appended in order (a hit with no row
+  is skipped) — the expanded path's per-hit `find_by_id`, inside one call.
+  The children are read once over all hits. The page arithmetic stays in
+  the adapter, as `search_ids` has it (1-based, unlike list). Adapter
+  `search_aggregate` decodes `{Entity}SearchAggregate` (rows are `get_{e}`'s
+  row struct); predicate `serves_search(project, has_fts)`.
+- `ServedReads::for_tree` gathers the four predicates; `entity_functions`
+  takes it.
+- **Measured** (worker, statements / round trips): scoped GET 8 / 5 →
+  **3 / 3**; search over three hits 22 / 14 → **3 / 3** (the expanded path is
+  N+1: ids, count, then one hydrated `find_by_id` per hit).
+- **Gate**: the fixture gained a nested child (`TimecardNoteType`, `role =
+  "child"`, with its own `tags` child level) and FTS on the timecard label.
+  The `worker-fns` scoped GET, search (three hits with distinct ranks),
+  search miss and search page 2 must equal the expanded worker's bodies; a
+  note fetched under another parent and another organization's scoped GET
+  must answer 404. Search is the list endpoint's `?q=`. Teeth: binding the
+  parent as the column itself (`"timecard_id" = "timecard_id"`) makes the
+  wrong-parent read 200 and the gate fail; reversing the hit order makes
+  the search body differ and the gate fail. The wasm leg's stub gains
+  `cg_get_scoped_*` / `cg_search_*` (pinned to the emitted names); its
+  fixture serves the scoped GET (`pay_run_line`) but has no FTS entity, so
+  the search adapter is compiled only by the live gate's native build.
+- **Not done**: semantic (pgvector) search has the same N+1 shape and no
+  fixture; the SeaORM monolith.

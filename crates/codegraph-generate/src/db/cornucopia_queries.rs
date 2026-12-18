@@ -140,8 +140,7 @@ impl EntityGenerator for CornucopiaQueryGenerator {
             &tree,
             domain,
             &sql,
-            super::statement_fns::serves_get(project, tree.query_loaders()),
-            super::statement_fns::serves_list(project, tree.has_list),
+            super::statement_fns::ServedReads::for_tree(project, &tree),
         )? {
             sql.push_str(&fns.query_sql);
             files.push(GeneratedFile {

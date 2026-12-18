@@ -9,7 +9,10 @@
 //! of a batched query.
 
 use crate::code_writer::{CodeWriter, wln};
-use crate::db::statement_fns::{aggregate_reads, get_query_name, list_query_name, row_struct};
+use crate::db::statement_fns::{
+    aggregate_reads, get_query_name, get_scoped_query_name, list_query_name, row_struct,
+    search_query_name,
+};
 
 use super::cornucopia_repo::qmod;
 use super::cornucopia_repo_hydrate::{
@@ -204,6 +207,178 @@ pub(super) fn emit_adapter_list_aggregate(tree: &EntityTree, code: &mut CodeWrit
     wln!(
         code,
         "        let mut aggregate: {entity}ListAggregate = serde_json::from_value(value)\n\
+         \x20           .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;"
+    );
+    wln!(code, "        let total = aggregate.total as u64;");
+    wln!(
+        code,
+        "        let rows = std::mem::take(&mut aggregate.rows);"
+    );
+    emit_rows_prefetch_from_aggregate(tree, code, "rows", "        ");
+    wln!(
+        code,
+        "        let mut items = Vec::with_capacity(rows.len());"
+    );
+    wln!(code, "        for row in rows {{");
+    emit_response_expr_prefetched(tree, code, "row", "            ", "            let resp = ");
+    wln!(code, "            ;");
+    wln!(code, "            items.push(resp);");
+    wln!(code, "        }}");
+    wln!(code, "        Ok((items, total))");
+    wln!(code, "    }}");
+}
+
+/// One decoded aggregate struct: `{entity}{suffix}` with `head` fields
+/// first, then one field per batched read, named after its query.
+fn emit_struct(tree: &EntityTree, code: &mut CodeWriter, suffix: &str, doc: &str, head: &[String]) {
+    let qmod = qmod(tree);
+    let entity = &tree.entity_name;
+    wln!(code);
+    wln!(code, "/// {doc}");
+    wln!(code, "#[derive(serde::Deserialize)]");
+    wln!(code, "struct {entity}{suffix} {{");
+    for field in head {
+        wln!(code, "    {field},");
+    }
+    for read in aggregate_reads(tree) {
+        wln!(
+            code,
+            "    {}: Vec<{qmod}::{}>,",
+            read.query,
+            row_struct(&read.query)
+        );
+    }
+    wln!(code, "}}");
+}
+
+/// The decoded scoped GET function: the root row (`get_{e}_scoped`'s row
+/// struct) and one field per batched read.
+pub(super) fn emit_scoped_aggregate_struct(tree: &EntityTree, code: &mut CodeWriter) {
+    let qmod = qmod(tree);
+    emit_struct(
+        tree,
+        code,
+        "ScopedAggregate",
+        &format!(
+            "One-statement scoped GET (issue #1091): the decoded `{}` result.",
+            get_scoped_query_name(tree)
+        ),
+        &[format!(
+            "root: {qmod}::{}",
+            row_struct(&format!("get_{}_scoped", tree.table_name))
+        )],
+    );
+}
+
+/// The decoded search function: the match total, the hits (`get_{e}`'s row
+/// struct, rank order) and one field per batched read.
+pub(super) fn emit_search_aggregate_struct(tree: &EntityTree, code: &mut CodeWriter) {
+    let qmod = qmod(tree);
+    emit_struct(
+        tree,
+        code,
+        "SearchAggregate",
+        &format!(
+            "One-statement search (issue #1091): the decoded `{}` result.",
+            search_query_name(tree)
+        ),
+        &[
+            "total: i64".to_string(),
+            format!(
+                "rows: Vec<{qmod}::{}>",
+                row_struct(&format!("get_{}", tree.table_name))
+            ),
+        ],
+    );
+}
+
+/// `find_aggregate_by_id_scoped(db, session, id, parent_id[, include_deleted])`.
+pub(super) fn emit_adapter_find_aggregate_scoped(tree: &EntityTree, code: &mut CodeWriter) {
+    let entity = &tree.entity_name;
+    let qmod = qmod(tree);
+    wln!(code);
+    wln!(
+        code,
+        "    async fn find_aggregate_by_id_scoped(\n\
+         \x20       &self,\n\
+         \x20       db: &C,\n\
+         \x20       session: &str,\n\
+         \x20       id: Uuid,\n\
+         \x20       parent_id: Uuid,"
+    );
+    let include_deleted = if tree.is_auditable {
+        wln!(code, "        include_deleted: bool,");
+        "include_deleted"
+    } else {
+        "false"
+    };
+    wln!(
+        code,
+        "    ) -> Result<Option<{entity}Response>, Box<dyn std::error::Error + Send + Sync>> {{"
+    );
+    wln!(
+        code,
+        "        let Some(value) = {qmod}::{}().bind(db, &session, &id, &parent_id, &{include_deleted}).one().await.map_err(db_err)? else {{",
+        get_scoped_query_name(tree)
+    );
+    wln!(code, "            return Ok(None);");
+    wln!(code, "        }};");
+    let mutability = if aggregate_reads(tree).is_empty() {
+        ""
+    } else {
+        "mut "
+    };
+    wln!(
+        code,
+        "        let {mutability}aggregate: {entity}ScopedAggregate = serde_json::from_value(value)\n\
+         \x20           .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;"
+    );
+    wln!(code, "        let row = aggregate.root;");
+    emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Ok(Some(");
+    wln!(code, "        ))");
+    wln!(code, "    }}");
+}
+
+/// `search_aggregate(db, session, query, page, page_size[, include_deleted])`:
+/// `search_ids` plus the per-hit hydration as one function call. The page
+/// arithmetic is `search_ids`'s own (1-based).
+pub(super) fn emit_adapter_search_aggregate(tree: &EntityTree, code: &mut CodeWriter) {
+    let entity = &tree.entity_name;
+    let qmod = qmod(tree);
+    wln!(code);
+    wln!(
+        code,
+        "    async fn search_aggregate(\n\
+         \x20       &self,\n\
+         \x20       db: &C,\n\
+         \x20       session: &str,\n\
+         \x20       query: &str,\n\
+         \x20       page: u64,\n\
+         \x20       page_size: u64,"
+    );
+    let include_deleted = if tree.is_auditable {
+        wln!(code, "        include_deleted: bool,");
+        "include_deleted"
+    } else {
+        "false"
+    };
+    wln!(
+        code,
+        "    ) -> Result<(Vec<{entity}Response>, u64), Box<dyn std::error::Error + Send + Sync>> {{"
+    );
+    wln!(
+        code,
+        "        let offset = ((page.saturating_sub(1)).saturating_mul(page_size)) as i64;"
+    );
+    wln!(code, "        let page_size_i = page_size as i64;");
+    wln!(
+        code,
+        "        let value = {qmod}::{}().bind(db, &session, &query.to_string(), &page_size_i, &offset, &{include_deleted}).one().await.map_err(db_err)?;",
+        search_query_name(tree)
+    );
+    wln!(
+        code,
+        "        let mut aggregate: {entity}SearchAggregate = serde_json::from_value(value)\n\
          \x20           .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;"
     );
     wln!(code, "        let total = aggregate.total as u64;");

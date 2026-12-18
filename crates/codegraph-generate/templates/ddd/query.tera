@@ -142,7 +142,7 @@ impl {{ entity_name }}QueryHandler {
 
     /// [`Self::find_by_id_scoped`] on the request's unit of work (issue #1086).
     pub async fn find_by_id_scoped_in(&self, tx: &crate::uow::Tx<'_>, id: Uuid, parent_id: Uuid{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<Option<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
-        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id_scoped(tx.conn(), id, parent_id{% if is_auditable %}, include_deleted{% endif %}).await
+        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = {% if one_statement_get_scoped %}self.repo.find_aggregate_by_id_scoped(tx.fn_conn(), &tx.session_json(), id, parent_id{% if is_auditable %}, include_deleted{% endif %}).await{% else %}self.repo.find_by_id_scoped(tx.conn(), id, parent_id{% if is_auditable %}, include_deleted{% endif %}).await{% endif %}
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
 {% if mox_derived_names | default(value=[]) | length > 0 %}
         // SELECT-time population of mox derived fields (issue #508).
@@ -230,7 +230,9 @@ impl {{ entity_name }}QueryHandler {
 
     /// [`Self::search`] on the request's unit of work (issue #1086).
     pub async fn search_in(&self, tx: &crate::uow::Tx<'_>, query: &str, page: u64, page_size: u64{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<(Vec<{{ entity_name }}Response>, u64), {{ domain | pascal_case }}Error> {
-        let (ids, total) = self.repo.search_ids(tx.conn(), query, page, page_size{% if is_auditable %}, include_deleted{% endif %}).await
+{% if one_statement_search %}        self.repo.search_aggregate(tx.fn_conn(), &tx.session_json(), query, page, page_size{% if is_auditable %}, include_deleted{% endif %}).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))
+{% else %}        let (ids, total) = self.repo.search_ids(tx.conn(), query, page, page_size{% if is_auditable %}, include_deleted{% endif %}).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
@@ -241,7 +243,7 @@ impl {{ entity_name }}QueryHandler {
             }
         }
         Ok((results, total))
-    }
+{% endif %}    }
 {% endif %}
 {% if has_embeddings %}
 

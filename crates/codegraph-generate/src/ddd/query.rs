@@ -33,6 +33,12 @@ pub struct QueryContext {
     /// `list` runs as one generated statement function call (issue #1091,
     /// [`crate::db::statement_fns::serves_list`]).
     pub one_statement_list: bool,
+    /// `find_by_id_scoped` runs as one generated statement function call
+    /// (issue #1091, [`crate::db::statement_fns::serves_get_scoped`]).
+    pub one_statement_get_scoped: bool,
+    /// `search` runs as one generated statement function call (issue #1091,
+    /// [`crate::db::statement_fns::serves_search`]).
+    pub one_statement_search: bool,
     pub has_fts: bool,
     pub has_embeddings: bool,
     pub filter_fields: Vec<FilterFieldInfo>,
@@ -319,6 +325,8 @@ impl EntityGenerator for QueryGenerator {
             has_find_by_id: loaders.find_by_id,
             has_find_by_id_scoped: loaders.find_by_id_scoped,
             one_statement_get: crate::db::statement_fns::serves_get(project, loaders),
+            one_statement_get_scoped: crate::db::statement_fns::serves_get_scoped(project, loaders),
+            one_statement_search: crate::db::statement_fns::serves_search(project, has_fts),
             one_statement_list: crate::db::statement_fns::serves_list(
                 project,
                 operations.contains(&"list".to_string()),

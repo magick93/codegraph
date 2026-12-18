@@ -84,6 +84,16 @@ class TimecardAllowanceType {
 class TimecardRateType {
     String name
 }
+
+class TimecardNoteType {
+    refers TimecardType timecard
+    String body
+    contains NoteTagType[0..*] tags
+}
+
+class NoteTagType {
+    String tag
+}
 "#;
 
 const DOMAINS_TOML: &str = r#"
@@ -98,6 +108,15 @@ postgres_schema = "time"
 [domains.time.entity_config.TimecardType]
 role = "root"
 filter_fields = ["label"]
+
+[domains.time.entity_config.TimecardType.search]
+fts_columns = ["label"]
+
+[domains.time.entity_config.TimecardNoteType]
+role = "child"
+parent = "TimecardType"
+parent_ref = "timecard_id"
+path_segment = "notes"
 
 [domains.time.entity_config.ProjectType]
 role = "root"
@@ -569,7 +588,7 @@ fn the_committed_baseline_parses_and_covers_both_legs() {
 
 // ── The live gate ─────────────────────────────────────────────────────────
 
-const OPERATIONS: [&str; 4] = ["create", "get", "list", "update"];
+const OPERATIONS: [&str; 6] = ["create", "get", "list", "update", "scoped-get", "search"];
 
 const LEGS: [Leg; 3] = [Leg::Monolith, Leg::Worker, Leg::WorkerFns];
 
@@ -788,6 +807,90 @@ async fn drive(
         return Err(format!("update timecard answered {status}: {body}"));
     }
     reports.insert("update".to_string(), counter.since(mark));
+
+    // A nested child under the timecard, with its own child level.
+    let notes = format!("{base}/timecard/{id}/notes");
+    let (status, body) = http(
+        "POST",
+        &notes,
+        api_key,
+        Some(r#"{"body":"statement-count","tags":[{"tag":"a"},{"tag":"b"}]}"#),
+    )
+    .await;
+    if status != 201 {
+        return Err(format!("create note answered {status}: {body}"));
+    }
+    let note = data_id(&body);
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http("GET", &format!("{notes}/{note}"), api_key, None).await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("scoped get answered {status}: {body}"));
+    }
+    reports.insert("scoped-get".to_string(), counter.since(mark));
+    bodies.insert("scoped get".to_string(), body);
+    // Not measured: the note is not under another timecard (the scoped
+    // function binds the parent), nor visible to another organization.
+    let (status, body) = http(
+        "GET",
+        &format!("{base}/timecard/{project}/notes/{note}"),
+        api_key,
+        None,
+    )
+    .await;
+    if status != 404 {
+        return Err(format!(
+            "a note under the wrong parent answered {status}: {body}"
+        ));
+    }
+    let (status, body) = http("GET", &format!("{notes}/{note}"), other_org_key, None).await;
+    if status != 404 {
+        return Err(format!(
+            "another organization's scoped get answered {status}: {body}"
+        ));
+    }
+
+    // Search hits with distinct ranks, so the order is deterministic.
+    for label in ["needle", "needle needle", "needle needle needle"] {
+        let (status, body) = http(
+            "POST",
+            &format!("{base}/timecard"),
+            api_key,
+            Some(&format!(
+                r#"{{"label":"{label}","projects":["{project}"],"items":[{{"note":"n","allowances":[{{"code":"c"}}]}}],"rates":[]}}"#
+            )),
+        )
+        .await;
+        if status != 201 {
+            return Err(format!("create search hit answered {status}: {body}"));
+        }
+    }
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http(
+        "GET",
+        &format!("{base}/timecard?q=needle&page_size=20"),
+        api_key,
+        None,
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("search answered {status}: {body}"));
+    }
+    reports.insert("search".to_string(), counter.since(mark));
+    bodies.insert("search".to_string(), body);
+    for (name, query) in [
+        ("search miss", "q=haystack&page_size=20"),
+        ("search page 2", "q=needle&page=2&page_size=2"),
+    ] {
+        let (status, body) = http("GET", &format!("{base}/timecard?{query}"), api_key, None).await;
+        if status != 200 {
+            return Err(format!("`{name}` answered {status}: {body}"));
+        }
+        bodies.insert(name.to_string(), body);
+    }
 
     // Not measured: the reads the statement function must answer as the
     // expanded path does — another organization's key sees nothing (the
