@@ -315,6 +315,12 @@ pub fn create_query_name(tree: &EntityTree) -> String {
     format!("cg_create_{}", tree.table_name)
 }
 
+/// The cornucopia query that calls the bulk create function.
+#[must_use]
+pub fn bulk_create_query_name(tree: &EntityTree) -> String {
+    format!("cg_bulk_create_{}", tree.table_name)
+}
+
 /// The cornucopia query that calls the delete function.
 #[must_use]
 pub fn delete_query_name(tree: &EntityTree) -> String {
@@ -443,6 +449,8 @@ pub struct FunctionNames {
     pub search: Option<String>,
     pub update: Option<String>,
     pub create: Option<String>,
+    /// The bulk create (issue #1091): served with the create.
+    pub bulk_create: Option<String>,
     pub delete: Option<String>,
 }
 
@@ -580,6 +588,22 @@ pub fn entity_functions(
              --- One-statement create (issue #1091): the session, the row, its children and the created aggregate.\n\
              SELECT {name}(:session::text::jsonb, :body::text::jsonb{parent}) AS \"aggregate\";\n\n",
             query = create_query_name(tree),
+            name = qualified_name,
+        );
+        functions.push(Function {
+            qualified_name,
+            signature,
+            create,
+        });
+        let (qualified_name, create) =
+            super::statement_fns_write::bulk_create_function(tree, queries, &get)?;
+        names.bulk_create = Some(qualified_name.clone());
+        let _ = write!(
+            query_sql,
+            "--! {query} (session, items{params}) : (results)\n\
+             --- One-statement bulk create (issue #1091): the session, then each item in its own subtransaction; one result per item.\n\
+             SELECT {name}(:session::text::jsonb, :items::text::jsonb{parent}) AS \"results\";\n\n",
+            query = bulk_create_query_name(tree),
             name = qualified_name,
         );
         functions.push(Function {

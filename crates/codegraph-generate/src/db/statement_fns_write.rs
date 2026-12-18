@@ -277,18 +277,53 @@ pub(crate) fn create_function(
     get_function: &str,
 ) -> Result<(String, String)> {
     let snake = &tree.table_name;
+    let mut declare = String::from("    v_id uuid;\n");
+    let mut body = String::from(SESSION_INSTALL);
+    create_steps(tree, queries, "p_body", &mut declare, &mut body)?;
+    let create = definition_returning(
+        create_params(tree, "p_body"),
+        &declare,
+        &body,
+        &format!("{get_function}(p_session, v_id, false)"),
+    );
+    Ok((
+        function_name(tree, &format!("cg_create_{snake}"), &create),
+        create,
+    ))
+}
+
+/// The function's parameter list: the session, the request (`p_body` or
+/// `p_items`), then a child entity's parent id.
+fn create_params(tree: &EntityTree, request: &str) -> &'static str {
+    match (tree.parent_ref.is_some(), request) {
+        (true, "p_items") => "(p_session jsonb, p_items jsonb, p_parent_id uuid)",
+        (false, "p_items") => "(p_session jsonb, p_items jsonb)",
+        (true, _) => "(p_session jsonb, p_body jsonb, p_parent_id uuid)",
+        (false, _) => "(p_session jsonb, p_body jsonb)",
+    }
+}
+
+/// One item's create (4-space indented), reading the request from the JSON
+/// object `source`: the entity's own `create_{e}` body `INTO v_id`, then
+/// every child table's inserts and every junction's links.
+fn create_steps(
+    tree: &EntityTree,
+    queries: &str,
+    source: &str,
+    declare: &mut String,
+    body: &mut String,
+) -> Result<()> {
+    let snake = &tree.table_name;
     let create_query = format!("create_{snake}");
     let mut sql = query_body(queries, &create_query)?;
     for param in query_params(queries, &create_query)? {
         let value = if param == "parent_id" {
             "p_parent_id".to_string()
         } else {
-            format!("(p_body->>'{param}')")
+            format!("({source}->>'{param}')")
         };
         sql = bind(&sql, &param, &value);
     }
-    let mut declare = String::from("    v_id uuid;\n");
-    let mut body = String::from(SESSION_INSTALL);
     let _ = writeln!(body, "{} INTO v_id;", indent(&sql, 4));
     let mut counter = 0usize;
     for child in &tree.child_tables {
@@ -300,12 +335,12 @@ pub(crate) fn create_function(
             tree,
             queries,
             child,
-            &format!("p_body->'{field}'"),
+            &format!("{source}->'{field}'"),
             "v_id",
             1,
             &mut counter,
-            &mut declare,
-            &mut body,
+            declare,
+            body,
         )?;
     }
     for j in &tree.junction_tables {
@@ -324,26 +359,52 @@ pub(crate) fn create_function(
         );
         let _ = write!(
             body,
-            "    FOR {row} IN SELECT value FROM jsonb_array_elements(coalesce(p_body->'{field}', '[]'::jsonb)) LOOP\n\
+            "    FOR {row} IN SELECT value FROM jsonb_array_elements(coalesce({source}->'{field}', '[]'::jsonb)) LOOP\n\
              {};\n\
              \x20   END LOOP;\n",
             indent(&link, 8),
         );
     }
-    let params = if tree.parent_ref.is_some() {
-        "(p_session jsonb, p_body jsonb, p_parent_id uuid)"
-    } else {
-        "(p_session jsonb, p_body jsonb)"
-    };
-    let create = definition_returning(
-        params,
-        &declare,
-        &body,
-        &format!("{get_function}(p_session, v_id, false)"),
+    Ok(())
+}
+
+/// The bulk create function: `(p_session jsonb, p_items jsonb[, p_parent_id
+/// uuid])` → a JSON array with one entry per item, in order: `{"ok": <the
+/// GET aggregate>}` or `{"err": {"code", "message", "constraint"}}`. Each
+/// item runs the single create's steps inside its own `BEGIN … EXCEPTION`
+/// block (a subtransaction), so a failing item rolls back alone — the
+/// expanded path's one transaction per item.
+pub(crate) fn bulk_create_function(
+    tree: &EntityTree,
+    queries: &str,
+    get_function: &str,
+) -> Result<(String, String)> {
+    let snake = &tree.table_name;
+    let mut declare = String::from(
+        "    v_id uuid;\n    v_body jsonb;\n    v_out jsonb := '[]'::jsonb;\n    \
+         v_code text;\n    v_msg text;\n    v_con text;\n",
     );
+    let mut steps = String::new();
+    create_steps(tree, queries, "v_body", &mut declare, &mut steps)?;
+    let mut body = String::from(SESSION_INSTALL);
+    let _ = write!(
+        body,
+        "    FOR i IN 0 .. coalesce(jsonb_array_length(p_items), 0) - 1 LOOP\n\
+         \x20       BEGIN\n\
+         \x20           v_body := p_items->i;\n\
+         {}\n\
+         \x20           v_out := v_out || jsonb_build_array(jsonb_build_object('ok', {get_function}(p_session, v_id, false)));\n\
+         \x20       EXCEPTION WHEN OTHERS THEN\n\
+         \x20           GET STACKED DIAGNOSTICS v_code = RETURNED_SQLSTATE, v_msg = MESSAGE_TEXT, v_con = CONSTRAINT_NAME;\n\
+         \x20           v_out := v_out || jsonb_build_array(jsonb_build_object('err', jsonb_build_object('code', v_code, 'message', v_msg, 'constraint', nullif(v_con, ''))));\n\
+         \x20       END;\n\
+         \x20   END LOOP;\n",
+        indent(steps.trim_end_matches('\n'), 8),
+    );
+    let bulk = definition_returning(create_params(tree, "p_items"), &declare, &body, "v_out");
     Ok((
-        function_name(tree, &format!("cg_create_{snake}"), &create),
-        create,
+        function_name(tree, &format!("cg_bulk_create_{snake}"), &bulk),
+        bulk,
     ))
 }
 

@@ -383,8 +383,8 @@ generated UIs send it in the same slice.
   monolith-fns flight counts, which vary with connection timing.
 - **Behaviour.** A SeaORM hard delete of a missing row answered 204 on the
   expanded path; the function path answers 404, like cornucopia.
-- **Recorded, not done.** Bulk create stays expanded (per-item
-  transactions). (Service-op writes: slice 4.)
+- **Recorded, not done.** (Bulk create: see "The one-statement bulk
+  create". Service-op writes: slice 4.)
 
 
 ## Phase 2, slice 4 — service-op writes (landed)
@@ -494,3 +494,33 @@ read model.
   wasm compile fixture carries no checked-SQL read model; the adapter uses
   only constructs the wasm-checked aggregate methods do — the native build
   against the real cornucopia is the statement-count gate's worker legs).
+
+
+## The one-statement bulk create (landed)
+
+- **The function.** `cg_bulk_create_{e}(p_session, p_items[, p_parent_id])`
+  installs the session once and loops over the items. Each item runs the
+  single create's steps (one shared emitter, `create_steps`, so the bulk
+  and single paths write the same rows) inside `BEGIN … EXCEPTION WHEN
+  OTHERS`. That block is a subtransaction, so a failing item's writes roll
+  back while the others stay: the partial success the expanded path had
+  with one transaction per item. Each failure reports `RETURNED_SQLSTATE`,
+  `MESSAGE_TEXT` and `CONSTRAINT_NAME`.
+- **One classifier.** The command maps each item error through
+  `classify_sqlstate`, the same SQLSTATE table `classify_db_error` applies
+  (one template block, rendered with the flag on). A 23503 item reads
+  "foreign key constraint `…` violated: …" on both paths.
+- **Unit.** `bulk_create_returning_in` runs on the request's unit, so the
+  call goes through `fn_write_conn` (the cache-disabled source on
+  Workers) and its post-commit effects (log, extension-point notify) wait
+  for the commit.
+- **Kept.** Hooks (`before/after_bulk_create`) and case starts keep the
+  expanded per-item path, then read the rows back through the GET
+  function.
+- **Measured** (3 items, one failing on a missing junction target): 33
+  statements → 3 on both function legs. The bodies are equal per provider,
+  including the failed item's error.
+- **Behaviour.** The items of one batch share a transaction timestamp, so
+  their `created_at` is equal. List order among them falls to the id
+  tiebreaker.
+

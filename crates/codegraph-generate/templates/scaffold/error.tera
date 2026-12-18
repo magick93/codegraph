@@ -218,11 +218,19 @@ pub fn classify_db_error(e: &(impl std::fmt::Display + std::fmt::Debug + 'static
         .message
         .clone()
         .unwrap_or_else(|| e.to_string());
-    match detail.code.as_deref() {
-        Some("P0403") | Some("42501") => DbErrorClass::Forbidden(message),
+{% if project.db_statement_functions %}    classify_sqlstate(detail.code.as_deref(), message, detail.constraint.as_deref())
+}
+
+/// The SQLSTATE → class table [`classify_db_error`] applies, for a code the
+/// caller already holds: the bulk-create function reports each failed
+/// item's code, message and constraint (issue #1091).
+pub fn classify_sqlstate(code: Option<&str>, message: String, constraint: Option<&str>) -> DbErrorClass {
+    match code {
+{% else %}    match detail.code.as_deref() {
+{% endif %}        Some("P0403") | Some("42501") => DbErrorClass::Forbidden(message),
         Some("23505") => DbErrorClass::Conflict(message),
         Some("23503") => {
-            let named = match detail.constraint.as_deref() {
+            let named = match {% if project.db_statement_functions %}constraint{% else %}detail.constraint.as_deref(){% endif %} {
                 Some(constraint) => {
                     format!("foreign key constraint `{constraint}` violated: {message}")
                 }

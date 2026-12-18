@@ -16,8 +16,9 @@
 
 use crate::code_writer::{CodeWriter, wln};
 use crate::db::statement_fns::{
-    FunctionNames, aggregate_reads, create_query_name, delete_query_name, get_query_name,
-    get_scoped_query_name, list_query_name, row_struct, search_query_name, update_query_name,
+    FunctionNames, aggregate_reads, bulk_create_query_name, create_query_name, delete_query_name,
+    get_query_name, get_scoped_query_name, list_query_name, row_struct, search_query_name,
+    update_query_name,
 };
 
 use super::cornucopia_repo::qmod;
@@ -45,6 +46,7 @@ enum Read {
     Search,
     Update,
     Create,
+    BulkCreate,
     Delete,
 }
 
@@ -103,6 +105,7 @@ impl Plane<'_> {
                     Read::Search => search_query_name(tree),
                     Read::Update => update_query_name(tree),
                     Read::Create => create_query_name(tree),
+                    Read::BulkCreate => bulk_create_query_name(tree),
                     Read::Delete => delete_query_name(tree),
                 };
                 let binds: Vec<String> =
@@ -128,6 +131,7 @@ impl Plane<'_> {
                     Read::Search => &names.search,
                     Read::Update => &names.update,
                     Read::Create => &names.create,
+                    Read::BulkCreate => &names.bulk_create,
                     Read::Delete => &names.delete,
                 };
                 let name = name.as_deref().unwrap_or_default();
@@ -365,6 +369,82 @@ pub(crate) fn emit_adapter_create_aggregate(
     wln!(code, "        let row = aggregate.root;");
     emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Ok(Some(");
     wln!(code, "        ))");
+    wln!(code, "    }}");
+}
+
+/// `bulk_create_aggregate(db, session, items[, parent_id])`: every item's
+/// create as ONE function call (issue #1091). One result per item, in
+/// order: the created aggregate (`None` when the session cannot see it) or
+/// the database error the item's subtransaction raised, as `(SQLSTATE,
+/// message, constraint)` for the caller's classifier.
+pub(crate) fn emit_adapter_bulk_create_aggregate(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+) {
+    let entity = &tree.entity_name;
+    wln!(code);
+    wln!(code, "    #[allow(clippy::type_complexity)]");
+    wln!(
+        code,
+        "    async fn bulk_create_aggregate(\n\
+         \x20       &self,\n\
+         \x20       db: {},\n\
+         \x20       session: &str,\n\
+         \x20       items: &[Create{entity}Request],{parent}\n\
+         \x20   ) -> Result<Vec<Result<Option<{entity}Response>, (Option<String>, String, Option<String>)>>, Box<dyn std::error::Error + Send + Sync>> {{",
+        plane.conn_type(),
+        parent = if tree.parent_ref.is_some() {
+            "\n        parent_id: Uuid,"
+        } else {
+            ""
+        },
+    );
+    wln!(
+        code,
+        "        let items = serde_json::Value::Array(items.iter().map({}).collect()).to_string();",
+        super::update_patch::create_body_fn_name(tree)
+    );
+    let mut args = vec![session_arg(), arg("items", "items", "text::jsonb")];
+    if tree.parent_ref.is_some() {
+        args.push(arg("parent_id", "parent_id", "uuid"));
+    }
+    plane.emit_call(tree, code, Read::BulkCreate, &args);
+    let mutability = if aggregate_reads(tree).is_empty() {
+        ""
+    } else {
+        "mut "
+    };
+    wln!(
+        code,
+        "        let entries: Vec<serde_json::Value> = serde_json::from_value(value)\n\
+         \x20           .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;\n\
+         \x20       let mut results = Vec::with_capacity(entries.len());\n\
+         \x20       for entry in entries {{\n\
+         \x20           if let Some(err) = entry.get(\"err\") {{\n\
+         \x20               let text = |key: &str| err.get(key).and_then(serde_json::Value::as_str).map(str::to_string);\n\
+         \x20               results.push(Err((text(\"code\"), text(\"message\").unwrap_or_default(), text(\"constraint\"))));\n\
+         \x20               continue;\n\
+         \x20           }}\n\
+         \x20           let Some(value) = entry.get(\"ok\").filter(|v| !v.is_null()).cloned() else {{\n\
+         \x20               results.push(Ok(None));\n\
+         \x20               continue;\n\
+         \x20           }};\n\
+         \x20           let {mutability}aggregate: {entity}Aggregate = serde_json::from_value(value)\n\
+         \x20               .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;\n\
+         \x20           let row = aggregate.root;"
+    );
+    emit_response_expr_from_aggregate(
+        tree,
+        code,
+        "row",
+        "            ",
+        "            let response = ",
+    );
+    wln!(code, "            ;");
+    wln!(code, "            results.push(Ok(Some(response)));");
+    wln!(code, "        }}");
+    wln!(code, "        Ok(results)");
     wln!(code, "    }}");
 }
 

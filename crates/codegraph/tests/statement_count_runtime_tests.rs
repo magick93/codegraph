@@ -806,8 +806,9 @@ fn the_committed_baseline_parses_and_covers_both_legs() {
 
 // ── The live gate ─────────────────────────────────────────────────────────
 
-const OPERATIONS: [&str; 10] = [
+const OPERATIONS: [&str; 11] = [
     "create",
+    "bulk-create",
     "delete",
     "get",
     "list",
@@ -1425,6 +1426,63 @@ async fn drive(
         return Err(format!(
             "get with include_deleted answered {status}: {body}"
         ));
+    }
+
+    // A bulk create (issue #1091), last so its rows (one function call,
+    // one transaction: equal `created_at`) do not reorder the lists above:
+    // two valid items and one linking a project that does not exist, whose
+    // foreign-key violation fails only that item (partial success, 207).
+    let bulk_body = format!(
+        r#"[{{"label":"bulk-a","projects":["{project}"],
+              "items":[{{"note":"a","allowances":[{{"code":"x"}}]}}],"rates":[{{"name":"base"}}]}},
+            {{"label":"bulk-missing","projects":["00000000-0000-4000-8000-000000000001"]}},
+            {{"label":"bulk-b","items":[{{"note":"b","allowances":[]}}]}}]"#
+    );
+    let mark = counter.mark();
+    let (status, body) = http(
+        "POST",
+        &format!("{base}/timecard"),
+        api_key,
+        Some(&bulk_body),
+    )
+    .await;
+    settle().await;
+    if status != 207 {
+        return Err(format!("bulk create answered {status}: {body}"));
+    }
+    reports.insert("bulk-create".to_string(), counter.since(mark));
+    let parsed: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("bulk create body: {e}: {body}"))?;
+    let created = parsed["success"].as_array().map_or(0, Vec::len);
+    let failed = parsed["failed"].as_array().cloned().unwrap_or_default();
+    if created != 2 || failed.len() != 1 || failed[0]["index"] != 1 {
+        return Err(format!(
+            "bulk create: expected two created and item 1 failed, got {body}"
+        ));
+    }
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    if !error.contains("foreign key constraint") {
+        return Err(format!(
+            "bulk create: the failed item must name its foreign key, got {error:?}"
+        ));
+    }
+    bodies.insert("bulk create".to_string(), body);
+    for item in parsed["success"].as_array().into_iter().flatten() {
+        let label = item["label"].as_str().unwrap_or_default();
+        let created_id = item["id"].as_str().unwrap_or_default();
+        let (status, body) = http(
+            "GET",
+            &format!("{base}/timecard/{created_id}"),
+            api_key,
+            None,
+        )
+        .await;
+        if status != 200 {
+            return Err(format!(
+                "get of bulk-created {label} answered {status}: {body}"
+            ));
+        }
+        bodies.insert(format!("get bulk {label}"), body);
     }
     Ok((reports, bodies))
 }

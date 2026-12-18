@@ -3315,6 +3315,12 @@ fn statement_fns_queries_rs(
             format!("_session: &'a S, _body: &'a String{parent}"),
             "Option<serde_json::Value>",
         ));
+        extra.push((
+            table.clone(),
+            "CgBulkCreate".to_string(),
+            format!("_session: &'a S, _items: &'a String{parent}"),
+            "serde_json::Value",
+        ));
     }
     for table in delete_tables {
         extra.push((
@@ -3612,6 +3618,11 @@ async fn generated_worker_with_statement_functions_checks() {
     expected.extend(search_tables.iter().map(|t| format!("cg_search_{t}")));
     expected.extend(update_tables.iter().map(|t| format!("cg_update_{t}")));
     expected.extend(create_tables.iter().map(|(t, _)| format!("cg_create_{t}")));
+    expected.extend(
+        create_tables
+            .iter()
+            .map(|(t, _)| format!("cg_bulk_create_{t}")),
+    );
     expected.extend(delete_tables.iter().map(|t| format!("cg_delete_{t}")));
     expected.sort();
     assert_eq!(

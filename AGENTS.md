@@ -8618,10 +8618,36 @@ byte-identical when off) turns a GET into ONE statement, on both providers:
   - **Command**: `create_returning[_in]` (a hook or case start runs the
     expanded create, then reads back through the GET function); `delete_in`
     calls `delete_aggregate` when there are no hooks (`false` → 404). The
-    single-item POST calls `create_returning`; bulk create keeps the
-    expanded path. A hard delete of a missing row is now 404 on the SeaORM
+    single-item POST calls `create_returning`. A hard delete of a missing row is now 404 on the SeaORM
     monolith too (the expanded SeaORM hard delete answered 204).
   - Worker and monolith POST: 14 statements → 3; DELETE: 6/7 → 3.
+- **The one-statement bulk create**
+  (`statement_fns_write::bulk_create_function`):
+  - `cg_bulk_create_{e}_v{hash}(p_session, p_items jsonb[, p_parent_id])`
+    installs the session once, then runs the single create's steps
+    (`create_steps`) for each item inside its own `BEGIN … EXCEPTION`
+    block, a subtransaction. A failing item rolls back alone, as its own
+    transaction did on the expanded path. The result is one entry per item:
+    `{"ok": <GET aggregate>}`, or
+    `{"err": {"code", "message", "constraint"}}` from
+    `GET STACKED DIAGNOSTICS`.
+  - It is emitted beside the create (`served.create`) on both providers.
+    The repository method is `bulk_create_aggregate`.
+  - The command is `bulk_create_returning[_in]` (`ddd/command_bulk_returning.tera`).
+    1. Garde validation and the machine/lifecycle guards (`bulk_prepare`)
+       run per item. Refused items are not sent.
+    2. One call runs on `fn_write_conn`.
+    3. Each item error goes through
+       `crate::error::classify_sqlstate`, the SQLSTATE table
+       `classify_db_error` uses. It is rendered only with the flag on, so
+       flag-off `error.rs` is byte-identical. The item text therefore
+       equals the expanded path's.
+  - With hooks or a case start, it runs `bulk_create` and reads the rows
+    back through the GET function.
+  - The bulk POST (207) calls it, with no per-item `find_by_id`.
+  - Every item in a batch shares one transaction timestamp (`created_at`).
+  - Bulk POST of 3 items: 33 statements → 3 (key check, the call, usage
+    log).
 - **Service-op writes** (Phase 2 slice 4): with the flag on, a `.ddd`
   service op's write calls the command plane's `update_returning` /
   `create_returning` and drops its separate `find_by_id` re-read: the `save`

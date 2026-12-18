@@ -45,6 +45,21 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         parent_id: Uuid,
 {%- endif %}
     ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Every item's `create` as ONE generated statement function call
+    /// (issue #1091), each item in its own subtransaction: one result per
+    /// item, in order — the created aggregate, or the item's database error
+    /// as `(SQLSTATE, message, constraint)`.
+    #[allow(clippy::type_complexity)]
+    async fn bulk_create_aggregate(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        items: &[Create{{ entity_name }}Request],
+{%- if parent_ref %}
+        parent_id: Uuid,
+{%- endif %}
+    ) -> Result<Vec<Result<Option<{{ entity_name }}Response>, (Option<String>, String, Option<String>)>>, Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}
 
 {% if has_find_by_id %}

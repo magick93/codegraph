@@ -341,6 +341,55 @@ fn the_create_function_inserts_the_row_its_children_and_links() {
     assert!(create.find("set_config('role', 'app_user', true)") < create.find("INSERT"));
 }
 
+/// Issue #1091: the bulk create runs the single create's steps per item,
+/// each inside its own `BEGIN … EXCEPTION` block, after ONE session install.
+#[test]
+fn the_bulk_create_runs_each_item_in_its_own_subtransaction() {
+    let queries = format!("{QUERIES}{CREATE_QUERIES}");
+    let get = "\"time\".\"cg_get_timecard_v1\"";
+    let (name, bulk) = bulk_create_function(&timecard(), &queries, get).unwrap();
+    assert!(
+        name.starts_with("\"time\".\"cg_bulk_create_timecard_v"),
+        "{name}"
+    );
+    assert!(bulk.contains("(p_session jsonb, p_items jsonb)"), "{bulk}");
+    assert_eq!(
+        bulk.matches("set_config('role', 'app_user', true)").count(),
+        1
+    );
+    assert!(bulk.contains("v_body := p_items->i;"), "{bulk}");
+    // The single create's steps, reading the item instead of `p_body`.
+    let (_, single) = create_function(&timecard(), &queries, get).unwrap();
+    assert!(!bulk.contains("p_body"), "{bulk}");
+    for step in [
+        "(v_body->>'label')::text::text",
+        "RETURNING \"id\" INTO v_id;",
+        "VALUES (v_c0, v_id, (r0.value->>'note')::text::text)",
+        "coalesce(v_body->'",
+    ] {
+        assert!(bulk.contains(step), "missing {step}: {bulk}");
+    }
+    assert!(
+        single.contains("(p_body->>'label')::text::text"),
+        "{single}"
+    );
+    let begin = bulk.find("        BEGIN\n").expect("per-item block");
+    let insert = bulk.find("INSERT").expect("insert");
+    let except = bulk.find("EXCEPTION WHEN OTHERS THEN").expect("handler");
+    assert!(begin < insert && insert < except, "{bulk}");
+    assert!(
+        bulk.contains("GET STACKED DIAGNOSTICS v_code = RETURNED_SQLSTATE, v_msg = MESSAGE_TEXT, v_con = CONSTRAINT_NAME;"),
+        "{bulk}"
+    );
+    assert!(
+        bulk.contains(&format!(
+            "jsonb_build_object('ok', {get}(p_session, v_id, false))"
+        )),
+        "{bulk}"
+    );
+    assert!(bulk.contains("RETURN v_out;"), "{bulk}");
+}
+
 #[test]
 fn a_child_entity_create_takes_the_parent_id() {
     let mut tree = timecard();

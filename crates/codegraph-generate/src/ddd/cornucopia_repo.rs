@@ -378,6 +378,11 @@ fn emit_adapter(
             tree,
             &mut code,
         );
+        super::cornucopia_repo_aggregate::emit_adapter_bulk_create_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
 
     // ── delete ──────────────────────────────────────────────────────────

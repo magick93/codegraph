@@ -6,11 +6,11 @@
 use crate::code_writer::CodeWriter;
 use crate::db::statement_fns::FunctionNames;
 use crate::ddd::cornucopia_repo_aggregate::{
-    Plane, emit_adapter_create_aggregate, emit_adapter_delete_aggregate,
-    emit_adapter_find_aggregate, emit_adapter_find_aggregate_scoped, emit_adapter_list_aggregate,
-    emit_adapter_search_aggregate, emit_adapter_update_aggregate, emit_aggregate_struct,
-    emit_list_aggregate_struct, emit_scoped_aggregate_struct, emit_seaorm_row_structs,
-    emit_search_aggregate_struct,
+    Plane, emit_adapter_bulk_create_aggregate, emit_adapter_create_aggregate,
+    emit_adapter_delete_aggregate, emit_adapter_find_aggregate, emit_adapter_find_aggregate_scoped,
+    emit_adapter_list_aggregate, emit_adapter_search_aggregate, emit_adapter_update_aggregate,
+    emit_aggregate_struct, emit_list_aggregate_struct, emit_scoped_aggregate_struct,
+    emit_seaorm_row_structs, emit_search_aggregate_struct,
 };
 
 use super::EntityTree;
@@ -40,6 +40,9 @@ pub(super) fn emit_methods(
     }
     if names.create.is_some() {
         emit_adapter_create_aggregate(plane, tree, code);
+    }
+    if names.bulk_create.is_some() {
+        emit_adapter_bulk_create_aggregate(plane, tree, code);
     }
     if names.delete.is_some() {
         emit_adapter_delete_aggregate(plane, tree, code);
