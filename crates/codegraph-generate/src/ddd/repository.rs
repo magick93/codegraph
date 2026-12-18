@@ -97,6 +97,26 @@ pub struct RepositoryContext {
     pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
     /// A Status marker: `restore` takes the target state.
     pub restore_state: bool,
+    /// The gather methods of the entity's decision ops (issue #1091 Phase
+    /// 3): the route plane's own plans, so the trait declares exactly what
+    /// the cornucopia adapter emits and the handlers call.
+    pub gathers: Vec<TraitGather>,
+}
+
+/// One `gather_{op}` declaration and its result struct.
+#[derive(Debug, Serialize)]
+pub struct TraitGather {
+    pub op_snake: String,
+    pub method: String,
+    pub struct_name: String,
+    pub reads: Vec<TraitGatherRead>,
+}
+
+/// One read model a gather returns.
+#[derive(Debug, Serialize)]
+pub struct TraitGatherRead {
+    pub method: String,
+    pub dto: String,
 }
 
 pub struct RepositoryTraitGenerator {
@@ -277,6 +297,30 @@ impl EntityGenerator for RepositoryTraitGenerator {
             .soft_delete()
             .is_some_and(|marker| marker.restore_takes_state());
         let design_finders = impl_tree.design_finders;
+        // The route plane only plans a gather where the GET is served.
+        let gathers: Vec<TraitGather> = crate::db::statement_fns_gather::gather_plans(
+            db,
+            config,
+            project,
+            &domain,
+            schema_title,
+        )
+        .await
+        .into_iter()
+        .map(|plan| TraitGather {
+            method: plan.method(),
+            struct_name: plan.struct_name(&entity_name),
+            reads: plan
+                .reads
+                .iter()
+                .map(|r| TraitGatherRead {
+                    method: r.method.clone(),
+                    dto: r.dto.clone(),
+                })
+                .collect(),
+            op_snake: plan.op_snake,
+        })
+        .collect();
 
         let loaders =
             crate::ddd::loaders::QueryLoaders::for_operations(&operations, parent_ref.is_some());
@@ -321,6 +365,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
             lineage,
             lifecycle_ops,
             restore_state,
+            gathers,
         };
 
         // Issue #268 (namespace_layout): namespaced repositories emit

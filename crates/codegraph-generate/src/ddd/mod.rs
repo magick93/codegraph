@@ -6,6 +6,7 @@ pub mod boundary_map;
 pub mod command;
 pub mod cornucopia_repo;
 mod cornucopia_repo_aggregate;
+mod cornucopia_repo_gather;
 mod cornucopia_repo_hydrate;
 pub mod cornucopia_repo_include;
 mod cornucopia_repo_lifecycle_ops;

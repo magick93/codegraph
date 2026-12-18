@@ -45,6 +45,7 @@ pub(super) fn update_block(op: &ServiceOpRoute, state: Option<&ServiceOpState>) 
         &op.render_facts.entity_table,
         &op.decision_calls,
         op.render_facts.pipelined_reads,
+        op.gather.is_some(),
     ));
 
     match state {

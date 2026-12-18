@@ -100,7 +100,72 @@ class DocumentType {
     String title
     String[0..1] note
 }
+
+class TaskType {
+    String title
+    int points
+    String[0..1] grade
+}
 "#;
+
+/// The worker legs' decision op (issue #1091 Phase 3): `grade` invokes a
+/// `.dmn` service whose `peers` input a checked-SQL read model supplies.
+/// Workers only — the SeaORM provider refuses checked SQL by name.
+const WORKER_DESIGN_IMPORTS: &str = "import \"rules/grade.dmn\";\n";
+
+const WORKER_DESIGN_MEMBERS: &str = r#"        entity TaskType repository TaskRepository {
+            findById;
+            save;
+            TaskFacts facts(String title) sql "queries/facts.sql";
+        }
+
+        dto TaskFacts {
+            double peers;
+        }
+
+        service TaskService {
+            inject TaskRepository;
+            inject decision grade_service;
+            grade => TaskRepository.save invokes grade_service;
+        }
+"#;
+
+const GRADE_DMN: &str = r#"
+decision_model Grade {
+    inputs { points: double; peers: double; }
+    decisions {
+        decision grade {
+            output string;
+            logic table "./tables/grade.md"
+        }
+    }
+    requirements {
+        information {
+            grade requires points;
+            grade requires peers;
+        }
+    }
+    services {
+        service grade_service {
+            inputs { points peers }
+            outputs { grade }
+            encapsulates { grade }
+        }
+    }
+}
+"#;
+
+const GRADE_TABLE: &str = "\
+| U | points | peers | grade |
+|:-:|:------:|:-----:|:-----:|
+|   |  `i`   |  `i`  |  `o`  |
+| 1 |   -    | >= 2  | \"busy\" |
+| 2 |   -    | < 2   | \"quiet\" |
+";
+
+/// The read model: how many tasks share the title.
+const FACTS_SQL: &str =
+    "SELECT count(*)::float8 AS peers\nFROM time.task t\nWHERE t.title = :title;\n";
 
 /// A versioned entity (issue #1091): `optimisticLocking` is the `.ddd`
 /// entity-design default, so `DocumentType` carries `lock_version`.
@@ -151,6 +216,9 @@ path_segment = "notes"
 role = "root"
 
 [domains.time.entity_config.DocumentType]
+role = "root"
+
+[domains.time.entity_config.TaskType]
 role = "root"
 "#;
 
@@ -216,6 +284,20 @@ impl Leg {
     fn logs_dir(self) -> PathBuf {
         gate_root().join(self.name()).join("logs")
     }
+
+    /// A cornucopia worker leg (the decision op runs only there).
+    fn is_worker(self) -> bool {
+        matches!(self, Leg::Worker | Leg::WorkerFns)
+    }
+
+    /// The operations measured on this leg.
+    fn operations(self) -> Vec<&'static str> {
+        let mut ops = OPERATIONS.to_vec();
+        if self.is_worker() {
+            ops.push("action-decide");
+        }
+        ops
+    }
 }
 
 /// The workspace profiles with path deps and no gRPC (no protoc), the
@@ -279,7 +361,29 @@ async fn generate(leg: Leg) -> PathBuf {
     fs::create_dir_all(scratch.path().join("model")).unwrap();
     fs::write(&mox, MODEL_MOX).unwrap();
     let ddd = scratch.path().join("model/time.ddd");
-    fs::write(&ddd, DESIGN_DDD).unwrap();
+    if leg.is_worker() {
+        let design = DESIGN_DDD
+            .replacen(
+                "import \"time.mox\";\n",
+                &format!("import \"time.mox\";\n{WORKER_DESIGN_IMPORTS}"),
+                1,
+            )
+            .replacen(
+                "    module time {\n",
+                &format!("    module time {{\n{WORKER_DESIGN_MEMBERS}"),
+                1,
+            );
+        assert_ne!(design, DESIGN_DDD, "the design anchors moved");
+        fs::write(&ddd, design).unwrap();
+        let rules = scratch.path().join("model/rules");
+        fs::create_dir_all(rules.join("tables")).unwrap();
+        fs::write(rules.join("grade.dmn"), GRADE_DMN).unwrap();
+        fs::write(rules.join("tables/grade.md"), GRADE_TABLE).unwrap();
+        fs::create_dir_all(scratch.path().join("model/queries")).unwrap();
+        fs::write(scratch.path().join("model/queries/facts.sql"), FACTS_SQL).unwrap();
+    } else {
+        fs::write(&ddd, DESIGN_DDD).unwrap();
+    }
     let profiles = write_profiles(scratch.path(), leg);
     let output = leg.app_dir();
     gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
@@ -348,10 +452,12 @@ fn render_baseline(counts: &Baseline) -> String {
 /// through sqlx's per-connection statement cache, so whether a statement
 /// costs a Parse round trip depends on which pooled connection the request
 /// gets: their flight counts move by a few between runs while the
-/// statements do not. Statement ceilings are always exact, and so are the
-/// cornucopia legs' flights (one client per request).
+/// statements do not. The pool's own Sync-only round trips on the request's
+/// connections vary too (one run counted 9 flights for an action delete,
+/// the next 14, over identical statements). Statement ceilings are always
+/// exact, and so are the cornucopia legs' flights (one client per request).
 fn flight_slack(leg: &str) -> u64 {
-    if leg.starts_with("monolith") { 3 } else { 0 }
+    if leg.starts_with("monolith") { 6 } else { 0 }
 }
 
 /// Statements a request does not cause: drain polls and background workers.
@@ -683,7 +789,7 @@ fn the_committed_baseline_parses_and_covers_both_legs() {
     let text = fs::read_to_string(baseline_path()).expect("the committed baseline");
     let baseline = parse_baseline(&text).expect("the baseline parses");
     for leg in LEGS {
-        for op in OPERATIONS {
+        for op in leg.operations() {
             assert!(
                 baseline.contains_key(&(leg.name().to_string(), op.to_string())),
                 "the baseline has no `{} {op}` line",
@@ -859,6 +965,7 @@ async fn settle() {
 /// Drive create, get, list and update through `base` and return each
 /// operation's report.
 async fn drive(
+    leg: Leg,
     counter: &StatementCounter,
     base: &str,
     api_key: &str,
@@ -1254,6 +1361,17 @@ async fn drive(
     bodies.insert("action delete".to_string(), body);
     let (status, body) = http("GET", &doc, api_key, None).await;
     bodies.insert("get after discard".to_string(), with_status(status, &body));
+    if leg.is_worker() {
+        drive_decision(
+            counter,
+            base,
+            api_key,
+            other_org_key,
+            &mut reports,
+            &mut bodies,
+        )
+        .await?;
+    }
 
     // Not measured: the reads the statement function must answer as the
     // expanded path does — another organization's key sees nothing (the
@@ -1391,6 +1509,100 @@ struct Measured {
     warnings: std::collections::BTreeSet<String>,
 }
 
+/// The decision op (issue #1091 Phase 3): `grade` evaluates `grade_service`
+/// over the task and the `facts` read model (how many tasks share its title).
+/// Measured with no body (the gathered read model applies); then, not
+/// measured, a body that changes the read model's argument (the read model
+/// runs again with it) and another organization's task (404).
+async fn drive_decision(
+    counter: &StatementCounter,
+    base: &str,
+    api_key: &str,
+    other_org_key: &str,
+    reports: &mut BTreeMap<String, WireReport>,
+    bodies: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let tasks = format!("{base}/task");
+    let mut ids = Vec::new();
+    for title in ["alpha", "alpha", "solo"] {
+        let (status, body) = http(
+            "POST",
+            &tasks,
+            api_key,
+            Some(&format!(r#"{{"title":"{title}","points":3}}"#)),
+        )
+        .await;
+        if status != 201 {
+            return Err(format!("create task answered {status}: {body}"));
+        }
+        ids.push(data_id(&body));
+    }
+    let task = format!("{tasks}/{}", ids[0]);
+    let (status, body) = http(
+        "POST",
+        &format!("{task}/actions/grade"),
+        other_org_key,
+        Some("{}"),
+    )
+    .await;
+    if status != 404 {
+        return Err(format!(
+            "another organization's decision answered {status}: {body}"
+        ));
+    }
+    bodies.insert("decide other org".to_string(), with_status(status, &body));
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http(
+        "POST",
+        &format!("{task}/actions/grade"),
+        api_key,
+        Some("{}"),
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("the grade action answered {status}: {body}"));
+    }
+    reports.insert("action-decide".to_string(), counter.since(mark));
+    expect_grade(&body, "busy", "alpha has a peer")?;
+    bodies.insert("decide".to_string(), body);
+    // `solo` has no peer: the stored title's read model says so.
+    let (status, body) = http(
+        "POST",
+        &format!("{tasks}/{}/actions/grade", ids[2]),
+        api_key,
+        Some("{}"),
+    )
+    .await;
+    expect_grade(&body, "quiet", "solo has no peer")?;
+    bodies.insert("decide solo".to_string(), with_status(status, &body));
+    // A body that renames `solo` to `alpha`: the read model must see the
+    // new title (two peers), not the stored one.
+    let (status, body) = http(
+        "POST",
+        &format!("{tasks}/{}/actions/grade", ids[2]),
+        api_key,
+        Some(r#"{"title":"alpha"}"#),
+    )
+    .await;
+    expect_grade(&body, "busy", "renamed to alpha, it has peers")?;
+    bodies.insert("decide overridden".to_string(), with_status(status, &body));
+    Ok(())
+}
+
+/// The decided `grade` of a decision action's response.
+fn expect_grade(body: &str, grade: &str, why: &str) -> Result<(), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("non-JSON decision body ({e}): {body}"))?;
+    match value["data"]["grade"].as_str() {
+        Some(found) if found == grade => Ok(()),
+        found => Err(format!(
+            "{why}: expected grade `{grade}`, got {found:?}: {body}"
+        )),
+    }
+}
+
 async fn measure(leg: Leg) -> Result<Measured, String> {
     let base = resolve_base_target()
         .await
@@ -1458,6 +1670,7 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
         )
         .await?;
         let reports = drive(
+            leg,
             &counter,
             &api_base(leg, server.port),
             &api_key,

@@ -70,7 +70,16 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
 {% if is_auditable %}
         include_deleted: bool,
 {% endif %}
-    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;{% for g in gathers %}
+
+    /// The record, its children and the read models `{{ g.op_snake }}` evaluates
+    /// over, as ONE generated gather function call (issue #1091).
+    async fn {{ g.method }}(
+        &self,
+        db: &C,
+        session: &str,
+        id: Uuid,
+    ) -> Result<Option<({{ entity_name }}Response, {{ g.struct_name }})>, Box<dyn std::error::Error + Send + Sync>>;{% endfor %}
 {% endif %}{% if has_read or has_find_by_id_scoped %}
 {% if has_find_by_id_scoped %}
 
@@ -331,4 +340,13 @@ impl std::fmt::Display for StaleVersion {
 }
 
 impl std::error::Error for StaleVersion {}
-{%- endif %}
+{%- endif %}{%- for g in gathers %}
+
+/// The read models `{{ g.method }}` returns beside the record (issue #1091):
+/// each `None` when its statement returned no row.
+pub struct {{ g.struct_name }} {
+{%- for r in g.reads %}
+    pub {{ r.method }}: Option<{{ r.dto }}>,
+{%- endfor %}
+}
+{%- endfor %}

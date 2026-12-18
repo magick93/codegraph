@@ -111,11 +111,15 @@ impl EntityGenerator for CornucopiaQueryGenerator {
         // Statement functions (issue #1091): built from the queries above,
         // so they select exactly what the expanded path does.
         let mut files = Vec::new();
+        let gathers =
+            super::statement_fns_gather::gather_plans(db, config, project, domain, schema_title)
+                .await;
         if let Some(fns) = super::statement_fns::entity_functions(
             &tree,
             domain,
             &sql,
             super::statement_fns::ServedReads::for_tree(project, &tree),
+            &gathers,
         )? {
             sql.push_str(&fns.query_sql);
             files.push(GeneratedFile {

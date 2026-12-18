@@ -8637,12 +8637,39 @@ byte-identical when off) turns a GET into ONE statement, on both providers:
   (`update_with_events`) keep the expanded write + re-read. Service-op
   deletes already rode `delete_in` (slice 3). Action save: 9 statements → 4
   (key check, record load, the write, usage log) on both function legs.
+- **Decision-op gather** (Phase 3 part A, `db/statement_fns_gather.rs`): a
+  decision op (`invokes`) whose DMN inputs read checked-SQL read models
+  loads the record AND every read model in ONE function,
+  `cg_gather_{e}_{op}_v{hash}(p_session, p_id, p_include_deleted)` = the GET
+  body plus `'rm_<method>'` per read model, each placeholder bound to the
+  stored column (`(SELECT cg_rec."col" FROM s.t AS cg_rec WHERE cg_rec."id" =
+  p_id)`). The SELECT is `repository_sql::cornucopia_select`, the cornucopia
+  query's own statement.
+  - **Where**: cornucopia only (SeaORM refuses DD10 read models), flag on,
+    no hooks crate, no mox derived fields, the GET served, not a nested
+    record load, every read-model argument a plain stored column. One plan:
+    `plan_for_route` fills `ServiceOpRoute.gather` in the route plane;
+    `gather_plans` reads it back for the query file, repository trait
+    (`gather_{op}` + `{E}{Op}Gathered`), cornucopia adapter
+    (`ddd/cornucopia_repo_gather.rs`) and query handler.
+  - **Handler**: `let (response, mut gathered) = …gather_{op}(…)` replaces
+    the record load; `decisions::render_decision_block(…, gathered)` snapshots
+    `stored` before the body overlay and takes `gathered.<rm>.take()` while
+    every read-model argument in the decision context equals the stored
+    record, else runs the read model as before (a body override or an earlier
+    `invokes` output). The query method runs on `Tx::fn_write_conn` (never the
+    Hyperdrive query cache: a write follows).
+  - Worker decision op: 10 statements → 4 (key check, gather, write, usage
+    log). Chained `invokes` share the one gather, however many read models.
 - Gates: `statement_count_runtime_tests` `worker-fns` and `monolith-fns` legs
   (bodies equal to the expanded leg of the same provider; cross-tenant 404;
   deleted-row reads; creates with children and links; another org's and a
   repeated DELETE 404; PUTs replacing every child level, keeping children,
   clearing an optional, unknown and foreign ids; `rename`/`discard` service-op
-  actions and another org's action 404; no new warning), `service_ops_compile_gate --
+  actions and another org's action 404; the workers' `grade` decision op with
+  its read model — the gathered row, a body that changes its argument, and
+  another org's 404; no new warning), `ddd_decision_chain_tests ::
+  decision_ops_gather_their_read_models_with_statement_functions`, `service_ops_compile_gate --
   --ignored generated_service_op_writes_with_statement_functions_compile`, `worker_wasm_compile_tests ::
   generated_worker_with_statement_functions_checks` (native + wasm32) and
   `repository_compile_tests :: statement_function_repository_plane_compiles`.

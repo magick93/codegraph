@@ -166,8 +166,17 @@ impl EntityGenerator for CornucopiaRepoGenerator {
 
         // Include targets and child response types are imported up front;
         // keep only the ones the emitted body names.
+        // The gather methods of the entity's decision ops (issue #1091).
+        let gathers = crate::db::statement_fns_gather::gather_plans(
+            db,
+            config,
+            project,
+            domain,
+            schema_title,
+        )
+        .await;
         let code = crate::rust_usage::prune_imports_by(
-            &emit_adapter(&tree, domain, project, ux_sort, &include_plans),
+            &emit_adapter(&tree, domain, project, ux_sort, &include_plans, &gathers),
             crate::rust_usage::generated_import_used,
         );
 
@@ -209,6 +218,7 @@ fn emit_adapter(
     project: &ProjectConfig,
     ux_sort: bool,
     includes: &[IncludeAdapterPlan<'_>],
+    gathers: &[crate::db::statement_fns_gather::GatherPlan],
 ) -> String {
     let entity_name = &tree.entity_name;
     let mut code = CodeWriter::new();
@@ -327,6 +337,7 @@ fn emit_adapter(
             tree,
             &mut code,
         );
+        super::cornucopia_repo_gather::emit_adapter_gathers(tree, gathers, &mut code);
     }
 
     // ── find_by_id_scoped ───────────────────────────────────────────────
@@ -439,6 +450,7 @@ fn emit_adapter(
             tree,
             &mut code,
         );
+        super::cornucopia_repo_gather::emit_gather_structs(tree, gathers, &mut code);
     }
     if one_statement_list {
         super::cornucopia_repo_aggregate::emit_list_aggregate_struct(

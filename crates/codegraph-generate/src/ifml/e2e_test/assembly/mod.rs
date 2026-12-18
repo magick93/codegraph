@@ -1299,6 +1299,7 @@ impl IfmlE2eTestGenerator {
                     workers_topology: false,
                     ux: None,
                     statement_functions: false,
+                    gather: false,
                     api_key_authz: self.api_key_authz,
                     pipelined_reads: false,
                 },

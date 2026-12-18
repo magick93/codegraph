@@ -434,3 +434,63 @@ generated UIs send it in the same slice.
   `query_params` did not recognise ("the generated query is missing"); and
   its update patch builder left an unused `mut` and `cmd`. Both builders
   now bind `_` and skip the `mut` when there is nothing to write.
+
+## Phase 3, part A — one gather statement for decision ops (landed)
+
+The user chose the gather over a DSL construct for ops that run other ops
+(that needs a pherolang grammar change; recorded below). Chained `invokes`
+(#987) already let one op run several decision services in order with one
+load and one save; what it still paid was one statement per checked-SQL
+read model.
+
+- **The function.** `cg_gather_{e}_{op}_v{hash}(p_session, p_id,
+  p_include_deleted)` is the GET body (`get_root_definition`, which the GET
+  itself now calls with no extras) plus one `'rm_<method>'` entry per read
+  model: `(SELECT to_jsonb(r) FROM (<select>) AS r LIMIT 1)`, `NULL` when the
+  statement returns no row. `<select>` is `repository_sql::cornucopia_select`
+  (extracted from `render_cornucopia_query`, so the gather and the
+  read-model query run the same statement); each placeholder is bound to a
+  scalar subquery on the stored row, keeping the column's own type and the
+  query's placeholder casts. The cornucopia query passes `false`: an action
+  loads a live record.
+- **One plan.** `statement_fns_gather::plan_for_route` runs in the
+  service-op route plane over the decision calls the route already resolved
+  and the repository tree slice 4 builds (`statement_fns::served_writes_tree`).
+  `ServiceOpRoute.gather` carries it; `gather_plans` reads it back for the
+  query generator, the repository trait, the adapter and the query handler.
+  Not gathered: the SeaORM provider (checked SQL is cornucopia-only), a
+  hooks crate (`on_query` runs on the expanded load), mox derived fields
+  (populated by `find_by_id_in`), a GET the query plane does not serve, a
+  nested record load (the scoped GET), and any read-model argument that is
+  not one plain stored column.
+- **Exactness.** The handler snapshots the decision context (`stored`) before
+  the body overlay. A read model's gathered row is used only while each of
+  its arguments in the context still equals the stored record's value;
+  otherwise the read model runs as before. So a body override, or an earlier
+  `invokes` entry deciding an argument field, gets the expanded result.
+  Read-model failures inside the gather surface through the record load's
+  error mapping (a SQLSTATE class-22 data error is still a 422).
+- **Cache.** The query-handler method runs on `Tx::fn_write_conn`: the
+  gather feeds a write, so a cached answer from the Hyperdrive query cache
+  would decide over stale data.
+- **Measured** (the workers' `TaskService.grade` op over a `facts` read
+  model): worker 10 statements / 9 flights → worker-fns 4 / 4 (key check,
+  gather, the write, usage log). Bodies equal across the worker legs for the
+  gathered case, a task with no peer, and a body that renames the task
+  (the read model runs again with the new title), plus another
+  organization's 404. The decision op exists on the worker legs only.
+- **Teeth.** Forcing the gathered row whatever the arguments makes the
+  renamed task read its stored title's peers: the gate fails on its grade.
+- **Gate tolerance.** An unblessed run counted 14 flights for the SeaORM
+  `monolith-fns action-delete` against a blessed 9, with the same four
+  statements (the pool's statement-less round trips on the request's
+  connections move between runs). The monolith legs' flight tolerance went
+  from 3 to 6; statement ceilings and the cornucopia legs stay exact.
+- **Recorded.** A DSL construct for an op that runs other service ops in
+  order (part B, needs pherolang); nested decision ops; the gather and the
+  write are separate calls (not one transaction), as the slice-4 record load
+  and write are; non-gathered action record loads still read through the
+  cached function connection; no wasm32 pin compiles a gather adapter (the
+  wasm compile fixture carries no checked-SQL read model; the adapter uses
+  only constructs the wasm-checked aggregate methods do — the native build
+  against the real cornucopia is the statement-count gate's worker legs).

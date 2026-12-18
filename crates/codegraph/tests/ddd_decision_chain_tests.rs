@@ -246,8 +246,17 @@ application Pay {
 /// Write the design into `root` (with `ddd` in place of [`PAY_DDD`]) and
 /// run the pipeline.
 async fn generate(root: &Path, ddd: &str) -> codegraph::error::Result<PathBuf> {
+    generate_with(root, ddd, PROFILES_TOML).await
+}
+
+/// [`generate`] with `profiles` in place of [`PROFILES_TOML`].
+async fn generate_with(
+    root: &Path,
+    ddd: &str,
+    profiles: &str,
+) -> codegraph::error::Result<PathBuf> {
     fs::write(root.join("domains.toml"), DOMAINS_TOML).unwrap();
-    fs::write(root.join("profiles.toml"), PROFILES_TOML).unwrap();
+    fs::write(root.join("profiles.toml"), profiles).unwrap();
     fs::write(root.join("pay.mox"), PAY_MOX).unwrap();
     fs::write(root.join("pay.ddd"), ddd).unwrap();
     let rules = root.join("rules");
@@ -422,4 +431,86 @@ async fn two_read_models_for_one_input_are_refused_by_name() {
             "the refusal lacks `{needle}`: {refusal}"
         );
     }
+}
+
+/// Issue #1091 Phase 3: with `db_statement_functions` on, a decision op with
+/// a checked-SQL read model loads its record and the read model in ONE
+/// gather function call; ops without read models keep the plain load.
+#[tokio::test]
+async fn decision_ops_gather_their_read_models_with_statement_functions() {
+    let root = tempfile::tempdir().unwrap();
+    let profiles = PROFILES_TOML.replace(
+        "deployment_topology = \"monolith\"\n",
+        "deployment_topology = \"monolith\"\ndb_statement_functions = true\n",
+    );
+    assert_ne!(profiles, PROFILES_TOML, "the profile anchor moved");
+    let output = generate_with(root.path(), PAY_DDD, &profiles)
+        .await
+        .expect("the design generates with statement functions");
+
+    let queries = read(&output, "queries/pay/timesheet.sql");
+    assert!(
+        queries.contains("--! cg_gather_timesheet_extras (session, id) : (aggregate?)"),
+        "{queries}"
+    );
+    assert!(
+        !queries.contains("cg_gather_timesheet_holiday"),
+        "{queries}"
+    );
+    let migration = fs::read_dir(output.join("migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .contains("_statement_fns_pay_timesheet")
+        })
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("the statement-function migration");
+    for needle in [
+        "\"cg_gather_timesheet_extras_v",
+        "'rm_facts', (SELECT to_jsonb(r) FROM (",
+        "(SELECT cg_rec.\"timesheet_no\" FROM \"pay\".\"timesheet\" AS cg_rec WHERE cg_rec.\"id\" = p_id)",
+    ] {
+        assert!(
+            migration.contains(needle),
+            "migration lacks `{needle}`:\n{migration}"
+        );
+    }
+
+    let repository = read(&output, "src/domain/pay/timesheet/repository.rs");
+    assert!(
+        repository.contains("async fn gather_extras("),
+        "{repository}"
+    );
+    assert!(
+        repository.contains(
+            "pub struct TimesheetExtrasGathered {\n    pub facts: Option<TimesheetFacts>,\n}"
+        ),
+        "{repository}"
+    );
+    let adapter = read(
+        &output,
+        "src/domain/pay/timesheet/cornucopia_repository_impl.rs",
+    );
+    assert!(adapter.contains("async fn gather_extras("), "{adapter}");
+    let query = read(&output, "src/domain/pay/timesheet/query.rs");
+    assert!(query.contains("pub async fn gather_extras_in("), "{query}");
+    assert!(query.contains("tx.fn_write_conn(&mut fresh)"), "{query}");
+
+    let handler = read(&output, "src/api/pay/timesheet_handler.rs");
+    let extras = exec_fn(&handler, "extras");
+    for needle in [
+        "let (response, mut gathered) = state.pay_timesheet_queries",
+        ".gather_extras_in(&unit, timesheet_id)",
+        "let stored = decision_context.clone();",
+        "gathered.facts.take()",
+    ] {
+        assert!(
+            extras.contains(needle),
+            "`extras` lacks `{needle}`:\n{extras}"
+        );
+    }
+    let holiday = exec_fn(&handler, "holiday");
+    assert!(!holiday.contains("gather"), "{holiday}");
 }

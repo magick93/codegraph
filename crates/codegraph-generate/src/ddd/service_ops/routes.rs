@@ -61,6 +61,11 @@ pub struct BodyRenderContext {
     /// `db_statement_functions` on a Postgres target (issue #1091): service-op
     /// writes call the command plane's one-statement `*_returning` methods.
     pub statement_functions: bool,
+    /// Decision ops load their record and checked-SQL read models in one
+    /// gather function call (issue #1091 Phase 3): `statement_functions` on
+    /// the cornucopia provider, with no lifecycle-hooks crate (whose
+    /// `on_query` the expanded load runs). Default `false`.
+    pub gather: bool,
 }
 
 impl Default for BodyRenderContext {
@@ -77,6 +82,7 @@ impl Default for BodyRenderContext {
             api_key_authz: crate::profile::ApiKeyAuthz::default(),
             pipelined_reads: false,
             statement_functions: false,
+            gather: false,
         }
     }
 }
@@ -94,6 +100,9 @@ impl BodyRenderContext {
             api_key_authz: project.api_key_authz(),
             pipelined_reads: project.is_cornucopia() && project.codegen.db_pipelining,
             statement_functions: crate::db::statement_fns::statement_fns_target(project),
+            gather: crate::db::statement_fns::statement_fns_target(project)
+                && project.is_cornucopia()
+                && project.identity.hooks_api_crate.is_empty(),
         }
     }
 
@@ -119,9 +128,15 @@ async fn returning_writes(
     entity_title: &str,
     schema: &codegraph_core::types::SchemaNode,
     body: &BodyRenderContext,
-) -> Result<crate::db::statement_fns::ReturningWrites, String> {
+) -> Result<
+    (
+        crate::db::statement_fns::ReturningWrites,
+        Option<crate::ddd::repository_emitter::EntityTree>,
+    ),
+    String,
+> {
     if !body.statement_functions {
-        return Ok(crate::db::statement_fns::ReturningWrites::default());
+        return Ok((crate::db::statement_fns::ReturningWrites::default(), None));
     }
     let design_surface = DddDesignSurface::from_graph(db)
         .await
@@ -152,12 +167,11 @@ async fn returning_writes(
         db,
     )
     .await;
-    let served = crate::db::statement_fns::served_writes_with(
+    let (served, tree) = crate::db::statement_fns::served_writes_tree(
         db,
         entity_title,
         domain,
         config,
-        true,
         parent_ref.as_deref(),
     )
     .await
@@ -165,10 +179,27 @@ async fn returning_writes(
     let lifecycle = crate::lifecycle::EntityLifecycle::resolve(db, config, domain, entity_title)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(crate::db::statement_fns::ReturningWrites::decide(
-        served,
-        &operations,
-        lifecycle.optimistic_lock,
+    // The gather (issue #1091 Phase 3) runs the GET body: only where the
+    // query plane serves the GET, and never for an entity whose mox derived
+    // fields the expanded load populates.
+    let gather_tree = if body.gather && tree.query_loaders().find_by_id {
+        let derived = db
+            .get_mox_derived_features()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.class == entity_title || d.class == schema.rust_type_name());
+        (!derived).then_some(tree)
+    } else {
+        None
+    };
+    Ok((
+        crate::db::statement_fns::ReturningWrites::decide(
+            served,
+            &operations,
+            lifecycle.optimistic_lock,
+        ),
+        gather_tree,
     ))
 }
 
@@ -449,7 +480,8 @@ pub async fn routes_for_entity(
     // Issue #1091: the `*_returning` methods the command plane emits for this
     // entity — the command generator's own decision, so a returning call
     // never names a method that was not generated.
-    let returning = returning_writes(db, config, domain, entity_title, &schema, body).await?;
+    let (returning, gather_tree) =
+        returning_writes(db, config, domain, entity_title, &schema, body).await?;
     let render_facts = ExecutionRenderFacts {
         domain: domain.to_string(),
         entity_name: schema.rust_type_name().clone(),
@@ -746,8 +778,20 @@ pub async fn routes_for_entity(
                     render_facts: render_facts.clone(),
                     execution_block: String::new(),
                     publish_arg: None,
+                    gather: None,
                     decision_calls,
                 };
+                // Issue #1091 Phase 3: the record and the op's read models
+                // in one gather function call.
+                route.gather = gather_tree.as_ref().and_then(|tree| {
+                    crate::db::statement_fns_gather::plan_for_route(
+                        tree,
+                        &route.snake,
+                        &route.decision_calls,
+                        route.record_load,
+                        scoped.is_some(),
+                    )
+                });
                 // Issue #778: the pre-rendered execution body (seam/read/
                 // delete here; the remaining arms stay template-owned).
                 route.execution_block = render_execution_block(&route);
@@ -1879,6 +1923,7 @@ async fn child_op_routes(
                     execution_block: String::new(),
                     publish_arg: None,
                     decision_calls: Vec::new(),
+                    gather: None,
                 };
                 // Issue #778: the pre-rendered execution body (a child op
                 // whose lowering is a seam/read/delete renders here too).
