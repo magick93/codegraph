@@ -48,7 +48,7 @@
 
 	async function handleSubmit(formData: Record<string, unknown>): Promise<SubmitResult> {
 {% if remote %}
-		{% if parent and parent.grandparent %}const result = await updateItem({ id: data.item.id, data: formData, grandparentId, parentId });{% elif parent %}const result = await updateItem({ id: data.item.id, data: formData, parentId });{% else %}const result = await updateItem({ id: data.item.id, data: formData });{% endif %}
+		{% if parent and parent.grandparent %}const result = await updateItem({ id: data.item.id, data: formData, grandparentId, parentId{% if lock_version_key %}, version: data.item.{{ lock_version_key }}{% endif %} });{% elif parent %}const result = await updateItem({ id: data.item.id, data: formData, parentId{% if lock_version_key %}, version: data.item.{{ lock_version_key }}{% endif %} });{% else %}const result = await updateItem({ id: data.item.id, data: formData{% if lock_version_key %}, version: data.item.{{ lock_version_key }}{% endif %} });{% endif %}
 		if (!result.ok) {
 			toast.error(m.common_update_failed({ entity: '{{ entity_name }}' }));
 			return { ok: false, message: result.message, fieldErrors: result.fieldErrors };

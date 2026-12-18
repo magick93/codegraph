@@ -348,6 +348,9 @@ fn emit_adapter(
     if tree.has_update {
         emit_adapter_update(tree, &mut code);
     }
+    if tree.optimistic_lock {
+        emit_adapter_bump_version(tree, &mut code);
+    }
     let one_statement_update = crate::db::statement_fns::serves_update(project, tree);
     if one_statement_update {
         super::cornucopia_repo_aggregate::emit_adapter_update_aggregate(
@@ -837,6 +840,27 @@ fn emit_adapter_find_by_id_scoped(tree: &EntityTree, code: &mut CodeWriter) {
 }
 
 /// Emit update: COALESCE-based partial update, then replace child rows.
+/// The optimistic-locking bump (issue #1091): the `bump_version_{e}` query
+/// returns the version before the increment, `None` without a live row.
+fn emit_adapter_bump_version(tree: &EntityTree, code: &mut CodeWriter) {
+    let qmod = qmod(tree);
+    wln!(code);
+    wln!(
+        code,
+        "    async fn bump_version(\n\
+         \x20       &self,\n\
+         \x20       tx: &C,\n\
+         \x20       id: Uuid,\n\
+         \x20   ) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>> {{"
+    );
+    wln!(
+        code,
+        "        {qmod}::bump_version_{snake}().bind(tx, &id).opt().await.map_err(db_err)",
+        snake = tree.table_name,
+    );
+    wln!(code, "    }}");
+}
+
 fn emit_adapter_update(tree: &EntityTree, code: &mut CodeWriter) {
     let entity_name = &tree.entity_name;
     let qmod = qmod(tree);

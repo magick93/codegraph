@@ -972,6 +972,13 @@ impl RepositoryImplEmitter {
         );
         let append_only = lifecycle.append_only;
         let is_auditable = lifecycle.auditable;
+        // Issue #1091: the same versioning rule `EntityLifecycle::resolve`
+        // applies, over the design and operation set decided here.
+        let optimistic_lock = crate::lifecycle::EntityLifecycle::optimistic_lock_for(
+            append_only,
+            &operations,
+            design,
+        );
         // Issue #1049: a `.ddd` lifecycle's modeled marker, and whether its
         // reads see deleted rows by default.
         let soft_delete_override = lifecycle.soft_delete.clone().filter(|m| !m.is_synthetic());
@@ -1341,6 +1348,7 @@ impl RepositoryImplEmitter {
             lifecycle_ops,
             propagation,
             clearable_fields,
+            optimistic_lock,
             pipelined_reads: false,
         })
     }

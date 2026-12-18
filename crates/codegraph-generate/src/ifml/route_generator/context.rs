@@ -557,6 +557,11 @@ pub struct RenderSubmit {
     pub(super) client_validate: bool,
     /// No schema-backed API: the submit runs validation only (no fetch).
     pub(super) validation_only: bool,
+    /// The edit-mode `If-Match` value of a versioned entity (issue #1091):
+    /// a JS expression reading the loaded row's `lock_version` (either DTO
+    /// casing). `None` ⇒ no header, byte-identical pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) if_match: Option<String>,
 }
 
 /// Remote-functions command wiring (issue #557): one server-executed
@@ -580,6 +585,10 @@ pub struct RemoteCommand {
     /// `{ target_state }`; `Op` → POST `{base}/{id}/actions/{op}`.
     #[serde(skip_serializing)]
     pub kind: RemoteCommandKind,
+    /// The command forwards the caller's `version` as `If-Match` (an edit of
+    /// a versioned entity, issue #1091).
+    #[serde(skip_serializing)]
+    pub(super) if_match: bool,
 }
 
 /// The server-side HTTP shape a [`RemoteCommand`] export performs.
@@ -2022,6 +2031,7 @@ fn wire_fetch_and_command_plane(
                             base_path: api.base_path.clone(),
                             id_param: Some(param.clone()),
                             kind: RemoteCommandKind::Transition,
+                            if_match: false,
                         });
                     }
                 }
@@ -2040,6 +2050,7 @@ fn wire_fetch_and_command_plane(
                     } else {
                         RemoteCommandKind::Create
                     },
+                    if_match: submit.if_match.is_some(),
                 });
                 // Post-submit navigation prefers the CREATED row's id over
                 // the view param — the param is empty in create mode, so
@@ -2064,6 +2075,7 @@ fn wire_fetch_and_command_plane(
                             base_path: api.base_path.clone(),
                             id_param: id_param.clone(),
                             kind: RemoteCommandKind::Op(btn.op.clone()),
+                            if_match: false,
                         });
                     }
                 }

@@ -1,0 +1,11 @@
+package notes
+
+class Note {
+    String title
+    String[0..1] body
+    int priority
+}
+
+class Tag {
+    String label
+}

@@ -21,7 +21,10 @@ pub enum {{ domain | pascal_case }}Error {
     /// (issue #828).
     #[error("{0}")]
     Unprocessable(String),
+{% if optimistic_lock %}    /// A stale `If-Match`: the row's `lock_version` moved on (issue #1091).
     #[error("{0}")]
+    PreconditionFailed(String),
+{% endif %}    #[error("{0}")]
     InternalError(String),
 }
 
@@ -35,7 +38,8 @@ impl {{ domain | pascal_case }}Error {
             Self::NotFound => "NOT_FOUND",
             Self::Forbidden(_) => "FORBIDDEN",
             Self::Unprocessable(_) => "UNPROCESSABLE_ENTITY",
-            Self::InternalError(_) => "INTERNAL_ERROR",
+{% if optimistic_lock %}            Self::PreconditionFailed(_) => "PRECONDITION_FAILED",
+{% endif %}            Self::InternalError(_) => "INTERNAL_ERROR",
         }
     }
 
@@ -48,7 +52,8 @@ impl {{ domain | pascal_case }}Error {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::InternalError(_) => StatusCode::INTERNAL_SERVER_ERROR,
+{% if optimistic_lock %}            Self::PreconditionFailed(_) => StatusCode::PRECONDITION_FAILED,
+{% endif %}            Self::InternalError(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 

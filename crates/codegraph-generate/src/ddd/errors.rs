@@ -278,6 +278,9 @@ pub async fn declared_error_defs(db: &dyn GraphQuerier, domain: &str) -> Result<
 pub struct ErrorContext {
     pub domain: String,
     pub errors: Vec<RenderedError>,
+    /// A versioned entity lives in the domain (issue #1091): the enum
+    /// carries `PreconditionFailed` (412) for a stale `If-Match`.
+    pub optimistic_lock: bool,
 }
 
 /// One [`ErrorDef`] with its template fragments pre-rendered (issue #665):
@@ -357,8 +360,8 @@ impl DomainGenerator for ErrorGenerator {
         &self,
         db: &dyn GraphQuerier,
         domain: &str,
-        _entity_titles: &[String],
-        _config: &DomainConfig,
+        entity_titles: &[String],
+        config: &DomainConfig,
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
@@ -369,9 +372,20 @@ impl DomainGenerator for ErrorGenerator {
         // Always emit errors.rs — command/handler templates import the domain
         // error enum unconditionally. With no definitions the enum only
         // carries InternalError, which still compiles.
+        let mut optimistic_lock = false;
+        for title in entity_titles {
+            if crate::lifecycle::EntityLifecycle::resolve(db, config, domain, title)
+                .await?
+                .optimistic_lock
+            {
+                optimistic_lock = true;
+                break;
+            }
+        }
         let ctx = ErrorContext {
             domain: domain.to_string(),
             errors: domain_errors.into_iter().map(render_error).collect(),
+            optimistic_lock,
         };
 
         let content = render_template_with_project(tera, "ddd/errors.tera", &ctx, project)?;

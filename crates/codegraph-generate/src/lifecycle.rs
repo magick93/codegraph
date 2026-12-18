@@ -29,6 +29,10 @@ use crate::error::Result;
 /// The soft-delete marker column every auditable table carries.
 pub const SOFT_DELETE_COLUMN: &str = "deleted_at";
 
+/// The optimistic-locking column of a versioned entity (issue #1091). Not
+/// `version`: a modeled `version` feature is common.
+pub const LOCK_VERSION_COLUMN: &str = "lock_version";
+
 /// What marks a soft-deleted row (issue #1049): the synthetic `deleted_at`
 /// timestamp of the default lifecycle, or the feature a `.ddd`
 /// `lifecycle { marker … }` names. Every plane spells its read filter and
@@ -258,6 +262,9 @@ pub struct EntityLifecycle {
     pub propagation: DddDeletionPropagation,
     /// The design declared a `lifecycle { … }` block.
     pub declared: bool,
+    /// The row carries `lock_version` and every update bumps it (issue
+    /// #1091): see [`Self::optimistic_lock_for`].
+    pub optimistic_lock: bool,
 }
 
 impl EntityLifecycle {
@@ -330,7 +337,25 @@ impl EntityLifecycle {
             visibility,
             propagation,
             declared: lifecycle.is_some(),
+            optimistic_lock: false,
         }
+    }
+
+    /// Whether an entity is versioned (issue #1091): an ENTITY design whose
+    /// `optimisticLocking` flag is on (the Sculptor default), that is not
+    /// append-only and whose effective operations update rows. Entities
+    /// without a `.ddd` design are never versioned. The ONE rule every plane
+    /// (DDL, entity, DTO, repository, command, handler, UI) reads.
+    #[must_use]
+    pub fn optimistic_lock_for(
+        append_only: bool,
+        operations: &[String],
+        design: Option<&codegraph_core::types::DddDesignNode>,
+    ) -> bool {
+        design
+            .is_some_and(|design| design.stereotype == "entity" && design.flags.optimistic_locking)
+            && !append_only
+            && operations.iter().any(|op| op == "update")
     }
 
     /// Resolve over the graph + config (the design surface and the effective,
@@ -353,13 +378,16 @@ impl EntityLifecycle {
             .and_then(|d| d.get_entity_config(title))
             .is_some_and(|ec| ec.is_append_only());
         let design = design_surface.design_for(title);
-        Ok(Self::decide_with(
+        let mut lifecycle = Self::decide_with(
             explicit_append_only,
             &operations,
             design.map(|design| design.flags.auditable),
             config.domains.get(domain).and_then(|d| d.auditable),
             design.and_then(|design| design.lifecycle.as_ref()),
-        ))
+        );
+        lifecycle.optimistic_lock =
+            Self::optimistic_lock_for(lifecycle.append_only, &operations, design);
+        Ok(lifecycle)
     }
 
     /// The marker column when the entity soft-deletes.
@@ -372,6 +400,49 @@ impl EntityLifecycle {
         self.soft_delete
             .as_ref()
             .is_some_and(SoftDeleteMarker::is_synthetic)
+    }
+}
+
+/// The versioned entities whose model already declares a feature that
+/// snake-cases to [`LOCK_VERSION_COLUMN`] (issue #1091): the generated column
+/// would collide with it, so each is a named pre-generation refusal (check
+/// `optimistic_lock`). The fix is renaming the feature, or `!optimisticLocking`
+/// on the design.
+pub async fn lock_version_refusals(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+) -> Result<Vec<String>> {
+    let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
+    let mut refusals = Vec::new();
+    for entry in crate::ordering::compute_generation_order(db, config).await? {
+        if design_surface.design_for(&entry.schema_title).is_none() {
+            continue;
+        }
+        let lifecycle =
+            EntityLifecycle::resolve(db, config, &entry.domain, &entry.schema_title).await?;
+        if !lifecycle.optimistic_lock {
+            continue;
+        }
+        for prop in db.get_properties(&entry.schema_title).await? {
+            if codegraph_naming::to_snake_case(&prop.name) == LOCK_VERSION_COLUMN {
+                refusals.push(format!(
+                    "`{}` (domain `{}`) is versioned (`optimisticLocking`, the design default) but declares a feature `{}` — it collides with the generated `{LOCK_VERSION_COLUMN}` column; rename the feature or mark the design `!optimisticLocking`",
+                    entry.schema_title, entry.domain, prop.name
+                ));
+            }
+        }
+    }
+    Ok(refusals)
+}
+
+/// The `lock_version` member as the response JSON spells it (the project's
+/// DTO casing): what the UI planes read and send back as `If-Match`.
+#[must_use]
+pub fn lock_version_json_key(project: &crate::ProjectConfig) -> String {
+    if project.codegen.dto_key_casing == crate::project_config::DtoKeyCasing::Camel {
+        "lockVersion".to_string()
+    } else {
+        LOCK_VERSION_COLUMN.to_string()
     }
 }
 
@@ -482,6 +553,68 @@ mod tests {
             "the scope/audit band never follows the lifecycle"
         );
         assert!(!lc.auditable && lc.soft_delete.is_none());
+    }
+
+    fn entity_design(
+        stereotype: &str,
+        optimistic_locking: bool,
+    ) -> codegraph_core::types::DddDesignNode {
+        serde_json::from_value(serde_json::json!({
+            "application": "Notes",
+            "module": "notes",
+            "class": "Note",
+            "resolved_title": "Note",
+            "stereotype": stereotype,
+            "is_abstract": false,
+            "ordinal": 0,
+            "flags": {
+                "scaffold": false,
+                "auditable": true,
+                "optimistic_locking": optimistic_locking,
+                "non_persistent": false,
+                "cache": false,
+            },
+        }))
+        .expect("a design node")
+    }
+
+    #[test]
+    fn the_lock_follows_the_entity_design_default() {
+        let locked = entity_design("entity", true);
+        assert!(EntityLifecycle::optimistic_lock_for(
+            false,
+            &ops(CRUD),
+            Some(&locked)
+        ));
+        // `!optimisticLocking` opts out; a value design is never versioned.
+        let opted_out = entity_design("entity", false);
+        assert!(!EntityLifecycle::optimistic_lock_for(
+            false,
+            &ops(CRUD),
+            Some(&opted_out)
+        ));
+        let value = entity_design("value", true);
+        assert!(!EntityLifecycle::optimistic_lock_for(
+            false,
+            &ops(CRUD),
+            Some(&value)
+        ));
+        // No design, no update, or append-only: nothing to version.
+        assert!(!EntityLifecycle::optimistic_lock_for(
+            false,
+            &ops(CRUD),
+            None
+        ));
+        assert!(!EntityLifecycle::optimistic_lock_for(
+            false,
+            &ops(&["create", "read", "delete"]),
+            Some(&locked)
+        ));
+        assert!(!EntityLifecycle::optimistic_lock_for(
+            true,
+            &ops(CRUD),
+            Some(&locked)
+        ));
     }
 
     #[test]

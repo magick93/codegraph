@@ -778,14 +778,18 @@ fn write_entity_results(
                 .parent()
                 .and_then(|p| p.file_name())
                 .is_some_and(|d| d == "migrations");
-            // A statement-function migration (issue #1091) carries its own
-            // content-derived version: no sequence number, no renumbering.
+            // A statement-function or lock-version migration (issue #1091)
+            // carries its own content-derived version: no sequence number,
+            // no renumbering.
             if is_migration
                 && file
                     .path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(crate::db::statement_fns::is_statement_fn_migration)
+                    .is_some_and(|n| {
+                        crate::db::statement_fns::is_statement_fn_migration(n)
+                            || crate::db::lock_version::is_lock_version_migration(n)
+                    })
             {
                 write_output(&file)?;
                 report.files.push(file);

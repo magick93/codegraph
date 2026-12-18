@@ -414,8 +414,10 @@ async fn update_handler_builds_the_candidate_before_the_write() {
     let candidate_pos = out
         .find("let candidate: PayRunResponse")
         .expect("candidate");
+    // A versioned entity (issue #1091) writes through `update_if_match_in`.
     let write_pos = out
         .find("commands.update_in(&unit, id, body")
+        .or_else(|| out.find("commands.update_if_match_in(&unit, id, body"))
         .expect("update command");
     assert!(
         candidate_pos < write_pos,

@@ -4439,6 +4439,7 @@ fn fetch_component(name: &str) -> super::context::PageLoadComponentContext {
             has_read: true,
             has_update: true,
             has_delete: true,
+            optimistic_lock: false,
         }),
         id_param: None,
         workflow: false,
@@ -4954,6 +4955,46 @@ fn submit_navigation_prefers_the_created_id() {
 }
 
 #[test]
+fn a_versioned_edit_command_forwards_if_match() {
+    // Issue #1091: an edit of a versioned entity forwards `version`.
+    let command = RemoteCommand {
+        export: "submitEditor".to_string(),
+        base_path: "/api/v1/customer".to_string(),
+        id_param: Some("customerId".to_string()),
+        kind: RemoteCommandKind::Update,
+        if_match: true,
+    };
+    let mut module = super::remote::RemoteModuleContext::from_load(&PageLoadContext {
+        api_version: "v1".to_string(),
+        name: "CustomerEdit".to_string(),
+        components: Vec::new(),
+        has_fetch: false,
+        has_workflow: false,
+        view_params: Vec::new(),
+        view_roles: Vec::new(),
+        view_requires: Vec::new(),
+        guard_consts: String::new(),
+        integrated: false,
+        guard_only: false,
+        remote_api: true,
+        auth_surface: false,
+        denial_target: "/".to_string(),
+    });
+    module.push_command(&command);
+    let rendered = module.render();
+    assert!(
+        rendered.contains("data: Record<string, unknown>; version?: number | null }"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "...(args.id && args.version != null ? { 'If-Match': `\"${args.version}\"` } : {})"
+        ),
+        "{rendered}"
+    );
+}
+
+#[test]
 fn create_command_returns_the_created_id() {
     // The #572 journey-arrival fix: the command's success leg surfaces the
     // created/updated row id so the navigation target is a real row.
@@ -4962,6 +5003,7 @@ fn create_command_returns_the_created_id() {
         base_path: "/api/v1/customer".to_string(),
         id_param: Some("customerId".to_string()),
         kind: RemoteCommandKind::Create,
+        if_match: false,
     };
     let mut module = super::remote::RemoteModuleContext::from_load(&PageLoadContext {
         api_version: "v1".to_string(),
@@ -4994,6 +5036,7 @@ fn create_command_returns_the_created_id() {
         base_path: "/api/v1/customer".to_string(),
         id_param: Some("customerId".to_string()),
         kind: RemoteCommandKind::Transition,
+        if_match: false,
     };
     let mut module = super::remote::RemoteModuleContext::from_load(&PageLoadContext {
         api_version: "v1".to_string(),
@@ -5095,6 +5138,7 @@ fn command_refreshes_the_paired_query_single_flight() {
         base_path: "/api/v1/sales/customer".to_string(),
         id_param: Some("customerId".to_string()),
         kind: RemoteCommandKind::Transition,
+        if_match: false,
     };
     module.push_command(&transition);
     let rendered = module.render();
@@ -5113,6 +5157,7 @@ fn command_refreshes_the_paired_query_single_flight() {
         base_path: "/api/v1/sales/customer".to_string(),
         id_param: Some("customerId".to_string()),
         kind: RemoteCommandKind::Update,
+        if_match: false,
     });
     let rendered = module.render();
     assert!(
@@ -5132,6 +5177,7 @@ fn command_refreshes_the_paired_query_single_flight() {
         base_path: "/api/v1/sales/customer".to_string(),
         id_param: None,
         kind: RemoteCommandKind::Create,
+        if_match: false,
     });
     let rendered = module.render();
     assert!(
@@ -5149,6 +5195,7 @@ fn command_refreshes_the_paired_query_single_flight() {
         base_path: "/api/v1/sales/customer".to_string(),
         id_param: None,
         kind: RemoteCommandKind::Create,
+        if_match: false,
     });
     let rendered = module.render();
     assert!(
@@ -5169,6 +5216,7 @@ fn create_command_maps_422_details_to_field_errors() {
         base_path: "/api/v1/sales/customer".to_string(),
         id_param: None,
         kind: RemoteCommandKind::Create,
+        if_match: false,
     });
     let rendered = module.render();
     assert!(
@@ -5198,6 +5246,7 @@ fn create_command_maps_422_details_to_field_errors() {
         base_path: "/api/v1/sales/customer".to_string(),
         id_param: Some("customerId".to_string()),
         kind: RemoteCommandKind::Transition,
+        if_match: false,
     });
     let rendered = module.render();
     assert!(

@@ -95,6 +95,29 @@ class TimecardNoteType {
 class NoteTagType {
     String tag
 }
+
+class DocumentType {
+    String title
+    String[0..1] note
+}
+"#;
+
+/// A versioned entity (issue #1091): `optimisticLocking` is the `.ddd`
+/// entity-design default, so `DocumentType` carries `lock_version`.
+const DESIGN_DDD: &str = r#"import "time.mox";
+
+application Time {
+    base time
+
+    module time {
+        entity DocumentType repository DocumentRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+    }
+}
 "#;
 
 const DOMAINS_TOML: &str = r#"
@@ -120,6 +143,9 @@ parent_ref = "timecard_id"
 path_segment = "notes"
 
 [domains.time.entity_config.ProjectType]
+role = "root"
+
+[domains.time.entity_config.DocumentType]
 role = "root"
 "#;
 
@@ -247,6 +273,8 @@ async fn generate(leg: Leg) -> PathBuf {
     fs::write(&config, DOMAINS_TOML).unwrap();
     fs::create_dir_all(scratch.path().join("model")).unwrap();
     fs::write(&mox, MODEL_MOX).unwrap();
+    let ddd = scratch.path().join("model/time.ddd");
+    fs::write(&ddd, DESIGN_DDD).unwrap();
     let profiles = write_profiles(scratch.path(), leg);
     let output = leg.app_dir();
     gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
@@ -255,6 +283,7 @@ async fn generate(leg: Leg) -> PathBuf {
         output: &output,
         sources: codegraph::driver::SourceArgs {
             mox_files: &[mox],
+            ddd_files: &[ddd],
             ..Default::default()
         },
         generation: codegraph::driver::GenerationArgs::default(),
@@ -612,7 +641,15 @@ fn the_committed_baseline_parses_and_covers_both_legs() {
 
 // ── The live gate ─────────────────────────────────────────────────────────
 
-const OPERATIONS: [&str; 6] = ["create", "get", "list", "update", "scoped-get", "search"];
+const OPERATIONS: [&str; 7] = [
+    "create",
+    "get",
+    "list",
+    "update",
+    "scoped-get",
+    "search",
+    "locked-update",
+];
 
 const LEGS: [Leg; 4] = [Leg::Monolith, Leg::MonolithFns, Leg::Worker, Leg::WorkerFns];
 
@@ -689,6 +726,49 @@ async fn http(method: &str, url: &str, api_key: &str, body: Option<&str>) -> (u1
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let (body, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
     (status.trim().parse().unwrap_or(0), body.to_string())
+}
+
+/// curl with the API key and extra headers; returns (status, ETag, body).
+async fn http_versioned(
+    method: &str,
+    url: &str,
+    api_key: &str,
+    if_match: Option<&str>,
+    body: Option<&str>,
+) -> (u16, Option<String>, String) {
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args([
+        "-s",
+        "--max-time",
+        "20",
+        "-D",
+        "-",
+        "-X",
+        method,
+        "-w",
+        "\n%{http_code}",
+    ])
+    .arg("-H")
+    .arg(format!("Authorization: Bearer {api_key}"))
+    .arg("-H")
+    .arg("Content-Type: application/json");
+    if let Some(version) = if_match {
+        cmd.arg("-H").arg(format!("If-Match: {version}"));
+    }
+    if let Some(body) = body {
+        cmd.args(["--data-binary", body]);
+    }
+    cmd.arg(url);
+    let out = cmd.output().await.expect("spawn curl");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (rest, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
+    let (head, body) = rest.split_once("\r\n\r\n").unwrap_or(("", rest));
+    let etag = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("etag")
+            .then(|| value.trim().to_string())
+    });
+    (status.trim().parse().unwrap_or(0), etag, body.to_string())
 }
 
 /// `{"status": …, "body": …}`: an error answer recorded with its status.
@@ -972,6 +1052,95 @@ async fn drive(
     bodies.insert("update other org".to_string(), with_status(status, &body));
     if status == 200 {
         return Err(format!("another organization updated the timecard: {body}"));
+    }
+
+    // Optimistic locking (issue #1091): the versioned DocumentType. Its
+    // create, GET and PUT answer with an ETag (the lock_version); a stale
+    // If-Match is refused 412 and writes nothing; the current one is
+    // measured.
+    let documents = format!("{base}/document");
+    let (status, etag, body) = http_versioned(
+        "POST",
+        &documents,
+        api_key,
+        None,
+        Some(r#"{"title":"v1","note":"n"}"#),
+    )
+    .await;
+    if status != 201 || etag.as_deref() != Some("\"1\"") {
+        return Err(format!(
+            "create document answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    let document = data_id(&body);
+    let doc = format!("{documents}/{document}");
+    let (status, etag, body) = http_versioned(
+        "PUT",
+        &doc,
+        api_key,
+        Some("\"7\""),
+        Some(r#"{"title":"stale"}"#),
+    )
+    .await;
+    if status != 412 || etag.is_some() {
+        return Err(format!(
+            "a stale If-Match answered {status} (ETag {etag:?}): {body}"
+        ));
+    }
+    bodies.insert(
+        "locked update stale".to_string(),
+        with_status(status, &body),
+    );
+    settle().await;
+    let mark = counter.mark();
+    let (status, etag, body) = http_versioned(
+        "PUT",
+        &doc,
+        api_key,
+        Some("\"1\""),
+        Some(r#"{"title":"v2"}"#),
+    )
+    .await;
+    settle().await;
+    if status != 200 || etag.as_deref() != Some("\"2\"") {
+        return Err(format!(
+            "the current If-Match answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    reports.insert("locked-update".to_string(), counter.since(mark));
+    bodies.insert("locked update".to_string(), body);
+    let (status, etag, body) =
+        http_versioned("PUT", &doc, api_key, None, Some(r#"{"note":null}"#)).await;
+    if status != 200 || etag.as_deref() != Some("\"3\"") {
+        return Err(format!(
+            "an update without If-Match answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    bodies.insert("locked update without If-Match".to_string(), body);
+    let (status, etag, body) = http_versioned("GET", &doc, api_key, None, None).await;
+    if status != 200 || etag.as_deref() != Some("\"3\"") {
+        return Err(format!(
+            "get document answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    bodies.insert("locked get".to_string(), body);
+    for (name, url, version) in [
+        ("locked update malformed", doc.clone(), "abc"),
+        (
+            "locked update unknown",
+            format!("{documents}/{project}"),
+            "\"1\"",
+        ),
+    ] {
+        let (status, _, body) = http_versioned(
+            "PUT",
+            &url,
+            api_key,
+            Some(version),
+            Some(r#"{"title":"x"}"#),
+        )
+        .await;
+        bodies.insert(name.to_string(), with_status(status, &body));
     }
 
     // Not measured: the reads the statement function must answer as the

@@ -120,6 +120,7 @@ impl ValidationPass {
             r24,
             r25,
             r26,
+            r27,
         ) = tokio::join!(
             Self::check_codelists(db),
             Self::check_ref_targets(db, config),
@@ -154,6 +155,7 @@ impl ValidationPass {
             ),
             Self::check_sole_identity_fk_collisions(db),
             Self::check_api_key_authz(db, config, options.api_key_authz),
+            Self::check_optimistic_lock(db, config),
         );
         let mut issues = Vec::new();
         issues.extend(r1);
@@ -182,6 +184,7 @@ impl ValidationPass {
         issues.extend(r24);
         issues.extend(r25);
         issues.extend(r26);
+        issues.extend(r27);
         issues.extend(Self::check_search_filters(db).await);
         issues.extend(Self::check_mox_ops(db, config).await);
         issues.extend(Self::check_case_executors(db, config, &options).await);
@@ -589,6 +592,26 @@ impl ValidationPass {
     /// withholding is VISIBLE as a Warning naming the class and the
     /// reason — never a silent omission. The kernel (registry embed,
     /// seed, guards) is untouched; only the read model is withheld.
+    /// Optimistic locking (issue #1091): a versioned entity's model must not
+    /// already declare a `lock_version` feature (the generated column would
+    /// collide with it).
+    async fn check_optimistic_lock(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+    ) -> Vec<ValidationIssue> {
+        codegraph_generate::lifecycle::lock_version_refusals(db, config)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(optimistic lock)".to_string(),
+                check: "optimistic_lock",
+                message,
+            })
+            .collect()
+    }
+
     async fn check_machine_read_model(
         db: &dyn GraphQuerier,
         config: &DomainConfig,

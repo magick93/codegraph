@@ -301,12 +301,20 @@ fn update_command(ctx: &UiPageContext, api_version: &str, entity_form: bool) -> 
     let mut s = String::new();
     s.push_str("export const updateItem = command('unchecked', async (args: { id: string; data: Record<string, unknown>; ");
     s.push_str(&hierarchy_arg_fields(ctx));
+    if ctx.lock_version_key.is_some() {
+        // Issue #1091: the loaded row's lock_version, sent as If-Match.
+        s.push_str("version?: number | null; ");
+    }
     s.push_str("}) => {\n");
     s.push_str("\tconst response = await apiFetch(");
     s.push_str(&format!("`{}`", item_path(ctx, api_version, "${args.id}")));
     s.push_str(", {\n");
     s.push_str("\t\tmethod: 'PUT',\n");
-    s.push_str("\t\theaders: { 'Content-Type': 'application/json' },\n");
+    if ctx.lock_version_key.is_some() {
+        s.push_str("\t\theaders: {\n\t\t\t'Content-Type': 'application/json',\n\t\t\t...(args.version != null ? { 'If-Match': `\"${args.version}\"` } : {})\n\t\t},\n");
+    } else {
+        s.push_str("\t\theaders: { 'Content-Type': 'application/json' },\n");
+    }
     s.push_str("\t\tbody: JSON.stringify(args.data),\n");
     s.push_str("\t});\n");
     if entity_form {
@@ -641,6 +649,25 @@ mod tests {
 
     fn root_ctx() -> UiPageContext {
         crate::ui::page::test_page_context()
+    }
+
+    #[test]
+    fn a_versioned_update_sends_the_loaded_version_as_if_match() {
+        // Issue #1091: the edit page passes `version`, the command sends it.
+        let mut ctx = root_ctx();
+        ctx.lock_version_key = Some("lockVersion".into());
+        let m = render_edit_module(&ctx, "v1", true);
+        assert!(m.contains("version?: number | null; "), "{m}");
+        assert!(
+            m.contains("...(args.version != null ? { 'If-Match': `\"${args.version}\"` } : {})"),
+            "{m}"
+        );
+        // An unversioned entity's command carries neither.
+        let plain = render_edit_module(&root_ctx(), "v1", true);
+        assert!(
+            !plain.contains("If-Match") && !plain.contains("version?"),
+            "{plain}"
+        );
     }
 
     #[test]

@@ -4,7 +4,9 @@ application Equivalence {
     base equivalence
 
     module widgets {
-        entity WidgetType auditable repository WidgetRepository {
+        // `!optimisticLocking`: the config plane cannot express the lock
+        // column (issue #1091), so the equivalence compares unversioned.
+        entity WidgetType auditable !optimisticLocking repository WidgetRepository {
             findById;
             findAll;
             save;

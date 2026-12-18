@@ -162,6 +162,7 @@ async fn dto_create_template_omits_garde_when_disabled() {
         mox_derived_extras: vec![],
         projection_imports: Vec::new(),
         clearable_update_fields: Vec::new(),
+        optimistic_lock: false,
     };
 
     let create = codegraph::generate::render_template_with_project(

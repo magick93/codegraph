@@ -121,6 +121,7 @@ impl RepositoryImplEmitter {
         if !tree.append_only {
             wln!(code, "                updated_at: row.updated_at,");
         }
+        super::dto::emit_lock_version_field(code, tree.optimistic_lock, "row", "                ");
         wln!(code, "                ..Default::default()");
         if has_tree_include {
             wln!(
@@ -615,6 +616,12 @@ impl RepositoryImplEmitter {
             if !target_tree.is_some_and(|t| t.append_only) {
                 wln!(code, "                updated_at: row.updated_at,");
             }
+            super::dto::emit_lock_version_field(
+                code,
+                super::dto::include_target_versioned(path, target_tree),
+                "row",
+                "                ",
+            );
             if !hydration_children.is_empty() {
                 emit_child_field_population(code, hydration_children, "                ");
             }
@@ -696,6 +703,12 @@ impl RepositoryImplEmitter {
             );
             wln!(code, "            created_at: target.created_at,");
             wln!(code, "            updated_at: target.updated_at,");
+            super::dto::emit_lock_version_field(
+                code,
+                super::dto::include_target_versioned(path, target_tree),
+                "target",
+                "            ",
+            );
             if !hydration_children.is_empty() {
                 emit_child_field_population(code, hydration_children, "            ");
             }
@@ -871,6 +884,12 @@ impl RepositoryImplEmitter {
             if !target_tree.is_some_and(|t| t.append_only) {
                 wln!(code, "                updated_at: row.updated_at,");
             }
+            super::dto::emit_lock_version_field(
+                code,
+                super::dto::include_target_versioned(path, target_tree),
+                "row",
+                "                ",
+            );
             if !hydration_children.is_empty() {
                 emit_child_field_population(code, hydration_children, "                ");
             }
@@ -962,6 +981,12 @@ impl RepositoryImplEmitter {
             if !target_tree.is_some_and(|t2| t2.append_only) {
                 wln!(code, "                updated_at: t.updated_at,");
             }
+            super::dto::emit_lock_version_field(
+                code,
+                super::dto::include_target_versioned(path, target_tree),
+                "t",
+                "                ",
+            );
             if !hydration_children.is_empty() {
                 emit_child_field_population(code, hydration_children, "                ");
             }

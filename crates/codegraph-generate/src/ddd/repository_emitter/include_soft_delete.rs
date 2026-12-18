@@ -99,6 +99,7 @@ mod tests {
             lifecycle_ops: Default::default(),
             propagation: Default::default(),
             clearable_fields: Default::default(),
+            optimistic_lock: false,
             pipelined_reads: false,
             append_only: false,
             filter_fields: vec![],

@@ -199,6 +199,21 @@ impl EntityGenerator for SeaOrmEntityGenerator {
             .and_then(|d| d.get_entity_config(schema_title));
         let append_only = lifecycle.append_only;
         add_timestamp_columns(&mut columns, append_only);
+        if lifecycle.optimistic_lock {
+            // Issue #1091: the optimistic-locking column its own migration
+            // adds (`crate::db::lock_version`). Inserts leave it NotSet (the
+            // DB default 1); only the repository's bump writes it.
+            columns.push(EntityColumn {
+                field_name: crate::lifecycle::LOCK_VERSION_COLUMN.to_string(),
+                rust_type: "i64".to_string(),
+                sea_orm_type: "BigInteger".to_string(),
+                column_name: crate::lifecycle::LOCK_VERSION_COLUMN.to_string(),
+                is_primary_key: false,
+                is_nullable: false,
+                pg_cast: None,
+                sea_orm_attr: None,
+            });
+        }
         if append_only {
             // Issue #284: the synthetic lineage pointer the DDL emits on
             // every append-only table (see `crate::lineage`).

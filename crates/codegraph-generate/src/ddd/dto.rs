@@ -65,6 +65,11 @@ pub struct DtoContext {
     /// (merge-patch: absent keeps, `null` clears, a value sets); the
     /// repository writers read the same set off `EntityTree`.
     pub clearable_update_fields: Vec<String>,
+    /// The entity is versioned (issue #1091): the response carries
+    /// `lock_version`, the optimistic-locking token a PUT sends back as
+    /// `If-Match`.
+    #[serde(default)]
+    pub optimistic_lock: bool,
 }
 
 /// The update DTO fields a request may clear (issue #1056): single-valued,
@@ -416,6 +421,10 @@ pub async fn build_dto_context(
         }
     }
 
+    let optimistic_lock =
+        crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title)
+            .await?
+            .optimistic_lock;
     Ok(DtoContext {
         module_name,
         entity_name,
@@ -439,6 +448,7 @@ pub async fn build_dto_context(
         mox_derived_extras,
         projection_imports,
         clearable_update_fields: Vec::new(),
+        optimistic_lock,
     })
     .map(|mut ctx| {
         ctx.clearable_update_fields = clearable_update_fields(&ctx);

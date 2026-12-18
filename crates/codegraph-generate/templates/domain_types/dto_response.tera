@@ -70,6 +70,12 @@ pub struct {{ entity_name }}Response {
 {%- endif %}
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+{%- if optimistic_lock %}
+    /// The optimistic-locking version (issue #1091): send it back as
+    /// `If-Match` on an update; a stale value answers 412.
+    #[serde(default)]
+    pub lock_version: i64,
+{%- endif %}
 {%- for extra in mox_derived_extras %}
 {%- if extra.rust_type %}
     /// Computed by the mox domain model (derived) — read-only.
@@ -96,6 +102,9 @@ impl {{ entity_name }}Response {
 {%- endif %}
         "{% if camel %}createdAt{% else %}created_at{% endif %}",
         "{% if camel %}updatedAt{% else %}updated_at{% endif %}",
+{%- if optimistic_lock %}
+        "{% if camel %}lockVersion{% else %}lock_version{% endif %}",
+{%- endif %}
 {%- for extra in mox_derived_extras %}{% if extra.rust_type %}
         "{% if camel %}{{ extra.name | replace(from="r#", to="") | lower_camel }}{% else %}{{ extra.name | replace(from="r#", to="") }}{% endif %}",
 {%- endif %}{% endfor %}

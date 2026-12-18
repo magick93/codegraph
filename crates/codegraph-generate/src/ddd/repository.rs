@@ -52,6 +52,9 @@ pub struct RepositoryContext {
     /// `update` also runs as one generated statement function call (issue
     /// #1091 Phase 2, [`crate::db::statement_fns::serves_update`]).
     pub one_statement_update: bool,
+    /// The entity is versioned (issue #1091): the trait declares
+    /// `bump_version`, and `update_aggregate` takes the expected version.
+    pub optimistic_lock: bool,
     pub filter_fields: Vec<FilterFieldInfo>,
     /// FK column for parent-scoped lookups (child entities only).
     pub parent_ref: Option<String>,
@@ -275,6 +278,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
             one_statement_get_scoped: crate::db::statement_fns::serves_get_scoped(project, loaders),
             one_statement_search: crate::db::statement_fns::serves_search(project, has_fts),
             one_statement_update,
+            optimistic_lock: impl_tree.optimistic_lock,
             one_statement_list: crate::db::statement_fns::serves_list(
                 project,
                 operations.contains(&"list".to_string()),

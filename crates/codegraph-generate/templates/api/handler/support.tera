@@ -47,7 +47,31 @@ fn extract_traceparent(headers: &HeaderMap) -> Option<String> {
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
 }
-{% endif %}{% if has_create or has_update %}
+{% endif %}{% if optimistic_lock %}
+/// The `ETag` of a versioned row: its `lock_version`, quoted (issue #1091).
+fn lock_version_etag(version: i64) -> String {
+    format!("\"{version}\"")
+}
+{% if has_update %}
+/// The version a PUT's `If-Match` names (issue #1091): absent or `*` is
+/// none (last write wins), `"N"` or `N` is version N, anything else is 400.
+fn if_match_version(headers: &HeaderMap) -> Result<Option<i64>, AppError> {
+    let Some(value) = headers.get(axum::http::header::IF_MATCH) else {
+        return Ok(None);
+    };
+    let text = value
+        .to_str()
+        .map_err(|_| AppError::bad_request("If-Match must name a lock_version"))?
+        .trim();
+    if text == "*" {
+        return Ok(None);
+    }
+    text.trim_matches('"')
+        .parse::<i64>()
+        .map(Some)
+        .map_err(|_| AppError::bad_request(format!("If-Match must name a lock_version, got {text}")))
+}
+{% endif %}{% endif %}{% if has_create or has_update %}
 /// Map a `serde_path_to_error` failure onto the 422 envelope, naming the
 /// failing field: `path.to.field: cause` (#479 — axum's `Json` extractor
 /// used to reject bodies with an opaque "data did not match any variant").

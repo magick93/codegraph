@@ -246,6 +246,9 @@ pub(crate) fn emit_response_expr_prefetched(
     if !tree.append_only {
         wln!(code, "{pad}    updated_at: {row_var}.updated_at,");
     }
+    if tree.optimistic_lock {
+        wln!(code, "{pad}    lock_version: {row_var}.lock_version,");
+    }
     // DTO fields the tree does not load (e.g. base-inherited junction arrays
     // under nested composition nodes) default to None instead of failing E0063.
     wln!(code, "{pad}    ..Default::default()");

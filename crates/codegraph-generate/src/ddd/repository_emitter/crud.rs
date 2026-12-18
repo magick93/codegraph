@@ -633,6 +633,41 @@ impl RepositoryImplEmitter {
         wln!(code);
         wln!(code, "        Ok(())");
         wln!(code, "    }}");
+        if tree.optimistic_lock {
+            Self::emit_bump_version_fn(tree, code);
+        }
+    }
+
+    /// The optimistic-locking bump (issue #1091): ONE statement that
+    /// increments `lock_version` on the live row, locks it, and returns the
+    /// previous version (`crate::db::lock_version::bump_sql`).
+    fn emit_bump_version_fn(tree: &EntityTree, code: &mut CodeWriter) {
+        let table = format!("{}.{}", tree.schema_name, q(&tree.table_name));
+        let live = tree
+            .soft_delete()
+            .map(|marker| marker.sql_live(&q(&marker.column)));
+        let sql = crate::db::lock_version::bump_sql(&table, "$1", live.as_deref());
+        wln!(code);
+        wln!(code, "    async fn bump_version(");
+        wln!(code, "        &self,");
+        wln!(code, "        tx: &DatabaseTransaction,");
+        wln!(code, "        id: Uuid,");
+        wln!(
+            code,
+            "    ) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>> {{"
+        );
+        wln!(
+            code,
+            "        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, {sql:?}, vec![id.into()]);"
+        );
+        wln!(code, "        match tx.query_one_raw(stmt).await? {{");
+        wln!(
+            code,
+            "            Some(row) => Ok(Some(row.try_get::<i64>(\"\", \"previous\")?)),"
+        );
+        wln!(code, "            None => Ok(None),");
+        wln!(code, "        }}");
+        wln!(code, "    }}");
     }
 
     /// The update body, in its four stages: the `ActiveModel` with its
@@ -652,7 +687,11 @@ impl RepositoryImplEmitter {
         emit_junction_replace(code, &tree.junction_tables, 2);
 
         Self::emit_range_column_updates(tree, code);
-        Self::emit_single_child_lock(tree, code);
+        // A versioned entity's row is already locked by `bump_version`,
+        // which the command runs before every update (issue #1091).
+        if !tree.optimistic_lock {
+            Self::emit_single_child_lock(tree, code);
+        }
         Self::emit_child_table_replacements(tree, code);
     }
 

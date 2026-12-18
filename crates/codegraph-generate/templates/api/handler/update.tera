@@ -8,11 +8,16 @@
     params(
         ("{{ parent_param_name }}" = Uuid, Path, description = "{{ parent_entity }} ID"),
         ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
-    ),
+{% if optimistic_lock %}        ("If-Match" = Option<String>, Header, description = "The lock_version last read; a stale one answers 412"),
+{% endif %}    ),
 {% else %}
     path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }",
-    params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
-{% endif %}
+{% if optimistic_lock %}    params(
+        ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
+        ("If-Match" = Option<String>, Header, description = "The lock_version last read; a stale one answers 412"),
+    ),
+{% else %}    params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
+{% endif %}{% endif %}
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_update",
     request_body = Update{{ entity_name }}Request,
@@ -22,6 +27,8 @@
         (status = 422, description = "Validation error"),
 {% if update_guarded %}        (status = 403, description = "Denied by an eligibility rule"),
 {% endif %}{% if update_invariant_block %}        (status = 409, description = "Denied by a design invariant (INVARIANT_VIOLATION)"),
+{% endif %}{% if optimistic_lock %}        (status = 400, description = "Malformed If-Match"),
+        (status = 412, description = "If-Match names a stale lock_version (PRECONDITION_FAILED)"),
 {% endif %}    )
 )]
 #[tracing::instrument(skip(state, headers, body), fields(domain = "{{ domain }}", entity = "{{ module_name }}"))]
@@ -31,9 +38,10 @@ pub async fn update(
     headers: HeaderMap,
 {{ path_extractor_item }}
     JsonPathBody(body): JsonPathBody<Update{{ entity_name }}Request>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<{% if optimistic_lock %}axum::response::Response{% else %}Json<serde_json::Value>{% endif %}, AppError> {
     let correlation_id = extract_correlation_id(&headers);
-{% if role == "child" %}
+{% if optimistic_lock %}    let expected_version = if_match_version(&headers).map_err(|e| e.with_correlation_id(correlation_id))?;
+{% endif %}{% if role == "child" %}
     // Verify ownership before update: entity must belong to the parent
     {{ update_ownership_prefix | default(value="") }}state.{{ domain }}_{{ module_name }}_queries.find_by_id_scoped(id, parent_id{% if is_auditable %}, false{% endif %}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
         .map_err(|e: {{ domain | pascal_case }}Error| {
@@ -59,9 +67,16 @@ pub async fn update(
 {% if machine_update_guard %}{{ machine_update_guard }}
 {% endif %}{{ update_invariant_block | default(value="") }}
 {% if one_statement_update %}    // The write and the read-back are one statement function call (issue #1091).
-    let response = state.{{ domain }}_{{ module_name }}_commands.update_returning(id, body, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
-        .map_err(|e: {{ domain | pascal_case }}Error| {
+    let response = state.{{ domain }}_{{ module_name }}_commands.update_returning(id, body, {% if optimistic_lock %}expected_version, {% endif %}{{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+{% if optimistic_lock %}{{ update_error_map }}{% else %}        .map_err(|e: {{ domain | pascal_case }}Error| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update {{ entity_name }}")
+                        .with_correlation_id(correlation_id)
+                }){% endif %}?
+{% elif optimistic_lock %}    state.{{ domain }}_{{ module_name }}_commands.update_if_match(id, body, expected_version, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+{{ update_error_map }}?;
+    let response = state.{{ domain }}_{{ module_name }}_queries.find_by_id(id{% if is_auditable %}, false{% endif %}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+        .map_err(|e: {{ domain | pascal_case }}Error| {
+                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find {{ entity_name }}")
                         .with_correlation_id(correlation_id)
                 })?
 {% else %}    state.{{ domain }}_{{ module_name }}_commands.update(id, body, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
@@ -76,9 +91,15 @@ pub async fn update(
                 })?
 {% endif %}        .ok_or_else(|| AppError::not_found(format!("{{ entity_name }} {id} not found"))
             .with_correlation_id(correlation_id))?;
-    Ok(Json(serde_json::json!({
+{% if optimistic_lock %}    use axum::response::IntoResponse;
+    let etag = lock_version_etag(response.lock_version);
+    Ok(([(axum::http::header::ETAG, etag)], Json(serde_json::json!({
+        "data": response,
+        "meta": { "correlation_id": correlation_id.to_string() }
+    }))).into_response())
+{% else %}    Ok(Json(serde_json::json!({
         "data": response,
         "meta": { "correlation_id": correlation_id.to_string() }
     })))
-}
+{% endif %}}
 {% endif %}

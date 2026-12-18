@@ -274,25 +274,42 @@ pub(crate) fn emit_adapter_update_aggregate(
          \x20       db: {},\n\
          \x20       session: &str,\n\
          \x20       id: Uuid,\n\
-         \x20       cmd: &Update{entity}Request,\n\
+         \x20       cmd: &Update{entity}Request,{expected}\n\
          \x20   ) -> Result<Option<{entity}Response>, Box<dyn std::error::Error + Send + Sync>> {{",
-        plane.conn_type()
+        plane.conn_type(),
+        expected = if tree.optimistic_lock {
+            "\n        expected_version: Option<i64>,"
+        } else {
+            ""
+        },
     );
     wln!(
         code,
         "        let patch = {}(cmd).to_string();",
         super::update_patch::patch_fn_name(tree)
     );
-    plane.emit_call(
-        tree,
-        code,
-        Read::Update,
-        &[
-            session_arg(),
-            arg("id", "id", "uuid"),
-            arg("patch", "patch", "text::jsonb"),
-        ],
-    );
+    let mut args = vec![
+        session_arg(),
+        arg("id", "id", "uuid"),
+        arg("patch", "patch", "text::jsonb"),
+    ];
+    if tree.optimistic_lock {
+        args.push(arg("expected_version", "expected_version", "bigint"));
+    }
+    plane.emit_call(tree, code, Read::Update, &args);
+    if tree.optimistic_lock {
+        // Issue #1091: a stale `If-Match` wrote nothing; the function
+        // returns the row's current version instead of the aggregate.
+        wln!(
+            code,
+            "        if let Some(current) = value.get(\"stale_version\").and_then(serde_json::Value::as_i64) {{"
+        );
+        wln!(
+            code,
+            "            return Err(Box::new(super::repository::StaleVersion {{ current }}));"
+        );
+        wln!(code, "        }}");
+    }
     emit_decode(code, tree, "Aggregate");
     wln!(code, "        let row = aggregate.root;");
     emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Ok(Some(");
@@ -687,6 +704,9 @@ pub(crate) fn emit_seaorm_row_structs(tree: &EntityTree, code: &mut CodeWriter) 
     wln!(code, "    pub created_at: chrono::DateTime<chrono::Utc>,");
     if !tree.append_only {
         wln!(code, "    pub updated_at: chrono::DateTime<chrono::Utc>,");
+    }
+    if tree.optimistic_lock {
+        wln!(code, "    pub lock_version: i64,");
     }
     wln!(code, "}}");
     fn child_type(col: &ChildColumn, opt: &dyn Fn(&str, bool) -> String) -> String {

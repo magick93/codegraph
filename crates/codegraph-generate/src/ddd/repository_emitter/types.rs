@@ -92,6 +92,9 @@ pub struct EntityTree {
     /// DTO field name ([`TreeColumn::dto_name`], a range bound's
     /// `dto_field`). Each is an `Option<Option<T>>` in the update DTO.
     pub clearable_fields: std::collections::BTreeSet<String>,
+    /// The row carries `lock_version` and every update bumps it (issue
+    /// #1091): `EntityLifecycle::optimistic_lock`.
+    pub optimistic_lock: bool,
     /// The cornucopia adapter pipelines each child level's independent batch
     /// reads in one round trip (issue #1086, `db_pipelining`). Set by the
     /// cornucopia generator; `false` everywhere else.

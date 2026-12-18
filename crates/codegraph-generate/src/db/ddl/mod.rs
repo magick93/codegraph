@@ -336,6 +336,20 @@ impl EntityGenerator for DdlGenerator {
             content: table_sql,
         });
 
+        // Optimistic locking (issue #1091): the `lock_version` column rides
+        // its own content-versioned migration, never the table file.
+        if crate::lifecycle::EntityLifecycle::resolve(db, config, domain, schema_title)
+            .await?
+            .optimistic_lock
+        {
+            files.push(crate::db::lock_version::migration(
+                &self.output_dir,
+                &ctx.schema_name,
+                &ctx.table_name,
+                self.dialect.name() == "sqlite",
+            ));
+        }
+
         // RLS policy — only on tenant-scoped tables with RLS support
         if ctx.is_tenant_scoped && self.dialect.has_rls() {
             let rls_sql = render_template_with_project(

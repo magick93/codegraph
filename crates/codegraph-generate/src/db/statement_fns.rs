@@ -407,17 +407,28 @@ pub fn entity_functions(
         let (qualified_name, create) =
             super::statement_fns_write::update_function(tree, queries, &get)?;
         names.update = Some(qualified_name.clone());
+        // A versioned entity's function takes the expected version too
+        // (`If-Match`, issue #1091).
+        let (params, expected, signature) = if tree.optimistic_lock {
+            (
+                ", expected?",
+                ", :expected::bigint",
+                "jsonb, uuid, jsonb, bigint",
+            )
+        } else {
+            ("", "", "jsonb, uuid, jsonb")
+        };
         let _ = write!(
             query_sql,
-            "--! {query} (session, id, patch) : (aggregate?)\n\
+            "--! {query} (session, id, patch{params}) : (aggregate?)\n\
              --- One-statement update (issue #1091): the session, the write and the updated aggregate.\n\
-             SELECT {name}(:session::text::jsonb, :id, :patch::text::jsonb) AS \"aggregate\";\n\n",
+             SELECT {name}(:session::text::jsonb, :id, :patch::text::jsonb{expected}) AS \"aggregate\";\n\n",
             query = update_query_name(tree),
             name = qualified_name,
         );
         functions.push(Function {
             qualified_name,
-            signature: "jsonb, uuid, jsonb",
+            signature,
             create,
         });
     }
@@ -886,7 +897,7 @@ pub(super) fn indent(sql: &str, by: usize) -> String {
         .join("\n")
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {
         hash ^= u64::from(*b);

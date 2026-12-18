@@ -1084,9 +1084,8 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   filters out — SeaORM `Condition` builder, cornucopia
   `(:p IS NULL OR col = :p)` idiom), many rows; feature universe from the
   graph (`EntityFeatures::from_graph`), enum/class features excluded.
-  `optimisticLocking` emission (version column + conflict check) remains
-  a tracked deferral — recorded, no longer warned (default-on would warn
-  on every design).
+  `optimisticLocking` is lowered (issue #1091): see "Optimistic locking:
+  the lock version and `If-Match`".
 - **Gates**: `cargo test -p codegraph --test ddd_golden_tests` (committed
   pherolang `library.{mox,ddd,ddd.json}` fixture byte-compared in-process —
   the CLI-gates treatment, node-free) and `--test ddd_pipeline_tests`
@@ -1099,8 +1098,7 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   delegation ops by the #590 service-op plane — see "Service ops lower to
   API surface"; service-to-service/search delegation and `save` payloads
   remain seams); `compile_ddd_str_with_actors` (capabilities recorded
-  unvalidated, same as the pherolang CLI); optimistic-locking/cache
-  emission; nonPersistent DDL suppression; search backends beyond
+  unvalidated, same as the pherolang CLI); cache emission; nonPersistent DDL suppression; search backends beyond
   Postgres FTS + document projections; per-field analyzers/boosts in the
   FTS plumbing; ddd on the classify/ifml-generate paths; LSP for `.ddd`.
 
@@ -8611,6 +8609,80 @@ byte-identical when off) turns a GET into ONE statement, on both providers:
   `repository_compile_tests :: statement_function_repository_plane_compiles`.
   Record: `docs/tdd/1091-statement-functions.tdd.md`.
 
+## Optimistic locking: the lock version and `If-Match` (issue #1091)
+
+Every `.ddd` ENTITY design is versioned by default (`optimisticLocking`, the
+Sculptor default; `!optimisticLocking` opts out). Not behind a flag: a
+contract change for models with designs. Entities without a design, value
+designs, append-only entities and entities without an `update` op are never
+versioned. Byte-identical for trees without designs.
+
+- **One decision**: `EntityLifecycle::optimistic_lock_for(append_only,
+  operations, design)` (`lifecycle.rs`), filled by `EntityLifecycle::resolve`
+  and by the repository tree (`EntityTree.optimistic_lock`). Column
+  `LOCK_VERSION_COLUMN = "lock_version"` (not `version`: a modeled `version`
+  is common); a modeled feature that snake-cases to it is the validation
+  refusal `optimistic_lock` (`lock_version_refusals`).
+- **Schema**: the column rides its OWN content-versioned migration,
+  `migrations/8{12 digits}_lock_version_{schema}_{table}.sql`
+  (`db/lock_version.rs`): `ALTER TABLE … ADD COLUMN IF NOT EXISTS
+  "lock_version" BIGINT NOT NULL DEFAULT 1`. The table file never changes (a
+  changed applied file is a hard boot-runner error); `pipeline.rs` never
+  renumbers the file (`is_lock_version_migration`); the ops harness counts it
+  as an `ADD COLUMN`, so the drift check never calls it stale.
+- **Reads**: `{E}Response.lock_version: i64` (`#[serde(default)]`, DTO
+  casing `lockVersion` under camel); every construction of the entity's own
+  response sets it (`repository_emitter::dto::emit_lock_version_field`,
+  include targets via `include_target_versioned`; cornucopia SELECT lists
+  through `cornucopia_row_cols::RowTail`). GET-by-id, create and PUT answer
+  `ETag: "<lock_version>"`.
+- **Writes**: the repository's `bump_version(tx, id) -> Option<i64>` is ONE
+  statement (`lock_version::bump_sql`: `UPDATE … SET lock_version =
+  lock_version + 1 WHERE id = $1 AND <live> RETURNING lock_version - 1`) that
+  also takes the row lock (the SeaORM #852 single-child lock is not emitted
+  for versioned entities). The command runs it before every update and
+  refuses a stale expected version with `{Domain}Error::PreconditionFailed`
+  (the unit rolls the bump back); no live row falls through to the existing
+  404. `update_if_match[_in](…, expected_version, …)`; `update[_in]` passes
+  `None`, so service ops and hand-written callers keep their signatures and
+  still bump. The domain error variant exists only in domains holding a
+  versioned entity.
+- **HTTP**: the PUT reads `If-Match` (`if_match_version`: absent or `*` ⇒ no
+  check, `"N"`/`N` ⇒ version N, anything else ⇒ 400) and maps
+  `PreconditionFailed` to 412 `PRECONDITION_FAILED` (a struct literal; the
+  app error plane does not move). OpenAPI documents the header, 400 and 412.
+- **Statement function** (`db_statement_functions`): `cg_update_…` gains
+  `p_expected bigint`; it reads the live row's version under `FOR UPDATE`,
+  returns `{"stale_version": v}` (writing nothing) when stale, then runs the
+  bump query's body and the update. The adapter turns that into
+  `repository::StaleVersion`, which `update_returning_in` maps to 412.
+- **UIs**: the entity edit pages (remote plane) pass `version:
+  data.item.<lock key>` to `updateItem`, which sends `If-Match`; the IFML
+  form's edit-mode submit sends the loaded row's version
+  (`RenderSubmit.if_match`, `ResolvedApi.optimistic_lock`) on both the remote
+  command and the client fetch. A 412 surfaces through the existing fail
+  leg. The legacy entity client-plane stores send no header (still valid:
+  `If-Match` is optional).
+- **hurl**: after the PUT roundtrip, a stale `If-Match: "0"` PUT pins 412,
+  then the captured `ETag` PUT pins 200 with a new `ETag`
+  (`api/hurl_contract/version.rs`; only when the roundtrip pins 200).
+- **Not bumped**: `workflow_action` transitions, child-entity writes, soft
+  delete and restore.
+- **Consumer migration**: regenerate; existing rows get `lock_version = 1`. A
+  hand-written `*Repository` impl for a versioned entity adds `bump_version`;
+  a struct-literal `{E}Response` without `..Default::default()` sets
+  `lock_version`. Clients may start sending `If-Match` (optional).
+- **Gates**: `cargo test -p codegraph --test optimistic_lock_tests` (both
+  providers' planes over `tests/fixtures/optimistic_lock/`, plus the
+  `!optimisticLocking` twin), the `lifecycle`/`lock_version`/
+  `statement_fns_write`/`version_sections`/remote KATs, and
+  `statement_count_runtime_tests -- --ignored` (the versioned
+  `DocumentType`: ETag on create/GET/PUT, a stale `If-Match` 412 that writes
+  nothing, the current one 200, malformed 400, unknown 404, bodies equal per
+  provider pair; `locked-update` is 3 statements on both function legs).
+  The versioned cornucopia plane compiles for real in that gate and in
+  `cornucopia_lifecycle_compile_tests` (its designs default to versioned).
+
 ## One transaction per request (issue #1086)
 
 Every generated HTTP request runs in ONE database transaction (a unit of
@@ -11954,64 +12026,4 @@ preserves both.
   `testData()` is rendered from the ui field set, which can miss create-DTO
   members (a required `immutable_fields` entry is the in-repo reproduction —
   `dto_create.tera` keeps it, `create_fields` drops it). `ui/e2e_test/
-  ux_guards.rs::fixture_supplement_for` runs the IFML seed planner
-  (`ifml::e2e_test::create_body_supplement` over `plan_seed` — the DTO's own
-  surface via `build_dto_context`, ONE derivation for both planes) and
-  `_dep_setup.tera`'s `test_data` section appends each uncovered required
-  member (`fixture_supplement`, empty ⇒ byte-identical bodies). A required
-  field neither plane can seed WITHHOLDS the ux spec with
-  `warning: ux-rules: … ux spec withheld — the create DTO requires …`.
-- **#323 — one entity per ux spec**: the spec drives the entity's own list
-  route; when another entity of the domain resolves to the same route (same
-  segment under the same parent chain), the spec would assert one entity's
-  columns against the other's page, so both are withheld with a warning
-  naming the route and the other entity (`list_route_owner_conflict`). The
-  depth-2 ux spec now opens the grandparent-hop UI route (`UI_PATH`, the
-  crud spec's rule) instead of the API base path.
-- Gates: `cargo test -p codegraph --test ux_rules_tests` (the supplement
-  pin over `task.ux.test.ts` + `task.api.crud.test.ts`, the no-supplement
-  twin, the nested-child resolution pin, the shared-route withholding pin)
-  + `ui::e2e_test::ux_guards` route KAT.
-
-### Support-matrix doctor check (issue #862)
-
-`codegraph doctor` warns (`WARN support matrix — <feature> under workers:
-…`, +1 soft warning each) when the resolved plan selects a combination the v1
-matrix (#849 §3) does not claim: `[media]`, gRPC generators, and
-`events_producer = true` under `deployment_topology = "workers"`.
-`init/support_matrix.rs::unsupported_combinations` keys on the plan + parsed
-`domains.toml` only; graph-dependent cells stay run-path warnings. The
-`events_producer` cell stays a WARN after #842 with an accurate reason: the
-worker crate's cornucopia publish seam is live-gated
-(`events_producer_workers_runtime_tests`), but no worker route triggers a
-publish over HTTP (the action plane is monolith-only). Gate: the
-in-crate `init::support_matrix` KATs.
-
-### Child-table projection contract (issue #460)
-
-One derivation rule across every plane: **a composition edge lowers to an FK
-on the child side.** A contained value object (contains-only, no referring
-edges) projects as a `{parent}_{feature}` child table; a contains-target that
-is also a refers target ("refers wins" → entity) projects as the synthetic
-`{parent}_id` back-ref FK **on the entity's own table** (DDL via the
-`ArrayItems` ParentCandidate through `add_parent_fk`, CASCADE; the repo plane
-mirrors it with `ChildTableInfo.is_back_ref` — create-and-link, back-ref
-hydration, `ORDER BY id`). Naming flows through two `codegraph-naming`
-helpers — `child_table_name(parent, feature)` and
-`child_parent_fk_column(parent)` (suffix-aware, moved from codegraph-core) —
-used by DDL, repository, entity, junction, codelist, and filter planes;
-duplicate `format!` derivations are gone.
-
-Enforcement: `crates/codegraph-generate/src/consistency.rs`
-(`check_child_table_consistency`, run from `pipeline.rs` when the profile
-carries the `ddl` generator) builds both planes' table universes and
-hard-errors (`Config`) when repository SQL targets a table the DDL never
-creates — the pre-fix failure was `person_legal_documents` INSERTs against a
-`legal_document`-only DDL (500 on every person create/list). Ops-less trees
-(e.g. a `.ddd`-designed VO whose design carries no repository) emit no SQL
-and are skipped. mox-first FK retention: `generated_table_set` now unions
-the graph's entity tables with the config `entities` lists, so previously
-dropped FK constraints (all of them, mox-first having no entities key)
-survive — flag-off canaries re-blessed for exactly this (2 migration files
-gain guarded FK-constraint blocks). Gate: `cargo test -p codegraph --test
-mox_child_table_consistency_tests`.
+  ux_guards.rs::fixture_supplement_for` runs the IFML see

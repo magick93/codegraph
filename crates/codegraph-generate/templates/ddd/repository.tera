@@ -93,16 +93,31 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         id: Uuid,
         cmd: Update{{ entity_name }}Request,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
-{% if one_statement_update %}
+{% if optimistic_lock %}
+    /// Bump the row's `lock_version` before an update (issue #1091): ONE
+    /// statement that also locks the row. Returns the version the row had
+    /// BEFORE the bump; `None` when no live row exists.
+    async fn bump_version(
+        &self,
+        tx: &C,
+        id: Uuid,
+    ) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}
+{%- if one_statement_update %}
     /// `update` as ONE generated statement function call (issue #1091): the
     /// function installs `session`, writes the patch and returns the updated
-    /// aggregate (`None` when no row was updated).
+    /// aggregate (`None` when no row was updated).{% if optimistic_lock %} A
+    /// stored version other than `expected_version` fails with
+    /// [`StaleVersion`] and writes nothing.{% endif %}
     async fn update_aggregate(
         &self,
         db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
         session: &str,
         id: Uuid,
         cmd: &Update{{ entity_name }}Request,
+{%- if optimistic_lock %}
+        expected_version: Option<i64>,
+{%- endif %}
     ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}{% endif %}
 
@@ -275,3 +290,21 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
 {%- endif %}
 {%- endif %}
 }
+{%- if optimistic_lock and one_statement_update %}
+
+/// The stored `lock_version` differed from the caller's `If-Match` (issue
+/// #1091): the one-statement update wrote nothing.
+#[derive(Debug)]
+pub struct StaleVersion {
+    /// The row's current version.
+    pub current: i64,
+}
+
+impl std::fmt::Display for StaleVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the row's lock_version is {}", self.current)
+    }
+}
+
+impl std::error::Error for StaleVersion {}
+{%- endif %}

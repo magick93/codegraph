@@ -449,6 +449,7 @@ impl RepositoryImplEmitter {
         if !tree.append_only {
             wln!(code, "                updated_at: row.updated_at,");
         }
+        super::dto::emit_lock_version_field(code, tree.optimistic_lock, "row", "                ");
         wln!(code, "                ..Default::default()");
         wln!(code, "            }});");
         wln!(code, "        }}");

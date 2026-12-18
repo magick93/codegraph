@@ -328,3 +328,37 @@ function call and the usage log, on both providers.
   default, both providers) and `p_expected_version`; create and delete
   functions; service-op gather functions; single-write statement bodies;
   `update_in` through the function for service ops.
+
+## Phase 2, slice 2 — the lock version and `If-Match`
+
+Decisions (with the user): the column follows the `.ddd` design default
+(`optimisticLocking` is on for every entity design, both providers, NOT behind
+`db_statement_functions`); `If-Match` is optional (no header = last write
+wins, `*` = any); a stale `If-Match` answers 412 `PRECONDITION_FAILED`; the
+generated UIs send it in the same slice.
+
+- **Schema without touching applied files.** `lock_version BIGINT NOT NULL
+  DEFAULT 1` rides its own content-versioned migration
+  (`8{12}_lock_version_{schema}_{table}.sql`). Editing the table file would
+  change an applied file's checksum, which the boot runner refuses.
+- **One bump statement.** `UPDATE … SET lock_version = lock_version + 1 …
+  RETURNING lock_version - 1` both locks the row and reports the version the
+  caller must have seen. The command compares it with `If-Match` and errors
+  (412) when stale; the request's unit rolls the bump back. No live row is not
+  an error here: the existing re-read answers 404 with its usual message (the
+  gate caught the first version, which answered a different 404 text).
+- **The function checks before writing.** `cg_update_…(…, p_expected)` reads
+  the version under `FOR UPDATE` first and returns `{"stale_version": v}`
+  without writing; a bump-then-check would have committed the bump on the
+  autocommit (fresh-source) path.
+- **Measured** (`statement_count_runtime_tests`, the versioned
+  `DocumentType`): `locked-update` is 3 statements / 3 round trips on
+  worker-fns and 3 statements on monolith-fns; the expanded paths pay one
+  statement for the bump (monolith 8 / worker 8). Every other baseline line
+  is unchanged.
+- **Teeth.** Disabling the stale comparison in both the command and the
+  function makes the gate fail on the stale `If-Match` leg.
+- **Recorded, not done.** `workflow_action` transitions, child-entity writes,
+  soft delete and restore do not bump the version; the legacy entity
+  client-plane stores send no `If-Match`; dot-path includes of a versioned
+  target leave `lock_version` at its default.

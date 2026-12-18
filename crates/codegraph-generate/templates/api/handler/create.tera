@@ -68,10 +68,14 @@ pub async fn create(
                 })?
                 .ok_or_else(|| AppError::internal("Created entity not found")
                     .with_correlation_id(correlation_id))?;{{ create_guard_block | default(value="") }}{{ create_invariant_block | default(value="") }}
-            Ok((StatusCode::CREATED, Json(serde_json::json!({
+{% if optimistic_lock %}            let etag = lock_version_etag(response.lock_version);
+            Ok((StatusCode::CREATED, [(axum::http::header::ETAG, etag)], Json(serde_json::json!({
                 "data": response,
                 "meta": { "correlation_id": correlation_id.to_string() }
-            }))).into_response())
+            }))).into_response()){% else %}            Ok((StatusCode::CREATED, Json(serde_json::json!({
+                "data": response,
+                "meta": { "correlation_id": correlation_id.to_string() }
+            }))).into_response()){% endif %}
         }
         Create{{ entity_name }}Body::Bulk(items) => {
             if items.is_empty() {

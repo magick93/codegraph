@@ -381,7 +381,13 @@ async fn generated_workers_producer_tree_is_assembly_ready() {
     //    (the request's unit of work, which never commits), and the
     //    standalone `update_with_events` commits once, after it returns.
     let command = read("domain/payroll/pay_run/command.rs");
-    let update = method_body(&command, "async fn update_with_events_in(");
+    // A versioned entity (issue #1091) keeps the write in the core that
+    // `update_with_events_in` delegates to.
+    let update = if command.contains("async fn update_events_if_match_in(") {
+        method_body(&command, "async fn update_events_if_match_in(")
+    } else {
+        method_body(&command, "async fn update_with_events_in(")
+    };
     let write = update
         .find("self.repo.update(tx, id, cmd)")
         .expect("the update path writes through the open transaction");

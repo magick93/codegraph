@@ -156,6 +156,34 @@ pub(crate) fn emit_child_field_population(
     }
 }
 
+/// The `lock_version` member of a versioned entity's response (issue
+/// #1091), read off the loaded model `var`. Every construction of the
+/// entity's own response calls this, so none falls back to the
+/// `..Default::default()` zero.
+pub(crate) fn emit_lock_version_field(
+    code: &mut CodeWriter,
+    versioned: bool,
+    var: &str,
+    pad: &str,
+) {
+    if versioned {
+        wln!(code, "{pad}lock_version: {var}.lock_version,");
+    }
+}
+
+/// Whether an include fetch builds the target entity's OWN versioned
+/// response (an entity-native response over the target's model, not a
+/// VO→entity child-table override).
+pub(crate) fn include_target_versioned(
+    path: &crate::api::include_path::ResolvedIncludePath,
+    target_tree: Option<&EntityTree>,
+) -> bool {
+    let seg = &path.segments[0];
+    seg.child_table_override.is_none()
+        && path.response_rust_type == format!("{}Response", seg.entity_name)
+        && target_tree.is_some_and(|t| t.optimistic_lock)
+}
+
 /// Emit the response struct construction shared by `find_by_id` and `find_by_id_scoped`.
 pub(crate) fn emit_response_construction(code: &mut CodeWriter, tree: &EntityTree) {
     emit_response_construction_for(code, tree, "id", None);
@@ -205,6 +233,7 @@ pub(crate) fn emit_response_construction_for(
     if !tree.append_only {
         wln!(code, "            updated_at: row.updated_at,");
     }
+    emit_lock_version_field(code, tree.optimistic_lock, "row", "            ");
     // DTO fields the tree does not load (e.g. base-inherited junction arrays
     // under nested composition nodes) default to None instead of failing E0063.
     wln!(code, "            ..Default::default()");

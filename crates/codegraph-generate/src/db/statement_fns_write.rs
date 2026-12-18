@@ -113,6 +113,38 @@ pub(crate) fn update_function(
     }
     let mut declare = String::from("    v_n bigint;\n");
     let mut body = String::from(SESSION_INSTALL);
+    if tree.optimistic_lock {
+        // Issue #1091: lock the live row and read its version; a stale
+        // `p_expected` writes nothing and returns the current version (the
+        // adapter's `StaleVersion`). Then the bump query's body — the
+        // expanded path's own statement.
+        let table = format!("\"{}\".\"{}\"", tree.schema_name, tree.table_name);
+        let live = tree
+            .soft_delete()
+            .map(|marker| marker.sql_live(&format!("\"{}\"", marker.column)));
+        let bump = bind(
+            &query_body(queries, &format!("bump_version_{snake}"))?,
+            "id",
+            "p_id",
+        );
+        declare.push_str("    v_prev bigint;\n");
+        let _ = write!(
+            body,
+            "{};\n\
+             \x20   IF NOT FOUND THEN\n\
+             \x20       RETURN NULL;\n\
+             \x20   END IF;\n\
+             \x20   IF p_expected IS NOT NULL AND p_expected <> v_prev THEN\n\
+             \x20       RETURN jsonb_build_object('stale_version', v_prev);\n\
+             \x20   END IF;\n\
+             {} INTO v_prev;\n",
+            indent(
+                &super::lock_version::lock_sql(&table, "p_id", live.as_deref(), "v_prev"),
+                4
+            ),
+            indent(&bump, 4)
+        );
+    }
     let _ = write!(
         body,
         "{};\n\
@@ -181,8 +213,13 @@ pub(crate) fn update_function(
             indent(&link, 12),
         );
     }
+    let params = if tree.optimistic_lock {
+        "(p_session jsonb, p_id uuid, p_patch jsonb, p_expected bigint)"
+    } else {
+        "(p_session jsonb, p_id uuid, p_patch jsonb)"
+    };
     let create = definition_returning(
-        "(p_session jsonb, p_id uuid, p_patch jsonb)",
+        params,
         &declare,
         &body,
         &format!("{get_function}(p_session, p_id, false)"),

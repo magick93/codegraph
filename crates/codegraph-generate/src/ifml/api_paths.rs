@@ -17,6 +17,10 @@ pub struct ResolvedApi {
     pub has_read: bool,
     pub has_update: bool,
     pub has_delete: bool,
+    /// The entity is versioned (issue #1091): an edit-mode submit sends the
+    /// loaded row's `lock_version` as `If-Match`.
+    #[serde(default)]
+    pub optimistic_lock: bool,
 }
 
 /// Resolve the API base path + CRUD operations for an IFML component entity.
@@ -54,6 +58,10 @@ pub async fn resolve_entity_api(
             api.has_update = false;
             api.has_delete = false;
         }
+        api.optimistic_lock = api.has_update
+            && crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, &schema.title)
+                .await
+                .is_ok_and(|lifecycle| lifecycle.optimistic_lock);
         return Some(api);
     }
 
@@ -94,6 +102,7 @@ pub async fn resolve_entity_api(
         has_read: true,
         has_update: true,
         has_delete: true,
+        optimistic_lock: false,
     })
 }
 
@@ -137,6 +146,7 @@ fn from_ops(base_path: &str, ops: &[String]) -> ResolvedApi {
         has_read: ops.iter().any(|op| op == "read"),
         has_update: ops.iter().any(|op| op == "update"),
         has_delete: ops.iter().any(|op| op == "delete"),
+        optimistic_lock: false,
     }
 }
 

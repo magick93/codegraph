@@ -81,6 +81,10 @@ pub struct CommandContext {
     /// entity); read only by `update_returning`.
     #[serde(default)]
     pub is_auditable: bool,
+    /// The entity is versioned (issue #1091): the update bumps
+    /// `lock_version` first and `update_if_match` refuses a stale version.
+    #[serde(default)]
+    pub optimistic_lock: bool,
 }
 
 /// The status-marker guard of a `.ddd` lifecycle (issue #1049): a request
@@ -317,6 +321,7 @@ impl EntityGenerator for CommandGenerator {
             || case_trigger.is_some()
             || case_transition_capture.is_some();
         let ctx = CommandContext {
+            optimistic_lock: lifecycle.optimistic_lock,
             one_statement_update,
             is_auditable,
             update_extras,

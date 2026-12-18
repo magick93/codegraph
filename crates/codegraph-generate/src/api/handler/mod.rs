@@ -300,6 +300,14 @@ pub struct HandlerContext {
     /// generated statement function call (issue #1091 Phase 2).
     #[serde(default)]
     pub one_statement_update: bool,
+    /// The entity is versioned (issue #1091): its GET, create and PUT answer
+    /// with an `ETag`, and the PUT honours `If-Match` (stale ⇒ 412).
+    #[serde(default)]
+    pub optimistic_lock: bool,
+    /// The PUT's pre-rendered error mapping for a versioned entity: the
+    /// domain's `PreconditionFailed` becomes the 412 envelope.
+    #[serde(default)]
+    pub update_error_map: String,
     /// The `?include_deleted=` role gate (issue #792): the pre-rendered
     /// helper fn the GET/LIST/SEARCH handlers consult, and the pre-rendered
     /// 403 guard block rendered after the `correlation_id` binding. Both are
@@ -918,7 +926,18 @@ impl EntityGenerator for HandlerGenerator {
             )
             .await?
             .is_some();
+        let optimistic_lock =
+            crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title)
+                .await?
+                .optimistic_lock;
+        let update_error_map = if optimistic_lock {
+            precondition_error_map(&domain, &entity_name)
+        } else {
+            String::new()
+        };
         let mut ctx = HandlerContext {
+            optimistic_lock,
+            update_error_map,
             one_statement_update,
             uses_correlation_id: true,
             uses_service_op_seam: true,
@@ -1574,6 +1593,27 @@ async fn resolve_include_paths(
         project.is_workers_topology(),
     )
     .await
+}
+
+/// The versioned PUT's error mapping (issue #1091): a stale `If-Match`
+/// (the domain's `PreconditionFailed`) answers 412 `PRECONDITION_FAILED`;
+/// every other error keeps the shared domain mapping. A struct literal, so
+/// the app-level error plane does not move.
+fn precondition_error_map(domain: &str, entity_name: &str) -> String {
+    let error = format!("{}Error", codegraph_naming::to_pascal_case(domain));
+    format!(
+        "        .map_err(|e: {error}| match e {{\n\
+         \x20           {error}::PreconditionFailed(message) => AppError {{\n\
+         \x20               status: axum::http::StatusCode::PRECONDITION_FAILED,\n\
+         \x20               code: \"PRECONDITION_FAILED\",\n\
+         \x20               message,\n\
+         \x20               details: None,\n\
+         \x20               correlation_id: Some(correlation_id),\n\
+         \x20           }},\n\
+         \x20           e => AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to update {entity_name}\")\n\
+         \x20               .with_correlation_id(correlation_id),\n\
+         \x20       }})"
+    )
 }
 
 pub(crate) async fn resolve_is_auditable(

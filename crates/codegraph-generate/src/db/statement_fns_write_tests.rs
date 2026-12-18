@@ -239,3 +239,43 @@ fn the_patch_carries_the_update_queries_parameters() {
         "{rust}"
     );
 }
+
+#[test]
+fn a_versioned_update_checks_the_lock_before_writing() {
+    // Issue #1091: the function reads the live row's version under a row
+    // lock, returns `stale_version` (writing nothing) for a stale
+    // `p_expected`, then runs the bump query's own body and the update.
+    let mut tree = timecard();
+    tree.optimistic_lock = true;
+    let mut queries = QUERIES.to_string();
+    queries.push_str(&format!(
+        "--! bump_version_timecard (id) : (previous)\n--- Bump.\n{};\n\n",
+        crate::db::lock_version::bump_sql("\"time\".\"timecard\"", ":id", None)
+    ));
+    let (_, create) = update_function(&tree, &queries, "\"time\".\"cg_get_timecard_v1\"")
+        .expect("the update function");
+    assert!(
+        create.contains("(p_session jsonb, p_id uuid, p_patch jsonb, p_expected bigint)"),
+        "{create}"
+    );
+    let lock = create
+        .find("SELECT \"lock_version\" INTO v_prev FROM \"time\".\"timecard\" WHERE \"id\" = p_id FOR UPDATE;")
+        .expect("the locked version read");
+    let stale = create
+        .find("IF p_expected IS NOT NULL AND p_expected <> v_prev THEN\n        RETURN jsonb_build_object('stale_version', v_prev);")
+        .expect("the stale refusal");
+    let bump = create
+        .find("UPDATE \"time\".\"timecard\" SET \"lock_version\" = \"lock_version\" + 1 WHERE \"id\" = p_id RETURNING \"lock_version\" - 1 AS \"previous\" INTO v_prev;")
+        .expect("the bump");
+    let write = create
+        .find("UPDATE \"time\".\"timecard\"\n")
+        .expect("the update body");
+    assert!(lock < stale && stale < bump && bump < write, "{create}");
+    // The unversioned function is unchanged: no expected version, no lock read.
+    let (_, plain) = update_function(&timecard(), QUERIES, "\"time\".\"cg_get_timecard_v1\"")
+        .expect("the update function");
+    assert!(
+        !plain.contains("p_expected") && !plain.contains("lock_version"),
+        "{plain}"
+    );
+}
