@@ -707,6 +707,105 @@ fn auth_migrations(
     Ok(files)
 }
 
+/// The gateway's DB-backed platform surface (issues #521, #1094): the lean
+/// AppState, the cornucopia client, the error plane, the auth middleware,
+/// and — with the auth routes — `auth_routes.rs` + `openapi.rs`.
+fn gateway_platform_files(
+    tera: &tera::Tera,
+    config: &DomainConfig,
+    project: &ProjectConfig,
+    ctx: &WorkerScaffoldContext,
+    gateway_dir: &std::path::Path,
+    gateway_observability: bool,
+) -> Result<Vec<GeneratedFile>> {
+    let mut files = Vec::new();
+    let gateway_shared_ctx = serde_json::json!({
+        "gateway_name": &ctx.gateway_name,
+        "worker_name": &ctx.gateway_name,
+        "name": "gateway",
+        "observability": gateway_observability,
+        // The gateway carries no tokio-postgres/deadpool/sea-orm
+        // dependencies, so the app error plane skips the SQLSTATE
+        // classifier there (issue #828). The catalog handlers only
+        // use `AppError`.
+        "is_gateway": true,
+        "gateway_auth_routes": ctx.gateway_auth_routes,
+    });
+    let mut gateway_project = project.clone();
+    gateway_project.identity.hooks_api_crate = String::new();
+
+    let gateway_app_state = render_template_with_project(
+        tera,
+        "scaffold/gateway_app_state.tera",
+        &gateway_shared_ctx,
+        &gateway_project,
+    )?;
+    files.push(GeneratedFile {
+        path: gateway_dir.join("src").join("app_state.rs"),
+        content: gateway_app_state,
+    });
+
+    let gateway_db_client = render_template_with_project(
+        tera,
+        "scaffold/db_client.tera",
+        &gateway_shared_ctx,
+        &gateway_project,
+    )?;
+    files.push(GeneratedFile {
+        path: gateway_dir.join("src").join("db_client.rs"),
+        content: gateway_db_client,
+    });
+
+    let gateway_error = render_template_with_project(
+        tera,
+        "scaffold/error.tera",
+        &gateway_shared_ctx,
+        &gateway_project,
+    )?;
+    files.push(GeneratedFile {
+        path: gateway_dir.join("src").join("error.rs"),
+        content: gateway_error,
+    });
+
+    let gateway_middleware = render_template_with_project(
+        tera,
+        "scaffold/worker_middleware.tera",
+        &gateway_shared_ctx,
+        &gateway_project,
+    )?;
+    files.push(GeneratedFile {
+        path: gateway_dir.join("src").join("middleware.rs"),
+        content: gateway_middleware,
+    });
+
+    // Issue #1094: `/auth/*` and `/api-keys` name no domain, so the
+    // gateway answers them, with its own OpenAPI document.
+    if ctx.gateway_auth_routes {
+        let admin_roles = crate::authz::admin_roles(config.rbac.as_ref());
+        let routes = render_template_with_project(
+            tera,
+            "scaffold/gateway_auth_routes.tera",
+            &serde_json::json!({ "admin_roles": admin_roles }),
+            &gateway_project,
+        )?;
+        files.push(GeneratedFile {
+            path: gateway_dir.join("src").join("auth_routes.rs"),
+            content: routes,
+        });
+        let openapi = render_template_with_project(
+            tera,
+            "scaffold/gateway_openapi.tera",
+            &gateway_shared_ctx,
+            &gateway_project,
+        )?;
+        files.push(GeneratedFile {
+            path: gateway_dir.join("src").join("openapi.rs"),
+            content: openapi,
+        });
+    }
+    Ok(files)
+}
+
 #[async_trait]
 impl GlobalGenerator for WorkerScaffoldGenerator {
     fn kind(&self) -> GlobalGeneratorKind {
@@ -958,90 +1057,14 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         // the hooks-api crate, so the shared templates render with the hooks
         // re-export stripped.
         if ctx.gateway_platform {
-            let gateway_shared_ctx = serde_json::json!({
-                "gateway_name": &ctx.gateway_name,
-                "worker_name": &ctx.gateway_name,
-                "name": "gateway",
-                "observability": gateway_observability,
-                // The gateway carries no tokio-postgres/deadpool/sea-orm
-                // dependencies, so the app error plane skips the SQLSTATE
-                // classifier there (issue #828). The catalog handlers only
-                // use `AppError`.
-                "is_gateway": true,
-                "gateway_auth_routes": ctx.gateway_auth_routes,
-            });
-            let mut gateway_project = project.clone();
-            gateway_project.identity.hooks_api_crate = String::new();
-
-            let gateway_app_state = render_template_with_project(
+            files.extend(gateway_platform_files(
                 tera,
-                "scaffold/gateway_app_state.tera",
-                &gateway_shared_ctx,
-                &gateway_project,
-            )?;
-            files.push(GeneratedFile {
-                path: gateway_dir.join("src").join("app_state.rs"),
-                content: gateway_app_state,
-            });
-
-            let gateway_db_client = render_template_with_project(
-                tera,
-                "scaffold/db_client.tera",
-                &gateway_shared_ctx,
-                &gateway_project,
-            )?;
-            files.push(GeneratedFile {
-                path: gateway_dir.join("src").join("db_client.rs"),
-                content: gateway_db_client,
-            });
-
-            let gateway_error = render_template_with_project(
-                tera,
-                "scaffold/error.tera",
-                &gateway_shared_ctx,
-                &gateway_project,
-            )?;
-            files.push(GeneratedFile {
-                path: gateway_dir.join("src").join("error.rs"),
-                content: gateway_error,
-            });
-
-            let gateway_middleware = render_template_with_project(
-                tera,
-                "scaffold/worker_middleware.tera",
-                &gateway_shared_ctx,
-                &gateway_project,
-            )?;
-            files.push(GeneratedFile {
-                path: gateway_dir.join("src").join("middleware.rs"),
-                content: gateway_middleware,
-            });
-
-            // Issue #1094: `/auth/*` and `/api-keys` name no domain, so the
-            // gateway answers them, with its own OpenAPI document.
-            if ctx.gateway_auth_routes {
-                let admin_roles = crate::authz::admin_roles(config.rbac.as_ref());
-                let routes = render_template_with_project(
-                    tera,
-                    "scaffold/gateway_auth_routes.tera",
-                    &serde_json::json!({ "admin_roles": admin_roles }),
-                    &gateway_project,
-                )?;
-                files.push(GeneratedFile {
-                    path: gateway_dir.join("src").join("auth_routes.rs"),
-                    content: routes,
-                });
-                let openapi = render_template_with_project(
-                    tera,
-                    "scaffold/gateway_openapi.tera",
-                    &gateway_shared_ctx,
-                    &gateway_project,
-                )?;
-                files.push(GeneratedFile {
-                    path: gateway_dir.join("src").join("openapi.rs"),
-                    content: openapi,
-                });
-            }
+                config,
+                project,
+                &ctx,
+                &gateway_dir,
+                gateway_observability,
+            )?);
         }
 
         // ── Per-domain worker crates ─────────────────────────────────────
