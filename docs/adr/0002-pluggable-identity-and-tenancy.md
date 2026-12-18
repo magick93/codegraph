@@ -33,8 +33,9 @@ not apply to codegraph:
 - **"Both have organisations, memberships and roles."** The models differ. In
   Zitadel a user is owned by one organization; access to other organizations
   comes from project grants and user grants, and roles reach the token per
-  organization (the `urn:zitadel:iam:org:project:roles` claim), only for the
-  scopes requested. Roles in a token are as old as the token. BaseJump answers
+  organization (the `urn:zitadel:iam:org:project:roles` claim, shaped
+  `{role: {orgId: domain}}`, when role assertion is on). Roles in a token are
+  as old as the token (12 hours by default). BaseJump answers
   membership and role from live rows on every request.
 
 What the answer misses is what actually blocks a switch today:
@@ -202,5 +203,5 @@ nightly lane.
   plus pgmq.
 * Zitadel behaviours this ADR depends on (token algorithm, audience, subject
   format, role claim shape, organization scopes, JWT vs opaque access tokens)
-  are confirmed against a running Zitadel in slice S0 before S2 starts; the
-  TDD records the findings.
+  were confirmed against Zitadel v4.22.1 in slice S0; the TDD records the
+  findings and `scripts/zitadel-spike/` reproduces them.
