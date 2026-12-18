@@ -52,6 +52,13 @@ pub struct RepositoryContext {
     /// `update` also runs as one generated statement function call (issue
     /// #1091 Phase 2, [`crate::db::statement_fns::serves_update`]).
     pub one_statement_update: bool,
+    /// `create` / `delete` also run as one generated statement function call
+    /// (issue #1091 Phase 2, [`crate::db::statement_fns::serves_create`],
+    /// [`crate::db::statement_fns::serves_delete`]).
+    #[serde(default)]
+    pub one_statement_create: bool,
+    #[serde(default)]
+    pub one_statement_delete: bool,
     /// The entity is versioned (issue #1091): the trait declares
     /// `bump_version`, and `update_aggregate` takes the expected version.
     pub optimistic_lock: bool,
@@ -263,6 +270,8 @@ impl EntityGenerator for RepositoryTraitGenerator {
             .await?;
         let lineage = impl_tree.lineage();
         let one_statement_update = crate::db::statement_fns::serves_update(project, &impl_tree);
+        let one_statement_create = crate::db::statement_fns::serves_create(project, &impl_tree);
+        let one_statement_delete = crate::db::statement_fns::serves_delete(project, &impl_tree);
         let lifecycle_ops = impl_tree.lifecycle_ops.clone();
         let restore_state = impl_tree
             .soft_delete()
@@ -278,6 +287,8 @@ impl EntityGenerator for RepositoryTraitGenerator {
             one_statement_get_scoped: crate::db::statement_fns::serves_get_scoped(project, loaders),
             one_statement_search: crate::db::statement_fns::serves_search(project, has_fts),
             one_statement_update,
+            one_statement_create,
+            one_statement_delete,
             optimistic_lock: impl_tree.optimistic_lock,
             one_statement_list: crate::db::statement_fns::serves_list(
                 project,

@@ -3271,6 +3271,8 @@ fn statement_fns_queries_rs(
     scoped_tables: &[String],
     search_tables: &[String],
     update_tables: &[String],
+    create_tables: &[(String, bool)],
+    delete_tables: &[String],
 ) -> String {
     let mut text = QUERIES_RS.replace("#[derive(Debug)]", "#[derive(Debug, serde::Deserialize)]");
     // (query, struct stem, bind parameters, `one()` result) per stub.
@@ -3299,6 +3301,27 @@ fn statement_fns_queries_rs(
             "CgUpdate".to_string(),
             "_session: &'a S, _id: &'a uuid::Uuid, _patch: &'a String".to_string(),
             "Option<serde_json::Value>",
+        ));
+    }
+    for (table, parent) in create_tables {
+        let parent = if *parent {
+            ", _parent_id: &'a uuid::Uuid"
+        } else {
+            ""
+        };
+        extra.push((
+            table.clone(),
+            "CgCreate".to_string(),
+            format!("_session: &'a S, _body: &'a String{parent}"),
+            "Option<serde_json::Value>",
+        ));
+    }
+    for table in delete_tables {
+        extra.push((
+            table.clone(),
+            "CgDelete".to_string(),
+            "_session: &'a S, _id: &'a uuid::Uuid".to_string(),
+            "serde_json::Value",
         ));
     }
     for (table, stem, params, result) in &extra {
@@ -3489,6 +3512,27 @@ async fn generated_worker_with_statement_functions_checks() {
         .iter()
         .filter_map(|name| name.strip_prefix("cg_update_").map(str::to_string))
         .collect();
+    // A child entity's create function takes the parent id (its `--!`
+    // header names `parent_id`).
+    let create_tables: Vec<(String, bool)> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_create_").map(str::to_string))
+        .map(|t| {
+            let sql = fs::read_to_string(
+                output_dir
+                    .join("queries")
+                    .join(DOMAIN)
+                    .join(format!("{t}.sql")),
+            )
+            .unwrap_or_default();
+            let parent = sql.contains(&format!("--! cg_create_{t} (session, body, parent_id)"));
+            (t, parent)
+        })
+        .collect();
+    let delete_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_delete_").map(str::to_string))
+        .collect();
     assert!(
         cg_tables.contains(&TABLE.to_string()),
         "the root entity must be served by a statement function: {emitted:?}"
@@ -3512,6 +3556,7 @@ async fn generated_worker_with_statement_functions_checks() {
         .chain(&list_tables)
         .chain(&scoped_tables)
         .chain(&search_tables)
+        .chain(&delete_tables)
         .collect();
     assert_eq!(migrations.len(), served.len(), "{migrations:?}");
     let worker_src = output_dir.join("workers").join(DOMAIN).join("src");
@@ -3556,6 +3601,8 @@ async fn generated_worker_with_statement_functions_checks() {
         &scoped_tables,
         &search_tables,
         &update_tables,
+        &create_tables,
+        &delete_tables,
     );
     fs::write(queries_dir.join("src").join("queries.rs"), &stub).unwrap();
     let mut expected = stub_query_fns();
@@ -3564,6 +3611,8 @@ async fn generated_worker_with_statement_functions_checks() {
     expected.extend(scoped_tables.iter().map(|t| format!("cg_get_scoped_{t}")));
     expected.extend(search_tables.iter().map(|t| format!("cg_search_{t}")));
     expected.extend(update_tables.iter().map(|t| format!("cg_update_{t}")));
+    expected.extend(create_tables.iter().map(|(t, _)| format!("cg_create_{t}")));
+    expected.extend(delete_tables.iter().map(|t| format!("cg_delete_{t}")));
     expected.sort();
     assert_eq!(
         emitted, expected,

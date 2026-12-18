@@ -77,6 +77,19 @@ pub struct CommandContext {
     /// expanded update and reads the row back through the GET function.
     #[serde(default)]
     pub update_extras: bool,
+    /// `create_returning` runs the single-item create as ONE generated
+    /// statement function call ([`crate::db::statement_fns::serves_create`]).
+    #[serde(default)]
+    pub one_statement_create: bool,
+    /// The create carries in-transaction work (hooks, a case start):
+    /// `create_returning` runs the expanded create and reads back through the
+    /// GET function.
+    #[serde(default)]
+    pub create_extras: bool,
+    /// `delete_in` runs the delete as ONE generated statement function call
+    /// ([`crate::db::statement_fns::serves_delete`]; never with hooks).
+    #[serde(default)]
+    pub one_statement_delete: bool,
     /// The GET function's `include_deleted` parameter exists (an auditable
     /// entity); read only by `update_returning`.
     #[serde(default)]
@@ -301,28 +314,32 @@ impl EntityGenerator for CommandGenerator {
         let contained_refusal = lifecycle.declared
             && lifecycle.propagation == codegraph_core::types::DddDeletionPropagation::Restrict;
 
-        let served_update = if operations.contains(&"update".to_string()) {
-            crate::db::statement_fns::serves_update_for(
-                db,
-                schema_title,
-                &domain,
-                config,
-                project,
-                parent_ref.as_deref(),
-            )
-            .await?
-        } else {
-            None
-        };
-        let one_statement_update = served_update.is_some();
-        let is_auditable = served_update.is_some_and(|tree| tree.is_auditable);
-        let update_extras = !project.identity.hooks_api_crate.is_empty()
+        let served = crate::db::statement_fns::served_writes_for(
+            db,
+            schema_title,
+            &domain,
+            config,
+            project,
+            parent_ref.as_deref(),
+        )
+        .await?;
+        let has_hooks = !project.identity.hooks_api_crate.is_empty();
+        let one_statement_update = served.update && operations.contains(&"update".to_string());
+        let one_statement_create = served.create && operations.contains(&"create".to_string());
+        let one_statement_delete =
+            served.delete && operations.contains(&"delete".to_string()) && !has_hooks;
+        let is_auditable = served.is_auditable;
+        let update_extras = has_hooks
             || producer.is_some()
             || case_trigger.is_some()
             || case_transition_capture.is_some();
+        let create_extras = has_hooks || case_start.is_some();
         let ctx = CommandContext {
             optimistic_lock: lifecycle.optimistic_lock,
             one_statement_update,
+            one_statement_create,
+            create_extras,
+            one_statement_delete,
             is_auditable,
             update_extras,
             has_create: operations.contains(&"create".to_string()),

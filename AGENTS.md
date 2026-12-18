@@ -8601,9 +8601,31 @@ byte-identical when off) turns a GET into ONE statement, on both providers:
     binding falls back to the transaction, not the cached source.
   - Worker and monolith PUT: 7 statements → 3 (the key check, the call,
     the usage log).
+- **The one-statement create and delete** (Phase 2 slice 3,
+  `statement_fns_write::{create_function, delete_function}`):
+  - `cg_create_{e}_v{hash}(p_session, p_body jsonb[, p_parent_id uuid])`
+    runs the entity's own `create_{e}` body (`RETURNING "id" INTO v_id`),
+    every child table's inserts and every junction's links, and returns the
+    GET aggregate. `p_body` comes from `{e}_create_body(&cmd)`
+    (`update_patch::emit_create_body`), built from the adapter's own
+    `create_bind_expr`s.
+  - `cg_delete_{e}_v{hash}(p_session, p_id)` runs `delete_{e}` (soft or
+    hard) and returns `true` when a row was deleted.
+  - **Served** (`serves_create` / `serves_delete`, gathered for the command
+    and handler generators by `served_writes_for`): create needs the served
+    GET and `create_shape_supported` (the update's text-transport rule);
+    delete needs `delete_shape_supported` (no lifecycle propagation step).
+  - **Command**: `create_returning[_in]` (a hook or case start runs the
+    expanded create, then reads back through the GET function); `delete_in`
+    calls `delete_aggregate` when there are no hooks (`false` → 404). The
+    single-item POST calls `create_returning`; bulk create keeps the
+    expanded path. A hard delete of a missing row is now 404 on the SeaORM
+    monolith too (the expanded SeaORM hard delete answered 204).
+  - Worker and monolith POST: 14 statements → 3; DELETE: 6/7 → 3.
 - Gates: `statement_count_runtime_tests` `worker-fns` and `monolith-fns` legs
   (bodies equal to the expanded leg of the same provider; cross-tenant 404;
-  deleted-row reads; PUTs replacing every child level, keeping children,
+  deleted-row reads; creates with children and links; another org's and a
+  repeated DELETE 404; PUTs replacing every child level, keeping children,
   clearing an optional, unknown and foreign ids; no new warning), `worker_wasm_compile_tests ::
   generated_worker_with_statement_functions_checks` (native + wasm32) and
   `repository_compile_tests :: statement_function_repository_plane_compiles`.

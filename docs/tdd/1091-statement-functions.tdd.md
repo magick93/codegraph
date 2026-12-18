@@ -362,3 +362,28 @@ generated UIs send it in the same slice.
   soft delete and restore do not bump the version; the legacy entity
   client-plane stores send no `If-Match`; dot-path includes of a versioned
   target leave `lock_version` at its default.
+
+## Phase 2, slice 3 — the one-statement create and delete (landed)
+
+- **Create.** `cg_create_{e}` reads one JSON body keyed by `create_{e}`'s
+  parameters (the adapter's own bind expressions), inserts the row
+  (`RETURNING "id" INTO v_id`), its child rows (fresh ids, grandchildren
+  under their parent row) and junction links, and returns the GET
+  aggregate. A child entity passes `p_parent_id`. The handler's single-item
+  POST calls `create_returning`; guards and invariants still run on the
+  returned row (the compensating delete reads `response.id`). Hooks or a
+  case start keep the expanded create and read back through the GET
+  function.
+- **Delete.** `cg_delete_{e}` runs `delete_{e}` and returns whether a row
+  was deleted; the command maps `false` to 404. Hooks keep the expanded
+  delete; a lifecycle propagation step is not served.
+- **Measured** (same fixture): create 14 → 3 statements on both function
+  legs (worker 13 → 3 round trips); delete 6 (worker) / 7 (monolith) → 3.
+  The expanded legs gain a `delete` line; nothing else moved except the
+  monolith-fns flight counts, which vary with connection timing.
+- **Behaviour.** A SeaORM hard delete of a missing row answered 204 on the
+  expanded path; the function path answers 404, like cornucopia.
+- **Recorded, not done.** Bulk create stays expanded (per-item
+  transactions); create-shaped service ops and service-op deletes still use
+  the expanded command.
+

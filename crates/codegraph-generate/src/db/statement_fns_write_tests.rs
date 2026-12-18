@@ -279,3 +279,155 @@ fn a_versioned_update_checks_the_lock_before_writing() {
         "{plain}"
     );
 }
+
+const CREATE_QUERIES: &str = "\
+--! create_timecard (label, memo?) : (id)
+--- Create a new timecard.
+INSERT INTO \"time\".\"timecard\" (\"label\", \"memo\")
+VALUES (:label::text::text, :memo::text::text)
+RETURNING \"id\";
+
+--! delete_timecard (id)
+--- Delete a timecard.
+DELETE FROM \"time\".\"timecard\"
+WHERE \"id\" = :id;
+
+";
+
+#[test]
+fn the_create_function_inserts_the_row_its_children_and_links() {
+    let queries = format!("{QUERIES}{CREATE_QUERIES}");
+    let (name, create) =
+        create_function(&timecard(), &queries, "\"time\".\"cg_get_timecard_v1\"").unwrap();
+    assert!(
+        name.starts_with("\"time\".\"cg_create_timecard_v"),
+        "{name}"
+    );
+    assert!(
+        create.contains("(p_session jsonb, p_body jsonb)"),
+        "{create}"
+    );
+    // The create query's own body, each parameter read from the body, the
+    // new id captured.
+    assert!(
+        create.contains("VALUES ((p_body->>'label')::text::text, (p_body->>'memo')::text::text)"),
+        "{create}"
+    );
+    assert!(create.contains("RETURNING \"id\" INTO v_id;"), "{create}");
+    // Every child row and link hangs off the new id; nothing is guarded by a
+    // patch key (a create writes what it carries).
+    assert!(!create.contains("p_body ?"), "{create}");
+    assert!(
+        create.contains("VALUES (v_c0, v_id, (r0.value->>'note')::text::text)"),
+        "{create}"
+    );
+    assert!(
+        create.contains("VALUES (v_id, ((r2.value #>> '{}')::uuid))"),
+        "{create}"
+    );
+    assert!(
+        create.contains("RETURN \"time\".\"cg_get_timecard_v1\"(p_session, v_id, false);"),
+        "{create}"
+    );
+    assert!(create.find("set_config('role', 'app_user', true)") < create.find("INSERT"));
+}
+
+#[test]
+fn a_child_entity_create_takes_the_parent_id() {
+    let mut tree = timecard();
+    tree.parent_ref = Some("worker_id".into());
+    let queries = format!(
+        "{QUERIES}--! create_timecard (label, memo?, parent_id) : (id)\n--- Create.\n\
+         INSERT INTO \"time\".\"timecard\" (\"label\", \"memo\", \"worker_id\")\n\
+         VALUES (:label::text::text, :memo::text::text, :parent_id)\nRETURNING \"id\";\n\n"
+    );
+    let (_, create) = create_function(&tree, &queries, "\"time\".\"cg_get_timecard_v1\"").unwrap();
+    assert!(
+        create.contains("(p_session jsonb, p_body jsonb, p_parent_id uuid)"),
+        "{create}"
+    );
+    assert!(
+        create.contains("(p_body->>'memo')::text::text, p_parent_id)"),
+        "{create}"
+    );
+}
+
+#[test]
+fn the_delete_function_reports_whether_a_row_was_deleted() {
+    let queries = format!("{QUERIES}{CREATE_QUERIES}");
+    let (name, create) = delete_function(&timecard(), &queries).unwrap();
+    assert!(
+        name.starts_with("\"time\".\"cg_delete_timecard_v"),
+        "{name}"
+    );
+    assert!(create.contains("(p_session jsonb, p_id uuid)"), "{create}");
+    assert!(create.contains("WHERE \"id\" = p_id;"), "{create}");
+    assert!(
+        create.contains("GET DIAGNOSTICS v_n = ROW_COUNT;"),
+        "{create}"
+    );
+    assert!(create.contains("RETURN to_jsonb(v_n > 0);"), "{create}");
+}
+
+#[test]
+fn create_and_delete_keep_the_expanded_path_for_shapes_they_cannot_carry() {
+    assert!(create_shape_supported(&timecard()));
+    let mut wrapped = timecard();
+    wrapped.direct_columns[0].is_structured_wrapper = true;
+    assert!(!create_shape_supported(&wrapped), "a structured wrapper");
+    let mut no_create = timecard();
+    no_create.has_create = false;
+    assert!(!create_shape_supported(&no_create), "no create");
+    // An append-only entity still creates in one statement.
+    let mut append_only = timecard();
+    append_only.append_only = true;
+    assert!(create_shape_supported(&append_only));
+
+    let mut deletable = timecard();
+    deletable.has_delete = true;
+    assert!(delete_shape_supported(&deletable));
+    let mut no_delete = timecard();
+    no_delete.has_delete = false;
+    assert!(!delete_shape_supported(&no_delete), "no delete");
+    let mut propagated = deletable;
+    propagated
+        .propagation
+        .hard
+        .push(crate::lifecycle_propagation::PropagationStep {
+            table: "\"time\".\"shift\"".into(),
+            fk: "timecard_id".into(),
+            action: crate::lifecycle_propagation::ContainedAction::Delete,
+        });
+    assert!(!delete_shape_supported(&propagated), "a propagation step");
+}
+
+#[test]
+fn the_create_body_carries_every_create_parameter() {
+    let tree = timecard();
+    let entries = crate::ddd::update_patch::create_bind_entries(&tree);
+    let params: Vec<String> = entries.iter().map(|(p, _)| p.clone()).collect();
+    let queries = format!("{QUERIES}{CREATE_QUERIES}");
+    assert_eq!(params, query_params(&queries, "create_timecard").unwrap());
+    let mut code = crate::code_writer::CodeWriter::new();
+    crate::ddd::update_patch::emit_create_body(&tree, &mut code);
+    let rust = code.into_string();
+    assert!(
+        rust.contains("fn timecard_create_body(cmd: &CreateTimecardRequest)"),
+        "{rust}"
+    );
+    assert!(
+        rust.contains(
+            "body.insert(\"label\".to_string(), serde_json::json!(cmd.label.to_string()));"
+        ),
+        "{rust}"
+    );
+    assert!(
+        rust.contains("body.insert(\"memo\".to_string(), serde_json::json!(cmd.memo.as_ref().map(|v| v.to_string())));"),
+        "{rust}"
+    );
+    assert!(rust.contains("cmd.items.iter()"), "{rust}");
+    assert!(
+        rust.contains("if let Some(ids) = &cmd.projects {"),
+        "{rust}"
+    );
+}

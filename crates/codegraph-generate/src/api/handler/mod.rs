@@ -300,6 +300,10 @@ pub struct HandlerContext {
     /// generated statement function call (issue #1091 Phase 2).
     #[serde(default)]
     pub one_statement_update: bool,
+    /// A single-item POST calls `create_returning`: the write and the
+    /// read-back are one generated statement function call (issue #1091).
+    #[serde(default)]
+    pub one_statement_create: bool,
     /// The entity is versioned (issue #1091): its GET, create and PUT answer
     /// with an `ETag`, and the PUT honours `If-Match` (stale ⇒ 412).
     #[serde(default)]
@@ -915,17 +919,17 @@ impl EntityGenerator for HandlerGenerator {
         } else {
             None
         };
-        let one_statement_update = operations.iter().any(|op| op == "update")
-            && crate::db::statement_fns::serves_update_for(
-                db,
-                schema_title,
-                &domain,
-                config,
-                project,
-                topo.parent_ref.as_deref(),
-            )
-            .await?
-            .is_some();
+        let served = crate::db::statement_fns::served_writes_for(
+            db,
+            schema_title,
+            &domain,
+            config,
+            project,
+            topo.parent_ref.as_deref(),
+        )
+        .await?;
+        let one_statement_update = operations.iter().any(|op| op == "update") && served.update;
+        let one_statement_create = operations.iter().any(|op| op == "create") && served.create;
         let optimistic_lock =
             crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title)
                 .await?
@@ -939,6 +943,7 @@ impl EntityGenerator for HandlerGenerator {
             optimistic_lock,
             update_error_map,
             one_statement_update,
+            one_statement_create,
             uses_correlation_id: true,
             uses_service_op_seam: true,
             has_create: operations.contains(&"create".to_string()),

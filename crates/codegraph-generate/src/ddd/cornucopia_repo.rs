@@ -360,9 +360,25 @@ fn emit_adapter(
         );
     }
 
+    let one_statement_create = crate::db::statement_fns::serves_create(project, tree);
+    if one_statement_create {
+        super::cornucopia_repo_aggregate::emit_adapter_create_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+    }
+
     // ── delete ──────────────────────────────────────────────────────────
     if tree.has_delete {
         emit_adapter_delete(tree, &mut code);
+    }
+    if crate::db::statement_fns::serves_delete(project, tree) {
+        super::cornucopia_repo_aggregate::emit_adapter_delete_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
 
     // ── list (only when the trait declares it — matches the SeaORM
@@ -413,6 +429,9 @@ fn emit_adapter(
     wln!(code, "}}");
     if one_statement_update {
         super::update_patch::emit_update_patch(tree, &mut code);
+    }
+    if one_statement_create {
+        super::update_patch::emit_create_body(tree, &mut code);
     }
     if one_statement_get {
         super::cornucopia_repo_aggregate::emit_aggregate_struct(
@@ -633,7 +652,7 @@ pub(crate) fn emit_adapter_create_like(tree: &EntityTree, successor: bool, code:
 /// Scalar columns bind as text (`Option<String>` for nullable DTO fields —
 /// NULL binds cleanly) because the SQL casts `:param::text::{type}`. Array
 /// columns bind typed (`Vec<T>` / `Option<Vec<T>>`).
-fn create_bind_expr(col: &crate::ddd::repository_emitter::TreeColumn) -> String {
+pub(crate) fn create_bind_expr(col: &crate::ddd::repository_emitter::TreeColumn) -> String {
     let field = &col.field_name;
     if col.is_structured_wrapper {
         if col.is_nullable {

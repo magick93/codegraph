@@ -641,8 +641,9 @@ fn the_committed_baseline_parses_and_covers_both_legs() {
 
 // ── The live gate ─────────────────────────────────────────────────────────
 
-const OPERATIONS: [&str; 7] = [
+const OPERATIONS: [&str; 8] = [
     "create",
+    "delete",
     "get",
     "list",
     "update",
@@ -837,6 +838,7 @@ async fn drive(
         return Err(format!("create timecard answered {status}: {body}"));
     }
     reports.insert("create".to_string(), counter.since(mark));
+    bodies.insert("create".to_string(), body.clone());
     let id = data_id(&body);
 
     let mark = counter.mark();
@@ -1153,9 +1155,30 @@ async fn drive(
             "another organization's GET answered {status}: {body}"
         ));
     }
+    let (status, body) = http("DELETE", &item, other_org_key, None).await;
+    bodies.insert(
+        "delete by another organization".to_string(),
+        with_status(status, &body),
+    );
+    if status != 404 {
+        return Err(format!(
+            "another organization's DELETE answered {status}: {body}"
+        ));
+    }
+    settle().await;
+    let mark = counter.mark();
     let (status, body) = http("DELETE", &item, api_key, None).await;
+    settle().await;
     if status != 204 {
         return Err(format!("delete timecard answered {status}: {body}"));
+    }
+    reports.insert("delete".to_string(), counter.since(mark));
+    let (status, body) = http("DELETE", &item, api_key, None).await;
+    bodies.insert("delete again".to_string(), with_status(status, &body));
+    if status != 404 {
+        return Err(format!(
+            "a second DELETE of one timecard answered {status}: {body}"
+        ));
     }
     let (status, body) = http("GET", &item, api_key, None).await;
     if status != 404 {

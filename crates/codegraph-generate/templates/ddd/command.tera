@@ -288,6 +288,7 @@ impl {{ entity_name }}CommandHandler {
 
         Ok(id)
     }
+{%- if one_statement_create %}{% include "ddd/command_create_returning.tera" %}{% endif %}
 {% endif %}
 {% include "ddd/command_update.tera" %}{% if has_delete %}
 
@@ -306,7 +307,20 @@ impl {{ entity_name }}CommandHandler {
 
     /// Delete a {{ entity_name }} inside the request's unit of work (issue #1086).
     pub async fn delete_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, {{ source_param }}: {{ project.domain_types_crate }}::SourceContext) -> Result<(), {{ domain | pascal_case }}Error> {
-
+{% if one_statement_delete %}
+        let crate::uow::Session { correlation_id, organization_id, api_key_id, .. } = unit.session().clone();
+        let _ = (&correlation_id, &organization_id, &api_key_id);
+        // The delete is one statement function call (issue #1091).
+{% if project.persistence_provider == "cornucopia" %}        let mut fresh = None;
+        let conn = unit.fn_write_conn(&mut fresh).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        let deleted = self.repo.delete_aggregate(&conn, &unit.session_json(), id).await
+{% else %}        let deleted = self.repo.delete_aggregate(unit.fn_conn(), &unit.session_json(), id).await
+{% endif %}            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        if !deleted {
+            return Err({{ domain | pascal_case }}Error::NotFound);
+        }
+{% else %}
         let tx = unit.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %};
         let crate::uow::Session { correlation_id, organization_id, api_key_id, .. } = unit.session().clone();
         // Hooks, notifications, events and case triggers read the session's
@@ -350,7 +364,7 @@ impl {{ entity_name }}CommandHandler {
                     {{ domain | pascal_case }}Error::from_repo_err(e)
                 }
             })?;
-
+{% endif %}
         {% if project.hooks_api_crate %}
         // --- after_delete_tx hook ---
         if let Some(hooks) = &self.hooks {

@@ -141,6 +141,10 @@ pub struct ServedReads {
     pub search: bool,
     /// The one-statement update (Phase 2): served with the GET it returns.
     pub update: bool,
+    /// The one-statement create: served with the GET it returns.
+    pub create: bool,
+    /// The one-statement delete.
+    pub delete: bool,
 }
 
 impl ServedReads {
@@ -154,11 +158,19 @@ impl ServedReads {
             list: serves_list(project, tree.has_list),
             search: serves_search(project, tree.has_fts),
             update: serves_update(project, tree),
+            create: serves_create(project, tree),
+            delete: serves_delete(project, tree),
         }
     }
 
     fn any(self) -> bool {
-        self.get || self.get_scoped || self.list || self.search || self.update
+        self.get
+            || self.get_scoped
+            || self.list
+            || self.search
+            || self.update
+            || self.create
+            || self.delete
     }
 }
 
@@ -171,30 +183,75 @@ pub fn serves_update(project: &crate::ProjectConfig, tree: &EntityTree) -> bool 
         && super::statement_fns_write::update_shape_supported(tree)
 }
 
-/// [`serves_update`] for an entity the caller has not built a tree for
-/// (the command and handler generators): builds the repository tree, so it
-/// costs graph reads and runs only when the flag is on.
-pub async fn serves_update_for(
+/// Whether a single-item create runs as one statement-function call (issue
+/// #1091, Phase 2): the GET it returns is served and the create's shape fits
+/// the JSON transport ([`super::statement_fns_write::create_shape_supported`]).
+#[must_use]
+pub fn serves_create(project: &crate::ProjectConfig, tree: &EntityTree) -> bool {
+    serves_get(project, tree.query_loaders())
+        && super::statement_fns_write::create_shape_supported(tree)
+}
+
+/// Whether a delete runs as one statement-function call: the flag is on and
+/// the delete is the single `delete_{e}` statement
+/// ([`super::statement_fns_write::delete_shape_supported`]).
+#[must_use]
+pub fn serves_delete(project: &crate::ProjectConfig, tree: &EntityTree) -> bool {
+    statement_fns_target(project) && super::statement_fns_write::delete_shape_supported(tree)
+}
+
+/// The writes the statement functions serve for one entity (the command and
+/// handler generators' view of [`ServedReads`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServedWrites {
+    pub update: bool,
+    pub create: bool,
+    pub delete: bool,
+    /// The GET function takes `include_deleted` (an auditable entity).
+    pub is_auditable: bool,
+}
+
+/// [`ServedWrites`] for an entity the caller has not built a tree for (the
+/// command and handler generators): builds the repository tree, so it costs
+/// graph reads and runs only when the flag is on.
+pub async fn served_writes_for(
     db: &dyn codegraph_core::traits::GraphQuerier,
     schema_title: &str,
     domain: &str,
     config: &codegraph_config::DomainConfig,
     project: &crate::ProjectConfig,
     parent_ref: Option<&str>,
-) -> Result<Option<EntityTree>> {
+) -> Result<ServedWrites> {
     if !statement_fns_target(project) {
-        return Ok(None);
+        return Ok(ServedWrites::default());
     }
     let tree = crate::ddd::repository_emitter::RepositoryImplEmitter
         .query_entity_tree(db, schema_title, domain, config, parent_ref)
         .await?;
-    Ok(serves_update(project, &tree).then_some(tree))
+    Ok(ServedWrites {
+        update: serves_update(project, &tree),
+        create: serves_create(project, &tree),
+        delete: serves_delete(project, &tree),
+        is_auditable: tree.is_auditable,
+    })
 }
 
 /// The cornucopia query that calls the update function.
 #[must_use]
 pub fn update_query_name(tree: &EntityTree) -> String {
     format!("cg_update_{}", tree.table_name)
+}
+
+/// The cornucopia query that calls the create function.
+#[must_use]
+pub fn create_query_name(tree: &EntityTree) -> String {
+    format!("cg_create_{}", tree.table_name)
+}
+
+/// The cornucopia query that calls the delete function.
+#[must_use]
+pub fn delete_query_name(tree: &EntityTree) -> String {
+    format!("cg_delete_{}", tree.table_name)
 }
 
 /// Where one aggregate read's parent ids come from.
@@ -318,6 +375,8 @@ pub struct FunctionNames {
     pub list: Option<String>,
     pub search: Option<String>,
     pub update: Option<String>,
+    pub create: Option<String>,
+    pub delete: Option<String>,
 }
 
 /// One rendered function: its qualified name, signature (for the grant)
@@ -429,6 +488,52 @@ pub fn entity_functions(
         functions.push(Function {
             qualified_name,
             signature,
+            create,
+        });
+    }
+    if served.create {
+        let get = names.get.clone().ok_or_else(|| {
+            Error::Config(format!(
+                "db_statement_functions: the create function of {} returns the GET, which is not served",
+                tree.entity_name
+            ))
+        })?;
+        let (qualified_name, create) =
+            super::statement_fns_write::create_function(tree, queries, &get)?;
+        names.create = Some(qualified_name.clone());
+        let (params, parent, signature) = if tree.parent_ref.is_some() {
+            (", parent_id", ", :parent_id", "jsonb, jsonb, uuid")
+        } else {
+            ("", "", "jsonb, jsonb")
+        };
+        let _ = write!(
+            query_sql,
+            "--! {query} (session, body{params}) : (aggregate?)\n\
+             --- One-statement create (issue #1091): the session, the row, its children and the created aggregate.\n\
+             SELECT {name}(:session::text::jsonb, :body::text::jsonb{parent}) AS \"aggregate\";\n\n",
+            query = create_query_name(tree),
+            name = qualified_name,
+        );
+        functions.push(Function {
+            qualified_name,
+            signature,
+            create,
+        });
+    }
+    if served.delete {
+        let (qualified_name, create) = super::statement_fns_write::delete_function(tree, queries)?;
+        names.delete = Some(qualified_name.clone());
+        let _ = write!(
+            query_sql,
+            "--! {query} (session, id) : (aggregate)\n\
+             --- One-statement delete (issue #1091): the session and the delete; true when a row was deleted.\n\
+             SELECT {name}(:session::text::jsonb, :id) AS \"aggregate\";\n\n",
+            query = delete_query_name(tree),
+            name = qualified_name,
+        );
+        functions.push(Function {
+            qualified_name,
+            signature: "jsonb, uuid",
             create,
         });
     }

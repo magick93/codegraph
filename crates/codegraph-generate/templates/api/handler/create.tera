@@ -52,7 +52,15 @@ pub async fn create(
                     .with_correlation_id(correlation_id));
             }
 
-{% if role == "child" %}
+{% if one_statement_create %}            // The write and the read-back are one statement function call (issue #1091).
+            let response = state.{{ domain }}_{{ module_name }}_commands.create_returning(item, {% if role == "child" %}parent_id, {% endif %}{{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+                .map_err(|e: {{ domain | pascal_case }}Error| {
+                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to create {{ entity_name }}")
+                        .with_correlation_id(correlation_id)
+                })?
+                .ok_or_else(|| AppError::internal("Created entity not found")
+                    .with_correlation_id(correlation_id))?;{% if create_guard_block or create_invariant_block %}
+            let id = response.id;{% endif %}{% else %}{% if role == "child" %}
             let id = state.{{ domain }}_{{ module_name }}_commands.create(item, parent_id, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
 {% else %}
             let id = state.{{ domain }}_{{ module_name }}_commands.create(item, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
@@ -67,7 +75,7 @@ pub async fn create(
                         .with_correlation_id(correlation_id)
                 })?
                 .ok_or_else(|| AppError::internal("Created entity not found")
-                    .with_correlation_id(correlation_id))?;{{ create_guard_block | default(value="") }}{{ create_invariant_block | default(value="") }}
+                    .with_correlation_id(correlation_id))?;{% endif %}{{ create_guard_block | default(value="") }}{{ create_invariant_block | default(value="") }}
 {% if optimistic_lock %}            let etag = lock_version_etag(response.lock_version);
             Ok((StatusCode::CREATED, [(axum::http::header::ETAG, etag)], Json(serde_json::json!({
                 "data": response,

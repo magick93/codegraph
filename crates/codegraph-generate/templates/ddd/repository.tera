@@ -32,6 +32,20 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
 {% endif %}
     ) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}
+{%- if one_statement_create %}
+    /// `create` as ONE generated statement function call (issue #1091): the
+    /// function installs `session`, writes the row, its child rows and
+    /// links, and returns the created aggregate.
+    async fn create_aggregate(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        cmd: &Create{{ entity_name }}Request,
+{%- if parent_ref %}
+        parent_id: Uuid,
+{%- endif %}
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}
 
 {% if has_find_by_id %}
     async fn find_by_id(
@@ -127,6 +141,16 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         tx: &C,
         id: Uuid,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{%- if one_statement_delete %}
+    /// `delete` as ONE generated statement function call (issue #1091): the
+    /// function installs `session` and deletes; `true` when a row was
+    /// deleted.
+    async fn delete_aggregate(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        id: Uuid,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}{% if lifecycle_ops.restore %}
     /// Clear the soft-delete marker of a deleted row (issue #1049): "not
     /// found" for an unknown row, "Entity is not deleted" for a live one.

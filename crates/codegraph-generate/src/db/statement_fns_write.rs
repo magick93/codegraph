@@ -71,6 +71,35 @@ fn children_supported(children: &[ChildTableInfo]) -> bool {
     })
 }
 
+/// Whether the entity's create can run as one function call: a creatable
+/// entity whose create and child inserts bind only text-castable scalars
+/// (the update's shape rule, over the create's columns).
+#[must_use]
+pub fn create_shape_supported(tree: &EntityTree) -> bool {
+    if !tree.has_create {
+        return false;
+    }
+    let direct_ok = tree.direct_columns.iter().all(|c| {
+        if c.is_workflow_managed || c.is_media {
+            return true;
+        }
+        !(c.is_structured_wrapper
+            || c.is_composite_range
+            || c.range_bounds.is_some()
+            || c.is_array
+            || c.rust_type.starts_with("Vec<"))
+    });
+    direct_ok && children_supported(&tree.child_tables)
+}
+
+/// Whether the entity's delete can run as one function call: a deletable
+/// entity whose delete is the single `delete_{e}` statement (no lifecycle
+/// propagation step runs before it).
+#[must_use]
+pub fn delete_shape_supported(tree: &EntityTree) -> bool {
+    tree.has_delete && tree.propagation.soft.is_empty() && tree.propagation.hard.is_empty()
+}
+
 /// The parameters of the generated query `name`, from its `--!` header
 /// (the cornucopia nullable marker stripped).
 pub(crate) fn query_params(queries: &str, name: &str) -> Result<Vec<String>> {
@@ -226,6 +255,117 @@ pub(crate) fn update_function(
     );
     Ok((
         function_name(tree, &format!("cg_update_{snake}"), &create),
+        create,
+    ))
+}
+
+/// The create function: `(p_session jsonb, p_body jsonb[, p_parent_id
+/// uuid])` → the GET aggregate of the created row. It runs the entity's own
+/// `create_{e}` body (each parameter read from `p_body`, the parent FK of a
+/// child entity from `p_parent_id`), then every child table's inserts and
+/// every junction's links, as the expanded create does.
+pub(crate) fn create_function(
+    tree: &EntityTree,
+    queries: &str,
+    get_function: &str,
+) -> Result<(String, String)> {
+    let snake = &tree.table_name;
+    let create_query = format!("create_{snake}");
+    let mut sql = query_body(queries, &create_query)?;
+    for param in query_params(queries, &create_query)? {
+        let value = if param == "parent_id" {
+            "p_parent_id".to_string()
+        } else {
+            format!("(p_body->>'{param}')")
+        };
+        sql = bind(&sql, &param, &value);
+    }
+    let mut declare = String::from("    v_id uuid;\n");
+    let mut body = String::from(SESSION_INSTALL);
+    let _ = writeln!(body, "{} INTO v_id;", indent(&sql, 4));
+    let mut counter = 0usize;
+    for child in &tree.child_tables {
+        if child.is_media || !super::statement_fns::is_read_child(child) {
+            continue;
+        }
+        let field = child.field_name.trim_start_matches("r#");
+        emit_child_rows(
+            tree,
+            queries,
+            child,
+            &format!("p_body->'{field}'"),
+            "v_id",
+            1,
+            &mut counter,
+            &mut declare,
+            &mut body,
+        )?;
+    }
+    for j in &tree.junction_tables {
+        let field = j.field_name.trim_start_matches("r#");
+        let row = format!("r{counter}");
+        counter += 1;
+        let _ = writeln!(declare, "    {row} record;");
+        let link = bind(
+            &bind(
+                &query_body(queries, &format!("link_{snake}_{}", j.sql_table_name))?,
+                &j.parent_fk_column,
+                "v_id",
+            ),
+            &j.child_fk_column,
+            &format!("(({row}.value #>> '{{}}')::uuid)"),
+        );
+        let _ = write!(
+            body,
+            "    FOR {row} IN SELECT value FROM jsonb_array_elements(coalesce(p_body->'{field}', '[]'::jsonb)) LOOP\n\
+             {};\n\
+             \x20   END LOOP;\n",
+            indent(&link, 8),
+        );
+    }
+    let params = if tree.parent_ref.is_some() {
+        "(p_session jsonb, p_body jsonb, p_parent_id uuid)"
+    } else {
+        "(p_session jsonb, p_body jsonb)"
+    };
+    let create = definition_returning(
+        params,
+        &declare,
+        &body,
+        &format!("{get_function}(p_session, v_id, false)"),
+    );
+    Ok((
+        function_name(tree, &format!("cg_create_{snake}"), &create),
+        create,
+    ))
+}
+
+/// The delete function: `(p_session jsonb, p_id uuid)` → JSON `true` when a
+/// row was deleted (the entity's own `delete_{e}` body: a soft delete marks
+/// the row, a hard one removes it and its children by FK cascade), `false`
+/// when none was (missing, already deleted, or not visible).
+pub(crate) fn delete_function(tree: &EntityTree, queries: &str) -> Result<(String, String)> {
+    let snake = &tree.table_name;
+    let sql = bind(
+        &query_body(queries, &format!("delete_{snake}"))?,
+        "id",
+        "p_id",
+    );
+    let mut body = String::from(SESSION_INSTALL);
+    let _ = write!(
+        body,
+        "{};\n\
+         \x20   GET DIAGNOSTICS v_n = ROW_COUNT;\n",
+        indent(&sql, 4)
+    );
+    let create = definition_returning(
+        "(p_session jsonb, p_id uuid)",
+        "    v_n bigint;\n",
+        &body,
+        "to_jsonb(v_n > 0)",
+    );
+    Ok((
+        function_name(tree, &format!("cg_delete_{snake}"), &create),
         create,
     ))
 }

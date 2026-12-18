@@ -16,8 +16,8 @@
 
 use crate::code_writer::{CodeWriter, wln};
 use crate::db::statement_fns::{
-    FunctionNames, aggregate_reads, get_query_name, get_scoped_query_name, list_query_name,
-    row_struct, search_query_name, update_query_name,
+    FunctionNames, aggregate_reads, create_query_name, delete_query_name, get_query_name,
+    get_scoped_query_name, list_query_name, row_struct, search_query_name, update_query_name,
 };
 
 use super::cornucopia_repo::qmod;
@@ -44,6 +44,8 @@ enum Read {
     List,
     Search,
     Update,
+    Create,
+    Delete,
 }
 
 /// One argument of a function call: its cornucopia `bind` argument, its
@@ -88,7 +90,10 @@ impl Plane<'_> {
     /// Bind the function's JSON result to `value`: `Option` reads return
     /// `Ok(None)` when the function returns `NULL`.
     fn emit_call(self, tree: &EntityTree, code: &mut CodeWriter, read: Read, args: &[Arg<'_>]) {
-        let optional = matches!(read, Read::Get | Read::GetScoped | Read::Update);
+        let optional = matches!(
+            read,
+            Read::Get | Read::GetScoped | Read::Update | Read::Create
+        );
         match self {
             Self::Cornucopia => {
                 let query = match read {
@@ -97,6 +102,8 @@ impl Plane<'_> {
                     Read::List => list_query_name(tree),
                     Read::Search => search_query_name(tree),
                     Read::Update => update_query_name(tree),
+                    Read::Create => create_query_name(tree),
+                    Read::Delete => delete_query_name(tree),
                 };
                 let binds: Vec<String> =
                     args.iter().map(|a| format!("&{}", a.cornucopia)).collect();
@@ -120,6 +127,8 @@ impl Plane<'_> {
                     Read::List => &names.list,
                     Read::Search => &names.search,
                     Read::Update => &names.update,
+                    Read::Create => &names.create,
+                    Read::Delete => &names.delete,
                 };
                 let name = name.as_deref().unwrap_or_default();
                 let params: Vec<String> = args
@@ -314,6 +323,72 @@ pub(crate) fn emit_adapter_update_aggregate(
     wln!(code, "        let row = aggregate.root;");
     emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Ok(Some(");
     wln!(code, "        ))");
+    wln!(code, "    }}");
+}
+
+/// `create_aggregate(db, session, cmd[, parent_id])`: the create, its child
+/// rows and links and the read-back as one function call; `None` when the
+/// created row is not visible to the session.
+pub(crate) fn emit_adapter_create_aggregate(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+) {
+    let entity = &tree.entity_name;
+    wln!(code);
+    wln!(
+        code,
+        "    async fn create_aggregate(\n\
+         \x20       &self,\n\
+         \x20       db: {},\n\
+         \x20       session: &str,\n\
+         \x20       cmd: &Create{entity}Request,{parent}\n\
+         \x20   ) -> Result<Option<{entity}Response>, Box<dyn std::error::Error + Send + Sync>> {{",
+        plane.conn_type(),
+        parent = if tree.parent_ref.is_some() {
+            "\n        parent_id: Uuid,"
+        } else {
+            ""
+        },
+    );
+    wln!(
+        code,
+        "        let body = {}(cmd).to_string();",
+        super::update_patch::create_body_fn_name(tree)
+    );
+    let mut args = vec![session_arg(), arg("body", "body", "text::jsonb")];
+    if tree.parent_ref.is_some() {
+        args.push(arg("parent_id", "parent_id", "uuid"));
+    }
+    plane.emit_call(tree, code, Read::Create, &args);
+    emit_decode(code, tree, "Aggregate");
+    wln!(code, "        let row = aggregate.root;");
+    emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Ok(Some(");
+    wln!(code, "        ))");
+    wln!(code, "    }}");
+}
+
+/// `delete_aggregate(db, session, id)`: the delete as one function call;
+/// `true` when a row was deleted.
+pub(crate) fn emit_adapter_delete_aggregate(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+) {
+    wln!(code);
+    wln!(
+        code,
+        "    async fn delete_aggregate(\n\
+         \x20       &self,\n\
+         \x20       db: {},\n\
+         \x20       session: &str,\n\
+         \x20       id: Uuid,\n\
+         \x20   ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {{",
+        plane.conn_type(),
+    );
+    let args = vec![session_arg(), arg("id", "id", "uuid")];
+    plane.emit_call(tree, code, Read::Delete, &args);
+    wln!(code, "        Ok(value.as_bool().unwrap_or(false))");
     wln!(code, "    }}");
 }
 
