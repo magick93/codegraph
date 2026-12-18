@@ -122,7 +122,25 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         // fieldset, issue #1002.
         children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<{{ entity_name }}Response>, u64), Box<dyn std::error::Error + Send + Sync>>;
+{% if one_statement_list %}
+
+    /// `list` as ONE generated statement function call (issue #1091): the
+    /// total, the page and its children; the function installs `session`
+    /// itself.
+    async fn list_aggregate(
+        &self,
+        db: &C,
+        session: &str,
+        page: u64,
+        page_size: u64,
+        filters: &std::collections::HashMap<String, String>,
+{% if is_auditable %}
+        include_deleted: bool,
 {% endif %}
+{% if ux_sort %}        sort: Option<(String, bool)>,
+{% endif %}        children: Option<&std::collections::HashSet<String>>,
+    ) -> Result<(Vec<{{ entity_name }}Response>, u64), Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% endif %}
 {% if has_fts %}
 
     /// Full-text search: returns matching IDs (ranked) and total count.

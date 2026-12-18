@@ -191,7 +191,7 @@ impl {{ entity_name }}QueryHandler {
 
     /// [`Self::list_filtered_sparse`] on the request's unit of work (issue #1086).
     pub async fn list_filtered_sparse_in(&self, tx: &crate::uow::Tx<'_>, page: u64, page_size: u64, filters: &std::collections::HashMap<String, String>{% if is_auditable %}, include_deleted: bool{% endif %}{% if ux_sort %}, sort: Option<(String, bool)>{% endif %}, children: Option<&std::collections::HashSet<String>>) -> Result<(Vec<{{ entity_name }}Response>, u64), {{ domain | pascal_case }}Error> {
-        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.list(tx.conn(), page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, children).await
+        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = {% if one_statement_list %}self.repo.list_aggregate(tx.fn_conn(), &tx.session_json(), page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, children).await{% else %}self.repo.list(tx.conn(), page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, children).await{% endif %}
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
 {% if mox_derived_names | default(value=[]) | length > 0 %}
         // SELECT-time population of mox derived fields (issue #508).

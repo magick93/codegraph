@@ -139,6 +139,25 @@ pub(crate) fn emit_rows_prefetch_gated(
     );
 }
 
+/// [`emit_rows_prefetch`] over a decoded list function (issue #1091): every
+/// child level of the page comes from the `aggregate` variable. The sparse
+/// fieldset was applied by the function (a skipped field's rows are empty).
+pub(crate) fn emit_rows_prefetch_from_aggregate(
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+    rows_var: &str,
+    pad: &str,
+) {
+    if !needs_child_prefetch(tree) {
+        return;
+    }
+    wln!(
+        code,
+        "{pad}let hydrate_ids: Vec<Uuid> = {rows_var}.iter().map(|r| r.id).collect();"
+    );
+    emit_children_prefetch(tree, code, "hydrate_ids", pad, None, Source::Aggregate);
+}
+
 /// The guard of one top-level batch read: non-empty parents, and (when
 /// gated) the sparse fieldset admits `field`.
 fn batch_guard(ids_var: &str, gate: Option<&str>, field: &str) -> String {

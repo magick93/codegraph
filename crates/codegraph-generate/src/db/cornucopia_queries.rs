@@ -133,15 +133,20 @@ impl EntityGenerator for CornucopiaQueryGenerator {
             }
         }
 
-        // One-statement GET (issue #1091): the function is built from the
-        // queries above, so it selects exactly what the expanded path does.
+        // Statement functions (issue #1091): built from the queries above,
+        // so they select exactly what the expanded path does.
         let mut files = Vec::new();
-        if super::statement_fns::serves_get(project, tree.query_loaders()) {
-            let get = super::statement_fns::get_function(&tree, domain, &sql)?;
-            sql.push_str(&get.query_sql);
+        if let Some(fns) = super::statement_fns::entity_functions(
+            &tree,
+            domain,
+            &sql,
+            super::statement_fns::serves_get(project, tree.query_loaders()),
+            super::statement_fns::serves_list(project, tree.has_list),
+        )? {
+            sql.push_str(&fns.query_sql);
             files.push(GeneratedFile {
-                path: self.output_dir.join(&get.migration_path),
-                content: get.migration_sql,
+                path: self.output_dir.join(&fns.migration_path),
+                content: fns.migration_sql,
             });
         }
         let rel_path = format!("queries/{}/{}.sql", domain, tree.table_name);

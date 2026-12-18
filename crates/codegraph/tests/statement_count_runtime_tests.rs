@@ -97,6 +97,7 @@ postgres_schema = "time"
 
 [domains.time.entity_config.TimecardType]
 role = "root"
+filter_fields = ["label"]
 
 [domains.time.entity_config.ProjectType]
 role = "root"
@@ -624,6 +625,8 @@ async fn http(method: &str, url: &str, api_key: &str, body: Option<&str>) -> (u1
     let mut cmd = tokio::process::Command::new("curl");
     cmd.args([
         "-s",
+        // `fields[timecard]` is not a curl glob.
+        "--globoff",
         "--max-time",
         "20",
         "-X",
@@ -669,8 +672,9 @@ async fn drive(
     base: &str,
     api_key: &str,
     other_org_key: &str,
-) -> Result<(BTreeMap<String, WireReport>, String), String> {
+) -> Result<(BTreeMap<String, WireReport>, BTreeMap<String, String>), String> {
     let mut reports = BTreeMap::new();
+    let mut bodies = BTreeMap::new();
     // A junction target first (not measured).
     let (status, body) = http(
         "POST",
@@ -713,7 +717,7 @@ async fn drive(
         return Err(format!("get timecard answered {status}: {body}"));
     }
     reports.insert("get".to_string(), counter.since(mark));
-    let get_body = body;
+    bodies.insert("get".to_string(), body);
 
     let mark = counter.mark();
     let (status, body) = http(
@@ -728,6 +732,48 @@ async fn drive(
         return Err(format!("list timecard answered {status}: {body}"));
     }
     reports.insert("list".to_string(), counter.since(mark));
+    bodies.insert("list".to_string(), body);
+    // Not measured: a sparse fieldset (#1002) hydrates no child.
+    let (status, body) = http(
+        "GET",
+        &format!("{base}/timecard?page_size=20&fields[timecard]=label"),
+        api_key,
+        None,
+    )
+    .await;
+    if status != 200 {
+        return Err(format!("sparse list answered {status}: {body}"));
+    }
+    bodies.insert("list sparse".to_string(), body);
+    // Not measured: a page past the end still carries the filtered total.
+    let (status, body) = http(
+        "GET",
+        &format!("{base}/timecard?page=5&page_size=20"),
+        api_key,
+        None,
+    )
+    .await;
+    if status != 200 {
+        return Err(format!("empty page answered {status}: {body}"));
+    }
+    bodies.insert("list past the end".to_string(), body);
+    // Not measured: a filter (#999) that matches, and one that does not.
+    for (name, value) in [
+        ("list filtered", "statement-count"),
+        ("list filtered out", "nope"),
+    ] {
+        let (status, body) = http(
+            "GET",
+            &format!("{base}/timecard?page_size=20&filter[label]={value}"),
+            api_key,
+            None,
+        )
+        .await;
+        if status != 200 {
+            return Err(format!("`{name}` answered {status}: {body}"));
+        }
+        bodies.insert(name.to_string(), body);
+    }
 
     let mark = counter.mark();
     let (status, body) = http(
@@ -776,7 +822,7 @@ async fn drive(
             "get with include_deleted answered {status}: {body}"
         ));
     }
-    Ok((reports, get_body))
+    Ok((reports, bodies))
 }
 
 /// The worker crate's package name and binary (`name = "…"` in its manifest).
@@ -853,7 +899,8 @@ fn api_base(leg: Leg, port: u16) -> String {
 /// One measured leg.
 struct Measured {
     reports: BTreeMap<String, WireReport>,
-    get_body: String,
+    /// Response bodies by operation, for the equivalence check.
+    bodies: BTreeMap<String, String>,
     /// The worker build's compiler warnings (empty for the monolith).
     warnings: std::collections::BTreeSet<String>,
 }
@@ -932,7 +979,7 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
         )
         .await;
         drop(server);
-        let (reports, get_body) = reports?;
+        let (reports, bodies) = reports?;
         if counter.encrypted_connections() > 0 {
             return Err(format!(
                 "{} connection(s) negotiated TLS through the counter and could not be counted",
@@ -948,7 +995,7 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
         }
         Ok(Measured {
             reports,
-            get_body,
+            bodies,
             warnings,
         })
     }
@@ -1007,12 +1054,16 @@ async fn statement_counts_stay_within_the_baseline() {
     for leg in LEGS {
         let Measured {
             reports,
-            get_body,
+            bodies,
             warnings: leg_warnings,
         } = measure(leg)
             .await
             .unwrap_or_else(|e| panic!("the {} leg failed: {e}", leg.name()));
-        get_bodies.insert(leg.name(), normalize_body(&get_body));
+        let bodies: BTreeMap<String, serde_json::Value> = bodies
+            .iter()
+            .map(|(op, body)| (op.clone(), normalize_body(body)))
+            .collect();
+        get_bodies.insert(leg.name(), bodies);
         warnings.insert(leg.name(), leg_warnings);
         for (op, report) in reports {
             let report = report.without(is_background);
@@ -1041,12 +1092,14 @@ async fn statement_counts_stay_within_the_baseline() {
         added.is_empty(),
         "the statement-function worker adds compiler warnings: {added:#?}"
     );
-    // The one-statement GET answers exactly what the expanded path answers.
-    assert_eq!(
-        get_bodies[Leg::WorkerFns.name()],
-        get_bodies[Leg::Worker.name()],
-        "the statement-function GET differs from the expanded GET"
-    );
+    // The statement functions answer exactly what the expanded path does.
+    for (op, body) in &get_bodies[Leg::Worker.name()] {
+        assert_eq!(
+            &get_bodies[Leg::WorkerFns.name()][op],
+            body,
+            "the statement-function `{op}` differs from the expanded `{op}`"
+        );
+    }
 
     if std::env::var_os("STATEMENT_COUNT_BLESS").is_some() {
         fs::create_dir_all(baseline_path().parent().unwrap()).unwrap();

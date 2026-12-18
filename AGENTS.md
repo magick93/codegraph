@@ -8524,7 +8524,7 @@ tokio-postgres's named prepare. Rules for worker templates (details in
   bundle locally; the SeaORM monolith reads children per parent row):
   `docs/tdd/1091-statement-functions.tdd.md`.
 
-## One-statement GET on cornucopia (issue #1091, Phase 1 slice 1)
+## One-statement GET and list on cornucopia (issue #1091, Phase 1 slices 1–2)
 
 `db_statement_functions = true` (strict `[features]` bool, default off,
 byte-identical when off) turns a cornucopia GET into ONE statement:
@@ -8546,6 +8546,13 @@ byte-identical when off) turns a cornucopia GET into ONE statement:
   bundle's pairs (`session_pairs`, one list).
 - **One predicate**: `statement_fns::serves_get(project, loaders)` (flag,
   cornucopia, the query handler's `find_by_id` loader).
+- **List** (slice 2): `cg_list_{e}_v{hash}(p_session, p_filters jsonb,
+  p_page_size, p_offset, p_include_deleted, p_children jsonb)` returns
+  `{total, rows, <batches>}` from the generated `count_{e}`/`list_{e}`
+  bodies, with each `:f_x` read as `(p_filters->>'f_x')`
+  (`list_filter_params`, one derivation) and top-level child reads gated by
+  the sparse fieldset. Adapter `list_aggregate`; predicate
+  `serves_list(project, has_list)`. Worker list 11/7 → 3/3.
 - Gates: `statement_count_runtime_tests` `worker-fns` leg (GET 3 statements
   / 3 flights vs 10 / 6; body equal to the expanded GET; cross-tenant 404;
   deleted-row reads; no new warning) and `worker_wasm_compile_tests ::

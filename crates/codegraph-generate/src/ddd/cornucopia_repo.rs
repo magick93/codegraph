@@ -347,6 +347,10 @@ fn emit_adapter(
     if tree.has_list {
         emit_adapter_list(tree, &mut code, ux_sort);
     }
+    let one_statement_list = crate::db::statement_fns::serves_list(project, tree.has_list);
+    if one_statement_list {
+        super::cornucopia_repo_aggregate::emit_adapter_list_aggregate(tree, &mut code, ux_sort);
+    }
 
     // ── search (FTS) ────────────────────────────────────────────────────
     if tree.has_fts {
@@ -373,6 +377,9 @@ fn emit_adapter(
     wln!(code, "}}");
     if one_statement_get {
         super::cornucopia_repo_aggregate::emit_aggregate_struct(tree, &mut code);
+    }
+    if one_statement_list {
+        super::cornucopia_repo_aggregate::emit_list_aggregate_struct(tree, &mut code);
     }
 
     // ── `?include=` hydration helpers (issue #781 P1) ───────────────────

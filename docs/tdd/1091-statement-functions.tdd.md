@@ -123,7 +123,7 @@ file by file against the committed code's output.
 | get | 10 / 6 | **3 / 3** (key check, the call, the usage log) |
 | update | 11 / 8 | 7 / 6 (the re-read is the call) |
 | create | 18 / 15 | 14 / 13 (the re-read is the call) |
-| list | 11 / 7 | 11 / 7 (slice 2) |
+| list | 11 / 7 | 11 / 7 (slice 2: **3 / 3**) |
 
 ### Gates
 
@@ -150,3 +150,34 @@ file by file against the committed code's output.
 - Next slices: list (count + page + children in one call, filters through
   `list_filter_params`), search, the scoped GET, then the SeaORM monolith on
   the same functions.
+
+## Phase 1, slice 2 — the one-statement list (landed)
+
+- **The function**: `cg_list_{e}_v{hash}(p_session jsonb, p_filters jsonb,
+  p_page_size bigint, p_offset bigint, p_include_deleted boolean,
+  p_children jsonb) RETURNS jsonb` → `{total, rows, <batch query name>:
+  [rows…]}`. The total and the page are the bodies of the generated
+  `count_{e}` / `list_{e}` (or their `_including_deleted` twins), so the
+  filters, the soft-delete marker, the `created_at DESC` order and the
+  paging are the expanded path's. Every filter placeholder `:f_x` becomes
+  `(p_filters->>'f_x')`: the filters travel as one JSON object keyed by
+  `cornucopia_list_filters::list_filter_params` (the one derivation), so
+  every list function has the same signature. The page's children are read
+  with the batch bodies over the page ids; a top-level read runs only when
+  the `p_children` sparse fieldset (`NULL` = all) names its field (#1002).
+- Both functions of an entity share one migration file; its version is the
+  hash of all of them.
+- **Adapter**: `list_aggregate(db, session, page, page_size, filters[,
+  include_deleted][, sort], children)` builds the filter object and the
+  fieldset array, decodes `{Entity}ListAggregate` (`total`, `rows` as
+  `list_{e}`'s row struct, one field per batch) and hydrates each row
+  through the shared emitter (`emit_rows_prefetch_from_aggregate`).
+  `serves_list(project, has_list)` is the one predicate.
+- **Measured**: worker list 11 statements / 7 round trips → **3 / 3** (key
+  check, the call, the usage log).
+- **Gate**: the `worker-fns` leg's list, sparse list
+  (`?fields[timecard]=label`), past-the-end page, matching filter and
+  non-matching filter must each equal the expanded worker's body (the
+  fixture gained `filter_fields = ["label"]`). Teeth: binding the filters as
+  `NULL` in the function makes the non-matching filter differ and the gate
+  fail. The wasm leg's stub gains `cg_list_*`, pinned to the emitted names.

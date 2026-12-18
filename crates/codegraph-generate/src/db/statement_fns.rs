@@ -63,21 +63,30 @@ pub fn is_statement_fn_migration(name: &str) -> bool {
         && format!("_{rest}").starts_with(MIGRATION_MARKER)
 }
 
+/// Whether the one-statement list serves this entity: the flag is on, the
+/// plane is cornucopia, and the entity lists.
+#[must_use]
+pub fn serves_list(project: &crate::ProjectConfig, has_list: bool) -> bool {
+    project.codegen.db_statement_functions && project.is_cornucopia() && has_list
+}
+
 /// Where one aggregate read's parent ids come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ParentIds {
-    /// The root row.
+    /// The root row(s).
     Root,
     /// Every row of an earlier read (by its index).
     Rows(usize),
 }
 
-/// One batched read folded into the function: its cornucopia query (also the
-/// JSON key and the row struct's source) and its parent ids.
+/// One batched read folded into a function: its cornucopia query (also the
+/// JSON key and the row struct's source), its parent ids, and the response
+/// field it fills (the sparse-fieldset key of a top-level read).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AggregateRead {
     pub query: String,
     pub parent: ParentIds,
+    pub field: String,
 }
 
 /// The child tables a level reads (content-free ones are not) — the rule
@@ -100,6 +109,7 @@ pub(crate) fn aggregate_reads(tree: &EntityTree) -> Vec<AggregateRead> {
             out.push(AggregateRead {
                 query: format!("list_{snake}_{}_batch", child.sql_table_name),
                 parent: parent.clone(),
+                field: child.field_name.trim_start_matches("r#").to_string(),
             });
             let index = out.len() - 1;
             walk(snake, &child.child_tables, ParentIds::Rows(index), out);
@@ -112,6 +122,7 @@ pub(crate) fn aggregate_reads(tree: &EntityTree) -> Vec<AggregateRead> {
         out.push(AggregateRead {
             query: format!("list_{snake}_{}_batch", j.sql_table_name),
             parent: ParentIds::Root,
+            field: j.field_name.trim_start_matches("r#").to_string(),
         });
     }
     out
@@ -140,36 +151,165 @@ pub fn get_query_name(tree: &EntityTree) -> String {
     format!("cg_get_{}", tree.table_name)
 }
 
-/// The GET function's output for one entity.
+/// The cornucopia query that calls the list function.
+#[must_use]
+pub fn list_query_name(tree: &EntityTree) -> String {
+    format!("cg_list_{}", tree.table_name)
+}
+
+/// The statement functions of one entity.
 #[derive(Debug, Clone)]
-pub struct GetFunction {
-    /// `"schema"."cg_get_{e}_v{hash}"`.
-    pub qualified_name: String,
-    /// The cornucopia query calling it, appended to the entity's queries file.
+pub struct EntityFunctions {
+    /// The cornucopia queries calling them, appended to the entity's
+    /// queries file.
     pub query_sql: String,
     /// `migrations/{version}_statement_fns_{domain}_{e}.sql`.
     pub migration_path: String,
     pub migration_sql: String,
 }
 
-/// Build the GET function from the entity's generated queries (`queries`,
-/// the rendered `queries/{domain}/{e}.sql`).
-pub fn get_function(tree: &EntityTree, domain: &str, queries: &str) -> Result<GetFunction> {
+/// One rendered function: its qualified name, signature (for the grant)
+/// and `CREATE` statement.
+struct Function {
+    qualified_name: String,
+    signature: &'static str,
+    create: String,
+}
+
+/// Build the entity's statement functions from its generated queries
+/// (`queries`, the rendered `queries/{domain}/{e}.sql`): the GET when
+/// `get`, the list when `list`. `None` when neither is served.
+pub fn entity_functions(
+    tree: &EntityTree,
+    domain: &str,
+    queries: &str,
+    get: bool,
+    list: bool,
+) -> Result<Option<EntityFunctions>> {
+    if !get && !list {
+        return Ok(None);
+    }
     refuse_undecodable_columns(tree)?;
+    let mut functions = Vec::new();
+    let mut query_sql = String::new();
+    if get {
+        let f = get_function(tree, queries)?;
+        let _ = write!(
+            query_sql,
+            "--! {query} (session, id, include_deleted) : (aggregate?)\n\
+             --- One-statement GET (issue #1091): the session, the row and its children.\n\
+             SELECT {name}(:session::text::jsonb, :id, :include_deleted) AS \"aggregate\";\n\n",
+            query = get_query_name(tree),
+            name = f.qualified_name,
+        );
+        functions.push(f);
+    }
+    if list {
+        let f = list_function(tree, queries)?;
+        let _ = write!(
+            query_sql,
+            "--! {query} (session, filters, page_size, offset, include_deleted, children?) : (aggregate)\n\
+             --- One-statement list (issue #1091): the session, the total, the page and its children.\n\
+             SELECT {name}(:session::text::jsonb, :filters::text::jsonb, :page_size, :offset, \
+             :include_deleted, :children::text::jsonb) AS \"aggregate\";\n\n",
+            query = list_query_name(tree),
+            name = f.qualified_name,
+        );
+        functions.push(f);
+    }
+    let mut migration_sql = format!(
+        "-- Statement functions for {entity} (issue #1091): one statement per operation.\n\
+         -- Generated by codegraph — DO NOT EDIT. Each name and this file's version\n\
+         -- follow the bodies' hash: a changed shape is a new function.\n",
+        entity = tree.entity_name,
+    );
+    for f in &functions {
+        let _ = write!(
+            migration_sql,
+            "\nCREATE OR REPLACE FUNCTION {}{}\n\
+             GRANT EXECUTE ON FUNCTION {}({}) TO app_user;\n",
+            f.qualified_name, f.create, f.qualified_name, f.signature
+        );
+    }
+    let all: String = functions.iter().map(|f| f.create.as_str()).collect();
+    let version = format!("9{:012}", fnv1a(all.as_bytes()) % 1_000_000_000_000);
+    Ok(Some(EntityFunctions {
+        query_sql,
+        migration_path: format!(
+            "migrations/{version}{MIGRATION_MARKER}{domain}_{}.sql",
+            tree.table_name
+        ),
+        migration_sql,
+    }))
+}
+
+/// `"schema"."{base}_v{hash}"` for a function body.
+fn function_name(tree: &EntityTree, base: &str, definition: &str) -> String {
+    let hash = fnv1a(definition.as_bytes());
+    let base: String = base.chars().take(52).collect();
+    format!("\"{}\".\"{base}_v{:08x}\"", tree.schema_name, hash as u32)
+}
+
+/// The session install every function opens with: every `app.*` key of
+/// `p_session`, then the role flip.
+const SESSION_INSTALL: &str = "    PERFORM set_config(s.key, s.value, true)\n\
+     \x20     FROM jsonb_each_text(p_session) AS s\n\
+     \x20    WHERE s.key LIKE 'app.%';\n\
+     \x20   PERFORM set_config('role', 'app_user', true);\n";
+
+/// Append every batched read to `declare`/`body` (`v_{i}`); the root ids
+/// are `root_ids`. With `gate`, a top-level read runs only when the
+/// `p_children` sparse fieldset (`NULL` = all) names its field. Returns the
+/// `jsonb_build_object` entries.
+fn emit_reads(
+    tree: &EntityTree,
+    queries: &str,
+    root_ids: &str,
+    gate: bool,
+    declare: &mut String,
+    body: &mut String,
+) -> Result<Vec<String>> {
+    let mut object = Vec::new();
+    for (i, read) in aggregate_reads(tree).iter().enumerate() {
+        let sql = query_body(queries, &read.query)?;
+        let ids = match read.parent {
+            ParentIds::Root => root_ids.to_string(),
+            ParentIds::Rows(p) => {
+                format!("ARRAY(SELECT (e->>'id')::uuid FROM jsonb_array_elements(v_{p}) AS e)")
+            }
+        };
+        let _ = writeln!(declare, "    v_{i} jsonb := '[]'::jsonb;");
+        let select = format!(
+            "(SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) FROM (\n{}\n    ) AS r)",
+            indent(&bind(&sql, "parent_ids", &format!("({ids})")), 8),
+        );
+        if gate && read.parent == ParentIds::Root {
+            let _ = write!(
+                body,
+                "    IF p_children IS NULL OR p_children ? '{field}' THEN\n\
+                 \x20       v_{i} := {select};\n\
+                 \x20   END IF;\n",
+                field = read.field,
+            );
+        } else {
+            let _ = writeln!(body, "    v_{i} := {select};");
+        }
+        object.push(format!("'{}', v_{i}", read.query));
+    }
+    Ok(object)
+}
+
+/// The GET function: `(p_session jsonb, p_id uuid, p_include_deleted
+/// boolean)`, the root under `root` (NULL when no row).
+fn get_function(tree: &EntityTree, queries: &str) -> Result<Function> {
     let snake = &tree.table_name;
     let root_live = query_body(queries, &format!("get_{snake}"))?;
     let root_all = query_body(queries, &format!("get_{snake}_including_deleted"))?;
-    let reads = aggregate_reads(tree);
-
     let mut declare = String::from("    v_root jsonb;\n");
-    let mut body = String::new();
+    let mut body = String::from(SESSION_INSTALL);
     let _ = write!(
         body,
-        "    PERFORM set_config(s.key, s.value, true)\n\
-         \x20     FROM jsonb_each_text(p_session) AS s\n\
-         \x20    WHERE s.key LIKE 'app.%';\n\
-         \x20   PERFORM set_config('role', 'app_user', true);\n\
-         \x20   IF p_include_deleted THEN\n\
+        "    IF p_include_deleted THEN\n\
          \x20       SELECT to_jsonb(r) INTO v_root FROM (\n{}\n        ) AS r;\n\
          \x20   ELSE\n\
          \x20       SELECT to_jsonb(r) INTO v_root FROM (\n{}\n        ) AS r;\n\
@@ -181,62 +321,110 @@ pub fn get_function(tree: &EntityTree, domain: &str, queries: &str) -> Result<Ge
         indent(&bind(&root_live, "id", "p_id"), 12),
     );
     let mut object = vec!["'root', v_root".to_string()];
-    for (i, read) in reads.iter().enumerate() {
-        let sql = query_body(queries, &read.query)?;
-        let ids = match read.parent {
-            ParentIds::Root => "ARRAY[p_id]".to_string(),
-            ParentIds::Rows(p) => {
-                format!("ARRAY(SELECT (e->>'id')::uuid FROM jsonb_array_elements(v_{p}) AS e)")
-            }
-        };
-        let _ = writeln!(declare, "    v_{i} jsonb;");
-        let _ = write!(
-            body,
-            "    v_{i} := (SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) FROM (\n{}\n    ) AS r);\n",
-            indent(&bind(&sql, "parent_ids", &format!("({ids})")), 8),
-        );
-        object.push(format!("'{}', v_{i}", read.query));
-    }
+    object.extend(emit_reads(
+        tree,
+        queries,
+        "ARRAY[p_id]",
+        false,
+        &mut declare,
+        &mut body,
+    )?);
+    let create = definition(
+        "(p_session jsonb, p_id uuid, p_include_deleted boolean)",
+        &declare,
+        &body,
+        &object,
+    );
+    Ok(Function {
+        qualified_name: function_name(tree, &format!("cg_get_{snake}"), &create),
+        signature: "jsonb, uuid, boolean",
+        create,
+    })
+}
+
+/// The list function: `(p_session jsonb, p_filters jsonb, p_page_size
+/// bigint, p_offset bigint, p_include_deleted boolean, p_children jsonb)`.
+/// The filters travel as one JSON object keyed by the list query's filter
+/// parameters (`cornucopia_list_filters::list_filter_params`, the one
+/// derivation), so every list function has the same signature. Returns
+/// `{total, rows, <batches>}`.
+fn list_function(tree: &EntityTree, queries: &str) -> Result<Function> {
+    let snake = &tree.table_name;
+    let filters = super::cornucopia_list_filters::list_filter_params(tree);
+    let bind_all = |sql: String| {
+        let mut sql = bind(&sql, "page_size", "p_page_size");
+        sql = bind(&sql, "offset", "p_offset");
+        for f in &filters {
+            sql = bind(&sql, &f.param, &format!("(p_filters->>'{}')", f.param));
+        }
+        sql
+    };
+    let page = |suffix: &str| -> Result<(String, String)> {
+        Ok((
+            bind_all(query_body(queries, &format!("list_{snake}{suffix}"))?),
+            bind_all(query_body(queries, &format!("count_{snake}{suffix}"))?),
+        ))
+    };
+    let (list_live, count_live) = page("")?;
+    let (list_all, count_all) = page("_including_deleted")?;
+    let rows = |sql: &str| {
+        format!(
+            "(SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) FROM (\n{}\n        ) AS r)",
+            indent(sql, 12)
+        )
+    };
+    let mut declare = String::from("    v_total bigint;\n    v_rows jsonb;\n");
+    let mut body = String::from(SESSION_INSTALL);
     let _ = write!(
         body,
-        "    RETURN jsonb_build_object(\n        {}\n    );\n",
-        object.join(",\n        ")
+        "    IF p_include_deleted THEN\n\
+         \x20       v_total := (\n{}\n        );\n\
+         \x20       v_rows := {};\n\
+         \x20   ELSE\n\
+         \x20       v_total := (\n{}\n        );\n\
+         \x20       v_rows := {};\n\
+         \x20   END IF;\n",
+        indent(&count_all, 12),
+        rows(&list_all),
+        indent(&count_live, 12),
+        rows(&list_live),
     );
+    let mut object = vec!["'total', v_total".to_string(), "'rows', v_rows".to_string()];
+    object.extend(emit_reads(
+        tree,
+        queries,
+        "ARRAY(SELECT (e->>'id')::uuid FROM jsonb_array_elements(v_rows) AS e)",
+        true,
+        &mut declare,
+        &mut body,
+    )?);
+    let create = definition(
+        "(p_session jsonb, p_filters jsonb, p_page_size bigint, p_offset bigint, \
+         p_include_deleted boolean, p_children jsonb)",
+        &declare,
+        &body,
+        &object,
+    );
+    Ok(Function {
+        qualified_name: function_name(tree, &format!("cg_list_{snake}"), &create),
+        signature: "jsonb, jsonb, bigint, bigint, boolean, jsonb",
+        create,
+    })
+}
 
-    let definition = format!(
-        "(p_session jsonb, p_id uuid, p_include_deleted boolean)\n\
+/// A function's definition after its name: parameters through `$cg$;`.
+fn definition(params: &str, declare: &str, body: &str, object: &[String]) -> String {
+    format!(
+        "{params}\n\
          RETURNS jsonb\n\
          LANGUAGE plpgsql\n\
          VOLATILE\n\
          SECURITY INVOKER\n\
          AS $cg$\n\
-         DECLARE\n{declare}BEGIN\n{body}END\n$cg$;\n"
-    );
-    let hash = fnv1a(definition.as_bytes());
-    let base: String = format!("cg_get_{snake}").chars().take(52).collect();
-    let name = format!("{base}_v{:08x}", hash as u32);
-    let qualified_name = format!("\"{}\".\"{name}\"", tree.schema_name);
-    let version = format!("9{:012}", hash % 1_000_000_000_000);
-    let migration_sql = format!(
-        "-- Statement function: one-statement GET for {entity} (issue #1091).\n\
-         -- Generated by codegraph — DO NOT EDIT. The name and this file's\n\
-         -- version follow the body's hash: a changed shape is a new function.\n\n\
-         CREATE OR REPLACE FUNCTION {qualified_name}{definition}\n\
-         GRANT EXECUTE ON FUNCTION {qualified_name}(jsonb, uuid, boolean) TO app_user;\n",
-        entity = tree.entity_name,
-    );
-    let query_sql = format!(
-        "--! {query} (session, id, include_deleted) : (aggregate?)\n\
-         --- One-statement GET (issue #1091): the session, the row and its children.\n\
-         SELECT {qualified_name}(:session::text::jsonb, :id, :include_deleted) AS \"aggregate\";\n\n",
-        query = get_query_name(tree),
-    );
-    Ok(GetFunction {
-        qualified_name,
-        query_sql,
-        migration_path: format!("migrations/{version}{MIGRATION_MARKER}{domain}_{snake}.sql"),
-        migration_sql,
-    })
+         DECLARE\n{declare}BEGIN\n{body}    RETURN jsonb_build_object(\n        {}\n    );\n\
+         END\n$cg$;",
+        object.join(",\n        ")
+    )
 }
 
 /// A column the JSON transport cannot carry to its cornucopia row type

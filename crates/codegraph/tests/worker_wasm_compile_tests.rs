@@ -3265,8 +3265,46 @@ async fn generated_worker_with_cloudflare_event_queues_checks() {
 /// constructor + bind + `.one()` (the JSON aggregate), inserted into module
 /// `{t}`; the row structs derive `Deserialize` (the real cornucopia row
 /// structs do, `derive-traits` in `cornucopia.toml`).
-fn statement_fns_queries_rs(cg_tables: &[String]) -> String {
+fn statement_fns_queries_rs(cg_tables: &[String], list_tables: &[String]) -> String {
     let mut text = QUERIES_RS.replace("#[derive(Debug)]", "#[derive(Debug, serde::Deserialize)]");
+    for table in list_tables {
+        let pascal = codegraph_naming::to_pascal_case(table);
+        let marker = format!("    pub mod {table} {{\n");
+        let items = format!(
+            "        pub struct CgList{pascal}Stmt;\n\
+             \x20       pub fn cg_list_{table}() -> CgList{pascal}Stmt {{\n\
+             \x20           CgList{pascal}Stmt\n\
+             \x20       }}\n\
+             \x20       pub struct CgList{pascal}Query<'c, C: crate::client::GenericClient> {{\n\
+             \x20           _marker: std::marker::PhantomData<&'c C>,\n\
+             \x20       }}\n\
+             \x20       impl CgList{pascal}Stmt {{\n\
+             \x20           #[allow(clippy::too_many_arguments)]\n\
+             \x20           pub fn bind<'c, 'a, C: crate::client::GenericClient, S: ?Sized, F: ?Sized>(\n\
+             \x20               &self,\n\
+             \x20               _client: &'c C,\n\
+             \x20               _session: &'a S,\n\
+             \x20               _filters: &'a F,\n\
+             \x20               _page_size: &'a i64,\n\
+             \x20               _offset: &'a i64,\n\
+             \x20               _include_deleted: &'a bool,\n\
+             \x20               _children: &'a Option<String>,\n\
+             \x20           ) -> CgList{pascal}Query<'c, C> {{\n\
+             \x20               CgList{pascal}Query {{ _marker: std::marker::PhantomData }}\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20       impl<'c, C: crate::client::GenericClient> CgList{pascal}Query<'c, C> {{\n\
+             \x20           pub async fn one(&self) -> Result<serde_json::Value, tokio_postgres::Error> {{\n\
+             \x20               unreachable!(\"check stub never executes\")\n\
+             \x20           }}\n\
+             \x20       }}\n"
+        );
+        assert!(
+            text.contains(&marker),
+            "the stub has no `{table}` query module"
+        );
+        text = text.replacen(&marker, &format!("{marker}{items}"), 1);
+    }
     for table in cg_tables {
         let pascal = codegraph_naming::to_pascal_case(table);
         let marker = format!("    pub mod {table} {{\n");
@@ -3375,7 +3413,17 @@ async fn generated_worker_with_statement_functions_checks() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| codegraph::generate::db::statement_fns::is_statement_fn_migration(n))
         .collect();
-    assert_eq!(migrations.len(), cg_tables.len(), "{migrations:?}");
+    let list_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_list_").map(str::to_string))
+        .collect();
+    assert!(
+        list_tables.contains(&TABLE.to_string()),
+        "the root entity must list through a statement function: {emitted:?}"
+    );
+    let served: std::collections::BTreeSet<&String> =
+        cg_tables.iter().chain(&list_tables).collect();
+    assert_eq!(migrations.len(), served.len(), "{migrations:?}");
     let worker_src = output_dir.join("workers").join(DOMAIN).join("src");
     let uow = fs::read_to_string(worker_src.join("uow.rs")).unwrap();
     assert!(uow.contains("pub fn fn_conn(&self)"), "the lazy unit");
@@ -3391,6 +3439,7 @@ async fn generated_worker_with_statement_functions_checks() {
         adapter.contains("async fn find_aggregate_by_id("),
         "{adapter}"
     );
+    assert!(adapter.contains("async fn list_aggregate("), "{adapter}");
 
     install_cornucopia_stub(&output_dir);
     let queries_dir = output_dir.join("cornucopia-queries");
@@ -3402,10 +3451,11 @@ async fn generated_worker_with_statement_functions_checks() {
         ),
     )
     .unwrap();
-    let stub = statement_fns_queries_rs(&cg_tables);
+    let stub = statement_fns_queries_rs(&cg_tables, &list_tables);
     fs::write(queries_dir.join("src").join("queries.rs"), &stub).unwrap();
     let mut expected = stub_query_fns();
     expected.extend(cg_tables.iter().map(|t| format!("cg_get_{t}")));
+    expected.extend(list_tables.iter().map(|t| format!("cg_list_{t}")));
     expected.sort();
     assert_eq!(
         emitted, expected,
