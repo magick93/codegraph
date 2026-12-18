@@ -7,6 +7,12 @@ monolith list 12 19
 monolith scoped-get 8 14
 monolith search 22 29
 monolith update 12 19
+monolith-fns create 14 28
+monolith-fns get 3 10
+monolith-fns list 3 10
+monolith-fns scoped-get 3 10
+monolith-fns search 3 10
+monolith-fns update 7 14
 worker create 18 15
 worker get 10 6
 worker list 11 7

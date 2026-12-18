@@ -221,3 +221,55 @@ file by file against the committed code's output.
   the search adapter is compiled only by the live gate's native build.
 - **Not done**: semantic (pgvector) search has the same N+1 shape and no
   fixture; the SeaORM monolith.
+
+## Phase 1, slice 4 — the SeaORM monolith calls the same functions (landed)
+
+- **One migration for both providers.** `statement_fns::statement_functions_for`
+  builds the functions from the queries the cornucopia generator renders
+  (`cornucopia_queries::entity_tree_and_pg_types` + `render_entity_sql`, one
+  shared helper), so a SeaORM build gets the same functions, names and
+  migration file as a cornucopia build of the same model (the timecard GET
+  is `cg_get_timecard_v5ca21732` on both). The SeaORM repository generator
+  (`ddd/repository.rs`) writes the migration. The `serves_*` predicates no
+  longer require cornucopia; they require the flag and a Postgres target
+  (`statement_fns_target`). `EntityFunctions.names` carries each function's
+  qualified name for the SeaORM caller.
+- **Lazy SeaORM unit** (`scaffold/uow.tera`, flag on): `Tx` holds the pool
+  and a `tokio::sync::OnceCell<DatabaseTransaction>`. `Tx::conn()` is async
+  and begins the transaction + the session bundle on first use;
+  `Tx::fn_conn()` returns `FnConn::Tx` once begun (so a command's re-read
+  sees its own uncommitted row) and `FnConn::Pool` otherwise; `commit`
+  commits only a begun unit. Every SeaORM `conn()` call site awaits it,
+  spelled once (`statement_fns::unit_conn`, `ConnError::{Domain, App}`;
+  the templates test `db_statement_functions` and the provider).
+- **Decode**: `ddd/cornucopia_repo_aggregate.rs` now emits for a `Plane`
+  (`Cornucopia` | `SeaOrm(&FunctionNames)`). The SeaORM plane decodes the
+  JSON into local row structs of the cornucopia rows' shape
+  (`emit_seaorm_row_structs`: numeric and codelist columns as `String`, as
+  the cornucopia queries select and the hydration parses them) and calls
+  the function with one raw statement on `FnConn::call_function`. The
+  hydration is the cornucopia emitter, unchanged
+  (`ddd/repository_emitter/aggregate.rs` wires it into the impl). The
+  cornucopia output is byte-identical.
+- **Two behaviours kept per provider.** A sorted list (`?sort=`) keeps the
+  expanded SeaORM query (the function takes no ORDER BY; the query handler
+  calls `list_aggregate` only when `sort` is `None`). The SeaORM search
+  keeps its 0-based paging (`page * page_size`, as its list), while the
+  cornucopia search keeps its 1-based paging. Recorded: the two providers'
+  search paging already disagreed before this slice.
+- **Measured** (monolith, statements / round trips): get 11 / 21 → **3 / 10**,
+  list 12 / 19 → **3 / 10**, scoped GET 8 / 14 → **3 / 10**, search 22 / 29 →
+  **3 / 10**, create 19 / 37 → 14 / 28, update 12 / 19 → 7 / 14 (the lazy
+  unit drops the unused `BEGIN` + session of a read, and a command's re-read
+  is one call). The remaining round trips are sqlx's per-statement prepare.
+- **Gate**: a fourth leg, `monolith-fns`; every recorded body must equal the
+  `monolith` leg's (GET, list incl. sparse/filters/past-the-end, scoped GET,
+  wrong-parent and cross-tenant 404s, search hit/miss/page 2, and a sorted
+  list). The dispatcher's `find_webhook_subscriptions` joins the background
+  filter (it handled an earlier write's event inside a measurement window).
+  Teeth: `fn_conn` always on the pool → the create's re-read 500s ("Created
+  entity not found"); no sorted-list fallback → the sorted body differs.
+  `repository_compile_tests :: statement_function_repository_plane_compiles`
+  compiles the SeaORM plane (all four reads + `uow.rs`) without a database.
+- **Not done**: semantic search (both providers); the cornucopia/SeaORM
+  search paging difference.

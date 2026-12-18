@@ -145,6 +145,9 @@ fn baseline_path() -> PathBuf {
 enum Leg {
     /// The SeaORM monolith (`default` profile).
     Monolith,
+    /// The same monolith with `db_statement_functions = true` (issue #1091
+    /// slice 4): reads call the same generated functions as the worker.
+    MonolithFns,
     /// A native cornucopia domain worker (`workers-cornucopia`).
     Worker,
     /// The same worker with `db_statement_functions = true` (issue #1091):
@@ -156,6 +159,7 @@ impl Leg {
     fn name(self) -> &'static str {
         match self {
             Leg::Monolith => "monolith",
+            Leg::MonolithFns => "monolith-fns",
             Leg::Worker => "worker",
             Leg::WorkerFns => "worker-fns",
         }
@@ -163,7 +167,7 @@ impl Leg {
 
     fn profile(self) -> &'static str {
         match self {
-            Leg::Monolith => "default",
+            Leg::Monolith | Leg::MonolithFns => "default",
             Leg::Worker | Leg::WorkerFns => "workers-cornucopia",
         }
     }
@@ -185,7 +189,7 @@ impl Leg {
 /// The workspace profiles with path deps and no gRPC (no protoc), the
 /// recipes `service_ops_hurl_gate` (monolith) and
 /// `cornucopia_lifecycle_compile_tests` (workers) use.
-fn write_profiles(dir: &Path, statement_fns: bool) -> PathBuf {
+fn write_profiles(dir: &Path, leg: Leg) -> PathBuf {
     let type_contracts = workspace_root().join("crates/codegraph-type-contracts");
     let mut text = fs::read_to_string(workspace_root().join("profiles.toml"))
         .expect("workspace profiles.toml");
@@ -200,7 +204,11 @@ fn write_profiles(dir: &Path, statement_fns: bool) -> PathBuf {
     );
     text = text.replace(
         "[profiles.default.features]\n",
-        "[profiles.default.features]\ndependency_strategy = \"path\"\n",
+        &format!(
+            "[profiles.default.features]\ndependency_strategy = \"path\"\n\
+             db_statement_functions = {}\n",
+            leg == Leg::MonolithFns
+        ),
     );
     text = text.replace(
         "domain_types_base = \"crates/hr-domain-types\"",
@@ -214,7 +222,8 @@ fn write_profiles(dir: &Path, statement_fns: bool) -> PathBuf {
         "[profiles.workers-cornucopia.features]\n",
         &format!(
             "[profiles.workers-cornucopia.features]\ndependency_strategy = \"path\"\n\
-             db_statement_functions = {statement_fns}\n"
+             db_statement_functions = {}\n",
+            leg == Leg::WorkerFns
         ),
     );
     text = text.replace(
@@ -237,7 +246,7 @@ async fn generate(leg: Leg) -> PathBuf {
     fs::write(&config, DOMAINS_TOML).unwrap();
     fs::create_dir_all(scratch.path().join("model")).unwrap();
     fs::write(&mox, MODEL_MOX).unwrap();
-    let profiles = write_profiles(scratch.path(), leg == Leg::WorkerFns);
+    let profiles = write_profiles(scratch.path(), leg);
     let output = leg.app_dir();
     gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
     codegraph::driver::run(codegraph::driver::RunArgs {
@@ -308,6 +317,8 @@ fn is_background(sql: &str) -> bool {
         "pgmq.delete",
         "pgmq.archive",
         "webhook_delivery",
+        // The webhook dispatcher handling an earlier write's event.
+        "find_webhook_subscriptions",
         "claim_case_",
         "case_timer",
         "event_consumption",
@@ -318,6 +329,18 @@ fn is_background(sql: &str) -> bool {
 }
 
 // ── Node-free KATs ────────────────────────────────────────────────────────
+
+#[test]
+fn background_statements_are_filtered() {
+    assert!(is_background("SELECT * FROM pgmq.read($1, $2, $3)"));
+    assert!(is_background(
+        "SELECT s.url FROM platform.find_webhook_subscriptions($1, $2, $3, $4) s"
+    ));
+    assert!(!is_background("SELECT public.verify_api_key($1) as result"));
+    assert!(!is_background(
+        "SELECT \"time\".\"cg_get_timecard_v1\"($1::text::jsonb, $2::uuid, $3::boolean)"
+    ));
+}
 
 fn frame(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
@@ -590,7 +613,7 @@ fn the_committed_baseline_parses_and_covers_both_legs() {
 
 const OPERATIONS: [&str; 6] = ["create", "get", "list", "update", "scoped-get", "search"];
 
-const LEGS: [Leg; 3] = [Leg::Monolith, Leg::Worker, Leg::WorkerFns];
+const LEGS: [Leg; 4] = [Leg::Monolith, Leg::MonolithFns, Leg::Worker, Leg::WorkerFns];
 
 /// `text` with every embedded UUID (a link `href`, an id) masked.
 fn mask_uuids(text: &str) -> String {
@@ -884,6 +907,9 @@ async fn drive(
     for (name, query) in [
         ("search miss", "q=haystack&page_size=20"),
         ("search page 2", "q=needle&page=2&page_size=2"),
+        // A sorted list: the function takes no ORDER BY, so the SeaORM
+        // monolith keeps the expanded query for it (issue #1091 slice 4).
+        ("list sorted", "page_size=20&sort=label&order=desc"),
     ] {
         let (status, body) = http("GET", &format!("{base}/timecard?{query}"), api_key, None).await;
         if status != 200 {
@@ -993,7 +1019,7 @@ fn build_worker(
 /// The API base a booted leg serves the `time` domain under.
 fn api_base(leg: Leg, port: u16) -> String {
     match leg {
-        Leg::Monolith => format!("http://127.0.0.1:{port}/api/v1/{DOMAIN}"),
+        Leg::Monolith | Leg::MonolithFns => format!("http://127.0.0.1:{port}/api/v1/{DOMAIN}"),
         Leg::Worker | Leg::WorkerFns => format!("http://127.0.0.1:{port}"),
     }
 }
@@ -1032,7 +1058,7 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
         let other_org_key = other_org_api_key(&scratch).await?;
 
         let (bin, warnings) = match leg {
-            Leg::Monolith => (
+            Leg::Monolith | Leg::MonolithFns => (
                 axum_server::build_app(
                     &output.join("Cargo.toml"),
                     &output,
@@ -1195,13 +1221,21 @@ async fn statement_counts_stay_within_the_baseline() {
         added.is_empty(),
         "the statement-function worker adds compiler warnings: {added:#?}"
     );
-    // The statement functions answer exactly what the expanded path does.
-    for (op, body) in &get_bodies[Leg::Worker.name()] {
-        assert_eq!(
-            &get_bodies[Leg::WorkerFns.name()][op],
-            body,
-            "the statement-function `{op}` differs from the expanded `{op}`"
-        );
+    // The statement functions answer exactly what the expanded path does,
+    // on both providers.
+    for (expanded, fns) in [
+        (Leg::Worker, Leg::WorkerFns),
+        (Leg::Monolith, Leg::MonolithFns),
+    ] {
+        for (op, body) in &get_bodies[expanded.name()] {
+            assert_eq!(
+                &get_bodies[fns.name()][op],
+                body,
+                "the {} `{op}` differs from the {} `{op}`",
+                fns.name(),
+                expanded.name()
+            );
+        }
     }
 
     if std::env::var_os("STATEMENT_COUNT_BLESS").is_some() {

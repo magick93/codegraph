@@ -8524,10 +8524,10 @@ tokio-postgres's named prepare. Rules for worker templates (details in
   bundle locally; the SeaORM monolith reads children per parent row):
   `docs/tdd/1091-statement-functions.tdd.md`.
 
-## One-statement reads on cornucopia (issue #1091, Phase 1 slices 1–3)
+## One-statement reads (issue #1091, Phase 1 slices 1–4)
 
 `db_statement_functions = true` (strict `[features]` bool, default off,
-byte-identical when off) turns a cornucopia GET into ONE statement:
+byte-identical when off) turns a GET into ONE statement, on both providers:
 
 - **Function** (`db/statement_fns.rs`): `cg_get_{e}_v{hash}(p_session jsonb,
   p_id uuid, p_include_deleted boolean) RETURNS jsonb`, plpgsql, SECURITY
@@ -8545,7 +8545,7 @@ byte-identical when off) turns a cornucopia GET into ONE statement:
   statement only; `Tx::fn_conn()` never begins; `Tx::session_json()` is the
   bundle's pairs (`session_pairs`, one list).
 - **One predicate**: `statement_fns::serves_get(project, loaders)` (flag,
-  cornucopia, the query handler's `find_by_id` loader).
+  Postgres target, the query handler's `find_by_id` loader).
 - **List** (slice 2): `cg_list_{e}_v{hash}(p_session, p_filters jsonb,
   p_page_size, p_offset, p_include_deleted, p_children jsonb)` returns
   `{total, rows, <batches>}` from the generated `count_{e}`/`list_{e}`
@@ -8561,10 +8561,23 @@ byte-identical when off) turns a cornucopia GET into ONE statement:
   predicates `serves_get_scoped(project, loaders)` / `serves_search(project,
   has_fts)`, gathered by `ServedReads::for_tree`. Worker scoped GET 8/5 →
   3/3, search over three hits 22/14 → 3/3. Semantic search stays N+1.
-- Gates: `statement_count_runtime_tests` `worker-fns` leg (GET 3 statements
-  / 3 flights vs 10 / 6; body equal to the expanded GET; cross-tenant 404;
-  deleted-row reads; no new warning) and `worker_wasm_compile_tests ::
-  generated_worker_with_statement_functions_checks` (native + wasm32).
+- **SeaORM monolith** (slice 4): the same functions and migration
+  (`statement_fns::statement_functions_for`, built from the same rendered
+  cornucopia queries; the SeaORM repository generator writes the file). The
+  predicates need the flag and a Postgres target, not cornucopia. The SeaORM
+  unit is lazy (`Tx::conn()` is async and begins on first use;
+  `Tx::fn_conn()` is `FnConn::Tx` once begun, else `FnConn::Pool`), and every
+  SeaORM `conn()` site awaits it (`statement_fns::unit_conn`). The impl
+  decodes into local row structs of the cornucopia rows' shape and reuses the
+  cornucopia hydration (`cornucopia_repo_aggregate::Plane::SeaOrm`). A
+  `?sort=` list keeps the expanded query; SeaORM search keeps its 0-based
+  paging (cornucopia's is 1-based — a pre-existing difference). Monolith get /
+  list / scoped GET / search → 3 statements each.
+- Gates: `statement_count_runtime_tests` `worker-fns` and `monolith-fns` legs
+  (bodies equal to the expanded leg of the same provider; cross-tenant 404;
+  deleted-row reads; no new warning), `worker_wasm_compile_tests ::
+  generated_worker_with_statement_functions_checks` (native + wasm32) and
+  `repository_compile_tests :: statement_function_repository_plane_compiles`.
   Record: `docs/tdd/1091-statement-functions.tdd.md`.
 
 ## One transaction per request (issue #1086)

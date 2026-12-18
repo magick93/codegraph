@@ -176,7 +176,7 @@ impl {{ entity_name }}CommandHandler {
     ) -> Result<Uuid, {{ domain | pascal_case }}Error> {
 {% if machine_create_guard %}{{ machine_create_guard }}
 {% endif %}{% if lifecycle_status_guard %}{{ lifecycle_status_guard }}{% endif %}
-        let tx = unit.conn();
+        let tx = unit.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %};
         let crate::uow::Session { correlation_id, organization_id, api_key_id, .. } = unit.session().clone();
         // Hooks, notifications, events and case triggers read the session's
         // ids; a configuration without them reads none.
@@ -307,7 +307,7 @@ impl {{ entity_name }}CommandHandler {
     /// Delete a {{ entity_name }} inside the request's unit of work (issue #1086).
     pub async fn delete_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, {{ source_param }}: {{ project.domain_types_crate }}::SourceContext) -> Result<(), {{ domain | pascal_case }}Error> {
 
-        let tx = unit.conn();
+        let tx = unit.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %};
         let crate::uow::Session { correlation_id, organization_id, api_key_id, .. } = unit.session().clone();
         // Hooks, notifications, events and case triggers read the session's
         // ids; a configuration without them reads none.

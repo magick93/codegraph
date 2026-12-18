@@ -50,7 +50,7 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
     /// it needs no transaction.
     async fn find_aggregate_by_id(
         &self,
-        db: &C,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
         session: &str,
         id: Uuid,
 {% if is_auditable %}
@@ -75,7 +75,7 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
     /// #1091): the function installs `session` itself.
     async fn find_aggregate_by_id_scoped(
         &self,
-        db: &C,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
         session: &str,
         id: Uuid,
         parent_id: Uuid,
@@ -142,7 +142,7 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
     /// itself.
     async fn list_aggregate(
         &self,
-        db: &C,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
         session: &str,
         page: u64,
         page_size: u64,
@@ -174,7 +174,7 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
     /// `session` itself.
     async fn search_aggregate(
         &self,
-        db: &C,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
         session: &str,
         query: &str,
         page: u64,

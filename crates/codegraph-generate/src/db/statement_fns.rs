@@ -38,6 +38,49 @@ use crate::error::{Error, Result};
 /// The file-name marker of a statement-function migration.
 const MIGRATION_MARKER: &str = "_statement_fns_";
 
+/// Whether the project calls statement functions at all: the flag is on and
+/// the database is Postgres (a plpgsql function has no sqlite counterpart).
+/// Both providers call them (issue #1091 slice 4: the SeaORM monolith calls
+/// the same functions as the cornucopia worker).
+#[must_use]
+pub fn statement_fns_target(project: &crate::ProjectConfig) -> bool {
+    project.codegen.db_statement_functions
+        && project.database.database_target == crate::db::dialect::DatabaseTarget::Postgres
+}
+
+/// Whether the SeaORM unit of work begins lazily (issue #1091 slice 4): with
+/// the flag on, a SeaORM unit sends `BEGIN` + the session only before its
+/// first ordinary statement, so `Tx::conn()` is async. Keyed on the flag
+/// alone, as `scaffold/uow.tera` is.
+#[must_use]
+pub fn lazy_seaorm_unit(project: &crate::ProjectConfig) -> bool {
+    project.codegen.db_statement_functions && !project.is_cornucopia()
+}
+
+/// Which error a lazily begun unit's `BEGIN` maps to at a call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnError {
+    /// A domain command/query method (`{Domain}Error: From<DbErr>`).
+    Domain,
+    /// A handler body (`AppError::from_db_error`).
+    App,
+}
+
+/// The expression for the unit's transaction at a call site: `{var}.conn()`,
+/// awaited (and its `BEGIN` error mapped) when the unit is lazy.
+#[must_use]
+pub fn unit_conn(project: &crate::ProjectConfig, var: &str, err: ConnError) -> String {
+    if !lazy_seaorm_unit(project) {
+        return format!("{var}.conn()");
+    }
+    match err {
+        ConnError::Domain => format!("{var}.conn().await?"),
+        ConnError::App => {
+            format!("{var}.conn().await.map_err(crate::error::AppError::from_db_error)?")
+        }
+    }
+}
+
 /// Whether the one-statement GET serves this entity: the flag is on, the
 /// plane is cornucopia, and the query handler has a `find_by_id` loader
 /// (the same `QueryLoaders` derivation every plane reads, issue #869).
@@ -46,7 +89,7 @@ pub fn serves_get(
     project: &crate::ProjectConfig,
     loaders: crate::ddd::loaders::QueryLoaders,
 ) -> bool {
-    project.codegen.db_statement_functions && project.is_cornucopia() && loaders.find_by_id
+    statement_fns_target(project) && loaders.find_by_id
 }
 
 /// Whether a migration file name is a statement-function migration: these
@@ -67,7 +110,7 @@ pub fn is_statement_fn_migration(name: &str) -> bool {
 /// plane is cornucopia, and the entity lists.
 #[must_use]
 pub fn serves_list(project: &crate::ProjectConfig, has_list: bool) -> bool {
-    project.codegen.db_statement_functions && project.is_cornucopia() && has_list
+    statement_fns_target(project) && has_list
 }
 
 /// Whether the one-statement scoped GET serves this entity: the flag is on,
@@ -78,14 +121,14 @@ pub fn serves_get_scoped(
     project: &crate::ProjectConfig,
     loaders: crate::ddd::loaders::QueryLoaders,
 ) -> bool {
-    project.codegen.db_statement_functions && project.is_cornucopia() && loaders.find_by_id_scoped
+    statement_fns_target(project) && loaders.find_by_id_scoped
 }
 
 /// Whether the one-statement search serves this entity: the flag is on, the
 /// plane is cornucopia, and the entity has full-text search.
 #[must_use]
 pub fn serves_search(project: &crate::ProjectConfig, has_fts: bool) -> bool {
-    project.codegen.db_statement_functions && project.is_cornucopia() && has_fts
+    statement_fns_target(project) && has_fts
 }
 
 /// The reads an entity's statement functions serve (one `serves_*`
@@ -221,9 +264,21 @@ pub struct EntityFunctions {
     /// The cornucopia queries calling them, appended to the entity's
     /// queries file.
     pub query_sql: String,
+    /// The qualified function names, for a caller that does not go through
+    /// cornucopia (the SeaORM repository).
+    pub names: FunctionNames,
     /// `migrations/{version}_statement_fns_{domain}_{e}.sql`.
     pub migration_path: String,
     pub migration_sql: String,
+}
+
+/// The qualified name of each served function (`None` when not served).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FunctionNames {
+    pub get: Option<String>,
+    pub get_scoped: Option<String>,
+    pub list: Option<String>,
+    pub search: Option<String>,
 }
 
 /// One rendered function: its qualified name, signature (for the grant)
@@ -248,9 +303,11 @@ pub fn entity_functions(
     }
     refuse_undecodable_columns(tree)?;
     let mut functions = Vec::new();
+    let mut names = FunctionNames::default();
     let mut query_sql = String::new();
     if served.get {
         let f = get_function(tree, queries)?;
+        names.get = Some(f.qualified_name.clone());
         let _ = write!(
             query_sql,
             "--! {query} (session, id, include_deleted) : (aggregate?)\n\
@@ -263,6 +320,7 @@ pub fn entity_functions(
     }
     if served.get_scoped {
         let f = get_scoped_function(tree, queries)?;
+        names.get_scoped = Some(f.qualified_name.clone());
         let _ = write!(
             query_sql,
             "--! {query} (session, id, parent_id, include_deleted) : (aggregate?)\n\
@@ -275,6 +333,7 @@ pub fn entity_functions(
     }
     if served.list {
         let f = list_function(tree, queries)?;
+        names.list = Some(f.qualified_name.clone());
         let _ = write!(
             query_sql,
             "--! {query} (session, filters, page_size, offset, include_deleted, children?) : (aggregate)\n\
@@ -288,6 +347,7 @@ pub fn entity_functions(
     }
     if served.search {
         let f = search_function(tree, queries)?;
+        names.search = Some(f.qualified_name.clone());
         let _ = write!(
             query_sql,
             "--! {query} (session, q, page_size, offset, include_deleted) : (aggregate)\n\
@@ -316,12 +376,51 @@ pub fn entity_functions(
     let version = format!("9{:012}", fnv1a(all.as_bytes()) % 1_000_000_000_000);
     Ok(Some(EntityFunctions {
         query_sql,
+        names,
         migration_path: format!(
             "migrations/{version}{MIGRATION_MARKER}{domain}_{}.sql",
             tree.table_name
         ),
         migration_sql,
     }))
+}
+
+/// The entity's repository tree and its statement functions, built from the
+/// queries the cornucopia generator renders (`render_entity_sql`) — the
+/// bodies the functions read (root, list, search and child batch reads) are
+/// all there, so a SeaORM build gets the same functions and migration file
+/// as a cornucopia build of the same model. `None` when nothing is served.
+pub(crate) async fn statement_functions_for(
+    db: &dyn codegraph_core::traits::GraphQuerier,
+    schema_title: &str,
+    domain: &str,
+    config: &codegraph_config::DomainConfig,
+    project: &crate::ProjectConfig,
+    parent_candidates: &[codegraph_core::types::ParentCandidate],
+) -> Result<Option<(EntityTree, EntityFunctions)>> {
+    if !statement_fns_target(project) {
+        return Ok(None);
+    }
+    let Some((tree, pg_types)) = super::cornucopia_queries::entity_tree_and_pg_types(
+        db,
+        schema_title,
+        domain,
+        config,
+        parent_candidates,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let sql = super::cornucopia_queries::render_entity_sql(
+        schema_title,
+        domain,
+        config,
+        &tree,
+        &pg_types,
+    );
+    let served = ServedReads::for_tree(project, &tree);
+    Ok(entity_functions(&tree, domain, &sql, served)?.map(|fns| (tree, fns)))
 }
 
 /// `"schema"."{base}_v{hash}"` for a function body.

@@ -322,7 +322,11 @@ fn emit_adapter(
     }
     let one_statement_get = crate::db::statement_fns::serves_get(project, loaders);
     if one_statement_get {
-        super::cornucopia_repo_aggregate::emit_adapter_find_aggregate(tree, &mut code);
+        super::cornucopia_repo_aggregate::emit_adapter_find_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
 
     // ── find_by_id_scoped ───────────────────────────────────────────────
@@ -333,7 +337,11 @@ fn emit_adapter(
     }
     let one_statement_get_scoped = crate::db::statement_fns::serves_get_scoped(project, loaders);
     if one_statement_get_scoped {
-        super::cornucopia_repo_aggregate::emit_adapter_find_aggregate_scoped(tree, &mut code);
+        super::cornucopia_repo_aggregate::emit_adapter_find_aggregate_scoped(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
 
     // ── update ──────────────────────────────────────────────────────────
@@ -353,7 +361,12 @@ fn emit_adapter(
     }
     let one_statement_list = crate::db::statement_fns::serves_list(project, tree.has_list);
     if one_statement_list {
-        super::cornucopia_repo_aggregate::emit_adapter_list_aggregate(tree, &mut code, ux_sort);
+        super::cornucopia_repo_aggregate::emit_adapter_list_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+            ux_sort,
+        );
     }
 
     // ── search (FTS) ────────────────────────────────────────────────────
@@ -362,7 +375,11 @@ fn emit_adapter(
     }
     let one_statement_search = crate::db::statement_fns::serves_search(project, tree.has_fts);
     if one_statement_search {
-        super::cornucopia_repo_aggregate::emit_adapter_search_aggregate(tree, &mut code);
+        super::cornucopia_repo_aggregate::emit_adapter_search_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
 
     // ── semantic search ─────────────────────────────────────────────────
@@ -384,16 +401,32 @@ fn emit_adapter(
 
     wln!(code, "}}");
     if one_statement_get {
-        super::cornucopia_repo_aggregate::emit_aggregate_struct(tree, &mut code);
+        super::cornucopia_repo_aggregate::emit_aggregate_struct(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
     if one_statement_list {
-        super::cornucopia_repo_aggregate::emit_list_aggregate_struct(tree, &mut code);
+        super::cornucopia_repo_aggregate::emit_list_aggregate_struct(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
     if one_statement_get_scoped {
-        super::cornucopia_repo_aggregate::emit_scoped_aggregate_struct(tree, &mut code);
+        super::cornucopia_repo_aggregate::emit_scoped_aggregate_struct(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
     if one_statement_search {
-        super::cornucopia_repo_aggregate::emit_search_aggregate_struct(tree, &mut code);
+        super::cornucopia_repo_aggregate::emit_search_aggregate_struct(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
 
     // ── `?include=` hydration helpers (issue #781 P1) ───────────────────

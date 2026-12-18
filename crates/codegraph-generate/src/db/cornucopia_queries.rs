@@ -69,38 +69,12 @@ impl EntityGenerator for CornucopiaQueryGenerator {
             return Ok(Vec::new());
         }
 
-        let parent_ref = crate::resolve_parent_fk_column_same_domain(
-            schema_title,
-            &self.parent_candidates,
-            config
-                .domains
-                .get(domain)
-                .and_then(|d| d.get_entity_config(schema_title)),
-            domain,
-            config,
-            db,
-        )
-        .await;
-
-        let tree = RepositoryImplEmitter
-            .query_entity_tree(db, schema_title, domain, config, parent_ref.as_deref())
-            .await?;
-
-        if tree.table_name.is_empty() {
+        let Some((tree, pg_types)) =
+            entity_tree_and_pg_types(db, schema_title, domain, config, &self.parent_candidates)
+                .await?
+        else {
             return Ok(Vec::new());
-        }
-
-        // Column → PostgreSQL type name, from the persistence IR (used to
-        // derive SQL casts for columns whose rust_type doesn't reveal the DB
-        // type, e.g. geometry/geography columns stored as String).
-        let entity_ir =
-            build_persistence_entity(db, schema_title, domain, config, &self.parent_candidates)
-                .await?;
-        let pg_types: std::collections::HashMap<String, String> = entity_ir
-            .columns
-            .iter()
-            .map(|c| (c.column_name.clone(), c.pg_type()))
-            .collect();
+        };
 
         let mut sql = render_entity_sql(schema_title, domain, config, &tree, &pg_types);
 
@@ -158,6 +132,49 @@ impl EntityGenerator for CornucopiaQueryGenerator {
         );
         Ok(files)
     }
+}
+
+/// The entity's repository tree (its parent reference resolved the way the
+/// query plane resolves it) and each column's PostgreSQL type from the
+/// persistence IR — the inputs of [`render_entity_sql`]. `None` for a title
+/// with no table. Shared by the cornucopia generator and the SeaORM
+/// statement functions (issue #1091), so both render the same queries.
+pub(crate) async fn entity_tree_and_pg_types(
+    db: &dyn GraphQuerier,
+    schema_title: &str,
+    domain: &str,
+    config: &DomainConfig,
+    parent_candidates: &[codegraph_core::types::ParentCandidate],
+) -> Result<Option<(EntityTree, std::collections::HashMap<String, String>)>> {
+    let parent_ref = crate::resolve_parent_fk_column_same_domain(
+        schema_title,
+        parent_candidates,
+        config
+            .domains
+            .get(domain)
+            .and_then(|d| d.get_entity_config(schema_title)),
+        domain,
+        config,
+        db,
+    )
+    .await;
+    let tree = RepositoryImplEmitter
+        .query_entity_tree(db, schema_title, domain, config, parent_ref.as_deref())
+        .await?;
+    if tree.table_name.is_empty() {
+        return Ok(None);
+    }
+    // Column → PostgreSQL type name, from the persistence IR (used to
+    // derive SQL casts for columns whose rust_type doesn't reveal the DB
+    // type, e.g. geometry/geography columns stored as String).
+    let entity_ir =
+        build_persistence_entity(db, schema_title, domain, config, parent_candidates).await?;
+    let pg_types = entity_ir
+        .columns
+        .iter()
+        .map(|c| (c.column_name.clone(), c.pg_type()))
+        .collect();
+    Ok(Some((tree, pg_types)))
 }
 
 /// The Postgres cast target for a column — explicit range casts win; otherwise
@@ -233,7 +250,7 @@ pub(super) fn snake_name(tree: &EntityTree) -> String {
 }
 
 /// Render the full SQL file for one entity.
-fn render_entity_sql(
+pub(super) fn render_entity_sql(
     schema_title: &str,
     domain: &str,
     config: &DomainConfig,

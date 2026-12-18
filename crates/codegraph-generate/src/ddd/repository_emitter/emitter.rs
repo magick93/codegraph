@@ -428,6 +428,37 @@ impl RepositoryImplEmitter {
         project: &ProjectConfig,
         type_registry: &TypeRegistryHandle,
     ) -> Result<String> {
+        self.emit_with_functions(
+            db,
+            schema_title,
+            domain,
+            config,
+            parent_ref,
+            include_paths,
+            project,
+            type_registry,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::emit_with_registry`] plus the one-statement reads over the
+    /// entity's statement functions (issue #1091 slice 4): `functions`
+    /// names the generated functions the repository generator also writes
+    /// the migration for.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn emit_with_functions(
+        &self,
+        db: &dyn GraphQuerier,
+        schema_title: &str,
+        domain: &str,
+        config: &DomainConfig,
+        parent_ref: Option<&str>,
+        include_paths: &[ResolvedIncludePath],
+        project: &ProjectConfig,
+        type_registry: &TypeRegistryHandle,
+        functions: Option<&crate::db::statement_fns::FunctionNames>,
+    ) -> Result<String> {
         let tree = self
             .query_entity_tree(db, schema_title, domain, config, parent_ref)
             .await?;
@@ -521,6 +552,11 @@ impl RepositoryImplEmitter {
         // Restore/purge (issue #1049 slice B) — nothing renders unless a
         // scoped capability names the soft-deleting class.
         self.emit_lifecycle_ops_fns(&tree, &mut code);
+        // One-statement reads (issue #1091 slice 4) — nothing renders unless
+        // the repository generator passes the entity's functions.
+        if let Some(names) = functions {
+            super::aggregate::emit_methods(&tree, names, has_sort_plan, &mut code);
+        }
         self.emit_footer(&mut code);
 
         if !include_paths.is_empty() {
@@ -535,6 +571,10 @@ impl RepositoryImplEmitter {
                 segments: &segments,
             };
             self.emit_include_block(&ctx, &mut code).await?;
+        }
+
+        if let Some(names) = functions {
+            super::aggregate::emit_structs(&tree, names, &mut code);
         }
 
         let body = code.into_string();

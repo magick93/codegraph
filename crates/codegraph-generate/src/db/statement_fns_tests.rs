@@ -57,3 +57,40 @@ fn statement_fn_migrations_are_recognised_by_version_and_marker() {
     ));
     assert!(!is_statement_fn_migration("statement_fns_time.sql"));
 }
+
+fn project(provider: crate::profile::PersistenceProvider, flag: bool) -> crate::ProjectConfig {
+    let mut project = crate::ProjectConfig::default();
+    project.database.persistence_provider = provider;
+    project.codegen.db_statement_functions = flag;
+    project
+}
+
+#[test]
+fn both_providers_call_statement_functions_on_postgres_only() {
+    use crate::profile::PersistenceProvider::{Cornucopia, SeaOrm};
+    assert!(statement_fns_target(&project(SeaOrm, true)));
+    assert!(statement_fns_target(&project(Cornucopia, true)));
+    assert!(!statement_fns_target(&project(SeaOrm, false)));
+    let mut sqlite = project(SeaOrm, true);
+    sqlite.database.database_target = crate::db::dialect::DatabaseTarget::Sqlite;
+    assert!(!statement_fns_target(&sqlite));
+}
+
+#[test]
+fn only_a_flagged_seaorm_unit_is_lazy_and_awaited() {
+    use crate::profile::PersistenceProvider::{Cornucopia, SeaOrm};
+    let lazy = project(SeaOrm, true);
+    assert!(lazy_seaorm_unit(&lazy));
+    assert_eq!(
+        unit_conn(&lazy, "tx", ConnError::Domain),
+        "tx.conn().await?"
+    );
+    assert_eq!(
+        unit_conn(&lazy, "unit", ConnError::App),
+        "unit.conn().await.map_err(crate::error::AppError::from_db_error)?"
+    );
+    for eager in [project(SeaOrm, false), project(Cornucopia, true)] {
+        assert!(!lazy_seaorm_unit(&eager));
+        assert_eq!(unit_conn(&eager, "unit", ConnError::App), "unit.conn()");
+    }
+}

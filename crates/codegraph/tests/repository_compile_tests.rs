@@ -279,6 +279,28 @@ async fn generate_tree_with_ranges(
     ddd_fixture: Option<&str>,
     classifier_toml: Option<&str>,
 ) -> (PathBuf, PathBuf) {
+    generate_tree_full(
+        label,
+        config_toml,
+        ingest_schemas,
+        mox,
+        ddd_fixture,
+        classifier_toml,
+        false,
+    )
+    .await
+}
+
+/// [`generate_tree_with_ranges`] with `db_statement_functions` (issue #1091).
+async fn generate_tree_full(
+    label: &str,
+    config_toml: Option<&str>,
+    ingest_schemas: bool,
+    mox: Option<&[std::path::PathBuf]>,
+    ddd_fixture: Option<&str>,
+    classifier_toml: Option<&str>,
+    statement_fns: bool,
+) -> (PathBuf, PathBuf) {
     let root = tree_root(label);
     let _ = fs::remove_dir_all(&root);
     let app_dir = root.join("app");
@@ -394,6 +416,7 @@ async fn generate_tree_with_ranges(
         },
         codegen: codegraph::generate::CodegenConfig {
             types_import_prefix: "codegraph_type_contracts".into(),
+            db_statement_functions: statement_fns,
             ..Default::default()
         },
         ..Default::default()
@@ -1393,3 +1416,110 @@ async fn ddd_lifecycle_repository_plane_compiles() {
     assemble_workspace(&app_dir, &domain_types_dir, &ws);
     cargo_check(&ws);
 }
+
+/// The SeaORM one-statement reads (issue #1091 slice 4): with
+/// `db_statement_functions` the SeaORM repository calls the generated
+/// statement functions through `crate::uow::FnConn` and decodes their JSON
+/// with the cornucopia hydration. The model carries a nested child level, a
+/// junction, a full-text search entity and a child-role entity, so every
+/// one-statement read (GET, scoped GET, list, search) is emitted; the plane
+/// compiles with the lazy unit of work beside it.
+#[tokio::test]
+async fn statement_function_repository_plane_compiles() {
+    // The model lives outside the tree root, which generation clears.
+    let model_dir = tree_root("statement_fns_model");
+    fs::create_dir_all(&model_dir).unwrap();
+    let mox = model_dir.join("time.mox");
+    write_file(&mox, STATEMENT_FNS_MOX);
+    let (app_dir, domain_types_dir) = generate_tree_full(
+        "statement_fns",
+        Some(STATEMENT_FNS_DOMAINS_TOML),
+        false,
+        Some(&[mox]),
+        None,
+        None,
+        true,
+    )
+    .await;
+    let timecard =
+        fs::read_to_string(app_dir.join("src/domain/time/timecard/repository_impl.rs")).unwrap();
+    for method in [
+        "find_aggregate_by_id(",
+        "list_aggregate(",
+        "search_aggregate(",
+    ] {
+        assert!(
+            timecard.contains(method),
+            "the timecard impl must carry `{method}`"
+        );
+    }
+    let note = fs::read_to_string(app_dir.join("src/domain/time/timecard_note/repository_impl.rs"))
+        .unwrap();
+    assert!(note.contains("find_aggregate_by_id_scoped("));
+    let ws = tree_root("statement_fns").join("ws");
+    assemble_workspace(&app_dir, &domain_types_dir, &ws);
+    copy_file(&app_dir.join("src/uow.rs"), &ws.join("app/src/uow.rs"));
+    let lib = fs::read_to_string(ws.join("app/src/lib.rs")).unwrap();
+    write_file(&ws.join("app/src/lib.rs"), &format!("pub mod uow;\n{lib}"));
+    let manifest = fs::read_to_string(ws.join("app/Cargo.toml")).unwrap();
+    write_file(
+        &ws.join("app/Cargo.toml"),
+        &format!("{manifest}tokio = {{ version = \"1\", features = [\"sync\"] }}\n"),
+    );
+    cargo_check(&ws);
+}
+
+/// The statement-count gate's model (`statement_count_runtime_tests`).
+const STATEMENT_FNS_MOX: &str = r#"
+package time
+
+class ProjectType {
+    String name
+}
+
+class TimecardType {
+    String label
+    refers ProjectType[0..*] projects
+    contains TimecardItemType[0..*] items
+}
+
+class TimecardItemType {
+    String note
+    contains TimecardAllowanceType[0..*] allowances
+}
+
+class TimecardAllowanceType {
+    String code
+}
+
+class TimecardNoteType {
+    refers TimecardType timecard
+    String body
+}
+"#;
+
+const STATEMENT_FNS_DOMAINS_TOML: &str = r#"
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.time]
+label = "Time"
+schema_dir = "time"
+postgres_schema = "time"
+
+[domains.time.entity_config.TimecardType]
+role = "root"
+filter_fields = ["label"]
+
+[domains.time.entity_config.TimecardType.search]
+fts_columns = ["label"]
+
+[domains.time.entity_config.TimecardNoteType]
+role = "child"
+parent = "TimecardType"
+parent_ref = "timecard_id"
+path_segment = "notes"
+
+[domains.time.entity_config.ProjectType]
+role = "root"
+"#;

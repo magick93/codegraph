@@ -335,9 +335,30 @@ impl EntityGenerator for RepositoryTraitGenerator {
         // `cornucopia_repository_impl.rs` from the cornucopia_repo generator
         // instead.
         if !project.is_cornucopia() {
+            // Statement functions (issue #1091 slice 4): the SeaORM monolith
+            // calls the same generated functions as the cornucopia worker,
+            // built from the same rendered queries, so this generator writes
+            // their migration (cornucopia builds get it from the cornucopia
+            // query generator).
+            let functions = crate::db::statement_fns::statement_functions_for(
+                db,
+                schema_title,
+                &domain,
+                config,
+                project,
+                &self.parent_candidates,
+            )
+            .await?
+            .map(|(_, fns)| fns);
+            if let Some(fns) = &functions {
+                files.push(GeneratedFile {
+                    path: self.output_dir.join(&fns.migration_path),
+                    content: fns.migration_sql.clone(),
+                });
+            }
             let emitter = RepositoryImplEmitter;
             let impl_content = emitter
-                .emit_with_registry(
+                .emit_with_functions(
                     db,
                     schema_title,
                     &domain,
@@ -346,6 +367,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
                     &include_paths,
                     project,
                     &self.type_registry,
+                    functions.as_ref().map(|fns| &fns.names),
                 )
                 .await?;
             files.push(GeneratedFile {

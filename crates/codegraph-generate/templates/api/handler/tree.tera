@@ -43,7 +43,7 @@ pub async fn tree(
     // The recursive CTE runs on the request's unit of work (issue #1086),
     // which carries the RLS session.
     let repo = crate::domain::{{ domain }}::{{ module_name }}::repository_impl::{{ entity_name }}RepositoryImpl;
-    let rows = repo.find_tree(unit.conn(), id, params.depth).await
+    let rows = repo.find_tree(unit.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await.map_err(crate::error::AppError::from_db_error)?{% endif %}, id, params.depth).await
         .map_err(|e| {
             // SQLSTATE-based (issue #828): a scope/RLS denial is a 403 on
             // both providers, never an opaque 500.

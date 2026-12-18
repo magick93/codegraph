@@ -1,17 +1,23 @@
-//! The cornucopia adapter's one-statement GET (issue #1091).
+//! The one-statement reads (issue #1091): `find_aggregate_by_id`,
+//! `find_aggregate_by_id_scoped`, `list_aggregate` and `search_aggregate`.
 //!
-//! `find_aggregate_by_id` calls the generated statement function
-//! (`crate::db::statement_fns`) through the unit's function connection: one
-//! statement that installs the session and returns the row with every child
-//! level as JSON. The JSON decodes into cornucopia's own row structs (they
-//! derive `Deserialize`), and the response is hydrated by the same emitter
-//! as `find_by_id`, reading each child level from the decoded rows instead
-//! of a batched query.
+//! Each calls one generated statement function (`crate::db::statement_fns`)
+//! through the unit's function connection: one statement that installs the
+//! session and returns the rows with every child level as JSON. The JSON
+//! carries the row shapes of the entity's cornucopia queries, and the
+//! response is hydrated by the same emitter as the expanded cornucopia path,
+//! reading each child level from the decoded rows instead of a batched query.
+//!
+//! Both providers call the same functions ([`Plane`]): the cornucopia
+//! adapter decodes into cornucopia's own row structs and calls the function
+//! through its generated query; the SeaORM repository (slice 4) decodes into
+//! local row structs of the same shape ([`emit_seaorm_row_structs`]) and
+//! calls the function with a raw statement on `crate::uow::FnConn`.
 
 use crate::code_writer::{CodeWriter, wln};
 use crate::db::statement_fns::{
-    aggregate_reads, get_query_name, get_scoped_query_name, list_query_name, row_struct,
-    search_query_name,
+    FunctionNames, aggregate_reads, get_query_name, get_scoped_query_name, list_query_name,
+    row_struct, search_query_name,
 };
 
 use super::cornucopia_repo::qmod;
@@ -19,12 +25,168 @@ use super::cornucopia_repo_hydrate::{
     emit_response_expr_from_aggregate, emit_response_expr_prefetched,
     emit_rows_prefetch_from_aggregate,
 };
-use super::repository_emitter::EntityTree;
+use super::repository_emitter::{ChildColumn, EntityTree};
+
+/// Which provider the one-statement reads are emitted for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Plane<'a> {
+    /// The cornucopia adapter: cornucopia's row structs and queries.
+    Cornucopia,
+    /// The SeaORM repository: local row structs and a raw function call.
+    SeaOrm(&'a FunctionNames),
+}
+
+/// The four reads, by their function.
+#[derive(Debug, Clone, Copy)]
+enum Read {
+    Get,
+    GetScoped,
+    List,
+    Search,
+}
+
+/// One argument of a function call: its cornucopia `bind` argument, its
+/// SeaORM value and its SQL cast.
+struct Arg<'a> {
+    cornucopia: String,
+    seaorm: String,
+    cast: &'a str,
+}
+
+fn arg<'a>(cornucopia: impl Into<String>, seaorm: impl Into<String>, cast: &'a str) -> Arg<'a> {
+    Arg {
+        cornucopia: cornucopia.into(),
+        seaorm: seaorm.into(),
+        cast,
+    }
+}
+
+impl Plane<'_> {
+    /// The decoded row type of `query`'s rows.
+    fn row_type(self, tree: &EntityTree, query: &str) -> String {
+        match self {
+            Self::Cornucopia => format!("{}::{}", qmod(tree), row_struct(query)),
+            Self::SeaOrm(_) => {
+                if is_root_query(tree, query) {
+                    root_row_struct(tree)
+                } else {
+                    row_struct(query)
+                }
+            }
+        }
+    }
+
+    /// The connection parameter's type.
+    fn conn_type(self) -> &'static str {
+        match self {
+            Self::Cornucopia => "&C",
+            Self::SeaOrm(_) => "crate::uow::FnConn<'_>",
+        }
+    }
+
+    /// Bind the function's JSON result to `value`: `Option` reads return
+    /// `Ok(None)` when the function returns `NULL`.
+    fn emit_call(self, tree: &EntityTree, code: &mut CodeWriter, read: Read, args: &[Arg<'_>]) {
+        let optional = matches!(read, Read::Get | Read::GetScoped);
+        match self {
+            Self::Cornucopia => {
+                let query = match read {
+                    Read::Get => get_query_name(tree),
+                    Read::GetScoped => get_scoped_query_name(tree),
+                    Read::List => list_query_name(tree),
+                    Read::Search => search_query_name(tree),
+                };
+                let binds: Vec<String> =
+                    args.iter().map(|a| format!("&{}", a.cornucopia)).collect();
+                let call = format!(
+                    "{}::{query}().bind(db, {}).one().await.map_err(db_err)?",
+                    qmod(tree),
+                    binds.join(", ")
+                );
+                if optional {
+                    wln!(code, "        let Some(value) = {call} else {{");
+                    wln!(code, "            return Ok(None);");
+                    wln!(code, "        }};");
+                } else {
+                    wln!(code, "        let value = {call};");
+                }
+            }
+            Self::SeaOrm(names) => {
+                let name = match read {
+                    Read::Get => &names.get,
+                    Read::GetScoped => &names.get_scoped,
+                    Read::List => &names.list,
+                    Read::Search => &names.search,
+                };
+                let name = name.as_deref().unwrap_or_default();
+                let params: Vec<String> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| format!("${}::{}", i + 1, a.cast))
+                    .collect();
+                let sql = format!("SELECT {name}({}) AS \"aggregate\"", params.join(", "));
+                let values: Vec<String> = args
+                    .iter()
+                    .map(|a| format!("{}.into()", a.seaorm))
+                    .collect();
+                wln!(
+                    code,
+                    "        let row = db.call_function(Statement::from_sql_and_values("
+                );
+                wln!(code, "            DatabaseBackend::Postgres,");
+                wln!(code, "            {sql:?},");
+                wln!(code, "            vec![{}],", values.join(", "));
+                wln!(code, "        )).await?;");
+                if optional {
+                    wln!(
+                        code,
+                        "        let Some(value) = row.map(|r| r.try_get::<Option<serde_json::Value>>(\"\", \"aggregate\")).transpose()?.flatten() else {{"
+                    );
+                    wln!(code, "            return Ok(None);");
+                    wln!(code, "        }};");
+                } else {
+                    wln!(
+                        code,
+                        "        let value: serde_json::Value = row.ok_or(\"the statement function returned no row\")?.try_get(\"\", \"aggregate\")?;"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The session argument every function takes first.
+fn session_arg<'a>() -> Arg<'a> {
+    arg("session", "session.to_string()", "text::jsonb")
+}
+
+/// The `include_deleted` argument (`false` for a non-auditable entity).
+fn include_deleted_arg<'a>(tree: &EntityTree) -> Arg<'a> {
+    let value = if tree.is_auditable {
+        "include_deleted"
+    } else {
+        "false"
+    };
+    arg(value, value, "boolean")
+}
+
+/// Whether `query` returns root rows (`get_{e}`, `get_{e}_scoped`,
+/// `list_{e}`): the SeaORM plane decodes all of them into one struct.
+fn is_root_query(tree: &EntityTree, query: &str) -> bool {
+    let snake = &tree.table_name;
+    query == format!("get_{snake}")
+        || query == format!("get_{snake}_scoped")
+        || query == format!("list_{snake}")
+}
+
+/// The SeaORM plane's root row struct.
+fn root_row_struct(tree: &EntityTree) -> String {
+    format!("{}AggregateRow", tree.entity_name)
+}
 
 /// The decoded statement function: the root row (`get_{e}`'s row struct)
 /// and one field per batched read, named after its query.
-pub(super) fn emit_aggregate_struct(tree: &EntityTree, code: &mut CodeWriter) {
-    let qmod = qmod(tree);
+pub(crate) fn emit_aggregate_struct(plane: Plane<'_>, tree: &EntityTree, code: &mut CodeWriter) {
     let entity = &tree.entity_name;
     wln!(code);
     wln!(
@@ -36,50 +198,65 @@ pub(super) fn emit_aggregate_struct(tree: &EntityTree, code: &mut CodeWriter) {
     wln!(code, "struct {entity}Aggregate {{");
     wln!(
         code,
-        "    root: {qmod}::{},",
-        row_struct(&format!("get_{}", tree.table_name))
+        "    root: {},",
+        plane.row_type(tree, &format!("get_{}", tree.table_name))
     );
     for read in aggregate_reads(tree) {
         wln!(
             code,
-            "    {}: Vec<{qmod}::{}>,",
+            "    {}: Vec<{}>,",
             read.query,
-            row_struct(&read.query)
+            plane.row_type(tree, &read.query)
         );
     }
     wln!(code, "}}");
 }
 
 /// `find_aggregate_by_id(db, session, id[, include_deleted])`.
-pub(super) fn emit_adapter_find_aggregate(tree: &EntityTree, code: &mut CodeWriter) {
+pub(crate) fn emit_adapter_find_aggregate(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+) {
     let entity = &tree.entity_name;
-    let qmod = qmod(tree);
     wln!(code);
     wln!(
         code,
         "    async fn find_aggregate_by_id(\n\
          \x20       &self,\n\
-         \x20       db: &C,\n\
+         \x20       db: {},\n\
          \x20       session: &str,\n\
-         \x20       id: Uuid,"
+         \x20       id: Uuid,",
+        plane.conn_type()
     );
-    let include_deleted = if tree.is_auditable {
+    if tree.is_auditable {
         wln!(code, "        include_deleted: bool,");
-        "include_deleted"
-    } else {
-        "false"
-    };
+    }
     wln!(
         code,
         "    ) -> Result<Option<{entity}Response>, Box<dyn std::error::Error + Send + Sync>> {{"
     );
-    wln!(
+    plane.emit_call(
+        tree,
         code,
-        "        let Some(value) = {qmod}::{}().bind(db, &session, &id, &{include_deleted}).one().await.map_err(db_err)? else {{",
-        get_query_name(tree)
+        Read::Get,
+        &[
+            session_arg(),
+            arg("id", "id", "uuid"),
+            include_deleted_arg(tree),
+        ],
     );
-    wln!(code, "            return Ok(None);");
-    wln!(code, "        }};");
+    emit_decode(code, tree, "Aggregate");
+    wln!(code, "        let row = aggregate.root;");
+    emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Ok(Some(");
+    wln!(code, "        ))");
+    wln!(code, "    }}");
+}
+
+/// `let [mut ]aggregate: {entity}{suffix} = serde_json::from_value(value)?;`
+/// (`mut` when batched reads are taken out of it).
+fn emit_decode(code: &mut CodeWriter, tree: &EntityTree, suffix: &str) {
+    let entity = &tree.entity_name;
     let mutability = if aggregate_reads(tree).is_empty() {
         ""
     } else {
@@ -87,19 +264,18 @@ pub(super) fn emit_adapter_find_aggregate(tree: &EntityTree, code: &mut CodeWrit
     };
     wln!(
         code,
-        "        let {mutability}aggregate: {entity}Aggregate = serde_json::from_value(value)\n\
+        "        let {mutability}aggregate: {entity}{suffix} = serde_json::from_value(value)\n\
          \x20           .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;"
     );
-    wln!(code, "        let row = aggregate.root;");
-    emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Ok(Some(");
-    wln!(code, "        ))");
-    wln!(code, "    }}");
 }
 
 /// The decoded list function: the filtered total, the page rows
 /// (`list_{e}`'s row struct) and one field per batched read.
-pub(super) fn emit_list_aggregate_struct(tree: &EntityTree, code: &mut CodeWriter) {
-    let qmod = qmod(tree);
+pub(crate) fn emit_list_aggregate_struct(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+) {
     let entity = &tree.entity_name;
     wln!(code);
     wln!(
@@ -112,15 +288,15 @@ pub(super) fn emit_list_aggregate_struct(tree: &EntityTree, code: &mut CodeWrite
     wln!(code, "    total: i64,");
     wln!(
         code,
-        "    rows: Vec<{qmod}::{}>,",
-        row_struct(&format!("list_{}", tree.table_name))
+        "    rows: Vec<{}>,",
+        plane.row_type(tree, &format!("list_{}", tree.table_name))
     );
     for read in aggregate_reads(tree) {
         wln!(
             code,
-            "    {}: Vec<{qmod}::{}>,",
+            "    {}: Vec<{}>,",
             read.query,
-            row_struct(&read.query)
+            plane.row_type(tree, &read.query)
         );
     }
     wln!(code, "}}");
@@ -131,26 +307,28 @@ pub(super) fn emit_list_aggregate_struct(tree: &EntityTree, code: &mut CodeWrite
 /// one JSON object keyed by the list query's filter parameters
 /// (`cornucopia_list_filters::list_filter_params`, the one derivation), the
 /// sparse fieldset as a JSON array (`None` = every child).
-pub(super) fn emit_adapter_list_aggregate(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
+pub(crate) fn emit_adapter_list_aggregate(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+    ux_sort: bool,
+) {
     let entity = &tree.entity_name;
-    let qmod = qmod(tree);
     wln!(code);
     wln!(
         code,
         "    async fn list_aggregate(\n\
          \x20       &self,\n\
-         \x20       db: &C,\n\
+         \x20       db: {},\n\
          \x20       session: &str,\n\
          \x20       page: u64,\n\
          \x20       page_size: u64,\n\
-         \x20       filters: &std::collections::HashMap<String, String>,"
+         \x20       filters: &std::collections::HashMap<String, String>,",
+        plane.conn_type()
     );
-    let include_deleted = if tree.is_auditable {
+    if tree.is_auditable {
         wln!(code, "        include_deleted: bool,");
-        "include_deleted"
-    } else {
-        "false"
-    };
+    }
     if ux_sort {
         wln!(code, "        sort: Option<(String, bool)>,");
     }
@@ -163,7 +341,9 @@ pub(super) fn emit_adapter_list_aggregate(tree: &EntityTree, code: &mut CodeWrit
         "    ) -> Result<(Vec<{entity}Response>, u64), Box<dyn std::error::Error + Send + Sync>> {{"
     );
     if ux_sort {
-        // As `list`: the cornucopia list SQL takes no dynamic ORDER BY.
+        // As the cornucopia `list`: the function takes no dynamic ORDER BY
+        // (the SeaORM query handler calls the expanded `list` for a sorted
+        // request).
         wln!(code, "        let _ = sort;");
     }
     wln!(
@@ -199,14 +379,28 @@ pub(super) fn emit_adapter_list_aggregate(tree: &EntityTree, code: &mut CodeWrit
          \x20           serde_json::Value::Array(c.iter().cloned().map(serde_json::Value::String).collect()).to_string()\n\
          \x20       }});"
     );
-    wln!(
+    plane.emit_call(
+        tree,
         code,
-        "        let value = {qmod}::{}().bind(db, &session, &filters_json, &page_size_i, &offset, &{include_deleted}, &children_json).one().await.map_err(db_err)?;",
-        list_query_name(tree)
+        Read::List,
+        &[
+            session_arg(),
+            arg("filters_json", "filters_json", "text::jsonb"),
+            arg("page_size_i", "page_size_i", "bigint"),
+            arg("offset", "offset", "bigint"),
+            include_deleted_arg(tree),
+            arg("children_json", "children_json", "text::jsonb"),
+        ],
     );
+    emit_page_hydration(code, tree, "ListAggregate");
+}
+
+/// Decode a paged result (`{total, rows, <batches>}`) and hydrate its rows.
+fn emit_page_hydration(code: &mut CodeWriter, tree: &EntityTree, suffix: &str) {
+    let entity = &tree.entity_name;
     wln!(
         code,
-        "        let mut aggregate: {entity}ListAggregate = serde_json::from_value(value)\n\
+        "        let mut aggregate: {entity}{suffix} = serde_json::from_value(value)\n\
          \x20           .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;"
     );
     wln!(code, "        let total = aggregate.total as u64;");
@@ -230,8 +424,14 @@ pub(super) fn emit_adapter_list_aggregate(tree: &EntityTree, code: &mut CodeWrit
 
 /// One decoded aggregate struct: `{entity}{suffix}` with `head` fields
 /// first, then one field per batched read, named after its query.
-fn emit_struct(tree: &EntityTree, code: &mut CodeWriter, suffix: &str, doc: &str, head: &[String]) {
-    let qmod = qmod(tree);
+fn emit_struct(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+    suffix: &str,
+    doc: &str,
+    head: &[String],
+) {
     let entity = &tree.entity_name;
     wln!(code);
     wln!(code, "/// {doc}");
@@ -243,9 +443,9 @@ fn emit_struct(tree: &EntityTree, code: &mut CodeWriter, suffix: &str, doc: &str
     for read in aggregate_reads(tree) {
         wln!(
             code,
-            "    {}: Vec<{qmod}::{}>,",
+            "    {}: Vec<{}>,",
             read.query,
-            row_struct(&read.query)
+            plane.row_type(tree, &read.query)
         );
     }
     wln!(code, "}}");
@@ -253,9 +453,13 @@ fn emit_struct(tree: &EntityTree, code: &mut CodeWriter, suffix: &str, doc: &str
 
 /// The decoded scoped GET function: the root row (`get_{e}_scoped`'s row
 /// struct) and one field per batched read.
-pub(super) fn emit_scoped_aggregate_struct(tree: &EntityTree, code: &mut CodeWriter) {
-    let qmod = qmod(tree);
+pub(crate) fn emit_scoped_aggregate_struct(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+) {
     emit_struct(
+        plane,
         tree,
         code,
         "ScopedAggregate",
@@ -264,17 +468,21 @@ pub(super) fn emit_scoped_aggregate_struct(tree: &EntityTree, code: &mut CodeWri
             get_scoped_query_name(tree)
         ),
         &[format!(
-            "root: {qmod}::{}",
-            row_struct(&format!("get_{}_scoped", tree.table_name))
+            "root: {}",
+            plane.row_type(tree, &format!("get_{}_scoped", tree.table_name))
         )],
     );
 }
 
 /// The decoded search function: the match total, the hits (`get_{e}`'s row
 /// struct, rank order) and one field per batched read.
-pub(super) fn emit_search_aggregate_struct(tree: &EntityTree, code: &mut CodeWriter) {
-    let qmod = qmod(tree);
+pub(crate) fn emit_search_aggregate_struct(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+) {
     emit_struct(
+        plane,
         tree,
         code,
         "SearchAggregate",
@@ -285,54 +493,50 @@ pub(super) fn emit_search_aggregate_struct(tree: &EntityTree, code: &mut CodeWri
         &[
             "total: i64".to_string(),
             format!(
-                "rows: Vec<{qmod}::{}>",
-                row_struct(&format!("get_{}", tree.table_name))
+                "rows: Vec<{}>",
+                plane.row_type(tree, &format!("get_{}", tree.table_name))
             ),
         ],
     );
 }
 
 /// `find_aggregate_by_id_scoped(db, session, id, parent_id[, include_deleted])`.
-pub(super) fn emit_adapter_find_aggregate_scoped(tree: &EntityTree, code: &mut CodeWriter) {
+pub(crate) fn emit_adapter_find_aggregate_scoped(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+) {
     let entity = &tree.entity_name;
-    let qmod = qmod(tree);
     wln!(code);
     wln!(
         code,
         "    async fn find_aggregate_by_id_scoped(\n\
          \x20       &self,\n\
-         \x20       db: &C,\n\
+         \x20       db: {},\n\
          \x20       session: &str,\n\
          \x20       id: Uuid,\n\
-         \x20       parent_id: Uuid,"
+         \x20       parent_id: Uuid,",
+        plane.conn_type()
     );
-    let include_deleted = if tree.is_auditable {
+    if tree.is_auditable {
         wln!(code, "        include_deleted: bool,");
-        "include_deleted"
-    } else {
-        "false"
-    };
+    }
     wln!(
         code,
         "    ) -> Result<Option<{entity}Response>, Box<dyn std::error::Error + Send + Sync>> {{"
     );
-    wln!(
+    plane.emit_call(
+        tree,
         code,
-        "        let Some(value) = {qmod}::{}().bind(db, &session, &id, &parent_id, &{include_deleted}).one().await.map_err(db_err)? else {{",
-        get_scoped_query_name(tree)
+        Read::GetScoped,
+        &[
+            session_arg(),
+            arg("id", "id", "uuid"),
+            arg("parent_id", "parent_id", "uuid"),
+            include_deleted_arg(tree),
+        ],
     );
-    wln!(code, "            return Ok(None);");
-    wln!(code, "        }};");
-    let mutability = if aggregate_reads(tree).is_empty() {
-        ""
-    } else {
-        "mut "
-    };
-    wln!(
-        code,
-        "        let {mutability}aggregate: {entity}ScopedAggregate = serde_json::from_value(value)\n\
-         \x20           .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;"
-    );
+    emit_decode(code, tree, "ScopedAggregate");
     wln!(code, "        let row = aggregate.root;");
     emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Ok(Some(");
     wln!(code, "        ))");
@@ -341,61 +545,149 @@ pub(super) fn emit_adapter_find_aggregate_scoped(tree: &EntityTree, code: &mut C
 
 /// `search_aggregate(db, session, query, page, page_size[, include_deleted])`:
 /// `search_ids` plus the per-hit hydration as one function call. The page
-/// arithmetic is `search_ids`'s own (1-based).
-pub(super) fn emit_adapter_search_aggregate(tree: &EntityTree, code: &mut CodeWriter) {
+/// arithmetic is each provider's own `search_ids`'s.
+pub(crate) fn emit_adapter_search_aggregate(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+) {
     let entity = &tree.entity_name;
-    let qmod = qmod(tree);
     wln!(code);
     wln!(
         code,
         "    async fn search_aggregate(\n\
          \x20       &self,\n\
-         \x20       db: &C,\n\
+         \x20       db: {},\n\
          \x20       session: &str,\n\
          \x20       query: &str,\n\
          \x20       page: u64,\n\
-         \x20       page_size: u64,"
+         \x20       page_size: u64,",
+        plane.conn_type()
     );
-    let include_deleted = if tree.is_auditable {
+    if tree.is_auditable {
         wln!(code, "        include_deleted: bool,");
-        "include_deleted"
-    } else {
-        "false"
-    };
+    }
     wln!(
         code,
         "    ) -> Result<(Vec<{entity}Response>, u64), Box<dyn std::error::Error + Send + Sync>> {{"
     );
-    wln!(
-        code,
-        "        let offset = ((page.saturating_sub(1)).saturating_mul(page_size)) as i64;"
-    );
+    // Each provider keeps its expanded search's paging: the cornucopia
+    // `search_ids` is 1-based, the SeaORM `search_ids` 0-based (as the list).
+    let offset = match plane {
+        Plane::Cornucopia => "((page.saturating_sub(1)).saturating_mul(page_size)) as i64",
+        Plane::SeaOrm(_) => "page.saturating_mul(page_size) as i64",
+    };
+    wln!(code, "        let offset = {offset};");
     wln!(code, "        let page_size_i = page_size as i64;");
+    plane.emit_call(
+        tree,
+        code,
+        Read::Search,
+        &[
+            session_arg(),
+            arg("query.to_string()", "query.to_string()", "text"),
+            arg("page_size_i", "page_size_i", "bigint"),
+            arg("offset", "offset", "bigint"),
+            include_deleted_arg(tree),
+        ],
+    );
+    emit_page_hydration(code, tree, "SearchAggregate");
+}
+
+/// The SeaORM plane's row structs (issue #1091 slice 4): the shapes of the
+/// cornucopia rows the function's JSON carries, typed the way the shared
+/// hydration reads them — a column the queries select as text (numeric,
+/// ranges) and a column parsed at the DTO boundary (codelists) decode as
+/// `String`, every other column as its entity type. Public with public
+/// fields: a field the hydration does not read is not dead code.
+pub(crate) fn emit_seaorm_row_structs(tree: &EntityTree, code: &mut CodeWriter) {
+    let opt = |ty: &str, nullable: bool| {
+        if nullable && !ty.starts_with("Option<") {
+            format!("Option<{ty}>")
+        } else {
+            ty.to_string()
+        }
+    };
+    let is_decimal = |ty: &str| ty == "Decimal" || ty.ends_with("::Decimal");
+    wln!(code);
     wln!(
         code,
-        "        let value = {qmod}::{}().bind(db, &session, &query.to_string(), &page_size_i, &offset, &{include_deleted}).one().await.map_err(db_err)?;",
-        search_query_name(tree)
+        "/// A root row of the one-statement reads (issue #1091): `get_{}`'s columns.",
+        tree.table_name
     );
-    wln!(
-        code,
-        "        let mut aggregate: {entity}SearchAggregate = serde_json::from_value(value)\n\
-         \x20           .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;"
-    );
-    wln!(code, "        let total = aggregate.total as u64;");
-    wln!(
-        code,
-        "        let rows = std::mem::take(&mut aggregate.rows);"
-    );
-    emit_rows_prefetch_from_aggregate(tree, code, "rows", "        ");
-    wln!(
-        code,
-        "        let mut items = Vec::with_capacity(rows.len());"
-    );
-    wln!(code, "        for row in rows {{");
-    emit_response_expr_prefetched(tree, code, "row", "            ", "            let resp = ");
-    wln!(code, "            ;");
-    wln!(code, "            items.push(resp);");
-    wln!(code, "        }}");
-    wln!(code, "        Ok((items, total))");
-    wln!(code, "    }}");
+    wln!(code, "#[derive(serde::Deserialize)]");
+    wln!(code, "pub struct {} {{", root_row_struct(tree));
+    wln!(code, "    pub id: Uuid,");
+    for col in &tree.direct_columns {
+        if col.is_composite_range && col.range_bounds.is_none() {
+            continue;
+        }
+        let ty = if col.dto_rust_type.is_none()
+            && is_decimal(&col.rust_type)
+            && !col.is_structured_wrapper
+        {
+            "String".to_string()
+        } else {
+            col.rust_type.clone()
+        };
+        wln!(
+            code,
+            "    pub {}: {},",
+            col.field_name,
+            opt(&ty, col.is_nullable)
+        );
+    }
+    wln!(code, "    pub created_at: chrono::DateTime<chrono::Utc>,");
+    if !tree.append_only {
+        wln!(code, "    pub updated_at: chrono::DateTime<chrono::Utc>,");
+    }
+    wln!(code, "}}");
+    fn child_type(col: &ChildColumn, opt: &dyn Fn(&str, bool) -> String) -> String {
+        if col.range_bounds.is_some() {
+            return "Option<String>".to_string();
+        }
+        let parsed = col.dto_rust_type.is_some()
+            || col.rust_type == "Decimal"
+            || col.rust_type.ends_with("::Decimal");
+        let ty = if parsed {
+            "String".to_string()
+        } else {
+            col.rust_type.clone()
+        };
+        opt(&ty, col.is_nullable)
+    }
+    let children = super::repository_emitter::flatten_child_tables(&tree.child_tables);
+    for read in aggregate_reads(tree) {
+        wln!(code);
+        wln!(
+            code,
+            "/// A `{}` row of the one-statement reads (issue #1091).",
+            read.query
+        );
+        wln!(code, "#[derive(serde::Deserialize)]");
+        wln!(code, "pub struct {} {{", row_struct(&read.query));
+        if let Some(j) = tree
+            .junction_tables
+            .iter()
+            .find(|j| read.query == format!("list_{}_{}_batch", tree.table_name, j.sql_table_name))
+        {
+            wln!(code, "    pub batch_parent_id: Uuid,");
+            wln!(code, "    pub {}: Uuid,", j.child_fk_column);
+        } else if let Some(child) = children
+            .iter()
+            .find(|c| read.query == format!("list_{}_{}_batch", tree.table_name, c.sql_table_name))
+        {
+            wln!(code, "    pub id: Uuid,");
+            wln!(code, "    pub batch_parent_id: Uuid,");
+            for col in &child.columns {
+                wln!(
+                    code,
+                    "    pub {}: {},",
+                    col.field_name,
+                    child_type(col, &opt)
+                );
+            }
+        }
+        wln!(code, "}}");
+    }
 }

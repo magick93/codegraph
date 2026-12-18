@@ -65,7 +65,23 @@ impl Session {
 /// A post-commit effect (an `after_*_commit` hook, an extension-point
 /// notification): runs only once the unit has committed.
 pub type AfterCommit = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
-
+{% if project.db_statement_functions %}
+/// The RLS session bundle (#169) as `(GUC, value)` pairs, in bundle order.
+/// The lazy `BEGIN` sets them with `set_config(…, true)` and the role flip;
+/// a statement function receives them as one JSON object
+/// ([`Tx::session_json`]) and sets them itself.
+fn session_pairs(session: &Session) -> Vec<(&'static str, String)> {
+    vec![
+        ("app.current_api_key", session.api_key_id.to_string()),
+        ("app.current_api_key_id", session.api_key_id.to_string()),
+        ("app.organization_id", session.organization_id.to_string()),
+        ("app.correlation_id", session.correlation_id.to_string()),
+        ("app.user_id", session.user_id.to_string()),
+        ("app.role", session.role.clone()),
+{% if project.api_key_mode != "bypass" or project.session_kind_rls %}        ("app.session_kind", session.session_kind().to_string()),
+{% endif %}    ]
+}
+{% endif %}
 {% if project.persistence_provider == "cornucopia" %}
 /// The database client one request uses.
 pub struct UowClient {
@@ -96,22 +112,6 @@ impl UowClient {
             after: Mutex::new(Vec::new()),
         })
     }
-}
-
-/// The RLS session bundle (#169) as `(GUC, value)` pairs, in bundle order.
-/// The lazy `BEGIN` sets them with `set_config(…, true)` and the role flip;
-/// a statement function receives them as one JSON object
-/// ([`Tx::session_json`]) and sets them itself.
-fn session_pairs(session: &Session) -> Vec<(&'static str, String)> {
-    vec![
-        ("app.current_api_key", session.api_key_id.to_string()),
-        ("app.current_api_key_id", session.api_key_id.to_string()),
-        ("app.organization_id", session.organization_id.to_string()),
-        ("app.correlation_id", session.correlation_id.to_string()),
-        ("app.user_id", session.user_id.to_string()),
-        ("app.role", session.role.clone()),
-{% if project.api_key_mode != "bypass" or project.session_kind_rls %}        ("app.session_kind", session.session_kind().to_string()),
-{% endif %}    ]
 }
 {% else %}
     /// Begin the unit's transaction and install the session.
@@ -268,20 +268,56 @@ impl Drop for Tx<'_> {
 pub struct UowClient {
     db: DatabaseConnection,
 }
+{% if project.db_statement_functions %}
+/// The connection a generated statement function runs on (issue #1091):
+/// the unit's transaction once it has begun (so a re-read sees the unit's
+/// own writes), otherwise the pool — the function installs the session
+/// itself and runs as its own statement.
+#[derive(Clone, Copy)]
+pub enum FnConn<'a> {
+    Pool(&'a DatabaseConnection),
+    Tx(&'a DatabaseTransaction),
+}
 
+impl FnConn<'_> {
+    /// Run one statement-function call.
+    pub async fn call_function(
+        &self,
+        stmt: sea_orm::Statement,
+    ) -> Result<Option<sea_orm::QueryResult>, DbError> {
+        match self {
+            Self::Pool(db) => db.query_one_raw(stmt).await,
+            Self::Tx(tx) => tx.query_one_raw(stmt).await,
+        }
+    }
+}
+{% endif %}
 impl UowClient {
     /// A unit over any connection pool.
     pub fn from_db(db: &DatabaseConnection) -> Self {
         Self { db: db.clone() }
     }
 
-    /// Begin the unit's transaction and install the session.
+{% if project.db_statement_functions %}    /// Open the unit (issue #1091). Nothing is sent yet: the first
+    /// [`Tx::conn`] sends `BEGIN` and the session bundle, and a generated
+    /// statement function ([`Tx::fn_conn`]) carries the session itself. A
+    /// unit that only calls functions never begins a transaction.
+    pub async fn begin(&self, session: Session) -> Result<Tx<'_>, DbError> {
+        Ok(Tx {
+            db: self.db.clone(),
+            tx: tokio::sync::OnceCell::new(),
+            session,
+            after: Mutex::new(Vec::new()),
+            _client: std::marker::PhantomData,
+        })
+    }
+{% else %}    /// Begin the unit's transaction and install the session.
     pub async fn begin(&self, session: Session) -> Result<Tx<'_>, DbError> {
         let tx = self.db.begin().await?;
         tx.execute_unprepared(&session_sql(&session)).await?;
         Ok(Tx { tx, session, after: Mutex::new(Vec::new()), _client: std::marker::PhantomData })
     }
-}
+{% endif %}}
 
 /// The RLS session bundle (#169) as ONE simple-query payload: every
 /// `set_config(…, true)` plus `SET LOCAL ROLE app_user`. Values are
@@ -309,18 +345,51 @@ fn session_sql(session: &Session) -> String {
 
 /// The transaction of one request. Dropping it rolls back.
 pub struct Tx<'a> {
-    tx: DatabaseTransaction,
-    session: Session,
+{% if project.db_statement_functions %}    db: DatabaseConnection,
+    /// Begun by the first [`Tx::conn`] (issue #1091).
+    tx: tokio::sync::OnceCell<DatabaseTransaction>,
+{% else %}    tx: DatabaseTransaction,
+{% endif %}    session: Session,
     after: Mutex<Vec<AfterCommit>>,
     _client: std::marker::PhantomData<&'a UowClient>,
 }
 
 impl<'a> Tx<'a> {
-    /// The connection the generated repositories run on.
+{% if project.db_statement_functions %}    /// The connection the generated repositories run on: the first call
+    /// begins the transaction and installs the session.
+    pub async fn conn(&self) -> Result<&DatabaseTransaction, DbError> {
+        self.tx
+            .get_or_try_init(|| async {
+                let tx = self.db.begin().await?;
+                tx.execute_unprepared(&session_sql(&self.session)).await?;
+                Ok(tx)
+            })
+            .await
+    }
+
+    /// The connection a generated statement function runs on (issue
+    /// #1091): it does not begin the unit's transaction. Inside a begun
+    /// transaction the call joins it; otherwise it runs alone.
+    pub fn fn_conn(&self) -> FnConn<'_> {
+        match self.tx.get() {
+            Some(tx) => FnConn::Tx(tx),
+            None => FnConn::Pool(&self.db),
+        }
+    }
+
+    /// The session as the JSON object a statement function installs.
+    pub fn session_json(&self) -> String {
+        let pairs: serde_json::Map<String, serde_json::Value> = session_pairs(&self.session)
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), serde_json::Value::String(value)))
+            .collect();
+        serde_json::Value::Object(pairs).to_string()
+    }
+{% else %}    /// The connection the generated repositories run on.
     pub fn conn(&self) -> &DatabaseTransaction {
         &self.tx
     }
-
+{% endif %}
     /// The request principal.
     pub fn session(&self) -> &Session {
         &self.session
@@ -339,8 +408,12 @@ impl<'a> Tx<'a> {
             Ok(mut after) => std::mem::take(&mut *after),
             Err(_) => Vec::new(),
         };
-        self.tx.commit().await?;
-        for effect in effects {
+{% if project.db_statement_functions %}        // A unit that never began has nothing to commit (issue #1091).
+        if let Some(tx) = self.tx.into_inner() {
+            tx.commit().await?;
+        }
+{% else %}        self.tx.commit().await?;
+{% endif %}        for effect in effects {
             effect.await;
         }
         Ok(())
