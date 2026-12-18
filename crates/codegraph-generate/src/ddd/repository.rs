@@ -37,6 +37,9 @@ pub struct RepositoryContext {
     pub has_find_by_id: bool,
     /// The trait declares `find_by_id_scoped` (issue #869).
     pub has_find_by_id_scoped: bool,
+    /// `find_by_id` runs as one generated statement function call (issue
+    /// #1091, [`crate::db::statement_fns::serves_get`]).
+    pub one_statement_get: bool,
     pub filter_fields: Vec<FilterFieldInfo>,
     /// FK column for parent-scoped lookups (child entities only).
     pub parent_ref: Option<String>,
@@ -255,6 +258,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
         let ctx = RepositoryContext {
             has_find_by_id: loaders.repository_find_by_id(has_fts, has_embeddings),
             has_find_by_id_scoped: loaders.find_by_id_scoped,
+            one_statement_get: crate::db::statement_fns::serves_get(project, loaders),
             has_create: operations.contains(&"create".to_string()),
             has_read: operations.contains(&"read".to_string()),
             has_update: operations.contains(&"update".to_string()),

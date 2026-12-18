@@ -93,6 +93,11 @@ pub struct BuildPlan {
     /// opts out with `db_pipelining = false` (every statement then waits for
     /// the previous one).
     pub db_pipelining: bool,
+    /// Generated statement functions (issue #1091): on the cornucopia plane
+    /// an operation reaches Postgres as one generated function call that
+    /// installs the RLS session and does the whole read. Default OFF; a
+    /// profile opts in with `db_statement_functions = true`.
+    pub db_statement_functions: bool,
     /// Cloudflare Workflows case backend preview (issue #917, W3 #931):
     /// when true, a case hosted on `cloudflare.workflows` emits the
     /// TypeScript cases worker instead of the pending named refusal. Its
@@ -367,6 +372,12 @@ impl BuildPlan {
             })?,
             None => true,
         };
+        let db_statement_functions = match profile.features.get("db_statement_functions") {
+            Some(v) => v.as_bool().ok_or_else(|| {
+                Error::Config("feature \"db_statement_functions\" must be a boolean".to_string())
+            })?,
+            None => false,
+        };
         let case_workflows_preview = match profile.features.get("case_workflows_preview") {
             Some(v) => v.as_bool().ok_or_else(|| {
                 Error::Config("feature \"case_workflows_preview\" must be a boolean".to_string())
@@ -584,6 +595,7 @@ impl BuildPlan {
             event_idempotency,
             auth_api_routes,
             db_pipelining,
+            db_statement_functions,
             case_workflows_preview,
             case_workflows_runtime,
             event_archive,
@@ -661,6 +673,7 @@ impl BuildPlan {
             event_idempotency: false,
             auth_api_routes: true,
             db_pipelining: true,
+            db_statement_functions: false,
             case_workflows_preview: false,
             case_workflows_runtime: CaseWorkflowsRuntime::default(),
             event_archive: false,

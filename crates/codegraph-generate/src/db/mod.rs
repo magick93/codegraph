@@ -2,6 +2,7 @@ pub mod basejump_setup;
 pub mod capability_write_rls;
 pub mod codelist;
 pub mod cornucopia_config;
+pub(crate) mod cornucopia_junction_queries;
 pub mod cornucopia_lifecycle_ops;
 pub(crate) mod cornucopia_list_filters;
 pub mod cornucopia_queries;
@@ -19,6 +20,7 @@ pub mod report_view;
 pub mod seed;
 pub mod service_tables;
 pub mod sqlite_gate;
+pub mod statement_fns;
 pub mod workflow_seed;
 
 use std::path::{Path, PathBuf};

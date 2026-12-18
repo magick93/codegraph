@@ -11,8 +11,7 @@ use codegraph_config::DomainConfig;
 
 use super::cornucopia_lifecycle_ops::write_lifecycle_ops_queries;
 use crate::ddd::repository_emitter::{
-    ChildTableInfo, EntityTree, JunctionTableInfo, RepositoryImplEmitter, TreeColumn,
-    include_soft_delete_marker,
+    ChildTableInfo, EntityTree, RepositoryImplEmitter, TreeColumn, include_soft_delete_marker,
 };
 
 /// Generates annotated Cornucopia SQL files for an entity's CRUD surface.
@@ -134,11 +133,26 @@ impl EntityGenerator for CornucopiaQueryGenerator {
             }
         }
 
+        // One-statement GET (issue #1091): the function is built from the
+        // queries above, so it selects exactly what the expanded path does.
+        let mut files = Vec::new();
+        if super::statement_fns::serves_get(project, tree.query_loaders()) {
+            let get = super::statement_fns::get_function(&tree, domain, &sql)?;
+            sql.push_str(&get.query_sql);
+            files.push(GeneratedFile {
+                path: self.output_dir.join(&get.migration_path),
+                content: get.migration_sql,
+            });
+        }
         let rel_path = format!("queries/{}/{}.sql", domain, tree.table_name);
-        Ok(vec![GeneratedFile {
-            path: self.output_dir.join(&rel_path),
-            content: sql,
-        }])
+        files.insert(
+            0,
+            GeneratedFile {
+                path: self.output_dir.join(&rel_path),
+                content: sql,
+            },
+        );
+        Ok(files)
     }
 }
 
@@ -210,7 +224,7 @@ fn is_array_col(col: &TreeColumn) -> bool {
 }
 
 /// The snake_case entity name used to prefix query function names.
-fn snake_name(tree: &EntityTree) -> String {
+pub(super) fn snake_name(tree: &EntityTree) -> String {
     codegraph_naming::to_snake_case(&tree.entity_name)
 }
 
@@ -321,7 +335,7 @@ fn render_entity_sql(
 
     // ── junction tables (array-of-entity-ref `refers`, issue #539) ─────
     for j in &tree.junction_tables {
-        write_junction_queries(&mut sql, tree, j);
+        super::cornucopia_junction_queries::write_junction_queries(&mut sql, tree, j);
     }
 
     // Nested filters are `EXISTS` predicates of the list/count statements
@@ -1794,52 +1808,6 @@ fn write_child_queries(
     for grandchild in &child.child_tables {
         write_child_queries(sql, schema_name, entity_name, grandchild);
     }
-}
-
-/// Emit list/link/unlink queries for a junction (array-of-entity-ref `refers`)
-/// table (issue #539). The cornucopia path previously had NO junction writer:
-/// the DDL created the table, the DTO accepted the ids, and every create/update
-/// silently dropped them. The adapter calls these on create (link per id),
-/// update (unlink + re-link), and response construction (list).
-fn write_junction_queries(sql: &mut String, tree: &EntityTree, j: &JunctionTableInfo) {
-    let entity_name = snake_name(tree);
-    let table = format!("\"{}\".\"{}\"", j.sql_schema_name, j.sql_table_name);
-    let pfk = &j.parent_fk_column;
-    let cfk = &j.child_fk_column;
-    sql.push_str(&format!(
-        "--! list_{entity}_{junction} ({pfk}) : ({cfk})\n\
-         --- Linked ids for {entity}.{field}.\n\
-         SELECT \"{cfk}\"\n\
-         FROM {table}\n\
-         WHERE \"{pfk}\" = :{pfk}\n\
-         ORDER BY \"created_at\";\n\n\
-         --! list_{entity}_{junction}_batch (parent_ids) : (batch_parent_id, {cfk})\n\
-         --- Linked ids for many {entity} rows in one round trip (issue #997).\n\
-         SELECT \"{pfk}\" AS \"batch_parent_id\", \"{cfk}\"\n\
-         FROM {table}\n\
-         WHERE \"{pfk}\" = ANY(:parent_ids::uuid[])\n\
-         ORDER BY \"created_at\";\n\n\
-         --! link_{entity}_{junction} ({pfk}, {cfk})\n\
-         --- Link one {cfk} to a {entity} row.\n\
-         INSERT INTO {table} (\"{pfk}\", \"{cfk}\")\n\
-         VALUES (:{pfk}, :{cfk}){on_conflict};\n\n\
-         --! unlink_{entity}_{junction} ({pfk})\n\
-         --- Unlink all ids from a {entity} row (update-replace).\n\
-         DELETE FROM {table}\n\
-         WHERE \"{pfk}\" = :{pfk};\n\n",
-        entity = entity_name,
-        junction = j.sql_table_name,
-        field = j.field_name,
-        table = table,
-        pfk = pfk,
-        cfk = cfk,
-        // Issue #664: a set / unique-list link is set-aware (dedupe on write).
-        on_conflict = if j.collection.is_distinct() {
-            format!("\nON CONFLICT (\"{pfk}\", \"{cfk}\") DO NOTHING")
-        } else {
-            String::new()
-        },
-    ));
 }
 
 fn write_search_queries(

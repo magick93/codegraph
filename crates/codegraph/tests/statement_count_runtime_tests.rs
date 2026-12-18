@@ -127,6 +127,9 @@ enum Leg {
     Monolith,
     /// A native cornucopia domain worker (`workers-cornucopia`).
     Worker,
+    /// The same worker with `db_statement_functions = true` (issue #1091):
+    /// reads are one generated function call each.
+    WorkerFns,
 }
 
 impl Leg {
@@ -134,13 +137,14 @@ impl Leg {
         match self {
             Leg::Monolith => "monolith",
             Leg::Worker => "worker",
+            Leg::WorkerFns => "worker-fns",
         }
     }
 
     fn profile(self) -> &'static str {
         match self {
             Leg::Monolith => "default",
-            Leg::Worker => "workers-cornucopia",
+            Leg::Worker | Leg::WorkerFns => "workers-cornucopia",
         }
     }
 
@@ -161,7 +165,7 @@ impl Leg {
 /// The workspace profiles with path deps and no gRPC (no protoc), the
 /// recipes `service_ops_hurl_gate` (monolith) and
 /// `cornucopia_lifecycle_compile_tests` (workers) use.
-fn write_profiles(dir: &Path) -> PathBuf {
+fn write_profiles(dir: &Path, statement_fns: bool) -> PathBuf {
     let type_contracts = workspace_root().join("crates/codegraph-type-contracts");
     let mut text = fs::read_to_string(workspace_root().join("profiles.toml"))
         .expect("workspace profiles.toml");
@@ -188,7 +192,10 @@ fn write_profiles(dir: &Path) -> PathBuf {
     );
     text = text.replace(
         "[profiles.workers-cornucopia.features]\n",
-        "[profiles.workers-cornucopia.features]\ndependency_strategy = \"path\"\n",
+        &format!(
+            "[profiles.workers-cornucopia.features]\ndependency_strategy = \"path\"\n\
+             db_statement_functions = {statement_fns}\n"
+        ),
     );
     text = text.replace(
         "    \"ddl\", \"cornucopia_queries\", \"cornucopia_repo\",",
@@ -210,7 +217,7 @@ async fn generate(leg: Leg) -> PathBuf {
     fs::write(&config, DOMAINS_TOML).unwrap();
     fs::create_dir_all(scratch.path().join("model")).unwrap();
     fs::write(&mox, MODEL_MOX).unwrap();
-    let profiles = write_profiles(scratch.path());
+    let profiles = write_profiles(scratch.path(), leg == Leg::WorkerFns);
     let output = leg.app_dir();
     gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
     codegraph::driver::run(codegraph::driver::RunArgs {
@@ -507,6 +514,22 @@ fn report_filters_background_statements_and_their_flights() {
 }
 
 #[test]
+fn generated_values_are_masked_inside_strings() {
+    let id = "aafc2785-1a18-4c5e-b072-ccde553da2b0";
+    assert_eq!(
+        mask_uuids(&format!("/api/v1/time/timecard/{id}/project")),
+        "/api/v1/time/timecard/<generated>/project"
+    );
+    let body = normalize_body(&format!(
+        r#"{{"data":{{"id":"{id}","created_at":"2026-12-18T10:00:00.1+00:00","label":"x"}},"meta":{{"c":1}}}}"#
+    ));
+    assert_eq!(
+        body,
+        serde_json::json!({"data": {"id": "<generated>", "created_at": "<generated>", "label": "x"}})
+    );
+}
+
+#[test]
 fn database_urls_are_rewritten_to_the_proxy() {
     let addr: std::net::SocketAddr = "127.0.0.1:6000".parse().unwrap();
     assert_eq!(
@@ -527,7 +550,7 @@ fn database_urls_are_rewritten_to_the_proxy() {
 fn the_committed_baseline_parses_and_covers_both_legs() {
     let text = fs::read_to_string(baseline_path()).expect("the committed baseline");
     let baseline = parse_baseline(&text).expect("the baseline parses");
-    for leg in [Leg::Monolith, Leg::Worker] {
+    for leg in LEGS {
         for op in OPERATIONS {
             assert!(
                 baseline.contains_key(&(leg.name().to_string(), op.to_string())),
@@ -546,6 +569,55 @@ fn the_committed_baseline_parses_and_covers_both_legs() {
 // ── The live gate ─────────────────────────────────────────────────────────
 
 const OPERATIONS: [&str; 4] = ["create", "get", "list", "update"];
+
+const LEGS: [Leg; 3] = [Leg::Monolith, Leg::Worker, Leg::WorkerFns];
+
+/// `text` with every embedded UUID (a link `href`, an id) masked.
+fn mask_uuids(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if let Some(candidate) = text.get(i..i + 36)
+            && uuid::Uuid::parse_str(candidate).is_ok()
+        {
+            out.push_str("<generated>");
+            i += 36;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// A response body with every generated value (uuids, timestamps) replaced
+/// by a placeholder, so two runs over different databases compare.
+fn normalize_body(body: &str) -> serde_json::Value {
+    fn walk(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::String(s) => {
+                let timestamp =
+                    s.len() >= 19 && s.as_bytes()[4] == b'-' && s.as_bytes()[10] == b'T';
+                *s = if timestamp {
+                    "<generated>".to_string()
+                } else {
+                    mask_uuids(s)
+                };
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(walk),
+            serde_json::Value::Object(map) => {
+                map.remove("meta");
+                map.values_mut().for_each(walk);
+            }
+            _ => {}
+        }
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("non-JSON body ({e}): {body}"));
+    walk(&mut value);
+    value
+}
 
 /// curl with the API key; returns (status, body).
 async fn http(method: &str, url: &str, api_key: &str, body: Option<&str>) -> (u16, String) {
@@ -596,7 +668,8 @@ async fn drive(
     counter: &StatementCounter,
     base: &str,
     api_key: &str,
-) -> Result<BTreeMap<String, WireReport>, String> {
+    other_org_key: &str,
+) -> Result<(BTreeMap<String, WireReport>, String), String> {
     let mut reports = BTreeMap::new();
     // A junction target first (not measured).
     let (status, body) = http(
@@ -640,6 +713,7 @@ async fn drive(
         return Err(format!("get timecard answered {status}: {body}"));
     }
     reports.insert("get".to_string(), counter.since(mark));
+    let get_body = body;
 
     let mark = counter.mark();
     let (status, body) = http(
@@ -668,7 +742,41 @@ async fn drive(
         return Err(format!("update timecard answered {status}: {body}"));
     }
     reports.insert("update".to_string(), counter.since(mark));
-    Ok(reports)
+
+    // Not measured: the reads the statement function must answer as the
+    // expanded path does — another organization's key sees nothing (the
+    // function installs the RLS session itself), a deleted row is gone from
+    // a default read and back with `?include_deleted=true`.
+    let item = format!("{base}/timecard/{id}");
+    let (status, body) = http("GET", &item, other_org_key, None).await;
+    if status != 404 {
+        return Err(format!(
+            "another organization's GET answered {status}: {body}"
+        ));
+    }
+    let (status, body) = http("DELETE", &item, api_key, None).await;
+    if status != 204 {
+        return Err(format!("delete timecard answered {status}: {body}"));
+    }
+    let (status, body) = http("GET", &item, api_key, None).await;
+    if status != 404 {
+        return Err(format!(
+            "get of a deleted timecard answered {status}: {body}"
+        ));
+    }
+    let (status, body) = http(
+        "GET",
+        &format!("{item}?include_deleted=true"),
+        api_key,
+        None,
+    )
+    .await;
+    if status != 200 {
+        return Err(format!(
+            "get with include_deleted answered {status}: {body}"
+        ));
+    }
+    Ok((reports, get_body))
 }
 
 /// The worker crate's package name and binary (`name = "…"` in its manifest).
@@ -686,15 +794,32 @@ fn worker_package(output: &Path) -> String {
         .to_string()
 }
 
-fn build_worker(output: &Path, cornucopia_url: &str) -> Result<PathBuf, String> {
+/// The compiler warnings of a build (the message line of each), without the
+/// per-crate summaries.
+fn compiler_warnings(stderr: &str) -> std::collections::BTreeSet<String> {
+    stderr
+        .lines()
+        .filter(|l| l.starts_with("warning: ") && !l.starts_with("warning: `"))
+        .filter(|l| !l.contains("unused workspace dependency"))
+        .map(str::to_string)
+        .collect()
+}
+
+fn build_worker(
+    leg: Leg,
+    output: &Path,
+    cornucopia_url: &str,
+) -> Result<(PathBuf, std::collections::BTreeSet<String>), String> {
     let package = worker_package(output);
-    fs::create_dir_all(Leg::Worker.logs_dir()).map_err(|e| e.to_string())?;
+    fs::create_dir_all(leg.logs_dir()).map_err(|e| e.to_string())?;
     let out = Command::new("cargo")
         .args(["build", "-p", &package, "--manifest-path"])
         .arg(output.join("workers").join("Cargo.toml"))
         .env("CORNUCOPIA_DATABASE_URL", cornucopia_url)
-        .env("CARGO_TARGET_DIR", Leg::Worker.target_dir())
+        .env("CARGO_TARGET_DIR", leg.target_dir())
         .env("CARGO_TERM_COLOR", "never")
+        // Fresh compiler output for the warning comparison.
+        .env("CARGO_INCREMENTAL", "0")
         .output()
         .map_err(|e| format!("spawn cargo build: {e}"))?;
     if !out.status.success() {
@@ -705,9 +830,12 @@ fn build_worker(output: &Path, cornucopia_url: &str) -> Result<PathBuf, String> 
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         ));
     }
-    let bin = Leg::Worker.target_dir().join("debug").join(&package);
+    let bin = leg.target_dir().join("debug").join(&package);
     if bin.is_file() {
-        Ok(bin)
+        Ok((
+            bin,
+            compiler_warnings(&String::from_utf8_lossy(&out.stderr)),
+        ))
     } else {
         Err(format!("expected the worker binary at {}", bin.display()))
     }
@@ -717,12 +845,20 @@ fn build_worker(output: &Path, cornucopia_url: &str) -> Result<PathBuf, String> 
 fn api_base(leg: Leg, port: u16) -> String {
     match leg {
         Leg::Monolith => format!("http://127.0.0.1:{port}/api/v1/{DOMAIN}"),
-        Leg::Worker => format!("http://127.0.0.1:{port}"),
+        Leg::Worker | Leg::WorkerFns => format!("http://127.0.0.1:{port}"),
     }
 }
 
 /// Generate, migrate, build and boot one leg behind the counter; drive it.
-async fn measure(leg: Leg) -> Result<BTreeMap<String, WireReport>, String> {
+/// One measured leg.
+struct Measured {
+    reports: BTreeMap<String, WireReport>,
+    get_body: String,
+    /// The worker build's compiler warnings (empty for the monolith).
+    warnings: std::collections::BTreeSet<String>,
+}
+
+async fn measure(leg: Leg) -> Result<Measured, String> {
     let base = resolve_base_target()
         .await
         .map_err(|e| format!("postgres: {e}"))?;
@@ -743,16 +879,20 @@ async fn measure(leg: Leg) -> Result<BTreeMap<String, WireReport>, String> {
         )
         .await?;
         let api_key = db.provision_api_key().await?;
+        let other_org_key = other_org_api_key(&scratch).await?;
 
-        let bin = match leg {
-            Leg::Monolith => axum_server::build_app(
-                &output.join("Cargo.toml"),
-                &output,
-                &leg.target_dir(),
-                &leg.logs_dir(),
-                "app",
-            )?,
-            Leg::Worker => build_worker(&output, &db_url)?,
+        let (bin, warnings) = match leg {
+            Leg::Monolith => (
+                axum_server::build_app(
+                    &output.join("Cargo.toml"),
+                    &output,
+                    &leg.target_dir(),
+                    &leg.logs_dir(),
+                    "app",
+                )?,
+                Default::default(),
+            ),
+            Leg::Worker | Leg::WorkerFns => build_worker(leg, &output, &db_url)?,
         };
 
         // `localhost` can resolve to ::1 first while Postgres listens on
@@ -784,9 +924,15 @@ async fn measure(leg: Leg) -> Result<BTreeMap<String, WireReport>, String> {
             &leg.logs_dir(),
         )
         .await?;
-        let reports = drive(&counter, &api_base(leg, server.port), &api_key).await;
+        let reports = drive(
+            &counter,
+            &api_base(leg, server.port),
+            &api_key,
+            &other_org_key,
+        )
+        .await;
         drop(server);
-        let reports = reports?;
+        let (reports, get_body) = reports?;
         if counter.encrypted_connections() > 0 {
             return Err(format!(
                 "{} connection(s) negotiated TLS through the counter and could not be counted",
@@ -800,11 +946,34 @@ async fn measure(leg: Leg) -> Result<BTreeMap<String, WireReport>, String> {
                 "`{op}` recorded no statement: the app bypassed the counter"
             ));
         }
-        Ok(reports)
+        Ok(Measured {
+            reports,
+            get_body,
+            warnings,
+        })
     }
     .await;
     db.cleanup().await;
     result
+}
+
+/// A wildcard key of a second organization (the cross-tenant read).
+async fn other_org_api_key(target: &codegraph_ops::pg::PgTarget) -> Result<String, String> {
+    let out = codegraph_ops::db::psql_query(
+        target,
+        "SELECT public.create_api_key('00000000-0000-0000-0000-000000000002'::uuid, \
+         'statement-count-other-org', \
+         '[{\"entity_type\":\"*\",\"entity_id\":\"*\",\"action\":\"*\"}]'::jsonb)::text;",
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(out.trim())
+        .map_err(|e| format!("create_api_key returned non-JSON ({e}): {out}"))?;
+    value
+        .get("key")
+        .and_then(|k| k.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("create_api_key returned no key: {out}"))
 }
 
 fn gate_prerequisites() -> Result<(), String> {
@@ -833,10 +1002,18 @@ async fn statement_counts_stay_within_the_baseline() {
 
     let mut measured = Baseline::new();
     let mut failures = Vec::new();
-    for leg in [Leg::Monolith, Leg::Worker] {
-        let reports = measure(leg)
+    let mut get_bodies = BTreeMap::new();
+    let mut warnings = BTreeMap::new();
+    for leg in LEGS {
+        let Measured {
+            reports,
+            get_body,
+            warnings: leg_warnings,
+        } = measure(leg)
             .await
             .unwrap_or_else(|e| panic!("the {} leg failed: {e}", leg.name()));
+        get_bodies.insert(leg.name(), normalize_body(&get_body));
+        warnings.insert(leg.name(), leg_warnings);
         for (op, report) in reports {
             let report = report.without(is_background);
             println!(
@@ -852,8 +1029,24 @@ async fn statement_counts_stay_within_the_baseline() {
             );
         }
     }
-    gate_reset::reclaim_build_cache_on_ci(&Leg::Monolith.target_dir());
-    gate_reset::reclaim_build_cache_on_ci(&Leg::Worker.target_dir());
+    for leg in LEGS {
+        gate_reset::reclaim_build_cache_on_ci(&leg.target_dir());
+    }
+    // The statement functions add no compiler warning to the generated
+    // worker (the expanded worker's own warnings predate #1091).
+    let added: Vec<&String> = warnings[Leg::WorkerFns.name()]
+        .difference(&warnings[Leg::Worker.name()])
+        .collect();
+    assert!(
+        added.is_empty(),
+        "the statement-function worker adds compiler warnings: {added:#?}"
+    );
+    // The one-statement GET answers exactly what the expanded path answers.
+    assert_eq!(
+        get_bodies[Leg::WorkerFns.name()],
+        get_bodies[Leg::Worker.name()],
+        "the statement-function GET differs from the expanded GET"
+    );
 
     if std::env::var_os("STATEMENT_COUNT_BLESS").is_some() {
         fs::create_dir_all(baseline_path().parent().unwrap()).unwrap();

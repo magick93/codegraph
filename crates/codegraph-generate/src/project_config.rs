@@ -272,6 +272,10 @@ pub struct CodegenConfig {
     /// Pipelined request transactions (issue #1086). Default true;
     /// threaded from `BuildPlan.db_pipelining`.
     pub db_pipelining: bool,
+    /// Generated statement functions (issue #1091). Default false;
+    /// threaded from `BuildPlan.db_statement_functions`.
+    #[serde(default)]
+    pub db_statement_functions: bool,
     /// Cloudflare Workflows case backend preview (issue #917, W3): a case
     /// hosted on `cloudflare.workflows` emits the TypeScript cases worker.
     /// Threaded from `BuildPlan.case_workflows_preview`; default false.
@@ -345,6 +349,7 @@ impl Default for CodegenConfig {
             event_idempotency: false,
             auth_api_routes: true,
             db_pipelining: true,
+            db_statement_functions: false,
             case_workflows_preview: false,
             case_workflows_runtime: default_case_workflows_runtime(),
             event_archive: false,
@@ -680,6 +685,7 @@ mod tests {
             ("event_idempotency", serde_json::json!(false)),
             ("auth_api_routes", serde_json::json!(true)),
             ("db_pipelining", serde_json::json!(true)),
+            ("db_statement_functions", serde_json::json!(false)),
             ("case_workflows_preview", serde_json::json!(false)),
             ("case_workflows_runtime", serde_json::json!("compiled")),
             ("event_archive", serde_json::json!(false)),

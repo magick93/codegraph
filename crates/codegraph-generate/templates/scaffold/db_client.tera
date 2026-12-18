@@ -176,8 +176,90 @@ pub enum DbTx<'a> {
     /// The transaction of a request unit of work (issue #1086): `BEGIN` ran
     /// on the borrowed client as a plain statement, so statements go to the
     /// client itself. `crate::uow::Tx` owns its COMMIT/ROLLBACK.
-    Unit(&'a DbClient),
+{% if project.db_statement_functions %}    ///
+    /// With statement functions (issue #1091) the unit begins lazily: the
+    /// [`LazyBegin`] sends `BEGIN` and the session bundle before the first
+    /// statement that runs through it. `None` is the unit's function
+    /// connection, whose calls carry the session themselves and need no
+    /// transaction.
+    Unit(&'a DbClient, Option<&'a LazyBegin>),
+{% else %}    Unit(&'a DbClient),
+{% endif %}}{% if project.db_statement_functions %}
+
+/// The lazily begun transaction of a request unit of work (issue #1091).
+///
+/// A request whose reads are all generated statement functions never sends
+/// `BEGIN`: each function call installs the session itself and runs in its
+/// own implicit transaction. The first ordinary statement sends `BEGIN` and
+/// the session bundle (`crate::uow`) once; concurrent first statements (a
+/// pipelined `try_join!`) wait on the same gate.
+pub struct LazyBegin {
+    begun: std::sync::atomic::AtomicBool,
+    gate: futures::lock::Mutex<()>,
+    /// The session bundle: `(GUC, value)` pairs, set with `set_config(…,
+    /// true)` before the role flip.
+    session: Vec<(&'static str, String)>,
 }
+
+impl LazyBegin {
+    pub fn new(session: Vec<(&'static str, String)>) -> Self {
+        Self {
+            begun: std::sync::atomic::AtomicBool::new(false),
+            gate: futures::lock::Mutex::new(()),
+            session,
+        }
+    }
+
+    /// Whether `BEGIN` has gone out.
+    pub fn begun(&self) -> bool {
+        self.begun.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Send `BEGIN` and the session bundle once.
+    pub async fn ensure(&self, client: &DbClient) -> Result<(), Error> {
+        if self.begun() {
+            return Ok(());
+        }
+        let _gate = self.gate.lock().await;
+        if self.begun() {
+            return Ok(());
+        }
+        let sql = session_bundle_sql(self.session.len());
+        let params: Vec<(&(dyn ToSql + Sync), Type)> = self
+            .session
+            .iter()
+            .flat_map(|(key, value)| {
+                [(key as &(dyn ToSql + Sync), Type::TEXT), (value as &(dyn ToSql + Sync), Type::TEXT)]
+            })
+            .collect();
+        // Mark the transaction open before awaiting: a failed BEGIN still
+        // needs the ROLLBACK the unit sends when it is dropped.
+        self.begun.store(true, std::sync::atomic::Ordering::SeqCst);
+{% if project.db_pipelining %}        futures::try_join!(client.simple("BEGIN"), TypedClient::execute_typed(client, &sql, &params))?;
+{% else %}        client.simple("BEGIN").await?;
+        TypedClient::execute_typed(client, &sql, &params).await?;
+{% endif %}        Ok(())
+    }
+}
+
+/// `SELECT set_config($1, $2, true), …, set_config('role', 'app_user', true)`
+/// for `pairs` GUCs: the RLS session bundle (#169) in one statement.
+fn session_bundle_sql(pairs: usize) -> String {
+    let mut sql = String::from("SELECT ");
+    for i in 0..pairs {
+        sql.push_str(&format!("set_config(${}, ${}, true), ", 2 * i + 1, 2 * i + 2));
+    }
+    sql.push_str("set_config('role', 'app_user', true)");
+    sql
+}
+
+/// Begin a lazy unit before a statement runs through it.
+async fn unit_begin(client: &DbClient, lazy: Option<&LazyBegin>) -> Result<(), Error> {
+    match lazy {
+        Some(lazy) => lazy.ensure(client).await,
+        None => Ok(()),
+    }
+}{% endif %}
 
 impl fmt::Debug for DbTx<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -193,7 +275,7 @@ impl DbTx<'_> {
             Self::Deadpool(tx) => tx.commit().await,
             #[cfg(target_arch = "wasm32")]
             Self::Direct(tx, trace) => trace.check("COMMIT", None, tx.commit().await),
-            Self::Unit(client) => client.simple("COMMIT").await,
+            Self::Unit(client{% if project.db_statement_functions %}, _{% endif %}) => client.simple("COMMIT").await,
         }
     }
 
@@ -204,7 +286,7 @@ impl DbTx<'_> {
             Self::Deadpool(tx) => tx.rollback().await,
             #[cfg(target_arch = "wasm32")]
             Self::Direct(tx, trace) => trace.check("ROLLBACK", None, tx.rollback().await),
-            Self::Unit(client) => client.simple("ROLLBACK").await,
+            Self::Unit(client{% if project.db_statement_functions %}, _{% endif %}) => client.simple("ROLLBACK").await,
         }
     }
 }
@@ -256,7 +338,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.query_typed(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("query_typed", Some(sql), c.query_typed(sql, params).await),
-                        $(Self::$unit(c) => TypedClient::query_typed(*c, sql, params).await,)?
+                        $(Self::$unit(c{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*c, *lazy).await?; {% endif %}TypedClient::query_typed(*c, sql, params).await{% if project.db_statement_functions %} }{% endif %},)?
                     }
                 }
             }
@@ -272,7 +354,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.query_typed_one(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("query_typed_one", Some(sql), c.query_typed_one(sql, params).await),
-                        $(Self::$unit(c) => TypedClient::query_typed_one(*c, sql, params).await,)?
+                        $(Self::$unit(c{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*c, *lazy).await?; {% endif %}TypedClient::query_typed_one(*c, sql, params).await{% if project.db_statement_functions %} }{% endif %},)?
                     }
                 }
             }
@@ -288,7 +370,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.query_typed_opt(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("query_typed_opt", Some(sql), c.query_typed_opt(sql, params).await),
-                        $(Self::$unit(c) => TypedClient::query_typed_opt(*c, sql, params).await,)?
+                        $(Self::$unit(c{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*c, *lazy).await?; {% endif %}TypedClient::query_typed_opt(*c, sql, params).await{% if project.db_statement_functions %} }{% endif %},)?
                     }
                 }
             }
@@ -304,7 +386,7 @@ macro_rules! typed_client {
                         Self::Deadpool(c) => c.execute_typed(sql, params).await,
                         #[cfg(target_arch = "wasm32")]
                         Self::Direct(c, trace) => trace.check("execute_typed", Some(sql), c.execute_typed(sql, params).await),
-                        $(Self::$unit(c) => TypedClient::execute_typed(*c, sql, params).await,)?
+                        $(Self::$unit(c{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*c, *lazy).await?; {% endif %}TypedClient::execute_typed(*c, sql, params).await{% if project.db_statement_functions %} }{% endif %},)?
                     }
                 }
             }

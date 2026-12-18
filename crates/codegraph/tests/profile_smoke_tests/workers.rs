@@ -55,6 +55,7 @@ async fn run_routing_generators(
         event_idempotency: false,
         auth_api_routes: true,
         db_pipelining: true,
+        db_statement_functions: false,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,

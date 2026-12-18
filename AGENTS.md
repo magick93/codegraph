@@ -8524,6 +8524,34 @@ tokio-postgres's named prepare. Rules for worker templates (details in
   bundle locally; the SeaORM monolith reads children per parent row):
   `docs/tdd/1091-statement-functions.tdd.md`.
 
+## One-statement GET on cornucopia (issue #1091, Phase 1 slice 1)
+
+`db_statement_functions = true` (strict `[features]` bool, default off,
+byte-identical when off) turns a cornucopia GET into ONE statement:
+
+- **Function** (`db/statement_fns.rs`): `cg_get_{e}_v{hash}(p_session jsonb,
+  p_id uuid, p_include_deleted boolean) RETURNS jsonb`, plpgsql, SECURITY
+  INVOKER. It sets the `app.*` keys of `p_session` + the `app_user` role, then
+  runs the bodies of the entity's own generated `get_{e}` and
+  `list_{e}_{child}_batch` queries (read back from the queries file — one
+  derivation). Emitted as `migrations/9{12-digit hash}_statement_fns_{d}_{e}.sql`
+  (versioned by content; `pipeline` never renumbers it) plus a `cg_get_{e}`
+  cornucopia query.
+- **Adapter** (`ddd/cornucopia_repo_aggregate.rs`): `find_aggregate_by_id`
+  decodes the JSON into cornucopia's row structs and hydrates through the
+  shared emitter (`cornucopia_repo_hydrate::Source::Aggregate`).
+- **Lazy unit** (`uow.tera`/`db_client.tera`): `DbTx::Unit(&DbClient,
+  Option<&LazyBegin>)` — `BEGIN` + bundle go out before the first ordinary
+  statement only; `Tx::fn_conn()` never begins; `Tx::session_json()` is the
+  bundle's pairs (`session_pairs`, one list).
+- **One predicate**: `statement_fns::serves_get(project, loaders)` (flag,
+  cornucopia, the query handler's `find_by_id` loader).
+- Gates: `statement_count_runtime_tests` `worker-fns` leg (GET 3 statements
+  / 3 flights vs 10 / 6; body equal to the expanded GET; cross-tenant 404;
+  deleted-row reads; no new warning) and `worker_wasm_compile_tests ::
+  generated_worker_with_statement_functions_checks` (native + wasm32).
+  Record: `docs/tdd/1091-statement-functions.tdd.md`.
+
 ## One transaction per request (issue #1086)
 
 Every generated HTTP request runs in ONE database transaction (a unit of

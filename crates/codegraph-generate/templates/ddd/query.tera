@@ -83,7 +83,7 @@ impl {{ entity_name }}QueryHandler {
 
     /// [`Self::find_by_id`] on the request's unit of work (issue #1086).
     pub async fn find_by_id_in(&self, tx: &crate::uow::Tx<'_>, id: Uuid{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<Option<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
-        let {% if project.hooks_api_crate or mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id(tx.conn(), id{% if is_auditable %}, include_deleted{% endif %}).await
+        let {% if project.hooks_api_crate or mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = {% if one_statement_get %}self.repo.find_aggregate_by_id(tx.fn_conn(), &tx.session_json(), id{% if is_auditable %}, include_deleted{% endif %}).await{% else %}self.repo.find_by_id(tx.conn(), id{% if is_auditable %}, include_deleted{% endif %}).await{% endif %}
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
 
         {% if project.hooks_api_crate %}

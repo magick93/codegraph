@@ -9,3 +9,7 @@ worker create 18 15
 worker get 10 6
 worker list 11 7
 worker update 11 8
+worker-fns create 14 13
+worker-fns get 3 3
+worker-fns list 11 7
+worker-fns update 7 6

@@ -24,8 +24,9 @@ use std::pin::Pin;
 use std::sync::Mutex;
 {% if project.persistence_provider == "cornucopia" %}use std::sync::atomic::{AtomicBool, Ordering};
 {% endif %}
-{% if project.persistence_provider == "cornucopia" %}use crate::db_client::{ClientSource, DbClient, DbClientError, DbTx, TypedClient};
-{% else %}use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
+{% if project.persistence_provider == "cornucopia" %}use crate::db_client::{ClientSource, DbClient, DbClientError, DbTx{% if not project.db_statement_functions %}, TypedClient{% endif %}};
+{% if project.db_statement_functions %}use crate::db_client::LazyBegin;
+{% endif %}{% else %}use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 {% endif %}use uuid::Uuid;
 
 /// The error a unit's own statements (`BEGIN`, the session bundle,
@@ -69,14 +70,50 @@ pub type AfterCommit = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 /// The database client one request uses.
 pub struct UowClient {
     client: DbClient,
-}
+{% if project.db_statement_functions %}    /// The unit's lazily begun transaction (issue #1091).
+    lazy: std::sync::OnceLock<LazyBegin>,
+{% endif %}}
 
 impl UowClient {
     /// A client from any client source.
     pub async fn from_source(source: &dyn ClientSource) -> Result<Self, DbClientError> {
-        Ok(Self { client: source.client().await? })
+        Ok(Self { client: source.client().await?{% if project.db_statement_functions %}, lazy: std::sync::OnceLock::new(){% endif %} })
     }
+{% if project.db_statement_functions %}
+    /// Open the unit (issue #1091). Nothing is sent yet: the first ordinary
+    /// statement sends `BEGIN` and the session bundle, and a generated
+    /// statement function (`Tx::fn_conn`) carries the session itself. A unit
+    /// that only calls functions never begins a transaction.
+    pub async fn begin(&self, session: Session) -> Result<Tx<'_>, DbError> {
+        let client = &self.client;
+        let lazy = self.lazy.get_or_init(|| LazyBegin::new(session_pairs(&session)));
+        Ok(Tx {
+            tx: DbTx::Unit(client, Some(lazy)),
+            fns: DbTx::Unit(client, None),
+            lazy,
+            session,
+            done: AtomicBool::new(false),
+            after: Mutex::new(Vec::new()),
+        })
+    }
+}
 
+/// The RLS session bundle (#169) as `(GUC, value)` pairs, in bundle order.
+/// The lazy `BEGIN` sets them with `set_config(…, true)` and the role flip;
+/// a statement function receives them as one JSON object
+/// ([`Tx::session_json`]) and sets them itself.
+fn session_pairs(session: &Session) -> Vec<(&'static str, String)> {
+    vec![
+        ("app.current_api_key", session.api_key_id.to_string()),
+        ("app.current_api_key_id", session.api_key_id.to_string()),
+        ("app.organization_id", session.organization_id.to_string()),
+        ("app.correlation_id", session.correlation_id.to_string()),
+        ("app.user_id", session.user_id.to_string()),
+        ("app.role", session.role.clone()),
+{% if project.api_key_mode != "bypass" or project.session_kind_rls %}        ("app.session_kind", session.session_kind().to_string()),
+{% endif %}    ]
+}
+{% else %}
     /// Begin the unit's transaction and install the session.
     pub async fn begin(&self, session: Session) -> Result<Tx<'_>, DbError> {
         let client = &self.client;
@@ -96,8 +133,8 @@ impl UowClient {
         Ok(tx)
     }
 }
-
-/// The RLS session bundle (#169): every `app.*` GUC plus the role flip in
+{% endif %}
+{% if not project.db_statement_functions %}/// The RLS session bundle (#169): every `app.*` GUC plus the role flip in
 /// ONE unnamed typed statement (#215, #964). `set_config('role', …, true)`
 /// is `SET LOCAL ROLE app_user`.
 async fn install_session(client: &DbClient, session: &Session) -> Result<u64, DbError> {
@@ -127,7 +164,7 @@ async fn install_session(client: &DbClient, session: &Session) -> Result<u64, Db
         )
         .await
 }
-
+{% endif %}
 /// Send a request without waiting for its reply: tokio-postgres queues a
 /// request's messages on the future's first poll, and the connection
 /// discards the reply of a request nobody waits for.
@@ -140,7 +177,11 @@ fn send_without_waiting<F: Future>(fut: F) {
 /// The transaction of one request.
 pub struct Tx<'a> {
     tx: DbTx<'a>,
-    session: Session,
+{% if project.db_statement_functions %}    /// The connection generated statement functions run on: no lazy
+    /// `BEGIN` (issue #1091).
+    fns: DbTx<'a>,
+    lazy: &'a LazyBegin,
+{% endif %}    session: Session,
     done: AtomicBool,
     after: Mutex<Vec<AfterCommit>>,
 }
@@ -155,7 +196,23 @@ impl<'a> Tx<'a> {
     pub fn session(&self) -> &Session {
         &self.session
     }
+{% if project.db_statement_functions %}
+    /// The connection a generated statement function runs on (issue
+    /// #1091): it does not begin the unit's transaction. Inside a begun
+    /// transaction the call joins it; otherwise it runs alone.
+    pub fn fn_conn(&self) -> &DbTx<'a> {
+        &self.fns
+    }
 
+    /// The session as the JSON object a statement function installs.
+    pub fn session_json(&self) -> String {
+        let pairs: serde_json::Map<String, serde_json::Value> = session_pairs(&self.session)
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), serde_json::Value::String(value)))
+            .collect();
+        serde_json::Value::Object(pairs).to_string()
+    }
+{% endif %}
     /// Run `effect` once the unit has committed; dropped on rollback.
     pub fn after_commit(&self, effect: impl Future<Output = ()> + Send + 'static) {
         if let Ok(mut after) = self.after.lock() {
@@ -165,7 +222,7 @@ impl<'a> Tx<'a> {
 
     fn client(&self) -> &'a DbClient {
         match self.tx {
-            DbTx::Unit(client) => client,
+            DbTx::Unit(client{% if project.db_statement_functions %}, _{% endif %}) => client,
             #[allow(unreachable_patterns)]
             _ => unreachable!("a unit transaction always wraps its client"),
         }
@@ -174,8 +231,12 @@ impl<'a> Tx<'a> {
     /// Commit, then run the post-commit effects.
     pub async fn commit(self) -> Result<(), DbError> {
         self.done.store(true, Ordering::SeqCst);
-        self.client().simple("COMMIT").await?;
-        self.run_after_commit().await;
+{% if project.db_statement_functions %}        // A unit that never began has nothing to commit (issue #1091).
+        if self.lazy.begun() {
+            self.client().simple("COMMIT").await?;
+        }
+{% else %}        self.client().simple("COMMIT").await?;
+{% endif %}        self.run_after_commit().await;
         Ok(())
     }
 
@@ -197,7 +258,7 @@ impl<'a> Tx<'a> {
 
 impl Drop for Tx<'_> {
     fn drop(&mut self) {
-        if !self.done.swap(true, Ordering::SeqCst) {
+        if !self.done.swap(true, Ordering::SeqCst){% if project.db_statement_functions %} && self.lazy.begun(){% endif %} {
             send_without_waiting(self.client().simple("ROLLBACK"));
         }
     }

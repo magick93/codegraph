@@ -43,7 +43,21 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
 {% endif %}
     ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}
-{% if has_read or has_find_by_id_scoped %}
+{% if one_statement_get %}
+
+    /// `find_by_id` as ONE generated statement function call (issue #1091):
+    /// the function installs `session` (the unit's JSON session) itself, so
+    /// it needs no transaction.
+    async fn find_aggregate_by_id(
+        &self,
+        db: &C,
+        session: &str,
+        id: Uuid,
+{% if is_auditable %}
+        include_deleted: bool,
+{% endif %}
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% if has_read or has_find_by_id_scoped %}
 {% if has_find_by_id_scoped %}
 
     /// Find by ID scoped to a parent entity (verifies ownership).

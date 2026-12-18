@@ -27,6 +27,9 @@ pub struct QueryContext {
     pub has_find_by_id: bool,
     /// The query handler emits `find_by_id_scoped` (issue #869).
     pub has_find_by_id_scoped: bool,
+    /// `find_by_id` runs as one generated statement function call (issue
+    /// #1091, [`crate::db::statement_fns::serves_get`]).
+    pub one_statement_get: bool,
     pub has_fts: bool,
     pub has_embeddings: bool,
     pub filter_fields: Vec<FilterFieldInfo>,
@@ -312,6 +315,7 @@ impl EntityGenerator for QueryGenerator {
             has_list: operations.contains(&"list".to_string()),
             has_find_by_id: loaders.find_by_id,
             has_find_by_id_scoped: loaders.find_by_id_scoped,
+            one_statement_get: crate::db::statement_fns::serves_get(project, loaders),
             has_fts,
             has_embeddings,
             filter_fields,

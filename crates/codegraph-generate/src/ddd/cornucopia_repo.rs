@@ -320,6 +320,10 @@ fn emit_adapter(
     if needs_find_by_id {
         emit_adapter_find_by_id(tree, &mut code);
     }
+    let one_statement_get = crate::db::statement_fns::serves_get(project, loaders);
+    if one_statement_get {
+        super::cornucopia_repo_aggregate::emit_adapter_find_aggregate(tree, &mut code);
+    }
 
     // ── find_by_id_scoped ───────────────────────────────────────────────
     // Gated like the trait method (issue #869, `ddd::loaders`) — never an
@@ -367,6 +371,9 @@ fn emit_adapter(
     super::cornucopia_repo_lifecycle_ops::emit_adapter_lifecycle_ops(tree, &mut code);
 
     wln!(code, "}}");
+    if one_statement_get {
+        super::cornucopia_repo_aggregate::emit_aggregate_struct(tree, &mut code);
+    }
 
     // ── `?include=` hydration helpers (issue #781 P1) ───────────────────
     //

@@ -115,6 +115,7 @@ pub(super) fn resolve_run_profile(
                 event_idempotency: plan.event_idempotency,
                 auth_api_routes: plan.auth_api_routes,
                 db_pipelining: plan.db_pipelining,
+                db_statement_functions: plan.db_statement_functions,
                 case_workflows_preview: plan.case_workflows_preview,
                 case_workflows_runtime: plan.case_workflows_runtime.as_str().to_string(),
                 event_archive: plan.event_archive,

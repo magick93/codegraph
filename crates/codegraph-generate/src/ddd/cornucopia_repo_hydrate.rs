@@ -12,6 +12,46 @@ use super::repository_emitter::{
     ChildColumn, ChildTableInfo, EntityTree, emit_child_field_population, emit_entity_to_dto_field,
 };
 
+/// Where a batched child read's rows come from.
+#[derive(Clone, Copy)]
+enum Source {
+    /// Its `list_{e}_{child}_batch` statement.
+    Query,
+    /// The decoded statement function (issue #1091): the `aggregate`
+    /// variable's field named after that query.
+    Aggregate,
+}
+
+/// The rows of batched read `query` (bound to `ids_var` when queried).
+fn batch_rows(source: Source, qmod: &str, query: &str, ids_var: &str) -> String {
+    match source {
+        Source::Query => {
+            format!("{qmod}::{query}().bind(db, &{ids_var}).all().await.map_err(db_err)?")
+        }
+        Source::Aggregate => format!("std::mem::take(&mut aggregate.{query})"),
+    }
+}
+
+/// [`emit_response_expr`] over a decoded statement function (issue #1091):
+/// the children come from the `aggregate` variable, whose fields hold every
+/// batched read's rows ([`crate::db::statement_fns::aggregate_reads`]).
+pub(crate) fn emit_response_expr_from_aggregate(
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+    row_var: &str,
+    pad: &str,
+    prefix: &str,
+) {
+    if needs_child_prefetch(tree) {
+        wln!(
+            code,
+            "{pad}let hydrate_ids: Vec<Uuid> = Vec::from([{row_var}.id]);"
+        );
+        emit_children_prefetch(tree, code, "hydrate_ids", pad, None, Source::Aggregate);
+    }
+    emit_response_expr_prefetched(tree, code, row_var, pad, prefix);
+}
+
 /// Emit a response construction expression for ONE row: the batched child
 /// prefetch keyed on `{row_var}.id` + the `{Entity}Response { ... }` struct
 /// literal. The caller supplies the prefix (`Ok(Some(`, `let resp = `) and
@@ -34,7 +74,7 @@ pub(crate) fn emit_response_expr(
             code,
             "{pad}let hydrate_ids: Vec<Uuid> = Vec::from([{row_var}.id]);"
         );
-        emit_children_prefetch(tree, code, "hydrate_ids", pad, None);
+        emit_children_prefetch(tree, code, "hydrate_ids", pad, None, Source::Query);
     }
     emit_response_expr_prefetched(tree, code, row_var, pad, prefix);
 }
@@ -65,7 +105,7 @@ pub(crate) fn emit_rows_prefetch(
         code,
         "{pad}let hydrate_ids: Vec<Uuid> = {rows_var}.iter().map(|r| r.id).collect();"
     );
-    emit_children_prefetch(tree, code, "hydrate_ids", pad, None);
+    emit_children_prefetch(tree, code, "hydrate_ids", pad, None, Source::Query);
 }
 
 /// [`emit_rows_prefetch`] for a list page whose sparse fieldset (issue
@@ -89,7 +129,14 @@ pub(crate) fn emit_rows_prefetch_gated(
         code,
         "{pad}let hydrate_ids: Vec<Uuid> = {rows_var}.iter().map(|r| r.id).collect();"
     );
-    emit_children_prefetch(tree, code, "hydrate_ids", pad, Some(gate_var));
+    emit_children_prefetch(
+        tree,
+        code,
+        "hydrate_ids",
+        pad,
+        Some(gate_var),
+        Source::Query,
+    );
 }
 
 /// The guard of one top-level batch read: non-empty parents, and (when
@@ -220,12 +267,15 @@ fn emit_children_prefetch(
     ids_var: &str,
     pad: &str,
     gate: Option<&str>,
+    source: Source,
 ) {
-    if level_is_pipelined(tree, &tree.child_tables, tree.junction_tables.len()) {
+    if matches!(source, Source::Query)
+        && level_is_pipelined(tree, &tree.child_tables, tree.junction_tables.len())
+    {
         emit_pipelined_level(tree, code, &tree.child_tables, true, ids_var, pad, gate);
         return;
     }
-    emit_child_level_prefetch(tree, code, &tree.child_tables, ids_var, pad, gate);
+    emit_child_level_prefetch(tree, code, &tree.child_tables, ids_var, pad, gate, source);
     let qmod = qmod(tree);
     let snake = &tree.table_name;
     for j in &tree.junction_tables {
@@ -241,8 +291,13 @@ fn emit_children_prefetch(
         );
         wln!(
             code,
-            "{pad}    for link in {qmod}::list_{snake}_{junction}_batch().bind(db, &{ids_var}).all().await.map_err(db_err)? {{",
-            junction = j.sql_table_name,
+            "{pad}    for link in {} {{",
+            batch_rows(
+                source,
+                &qmod,
+                &format!("list_{snake}_{}_batch", j.sql_table_name),
+                ids_var
+            ),
         );
         wln!(
             code,
@@ -266,8 +321,9 @@ fn emit_child_level_prefetch(
     ids_var: &str,
     pad: &str,
     gate: Option<&str>,
+    source: Source,
 ) {
-    if level_is_pipelined(tree, children, 0) {
+    if matches!(source, Source::Query) && level_is_pipelined(tree, children, 0) {
         emit_pipelined_level(tree, code, children, false, ids_var, pad, gate);
         return;
     }
@@ -286,10 +342,15 @@ fn emit_child_level_prefetch(
         wln!(code, "{pad}if {} {{", batch_guard(ids_var, gate, field));
         wln!(
             code,
-            "{pad}    let rows = {qmod}::list_{snake}_{child_table}_batch().bind(db, &{ids_var}).all().await.map_err(db_err)?;",
-            child_table = child.sql_table_name,
+            "{pad}    let rows = {};",
+            batch_rows(
+                source,
+                &qmod,
+                &format!("list_{snake}_{}_batch", child.sql_table_name),
+                ids_var
+            ),
         );
-        emit_child_rows_grouping(tree, code, child, &format!("{pad}    "));
+        emit_child_rows_grouping(tree, code, child, &format!("{pad}    "), source);
         wln!(code, "{pad}}}");
     }
 }
@@ -375,7 +436,7 @@ fn emit_pipelined_level(
             "{pad}let mut {field}_by_parent: std::collections::HashMap<Uuid, Vec<{struct_name}Response>> = std::collections::HashMap::new();"
         );
         wln!(code, "{pad}if let Some(rows) = {field}_batch {{");
-        emit_child_rows_grouping(tree, code, child, &format!("{pad}    "));
+        emit_child_rows_grouping(tree, code, child, &format!("{pad}    "), Source::Query);
         wln!(code, "{pad}}}");
     }
     for j in junctions {
@@ -404,6 +465,7 @@ fn emit_child_rows_grouping(
     code: &mut CodeWriter,
     child: &ChildTableInfo,
     inner: &str,
+    source: Source,
 ) {
     let field = &child.field_name;
     let struct_name = &child.struct_name;
@@ -414,7 +476,15 @@ fn emit_child_rows_grouping(
                 code,
                 "{inner}let child_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();"
             );
-            emit_child_level_prefetch(tree, code, &child.child_tables, "child_ids", &inner, None);
+            emit_child_level_prefetch(
+                tree,
+                code,
+                &child.child_tables,
+                "child_ids",
+                &inner,
+                None,
+                source,
+            );
         }
         wln!(code, "{inner}for child_row in rows {{");
         emit_take_child_rows(

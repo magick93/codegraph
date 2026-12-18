@@ -71,3 +71,82 @@ operation.
 cargo test -p codegraph --test statement_count_runtime_tests            # node-free KATs
 cargo test -p codegraph --test statement_count_runtime_tests -- --ignored --nocapture
 ```
+
+## Phase 1, slice 1 — the one-statement GET on cornucopia (landed)
+
+`db_statement_functions = true` (strict `[features]` bool, default off;
+`BuildPlan` → `CodegenConfig`) makes a cornucopia GET one statement. Flag off
+is byte-identical: the canaries hold, and the flag-off worker tree was diffed
+file by file against the committed code's output.
+
+- **The function** (`codegraph-generate/src/db/statement_fns.rs`):
+  `"{schema}"."cg_get_{e}_v{hash}"(p_session jsonb, p_id uuid,
+  p_include_deleted boolean) RETURNS jsonb`, `plpgsql`, `SECURITY INVOKER`,
+  `VOLATILE`. It sets every `app.*` key of `p_session` with `set_config(…,
+  true)`, flips the role to `app_user`, then reads the root and every child
+  level. Its SELECTs are the bodies of the entity's own generated `get_{e}`
+  / `get_{e}_including_deleted` / `list_{e}_{child}_batch` queries, read
+  back from the rendered queries file, so the function cannot select
+  anything the expanded path does not. Child ids of a deeper level come from
+  the decoded rows of the level above (`jsonb_array_elements`). The result
+  is `{"root": …, "<batch query name>": [rows…]}`.
+- **Names and files**: the name carries FNV-1a of the body (`_v{8 hex}`);
+  the migration `migrations/9{12 digits}_statement_fns_{domain}_{e}.sql`
+  takes its version from the same hash, so a new shape is a new function and
+  a new Supabase version. `pipeline::write_entity_results` passes these files
+  through without a sequence number (`is_statement_fn_migration`).
+- **The adapter** (`ddd/cornucopia_repo_aggregate.rs`):
+  `find_aggregate_by_id(db, session, id[, include_deleted])` calls the
+  `cg_get_{e}` cornucopia query and decodes the JSON into cornucopia's own
+  row structs (they derive `Deserialize`). The response is hydrated by the
+  same emitter as `find_by_id`, which now takes a source: each batch read
+  comes from the decoded rows instead of a query
+  (`cornucopia_repo_hydrate::Source::Aggregate`).
+- **The lazy unit of work** (`uow.tera`, `db_client.tera`, flag on only):
+  `begin` sends nothing. `DbTx::Unit(&DbClient, Option<&LazyBegin>)`: the
+  first ordinary statement sends `BEGIN` and the session bundle once (a
+  `futures::lock::Mutex` serializes concurrent first statements); the
+  function connection (`Tx::fn_conn`, `None`) never begins.
+  `commit`/`ROLLBACK` are skipped when nothing began. `Tx::session_json` is
+  the bundle's `(GUC, value)` pairs (`session_pairs`, the one list) as JSON.
+  Inside a begun transaction (the update re-read) the call joins it.
+- **One predicate**: `statement_fns::serves_get(project, loaders)` — flag
+  on, cornucopia, and the query handler's `find_by_id` loader (#869). The
+  SQL, the trait method, the adapter and `query.tera` all ask it.
+- A `bytea`/`inet` column is a named refusal (the JSON transport cannot
+  carry it to its row type).
+
+### Measured (same fixture as Phase 0)
+
+| worker | statements / flights before | with statement functions |
+|---|---|---|
+| get | 10 / 6 | **3 / 3** (key check, the call, the usage log) |
+| update | 11 / 8 | 7 / 6 (the re-read is the call) |
+| create | 18 / 15 | 14 / 13 (the re-read is the call) |
+| list | 11 / 7 | 11 / 7 (slice 2) |
+
+### Gates
+
+- `statement_count_runtime_tests` gains the `worker-fns` leg: its GET body
+  must equal the expanded worker's (ids and timestamps masked); another
+  organization's key gets 404 through the function; a deleted row is 404 by
+  default and 200 with `?include_deleted=true`; the leg adds no compiler
+  warning over the expanded worker. Teeth: without the role flip in the
+  function, the cross-tenant read answers 200 and the gate fails.
+- `worker_wasm_compile_tests :: generated_worker_with_statement_functions_checks`
+  (#551): the flag-on worker compiles natively and for wasm32 against the
+  stub, whose surface is pinned to the emitted `--!` names (`cg_get_*`
+  included).
+- KATs: `cargo test -p codegraph-generate --lib -- statement_fns`.
+
+### Recorded
+
+- Two compiler warnings in the flag-off generated worker predate #1091
+  (`domain-types` `dto_update.rs` unused import, `worker.rs` unneeded
+  `mut`); the gate holds the statement-function leg to "no new warning".
+- `jsonb_agg` keeps the junction's `ORDER BY` from its subquery (Postgres
+  does in practice; it is not a documented guarantee).
+- Old function versions are never dropped (GC is a follow-up).
+- Next slices: list (count + page + children in one call, filters through
+  `list_filter_params`), search, the scoped GET, then the SeaORM monolith on
+  the same functions.

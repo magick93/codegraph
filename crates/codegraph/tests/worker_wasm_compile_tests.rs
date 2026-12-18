@@ -2347,6 +2347,7 @@ fn worker_build_plan() -> BuildPlan {
         event_idempotency: false,
         auth_api_routes: true,
         db_pipelining: true,
+        db_statement_functions: false,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,
@@ -3256,4 +3257,176 @@ async fn generated_worker_with_cloudflare_event_queues_checks() {
         "wasm32-unknown-unknown",
     ]);
     assert_check_green("wasm32 domain worker lib (cloudflare queues)", &wasm_worker);
+}
+
+// ── Statement functions (issue #1091) ────────────────────────────────────
+
+/// The stub surface the flag-on worker adds: per `cg_get_{t}` query its
+/// constructor + bind + `.one()` (the JSON aggregate), inserted into module
+/// `{t}`; the row structs derive `Deserialize` (the real cornucopia row
+/// structs do, `derive-traits` in `cornucopia.toml`).
+fn statement_fns_queries_rs(cg_tables: &[String]) -> String {
+    let mut text = QUERIES_RS.replace("#[derive(Debug)]", "#[derive(Debug, serde::Deserialize)]");
+    for table in cg_tables {
+        let pascal = codegraph_naming::to_pascal_case(table);
+        let marker = format!("    pub mod {table} {{\n");
+        let items = format!(
+            "        pub struct CgGet{pascal}Stmt;\n\
+             \x20       pub fn cg_get_{table}() -> CgGet{pascal}Stmt {{\n\
+             \x20           CgGet{pascal}Stmt\n\
+             \x20       }}\n\
+             \x20       pub struct CgGet{pascal}Query<'c, C: crate::client::GenericClient> {{\n\
+             \x20           _marker: std::marker::PhantomData<&'c C>,\n\
+             \x20       }}\n\
+             \x20       impl CgGet{pascal}Stmt {{\n\
+             \x20           pub fn bind<'c, 'a, C: crate::client::GenericClient, S: ?Sized>(\n\
+             \x20               &self,\n\
+             \x20               _client: &'c C,\n\
+             \x20               _session: &'a S,\n\
+             \x20               _id: &'a uuid::Uuid,\n\
+             \x20               _include_deleted: &'a bool,\n\
+             \x20           ) -> CgGet{pascal}Query<'c, C> {{\n\
+             \x20               CgGet{pascal}Query {{ _marker: std::marker::PhantomData }}\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20       impl<'c, C: crate::client::GenericClient> CgGet{pascal}Query<'c, C> {{\n\
+             \x20           pub async fn one(&self) -> Result<Option<serde_json::Value>, tokio_postgres::Error> {{\n\
+             \x20               unreachable!(\"check stub never executes\")\n\
+             \x20           }}\n\
+             \x20       }}\n"
+        );
+        assert!(
+            text.contains(&marker),
+            "the stub has no `{table}` query module"
+        );
+        text = text.replacen(&marker, &format!("{marker}{items}"), 1);
+    }
+    text
+}
+
+#[tokio::test]
+#[ignore = "compiles a generated workers workspace for native + wasm32: downloads crates.io deps, ~3-6 min cold (needs the wasm32-unknown-unknown target)"]
+async fn generated_worker_with_statement_functions_checks() {
+    let _tree = TREE_LOCK.lock().await;
+    let mock = build_worker_fixture().await;
+    let config = worker_domain_config();
+    let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let tera = template_engine::create_tera(&template_dir).unwrap();
+
+    let root = tree_root();
+    let _ = fs::remove_dir_all(&root);
+    let output_dir = root.join("app");
+    let domain_types_base = output_dir.join("domain-types");
+    let hooks_tmp = root.join("hooks");
+    fs::create_dir_all(&hooks_tmp).unwrap();
+
+    let ext = worker_extension_points();
+    let repo = repo_root();
+    let mut project = worker_project_config(&repo);
+    project.codegen.db_statement_functions = true;
+    let mut plan = worker_build_plan();
+    plan.db_statement_functions = true;
+
+    let report =
+        codegraph::generate::run_generators_with_opts(codegraph::generate::GeneratorOpts {
+            integration_manifests: None,
+            db: &mock,
+            config: &config,
+            output_dir: &output_dir,
+            tera: &tera,
+            ui_overrides: &Default::default(),
+            ui_domains: &Default::default(),
+            schema_base_dir: Path::new(""),
+            domain_types_base: Some(&domain_types_base),
+            hooks_base: Some(&hooks_tmp),
+            ext_points: Some(&ext),
+            seed_config: None,
+            build_plan: Some(&plan),
+            profile_name: "default",
+            ifml_frameworks: vec![],
+            ifml_components: None,
+            ux_rules: None,
+            project_config: Some(&project),
+            emdash_plugins: None,
+            domain_config_dir: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !report.has_errors(),
+        "generation should succeed: {}",
+        report.summary()
+    );
+
+    // The statement-function plane is on disk before the build spend: a
+    // migration per served entity, the lazy unit, the adapter call.
+    let emitted = emitted_query_fns(&output_dir);
+    let cg_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_get_").map(str::to_string))
+        .collect();
+    assert!(
+        cg_tables.contains(&TABLE.to_string()),
+        "the root entity must be served by a statement function: {emitted:?}"
+    );
+    let migrations: Vec<String> = fs::read_dir(output_dir.join("migrations"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| codegraph::generate::db::statement_fns::is_statement_fn_migration(n))
+        .collect();
+    assert_eq!(migrations.len(), cg_tables.len(), "{migrations:?}");
+    let worker_src = output_dir.join("workers").join(DOMAIN).join("src");
+    let uow = fs::read_to_string(worker_src.join("uow.rs")).unwrap();
+    assert!(uow.contains("pub fn fn_conn(&self)"), "the lazy unit");
+    let adapter = fs::read_to_string(
+        worker_src
+            .join("domain")
+            .join(DOMAIN)
+            .join(TABLE)
+            .join("cornucopia_repository_impl.rs"),
+    )
+    .unwrap();
+    assert!(
+        adapter.contains("async fn find_aggregate_by_id("),
+        "{adapter}"
+    );
+
+    install_cornucopia_stub(&output_dir);
+    let queries_dir = output_dir.join("cornucopia-queries");
+    fs::write(
+        queries_dir.join("Cargo.toml"),
+        format!(
+            "{}serde = {{ version = \"1\", features = [\"derive\"] }}\nserde_json = \"1\"\n",
+            cornucopia_queries_stub::CARGO_TOML
+        ),
+    )
+    .unwrap();
+    let stub = statement_fns_queries_rs(&cg_tables);
+    fs::write(queries_dir.join("src").join("queries.rs"), &stub).unwrap();
+    let mut expected = stub_query_fns();
+    expected.extend(cg_tables.iter().map(|t| format!("cg_get_{t}")));
+    expected.sort();
+    assert_eq!(
+        emitted, expected,
+        "the stub query surface must cover EXACTLY the emitted `--!` annotations"
+    );
+
+    let native = cargo_check(&["check", "-p", WORKER_CRATE]);
+    assert_check_green("native whole-package worker (statement functions)", &native);
+    let wasm_worker = cargo_check(&[
+        "check",
+        "--lib",
+        "-p",
+        WORKER_CRATE,
+        "--no-default-features",
+        "--features",
+        "cloudflare-worker",
+        "--target",
+        "wasm32-unknown-unknown",
+    ]);
+    assert_check_green(
+        "wasm32 domain worker lib (statement functions)",
+        &wasm_worker,
+    );
 }
