@@ -1,0 +1,11 @@
+# Statements and flights (round trips) per request — issue #1091.
+# Written by statement_count_runtime_tests (STATEMENT_COUNT_BLESS=1).
+# leg operation statements flights
+monolith create 19 37
+monolith get 11 21
+monolith list 12 19
+monolith update 12 19
+worker create 18 15
+worker get 10 6
+worker list 11 7
+worker update 11 8

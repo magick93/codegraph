@@ -8500,6 +8500,30 @@ tokio-postgres's named prepare. Rules for worker templates (details in
 - The test stub `test_framework/cornucopia_queries_stub.rs` carries a
   `param_types` module that returns `None`.
 
+## Statements per request on the wire (issue #1091, Phase 0)
+
+#1091 cuts each operation to one or two generated Postgres statements
+(Hyperdrive costs a round trip per statement, #1090). Phase 0 is the gauge:
+
+- **`test_framework/statement_counter.rs`**: a TCP proxy that forwards the
+  wire protocol and counts statements (`Query`, `Execute`) and flights (round
+  trips: a flight closes when every `Query`/`Sync` sent in it has its
+  `ReadyForQuery`; pipelined messages join it, a named prepare is its own).
+  The proxied URL forces `sslmode=disable`; a TLS connection or an operation
+  with no statement fails the measurement instead of reading as zero.
+- **`statement_count_runtime_tests`** (ignored; ops `runtime` shard, `just
+  ops-statement-counts`): one model (root + child + grandchild collections +
+  a `refers[]` junction) as the SeaORM monolith and a native cornucopia
+  worker (real cornucopia build), driven through create/get/list/update.
+  Counts must stay within `tests/fixtures/statement_counts/baseline.txt`
+  (re-record with `STATEMENT_COUNT_BLESS=1`, review the diff); a lower count
+  prints a note to tighten the ceiling. Drain polls are filtered
+  (`is_background`), the API-key usage log is counted.
+- Node-free KATs over the parser run in PR CI (same binary, no flags).
+- Baseline and findings (the cornucopia client does pipeline `BEGIN` + the
+  bundle locally; the SeaORM monolith reads children per parent row):
+  `docs/tdd/1091-statement-functions.tdd.md`.
+
 ## One transaction per request (issue #1086)
 
 Every generated HTTP request runs in ONE database transaction (a unit of

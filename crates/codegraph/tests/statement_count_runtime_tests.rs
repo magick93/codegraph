@@ -1,0 +1,890 @@
+//! Statements and round trips per request, measured on the wire (issue
+//! #1091, Phase 0).
+//!
+//! On Workers + Hyperdrive every statement is a ~63 ms pool→origin round
+//! trip and pipelining does not overlap them (#1090), so a request costs
+//! what it sends. This gate boots generated apps with their database URL
+//! pointed at a counting proxy (`test_framework::statement_counter`) and
+//! records, for each CRUD operation, the statements sent and the flights
+//! (times the client waited for Postgres).
+//!
+//! # What runs
+//!
+//! * Node-free (PR CI): KATs over the proxy's pure wire parser — a
+//!   pipelined `BEGIN` + bundle is one flight, a serial pair is two, a named
+//!   prepare costs a flight of its own, startup and SSL negotiation are not
+//!   counted — plus the URL rewrite and the baseline file format.
+//! * `statement_counts_stay_within_the_baseline` (`#[ignore]`, Postgres +
+//!   two cold app builds; the ops `runtime` shard): one model (a root with
+//!   child and grandchild collections and a junction) is generated twice —
+//!   the SeaORM monolith (`default` profile) and a native cornucopia domain
+//!   worker (`workers-cornucopia`, built against the REAL cornucopia over the
+//!   migrated band) — and each is driven through create, get, list and
+//!   update. Every operation's counts must stay within
+//!   `tests/fixtures/statement_counts/baseline.txt`; a count below its
+//!   ceiling prints a note so the ceiling can be tightened. Later #1091
+//!   phases lower the ceilings (target: get 1, list 1, update 1).
+//!
+//! Re-record the baseline (review the diff; it is the record of the cost):
+//!
+//! ```bash
+//! STATEMENT_COUNT_BLESS=1 cargo test -p codegraph --test statement_count_runtime_tests -- --ignored --nocapture
+//! ```
+//!
+//! Background statements that are not caused by the request — webhook and
+//! event drain polls, the timer and case workers — are filtered out by
+//! `is_background`. The API-key usage log is NOT filtered: it is a statement
+//! the request causes.
+
+#[path = "gate_reset.rs"]
+mod gate_reset;
+
+#[path = "test_framework/mod.rs"]
+mod test_framework;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use test_framework::axum_server;
+use test_framework::pgmq::apply_pgmq_band;
+use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::process::have_tool;
+use test_framework::statement_counter::{
+    ConnParser, ParsedEvent, StatementCounter, StatementKind, WireReport, rewrite_host_port,
+};
+
+// ── The fixture ───────────────────────────────────────────────────────────
+
+const MODEL_MOX: &str = r#"
+package time
+
+class ProjectType {
+    String name
+}
+
+class TimecardType {
+    String label
+    refers ProjectType[0..*] projects
+    contains TimecardItemType[0..*] items
+    contains TimecardRateType[0..*] rates
+}
+
+class TimecardItemType {
+    String note
+    contains TimecardAllowanceType[0..*] allowances
+}
+
+class TimecardAllowanceType {
+    String code
+}
+
+class TimecardRateType {
+    String name
+}
+"#;
+
+const DOMAINS_TOML: &str = r#"
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.time]
+label = "Time"
+schema_dir = "time"
+postgres_schema = "time"
+
+[domains.time.entity_config.TimecardType]
+role = "root"
+
+[domains.time.entity_config.ProjectType]
+role = "root"
+"#;
+
+const DOMAIN: &str = "time";
+
+fn manifest_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn workspace_root() -> PathBuf {
+    manifest_dir().join("../..")
+}
+
+fn gate_root() -> PathBuf {
+    workspace_root().join("target/statement-count-gate")
+}
+
+fn baseline_path() -> PathBuf {
+    manifest_dir().join("tests/fixtures/statement_counts/baseline.txt")
+}
+
+/// The two legs: which profile generates them and how they are built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leg {
+    /// The SeaORM monolith (`default` profile).
+    Monolith,
+    /// A native cornucopia domain worker (`workers-cornucopia`).
+    Worker,
+}
+
+impl Leg {
+    fn name(self) -> &'static str {
+        match self {
+            Leg::Monolith => "monolith",
+            Leg::Worker => "worker",
+        }
+    }
+
+    fn profile(self) -> &'static str {
+        match self {
+            Leg::Monolith => "default",
+            Leg::Worker => "workers-cornucopia",
+        }
+    }
+
+    fn app_dir(self) -> PathBuf {
+        gate_root().join(self.name()).join("app")
+    }
+
+    /// The cargo cache beside the swept app tree (the #694 split).
+    fn target_dir(self) -> PathBuf {
+        gate_root().join(self.name()).join("target")
+    }
+
+    fn logs_dir(self) -> PathBuf {
+        gate_root().join(self.name()).join("logs")
+    }
+}
+
+/// The workspace profiles with path deps and no gRPC (no protoc), the
+/// recipes `service_ops_hurl_gate` (monolith) and
+/// `cornucopia_lifecycle_compile_tests` (workers) use.
+fn write_profiles(dir: &Path) -> PathBuf {
+    let type_contracts = workspace_root().join("crates/codegraph-type-contracts");
+    let mut text = fs::read_to_string(workspace_root().join("profiles.toml"))
+        .expect("workspace profiles.toml");
+    text = text.replace(
+        "[profiles.default.meta]\n",
+        &format!(
+            "[profiles.default.meta]\n\
+             domain_types_base = \"crates/domain-types\"\n\
+             type_contracts_base = \"{}\"\n",
+            type_contracts.display()
+        ),
+    );
+    text = text.replace(
+        "[profiles.default.features]\n",
+        "[profiles.default.features]\ndependency_strategy = \"path\"\n",
+    );
+    text = text.replace(
+        "domain_types_base = \"crates/hr-domain-types\"",
+        &format!(
+            "domain_types_base = \"crates/domain-types\"\n\
+             type_contracts_base = \"{}\"",
+            type_contracts.display()
+        ),
+    );
+    text = text.replace(
+        "[profiles.workers-cornucopia.features]\n",
+        "[profiles.workers-cornucopia.features]\ndependency_strategy = \"path\"\n",
+    );
+    text = text.replace(
+        "    \"ddl\", \"cornucopia_queries\", \"cornucopia_repo\",",
+        "    \"ddl\", \"sea_orm_entity\", \"cornucopia_queries\", \"cornucopia_repo\",",
+    );
+    let filtered: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("\"grpc_"))
+        .collect();
+    let path = dir.join("profiles.toml");
+    fs::write(&path, filtered.join("\n")).expect("write the gate profiles.toml");
+    path
+}
+
+async fn generate(leg: Leg) -> PathBuf {
+    let scratch = tempfile::tempdir().expect("fixture tempdir");
+    let config = scratch.path().join("domains.toml");
+    let mox = scratch.path().join("model/time.mox");
+    fs::write(&config, DOMAINS_TOML).unwrap();
+    fs::create_dir_all(scratch.path().join("model")).unwrap();
+    fs::write(&mox, MODEL_MOX).unwrap();
+    let profiles = write_profiles(scratch.path());
+    let output = leg.app_dir();
+    gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &config,
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &[mox],
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: leg.profile(),
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap_or_else(|e| panic!("generation of the {} leg must succeed: {e}", leg.name()));
+    output
+}
+
+// ── The baseline ──────────────────────────────────────────────────────────
+
+/// `(leg, operation) → (statements, flights)` ceilings.
+type Baseline = BTreeMap<(String, String), (usize, u64)>;
+
+/// One `leg operation statements flights` line per entry; `#` comments.
+fn parse_baseline(text: &str) -> Result<Baseline, String> {
+    let mut out = Baseline::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let [leg, op, statements, flights] = parts[..] else {
+            return Err(format!("line {}: expected 4 fields: `{line}`", n + 1));
+        };
+        let statements = statements
+            .parse()
+            .map_err(|e| format!("line {}: statements: {e}", n + 1))?;
+        let flights = flights
+            .parse()
+            .map_err(|e| format!("line {}: flights: {e}", n + 1))?;
+        out.insert((leg.to_string(), op.to_string()), (statements, flights));
+    }
+    Ok(out)
+}
+
+fn render_baseline(counts: &Baseline) -> String {
+    let mut text = String::from(
+        "# Statements and flights (round trips) per request — issue #1091.\n\
+         # Written by statement_count_runtime_tests (STATEMENT_COUNT_BLESS=1).\n\
+         # leg operation statements flights\n",
+    );
+    for ((leg, op), (statements, flights)) in counts {
+        text.push_str(&format!("{leg} {op} {statements} {flights}\n"));
+    }
+    text
+}
+
+/// Statements a request does not cause: drain polls and background workers.
+fn is_background(sql: &str) -> bool {
+    let sql = sql.to_ascii_lowercase();
+    [
+        "pgmq.read",
+        "pgmq.delete",
+        "pgmq.archive",
+        "webhook_delivery",
+        "claim_case_",
+        "case_timer",
+        "event_consumption",
+        "pg_advisory",
+    ]
+    .iter()
+    .any(|needle| sql.contains(needle))
+}
+
+// ── Node-free KATs ────────────────────────────────────────────────────────
+
+fn frame(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend_from_slice(&(body.len() as u32 + 4).to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+fn cstring(s: &str) -> Vec<u8> {
+    let mut out = s.as_bytes().to_vec();
+    out.push(0);
+    out
+}
+
+fn query(sql: &str) -> Vec<u8> {
+    frame(b'Q', &cstring(sql))
+}
+
+/// `Parse(name, sql) Bind(portal "", name) Execute("") Sync`.
+fn extended(name: &str, sql: &str) -> Vec<u8> {
+    let mut parse = cstring(name);
+    parse.extend(cstring(sql));
+    parse.extend_from_slice(&0u16.to_be_bytes());
+    let mut bind = cstring("");
+    bind.extend(cstring(name));
+    bind.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    let mut execute = cstring("");
+    execute.extend_from_slice(&0u32.to_be_bytes());
+    [
+        frame(b'P', &parse),
+        frame(b'B', &bind),
+        frame(b'E', &execute),
+        frame(b'S', &[]),
+    ]
+    .concat()
+}
+
+fn ready() -> Vec<u8> {
+    frame(b'Z', b"I")
+}
+
+/// A started, authenticated connection (startup message + first `Z`).
+fn started_parser() -> ConnParser {
+    let mut parser = ConnParser::default();
+    let mut startup = 196_608u32.to_be_bytes().to_vec();
+    startup.extend(cstring("user"));
+    startup.extend(cstring("app"));
+    startup.push(0);
+    let mut msg = (startup.len() as u32 + 4).to_be_bytes().to_vec();
+    msg.extend(startup);
+    assert!(parser.feed_client(&msg).is_empty());
+    parser.feed_server(&frame(b'R', &0u32.to_be_bytes()));
+    parser.feed_server(&ready());
+    parser
+}
+
+fn flights(events: &[ParsedEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, ParsedEvent::FlightStart))
+        .count()
+}
+
+fn statements(events: &[ParsedEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ParsedEvent::Statement { sql, .. } => Some(sql.clone()),
+            ParsedEvent::FlightStart => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_accepted_tls_negotiation_marks_the_connection_opaque() {
+    let mut parser = ConnParser::default();
+    let mut ssl = 8u32.to_be_bytes().to_vec();
+    ssl.extend_from_slice(&80_877_103u32.to_be_bytes());
+    assert!(parser.feed_client(&ssl).is_empty());
+    parser.feed_server(b"S");
+    assert!(parser.encrypted);
+    // TLS records are never parsed as messages.
+    assert!(parser.feed_client(&query("SELECT 1")).is_empty());
+}
+
+#[test]
+fn startup_and_ssl_negotiation_are_not_traffic() {
+    let mut parser = ConnParser::default();
+    let mut ssl = 8u32.to_be_bytes().to_vec();
+    ssl.extend_from_slice(&80_877_103u32.to_be_bytes());
+    assert!(parser.feed_client(&ssl).is_empty());
+    // The one-byte refusal, then a startup, auth OK and the first Z.
+    parser.feed_server(b"N");
+    let mut startup = 196_608u32.to_be_bytes().to_vec();
+    startup.extend(cstring("user"));
+    startup.extend(cstring("app"));
+    startup.push(0);
+    let mut msg = (startup.len() as u32 + 4).to_be_bytes().to_vec();
+    msg.extend(startup);
+    assert!(parser.feed_client(&msg).is_empty());
+    parser.feed_server(&[frame(b'R', &0u32.to_be_bytes()), ready()].concat());
+    let events = parser.feed_client(&query("SELECT 1"));
+    assert_eq!(flights(&events), 1);
+    assert_eq!(statements(&events), ["SELECT 1"]);
+}
+
+#[test]
+fn a_pipelined_begin_and_bundle_is_one_flight() {
+    let mut parser = started_parser();
+    // BEGIN and the session bundle written before any reply arrives.
+    let bytes = [
+        query("BEGIN"),
+        extended("", "SELECT set_config($1, $2, true)"),
+    ]
+    .concat();
+    let events = parser.feed_client(&bytes);
+    assert_eq!(flights(&events), 1, "{events:?}");
+    assert_eq!(
+        statements(&events),
+        ["BEGIN", "SELECT set_config($1, $2, true)"]
+    );
+    // Both answered; the next statement opens a new flight.
+    parser.feed_server(&[ready(), ready()].concat());
+    let events = parser.feed_client(&extended("", "SELECT 1"));
+    assert_eq!(flights(&events), 1);
+}
+
+#[test]
+fn a_serial_pair_is_two_flights() {
+    let mut parser = started_parser();
+    let first = parser.feed_client(&query("BEGIN"));
+    parser.feed_server(&ready());
+    let second = parser.feed_client(&extended("", "SELECT 1"));
+    assert_eq!(flights(&first) + flights(&second), 2);
+}
+
+#[test]
+fn a_reply_that_has_not_arrived_keeps_the_flight_open() {
+    let mut parser = started_parser();
+    let first = parser.feed_client(&query("BEGIN"));
+    // No Z yet: the second statement is pipelined into the same flight.
+    let second = parser.feed_client(&query("SELECT 1"));
+    parser.feed_server(&ready());
+    // One of two sync points is still outstanding.
+    let third = parser.feed_client(&query("SELECT 2"));
+    assert_eq!(flights(&first), 1);
+    assert_eq!(flights(&second), 0);
+    assert_eq!(flights(&third), 0);
+}
+
+#[test]
+fn a_named_prepare_costs_its_own_flight() {
+    let mut parser = started_parser();
+    // Parse + Describe + Sync, wait, then Bind + Execute + Sync.
+    let mut parse = cstring("s1");
+    parse.extend(cstring("SELECT $1::int"));
+    parse.extend_from_slice(&0u16.to_be_bytes());
+    let mut describe = vec![b'S'];
+    describe.extend(cstring("s1"));
+    let prepare = [
+        frame(b'P', &parse),
+        frame(b'D', &describe),
+        frame(b'S', &[]),
+    ]
+    .concat();
+    let first = parser.feed_client(&prepare);
+    parser.feed_server(&ready());
+    let mut bind = cstring("");
+    bind.extend(cstring("s1"));
+    bind.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    let mut execute = cstring("");
+    execute.extend_from_slice(&0u32.to_be_bytes());
+    let run = [frame(b'B', &bind), frame(b'E', &execute), frame(b'S', &[])].concat();
+    let second = parser.feed_client(&run);
+    assert_eq!(flights(&first) + flights(&second), 2);
+    // The statement is counted once, at Execute, with the prepared text.
+    assert!(statements(&first).is_empty());
+    assert_eq!(statements(&second), ["SELECT $1::int"]);
+}
+
+#[test]
+fn split_frames_parse_like_whole_ones() {
+    let mut parser = started_parser();
+    let bytes = extended("", "SELECT now()");
+    let mut events = Vec::new();
+    for chunk in bytes.chunks(3) {
+        events.extend(parser.feed_client(chunk));
+    }
+    assert_eq!(flights(&events), 1);
+    assert_eq!(statements(&events), ["SELECT now()"]);
+}
+
+#[test]
+fn report_filters_background_statements_and_their_flights() {
+    use test_framework::statement_counter::WireStatement;
+    let statement = |flight, sql: &str| WireStatement {
+        connection: 0,
+        flight,
+        kind: StatementKind::Extended,
+        sql: sql.to_string(),
+    };
+    let report = WireReport {
+        statements: vec![
+            statement(1, "BEGIN"),
+            statement(1, "SELECT set_config($1,$2,true)"),
+            statement(2, "SELECT * FROM pgmq.read($1, 30, 100)"),
+            statement(3, "SELECT id FROM time.timecard"),
+        ],
+        flights: 3,
+    };
+    let kept = report.without(is_background);
+    assert_eq!(kept.statement_count(), 3);
+    assert_eq!(kept.flights, 2);
+}
+
+#[test]
+fn database_urls_are_rewritten_to_the_proxy() {
+    let addr: std::net::SocketAddr = "127.0.0.1:6000".parse().unwrap();
+    assert_eq!(
+        rewrite_host_port("postgres://u:p@localhost:5432/db?sslmode=disable", &addr),
+        "postgres://u:p@127.0.0.1:6000/db?sslmode=disable"
+    );
+    assert_eq!(
+        rewrite_host_port("postgresql://localhost/db", &addr),
+        "postgresql://127.0.0.1:6000/db"
+    );
+    assert_eq!(
+        rewrite_host_port("postgres://u@[::1]:5432/db", &addr),
+        "postgres://u@127.0.0.1:6000/db"
+    );
+}
+
+#[test]
+fn the_committed_baseline_parses_and_covers_both_legs() {
+    let text = fs::read_to_string(baseline_path()).expect("the committed baseline");
+    let baseline = parse_baseline(&text).expect("the baseline parses");
+    for leg in [Leg::Monolith, Leg::Worker] {
+        for op in OPERATIONS {
+            assert!(
+                baseline.contains_key(&(leg.name().to_string(), op.to_string())),
+                "the baseline has no `{} {op}` line",
+                leg.name()
+            );
+        }
+    }
+    assert_eq!(
+        render_baseline(&baseline),
+        text,
+        "the baseline is in canonical form"
+    );
+}
+
+// ── The live gate ─────────────────────────────────────────────────────────
+
+const OPERATIONS: [&str; 4] = ["create", "get", "list", "update"];
+
+/// curl with the API key; returns (status, body).
+async fn http(method: &str, url: &str, api_key: &str, body: Option<&str>) -> (u16, String) {
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args([
+        "-s",
+        "--max-time",
+        "20",
+        "-X",
+        method,
+        "-w",
+        "\n%{http_code}",
+    ])
+    .arg("-H")
+    .arg(format!("Authorization: Bearer {api_key}"))
+    .arg("-H")
+    .arg("Content-Type: application/json");
+    if let Some(body) = body {
+        cmd.args(["--data-binary", body]);
+    }
+    cmd.arg(url);
+    let out = cmd.output().await.expect("spawn curl");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (body, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
+    (status.trim().parse().unwrap_or(0), body.to_string())
+}
+
+fn data_id(body: &str) -> String {
+    let value: serde_json::Value =
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("non-JSON body ({e}): {body}"));
+    value
+        .pointer("/data/id")
+        .or_else(|| value.pointer("/id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("no id in: {body}"))
+        .to_string()
+}
+
+/// Let asynchronous statements a request caused (the API-key usage log)
+/// reach the wire before the report is taken.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+/// Drive create, get, list and update through `base` and return each
+/// operation's report.
+async fn drive(
+    counter: &StatementCounter,
+    base: &str,
+    api_key: &str,
+) -> Result<BTreeMap<String, WireReport>, String> {
+    let mut reports = BTreeMap::new();
+    // A junction target first (not measured).
+    let (status, body) = http(
+        "POST",
+        &format!("{base}/project"),
+        api_key,
+        Some(r#"{"name":"statement-count"}"#),
+    )
+    .await;
+    if status != 201 {
+        return Err(format!("create project answered {status}: {body}"));
+    }
+    let project = data_id(&body);
+    settle().await;
+
+    let create_body = format!(
+        r#"{{"label":"statement-count","projects":["{project}"],
+            "items":[{{"note":"a","allowances":[{{"code":"x"}},{{"code":"y"}}]}},
+                     {{"note":"b","allowances":[{{"code":"z"}}]}}],
+            "rates":[{{"name":"base"}}]}}"#
+    );
+    let mark = counter.mark();
+    let (status, body) = http(
+        "POST",
+        &format!("{base}/timecard"),
+        api_key,
+        Some(&create_body),
+    )
+    .await;
+    settle().await;
+    if status != 201 {
+        return Err(format!("create timecard answered {status}: {body}"));
+    }
+    reports.insert("create".to_string(), counter.since(mark));
+    let id = data_id(&body);
+
+    let mark = counter.mark();
+    let (status, body) = http("GET", &format!("{base}/timecard/{id}"), api_key, None).await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("get timecard answered {status}: {body}"));
+    }
+    reports.insert("get".to_string(), counter.since(mark));
+
+    let mark = counter.mark();
+    let (status, body) = http(
+        "GET",
+        &format!("{base}/timecard?page_size=20"),
+        api_key,
+        None,
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("list timecard answered {status}: {body}"));
+    }
+    reports.insert("list".to_string(), counter.since(mark));
+
+    let mark = counter.mark();
+    let (status, body) = http(
+        "PUT",
+        &format!("{base}/timecard/{id}"),
+        api_key,
+        Some(r#"{"label":"statement-count-updated"}"#),
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("update timecard answered {status}: {body}"));
+    }
+    reports.insert("update".to_string(), counter.since(mark));
+    Ok(reports)
+}
+
+/// The worker crate's package name and binary (`name = "…"` in its manifest).
+fn worker_package(output: &Path) -> String {
+    let manifest = fs::read_to_string(output.join("workers").join(DOMAIN).join("Cargo.toml"))
+        .expect("the time worker manifest");
+    manifest
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("name = \"")
+                .and_then(|rest| rest.strip_suffix('"'))
+        })
+        .expect("the worker package name")
+        .to_string()
+}
+
+fn build_worker(output: &Path, cornucopia_url: &str) -> Result<PathBuf, String> {
+    let package = worker_package(output);
+    fs::create_dir_all(Leg::Worker.logs_dir()).map_err(|e| e.to_string())?;
+    let out = Command::new("cargo")
+        .args(["build", "-p", &package, "--manifest-path"])
+        .arg(output.join("workers").join("Cargo.toml"))
+        .env("CORNUCOPIA_DATABASE_URL", cornucopia_url)
+        .env("CARGO_TARGET_DIR", Leg::Worker.target_dir())
+        .env("CARGO_TERM_COLOR", "never")
+        .output()
+        .map_err(|e| format!("spawn cargo build: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let tail: Vec<&str> = stderr.lines().rev().take(60).collect();
+        return Err(format!(
+            "cargo build of the worker failed:\n{}",
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        ));
+    }
+    let bin = Leg::Worker.target_dir().join("debug").join(&package);
+    if bin.is_file() {
+        Ok(bin)
+    } else {
+        Err(format!("expected the worker binary at {}", bin.display()))
+    }
+}
+
+/// The API base a booted leg serves the `time` domain under.
+fn api_base(leg: Leg, port: u16) -> String {
+    match leg {
+        Leg::Monolith => format!("http://127.0.0.1:{port}/api/v1/{DOMAIN}"),
+        Leg::Worker => format!("http://127.0.0.1:{port}"),
+    }
+}
+
+/// Generate, migrate, build and boot one leg behind the counter; drive it.
+async fn measure(leg: Leg) -> Result<BTreeMap<String, WireReport>, String> {
+    let base = resolve_base_target()
+        .await
+        .map_err(|e| format!("postgres: {e}"))?;
+    let output = generate(leg).await;
+    let db = GateDb::create(base).await?;
+    let result = async {
+        db.apply_prelude().await?;
+        let db_url = db.url();
+        let scratch = codegraph_ops::pg::PgTarget::from_url(&db_url)
+            .map_err(|e| format!("scratch target: {e}"))?;
+        apply_pgmq_band(&db, &scratch, &output).await?;
+        // The functional pgmq stand-in's queue tables and sequences are the
+        // admin's; the domain event triggers send as app_user (the
+        // `ddd_lifecycle_runtime_tests` grant).
+        db.exec_as_admin(
+            "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA pgmq TO app_user; \
+             GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA pgmq TO app_user;",
+        )
+        .await?;
+        let api_key = db.provision_api_key().await?;
+
+        let bin = match leg {
+            Leg::Monolith => axum_server::build_app(
+                &output.join("Cargo.toml"),
+                &output,
+                &leg.target_dir(),
+                &leg.logs_dir(),
+                "app",
+            )?,
+            Leg::Worker => build_worker(&output, &db_url)?,
+        };
+
+        // `localhost` can resolve to ::1 first while Postgres listens on
+        // 127.0.0.1 only: take the first address that accepts.
+        let mut upstream = None;
+        for addr in tokio::net::lookup_host(format!("{}:{}", scratch.host, scratch.port))
+            .await
+            .map_err(|e| format!("resolve postgres: {e}"))?
+        {
+            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+                upstream = Some(addr);
+                break;
+            }
+        }
+        let upstream = upstream.ok_or("no resolved postgres address accepts connections")?;
+        let counter = StatementCounter::start(upstream)
+            .await
+            .map_err(|e| format!("start the counter: {e}"))?;
+        let proxied = counter.proxied_url(&db_url);
+        let jwt_secret = "statement-count-gate-jwt-secret-0123456789abcdef";
+        let server = axum_server::boot_server(
+            &bin,
+            &[
+                ("DATABASE_URL", proxied.as_str()),
+                ("SUPABASE_JWT_SECRET", jwt_secret),
+                ("APP_NAME", "statement-count-gate"),
+            ],
+            &format!("statement-count-{}", leg.name()),
+            &leg.logs_dir(),
+        )
+        .await?;
+        let reports = drive(&counter, &api_base(leg, server.port), &api_key).await;
+        drop(server);
+        let reports = reports?;
+        if counter.encrypted_connections() > 0 {
+            return Err(format!(
+                "{} connection(s) negotiated TLS through the counter and could not be counted",
+                counter.encrypted_connections()
+            ));
+        }
+        // A request that reached no statement is a broken measurement (the
+        // app bypassed the proxy), never a zero.
+        if let Some((op, _)) = reports.iter().find(|(_, r)| r.statement_count() == 0) {
+            return Err(format!(
+                "`{op}` recorded no statement: the app bypassed the counter"
+            ));
+        }
+        Ok(reports)
+    }
+    .await;
+    db.cleanup().await;
+    result
+}
+
+fn gate_prerequisites() -> Result<(), String> {
+    for tool in ["psql", "cargo", "curl"] {
+        if !have_tool(tool) {
+            return Err(format!("`{tool}` is not installed"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "live gate: needs Postgres and cold builds of the generated monolith and worker"]
+async fn statement_counts_stay_within_the_baseline() {
+    if let Err(reason) = gate_prerequisites() {
+        println!("SKIPPING statement_count_runtime_tests: {reason}");
+        return;
+    }
+    match resolve_base_target().await {
+        Ok(base) if database_reachable(&base).await => {}
+        _ => {
+            println!("SKIPPING statement_count_runtime_tests: no reachable postgres");
+            return;
+        }
+    }
+
+    let mut measured = Baseline::new();
+    let mut failures = Vec::new();
+    for leg in [Leg::Monolith, Leg::Worker] {
+        let reports = measure(leg)
+            .await
+            .unwrap_or_else(|e| panic!("the {} leg failed: {e}", leg.name()));
+        for (op, report) in reports {
+            let report = report.without(is_background);
+            println!(
+                "{} {op}: {} statements, {} flights\n{}",
+                leg.name(),
+                report.statement_count(),
+                report.flights,
+                report.render()
+            );
+            measured.insert(
+                (leg.name().to_string(), op),
+                (report.statement_count(), report.flights),
+            );
+        }
+    }
+    gate_reset::reclaim_build_cache_on_ci(&Leg::Monolith.target_dir());
+    gate_reset::reclaim_build_cache_on_ci(&Leg::Worker.target_dir());
+
+    if std::env::var_os("STATEMENT_COUNT_BLESS").is_some() {
+        fs::create_dir_all(baseline_path().parent().unwrap()).unwrap();
+        fs::write(baseline_path(), render_baseline(&measured)).unwrap();
+        println!("blessed {}", baseline_path().display());
+        return;
+    }
+    let baseline = parse_baseline(&fs::read_to_string(baseline_path()).expect("the baseline"))
+        .expect("the baseline parses");
+    for (key, (statements, flights)) in &measured {
+        let Some(&(max_statements, max_flights)) = baseline.get(key) else {
+            failures.push(format!("{} {}: no baseline line", key.0, key.1));
+            continue;
+        };
+        if *statements > max_statements || *flights > max_flights {
+            failures.push(format!(
+                "{} {}: {statements} statements / {flights} flights exceeds the baseline \
+                 {max_statements} / {max_flights}",
+                key.0, key.1
+            ));
+        } else if *statements < max_statements || *flights < max_flights {
+            println!(
+                "note: {} {} now costs {statements} / {flights}, below the baseline \
+                 {max_statements} / {max_flights} — tighten it (STATEMENT_COUNT_BLESS=1)",
+                key.0, key.1
+            );
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "statement counts regressed:\n{}",
+        failures.join("\n")
+    );
+}
