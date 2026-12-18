@@ -135,4 +135,50 @@
 
         Ok(())
     }
-{% endif %}
+{% if one_statement_update %}
+    /// [`Self::update_returning_in`] in its own unit of work.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_returning(&self, id: Uuid, cmd: Update{{ entity_name }}Request, source: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Option<super::dto_response::{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        let updated = self.update_returning_in(&tx, id, cmd, source).await?;
+        tx.commit().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        Ok(updated)
+    }
+
+    /// Update a {{ entity_name }} and return the updated row (`None` when no
+    /// row was updated), inside the request's unit of work. The write and
+    /// the read-back are ONE generated statement function call (issue
+    /// #1091){% if update_extras %}; this entity's update also runs
+    /// in-transaction work (hooks, events, case triggers), so it takes the
+    /// expanded path and reads the row back through the GET function{% endif %}.
+    pub async fn update_returning_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, source: {{ project.domain_types_crate }}::SourceContext) -> Result<Option<super::dto_response::{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
+{% if update_extras %}        self.update_in(unit, id, cmd, source).await?;
+        self.repo.find_aggregate_by_id(unit.fn_conn(), &unit.session_json(), id{% if is_auditable %}, false{% endif %}).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))
+{% else %}        let _ = source;
+{% if lifecycle_status_guard %}{{ lifecycle_status_guard }}{% endif %}
+{% if project.persistence_provider == "cornucopia" %}        let mut fresh = None;
+        let conn = unit.fn_write_conn(&mut fresh).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        let updated = self.repo.update_aggregate(&conn, &unit.session_json(), id, &cmd).await
+{% else %}        let updated = self.repo.update_aggregate(unit.fn_conn(), &unit.session_json(), id, &cmd).await
+{% endif %}            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        if updated.is_some() {
+            unit.after_commit(async move {
+                tracing::info!(entity_id = %id, event = "updated", "{{ entity_name }}");
+            });{% if has_extension_points %}
+            if let Some(dispatcher) = self.dispatcher.clone() {
+                let crate::uow::Session { correlation_id, organization_id, .. } = unit.session().clone();
+                unit.after_commit(async move {
+                    dispatcher.notify(organization_id, "{{ entity_ref }}", "updated", id, correlation_id).await;
+                });
+            }{% endif %}
+        }
+        Ok(updated)
+{% endif %}    }
+{% endif %}{% endif %}

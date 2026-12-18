@@ -93,7 +93,18 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         id: Uuid,
         cmd: Update{{ entity_name }}Request,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
-{% endif %}
+{% if one_statement_update %}
+    /// `update` as ONE generated statement function call (issue #1091): the
+    /// function installs `session`, writes the patch and returns the updated
+    /// aggregate (`None` when no row was updated).
+    async fn update_aggregate(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        id: Uuid,
+        cmd: &Update{{ entity_name }}Request,
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% endif %}
 
 {% if has_delete %}
     async fn delete(

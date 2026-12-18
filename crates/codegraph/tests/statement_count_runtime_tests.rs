@@ -67,6 +67,7 @@ class ProjectType {
 
 class TimecardType {
     String label
+    String[0..1] memo
     refers ProjectType[0..*] projects
     contains TimecardItemType[0..*] items
     contains TimecardRateType[0..*] rates
@@ -690,6 +691,12 @@ async fn http(method: &str, url: &str, api_key: &str, body: Option<&str>) -> (u1
     (status.trim().parse().unwrap_or(0), body.to_string())
 }
 
+/// `{"status": …, "body": …}`: an error answer recorded with its status.
+fn with_status(status: u16, body: &str) -> String {
+    let body = serde_json::from_str(body).unwrap_or(serde_json::Value::String(body.to_string()));
+    serde_json::json!({"status": status, "body": body}).to_string()
+}
+
 fn data_id(body: &str) -> String {
     let value: serde_json::Value =
         serde_json::from_str(body).unwrap_or_else(|e| panic!("non-JSON body ({e}): {body}"));
@@ -830,7 +837,7 @@ async fn drive(
         return Err(format!("update timecard answered {status}: {body}"));
     }
     reports.insert("update".to_string(), counter.since(mark));
-
+    bodies.insert("update".to_string(), body);
     // A nested child under the timecard, with its own child level.
     let notes = format!("{base}/timecard/{id}/notes");
     let (status, body) = http(
@@ -918,11 +925,59 @@ async fn drive(
         bodies.insert(name.to_string(), body);
     }
 
+    // Not measured: the update function must write exactly what the
+    // expanded path writes (issue #1091 Phase 2) — a body replacing every
+    // child level and the junction, an optional cleared with `null`, an
+    // unknown id and another organization's row.
+    let item = format!("{base}/timecard/{id}");
+    let (status, body) = http(
+        "PUT",
+        &item,
+        api_key,
+        Some(&format!(
+            r#"{{"memo":"kept","projects":["{project}"],
+                "items":[{{"note":"c","allowances":[{{"code":"p"}}]}},{{"note":"d","allowances":[]}}],
+                "rates":[{{"name":"overtime"}},{{"name":"night"}}]}}"#
+        )),
+    )
+    .await;
+    if status != 200 {
+        return Err(format!("update with children answered {status}: {body}"));
+    }
+    bodies.insert("update children".to_string(), body);
+    let (status, body) = http("PUT", &item, api_key, Some(r#"{"label":"relabelled"}"#)).await;
+    if status != 200 {
+        return Err(format!("label-only update answered {status}: {body}"));
+    }
+    bodies.insert("update keeps children".to_string(), body);
+    let (status, body) = http("PUT", &item, api_key, Some(r#"{"memo":null}"#)).await;
+    if status != 200 {
+        return Err(format!("clearing update answered {status}: {body}"));
+    }
+    bodies.insert("update clears".to_string(), body);
+    let (status, body) = http("GET", &item, api_key, None).await;
+    if status != 200 {
+        return Err(format!("get after the updates answered {status}: {body}"));
+    }
+    bodies.insert("get after updates".to_string(), body);
+    let (status, body) = http(
+        "PUT",
+        &format!("{base}/timecard/{project}"),
+        api_key,
+        Some(r#"{"label":"nobody"}"#),
+    )
+    .await;
+    bodies.insert("update unknown".to_string(), with_status(status, &body));
+    let (status, body) = http("PUT", &item, other_org_key, Some(r#"{"label":"theirs"}"#)).await;
+    bodies.insert("update other org".to_string(), with_status(status, &body));
+    if status == 200 {
+        return Err(format!("another organization updated the timecard: {body}"));
+    }
+
     // Not measured: the reads the statement function must answer as the
     // expanded path does — another organization's key sees nothing (the
     // function installs the RLS session itself), a deleted row is gone from
     // a default read and back with `?include_deleted=true`.
-    let item = format!("{base}/timecard/{id}");
     let (status, body) = http("GET", &item, other_org_key, None).await;
     if status != 404 {
         return Err(format!(

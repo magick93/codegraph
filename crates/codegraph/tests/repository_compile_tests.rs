@@ -1447,6 +1447,8 @@ async fn statement_function_repository_plane_compiles() {
         "find_aggregate_by_id(",
         "list_aggregate(",
         "search_aggregate(",
+        "update_aggregate(",
+        "fn timecard_update_patch(",
     ] {
         assert!(
             timecard.contains(method),
@@ -1479,6 +1481,7 @@ class ProjectType {
 
 class TimecardType {
     String label
+    String[0..1] memo
     refers ProjectType[0..*] projects
     contains TimecardItemType[0..*] items
 }

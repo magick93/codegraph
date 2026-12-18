@@ -273,3 +273,58 @@ file by file against the committed code's output.
   compiles the SeaORM plane (all four reads + `uow.rs`) without a database.
 - **Not done**: semantic search (both providers); the cornucopia/SeaORM
   search paging difference.
+
+## Phase 2, slice 1 — the one-statement update (landed)
+
+With `db_statement_functions = true` a PUT is the API-key check, ONE
+function call and the usage log, on both providers.
+
+- **The function** (`db/statement_fns_write.rs`):
+  `cg_update_{e}_v{hash}(p_session jsonb, p_id uuid, p_patch jsonb)`, in the
+  entity's statement-function migration. It installs the session, then runs
+  the entity's own generated write bodies, read back from the queries file:
+  `update_{e}` (`GET DIAGNOSTICS` → `RETURN NULL` when no row was updated),
+  per child table (only when `p_patch ? '<field>'`) `delete_{e}_{child}` and
+  `insert_{e}_{child}` per element (`gen_random_uuid()` ids, grandchildren
+  under their row's id), per junction `unlink_…` and `link_…`. It returns the
+  GET function's aggregate, which the adapter already decodes.
+- **The patch** (`ddd/update_patch.rs`): one JSON object keyed by the
+  queries' parameters (read from the `--!` headers on the SQL side). The
+  generated `{e}_update_patch(&cmd)` builds it from the cornucopia adapter's
+  own bind expressions (`update_bind_entries`, `child_bind_expr`), so a
+  column receives the same text on both paths, and a key is present exactly
+  when the expanded path acts on it (a missing scalar binds NULL, which the
+  body's `COALESCE` keeps; a clear flag only when `null` was sent).
+- **Fallback, not refusal** (`update_shape_supported`): an array,
+  structured-wrapper or composite-range column, a contained entity or a
+  range/array child column keeps the expanded update (the untyped
+  placeholders of those bodies cannot take text). An update with
+  in-transaction work (hooks, a producer, a case trigger) runs the expanded
+  update and reads the row back through the GET function.
+- **Command and handler**: `update_returning[_in]` returns
+  `Option<{E}Response>`; the PUT calls it instead of `update` + `find_by_id`.
+  `update_in` (service ops) is unchanged in this slice.
+- **The cache** (#1082): a write function must never be answered by
+  Hyperdrive's query cache. `Tx::fn_write_conn` runs it inside a begun unit's
+  transaction, else on the unit's fresh source (the workers' `_NOCACHE`
+  binding, `UowClient::with_fresh_source`), else begins the unit (no cache
+  answers inside a transaction). Every flagged worker therefore declares the
+  cache-disabled binding (`WorkerDomain.fresh_writes`), and a deploy
+  environment without its id is refused. On wasm32, when the binding is
+  missing and the fresh source falls back to the cached one, the unit's
+  transaction is used.
+- **Measured** (statements / round trips): worker PUT 7 / 6 → **3 / 3**,
+  monolith PUT 7 / 14 → **3 / 10**.
+- **Gate**: unmeasured PUTs after the measured requests (so sqlx's prepared
+  statements do not shift earlier counts): replacing items with nested
+  allowances, rates and the junction; a label-only PUT that must keep them;
+  clearing an optional with `null`; the GET after; an unknown id; another
+  organization's id. Every body equals the expanded leg's. Teeth: replacing
+  children without the `p_patch ?` guard → `get after updates` differs.
+  `worker_wasm_compile_tests` checks the update plane native + wasm32;
+  `repository_compile_tests` compiles the SeaORM `update_aggregate` and
+  patch builder; `worker_env_tests` pins the cache-disabled refusal.
+- **Next**: the optimistic-locking `version` column + `If-Match` (a `.ddd`
+  default, both providers) and `p_expected_version`; create and delete
+  functions; service-op gather functions; single-write statement bodies;
+  `update_in` through the function for service ops.

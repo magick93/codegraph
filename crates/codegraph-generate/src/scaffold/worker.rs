@@ -271,6 +271,10 @@ pub struct WorkerDomain {
     /// placement. Gates the `events` module, the scheduled drain, and the
     /// typed-dispatch delete condition.
     pub has_events: bool,
+    /// Whether the worker calls generated write functions (issue #1091,
+    /// `db_statement_functions`): a write must not run through the cached
+    /// Hyperdrive binding, so the worker carries the cache-disabled one.
+    pub fresh_writes: bool,
     /// Whether this domain's service ops invoke a `.dmn` decision service
     /// (issue #671): gates the `phero-ir`/`phero-backend-dmn` dependencies
     /// the generated `src/domain/<domain>/decisions.rs` evaluates through.
@@ -312,9 +316,10 @@ pub struct WorkerDomain {
 
 impl WorkerDomain {
     /// Whether the worker drains webhooks or events, whose reads must bypass
-    /// the Hyperdrive query cache (issue #1082).
+    /// the Hyperdrive query cache (issue #1082), or calls a generated write
+    /// function, which must not be answered from it (issue #1091).
     pub fn needs_fresh_reads(&self) -> bool {
-        self.has_webhooks || self.has_events
+        self.has_webhooks || self.has_events || self.fresh_writes
     }
 
     /// The cache-disabled Hyperdrive binding those drains read through.
@@ -588,6 +593,7 @@ pub fn build_worker_domains(
                 domain_types_path: String::new(),
                 hooks_api_path: String::new(),
                 has_events,
+                fresh_writes: false,
                 has_decisions: false,
                 extra_event_queues,
                 cf_event_producers: Vec::new(),
@@ -906,6 +912,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         );
         attach_cf_event_queues(&mut domains, &arch, event_placement.as_ref());
         for domain in &mut domains {
+            domain.fresh_writes = crate::db::statement_fns::statement_fns_target(project);
             // The domain-types crate is scaffolded INSIDE the output
             // (`{output}/crates/…`) — output-anchored, the same
             // manifest-relative convention the monolith root Cargo.toml

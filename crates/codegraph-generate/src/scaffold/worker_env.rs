@@ -105,7 +105,8 @@ pub fn validate(config: &DomainConfig, domains: &[WorkerDomain]) -> Result<(), S
             {
                 return Err(format!(
                     "{at}: no cache-disabled Hyperdrive id for the `{}` worker, whose webhook \
-                     or event drain must not read through the query cache (issue #1082); create \
+                     or event drain, or generated write function, must not run through the query \
+                     cache (issues #1082, #1091); create \
                      one with `wrangler hyperdrive create <name> --caching-disabled` and set \
                      `hyperdrive_nocache_id` (or `hyperdrive_nocache_ids.{}`)",
                     domain.name, domain.name

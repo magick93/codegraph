@@ -88,14 +88,25 @@ pub struct UowClient {
     client: DbClient,
 {% if project.db_statement_functions %}    /// The unit's lazily begun transaction (issue #1091).
     lazy: std::sync::OnceLock<LazyBegin>,
+    /// Where a generated write function runs when the unit has not begun
+    /// (issue #1091): on Workers, the cache-disabled Hyperdrive binding.
+    fresh: Option<std::sync::Arc<dyn ClientSource>>,
 {% endif %}}
 
 impl UowClient {
     /// A client from any client source.
     pub async fn from_source(source: &dyn ClientSource) -> Result<Self, DbClientError> {
-        Ok(Self { client: source.client().await?{% if project.db_statement_functions %}, lazy: std::sync::OnceLock::new(){% endif %} })
+        Ok(Self { client: source.client().await?{% if project.db_statement_functions %}, lazy: std::sync::OnceLock::new(), fresh: None{% endif %} })
     }
 {% if project.db_statement_functions %}
+    /// Run generated write functions on `fresh` while the unit has not
+    /// begun (issue #1091): a write must not go through a query cache.
+    #[must_use]
+    pub fn with_fresh_source(mut self, fresh: std::sync::Arc<dyn ClientSource>) -> Self {
+        self.fresh = Some(fresh);
+        self
+    }
+
     /// Open the unit (issue #1091). Nothing is sent yet: the first ordinary
     /// statement sends `BEGIN` and the session bundle, and a generated
     /// statement function (`Tx::fn_conn`) carries the session itself. A unit
@@ -107,6 +118,7 @@ impl UowClient {
             tx: DbTx::Unit(client, Some(lazy)),
             fns: DbTx::Unit(client, None),
             lazy,
+            fresh: self.fresh.as_deref(),
             session,
             done: AtomicBool::new(false),
             after: Mutex::new(Vec::new()),
@@ -181,6 +193,7 @@ pub struct Tx<'a> {
     /// `BEGIN` (issue #1091).
     fns: DbTx<'a>,
     lazy: &'a LazyBegin,
+    fresh: Option<&'a dyn ClientSource>,
 {% endif %}    session: Session,
     done: AtomicBool,
     after: Mutex<Vec<AfterCommit>>,
@@ -202,6 +215,26 @@ impl<'a> Tx<'a> {
     /// transaction the call joins it; otherwise it runs alone.
     pub fn fn_conn(&self) -> &DbTx<'a> {
         &self.fns
+    }
+
+    /// The connection a generated WRITE function runs on (issue #1091). A
+    /// begun unit's transaction (the call joins it); otherwise a client from
+    /// the unit's fresh source, kept in `slot` (on Workers the cache-disabled
+    /// Hyperdrive binding: a query cache must not answer a write), or, with
+    /// no fresh source, the unit's own transaction, begun now (no query
+    /// cache answers inside a transaction).
+    pub async fn fn_write_conn<'s>(
+        &'s self,
+        slot: &'s mut Option<DbClient>,
+    ) -> Result<DbTx<'s>, Box<dyn std::error::Error + Send + Sync>> {
+        if !self.lazy.begun() {
+            if let Some(fresh) = self.fresh {
+                let client = slot.insert(fresh.client().await?);
+                return Ok(DbTx::Unit(client, None));
+            }
+            self.lazy.ensure(self.client()).await?;
+        }
+        Ok(DbTx::Unit(self.client(), None))
     }
 
     /// The session as the JSON object a statement function installs.

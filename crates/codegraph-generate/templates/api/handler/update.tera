@@ -58,7 +58,13 @@ pub async fn update(
     }
 {% if machine_update_guard %}{{ machine_update_guard }}
 {% endif %}{{ update_invariant_block | default(value="") }}
-    state.{{ domain }}_{{ module_name }}_commands.update(id, body, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+{% if one_statement_update %}    // The write and the read-back are one statement function call (issue #1091).
+    let response = state.{{ domain }}_{{ module_name }}_commands.update_returning(id, body, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+        .map_err(|e: {{ domain | pascal_case }}Error| {
+                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update {{ entity_name }}")
+                        .with_correlation_id(correlation_id)
+                })?
+{% else %}    state.{{ domain }}_{{ module_name }}_commands.update(id, body, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
         .map_err(|e: {{ domain | pascal_case }}Error| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update {{ entity_name }}")
                         .with_correlation_id(correlation_id)
@@ -68,7 +74,7 @@ pub async fn update(
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find {{ entity_name }}")
                         .with_correlation_id(correlation_id)
                 })?
-        .ok_or_else(|| AppError::not_found(format!("{{ entity_name }} {id} not found"))
+{% endif %}        .ok_or_else(|| AppError::not_found(format!("{{ entity_name }} {id} not found"))
             .with_correlation_id(correlation_id))?;
     Ok(Json(serde_json::json!({
         "data": response,

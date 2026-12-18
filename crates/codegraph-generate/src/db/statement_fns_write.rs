@@ -1,0 +1,266 @@
+//! The one-statement update (issue #1091, Phase 2): `cg_update_{e}`.
+//!
+//! A flagged PUT calls ONE generated function. It installs the session
+//! (as the read functions do), then runs the entity's own generated
+//! cornucopia write bodies — `update_{e}`, each child table's
+//! `delete_{e}_{child}` + `insert_{e}_{child}` and each junction's
+//! `unlink_…` + `link_…` — and returns the GET function's aggregate, which
+//! the adapter already decodes. The bodies are read back from the rendered
+//! queries file, so the function writes exactly what the expanded path
+//! writes.
+//!
+//! # The patch
+//!
+//! The function reads the request as one JSON object (`p_patch`) keyed by
+//! the QUERY PARAMETERS. The generated Rust builds it from the expressions
+//! the cornucopia adapter binds for the same parameters
+//! (`ddd::cornucopia_repo::update_patch_entries`), so a value reaches the
+//! column as the same text either way. A key is present exactly when the
+//! adapter would act on it: a scalar the request sets, a clear flag, a child
+//! table or junction the request carries. A missing scalar key binds NULL,
+//! which the update body's `COALESCE` reads as "keep".
+//!
+//! # What it does not cover
+//!
+//! An entity whose update binds a value the JSON text transport cannot
+//! carry to an untyped placeholder (an array, a structured wrapper, a
+//! composite range) or whose child replace is not a plain DELETE + INSERT
+//! (a contained entity, a range or array child column) keeps the expanded
+//! path ([`update_shape_supported`]).
+
+use std::fmt::Write as _;
+
+use super::statement_fns::{
+    SESSION_INSTALL, bind, definition_returning, function_name, indent, query_body,
+};
+use crate::ddd::repository_emitter::{ChildTableInfo, EntityTree};
+use crate::error::{Error, Result};
+
+/// Whether the entity's update can run as one function call: an updatable,
+/// non-append-only entity whose update and child replace bind only
+/// text-castable scalars.
+#[must_use]
+pub fn update_shape_supported(tree: &EntityTree) -> bool {
+    if !tree.has_update || tree.append_only {
+        return false;
+    }
+    let direct_ok = tree.direct_columns.iter().all(|c| {
+        if c.is_workflow_managed || c.is_media {
+            return true;
+        }
+        !(c.is_structured_wrapper
+            || c.is_composite_range
+            || c.range_bounds.is_some()
+            || c.is_array
+            || c.rust_type.starts_with("Vec<"))
+    });
+    direct_ok && children_supported(&tree.child_tables)
+}
+
+fn children_supported(children: &[ChildTableInfo]) -> bool {
+    children.iter().all(|child| {
+        if child.is_media || !super::statement_fns::is_read_child(child) {
+            return true;
+        }
+        !child.is_back_ref
+            && child
+                .columns
+                .iter()
+                .all(|c| c.range_bounds.is_none() && !c.rust_type.starts_with("Vec<"))
+            && children_supported(&child.child_tables)
+    })
+}
+
+/// The parameters of the generated query `name`, from its `--!` header
+/// (the cornucopia nullable marker stripped).
+pub(crate) fn query_params(queries: &str, name: &str) -> Result<Vec<String>> {
+    let header = format!("--! {name} (");
+    let line = queries
+        .lines()
+        .find(|l| l.starts_with(&header))
+        .ok_or_else(|| {
+            Error::Config(format!(
+                "db_statement_functions: the generated query `{name}` is missing"
+            ))
+        })?;
+    let inner = &line[header.len()..];
+    let inner = inner.split(')').next().unwrap_or("");
+    Ok(inner
+        .split(',')
+        .map(|p| p.trim().trim_end_matches('?').to_string())
+        .filter(|p| !p.is_empty())
+        .collect())
+}
+
+/// The update function: `(p_session jsonb, p_id uuid, p_patch jsonb)` →
+/// the GET aggregate (`get_function`, its qualified name) of the updated
+/// row, NULL when no row was updated (missing, deleted, or not visible).
+pub(crate) fn update_function(
+    tree: &EntityTree,
+    queries: &str,
+    get_function: &str,
+) -> Result<(String, String)> {
+    let snake = &tree.table_name;
+    let update = format!("update_{snake}");
+    let mut sql = query_body(queries, &update)?;
+    for param in query_params(queries, &update)? {
+        let value = if param == "id" {
+            "p_id".to_string()
+        } else {
+            format!("(p_patch->>'{param}')")
+        };
+        sql = bind(&sql, &param, &value);
+    }
+    let mut declare = String::from("    v_n bigint;\n");
+    let mut body = String::from(SESSION_INSTALL);
+    let _ = write!(
+        body,
+        "{};\n\
+         \x20   GET DIAGNOSTICS v_n = ROW_COUNT;\n\
+         \x20   IF v_n = 0 THEN\n\
+         \x20       RETURN NULL;\n\
+         \x20   END IF;\n",
+        indent(&sql, 4)
+    );
+    let mut counter = 0usize;
+    for child in &tree.child_tables {
+        if child.is_media || !super::statement_fns::is_read_child(child) {
+            continue;
+        }
+        let field = child.field_name.trim_start_matches("r#");
+        let delete = bind(
+            &query_body(queries, &format!("delete_{snake}_{}", child.sql_table_name))?,
+            &child.parent_fk_column,
+            "p_id",
+        );
+        let _ = write!(
+            body,
+            "    IF p_patch ? '{field}' THEN\n{};\n",
+            indent(&delete, 8)
+        );
+        emit_child_rows(
+            tree,
+            queries,
+            child,
+            &format!("p_patch->'{field}'"),
+            "p_id",
+            2,
+            &mut counter,
+            &mut declare,
+            &mut body,
+        )?;
+        body.push_str("    END IF;\n");
+    }
+    for j in &tree.junction_tables {
+        let field = j.field_name.trim_start_matches("r#");
+        let unlink = bind(
+            &query_body(queries, &format!("unlink_{snake}_{}", j.sql_table_name))?,
+            &j.parent_fk_column,
+            "p_id",
+        );
+        let row = format!("r{counter}");
+        counter += 1;
+        let _ = writeln!(declare, "    {row} record;");
+        let link = bind(
+            &bind(
+                &query_body(queries, &format!("link_{snake}_{}", j.sql_table_name))?,
+                &j.parent_fk_column,
+                "p_id",
+            ),
+            &j.child_fk_column,
+            &format!("(({row}.value #>> '{{}}')::uuid)"),
+        );
+        let _ = write!(
+            body,
+            "    IF p_patch ? '{field}' THEN\n{};\n\
+             \x20       FOR {row} IN SELECT value FROM jsonb_array_elements(coalesce(p_patch->'{field}', '[]'::jsonb)) LOOP\n\
+             {};\n\
+             \x20       END LOOP;\n\
+             \x20   END IF;\n",
+            indent(&unlink, 8),
+            indent(&link, 12),
+        );
+    }
+    let create = definition_returning(
+        "(p_session jsonb, p_id uuid, p_patch jsonb)",
+        &declare,
+        &body,
+        &format!("{get_function}(p_session, p_id, false)"),
+    );
+    Ok((
+        function_name(tree, &format!("cg_update_{snake}"), &create),
+        create,
+    ))
+}
+
+/// Insert the rows of `child` held at the JSON path `source` (an array, or
+/// one object for a single-valued child), each under `parent_id`, then
+/// their own children.
+#[allow(clippy::too_many_arguments)]
+fn emit_child_rows(
+    tree: &EntityTree,
+    queries: &str,
+    child: &ChildTableInfo,
+    source: &str,
+    parent_id: &str,
+    depth: usize,
+    counter: &mut usize,
+    declare: &mut String,
+    body: &mut String,
+) -> Result<()> {
+    let snake = &tree.table_name;
+    let row = format!("r{counter}");
+    let id = format!("v_c{counter}");
+    *counter += 1;
+    let _ = writeln!(declare, "    {row} record;\n    {id} uuid;");
+    let insert = format!("insert_{snake}_{}", child.sql_table_name);
+    let mut sql = query_body(queries, &insert)?;
+    for param in query_params(queries, &insert)? {
+        let value = if param == "id" {
+            id.clone()
+        } else if param == child.parent_fk_column {
+            parent_id.to_string()
+        } else {
+            format!("({row}.value->>'{param}')")
+        };
+        sql = bind(&sql, &param, &value);
+    }
+    let pad = "    ".repeat(depth);
+    // An array child loops over its elements; a single-valued one reads
+    // the object itself (JSON null or a missing key inserts nothing).
+    let rows = if child.is_array {
+        format!("SELECT value FROM jsonb_array_elements(coalesce({source}, '[]'::jsonb))")
+    } else {
+        format!("SELECT {source} AS value WHERE jsonb_typeof({source}) = 'object'")
+    };
+    let _ = write!(
+        body,
+        "{pad}FOR {row} IN {rows} LOOP\n\
+         {pad}    {id} := gen_random_uuid();\n\
+         {};\n",
+        indent(&sql, (depth + 1) * 4),
+    );
+    for grandchild in &child.child_tables {
+        if grandchild.is_media || !super::statement_fns::is_read_child(grandchild) {
+            continue;
+        }
+        let field = grandchild.field_name.trim_start_matches("r#");
+        emit_child_rows(
+            tree,
+            queries,
+            grandchild,
+            &format!("{row}.value->'{field}'"),
+            &id,
+            depth + 1,
+            counter,
+            declare,
+            body,
+        )?;
+    }
+    let _ = writeln!(body, "{pad}END LOOP;");
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "statement_fns_write_tests.rs"]
+mod tests;

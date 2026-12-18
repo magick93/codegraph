@@ -67,6 +67,20 @@ pub struct CommandContext {
     /// The delete can refuse with "Entity has contained records" (a
     /// lifecycle's `propagation Restrict`, issue #1049 slice C).
     pub contained_refusal: bool,
+    /// `update_returning` runs the update as ONE generated statement
+    /// function call (issue #1091 Phase 2,
+    /// [`crate::db::statement_fns::serves_update`]).
+    #[serde(default)]
+    pub one_statement_update: bool,
+    /// The update carries in-transaction work beside the write (hooks, a
+    /// producer publish, a case trigger): `update_returning` then runs the
+    /// expanded update and reads the row back through the GET function.
+    #[serde(default)]
+    pub update_extras: bool,
+    /// The GET function's `include_deleted` parameter exists (an auditable
+    /// entity); read only by `update_returning`.
+    #[serde(default)]
+    pub is_auditable: bool,
 }
 
 /// The status-marker guard of a `.ddd` lifecycle (issue #1049): a request
@@ -283,7 +297,29 @@ impl EntityGenerator for CommandGenerator {
         let contained_refusal = lifecycle.declared
             && lifecycle.propagation == codegraph_core::types::DddDeletionPropagation::Restrict;
 
+        let served_update = if operations.contains(&"update".to_string()) {
+            crate::db::statement_fns::serves_update_for(
+                db,
+                schema_title,
+                &domain,
+                config,
+                project,
+                parent_ref.as_deref(),
+            )
+            .await?
+        } else {
+            None
+        };
+        let one_statement_update = served_update.is_some();
+        let is_auditable = served_update.is_some_and(|tree| tree.is_auditable);
+        let update_extras = !project.identity.hooks_api_crate.is_empty()
+            || producer.is_some()
+            || case_trigger.is_some()
+            || case_transition_capture.is_some();
         let ctx = CommandContext {
+            one_statement_update,
+            is_auditable,
+            update_extras,
             has_create: operations.contains(&"create".to_string()),
             has_update: operations.contains(&"update".to_string()),
             has_delete: operations.contains(&"delete".to_string()),

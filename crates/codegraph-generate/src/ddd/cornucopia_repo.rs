@@ -348,6 +348,14 @@ fn emit_adapter(
     if tree.has_update {
         emit_adapter_update(tree, &mut code);
     }
+    let one_statement_update = crate::db::statement_fns::serves_update(project, tree);
+    if one_statement_update {
+        super::cornucopia_repo_aggregate::emit_adapter_update_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+    }
 
     // ── delete ──────────────────────────────────────────────────────────
     if tree.has_delete {
@@ -400,6 +408,9 @@ fn emit_adapter(
     super::cornucopia_repo_lifecycle_ops::emit_adapter_lifecycle_ops(tree, &mut code);
 
     wln!(code, "}}");
+    if one_statement_update {
+        super::update_patch::emit_update_patch(tree, &mut code);
+    }
     if one_statement_get {
         super::cornucopia_repo_aggregate::emit_aggregate_struct(
             super::cornucopia_repo_aggregate::Plane::Cornucopia,
@@ -1698,7 +1709,7 @@ fn emit_child_insert_one(
 }
 
 /// Rust bind expression for a child column.
-fn child_bind_expr(col: &ChildColumn, item_var: &str) -> String {
+pub(crate) fn child_bind_expr(col: &ChildColumn, item_var: &str) -> String {
     let field = &col.field_name;
     if let Some(bounds) = &col.range_bounds {
         // A composite range binds the codec literal (issue #1053); the
@@ -1812,12 +1823,24 @@ fn emit_range_update_checks(tree: &EntityTree, code: &mut CodeWriter) {
 
 /// Rust bind expressions for the main update query (COALESCE semantics).
 fn update_bind_args(tree: &EntityTree) -> Vec<String> {
+    update_bind_entries(tree)
+        .into_iter()
+        .map(|(_, expr)| format!("&{expr}"))
+        .collect()
+}
+
+/// Each `update_{e}` parameter after `id` with the expression the adapter
+/// binds to it, in the query's order. The statement-function patch
+/// (issue #1091, `ddd::update_patch`) is built from the same expressions,
+/// so both paths send a column the same text.
+pub(crate) fn update_bind_entries(tree: &EntityTree) -> Vec<(String, String)> {
     let mut args = Vec::new();
     for col in &tree.direct_columns {
         if col.is_workflow_managed || col.is_composite_range || col.is_media {
             continue;
         }
         let field = &col.field_name;
+        let param = field.trim_start_matches("r#").to_string();
         // Issue #1056: a clearable field is `Option<Option<T>>` — bind the
         // inner value, then the `_clear` flag (`null` was sent).
         if tree.is_clearable(col) {
@@ -1826,28 +1849,41 @@ fn update_bind_args(tree: &EntityTree) -> Vec<String> {
             } else {
                 "v.to_string()"
             };
-            args.push(format!(
-                "&cmd.{field}.as_ref().and_then(|v| v.as_ref()).map(|v| {convert})"
+            args.push((
+                param.clone(),
+                format!("cmd.{field}.as_ref().and_then(|v| v.as_ref()).map(|v| {convert})"),
             ));
-            args.push(format!("&matches!(cmd.{field}, Some(None))"));
+            args.push((
+                format!("{param}_clear"),
+                format!("matches!(cmd.{field}, Some(None))"),
+            ));
             continue;
         }
         if col.is_structured_wrapper {
-            args.push(format!(
-                "&cmd.{field}.as_ref().map(|v| serde_json::to_value(v).unwrap_or_default())"
+            args.push((
+                param,
+                format!(
+                    "cmd.{field}.as_ref().map(|v| serde_json::to_value(v).unwrap_or_default())"
+                ),
             ));
         } else if col.is_array || col.rust_type.starts_with("Vec<") {
             if col.dto_rust_type.is_some() {
-                args.push(format!(
-                    "&cmd.{field}.as_ref().map(|v| v.iter().map(|x| x.to_string()).collect::<Vec<String>>())"
+                args.push((
+                    param,
+                    format!(
+                        "cmd.{field}.as_ref().map(|v| v.iter().map(|x| x.to_string()).collect::<Vec<String>>())"
+                    ),
                 ));
             } else if let Some(bind) = distinct_array_bind(col, true) {
-                args.push(bind);
+                args.push((param, bind.trim_start_matches('&').to_string()));
             } else {
-                args.push(format!("&cmd.{field}"));
+                args.push((param, format!("cmd.{field}")));
             }
         } else {
-            args.push(format!("&cmd.{field}.as_ref().map(|v| v.to_string())"));
+            args.push((
+                param,
+                format!("cmd.{field}.as_ref().map(|v| v.to_string())"),
+            ));
         }
     }
     args

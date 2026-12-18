@@ -21,6 +21,7 @@ pub mod seed;
 pub mod service_tables;
 pub mod sqlite_gate;
 pub mod statement_fns;
+pub mod statement_fns_write;
 pub mod workflow_seed;
 
 use std::path::{Path, PathBuf};

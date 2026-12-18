@@ -415,3 +415,26 @@ fn gateway_observability_installs_the_console_subscriber() {
         toml::from_str::<toml::Value>(&cargo).expect("Cargo.toml parses");
     }
 }
+
+/// A worker that calls generated write functions (issue #1091,
+/// `db_statement_functions`) needs the cache-disabled config too: a write
+/// the query cache answers never runs.
+#[test]
+fn a_write_function_worker_needs_a_cache_disabled_id() {
+    let config = config(
+        "[workers.environments.staging]\nhyperdrive_id = \"x\"\nhyperdrive_nocache_ids = { core = \"y\" }\n",
+    );
+    let mut workers = domains(&config);
+    let baseline = validate(&config, &workers);
+    assert!(baseline.is_ok(), "payroll drains nothing: {baseline:?}");
+    for worker in &mut workers {
+        worker.fresh_writes = true;
+    }
+    assert!(domain(&workers, "payroll").needs_fresh_reads());
+    let err = validate(&config, &workers).unwrap_err();
+    assert!(
+        err.contains("no cache-disabled Hyperdrive id for the `payroll` worker"),
+        "{err}"
+    );
+    assert!(err.contains("generated write function"), "{err}");
+}

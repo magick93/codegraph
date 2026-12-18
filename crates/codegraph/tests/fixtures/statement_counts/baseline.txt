@@ -12,7 +12,7 @@ monolith-fns get 3 10
 monolith-fns list 3 10
 monolith-fns scoped-get 3 10
 monolith-fns search 3 10
-monolith-fns update 7 14
+monolith-fns update 3 10
 worker create 18 15
 worker get 10 6
 worker list 11 7
@@ -24,4 +24,4 @@ worker-fns get 3 3
 worker-fns list 3 3
 worker-fns scoped-get 3 3
 worker-fns search 3 3
-worker-fns update 7 6
+worker-fns update 3 3

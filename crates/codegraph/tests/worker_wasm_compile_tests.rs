@@ -3270,6 +3270,7 @@ fn statement_fns_queries_rs(
     list_tables: &[String],
     scoped_tables: &[String],
     search_tables: &[String],
+    update_tables: &[String],
 ) -> String {
     let mut text = QUERIES_RS.replace("#[derive(Debug)]", "#[derive(Debug, serde::Deserialize)]");
     // (query, struct stem, bind parameters, `one()` result) per stub.
@@ -3290,6 +3291,14 @@ fn statement_fns_queries_rs(
             "_session: &'a S, _q: &'a String, _page_size: &'a i64, _offset: &'a i64, _include_deleted: &'a bool"
                 .to_string(),
             "serde_json::Value",
+        ));
+    }
+    for table in update_tables {
+        extra.push((
+            table.clone(),
+            "CgUpdate".to_string(),
+            "_session: &'a S, _id: &'a uuid::Uuid, _patch: &'a String".to_string(),
+            "Option<serde_json::Value>",
         ));
     }
     for (table, stem, params, result) in &extra {
@@ -3476,6 +3485,10 @@ async fn generated_worker_with_statement_functions_checks() {
         .iter()
         .filter_map(|name| name.strip_prefix("cg_search_").map(str::to_string))
         .collect();
+    let update_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_update_").map(str::to_string))
+        .collect();
     assert!(
         cg_tables.contains(&TABLE.to_string()),
         "the root entity must be served by a statement function: {emitted:?}"
@@ -3517,6 +3530,15 @@ async fn generated_worker_with_statement_functions_checks() {
         "{adapter}"
     );
     assert!(adapter.contains("async fn list_aggregate("), "{adapter}");
+    // The one-statement update (issue #1091 Phase 2), when the root's shape
+    // is served, writes through the unit's write connection.
+    if update_tables.contains(&TABLE.to_string()) {
+        assert!(adapter.contains("async fn update_aggregate("), "{adapter}");
+        assert!(
+            uow.contains("pub async fn fn_write_conn<'s>("),
+            "the write connection"
+        );
+    }
 
     install_cornucopia_stub(&output_dir);
     let queries_dir = output_dir.join("cornucopia-queries");
@@ -3528,13 +3550,20 @@ async fn generated_worker_with_statement_functions_checks() {
         ),
     )
     .unwrap();
-    let stub = statement_fns_queries_rs(&cg_tables, &list_tables, &scoped_tables, &search_tables);
+    let stub = statement_fns_queries_rs(
+        &cg_tables,
+        &list_tables,
+        &scoped_tables,
+        &search_tables,
+        &update_tables,
+    );
     fs::write(queries_dir.join("src").join("queries.rs"), &stub).unwrap();
     let mut expected = stub_query_fns();
     expected.extend(cg_tables.iter().map(|t| format!("cg_get_{t}")));
     expected.extend(list_tables.iter().map(|t| format!("cg_list_{t}")));
     expected.extend(scoped_tables.iter().map(|t| format!("cg_get_scoped_{t}")));
     expected.extend(search_tables.iter().map(|t| format!("cg_search_{t}")));
+    expected.extend(update_tables.iter().map(|t| format!("cg_update_{t}")));
     expected.sort();
     assert_eq!(
         emitted, expected,

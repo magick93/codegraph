@@ -21,7 +21,7 @@ pub struct AppState {
 {% if project.persistence_provider == "cornucopia" %}
     /// Cornucopia client source: deadpool pool in native dev builds, a
     /// per-request Hyperdrive client in the Cloudflare Worker slice.
-    pub client_source: Arc<dyn ClientSource>,{% if has_webhooks or has_events %}
+    pub client_source: Arc<dyn ClientSource>,{% if has_webhooks or has_events or fresh_writes %}
     /// Client source for reads that must be fresh (issue #1082): the webhook
     /// and event drains claim work with `pgmq.read(..)`, which a Hyperdrive
     /// query cache serves again for up to a minute. On Workers this is the
@@ -115,7 +115,7 @@ impl AppState {
             ){%- if has_machine_guards %}.with_guards(Arc::new(
                 {{ project.domain_types_crate }}::machines::DefaultMachineGuards,
             )){%- endif %}),
-{% if has_webhooks or has_events %}            fresh_client_source: client_source.clone(),
+{% if has_webhooks or has_events or fresh_writes %}            fresh_client_source: client_source.clone(),
 {% endif %}            client_source,
             db_params,
             #[cfg(not(target_arch = "wasm32"))]
@@ -134,9 +134,21 @@ impl AppState {
 
     /// The database client of one request's unit of work (issue #1086).
     pub async fn uow_client(&self) -> Result<crate::uow::UowClient, crate::db_client::DbClientError> {
-        crate::uow::UowClient::from_source(&*self.client_source).await
+        crate::uow::UowClient::from_source(&*self.client_source).await{% if fresh_writes %}
+            .map(|client| {
+                // Without a cache-disabled binding the fresh source IS the
+                // cached one on Workers: a write function then runs inside the
+                // unit's transaction, where no query cache answers (#1091).
+                if cfg!(target_arch = "wasm32")
+                    && Arc::ptr_eq(&self.fresh_client_source, &self.client_source)
+                {
+                    client
+                } else {
+                    client.with_fresh_source(self.fresh_client_source.clone())
+                }
+            }){% endif %}
     }
-{% if has_webhooks or has_events %}
+{% if has_webhooks or has_events or fresh_writes %}
     /// Route the fresh reads (the webhook and event drains) through their own
     /// client source — on Workers, the cache-disabled Hyperdrive binding.
     pub fn with_fresh_client_source(mut self, fresh: Arc<dyn ClientSource>) -> Self {

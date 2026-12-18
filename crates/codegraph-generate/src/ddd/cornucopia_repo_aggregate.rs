@@ -17,7 +17,7 @@
 use crate::code_writer::{CodeWriter, wln};
 use crate::db::statement_fns::{
     FunctionNames, aggregate_reads, get_query_name, get_scoped_query_name, list_query_name,
-    row_struct, search_query_name,
+    row_struct, search_query_name, update_query_name,
 };
 
 use super::cornucopia_repo::qmod;
@@ -43,6 +43,7 @@ enum Read {
     GetScoped,
     List,
     Search,
+    Update,
 }
 
 /// One argument of a function call: its cornucopia `bind` argument, its
@@ -87,7 +88,7 @@ impl Plane<'_> {
     /// Bind the function's JSON result to `value`: `Option` reads return
     /// `Ok(None)` when the function returns `NULL`.
     fn emit_call(self, tree: &EntityTree, code: &mut CodeWriter, read: Read, args: &[Arg<'_>]) {
-        let optional = matches!(read, Read::Get | Read::GetScoped);
+        let optional = matches!(read, Read::Get | Read::GetScoped | Read::Update);
         match self {
             Self::Cornucopia => {
                 let query = match read {
@@ -95,6 +96,7 @@ impl Plane<'_> {
                     Read::GetScoped => get_scoped_query_name(tree),
                     Read::List => list_query_name(tree),
                     Read::Search => search_query_name(tree),
+                    Read::Update => update_query_name(tree),
                 };
                 let binds: Vec<String> =
                     args.iter().map(|a| format!("&{}", a.cornucopia)).collect();
@@ -117,6 +119,7 @@ impl Plane<'_> {
                     Read::GetScoped => &names.get_scoped,
                     Read::List => &names.list,
                     Read::Search => &names.search,
+                    Read::Update => &names.update,
                 };
                 let name = name.as_deref().unwrap_or_default();
                 let params: Vec<String> = args
@@ -244,6 +247,50 @@ pub(crate) fn emit_adapter_find_aggregate(
             session_arg(),
             arg("id", "id", "uuid"),
             include_deleted_arg(tree),
+        ],
+    );
+    emit_decode(code, tree, "Aggregate");
+    wln!(code, "        let row = aggregate.root;");
+    emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Ok(Some(");
+    wln!(code, "        ))");
+    wln!(code, "    }}");
+}
+
+/// `update_aggregate(db, session, id, cmd)` (issue #1091, Phase 2): the
+/// update as one function call returning the updated aggregate, `None` when
+/// no row was updated. The request travels as the JSON patch
+/// `ddd::update_patch` builds from the adapter's own bind expressions.
+pub(crate) fn emit_adapter_update_aggregate(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+) {
+    let entity = &tree.entity_name;
+    wln!(code);
+    wln!(
+        code,
+        "    async fn update_aggregate(\n\
+         \x20       &self,\n\
+         \x20       db: {},\n\
+         \x20       session: &str,\n\
+         \x20       id: Uuid,\n\
+         \x20       cmd: &Update{entity}Request,\n\
+         \x20   ) -> Result<Option<{entity}Response>, Box<dyn std::error::Error + Send + Sync>> {{",
+        plane.conn_type()
+    );
+    wln!(
+        code,
+        "        let patch = {}(cmd).to_string();",
+        super::update_patch::patch_fn_name(tree)
+    );
+    plane.emit_call(
+        tree,
+        code,
+        Read::Update,
+        &[
+            session_arg(),
+            arg("id", "id", "uuid"),
+            arg("patch", "patch", "text::jsonb"),
         ],
     );
     emit_decode(code, tree, "Aggregate");

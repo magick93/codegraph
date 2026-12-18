@@ -152,7 +152,7 @@ mod worker_impl {
             .or_else(|_| env.var("PUBLIC_SUPABASE_URL"))
             .map(|v| v.to_string())
             .ok();
-{% if has_webhooks or has_events %}        let state = AppState::new(client_source, params, jwt_secret, supabase_url, (*env).clone());
+{% if has_webhooks or has_events or fresh_writes %}        let state = AppState::new(client_source, params, jwt_secret, supabase_url, (*env).clone());
         // The drains read through the cache-disabled binding (issue #1082):
         // Hyperdrive caches `pgmq.read(..)` and the delivery-row reads, which
         // re-delivered one event many times and hid the next ones.

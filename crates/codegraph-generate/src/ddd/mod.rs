@@ -36,6 +36,7 @@ mod repository_sql_check_text;
 pub mod rules;
 pub mod service_ops;
 pub mod signature;
+pub mod update_patch;
 pub mod validations;
 
 #[cfg(test)]

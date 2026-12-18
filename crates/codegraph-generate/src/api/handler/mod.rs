@@ -296,6 +296,10 @@ pub struct HandlerContext {
     /// When true, the entity has a soft-delete audit policy and the query layer
     /// expects an `include_deleted: bool` argument on all read methods.
     pub is_auditable: bool,
+    /// The PUT calls `update_returning`: the write and the read-back are one
+    /// generated statement function call (issue #1091 Phase 2).
+    #[serde(default)]
+    pub one_statement_update: bool,
     /// The `?include_deleted=` role gate (issue #792): the pre-rendered
     /// helper fn the GET/LIST/SEARCH handlers consult, and the pre-rendered
     /// 403 guard block rendered after the `correlation_id` binding. Both are
@@ -903,7 +907,19 @@ impl EntityGenerator for HandlerGenerator {
         } else {
             None
         };
+        let one_statement_update = operations.iter().any(|op| op == "update")
+            && crate::db::statement_fns::serves_update_for(
+                db,
+                schema_title,
+                &domain,
+                config,
+                project,
+                topo.parent_ref.as_deref(),
+            )
+            .await?
+            .is_some();
         let mut ctx = HandlerContext {
+            one_statement_update,
             uses_correlation_id: true,
             uses_service_op_seam: true,
             has_create: operations.contains(&"create".to_string()),

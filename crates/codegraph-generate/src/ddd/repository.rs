@@ -49,6 +49,9 @@ pub struct RepositoryContext {
     /// `search` runs as one generated statement function call (issue #1091,
     /// [`crate::db::statement_fns::serves_search`]).
     pub one_statement_search: bool,
+    /// `update` also runs as one generated statement function call (issue
+    /// #1091 Phase 2, [`crate::db::statement_fns::serves_update`]).
+    pub one_statement_update: bool,
     pub filter_fields: Vec<FilterFieldInfo>,
     /// FK column for parent-scoped lookups (child entities only).
     pub parent_ref: Option<String>,
@@ -256,6 +259,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
             .query_entity_tree(db, schema_title, &domain, config, parent_ref.as_deref())
             .await?;
         let lineage = impl_tree.lineage();
+        let one_statement_update = crate::db::statement_fns::serves_update(project, &impl_tree);
         let lifecycle_ops = impl_tree.lifecycle_ops.clone();
         let restore_state = impl_tree
             .soft_delete()
@@ -270,6 +274,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
             one_statement_get: crate::db::statement_fns::serves_get(project, loaders),
             one_statement_get_scoped: crate::db::statement_fns::serves_get_scoped(project, loaders),
             one_statement_search: crate::db::statement_fns::serves_search(project, has_fts),
+            one_statement_update,
             one_statement_list: crate::db::statement_fns::serves_list(
                 project,
                 operations.contains(&"list".to_string()),

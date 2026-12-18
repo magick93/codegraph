@@ -8524,7 +8524,7 @@ tokio-postgres's named prepare. Rules for worker templates (details in
   bundle locally; the SeaORM monolith reads children per parent row):
   `docs/tdd/1091-statement-functions.tdd.md`.
 
-## One-statement reads (issue #1091, Phase 1 slices 1–4)
+## One-statement reads and updates (issue #1091, Phase 1 + Phase 2 slice 1)
 
 `db_statement_functions = true` (strict `[features]` bool, default off,
 byte-identical when off) turns a GET into ONE statement, on both providers:
@@ -8573,9 +8573,40 @@ byte-identical when off) turns a GET into ONE statement, on both providers:
   `?sort=` list keeps the expanded query; SeaORM search keeps its 0-based
   paging (cornucopia's is 1-based — a pre-existing difference). Monolith get /
   list / scoped GET / search → 3 statements each.
+- **The one-statement update** (Phase 2 slice 1,
+  `db/statement_fns_write.rs`): `cg_update_{e}_v{hash}(p_session, p_id,
+  p_patch jsonb)` installs the session, runs the entity's own
+  `update_{e}`, each child's `delete_…` + `insert_…` (only when the patch
+  carries the field; child ids `gen_random_uuid()`) and each junction's
+  `unlink_…` + `link_…`, then returns the GET function's aggregate (NULL
+  when no row was updated: missing, deleted, another tenant's). Parameters
+  bind from the query headers (`query_params`).
+  - **The patch** (`ddd/update_patch.rs`, `{e}_update_patch(&cmd)`) is
+    keyed by the queries' parameters and built from the cornucopia
+    adapter's own bind expressions (`update_bind_entries`,
+    `child_bind_expr`), so both paths send a column the same text. Both
+    repository planes emit `update_aggregate`.
+  - **Served** (`serves_update`): the GET is served and the update's shape
+    fits the text transport (`update_shape_supported`: no array, structured
+    wrapper or composite-range column, no contained entity or range/array
+    child column, not append-only). Otherwise the expanded path.
+  - **Command + PUT**: `update_returning[_in]` returns the updated row;
+    the PUT calls it and drops its re-read. An update with in-transaction
+    work (hooks, an #820 producer, a case trigger) runs the expanded update
+    and reads back through the GET function (`update_extras`).
+  - **Never through the query cache**: `Tx::fn_write_conn` (cornucopia)
+    runs a write in a begun unit's transaction, else on the unit's fresh
+    source (`UowClient::with_fresh_source`; workers pass the `_NOCACHE`
+    binding), else begins the unit. Every flagged worker carries the
+    cache-disabled binding (`WorkerDomain.fresh_writes`, the
+    `[workers.environments]` refusal). On wasm32 a missing `_NOCACHE`
+    binding falls back to the transaction, not the cached source.
+  - Worker and monolith PUT: 7 statements → 3 (the key check, the call,
+    the usage log).
 - Gates: `statement_count_runtime_tests` `worker-fns` and `monolith-fns` legs
   (bodies equal to the expanded leg of the same provider; cross-tenant 404;
-  deleted-row reads; no new warning), `worker_wasm_compile_tests ::
+  deleted-row reads; PUTs replacing every child level, keeping children,
+  clearing an optional, unknown and foreign ids; no new warning), `worker_wasm_compile_tests ::
   generated_worker_with_statement_functions_checks` (native + wasm32) and
   `repository_compile_tests :: statement_function_repository_plane_compiles`.
   Record: `docs/tdd/1091-statement-functions.tdd.md`.

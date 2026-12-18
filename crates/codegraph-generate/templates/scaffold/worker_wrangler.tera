@@ -25,13 +25,15 @@ binding = "{{ hyperdrive_binding }}"
 id = "<REPLACE_WITH_HYPERDRIVE_ID>"
 # Local dev: point hyperdrive at your local Postgres.
 # localConnectionString = "postgres://user:pass@localhost:5432/{{ postgres_schema }}"
-{% if has_webhooks or has_events %}
+{% if has_webhooks or has_events or fresh_writes %}
 # Cache-disabled binding for the webhook and event drains (issue #1082).
 # Hyperdrive caches reads it does not recognise as writes, `pgmq.read(..)`
 # included, so a cached drain re-delivers one event for up to a minute and
 # hides the next ones. Create a second config over the same database with
 #   npx wrangler hyperdrive create {{ worker_name }}-nocache --connection-string=... --caching-disabled
-# and put its id here. The cached binding above keeps serving the API.
+# and put its id here. The cached binding above keeps serving the API.{% if fresh_writes %}
+# The generated write functions (db_statement_functions, issue #1091) run
+# through it too: a write the query cache answers never runs.{% endif %}
 [[hyperdrive]]
 binding = "{{ hyperdrive_binding }}_NOCACHE"
 id = "<REPLACE_WITH_CACHE_DISABLED_HYPERDRIVE_ID>"
