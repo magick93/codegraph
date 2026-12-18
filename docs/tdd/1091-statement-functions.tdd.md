@@ -490,10 +490,14 @@ read model.
   order (part B, needs pherolang); nested decision ops; the gather and the
   write are separate calls (not one transaction), as the slice-4 record load
   and write are; non-gathered action record loads still read through the
-  cached function connection; no wasm32 pin compiles a gather adapter (the
-  wasm compile fixture carries no checked-SQL read model; the adapter uses
-  only constructs the wasm-checked aggregate methods do — the native build
-  against the real cornucopia is the statement-count gate's worker legs).
+  cached function connection.
+- **wasm32 pin (landed).** The worker compile fixture's `grade` op reads the
+  single-row `peersFor` read model through `peers.dmn`, so
+  `worker_wasm_compile_tests :: generated_worker_with_statement_functions_checks`
+  asserts the op is gathered and compiles the gather adapter, query handler
+  and handler native + wasm32 (the stub covers `cg_gather_pay_run_grade` and
+  `peers_for_pay_run`). Teeth: the adapter calling `.opt()` instead of
+  `.one()` fails the check (E0599).
 
 
 ## The one-statement bulk create (landed)

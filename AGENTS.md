@@ -8697,7 +8697,8 @@ byte-identical when off) turns a GET into ONE statement, on both providers:
   another org's 404; no new warning), `ddd_decision_chain_tests ::
   decision_ops_gather_their_read_models_with_statement_functions`, `service_ops_compile_gate --
   --ignored generated_service_op_writes_with_statement_functions_compile`, `worker_wasm_compile_tests ::
-  generated_worker_with_statement_functions_checks` (native + wasm32) and
+  generated_worker_with_statement_functions_checks` (native + wasm32; its
+  `grade` op over the `peersFor` read model compiles the gather plane) and
   `repository_compile_tests :: statement_function_repository_plane_compiles`.
   Record: `docs/tdd/1091-statement-functions.tdd.md`.
 
