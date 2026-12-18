@@ -44,7 +44,8 @@ pub(super) fn create_block(op: &ServiceOpRoute, plan: &BoundaryPayloadPlan) -> S
     block.push_str(&plan.construct);
     block.push_str("    };\n");
     block.push_str(REQUEST_VALIDATE_BLOCK);
-    block.push_str(&create_call(facts));
+    let guarded = !op.create_guard_block.is_empty() || !op.create_invariant_block.is_empty();
+    block.push_str(&create_call(facts, guarded));
     // The handler generator's post-pass blocks: each carries its own leading
     // newline, so they glue onto the reload's `?;` and onto each other.
     block.push_str(&op.create_guard_block);
@@ -57,7 +58,10 @@ pub(super) fn create_block(op: &ServiceOpRoute, plan: &BoundaryPayloadPlan) -> S
 /// The collection-level create command, its reload and the internal-error
 /// guard (a just-created row that cannot be read back is a server fault,
 /// never a 404).
-fn create_call(facts: &ExecutionRenderFacts) -> String {
+fn create_call(facts: &ExecutionRenderFacts, guarded: bool) -> String {
+    if facts.create_returning {
+        return create_returning_call(facts, guarded);
+    }
     format!(
         concat!(
             "    let id = state.{domain}_{table}_commands.create(item, {types}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
@@ -79,6 +83,36 @@ fn create_call(facts: &ExecutionRenderFacts) -> String {
         domain_error = domain_error(facts),
         entity = facts.entity_name,
         audit = audit_arity(facts),
+    )
+}
+
+/// The create command when the command plane emits `create_returning`
+/// (issue #1091): the create and the read-back are ONE statement-function
+/// call. `id` is bound only when the guard/invariant blocks (whose
+/// compensation deletes by it) follow.
+fn create_returning_call(facts: &ExecutionRenderFacts, guarded: bool) -> String {
+    let id_binding = if guarded {
+        "\n    let id = response.id;"
+    } else {
+        ""
+    };
+    format!(
+        concat!(
+            "    // One statement-function call creates and returns the row (issue #1091).\n",
+            "    let response = state.{domain}_{table}_commands.create_returning(item, {types}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+            "        .map_err(|e: {domain_error}| {{\n",
+            "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to create {entity}\")\n",
+            "                .with_correlation_id(correlation_id)\n",
+            "        }})?\n",
+            "        .ok_or_else(|| AppError::internal(\"Created entity not found\")\n",
+            "            .with_correlation_id(correlation_id))?;{id_binding}",
+        ),
+        domain = facts.domain,
+        table = facts.entity_table,
+        types = facts.domain_types_crate,
+        domain_error = domain_error(facts),
+        entity = facts.entity_name,
+        id_binding = id_binding,
     )
 }
 
@@ -284,6 +318,28 @@ mod tests {
         assert_eq!(
             render_execution_block(&loaded),
             render_execution_block(&unloaded)
+        );
+    }
+
+    /// Issue #1091: with `create_returning` the create and the read-back are
+    /// one call; `id` is bound only when a guard/invariant block reads it.
+    #[test]
+    fn create_returning_replaces_the_create_and_the_reload() {
+        let mut op = create_route(false);
+        op.render_facts.create_returning = true;
+        let block = render_execution_block(&op);
+        assert!(
+            block.contains("let response = state.common_task_commands.create_returning(item, domain_types::SourceContext::api(),"),
+            "{block}"
+        );
+        assert!(!block.contains("_queries"), "{block}");
+        assert!(!block.contains("let id = response.id;"), "{block}");
+
+        op.create_guard_block = CREATE_GUARD_BLOCK.to_string();
+        let guarded = render_execution_block(&op);
+        assert!(
+            guarded.contains(".with_correlation_id(correlation_id))?;\n    let id = response.id;"),
+            "{guarded}"
         );
     }
 }

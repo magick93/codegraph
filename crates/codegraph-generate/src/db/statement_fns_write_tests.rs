@@ -126,6 +126,15 @@ fn query_params_come_from_the_header_without_the_nullable_marker() {
         ["id", "label", "memo", "memo_clear"]
     );
     assert!(query_params(QUERIES, "update_missing").is_err());
+    // The defaults-only create (`INSERT … DEFAULT VALUES`) has no parameter
+    // list; a name that only prefixes another query's is not a match.
+    let defaults_only =
+        "--! create_status : (id)\nINSERT INTO t DEFAULT VALUES\nRETURNING \"id\";\n";
+    assert_eq!(
+        query_params(defaults_only, "create_status").unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(query_params(defaults_only, "create_stat").is_err());
 }
 
 #[test]
@@ -430,4 +439,25 @@ fn the_create_body_carries_every_create_parameter() {
         rust.contains("if let Some(ids) = &cmd.projects {"),
         "{rust}"
     );
+}
+
+/// An entity with nothing to write (a codelist-shaped root: no columns,
+/// children or links) still gets warning-free builders: no `mut`, the
+/// request bound `_`.
+#[test]
+fn builders_for_an_entity_with_nothing_to_write_are_warning_free() {
+    let mut tree = timecard();
+    tree.direct_columns.clear();
+    tree.child_tables.clear();
+    tree.junction_tables.clear();
+    for emit in [
+        crate::ddd::update_patch::emit_update_patch as fn(&_, &mut _),
+        crate::ddd::update_patch::emit_create_body,
+    ] {
+        let mut code = crate::code_writer::CodeWriter::new();
+        emit(&tree, &mut code);
+        let rust = code.into_string();
+        assert!(rust.contains("    let _ = cmd;\n"), "{rust}");
+        assert!(!rust.contains("let mut"), "{rust}");
+    }
 }

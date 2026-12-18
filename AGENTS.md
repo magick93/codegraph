@@ -8622,11 +8622,28 @@ byte-identical when off) turns a GET into ONE statement, on both providers:
     expanded path. A hard delete of a missing row is now 404 on the SeaORM
     monolith too (the expanded SeaORM hard delete answered 204).
   - Worker and monolith POST: 14 statements → 3; DELETE: 6/7 → 3.
+- **Service-op writes** (Phase 2 slice 4): with the flag on, a `.ddd`
+  service op's write calls the command plane's `update_returning` /
+  `create_returning` and drops its separate `find_by_id` re-read: the `save`
+  arm (`render/update.rs`), the statement-body save (`body_lower.rs`
+  `returning_write`), the child `add`/`save` (`render/child_op.rs`) and the
+  collection create (`render/create.rs`, `let id = response.id;` only when a
+  guard or invariant block follows). The facts ride `ExecutionRenderFacts`
+  (`update_returning`, `create_returning`, `optimistic_lock` — an action
+  passes `None` for the expected version) and come from
+  `statement_fns::ReturningWrites::decide`, the rule the command generator
+  uses to emit those methods (`routes.rs::returning_writes`, gated on
+  `BodyRenderContext.statement_functions`). Publishing ops
+  (`update_with_events`) keep the expanded write + re-read. Service-op
+  deletes already rode `delete_in` (slice 3). Action save: 9 statements → 4
+  (key check, record load, the write, usage log) on both function legs.
 - Gates: `statement_count_runtime_tests` `worker-fns` and `monolith-fns` legs
   (bodies equal to the expanded leg of the same provider; cross-tenant 404;
   deleted-row reads; creates with children and links; another org's and a
   repeated DELETE 404; PUTs replacing every child level, keeping children,
-  clearing an optional, unknown and foreign ids; no new warning), `worker_wasm_compile_tests ::
+  clearing an optional, unknown and foreign ids; `rename`/`discard` service-op
+  actions and another org's action 404; no new warning), `service_ops_compile_gate --
+  --ignored generated_service_op_writes_with_statement_functions_compile`, `worker_wasm_compile_tests ::
   generated_worker_with_statement_functions_checks` (native + wasm32) and
   `repository_compile_tests :: statement_function_repository_plane_compiles`.
   Record: `docs/tdd/1091-statement-functions.tdd.md`.

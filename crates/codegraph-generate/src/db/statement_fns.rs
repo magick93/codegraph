@@ -222,18 +222,68 @@ pub async fn served_writes_for(
     project: &crate::ProjectConfig,
     parent_ref: Option<&str>,
 ) -> Result<ServedWrites> {
-    if !statement_fns_target(project) {
+    served_writes_with(
+        db,
+        schema_title,
+        domain,
+        config,
+        statement_fns_target(project),
+        parent_ref,
+    )
+    .await
+}
+
+/// [`served_writes_for`] for a caller that holds the flag decision
+/// ([`statement_fns_target`]) rather than the project (the service-op
+/// plane's `BodyRenderContext`).
+pub async fn served_writes_with(
+    db: &dyn codegraph_core::traits::GraphQuerier,
+    schema_title: &str,
+    domain: &str,
+    config: &codegraph_config::DomainConfig,
+    enabled: bool,
+    parent_ref: Option<&str>,
+) -> Result<ServedWrites> {
+    if !enabled {
         return Ok(ServedWrites::default());
     }
     let tree = crate::ddd::repository_emitter::RepositoryImplEmitter
         .query_entity_tree(db, schema_title, domain, config, parent_ref)
         .await?;
+    // The `serves_*` predicates with the flag already decided.
+    let get = tree.query_loaders().find_by_id;
     Ok(ServedWrites {
-        update: serves_update(project, &tree),
-        create: serves_create(project, &tree),
-        delete: serves_delete(project, &tree),
+        update: get && super::statement_fns_write::update_shape_supported(&tree),
+        create: get && super::statement_fns_write::create_shape_supported(&tree),
+        delete: super::statement_fns_write::delete_shape_supported(&tree),
         is_auditable: tree.is_auditable,
     })
+}
+
+/// Which `*_returning` command methods an entity's command plane emits
+/// (issue #1091): the served write AND the operation in the entity's
+/// effective set. The command generator emits `update_returning` /
+/// `create_returning` exactly when these are true, and the service-op plane
+/// calls them only then — one rule, so a call never names a missing method.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReturningWrites {
+    pub update: bool,
+    pub create: bool,
+    /// The entity is versioned: `update_returning` takes `expected_version`.
+    pub optimistic_lock: bool,
+}
+
+impl ReturningWrites {
+    /// The decision over an entity's served writes and effective operations.
+    #[must_use]
+    pub fn decide(served: ServedWrites, operations: &[String], optimistic_lock: bool) -> Self {
+        let has = |op: &str| operations.iter().any(|o| o == op);
+        Self {
+            update: served.update && has("update"),
+            create: served.create && has("create"),
+            optimistic_lock,
+        }
+    }
 }
 
 /// The cornucopia query that calls the update function.

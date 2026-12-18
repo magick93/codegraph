@@ -541,6 +541,126 @@ postgres_schema = "library"
         .expect("the generated app with a collection-level create body must compile");
 }
 
+/// Issue #1091: with `db_statement_functions` on, service-op writes call the
+/// command plane's one-statement `update_returning` / `create_returning`
+/// (the `save` arm, the statement-body save, the child `add`/`save`, and the
+/// collection create). Three fixtures, each generated with the flag and
+/// compiled warning-free; the returning calls are pinned before the build.
+#[tokio::test]
+#[ignore = "slow: cargo check over three generated apps; needs the full dep stack"]
+async fn generated_service_op_writes_with_statement_functions_compile() {
+    const FLAG: &str = "db_statement_functions = true\n";
+
+    // 1. The payroll fixture: `save` delegations + the statement body.
+    let fixture = write_fixture_in("service_ops_fns_gate", PAYROLL_DDD);
+    let _engine = ingest(&fixture).await;
+    let out_dir = gate_tempdir();
+    let output = out_dir.path().join("app");
+    fs::create_dir_all(&output).unwrap();
+    let fixture_root = fixture.config.parent().unwrap().to_path_buf();
+    let profiles_path = write_profiles_with(&fixture_root, false, FLAG);
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture.config,
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("generation over the service-ops fixture must succeed");
+    let handler = fs::read_to_string(output.join("src/api/payroll/pay_run_handler.rs")).unwrap();
+    assert!(
+        handler.contains("statement body for `applyPayRun`")
+            && handler.contains("_commands.update_returning_in("),
+        "the statement body and the save arms must call update_returning:\n{handler}"
+    );
+    codegraph::driver::check_generated_output_warning_free(&output)
+        .expect("the payroll app with statement functions must compile");
+
+    // 2. The aggregate child operations: `add` / `save` on the child.
+    let fixture = fixture::write_child_ops_fixture();
+    let _engine = fixture::ingest_child_ops(&fixture).await;
+    let out_dir = gate_tempdir();
+    let output = out_dir.path().join("app");
+    fs::create_dir_all(&output).unwrap();
+    let fixture_root = fixture.config.parent().unwrap().to_path_buf();
+    let profiles_path = write_profiles_with(&fixture_root, false, FLAG);
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture.config,
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("generation over the aggregate-child fixture must succeed");
+    let handler =
+        fs::read_to_string(output.join("src/api/payroll/pay_run_line_handler.rs")).unwrap();
+    assert!(
+        handler.contains("_commands.create_returning_in(")
+            && handler.contains("_commands.update_returning_in("),
+        "the child add/save must call the returning commands:\n{handler}"
+    );
+    codegraph::driver::check_generated_output_warning_free(&output)
+        .expect("the aggregate-child app with statement functions must compile");
+
+    // 3. The collection-level create body (#767).
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dto_boundaries");
+    let out_dir = gate_tempdir();
+    let output = out_dir.path().join("app");
+    fs::create_dir_all(&output).unwrap();
+    let config = out_dir.path().join("domains.toml");
+    fs::write(
+        &config,
+        "[defaults]\noperations = [\"create\", \"read\", \"update\", \"delete\", \"list\"]\n\n\
+         [domains.library]\nlabel = \"Library\"\nschema_dir = \"schemas/library\"\npostgres_schema = \"library\"\n",
+    )
+    .unwrap();
+    let profiles_path = write_profiles_with(out_dir.path(), false, FLAG);
+    let mox_files = vec![fixture.join("dto_boundaries.mox")];
+    let ddd_files = vec![fixture.join("dto_boundaries.ddd")];
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &config,
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ddd_files: &ddd_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("generation over the dto-boundary fixture must succeed");
+    let handler = fs::read_to_string(output.join("src/api/library/book_handler.rs")).unwrap();
+    assert!(
+        handler.contains("_commands.create_returning_in("),
+        "the collection create must call create_returning:\n{handler}"
+    );
+    codegraph::driver::check_generated_output_warning_free(&output)
+        .expect("the dto-boundary app with statement functions must compile");
+}
+
 /// Issue #768: the PROJECTION READ plane compiles — the item-addressed and
 /// collection-addressed endpoints (handlers constructing the read model
 /// through the boundary's `from_row`), the collection router mount, the

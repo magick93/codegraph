@@ -31,6 +31,8 @@ pub struct RouteShape<'a> {
     pub scoped: Option<&'a str>,
     /// The auditable flag the query/command calls carry.
     pub auditable: bool,
+    /// The command plane's one-statement `*_returning` methods (issue #1091).
+    pub returning: crate::db::statement_fns::ReturningWrites,
     /// The generated domain-types crate name (`domain_types`).
     pub domain_types_crate: &'a str,
     /// The Update-DTO wire-key casing.
@@ -355,6 +357,7 @@ fn body_execution(
         id_param: shape.id_param,
         scoped: shape.scoped,
         auditable: shape.auditable,
+        returning: shape.returning,
         domain_types_crate: shape.domain_types_crate,
         dto_casing: shape.dto_casing,
         fields: shape.fields,

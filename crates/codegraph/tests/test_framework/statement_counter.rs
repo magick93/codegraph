@@ -263,6 +263,9 @@ fn cstr(body: &[u8], at: usize) -> (String, usize) {
 pub struct WireReport {
     pub statements: Vec<WireStatement>,
     pub flights: u64,
+    /// `(connection, flight)` per flight in the window, in order. Empty for
+    /// a hand-built report: [`Self::without`] then keeps the plain count.
+    pub flight_log: Vec<(u64, u64)>,
 }
 
 impl WireReport {
@@ -289,10 +292,58 @@ impl WireReport {
             })
             .cloned()
             .collect();
-        let only_dropped = dropped_flights.difference(&kept_flights).count() as u64;
+        let only_dropped: std::collections::BTreeSet<u64> =
+            dropped_flights.difference(&kept_flights).copied().collect();
+        // A flight counts when its connection carried a kept statement: a
+        // background connection (the webhook dispatcher's pool opening and
+        // polling) talks in the window without running anything the
+        // request caused.
+        if self.flight_log.is_empty() {
+            return WireReport {
+                statements,
+                flights: self.flights.saturating_sub(only_dropped.len() as u64),
+                flight_log: Vec::new(),
+            };
+        }
+        // A statement-less flight (a named prepare's Parse/Describe/Sync)
+        // belongs to the next statement on its connection: it goes with a
+        // dropped statement, and with nothing (a background prepare whose
+        // execute falls outside the window) it does not count.
+        let with_statement: std::collections::BTreeSet<u64> =
+            self.statements.iter().map(|s| s.flight).collect();
+        let mut dropped = only_dropped;
+        let mut conns: Vec<u64> = self.flight_log.iter().map(|(conn, _)| *conn).collect();
+        conns.sort_unstable();
+        conns.dedup();
+        for conn in conns {
+            let mut pending: Vec<u64> = Vec::new();
+            for (_, flight) in self.flight_log.iter().filter(|(c, _)| *c == conn) {
+                if with_statement.contains(flight) {
+                    if dropped.contains(flight) {
+                        dropped.extend(pending.drain(..));
+                    } else {
+                        pending.clear();
+                    }
+                } else {
+                    pending.push(*flight);
+                }
+            }
+            dropped.extend(pending);
+        }
+        // A flight also counts only when its connection ran a kept
+        // statement (a background pool opening and polling).
+        let request_conns: std::collections::BTreeSet<u64> =
+            statements.iter().map(|s| s.connection).collect();
+        let flight_log: Vec<(u64, u64)> = self
+            .flight_log
+            .iter()
+            .filter(|(conn, flight)| request_conns.contains(conn) && !dropped.contains(flight))
+            .copied()
+            .collect();
         WireReport {
             statements,
-            flights: self.flights.saturating_sub(only_dropped),
+            flights: flight_log.len() as u64,
+            flight_log,
         }
     }
 
@@ -321,6 +372,7 @@ impl WireReport {
 struct Log {
     statements: Vec<WireStatement>,
     flights: u64,
+    flight_log: Vec<(u64, u64)>,
     encrypted_connections: u64,
 }
 
@@ -329,6 +381,7 @@ struct Log {
 pub struct Mark {
     statements: usize,
     flights: u64,
+    flight_log: usize,
 }
 
 /// The running proxy. Dropping it stops accepting new connections.
@@ -392,6 +445,7 @@ impl StatementCounter {
         Mark {
             statements: log.statements.len(),
             flights: log.flights,
+            flight_log: log.flight_log.len(),
         }
     }
 
@@ -401,6 +455,7 @@ impl StatementCounter {
         WireReport {
             statements: log.statements[mark.statements..].to_vec(),
             flights: log.flights - mark.flights,
+            flight_log: log.flight_log[mark.flight_log..].to_vec(),
         }
     }
 }
@@ -448,10 +503,9 @@ async fn relay(id: u64, client: TcpStream, server: TcpStream, log: Arc<Mutex<Log
                     match event {
                         ParsedEvent::FlightStart => {
                             log.flights += 1;
-                            up_flight.store(
-                                FLIGHT_IDS.fetch_add(1, Ordering::Relaxed) + 1,
-                                Ordering::Relaxed,
-                            );
+                            let flight_id = FLIGHT_IDS.fetch_add(1, Ordering::Relaxed) + 1;
+                            up_flight.store(flight_id, Ordering::Relaxed);
+                            log.flight_log.push((id, flight_id));
                         }
                         ParsedEvent::Statement { kind, sql } => {
                             log.statements.push(WireStatement {

@@ -159,6 +159,9 @@ fn add_body_match_item(facts: &ExecutionRenderFacts) -> String {
 /// The add tail: create-and-link, then reload the created element (the
 /// `include_deleted` arity when the CHILD is auditable) and return it.
 fn add_create_tail(facts: &ExecutionRenderFacts) -> String {
+    if facts.create_returning {
+        return add_create_returning_tail(facts);
+    }
     format!(
         concat!(
             "    let created_id = state.{domain}_{table}_commands.create(\n",
@@ -250,6 +253,9 @@ fn save_decoded_command(facts: &ExecutionRenderFacts) -> String {
 /// The save tail: the child's update command, the reload (the
 /// `include_deleted` arity when the CHILD is auditable) and the envelope.
 fn save_tail(facts: &ExecutionRenderFacts) -> String {
+    if facts.update_returning {
+        return save_returning_tail(facts);
+    }
     format!(
         concat!(
             "    state.{domain}_{table}_commands.update(\n",
@@ -285,6 +291,84 @@ fn save_tail(facts: &ExecutionRenderFacts) -> String {
         domain_error = domain_error(facts),
         entity = facts.entity_name,
         audit = audit_arity(facts),
+    )
+}
+
+/// The add tail when the child's command plane emits `create_returning`
+/// (issue #1091): create-and-link and the read-back are ONE
+/// statement-function call.
+fn add_create_returning_tail(facts: &ExecutionRenderFacts) -> String {
+    format!(
+        concat!(
+            "    // One statement-function call creates, links and returns the child\n",
+            "    // (issue #1091).\n",
+            "    let created = state.{domain}_{table}_commands.create_returning(\n",
+            "        item,\n",
+            "        parent_id,\n",
+            "        {types}::SourceContext::api(),\n",
+            "        correlation_id,\n",
+            "        api_key_info.api_key_id,\n",
+            "        api_key_info.organization_id,\n",
+            "        api_key_info.user_id,\n",
+            "        api_key_info.role.clone(),\n",
+            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to add the {entity} child\")\n",
+            "            .with_correlation_id(correlation_id)\n",
+            "    }})?\n",
+            "    .ok_or_else(|| AppError::internal(\"Created child not found\").with_correlation_id(correlation_id))?;\n",
+            "    Ok(axum::Json(serde_json::json!({{\n",
+            "        \"data\": created,\n",
+            "        \"meta\": {{ \"correlation_id\": correlation_id.to_string() }}\n",
+            "    }})).into_response())\n",
+        ),
+        domain = facts.domain,
+        table = facts.entity_table,
+        types = facts.domain_types_crate,
+        domain_error = domain_error(facts),
+        entity = facts.entity_name,
+    )
+}
+
+/// The save tail when the child's command plane emits `update_returning`
+/// (issue #1091): the update and the read-back are ONE statement-function
+/// call. The scoped load above proved the parent owns the element; the
+/// function updates by id.
+fn save_returning_tail(facts: &ExecutionRenderFacts) -> String {
+    let expected = if facts.optimistic_lock {
+        "        None,\n"
+    } else {
+        ""
+    };
+    format!(
+        concat!(
+            "    // One statement-function call writes and returns the child (issue #1091).\n",
+            "    let saved = state.{domain}_{table}_commands.update_returning(\n",
+            "        {param},\n",
+            "        cmd,\n",
+            "{expected}",
+            "        {types}::SourceContext::api(),\n",
+            "        correlation_id,\n",
+            "        api_key_info.api_key_id,\n",
+            "        api_key_info.organization_id,\n",
+            "        api_key_info.user_id,\n",
+            "        api_key_info.role.clone(),\n",
+            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to save the {entity} child\")\n",
+            "            .with_correlation_id(correlation_id)\n",
+            "    }})?\n",
+            "    .ok_or_else(|| AppError::not_found(\"{entity} not found\").with_correlation_id(correlation_id))?;\n",
+            "    Ok(axum::Json(serde_json::json!({{\n",
+            "        \"data\": saved,\n",
+            "        \"meta\": {{ \"correlation_id\": correlation_id.to_string() }}\n",
+            "    }})).into_response())\n",
+        ),
+        domain = facts.domain,
+        table = facts.entity_table,
+        param = facts.id_param,
+        types = facts.domain_types_crate,
+        domain_error = domain_error(facts),
+        entity = facts.entity_name,
+        expected = expected,
     )
 }
 
@@ -772,5 +856,34 @@ mod tests {
         let nested = render_execution_block(&direct);
         direct.render_facts.nested_child = false;
         assert_eq!(render_execution_block(&direct), nested);
+    }
+
+    /// Issue #1091: with the child's `create_returning` / `update_returning`,
+    /// `add` and `save` write and read back in one call — no query re-read.
+    #[test]
+    fn child_add_and_save_use_the_returning_commands() {
+        let mut add = child_route(
+            "appendNote",
+            child_op(ChildAction::Add, Some(task_parent(true)), None),
+        );
+        add.render_facts.create_returning = true;
+        let block = render_execution_block(&add);
+        assert!(
+            block.contains("let created = state.common_task_note_commands.create_returning(\n        item,\n        parent_id,"),
+            "{block}"
+        );
+        assert!(!block.contains("state.common_task_note_queries"), "{block}");
+        // The #692 parent load still proves the parent first.
+        assert!(block.contains("state.common_task_queries"), "{block}");
+
+        let mut save = child_route("renameNote", child_op(ChildAction::Save, None, None));
+        save.render_facts.update_returning = true;
+        save.render_facts.optimistic_lock = true;
+        let block = render_execution_block(&save);
+        assert!(
+            block.contains("let saved = state.common_task_note_commands.update_returning(\n        task_note_id,\n        cmd,\n        None,"),
+            "{block}"
+        );
+        assert!(!block.contains("_queries"), "{block}");
     }
 }

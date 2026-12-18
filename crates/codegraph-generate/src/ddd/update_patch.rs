@@ -64,6 +64,19 @@ pub fn emit_update_patch(tree: &EntityTree, code: &mut CodeWriter) {
         "fn {}(cmd: &Update{entity}Request) -> serde_json::Value {{",
         patch_fn_name(tree)
     );
+    let has_keys = !update_bind_entries(tree).is_empty()
+        || written_children(&tree.child_tables).next().is_some()
+        || !tree.junction_tables.is_empty();
+    if !has_keys {
+        // Nothing the update can change: an empty patch (warning-free).
+        wln!(code, "    let _ = cmd;");
+        wln!(
+            code,
+            "    serde_json::Value::Object(serde_json::Map::new())"
+        );
+        wln!(code, "}}");
+        return;
+    }
     wln!(code, "    let mut patch = serde_json::Map::new();");
     for (param, expr) in update_bind_entries(tree) {
         if param.ends_with("_clear") && expr.starts_with("matches!(") {

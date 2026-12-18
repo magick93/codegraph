@@ -324,8 +324,13 @@ impl EntityGenerator for CommandGenerator {
         )
         .await?;
         let has_hooks = !project.identity.hooks_api_crate.is_empty();
-        let one_statement_update = served.update && operations.contains(&"update".to_string());
-        let one_statement_create = served.create && operations.contains(&"create".to_string());
+        let returning = crate::db::statement_fns::ReturningWrites::decide(
+            served,
+            &operations,
+            lifecycle.optimistic_lock,
+        );
+        let one_statement_update = returning.update;
+        let one_statement_create = returning.create;
         let one_statement_delete =
             served.delete && operations.contains(&"delete".to_string()) && !has_hooks;
         let is_auditable = served.is_auditable;

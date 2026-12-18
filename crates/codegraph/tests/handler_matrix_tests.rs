@@ -804,6 +804,7 @@ fn with_execution_blocks(ctx: &mut Value) {
         auditable: is_auditable,
         ux_sort_fields,
         pipelined_reads: false,
+        ..ExecutionRenderFacts::default()
     };
     // The handler generator's post-pass copies the handler-level create
     // blocks onto every create-shaped route (the arm splices them).

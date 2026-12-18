@@ -110,6 +110,11 @@ application Time {
     base time
 
     module time {
+        service DocumentService {
+            inject DocumentRepository;
+            rename => DocumentRepository.save;
+            discard => DocumentRepository.delete;
+        }
         entity DocumentType repository DocumentRepository {
             findById;
             findAll;
@@ -339,12 +344,24 @@ fn render_baseline(counts: &Baseline) -> String {
     text
 }
 
+/// Flights a leg may exceed its baseline by. The SeaORM legs prepare
+/// through sqlx's per-connection statement cache, so whether a statement
+/// costs a Parse round trip depends on which pooled connection the request
+/// gets: their flight counts move by a few between runs while the
+/// statements do not. Statement ceilings are always exact, and so are the
+/// cornucopia legs' flights (one client per request).
+fn flight_slack(leg: &str) -> u64 {
+    if leg.starts_with("monolith") { 3 } else { 0 }
+}
+
 /// Statements a request does not cause: drain polls and background workers.
 fn is_background(sql: &str) -> bool {
     let sql = sql.to_ascii_lowercase();
     [
         "pgmq.read",
         "pgmq.delete",
+        // The monolith dispatcher's queue discovery poll.
+        "pgmq.list_queues",
         "pgmq.archive",
         "webhook_delivery",
         // The webhook dispatcher handling an earlier write's event.
@@ -363,6 +380,9 @@ fn is_background(sql: &str) -> bool {
 #[test]
 fn background_statements_are_filtered() {
     assert!(is_background("SELECT * FROM pgmq.read($1, $2, $3)"));
+    assert!(is_background(
+        "SELECT queue_name FROM pgmq.list_queues() WHERE queue_name LIKE 'events_%'"
+    ));
     assert!(is_background(
         "SELECT s.url FROM platform.find_webhook_subscriptions($1, $2, $3, $4) s"
     ));
@@ -580,10 +600,49 @@ fn report_filters_background_statements_and_their_flights() {
             statement(3, "SELECT id FROM time.timecard"),
         ],
         flights: 3,
+        flight_log: Vec::new(),
     };
     let kept = report.without(is_background);
     assert_eq!(kept.statement_count(), 3);
     assert_eq!(kept.flights, 2);
+}
+
+/// Flights on a connection that ran none of the request's statements (a
+/// background pool opening and polling) do not count; a statement-less
+/// flight (a named prepare) goes with the next statement on its connection:
+/// counted before a request statement, dropped before a background one.
+#[test]
+fn flights_count_only_on_the_requests_connections() {
+    use test_framework::statement_counter::WireStatement;
+    let statement = |connection, flight, sql: &str| WireStatement {
+        connection,
+        flight,
+        kind: StatementKind::Extended,
+        sql: sql.to_string(),
+    };
+    let report = WireReport {
+        statements: vec![
+            statement(0, 2, "SELECT id FROM time.timecard"),
+            statement(1, 4, "SELECT * FROM pgmq.read($1, 30, 100)"),
+        ],
+        flights: 5,
+        // conn 0: a prepare flight (1) and its execute (2); conn 1: the
+        // background poll (4) and two statement-less flights (3, 5).
+        flight_log: vec![(0, 1), (0, 2), (1, 3), (1, 4), (1, 5)],
+    };
+    assert_eq!(report.without(is_background).flights, 2);
+
+    // One shared connection: a request prepare + execute (1, 2), then a
+    // background prepare + poll (3, 4), then a trailing prepare (5).
+    let shared = WireReport {
+        statements: vec![
+            statement(0, 2, "SELECT id FROM time.timecard"),
+            statement(0, 4, "SELECT * FROM pgmq.read($1, 30, 100)"),
+        ],
+        flights: 5,
+        flight_log: vec![(0, 1), (0, 2), (0, 3), (0, 4), (0, 5)],
+    };
+    assert_eq!(shared.without(is_background).flights, 2);
 }
 
 #[test]
@@ -641,7 +700,7 @@ fn the_committed_baseline_parses_and_covers_both_legs() {
 
 // ── The live gate ─────────────────────────────────────────────────────────
 
-const OPERATIONS: [&str; 8] = [
+const OPERATIONS: [&str; 10] = [
     "create",
     "delete",
     "get",
@@ -650,6 +709,8 @@ const OPERATIONS: [&str; 8] = [
     "scoped-get",
     "search",
     "locked-update",
+    "action-save",
+    "action-delete",
 ];
 
 const LEGS: [Leg; 4] = [Leg::Monolith, Leg::MonolithFns, Leg::Worker, Leg::WorkerFns];
@@ -1145,6 +1206,55 @@ async fn drive(
         bodies.insert(name.to_string(), with_status(status, &body));
     }
 
+    // Service-op actions (issue #1091): `rename` is a `save` delegation (the
+    // record load, then the write and its read-back), `discard` a `delete`
+    // delegation. Another organization's action 404s at the record load.
+    let (status, body) = http(
+        "POST",
+        &format!("{doc}/actions/rename"),
+        other_org_key,
+        Some(r#"{"title":"theirs"}"#),
+    )
+    .await;
+    if status != 404 {
+        return Err(format!(
+            "another organization's action answered {status}: {body}"
+        ));
+    }
+    bodies.insert("action other org".to_string(), with_status(status, &body));
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http(
+        "POST",
+        &format!("{doc}/actions/rename"),
+        api_key,
+        Some(r#"{"title":"v3"}"#),
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("the rename action answered {status}: {body}"));
+    }
+    reports.insert("action-save".to_string(), counter.since(mark));
+    bodies.insert("action save".to_string(), body);
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http(
+        "POST",
+        &format!("{doc}/actions/discard"),
+        api_key,
+        Some("{}"),
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("the discard action answered {status}: {body}"));
+    }
+    reports.insert("action-delete".to_string(), counter.since(mark));
+    bodies.insert("action delete".to_string(), body);
+    let (status, body) = http("GET", &doc, api_key, None).await;
+    bodies.insert("get after discard".to_string(), with_status(status, &body));
+
     // Not measured: the reads the statement function must answer as the
     // expanded path does — another organization's key sees nothing (the
     // function installs the RLS session itself), a deleted row is gone from
@@ -1498,13 +1608,14 @@ async fn statement_counts_stay_within_the_baseline() {
             failures.push(format!("{} {}: no baseline line", key.0, key.1));
             continue;
         };
-        if *statements > max_statements || *flights > max_flights {
+        let slack = flight_slack(&key.0);
+        if *statements > max_statements || *flights > max_flights + slack {
             failures.push(format!(
                 "{} {}: {statements} statements / {flights} flights exceeds the baseline \
                  {max_statements} / {max_flights}",
                 key.0, key.1
             ));
-        } else if *statements < max_statements || *flights < max_flights {
+        } else if *statements < max_statements || *flights + slack < max_flights {
             println!(
                 "note: {} {} now costs {statements} / {flights}, below the baseline \
                  {max_statements} / {max_flights} — tighten it (STATEMENT_COUNT_BLESS=1)",

@@ -256,6 +256,9 @@ pub struct BodyScope<'a> {
     pub scoped: Option<&'a str>,
     /// The auditable flag the query/command calls carry.
     pub auditable: bool,
+    /// The command plane's one-statement `*_returning` methods (issue
+    /// #1091): a save flushes and reloads through ONE `update_returning`.
+    pub returning: crate::db::statement_fns::ReturningWrites,
     /// The generated domain-types crate name (`domain_types`).
     pub domain_types_crate: &'a str,
     /// The Update-DTO wire-key casing.
@@ -613,10 +616,19 @@ impl<'a> Lowerer<'a> {
         if trailing_flush {
             // The transition is the plane's, not the model's: flush it even
             // when the body never saves (the #590 P0 update semantics).
-            block.push_str("    if !patch.is_empty() {\n");
-            block.push_str(&self.flush("        "));
-            block.push_str("    }\n");
-            block.push_str(&format!("    latest = Some({});\n", self.reload_expr()));
+            if let Some(write) = self.returning_write("        ") {
+                // Issue #1091: the write and the read-back are one
+                // statement-function call; an empty patch still re-reads.
+                block.push_str(&format!(
+                    "    latest = Some(if patch.is_empty() {{\n        {}\n    }} else {{\n{write}\n    }});\n",
+                    self.reload_expr()
+                ));
+            } else {
+                block.push_str("    if !patch.is_empty() {\n");
+                block.push_str(&self.flush("        "));
+                block.push_str("    }\n");
+                block.push_str(&format!("    latest = Some({});\n", self.reload_expr()));
+            }
         }
         if self.diverges {
             // Every path returned above.
@@ -978,8 +990,15 @@ impl<'a> Lowerer<'a> {
         let expression = {
             let mut text = String::new();
             text.push_str("if patch.is_empty() {\n        response.clone()\n    } else {\n");
-            text.push_str(&self.flush("        "));
-            text.push_str(&format!("        {}\n    }}", self.reload_expr()));
+            if let Some(write) = self.returning_write("        ") {
+                // Issue #1091: one statement-function call writes and
+                // returns the row.
+                text.push_str(&write);
+                text.push_str("\n    }");
+            } else {
+                text.push_str(&self.flush("        "));
+                text.push_str(&format!("        {}\n    }}", self.reload_expr()));
+            }
             text
         };
         if self.diverges {
@@ -1750,6 +1769,54 @@ impl<'a> Lowerer<'a> {
         out
     }
 
+    /// The save as ONE `update_returning` call (issue #1091), when the
+    /// command plane emits it and this rendering does not publish: the
+    /// patch decode, then the call as the block's final expression (no
+    /// trailing newline). `None` keeps [`Self::flush`] + [`Self::reload_expr`].
+    fn returning_write(&mut self, pad: &str) -> Option<String> {
+        if !self.scope.returning.update || self.publish_slot {
+            return None;
+        }
+        self.write_sites += 1;
+        let domain_error = format!(
+            "{}Error",
+            codegraph_naming::to_pascal_case(self.scope.domain)
+        );
+        let expected = if self.scope.returning.optimistic_lock {
+            format!("{pad}    None,\n")
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "{pad}let cmd: crate::domain::{domain}::{module}::dto_update::Update{entity}Request =\n\
+             {pad}    serde_json::from_value(serde_json::Value::Object(std::mem::take(&mut patch)))\n\
+             {pad}    .map_err(|error| {{\n\
+             {pad}        AppError::bad_request(format!(\"invalid {entity} update body: {{error}}\"))\n\
+             {pad}            .with_correlation_id(correlation_id)\n\
+             {pad}    }})?;\n\
+             {pad}state.{domain}_{module}_commands.update_returning(\n\
+             {pad}    {id},\n\
+             {pad}    cmd,\n\
+             {expected}\
+             {pad}    {domain_types}::SourceContext::api(),\n\
+             {pad}    correlation_id,\n\
+             {pad}    api_key_info.api_key_id,\n\
+             {pad}    api_key_info.organization_id,\n\
+             {pad}    api_key_info.user_id,\n\
+             {pad}    api_key_info.role.clone(),\n\
+             {pad}).await.map_err(|error: {domain_error}| {{\n\
+             {pad}    AppError::from_domain_error(error.http_status(), error.to_string(), \"Failed to update {entity}\")\n\
+             {pad}        .with_correlation_id(correlation_id)\n\
+             {pad}}})?\n\
+             {pad}.ok_or_else(|| AppError::not_found(\"{entity} not found\").with_correlation_id(correlation_id))?",
+            domain = self.scope.domain,
+            module = self.scope.module_name,
+            entity = self.scope.entity_name,
+            id = self.scope.id_param,
+            domain_types = self.scope.domain_types_crate,
+        ))
+    }
+
     /// The stale-row-proof reload the route answers with after a save.
     fn reload_expr(&self) -> String {
         let scoped = match self.scope.scoped {
@@ -2008,6 +2075,7 @@ mod tests {
             id_param: "pay_run_id",
             scoped: None,
             auditable: true,
+            returning: crate::db::statement_fns::ReturningWrites::default(),
             domain_types_crate: "domain_types",
             dto_casing: DtoKeyCasing::Snake,
             fields,
@@ -2644,6 +2712,43 @@ mod tests {
         let scope = scopes(&fields, &raises, &params, None);
         let refusal = lower_body(&scope, &StmtBody::default()).expect_err("empty body");
         assert!(refusal.0.contains("empty"), "{}", refusal.0);
+    }
+
+    /// Issue #1091: with the command plane's `update_returning`, a save is
+    /// ONE call that writes and returns the row; the publishing variant
+    /// keeps the expanded write + reload.
+    #[test]
+    fn a_save_uses_update_returning_when_the_command_plane_emits_it() {
+        let fields = fields();
+        let raises = raise_table();
+        let params = vec![int_param()];
+        let mut scope = scopes(&fields, &raises, &params, None);
+        scope.returning.update = true;
+        scope.returning.optimistic_lock = true;
+        let json = format!(
+            r#"{{"stmts":[{FIND},
+             {{"kind":"assign","path":["run","total"],"expr":"total"}},
+             {{"kind":"let","name":"saved","expr":"self.save(run)"}}]}}"#
+        );
+        let plan = lower_body(&scope, &body(&json)).expect("lowering");
+        assert_eq!(plan.write_sites, 1);
+        assert!(
+            plan.block.contains(
+                "state.payroll_pay_run_commands.update_returning(\n            pay_run_id,\n            cmd,\n            None,"
+            ),
+            "{}",
+            plan.block
+        );
+        assert!(!plan.block.contains("Failed to reload"), "{}", plan.block);
+        let publishing = plan
+            .publishing_block
+            .as_deref()
+            .expect("publishing variant");
+        assert!(
+            publishing.contains("_commands.update_with_events("),
+            "{publishing}"
+        );
+        assert!(!publishing.contains("update_returning"), "{publishing}");
     }
 
     /// Issue #844: a body with ONE write site carries a publishing variant —

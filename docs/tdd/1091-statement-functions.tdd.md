@@ -384,6 +384,53 @@ generated UIs send it in the same slice.
 - **Behaviour.** A SeaORM hard delete of a missing row answered 204 on the
   expanded path; the function path answers 404, like cornucopia.
 - **Recorded, not done.** Bulk create stays expanded (per-item
-  transactions); create-shaped service ops and service-op deletes still use
-  the expanded command.
+  transactions). (Service-op writes: slice 4.)
 
+
+## Phase 2, slice 4 — service-op writes (landed)
+
+- **What moved.** A service op's write used to call the expanded command
+  (`update` / `create`) and then re-read the row with `find_by_id`. With
+  the flag on it calls `update_returning` / `create_returning`, which write
+  and return the aggregate in one function call: the `save` delegation arm,
+  a statement body's save (`body_lower::returning_write`), the aggregate
+  child `add` / `save`, and the collection-level create (#767).
+- **One rule.** `statement_fns::ReturningWrites::decide` (served write ∧ the
+  operation in the effective set) is what the command generator emits the
+  methods by and what the service-op plane calls them by, so a call never
+  names a missing method. The route plane gets the flag through
+  `BodyRenderContext.statement_functions` and builds the tree with
+  `served_writes_with`.
+- **Kept expanded.** Publishing ops (`update_with_events`, #820): the
+  publish must ride the write's transaction. Deletes were already one
+  statement (`delete_in`, slice 3).
+- **Measured** (`DocumentService.rename` / `.discard` on the versioned
+  `DocumentType`): action save 9 → 4 statements on both function legs (key
+  check, record load, the write, usage log); action delete 7 (worker) /
+  8 (monolith) → 4. Bodies equal per provider pair; another organization's
+  action 404s at the record load.
+- **Gate fixes.** The monolith webhook dispatcher's `pgmq.list_queues()`
+  poll joined `is_background`: it landed inside a measured window. Flights
+  now count only on connections that ran one of the request's kept
+  statements (`WireReport.flight_log`): the dispatcher's pool opening and
+  polling during a window added up to ~45 statement-less flights to a
+  monolith request and made those ceilings flaky. A statement-less flight
+  (a named prepare) goes with the next statement on its connection: it
+  counts before a request statement and is dropped before a background one
+  (the dispatcher shares the SeaORM pool, so connection alone cannot tell
+  them apart). The SeaORM legs keep a 3-flight tolerance (`flight_slack`):
+  sqlx caches prepared statements per pooled connection, so a statement's
+  Parse round trip depends on which connection the request gets. Statement
+  ceilings and the cornucopia legs stay exact. The baseline was re-blessed
+  once for this; monolith flight counts dropped.
+- **Compile pin.** `service_ops_compile_gate ::
+  generated_service_op_writes_with_statement_functions_compile` generates
+  the payroll (save arms + statement body), aggregate-child and
+  dto-boundary (collection create) fixtures with the flag on and builds
+  each warning-free.
+- **Found by the compile pin** (slice 1/3 edges, fixed here): an entity
+  with nothing to write (the payroll fixture's codelist-shaped roots) has a
+  defaults-only `--! create_x : (id)` query with no parameter list, which
+  `query_params` did not recognise ("the generated query is missing"); and
+  its update patch builder left an unused `mut` and `cmd`. Both builders
+  now bind `_` and skip the `mut` when there is nothing to write.

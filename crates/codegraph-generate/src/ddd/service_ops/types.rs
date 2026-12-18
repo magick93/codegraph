@@ -486,6 +486,14 @@ pub struct ExecutionRenderFacts {
     /// cornucopia plane with `db_pipelining` on. A decision op's read models
     /// then load in one round trip.
     pub pipelined_reads: bool,
+    /// The command plane emits `update_returning` (issue #1091): the write
+    /// and the read-back are one statement-function call.
+    pub update_returning: bool,
+    /// The command plane emits `create_returning` (issue #1091).
+    pub create_returning: bool,
+    /// The entity is versioned: `update_returning` takes the
+    /// `expected_version` slot (actions pass `None`).
+    pub optimistic_lock: bool,
 }
 
 /// How an API-key session fares at a route's actor-policy gate (issue

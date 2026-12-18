@@ -58,6 +58,9 @@ pub struct BodyRenderContext {
     /// Independent reads may go out together (issue #1086): cornucopia with
     /// `db_pipelining` on. Default `false`.
     pub pipelined_reads: bool,
+    /// `db_statement_functions` on a Postgres target (issue #1091): service-op
+    /// writes call the command plane's one-statement `*_returning` methods.
+    pub statement_functions: bool,
 }
 
 impl Default for BodyRenderContext {
@@ -73,6 +76,7 @@ impl Default for BodyRenderContext {
             ux: None,
             api_key_authz: crate::profile::ApiKeyAuthz::default(),
             pipelined_reads: false,
+            statement_functions: false,
         }
     }
 }
@@ -89,6 +93,7 @@ impl BodyRenderContext {
             ux: project.ux.ux.clone(),
             api_key_authz: project.api_key_authz(),
             pipelined_reads: project.is_cornucopia() && project.codegen.db_pipelining,
+            statement_functions: crate::db::statement_fns::statement_fns_target(project),
         }
     }
 
@@ -101,6 +106,70 @@ impl BodyRenderContext {
         self.boundary_cache = Some(cache);
         self
     }
+}
+
+/// [`crate::db::statement_fns::ReturningWrites`] for one entity, decided
+/// over the same inputs the command generator reads (the effective
+/// operations, the parent reference, the lifecycle). Free when the flag is
+/// off.
+async fn returning_writes(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+    entity_title: &str,
+    schema: &codegraph_core::types::SchemaNode,
+    body: &BodyRenderContext,
+) -> Result<crate::db::statement_fns::ReturningWrites, String> {
+    if !body.statement_functions {
+        return Ok(crate::db::statement_fns::ReturningWrites::default());
+    }
+    let design_surface = DddDesignSurface::from_graph(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let operations = crate::ddd::query::effective_operations(
+        db,
+        &design_surface,
+        config,
+        domain,
+        entity_title,
+        &schema.rust_type_name(),
+    )
+    .await;
+    let entity_cfg = config
+        .domains
+        .get(domain)
+        .and_then(|entry| entry.get_entity_config(&schema.rust_type_name()));
+    let parent_candidates = db
+        .get_parent_candidates()
+        .await
+        .map_err(|e| e.to_string())?;
+    let parent_ref = crate::fk::resolve_parent_fk_column_same_domain(
+        entity_title,
+        &parent_candidates,
+        entity_cfg,
+        domain,
+        config,
+        db,
+    )
+    .await;
+    let served = crate::db::statement_fns::served_writes_with(
+        db,
+        entity_title,
+        domain,
+        config,
+        true,
+        parent_ref.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let lifecycle = crate::lifecycle::EntityLifecycle::resolve(db, config, domain, entity_title)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(crate::db::statement_fns::ReturningWrites::decide(
+        served,
+        &operations,
+        lifecycle.optimistic_lock,
+    ))
 }
 
 /// The declared `{Domain}Error` variants a body raise may name (DD7).
@@ -377,6 +446,10 @@ pub async fn routes_for_entity(
     // auditable query arity, exactly as the handler's `role`/`is_auditable`
     // decide them. So the `delete`/`update` arms render the same command
     // slots, reload and prose the template would.
+    // Issue #1091: the `*_returning` methods the command plane emits for this
+    // entity — the command generator's own decision, so a returning call
+    // never names a method that was not generated.
+    let returning = returning_writes(db, config, domain, entity_title, &schema, body).await?;
     let render_facts = ExecutionRenderFacts {
         domain: domain.to_string(),
         entity_name: schema.rust_type_name().clone(),
@@ -387,6 +460,9 @@ pub async fn routes_for_entity(
         auditable,
         ux_sort_fields,
         pipelined_reads: body.pipelined_reads,
+        update_returning: returning.update,
+        create_returning: returning.create,
+        optimistic_lock: returning.optimistic_lock,
     };
     let machine_states: Vec<String> = machine
         .as_ref()
@@ -572,6 +648,7 @@ pub async fn routes_for_entity(
                     id_param: &id_param,
                     scoped,
                     auditable,
+                    returning,
                     domain_types_crate: &body.domain_types_crate,
                     dto_casing: body.dto_casing,
                     fields: &fields,

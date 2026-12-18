@@ -103,16 +103,23 @@ pub fn delete_shape_supported(tree: &EntityTree) -> bool {
 /// The parameters of the generated query `name`, from its `--!` header
 /// (the cornucopia nullable marker stripped).
 pub(crate) fn query_params(queries: &str, name: &str) -> Result<Vec<String>> {
-    let header = format!("--! {name} (");
-    let line = queries
+    let header = format!("--! {name}");
+    let rest = queries
         .lines()
-        .find(|l| l.starts_with(&header))
+        .find_map(|l| {
+            l.strip_prefix(&header)
+                .filter(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
         .ok_or_else(|| {
             Error::Config(format!(
                 "db_statement_functions: the generated query `{name}` is missing"
             ))
         })?;
-    let inner = &line[header.len()..];
+    // A query without parameters (`--! create_x : (id)`, the defaults-only
+    // create) has no `(…)` list before its row type.
+    let Some(inner) = rest.trim_start().strip_prefix('(') else {
+        return Ok(Vec::new());
+    };
     let inner = inner.split(')').next().unwrap_or("");
     Ok(inner
         .split(',')
