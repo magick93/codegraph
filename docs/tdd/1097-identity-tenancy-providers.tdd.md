@@ -1,0 +1,175 @@
+# Issue #1097 — configurable identity and tenancy providers
+
+Decision record: [ADR 0002](../adr/0002-pluggable-identity-and-tenancy.md).
+This file holds the contracts, the coupling inventory each slice removes, and
+the slices with their gates. Status: design; no slice has landed.
+
+## Coupling inventory (master, 2026-12-18)
+
+| Seam | Where | Today |
+|---|---|---|
+| Token verification | `scaffold/middleware.tera` `verify_jwt`, `scaffold/worker_middleware.tera`, gateway (`gateway.tera`, `gateway_main.tera`, `gateway_app_state.tera`) | HS256 `SUPABASE_JWT_SECRET`; ES256 EC keys from `{SUPABASE_URL}/auth/v1/.well-known/jwks.json` (monolith: no cache; worker: 5 min cache); `aud = authenticated`; no issuer check; RS256 rejected; `sub` must be a UUID |
+| Cases Workflows worker | `cases/workflows/auth.tera`, `cases/workflows/jwt.tera` | HS256 only, no `aud` check; reads `basejump.account_user` directly; mints GoTrue-shaped HS256 sessions for automated tasks |
+| user → org → role | `db/api_key_migration.tera` (0002), `db/active_org_migration.tera` (0016), `db/api_key_kinds_migration.tera` (0012) | `resolve_user_org`, `get_current_user_role`, `resolve_jwt_context(_for_org)`, `list_user_memberships`, `verify_api_key_context`; all read `basejump.accounts` / `basejump.account_user` |
+| Roles | `db/rbac_roles.tera`, `src/authz.rs` | `ALTER TYPE basejump.account_role ADD VALUE` per hierarchy role; `member → employee` normalization; `BASEJUMP_ROLES`; owner-first / member-last actor convention (`basejump_role_actors` callers in `ddd/service_ops`, `cases/authz.rs`, `lifecycle_ops.rs`, `db/capability_write_rls.rs`) |
+| BaseJump install + grants | `src/db/basejump_setup.rs` (0001), `db/platform_grants.tera`, `db/seed.tera` | needs the `auth` schema; grants on `basejump.*`; seeds `auth.users` |
+| Key minting user | `db/api_key_kinds_migration.tera` `minting_user()`; `api/auth_routes.tera`, `scaffold/gateway_auth_routes.tera` | reads / sets `request.jwt.claim.sub` |
+| UI | `ui/scaffold/{supabase_client,hooks_server,auth_callback,login_page,signup_page,app_layout,app_guard_layout,api_client}.tera`, `ifml/route_generator/hydration.rs`, `project/packages/ui/*` | `@supabase/ssr` session cookie; BaseJump RPCs `get_accounts`, `get_account_members`, `create_invitation`; PostgREST `create_api_key`; hydration sees only `owner`/`member` |
+| Harness | `codegraph-ops` `supabase.rs`, `suites/e2e.rs`; `ui/scaffold/global_setup.tera`; `tests/test_framework/postgres.rs`; stand-ins in `case_mvp_compose_gate.rs`, `db_integration.rs`, `authz_contract.rs` | GoTrue admin API personas; Supabase image required; hand-built `auth.users` / BaseJump stand-ins on plain Postgres |
+| Media (Supabase provider only) | `src/media/migration.rs` | storage policies read `auth.jwt() -> 'app_metadata'`; out of scope (a media-provider concern) |
+
+Already neutral, and the contract every slice preserves: `AuthInfo`, the
+`app.*` session bundle (`uow.tera`, `_session_context.tera`, media/webhook/
+integration sessions), `get_current_org_id()`, generated RLS,
+`role_at_least`/`role_rank`, `X-Organization-Id` + `active_org` cookie,
+`$lib/server/api`.
+
+## Configuration
+
+```toml
+# profiles.toml
+[profiles.default.features]
+identity_provider = "supabase"   # "supabase" (default) | "oidc"
+tenancy_provider  = "basejump"   # "basejump" (default) | "directory" | "claims"
+```
+
+```toml
+# domains.toml (only read when identity_provider = "oidc" or tenancy_provider = "claims")
+[identity]
+preset    = "zitadel"            # optional; fills the defaults below
+issuer    = "https://auth.example.com"          # env OIDC_ISSUER overrides
+audience  = ["<project id>"]                    # env OIDC_AUDIENCE overrides
+jwks_url  = "https://auth.example.com/oauth/v2/keys"  # default {issuer}/.well-known/openid-configuration → jwks_uri
+algorithms = ["RS256"]
+jwks_ttl_secs = 300
+
+[identity.claims]                # tenancy_provider = "claims" only
+roles = "urn:zitadel:iam:org:project:roles"   # preset value; shape {role: {org_id: …}}
+default_org = "urn:zitadel:iam:user:resourceowner:id"
+```
+
+Parsing follows `profile/api_key_authz.rs`: closed enums on `BuildPlan` →
+`CodegenConfig` (templates read `project.identity_provider` /
+`project.tenancy_provider`). Refusals (hard `Error::Config`, before any tree):
+unknown value; `oidc × basejump`; `claims` without `oidc`; `oidc` without an
+issuer (config or documented env); `[identity.claims]` without `claims`.
+Doctor prints `INFO identity — <provider> / tenancy — <provider>` and the
+same refusals.
+
+Preset values are **unconfirmed until S0** (the Zitadel claim names, JWKS path
+and default algorithm above come from Zitadel's documentation and must be
+checked against a running instance).
+
+## Contracts
+
+### Verifier output (Rust, monolith + worker)
+
+```rust
+struct VerifiedToken { issuer: String, subject: String, claims: serde_json::Value }
+```
+
+Checks: signature (HS256 secret | JWKS key by `kid`, RSA or EC), `exp`, `nbf`,
+`iss` equals the configured issuer (supabase preset: `{SUPABASE_URL}/auth/v1`),
+`aud` intersects the configured audience. JWKS cached per isolate/process with
+the TTL, refetched once on an unknown `kid`. Opaque (non-JWT) bearer tokens are
+refused with a named 401 (`oidc` requires JWT access tokens; introspection is a
+recorded follow-up).
+
+### Resolver (SQL, one round trip)
+
+```sql
+platform.resolve_session(p_issuer text, p_subject text,
+                         p_requested_org uuid, p_claims jsonb) RETURNS jsonb
+-- {"user_id": uuid, "organization_id": uuid, "role": text}
+-- | {"forbidden": true}      -- requested org named but not a member → 403
+-- | {"unknown": true}        -- no tenancy for this user → 401 (directory, claims)
+
+platform.list_memberships(p_user uuid) RETURNS jsonb   -- [{organization_id, name, role}]
+```
+
+`SECURITY DEFINER`, `search_path` pinned, EXECUTE revoked from PUBLIC and the
+Supabase roles, granted to `app_user` (the #1092 pattern).
+`resolve_jwt_context_for_org` and `list_user_memberships` stay as thin aliases
+for the basejump provider so applied databases and hand-written callers keep
+working.
+
+### Identity tables (new migration `0017_identity.sql`)
+
+```sql
+platform.app_user      (id uuid PK, created_at)
+platform.user_identity (issuer text, subject text, user_id uuid → app_user,
+                        PRIMARY KEY (issuer, subject))
+platform.tenant        (id uuid PK, provider text, external_ref text,
+                        name text, UNIQUE (provider, external_ref))
+```
+
+`supabase`: identity rows backfilled from `auth.users` with `user_id = auth.users.id`
+(and a trigger for new users), so every existing UUID is preserved. `oidc`:
+`resolve_session` inserts the identity and app user on first sight
+(`ON CONFLICT DO NOTHING`, then read). basejump tenants are not copied; the
+basejump provider keeps using `basejump.accounts.id` as the organization id.
+
+### Tenancy providers
+
+| | membership source | role freshness | org id | needs |
+|---|---|---|---|---|
+| `basejump` | `basejump.account_user` | live | `basejump.accounts.id` | Supabase image (`auth` schema) |
+| `directory` | `platform.tenant_membership (tenant, user, role, created_at)` | live | `platform.tenant.id` | plain Postgres |
+| `claims` | token claims, mirrored into `tenant_membership` | until token refresh | `platform.tenant.id` via `external_ref` | `oidc` |
+
+`directory` and `claims` replace the `basejump.account_role` enum with
+`platform.role (name PK, rank int)` seeded from `[rbac] roles_hierarchy`;
+`role_rank` reads it (no `member → employee` normalization). `claims` picks
+the organization from `X-Organization-Id` (matched on `platform.tenant.id`),
+else the configured default-org claim; a role absent from the token for that
+org is `{"forbidden": true}`.
+
+Generated routes for `directory`: `GET/POST /api/{v}/tenants/{id}/members`,
+`DELETE …/members/{user}`, `POST …/invitations`, admin-floor gated like the
+#993 API-key routes, with hurl legs. `claims` emits read-only membership
+routes (the identity provider owns grants).
+
+### Roles
+
+`authz::BASEJUMP_ROLES` and the owner/member convention become
+`TenancyProvider::default_hierarchy()` / `convention_role_actors` for
+`basejump` only. `directory`/`claims` require `[rbac] roles_hierarchy` and, when
+a policy exists, `[rbac.role_actors]` (no name convention — a hard config error
+naming unmapped roles instead).
+
+## Slices
+
+Each slice is its own issue; every one keeps `supabase × basejump` output byte
+identical (handler matrix, ux/forms canaries, `policy_rls` snapshot, review
+fixture drift pin).
+
+| Slice | Scope | Gates |
+|---|---|---|
+| **S0** Zitadel spike | Zitadel in docker; record token alg, `iss`/`aud`, `sub` format, org ids, role claim shape per scope, JWT vs opaque access tokens, refresh behaviour, machine users. Update the preset table here. | findings in this file; no code |
+| **S1** Config | enums + `[identity]` parsing, matrix refusals, doctor line | profile KATs; `init_tests` doctor pin |
+| **S2** Verifier | `VerifiedToken`; issuer/aud/alg allow-list; RSA+EC JWKS; TTL cache in the monolith; cases worker aud check | in-crate KATs over a local RSA/EC key and JWKS stub; `worker_wasm_compile_tests`; `case_workflows_tests` typecheck |
+| **S3** Identity + resolver | `0017_identity.sql`; `resolve_session` / `list_memberships`; basejump implementation wrapping today's functions; middleware/worker/gateway call the contract; `minting_user()` reads `app.user_id` | `authz_contract -- --ignored` (live: same answers as `resolve_jwt_context_for_org` for every #1092 case); `auth_api_routes_tests` |
+| **S4** Role decoupling | `platform.role`; enum extension only for basejump; `authz.rs` provider defaults; hydration via `/auth/whoami` | `authz::tests`; `rbac_permission_guard_tests`; IFML hydration pins |
+| **S5** `directory` | tenancy migration, membership/invitation routes, hurl contract | node-free emission pins; live leg on plain Postgres |
+| **S6** `claims` | claim extraction (preset paths), tenant mirroring, staleness doc | resolver KATs over recorded S0 tokens; live leg with minted tokens |
+| **S7** UI adapter | OIDC login (auth code + PKCE in `hooks.server.ts`), retire PostgREST RPCs in layouts and `packages/ui` | `entity_codegen_gate`; `ifml_codegen_gate` |
+| **S8** Harness + bench | persona provider trait (GoTrue / Zitadel / minted-token); per-combination live gates; `testkit bench auth` (latency + round trips per request); Zitadel in the nightly lane only | `codegraph-ops` unit tests; nightly gate |
+
+## Benchmark protocol (S8)
+
+Same generated model, same hurl corpus, same Postgres; vary only the two
+switches. Record per combination: p50/p95 authenticated-request latency,
+database round trips per request (pg_stat_statements delta), JWKS fetches,
+cold-start cost on Workers, and role-change propagation time (live vs token
+refresh). `supabase × directory` against `oidc × directory` isolates the
+identity provider; `oidc × directory` against `oidc × claims` isolates the
+tenancy source.
+
+## Open questions
+
+* Zitadel organizations as tenants vs one Zitadel org with projects granted
+  per customer: S0 decides which the `claims` preset assumes.
+* Whether invitations under `directory` should send email (needs a mail
+  plane) or only return a link.
+* Token introspection for opaque tokens (and its cache) if a consumer cannot
+  issue JWT access tokens.
