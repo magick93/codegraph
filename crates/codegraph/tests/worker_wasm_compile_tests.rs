@@ -2573,6 +2573,10 @@ fn assert_generated_surface(output_dir: &Path) {
         "workers/gateway/src/integration_catalog.rs",
         "workers/gateway/src/integration_router.rs",
         "workers/gateway/src/app_state.rs",
+        // Issue #1094: the gateway serves `/auth/*` and `/api-keys`, so the
+        // wasm32 gateway leg compiles those handlers too.
+        "workers/gateway/src/auth_routes.rs",
+        "workers/gateway/src/openapi.rs",
         "workers/Cargo.toml",
         "cornucopia-queries/Cargo.toml",
         "domain-types/Cargo.toml",

@@ -579,6 +579,13 @@ async fn run_boot_and_tests(
         let gateway_bin = bin_dir.join(format!("{binary_prefix}-gateway"));
         let mut gw_cmd = Command::new(&gateway_bin);
         gw_cmd.env("BIND_ADDR", format!("127.0.0.1:{gateway_port}"));
+        // The gateway serves the routes no domain owns itself — the
+        // integration catalog (issue #521) and `/auth/*`, `/api-keys`
+        // (issue #1094) — so it authenticates and reads the platform
+        // database like the workers do.
+        gw_cmd
+            .env("DATABASE_URL", config.api_db.url())
+            .env("SUPABASE_JWT_SECRET", config.jwt_secret.clone());
         for (domain, port) in &upstreams {
             gw_cmd.env(gateway_env_name(domain), format!("http://127.0.0.1:{port}"));
         }

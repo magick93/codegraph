@@ -516,7 +516,7 @@ impl DomainGenerator for HurlContractGenerator {
                 Some((t, d)) if d == domain && t == title
             ) {
                 files.extend(self.auth_suite(tera, domain, api_version, &contract)?);
-                if project.auth_api_routes_enabled() {
+                if project.auth_api_routes_served() {
                     files.push(GeneratedFile {
                         path: self.output_dir.join("hurl").join(API_KEYS_FILE),
                         content: render_template(

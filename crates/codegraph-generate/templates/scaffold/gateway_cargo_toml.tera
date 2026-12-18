@@ -17,8 +17,8 @@ path = "src/main.rs"
 
 [features]
 default = ["native"]
-native = ["dep:reqwest", "dep:tracing-subscriber"{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}, "cornucopia-queries/deadpool"{% endif %}]
-cloudflare-worker = ["dep:worker", "worker/axum", "worker/http"{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}, "worker/tokio-postgres", "cornucopia-queries/wasm-async"{% endif %}]
+native = ["dep:reqwest", "dep:tracing-subscriber"{% if gateway_platform %}, "cornucopia-queries/deadpool"{% endif %}]
+cloudflare-worker = ["dep:worker", "worker/axum", "worker/http"{% if gateway_platform %}, "worker/tokio-postgres", "cornucopia-queries/wasm-async"{% endif %}]
 
 [dependencies]
 serde = { workspace = true }
@@ -30,10 +30,10 @@ worker = { workspace = true, optional = true }
 tower-service = { workspace = true }
 http-body-util = { workspace = true }
 futures-channel = { workspace = true }
-{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}
-# Integration catalog surface (issue #521): the gateway hosts the
-# platform-level catalog/installations API — the cornucopia client plumbing
-# and the shared worker auth middleware compile here too.
+{% if gateway_platform %}
+# Platform surface (issues #521, #1094): the gateway serves the integration
+# catalog and the identity + API-key routes itself — the cornucopia client
+# plumbing and the shared worker auth middleware compile here too.
 async-trait = { workspace = true }
 jsonwebtoken = { workspace = true }
 thiserror = { workspace = true }
@@ -55,7 +55,7 @@ tokio-postgres = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 axum = { workspace = true, features = ["tokio"] }
 tokio = { workspace = true, features = ["full"] }
-{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}
+{% if gateway_platform %}
 # deadpool-postgres re-enables the runtime on host targets itself; the wasm
 # slice uses the Hyperdrive client source instead.
 deadpool-postgres = { workspace = true }
@@ -66,7 +66,7 @@ axum = { workspace = true }
 {% if gateway_observability %}
 # Workers native observability: panics and `tracing` events reach the console.
 console_error_panic_hook = { workspace = true }
-{% endif %}{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}
+{% endif %}{% if gateway_platform %}
 # db_client.rs's HyperdriveStream (issue #958) implements tokio's
 # AsyncRead/AsyncWrite for tokio-postgres; tokio-postgres already depends on
 # tokio, so this adds no crate (no default features: no tokio/net).

@@ -184,21 +184,22 @@ mod gateway_native {
         response
     }
 
-    pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
-        let state = GatewayState {
-            client: reqwest::Client::new(),
+{% if gateway_platform %}    /// Mount the routes the gateway serves itself (issues #521, #1094): the
+    /// platform AppState over a deadpool-backed cornucopia client source,
+    /// behind the shared worker auth middleware. Static segments win over
+    /// the `{domain}` forward. Without `DATABASE_URL` the gateway still
+    /// proxies, and its own routes answer 503 naming the missing setting.
+    fn mount_platform(
+        app: Router<GatewayState>,
+    ) -> Result<Router<GatewayState>, Box<dyn std::error::Error>> {
+        let Ok(database_url) = std::env::var("DATABASE_URL") else {
+            tracing::warn!(
+                "DATABASE_URL not set — the gateway's own routes answer 503 (e.g. postgres://user:pass@localhost:5432/postgres)"
+            );
+            return Ok(app.merge({{ gateway_lib_name }}::app_state::unavailable_routes(
+                "DATABASE_URL is not set on the gateway",
+            )));
         };
-        let cors = {{ gateway_lib_name }}::cors::Cors::resolve(std::env::var("CORS_ALLOWED_ORIGINS").ok().as_deref());
-        if !cors.enabled() {
-            tracing::warn!("CORS_ALLOWED_ORIGINS not set — CORS disabled (no cross-origin requests allowed). Set CORS_ALLOWED_ORIGINS=* to allow all.");
-        }
-{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}
-        // Integration catalog AppState (issue #521): the gateway serves the
-        // platform-level catalog/installations API directly in dev too,
-        // through a deadpool-backed cornucopia client source.
-        let database_url = std::env::var("DATABASE_URL").map_err(|_| {
-            "DATABASE_URL environment variable is required for the integration catalog surface (e.g. postgres://user:pass@localhost:5432/postgres)"
-        })?;
         let jwt_secret = std::env::var("SUPABASE_JWT_SECRET")
             .or_else(|_| std::env::var("JWT_SECRET"))
             .unwrap_or_else(|_| "dev-jwt-secret".to_string());
@@ -211,13 +212,47 @@ mod gateway_native {
             tokio_postgres::NoTls,
         ))
         .build()?;
-        let integration_state = {{ gateway_lib_name }}::app_state::AppState::new(
+        let platform_state = {{ gateway_lib_name }}::app_state::AppState::new(
             std::sync::Arc::new({{ gateway_lib_name }}::db_client::DeadpoolClientSource::new(pool)),
             {{ gateway_lib_name }}::db_client::DbConnectionParams::from_connection_string(&database_url)?,
             jwt_secret,
             supabase_url,
         );
-{% endif %}
+{% if project.has_extension_points %}        // The integration catalog (issue #521).
+        let app = app.merge(
+            {{ gateway_lib_name }}::integration_router::integration_router()
+                .layer(axum::middleware::from_fn_with_state(
+                    platform_state.clone(),
+                    {{ gateway_lib_name }}::middleware::auth_middleware,
+                ))
+                .with_state(platform_state.clone()),
+        );
+{% endif %}{% if gateway_auth_routes %}        // Identity + API-key routes (issue #1094): `/auth/*` and
+        // `/api-keys` name no domain, so the gateway answers them.
+        let app = app
+            .merge(
+                {{ gateway_lib_name }}::auth_routes::auth_routes()
+                    .layer(axum::middleware::from_fn_with_state(
+                        platform_state.clone(),
+                        {{ gateway_lib_name }}::middleware::auth_middleware,
+                    ))
+                    .with_state(platform_state),
+            )
+            .route(
+                "/api-docs/openapi.json",
+                axum::routing::get({{ gateway_lib_name }}::openapi::openapi_json),
+            );
+{% endif %}        Ok(app)
+    }
+
+{% endif %}    pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+        let state = GatewayState {
+            client: reqwest::Client::new(),
+        };
+        let cors = {{ gateway_lib_name }}::cors::Cors::resolve(std::env::var("CORS_ALLOWED_ORIGINS").ok().as_deref());
+        if !cors.enabled() {
+            tracing::warn!("CORS_ALLOWED_ORIGINS not set — CORS disabled (no cross-origin requests allowed). Set CORS_ALLOWED_ORIGINS=* to allow all.");
+        }
         let app = Router::new()
             .route("/version", axum::routing::get(version))
             .route("/health", axum::routing::get(health))
@@ -225,20 +260,9 @@ mod gateway_native {
             .route(
                 "/api/v1/{domain}/{*path}",
                 axum::routing::any(forward),
-            )
-{% if project.has_extension_points and project.persistence_provider == "cornucopia" %}
-            // The catalog routes ride the shared worker auth middleware;
-            // static segments win over the `{domain}` catch-all above, so
-            // `/api/v1/{version}/integrations/*` resolves here (issue #521).
-            .merge(
-                {{ gateway_lib_name }}::integration_router::integration_router()
-                    .layer(axum::middleware::from_fn_with_state(
-                        integration_state.clone(),
-                        {{ gateway_lib_name }}::middleware::auth_middleware,
-                    ))
-                    .with_state(integration_state),
-            )
-{% endif %}
+            );
+{% if gateway_platform %}        let app = mount_platform(app)?;
+{% endif %}        let app = app
             .layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
                     let cors = cors.clone();

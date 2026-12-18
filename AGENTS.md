@@ -6281,8 +6281,8 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
   into the authenticated `/api/{v}` stack).
   - **Flag.** `auth_api_routes` under `[features]`, default ON. It applies
     to a Postgres monolith without atproto
-    (`ProjectConfig::auth_api_routes_enabled`); the workers gateway is a
-    recorded follow-up.
+    (`ProjectConfig::auth_api_routes_enabled`), and to the workers gateway
+    (issue #1094, below).
   - **SQL.** `migrations/0011_api_keys_admin.sql`
     (`db/api_key_admin_migration.tera`; 0002 itself is an applied file).
     `list_api_keys()`, `revoke_api_key(id)` and `mint_api_key(name, scopes,
@@ -6305,8 +6305,43 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     codegraph-generate --lib -- api_key_admin_migration` (the fixture drift
     pin, re-bless `API_KEY_ADMIN_BLESS=1`), and `cargo test -p codegraph-ops
     --test authz_contract -- --ignored api_key_admin_functions_in_db` (live).
-  - **Recorded.** Minting a `per_key` agent/human kind over REST, and the
-    workers gateway.
+  - **Recorded.** Minting a `per_key` agent/human kind over REST.
+- **The workers gateway serves them (issue #1094)**: `/auth/*` and
+  `/api-keys` name no domain, so under the workers topology the gateway used
+  to forward `/api/v1/auth/memberships` to a non-existent `AUTH` binding
+  (404). The gateway now answers all five routes itself.
+  - **Gate.** `ProjectConfig::workers_gateway_auth_routes_enabled` (the same
+    flag, workers + cornucopia, no atproto); `auth_api_routes_served` is
+    either topology (the hurl contract reads it).
+    `gateway_hosts_platform` (catalog OR auth routes) gates the gateway's
+    platform surface: `PLATFORM_DB`, the cornucopia client, the shared
+    worker auth middleware and the lean AppState (`gateway_platform` /
+    `gateway_auth_routes` on the worker scaffold context).
+  - **Files.** `workers/gateway/src/auth_routes.rs`
+    (`scaffold/gateway_auth_routes.tera`: typed SQL over `TypedClient`, one
+    session-bundle `set_config` round trip ending in `role = app_user`, its
+    own SQLSTATE mapping — P0403/42501 → 403, 23505 → 409, class 22 and
+    23503/23502/23514 → 422) and `src/openapi.rs`
+    (`scaffold/gateway_openapi.tera`, `GatewayApiDoc`, served unauthenticated
+    at `GET /api-docs/openapi.json`). The worker scaffold emits
+    `0011_api_keys_admin.sql` beside 0002/0016.
+  - **No database, still a proxy.** Without `PLATFORM_DB`/`DATABASE_URL`
+    (wasm) or `DATABASE_URL` (native) the gateway keeps forwarding and its
+    own routes answer 503 `SERVICE_UNAVAILABLE` naming the setting
+    (`app_state::unavailable_routes`); before, the catalog gateway failed
+    every request (wasm) or refused to start (native). The ops workers
+    suite now gives the gateway `DATABASE_URL` and `SUPABASE_JWT_SECRET`.
+  - **Consumer note.** A regenerated workers gateway gains a `PLATFORM_DB`
+    Hyperdrive binding (fill its id, or `localConnectionString` for
+    `wrangler dev`); `auth_api_routes = false` restores the thin proxy.
+  - **Gates.** `profile_smoke_tests :: workers_gateway_serves_the_auth_routes`
+    (+ the both-flags-off `…keeps_gateway_clean` twin),
+    `auth_api_routes_tests :: workers_gateway_serves_the_auth_routes` (the
+    driver over `workers-cornucopia`: routes, 0011, `05_api_keys.hurl`),
+    `workers_gateway_compile_tests -- --ignored` (native `cargo check`,
+    warning-free, with and without extension points) and
+    `worker_wasm_compile_tests -- --ignored` (the wasm32 gateway leg).
+    The live hurl leg is `05_api_keys.hurl` in the workers suite.
 - **Connect lifecycle (#994, landed)**: the generated CLI (`cli_scaffold`,
   `templates/cli/`) signs in like `gh`/`wrangler`.
   - **Profiles.** `config.toml` holds `{ current_profile, profiles: { name:
@@ -10663,7 +10698,8 @@ per org). A request names the organization it acts for with the
   `ORGANIZATION_HEADER` and `ACTIVE_ORG_COOKIE`. The helper is emitted
   if-absent, so an existing tree keeps its old copy until it is removed.
 - **Route**: `GET /api/{v}/auth/memberships` (with the #993 auth routes;
-  OpenAPI registered). An agent key has no user and lists `[]`.
+  OpenAPI registered). An agent key has no user and lists `[]`. Under the
+  workers topology the gateway serves it (issue #1094).
 - **hurl** (`05_api_keys.hurl`): the key's own org 200, the zero UUID 403, a
   non-UUID 400, memberships 200.
 - **Behaviour change**: a user with memberships in several team orgs may
