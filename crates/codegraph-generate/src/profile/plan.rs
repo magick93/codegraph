@@ -7,6 +7,7 @@ use crate::events::{EnvelopeVariant, EventsTransport};
 
 use super::api_key_authz::ApiKeyAuthz;
 use super::capabilities::{CapabilityRegistry, GeneratorKind};
+use super::identity::IdentityTenancy;
 use super::resolve::{
     IfmlFrameworkTarget, ResolvedProfile, ResolvedSection, default_framework_target,
 };
@@ -77,6 +78,9 @@ pub struct BuildPlan {
     /// bypass semantics, byte-identical. Unknown / reserved values are
     /// hard configuration errors.
     pub api_key_authz: ApiKeyAuthz,
+    /// Identity and tenancy providers (issue #1097): `identity_provider`
+    /// and `tenancy_provider`. Default = Supabase + BaseJump.
+    pub identity_tenancy: IdentityTenancy,
     /// Generated consumer idempotency (issue #612): when true, the
     /// drain's dispatch path keys each delivery on (pgmq msg_id,
     /// consumer) through `platform.event_consumption` — an at-least-once
@@ -373,6 +377,8 @@ impl BuildPlan {
             })?,
             None => false,
         };
+        let identity_tenancy = IdentityTenancy::from_features(&profile.features)?;
+        identity_tenancy.check_features(api_key_authz.mode, case_workflows_preview)?;
         let case_workflows_runtime = match profile.features.get("case_workflows_runtime") {
             Some(v) => CaseWorkflowsRuntime::from_config(v.as_str().ok_or_else(|| {
                 Error::Config("feature \"case_workflows_runtime\" must be a string".to_string())
@@ -581,6 +587,7 @@ impl BuildPlan {
             event_envelope,
             events_transport,
             api_key_authz,
+            identity_tenancy,
             event_idempotency,
             auth_api_routes,
             db_pipelining,
@@ -658,6 +665,7 @@ impl BuildPlan {
             event_envelope: EnvelopeVariant::default(),
             events_transport: EventsTransport::default(),
             api_key_authz: ApiKeyAuthz::default(),
+            identity_tenancy: IdentityTenancy::default(),
             event_idempotency: false,
             auth_api_routes: true,
             db_pipelining: true,

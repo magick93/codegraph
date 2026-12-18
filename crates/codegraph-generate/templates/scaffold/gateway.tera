@@ -313,6 +313,9 @@ mod worker_impl {
             .or_else(|_| env.var("PUBLIC_SUPABASE_URL"))
             .map(|v| v.to_string())
             .ok();
+        // The bearer-token verifier reads its settings (SUPABASE_URL, or the
+        // OIDC_* overrides) from the Worker's bindings (issue #1097).
+        crate::middleware::init_identity_settings(|key| env.var(key).ok().map(|v| v.to_string()));
         Ok(PlatformAppState::new(
             std::sync::Arc::new(HyperdriveClientSource::new(params.clone())),
             params,

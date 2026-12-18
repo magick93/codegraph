@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-webhook-tenancy ops-authz-contract ops-cli-lifecycle
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-oidc-directory ops-webhook-pgmq ops-webhook-tenancy ops-authz-contract ops-cli-lifecycle
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -395,6 +395,19 @@ ops-invariants-live:
         exit 0
     fi
     cargo test -p codegraph --test ddd_invariants_live_gate -- --ignored --nocapture
+
+ops-oidc-directory:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Identity and tenancy providers (issue #1097): an `oidc × directory`
+    # app boots and a Zitadel-shaped RS256 token resolves through the
+    # directory over HTTP.
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+        echo "WARN ops — Postgres unreachable ($DB_URL); skipping oidc_directory_live_gate"
+        exit 0
+    fi
+    cargo test -p codegraph --test oidc_directory_live_gate -- --ignored --nocapture
 
 ops-boot-migration:
     #!/usr/bin/env bash

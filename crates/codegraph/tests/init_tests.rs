@@ -669,6 +669,78 @@ generators = ["ddl"]
     assert!(err.to_string().contains("1 hard check(s) failed"), "{err}");
 }
 
+/// Issue #1097: doctor resolves the identity/tenancy pair, refuses a pair no
+/// plane can serve, and checks domains.toml `[identity]` against it.
+#[test]
+fn doctor_resolves_identity_and_tenancy_providers() {
+    let doctor = |features: &str, identity_table: &str| {
+        let dir = TempDir::new().unwrap();
+        cmd_init(&init_args(dir.path(), "demo-app", Some(repo_root()), false)).unwrap();
+        let project = dir.path().join("demo-app");
+        fs::write(
+            project.join("profiles.toml"),
+            format!(
+                "[profiles.default.meta]\nname = \"demo-app\"\nversion = \"0.1.0\"\n\
+                 description = \"\"\n\n[profiles.default.features]\n{features}\n\n\
+                 [profiles.default.api]\ngenerators = [\"ddl\"]\n"
+            ),
+        )
+        .unwrap();
+        let domains = fs::read_to_string(project.join("domains.toml")).unwrap();
+        fs::write(
+            project.join("domains.toml"),
+            format!("{domains}\n{identity_table}"),
+        )
+        .unwrap();
+        cmd_doctor(&DoctorArgs {
+            config: project.join("domains.toml"),
+            schemas: None,
+            classifier: None,
+            profiles_config: Some(project.join("profiles.toml")),
+            mox_files: vec![project.join("model/common.mox")],
+            rosetta_files: vec![],
+            ddd_files: vec![],
+            evt_files: vec![],
+            deploy_files: vec![],
+            actor_files: Vec::new(),
+            ifml_files: vec![],
+            extension_points: None,
+            fail_on_findings: false,
+            graph_artifact: None,
+            emit_graph: None,
+            graph_reachability: vec![],
+        })
+    };
+    let zitadel = "[identity]\npreset = \"zitadel\"\nissuer = \"https://auth.example.com\"\n\
+                   audience = [\"404445741147226115\"]\n";
+    let oidc = "identity_provider = \"oidc\"\ntenancy_provider = \"directory\"";
+    assert_eq!(doctor("", "").unwrap().hard_failures, 0, "defaults resolve");
+    assert_eq!(
+        doctor(oidc, zitadel).unwrap().hard_failures,
+        0,
+        "oidc x directory resolves"
+    );
+    assert_eq!(
+        doctor("tenancy_provider = \"directory\"", "")
+            .unwrap()
+            .hard_failures,
+        0,
+        "supabase x directory resolves"
+    );
+    for (features, table, why) in [
+        (oidc, "", "oidc without [identity]"),
+        ("", zitadel, "[identity] with supabase"),
+        ("identity_provider = \"oidc\"", zitadel, "oidc x basejump"),
+        ("identity_provider = \"okta\"", "", "unknown provider"),
+    ] {
+        let err = doctor(features, table).expect_err(why);
+        assert!(
+            err.to_string().contains("hard check(s) failed"),
+            "{why}: {err}"
+        );
+    }
+}
+
 /// Issue #897: a profile still listing the retired `ui-shell` gets exactly one
 /// doctor WARN naming it (the generator no longer runs), and neither the
 /// init-scaffolded nor the repo's shipped profiles list a retired generator.

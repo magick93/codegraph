@@ -90,10 +90,6 @@ const ALLOWED_TEMPLATES_OVER_LIMIT: &[(&str, &str)] = &[
         "app server wiring; split per plane",
     ),
     (
-        "crates/codegraph-generate/templates/scaffold/worker_middleware.tera",
-        "worker middleware stack; split per layer",
-    ),
-    (
         "crates/codegraph-generate/templates/ui/list_page.tera",
         "entity list page; split per list mode",
     ),

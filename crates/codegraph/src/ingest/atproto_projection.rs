@@ -337,6 +337,7 @@ mod tests {
             cases: Default::default(),
             workers: Default::default(),
             rbac: None,
+            identity: None,
             domains,
         }
     }

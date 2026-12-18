@@ -7,7 +7,8 @@ use tera::Tera;
 use crate::db::dialect::DatabaseTarget;
 use crate::emdash;
 use crate::profile::{
-    ApiKeyAuthz, ApiKeyMode, DependencyStrategy, DeploymentTopology, PersistenceProvider,
+    ApiKeyAuthz, ApiKeyMode, DependencyStrategy, DeploymentTopology, IdentityProvider,
+    PersistenceProvider, TenancyProvider,
 };
 
 // =============================================================================
@@ -179,6 +180,46 @@ pub struct DeploymentConfig {
     pub deployment_topology: DeploymentTopology,
 }
 
+/// The OIDC verifier settings rendered into the generated middleware
+/// (issue #1097): defaults the runtime may override with `OIDC_ISSUER`,
+/// `OIDC_AUDIENCE` and `OIDC_JWKS_URL`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OidcSettings {
+    pub issuer: String,
+    pub audiences: Vec<String>,
+    pub jwks_url: String,
+    pub algorithms: Vec<String>,
+    pub jwks_ttl_secs: u64,
+}
+
+impl OidcSettings {
+    /// Resolve the `[identity]` table (preset applied).
+    pub fn from_config(config: &codegraph_config::IdentityConfig) -> crate::error::Result<Self> {
+        let err = |e: String| crate::error::Error::Config(e);
+        // The values are rendered into Rust string literals.
+        for value in std::iter::once(&config.issuer)
+            .chain(config.audience.iter())
+            .chain(config.jwks_url.iter())
+        {
+            if value
+                .chars()
+                .any(|c| c == '"' || c == '\\' || c.is_control())
+            {
+                return Err(err(format!(
+                    "[identity] value {value:?} contains a quote, backslash or control character"
+                )));
+            }
+        }
+        Ok(Self {
+            issuer: config.issuer.clone(),
+            audiences: config.audience.clone(),
+            jwks_url: config.resolved_jwks_url().map_err(err)?,
+            algorithms: config.resolved_algorithms().map_err(err)?,
+            jwks_ttl_secs: config.resolved_jwks_ttl_secs(),
+        })
+    }
+}
+
 /// Code-emission toggles that are not tied to one generator.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CodegenConfig {
@@ -313,6 +354,16 @@ pub struct CodegenConfig {
     /// sets `app.session_kind`. Templates read `project.session_kind_rls`.
     #[serde(default)]
     pub session_kind_rls: bool,
+    /// Who signs bearer tokens (issue #1097): `"supabase"` (default) or
+    /// `"oidc"`. Templates read `project.identity_provider`.
+    pub identity_provider: IdentityProvider,
+    /// Where memberships and roles live (issue #1097): `"basejump"`
+    /// (default) or `"directory"`. Templates read `project.tenancy_provider`.
+    pub tenancy_provider: TenancyProvider,
+    /// The OIDC verifier settings (issue #1097), resolved from
+    /// `domains.toml [identity]` when `identity_provider = "oidc"`.
+    /// Templates read `project.oidc`.
+    pub oidc: Option<OidcSettings>,
     /// Import prefix for structured wrapper types in generated re-exports.
     /// Default: "codegraph_type_contracts".
     /// Domain crates should set this to their own crate or module path (e.g. "crate").
@@ -340,6 +391,9 @@ impl Default for CodegenConfig {
             api_key_mode: ApiKeyMode::Bypass,
             unmodified_grants: codegraph_core::types::GrantSessionKind::Any,
             session_kind_rls: false,
+            identity_provider: IdentityProvider::Supabase,
+            tenancy_provider: TenancyProvider::Basejump,
+            oidc: None,
             event_envelope: "native".into(),
             events_transport: "pgmq".into(),
             event_idempotency: false,
@@ -675,6 +729,9 @@ mod tests {
             ("api_key_mode", serde_json::json!("bypass")),
             ("unmodified_grants", serde_json::json!("any")),
             ("session_kind_rls", serde_json::json!(false)),
+            ("identity_provider", serde_json::json!("supabase")),
+            ("tenancy_provider", serde_json::json!("basejump")),
+            ("oidc", serde_json::Value::Null),
             ("event_envelope", serde_json::json!("native")),
             ("events_transport", serde_json::json!("pgmq")),
             ("event_idempotency", serde_json::json!(false)),

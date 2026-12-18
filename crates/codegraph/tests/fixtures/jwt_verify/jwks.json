@@ -1,0 +1,27 @@
+{
+ "rsa_a": {
+  "kty": "RSA",
+  "alg": "RS256",
+  "use": "sig",
+  "kid": "rsa_a",
+  "n": "1xT3nzZNX-aO8kb9_aBcFDrzcMWSwT80IaQkuAzNNdUhFdA8UEnztcLp1V3O_Arofrkquu72TzpZVOSu0j6e11t8Q68iUtBevXcao_1H3a0cHEOrMEq8DsMIz56GYtTuMv9XfB9iq-4OgMy4pv8LjM5smP6QIuUWoxds0-keGJpyvVCPgZaGC9SU-CDZCH2uUnMIJd16LJoa8nNrSu3i9izg1O-4NBA1iaLYbmZAFnJ3fQtQjKrVJ8Zl6xjtncxBuyO6iXY2qf-XRthfMvh5JLOyv_At7bWW9cpiEwjDp8ivh3bzF12ul_zfyJLIwhJQGXv08b4KneXTe_ZaAQLw-w",
+  "e": "AQAB"
+ },
+ "rsa_b": {
+  "kty": "RSA",
+  "alg": "RS256",
+  "use": "sig",
+  "kid": "rsa_b",
+  "n": "t98OXU6bKJ-49iAmTkqM9TLH0qEekieiHOb9E_p2ty_XHNjr10YjzAHBvypxxsej7elqHIGAIV5uddQbSQG5ynR6VwD449TQrctSA1-wWOpdPHKGVpr3CYBIzHI54suI_dyaiwa8UoxWCRK1ZwnyNsdEgfDzLzxxcRgM3Lk5mZ0qwZhXZZNPrLIQa8-FEGs0_qfLnCdzIxyxexYl4ZNUaiuq7lB4rwia1LYhCJBdKG2AFLcZs4ZrIq0BPJnha1P-LhGKcujEDLlbTkXnuRowYGYIQD5vEXmkW-8X6OnLWu4SCfqj5Ig_AeIoyZJZoq-YtaxIjlAH2Zv6pNPFY9qiiQ",
+  "e": "AQAB"
+ },
+ "ec": {
+  "kty": "EC",
+  "crv": "P-256",
+  "alg": "ES256",
+  "use": "sig",
+  "kid": "ec",
+  "x": "1oCV7Hojfv-bGE3xpchUW8VXGshzNvORXshWSuEdENQ",
+  "y": "t1v1nJADSAxppJmAXuABePG1iYdlGTcIe16oPUnpsUc"
+ }
+}

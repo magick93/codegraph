@@ -25,7 +25,7 @@ use axum::{
     response::Response,
     Json,
 };
-use jsonwebtoken::{decode, DecodingKey, Validation, Algorithm};
+use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use sea_orm::{ConnectionTrait, Statement};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -115,13 +115,6 @@ fn requested_organization(
         .and_then(|s| Uuid::parse_str(s.trim()).ok())
         .map(Some)
         .ok_or_else(|| reject_bad_request("X-Organization-Id is not a valid UUID"))
-}
-
-// Only the subject is read: expiry and audience are validated by
-// jsonwebtoken via its Validation config, from the token itself.
-#[derive(Debug, Deserialize)]
-struct JwtClaims {
-    sub: String,
 }
 
 /// Axum middleware that validates auth from Authorization header.
@@ -274,60 +267,23 @@ async fn verify_jwt(
     jwt_secret: &str,
     requested_org: Option<Uuid>,
 ) -> Result<AuthInfo, (StatusCode, Json<serde_json::Value>)> {
-    // Detect algorithm from JWT header
-    let header = jsonwebtoken::decode_header(token)
-        .map_err(|e| reject_unauthorized(&format!("Invalid JWT header: {e}")))?;
+    let verified = verify_token(identity_settings(), token, jwt_secret).await?;
 
-    let mut validation = Validation::new(header.alg);
-    validation.set_audience(&["authenticated"]);
-    validation.validate_exp = true;
-
-    let decoding_key = match header.alg {
-        Algorithm::HS256 => DecodingKey::from_secret(jwt_secret.as_bytes())
-            .map_err(|e| reject_unauthorized(&format!("Invalid JWT secret: {e}")))?,
-        Algorithm::ES256 => {
-            // Fetch JWKS from Supabase for ES256 verification
-            let supabase_url = std::env::var("SUPABASE_URL")
-                .or_else(|_| std::env::var("PUBLIC_SUPABASE_URL"))
-                .map_err(|_| reject_unauthorized(
-                    "SUPABASE_URL or PUBLIC_SUPABASE_URL must be set for ES256 JWT verification"
-                ))?;
-            let jwks_url = format!("{}/auth/v1/.well-known/jwks.json", supabase_url);
-            let jwks_resp = reqwest::get(&jwks_url).await
-                .map_err(|e| reject_unauthorized(&format!("JWKS fetch failed: {e}")))?;
-            let jwks: serde_json::Value = jwks_resp.json().await
-                .map_err(|e| reject_unauthorized(&format!("JWKS parse failed: {e}")))?;
-            let keys = jwks["keys"].as_array()
-                .ok_or_else(|| reject_unauthorized("JWKS has no keys"))?;
-            let key = if let Some(kid) = &header.kid {
-                keys.iter().find(|k| k["kid"].as_str() == Some(kid))
-            } else {
-                keys.first()
-            }.ok_or_else(|| reject_unauthorized("No matching JWKS key"))?;
-            let x = key["x"].as_str().ok_or_else(|| reject_unauthorized("Missing JWKS x"))?;
-            let y = key["y"].as_str().ok_or_else(|| reject_unauthorized("Missing JWKS y"))?;
-            DecodingKey::from_ec_components(x, y)
-                .map_err(|e| reject_unauthorized(&format!("Invalid JWKS key: {e}")))?
-        }
-        alg => return Err(reject_unauthorized(&format!("Unsupported JWT algorithm: {:?}", alg))),
-    };
-
-    let token_data = decode::<JwtClaims>(token, &decoding_key, &validation)
-        .map_err(|e| reject_unauthorized(&format!("Invalid JWT: {e}")))?;
-
-    let user_id: Uuid = token_data.claims.sub
-        .parse()
-        .map_err(|_| reject_unauthorized("JWT sub is not a valid UUID"))?;
-
-    // Resolve org + role in ONE round trip (#169): the merged SECURITY
-    // DEFINER RPC bundles what used to be resolve_user_org and
-    // get_current_user_role wire calls. A requested organization (#1092)
-    // resolves the caller's role in that organization instead.
+    // Map the token to the app user and resolve org + role in ONE round trip
+    // (#169, #1097): `platform.resolve_session` looks the (issuer, subject)
+    // pair up in `platform.user_identity` and asks the tenancy provider for
+    // the membership. A requested organization (#1092) resolves the caller's
+    // role in that organization instead.
     let row = db
         .query_one_raw(Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
-            "SELECT public.resolve_jwt_context_for_org($1, $2) as ctx",
-            [user_id.into(), requested_org.into()],
+            "SELECT platform.resolve_session($1, $2, $3, $4) as ctx",
+            [
+                verified.issuer.into(),
+                verified.subject.into(),
+                requested_org.into(),
+                verified.claims.into(),
+            ],
         ))
         .await
         .map_err(|e| reject_unauthorized(&format!("Identity resolution failed: {e}")))?
@@ -336,11 +292,25 @@ async fn verify_jwt(
     let ctx_json: serde_json::Value = row
         .try_get_by_index(0)
         .map_err(|e| reject_unauthorized(&format!("Identity parse error: {e}")))?;
+    session_from_context(&ctx_json)
+}
+
+/// Turn a `platform.resolve_session` result into the session (issue #1097):
+/// `{"forbidden": true}` is a 403 (the named organization is not the
+/// caller's), `{"unknown": true}` a 401 (no membership anywhere).
+fn session_from_context(
+    ctx_json: &serde_json::Value,
+) -> Result<AuthInfo, (StatusCode, Json<serde_json::Value>)> {
     if ctx_json.get("forbidden").and_then(|v| v.as_bool()) == Some(true) {
         return Err(reject_forbidden(
             "The user is not a member of the organization named by X-Organization-Id",
         ));
     }
+    if ctx_json.get("unknown").and_then(|v| v.as_bool()) == Some(true) {
+        return Err(reject_unauthorized("User has no organization membership"));
+    }
+    let user_id: Uuid = serde_json::from_value(ctx_json.get("user_id").cloned().unwrap_or_default())
+        .map_err(|_| reject_unauthorized("Missing user_id in identity context"))?;
     let organization_id: Uuid = serde_json::from_value(
         ctx_json.get("organization_id").cloned().unwrap_or_default(),
     )
@@ -414,4 +384,5 @@ fn reject_bad_request(msg: &str) -> (StatusCode, Json<serde_json::Value>) {
         })),
     )
 }
-{% endif %}
+
+{% set jwt_verify_wasm = false %}{% include "scaffold/middleware/jwt_verify.tera" %}{% endif %}

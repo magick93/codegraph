@@ -3511,6 +3511,7 @@ async fn run_media_pipeline(
         event_envelope: codegraph_generate::events::EnvelopeVariant::Native,
         events_transport: codegraph_generate::events::EventsTransport::Pgmq,
         api_key_authz: codegraph_generate::profile::ApiKeyAuthz::default(),
+        identity_tenancy: codegraph::profile::IdentityTenancy::default(),
         event_idempotency: false,
         auth_api_routes: true,
         db_pipelining: true,

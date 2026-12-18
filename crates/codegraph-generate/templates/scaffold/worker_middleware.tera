@@ -66,13 +66,6 @@ struct VerifyResult {
     creator_role: Option<String>,
 {% endif %}}
 
-// Only the subject is read: expiry is validated by jsonwebtoken via its
-// Validation config, from the token itself.
-#[derive(Debug, Deserialize)]
-struct JwtClaims {
-    sub: String,
-}
-
 /// The header a request names the organization it acts for with (issue
 /// #1092). A JWT session resolves the caller's role in that organization (a
 /// team account the caller belongs to, else 403 — never another org); an
@@ -236,87 +229,50 @@ async fn verify_jwt(
     token: &str,
     requested_org: Option<Uuid>,
 ) -> Result<AuthInfo, (StatusCode, Json<serde_json::Value>)> {
-    let header = decode_header(token)
-        .map_err(|e| reject_unauthorized(&format!("Invalid JWT header: {e}")))?;
+    let verified = verify_token(identity_settings(), token, &state.jwt_secret).await?;
 
-    let mut validation = Validation::new(header.alg);
-    validation.set_audience(&["authenticated"]);
-    validation.validate_exp = true;
-
-    let decoding_key = match header.alg {
-        Algorithm::HS256 => DecodingKey::from_secret(state.jwt_secret.as_bytes())
-            .map_err(|e| reject_unauthorized(&format!("Invalid JWT secret: {e}")))?,
-        Algorithm::ES256 => {
-            let supabase_url = state.supabase_url.as_deref().ok_or_else(|| {
-                reject_unauthorized(
-                    "SUPABASE_URL or PUBLIC_SUPABASE_URL must be set for ES256 JWT verification",
-                )
-            })?;
-            let jwks_url = format!(
-                "{}/auth/v1/.well-known/jwks.json",
-                supabase_url.trim_end_matches('/')
-            );
-            let jwks = fetch_jwks(&jwks_url).await?;
-            let keys = jwks["keys"]
-                .as_array()
-                .ok_or_else(|| reject_unauthorized("JWKS has no keys"))?;
-            let key = if let Some(kid) = &header.kid {
-                keys.iter().find(|k| k["kid"].as_str() == Some(kid.as_str()))
-            } else {
-                keys.first()
-            }
-            .ok_or_else(|| reject_unauthorized("No matching JWKS key"))?;
-            let x = key["x"]
-                .as_str()
-                .ok_or_else(|| reject_unauthorized("Missing JWKS x"))?;
-            let y = key["y"]
-                .as_str()
-                .ok_or_else(|| reject_unauthorized("Missing JWKS y"))?;
-            DecodingKey::from_ec_components(x, y)
-                .map_err(|e| reject_unauthorized(&format!("Invalid JWKS key: {e}")))?
-        }
-        alg => {
-            return Err(reject_unauthorized(&format!(
-                "Unsupported JWT algorithm: {:?}",
-                alg
-            )))
-        }
-    };
-
-    let token_data = decode::<JwtClaims>(token, &decoding_key, &validation)
-        .map_err(|e| reject_unauthorized(&format!("Invalid JWT: {e}")))?;
-
-    let user_id: Uuid = token_data
-        .claims
-        .sub
-        .parse()
-        .map_err(|_| reject_unauthorized("JWT sub is not a valid UUID"))?;
-
-    // Resolve organization + role in ONE round trip through the per-request
-    // client (monolith parity, #169): the SECURITY DEFINER
-    // `resolve_jwt_context` bypasses basejump RLS, and the resolved
-    // `organization_id` drives `set_config(...)` tenant scoping in generated
-    // handlers and the workflow engine. A requested organization (#1092)
-    // resolves the caller's role in that organization instead.
+    // Map the token to the app user and resolve organization + role in ONE
+    // round trip through the per-request client (monolith parity, #169,
+    // #1097): `platform.resolve_session` looks the (issuer, subject) pair up
+    // and asks the tenancy provider for the membership. A requested
+    // organization (#1092) resolves the caller's role in that organization.
     let client = state
         .client_source
         .client()
         .await
         .map_err(|e| reject_unauthorized(&format!("Org lookup failed: {e}")))?;
 
-    let params: [(&(dyn ToSql + Sync), Type); 2] =
-        [(&user_id, Type::UUID), (&requested_org, Type::UUID)];
+    let params: [(&(dyn ToSql + Sync), Type); 4] = [
+        (&verified.issuer, Type::TEXT),
+        (&verified.subject, Type::TEXT),
+        (&requested_org, Type::UUID),
+        (&verified.claims, Type::JSONB),
+    ];
     let ctx_json: serde_json::Value = client
-        .query_typed_opt("SELECT public.resolve_jwt_context_for_org($1, $2)", &params)
+        .query_typed_opt("SELECT platform.resolve_session($1, $2, $3, $4)", &params)
         .await
         .map_err(|e| reject_unauthorized(&format!("Org lookup failed: {e}")))?
         .and_then(|row| row.try_get::<_, Option<serde_json::Value>>(0).ok().flatten())
         .ok_or_else(|| reject_unauthorized("User has no organization membership"))?;
+    session_from_context(&ctx_json)
+}
+
+/// Turn a `platform.resolve_session` result into the session (issue #1097):
+/// `{"forbidden": true}` is a 403 (the named organization is not the
+/// caller's), `{"unknown": true}` a 401 (no membership anywhere).
+fn session_from_context(
+    ctx_json: &serde_json::Value,
+) -> Result<AuthInfo, (StatusCode, Json<serde_json::Value>)> {
     if ctx_json.get("forbidden").and_then(|v| v.as_bool()) == Some(true) {
         return Err(reject_forbidden(
             "The user is not a member of the organization named by X-Organization-Id",
         ));
     }
+    if ctx_json.get("unknown").and_then(|v| v.as_bool()) == Some(true) {
+        return Err(reject_unauthorized("User has no organization membership"));
+    }
+    let user_id: Uuid = serde_json::from_value(ctx_json.get("user_id").cloned().unwrap_or_default())
+        .map_err(|_| reject_unauthorized("Missing user_id in identity context"))?;
     let organization_id: Uuid = serde_json::from_value(
         ctx_json.get("organization_id").cloned().unwrap_or_default(),
     )
@@ -361,88 +317,6 @@ async fn log_api_key_usage(
         .await;
 }
 
-// ── ES256 JWKS fetch with an in-isolate TTL cache ────────────────────────────
-//
-// Decision #104 (option 1): cache the JWKS document in the isolate, keyed by
-// URL, with a 5-minute TTL. No KV binding for now. The cache is a process-global
-// `Mutex` so every request served by this isolate shares it.
-
-const JWKS_TTL_MS: u64 = 5 * 60 * 1000;
-
-struct CachedJwks {
-    fetched_at_ms: u64,
-    document: serde_json::Value,
-}
-
-static JWKS_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, CachedJwks>>> =
-    std::sync::Mutex::new(None);
-
-fn now_millis() -> u64 {
-    #[cfg(target_arch = "wasm32")]
-    {
-        worker::Date::now().as_millis()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
-    }
-}
-
-fn jwks_cache_lock(
-) -> std::sync::MutexGuard<'static, Option<std::collections::HashMap<String, CachedJwks>>> {
-    JWKS_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-async fn fetch_jwks(
-    jwks_url: &str,
-) -> Result<serde_json::Value, (StatusCode, Json<serde_json::Value>)> {
-    let now = now_millis();
-    {
-        let cache = jwks_cache_lock();
-        if let Some(entry) = cache.as_ref().and_then(|m| m.get(jwks_url)) {
-            if now.saturating_sub(entry.fetched_at_ms) < JWKS_TTL_MS {
-                return Ok(entry.document.clone());
-            }
-        }
-    }
-
-    let body = fetch_jwks_http(jwks_url).await?;
-    let document: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|e| reject_unauthorized(&format!("JWKS parse failed: {e}")))?;
-
-    {
-        let mut cache = jwks_cache_lock();
-        let map = cache.get_or_insert_with(std::collections::HashMap::new);
-        map.insert(
-            jwks_url.to_string(),
-            CachedJwks {
-                fetched_at_ms: now_millis(),
-                document: document.clone(),
-            },
-        );
-    }
-
-    Ok(document)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-async fn fetch_jwks_http(
-    jwks_url: &str,
-) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
-    reqwest::get(jwks_url)
-        .await
-        .map_err(|e| reject_unauthorized(&format!("JWKS fetch failed: {e}")))?
-        .text()
-        .await
-        .map_err(|e| reject_unauthorized(&format!("JWKS body read failed: {e}")))
-}
-
 /// Bridge a non-`Send` workers-rs future (the global `worker::Fetch`, which
 /// holds JS objects) into the `Send`-future world axum handlers require — run
 /// it in the worker event loop and ship a `Send`-safe result back over a
@@ -459,24 +333,6 @@ where
         let _ = tx.send(future.await);
     });
     async move { rx.await.map_err(|_| "worker loop task dropped".to_string()) }
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn fetch_jwks_http(
-    jwks_url: &str,
-) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
-    let url = worker::Url::parse(jwks_url)
-        .map_err(|e| reject_unauthorized(&format!("Invalid JWKS URL: {e}")))?;
-    run_in_worker_loop(async move {
-        let mut resp = worker::Fetch::Url(url)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        resp.text().await.map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| reject_unauthorized(&format!("JWKS fetch failed: {e}")))?
-    .map_err(|e| reject_unauthorized(&format!("JWKS fetch failed: {e}")))
 }
 
 fn reject_unauthorized(msg: &str) -> (StatusCode, Json<serde_json::Value>) {
@@ -506,6 +362,7 @@ fn reject_bad_request(msg: &str) -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
+{% set jwt_verify_wasm = true %}{% include "scaffold/middleware/jwt_verify.tera" %}
 /// Metrics middleware — no-op in the worker slice.
 ///
 /// The monolith records Prometheus metrics through the `metrics` crate;

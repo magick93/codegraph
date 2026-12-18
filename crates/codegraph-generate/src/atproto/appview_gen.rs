@@ -189,6 +189,7 @@ mod tests {
             defaults: Default::default(),
             domains,
             rbac: None,
+            identity: None,
         }
     }
 

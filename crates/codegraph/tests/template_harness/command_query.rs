@@ -382,11 +382,16 @@ async fn jwt_auth_resolves_context_in_one_round_trip() {
         .expect("Should generate middleware/mod.rs")
         .content;
 
-    // The JWT path must spend exactly ONE DB round trip: the merged
-    // resolve_jwt_context RPC (org + role in one payload).
+    // The JWT path must spend exactly ONE DB round trip: the session
+    // resolver (identity + org + role in one payload, #169 / #1097).
     assert!(
-        middleware.contains("resolve_jwt_context"),
-        "verify_jwt must use the merged resolve_jwt_context RPC"
+        middleware.contains("platform.resolve_session("),
+        "verify_jwt must use the merged platform.resolve_session RPC"
+    );
+    assert_eq!(
+        middleware.matches("query_one_raw(").count(),
+        2,
+        "one query for the API-key path, one for the JWT path"
     );
     assert!(
         !middleware.contains("resolve_user_org("),

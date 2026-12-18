@@ -32,6 +32,7 @@ pub(super) fn make_domain_config() -> codegraph_config::DomainConfig {
         defaults: Default::default(),
         domains,
         rbac: None,
+        identity: None,
     }
 }
 

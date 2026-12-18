@@ -29,6 +29,47 @@ use std::path::{Path, PathBuf};
 /// call the two-argument resolution.
 pub const ACTIVE_ORG_MIGRATION: &str = "0016_active_org.sql";
 
+/// The identity mapping + session resolver contract (issue #1097):
+/// `platform.app_user`, `platform.user_identity`, `platform.resolve_session`.
+/// Emitted wherever `0016` is.
+pub const IDENTITY_MIGRATION: &str = "0017_identity.sql";
+
+/// The codegraph-owned tenancy directory (issue #1097), emitted only for
+/// `tenancy_provider = "directory"`.
+pub const TENANCY_DIRECTORY_MIGRATION: &str = "0018_tenancy_directory.sql";
+
+/// The identity migrations both scaffolds (monolith and workers) emit beside
+/// `0016`: `0017` always, `0018` for the directory tenancy provider.
+pub fn identity_migrations(
+    tera: &tera::Tera,
+    project: &crate::project_config::ProjectConfig,
+    output_dir: &Path,
+    rbac: Option<&codegraph_config::config::RbacConfig>,
+) -> crate::error::Result<Vec<crate::traits::GeneratedFile>> {
+    let ctx = serde_json::json!({ "roles_hierarchy": crate::authz::hierarchy(rbac) });
+    let mut files = vec![crate::traits::GeneratedFile {
+        path: migrations_root(output_dir).join(IDENTITY_MIGRATION),
+        content: crate::output::render_template_with_project(
+            tera,
+            "db/identity_migration.tera",
+            &ctx,
+            project,
+        )?,
+    }];
+    if project.codegen.tenancy_provider.is_directory() {
+        files.push(crate::traits::GeneratedFile {
+            path: migrations_root(output_dir).join(TENANCY_DIRECTORY_MIGRATION),
+            content: crate::output::render_template_with_project(
+                tera,
+                "db/tenancy_directory_migration.tera",
+                &ctx,
+                project,
+            )?,
+        });
+    }
+    Ok(files)
+}
+
 /// Resolve the repo-level `migrations` root for SQL migrations.
 ///
 /// Migrations are hand-extended at the repository root (`0000`–`0009` bootstrap

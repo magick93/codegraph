@@ -897,6 +897,7 @@ mod charts_capability_audit {
             event_envelope: crate::events::EnvelopeVariant::Native,
             events_transport: crate::events::EventsTransport::Pgmq,
             api_key_authz: crate::profile::ApiKeyAuthz::default(),
+            identity_tenancy: crate::profile::IdentityTenancy::default(),
             event_idempotency: false,
             auth_api_routes: true,
             db_pipelining: true,

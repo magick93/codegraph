@@ -246,6 +246,7 @@ pub fn domain_config() -> DomainConfig {
         functions: Default::default(),
         charts: Default::default(),
         rbac: None,
+        identity: None,
         domains,
     }
 }

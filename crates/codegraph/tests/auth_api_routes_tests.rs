@@ -201,8 +201,8 @@ async fn active_organization_selector_is_wired_end_to_end() {
     for needle in [
         r#"pub const ORGANIZATION_HEADER: &str = "x-organization-id";"#,
         "let requested_org = requested_organization(request.headers())?;",
-        r#""SELECT public.resolve_jwt_context_for_org($1, $2) as ctx""#,
-        "[user_id.into(), requested_org.into()]",
+        r#""SELECT platform.resolve_session($1, $2, $3, $4) as ctx""#,
+        "requested_org.into(),",
         r#"ctx_json.get("forbidden").and_then(|v| v.as_bool()) == Some(true)"#,
         "if org != info.organization_id {",
         "reject_bad_request(\"X-Organization-Id is not a valid UUID\")",
@@ -221,10 +221,15 @@ async fn active_organization_selector_is_wired_end_to_end() {
             .contains("FUNCTION public.resolve_jwt_context_for_org(p_user_id uuid, p_org_id uuid)")
     );
     assert!(migration.contains("FUNCTION public.list_user_memberships()"));
+    // Issue #1097: the middleware reaches #1092's resolution through the
+    // session resolver contract.
+    let identity = read(&output, "migrations/0017_identity.sql");
+    assert!(identity.contains("v_ctx := public.resolve_jwt_context_for_org(p_user_id, p_org_id);"));
+    assert!(identity.contains("RETURN public.list_user_memberships();"));
 
     let routes = read(&output, "src/api/auth_routes.rs");
     assert!(routes.contains(r#".route("/auth/memberships", axum::routing::get(memberships))"#));
-    assert!(routes.contains("SELECT public.list_user_memberships() AS row"));
+    assert!(routes.contains("SELECT platform.list_memberships() AS row"));
     let openapi = read(&output, "src/api/openapi/all.rs");
     assert!(openapi.contains("crate::api::auth_routes::memberships,"));
 
@@ -401,7 +406,7 @@ async fn workers_gateway_serves_the_auth_routes() {
         r#""/api/v1/auth/memberships""#,
         r#""/api/v1/api-keys""#,
         r#""/api/v1/api-keys/{id}""#,
-        "SELECT public.list_user_memberships() AS row",
+        "SELECT platform.list_memberships() AS row",
         r#"const ADMIN_ROLES: &[&str] = &["owner"];"#,
     ] {
         assert!(

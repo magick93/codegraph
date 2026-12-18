@@ -160,6 +160,7 @@ mod tests {
             defaults: Default::default(),
             domains: std::collections::HashMap::new(),
             rbac: None,
+            identity: None,
         };
         let files = GlobalGenerator::generate(
             &emitter,
@@ -245,6 +246,7 @@ mod tests {
             defaults: Default::default(),
             domains: std::collections::HashMap::new(),
             rbac: None,
+            identity: None,
         };
         let files = GlobalGenerator::generate(
             &emitter,
