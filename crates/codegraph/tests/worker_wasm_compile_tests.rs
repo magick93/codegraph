@@ -3920,4 +3920,19 @@ async fn generated_worker_with_statement_functions_checks() {
         "wasm32 domain worker lib (statement functions)",
         &wasm_worker,
     );
+    // Issue #1100: the gateway's platform plane renders the same flagged
+    // `db_client.rs` (the lazy unit's `futures::lock::Mutex`), so the
+    // gateway must compile with the flag on too.
+    let wasm_gateway = cargo_check(&[
+        "check",
+        "--lib",
+        "-p",
+        GATEWAY_CRATE,
+        "--no-default-features",
+        "--features",
+        "cloudflare-worker",
+        "--target",
+        "wasm32-unknown-unknown",
+    ]);
+    assert_check_green("wasm32 gateway lib (statement functions)", &wasm_gateway);
 }
