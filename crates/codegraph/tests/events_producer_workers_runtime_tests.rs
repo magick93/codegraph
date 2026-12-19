@@ -493,7 +493,7 @@ type RepoResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 /// The command maps this exact string to its `NotFound` variant.
 const NOT_FOUND: &str = "not found";
 
-const COLUMNS: &str = "id, pay_run_status, total, created_at, updated_at";
+const COLUMNS: &str = "id, pay_run_status, total, lock_version, created_at, updated_at";
 
 #[derive(Clone, Default)]
 pub struct PayRunRepositoryImpl;
@@ -504,6 +504,7 @@ fn row_to_response(row: &Row) -> RepoResult<PayRunResponse> {
         id: row.try_get("id")?,
         pay_run_status: status.parse::<PayRunStatus>()?,
         total: row.try_get("total")?,
+        lock_version: row.try_get("lock_version")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -558,6 +559,19 @@ where
             return Err(NOT_FOUND.into());
         }
         Ok(())
+    }
+
+    async fn bump_version(&self, tx: &C, id: Uuid) -> RepoResult<Option<i64>> {
+        // The PayRun design is versioned (issue #1091): the command bumps
+        // the lock version before every update, as the generated impl does.
+        let row = tx
+            .query_opt(
+                "UPDATE payroll.pay_run SET lock_version = lock_version + 1 \
+                 WHERE id = $1 AND deleted_at IS NULL RETURNING lock_version - 1",
+                &[&id],
+            )
+            .await?;
+        Ok(row.map(|row| row.get(0)))
     }
 
     async fn delete(&self, tx: &C, id: Uuid) -> RepoResult<()> {
