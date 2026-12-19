@@ -47,6 +47,11 @@ cornucopia-queries = { path = "../../cornucopia-queries", default-features = fal
 # wasm32-unknown-unknown; the wasm leg gets the `js` feature through
 # cornucopia-queries/wasm-async.
 tokio-postgres = { workspace = true }
+# The shared db_client.rs uses `futures` (issue #1100): with
+# `db_statement_functions` its lazy unit holds a `futures::lock::Mutex` and
+# pipelines `BEGIN` with `futures::try_join!` (the worker crates declare it
+# under cornucopia, #1086).
+futures = { workspace = true }
 {% endif %}
 
 # Native builds run an axum::serve listener (axum "tokio" feature); the

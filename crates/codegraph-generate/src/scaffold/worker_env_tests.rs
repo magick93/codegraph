@@ -438,3 +438,42 @@ fn a_write_function_worker_needs_a_cache_disabled_id() {
     );
     assert!(err.contains("generated write function"), "{err}");
 }
+
+/// The gateway's platform plane renders the shared `db_client.rs`, which
+/// uses `futures` under `db_statement_functions` (issue #1100): every crate
+/// the rendered client names must be a dependency of the gateway.
+#[test]
+fn gateway_platform_declares_every_crate_its_db_client_uses() {
+    let config = config("");
+    let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let tera = crate::template_engine::create_tera(&template_dir).unwrap();
+    let mut project = ProjectConfig::default();
+    project.database.persistence_provider = crate::profile::PersistenceProvider::Cornucopia;
+    project.codegen.db_statement_functions = true;
+    let ctx = super::worker::WorkerScaffoldContext {
+        compatibility_date: config.workers.compatibility_date().to_string(),
+        head_sampling_rate: 1.0,
+        gateway_env_sections: String::new(),
+        app_name: "hr".to_string(),
+        gateway_name: "hr-gateway".to_string(),
+        gateway_lib_name: "hr_gateway".to_string(),
+        domains: domains(&config),
+        codegraph_workflow_path: String::new(),
+        type_contracts_path: String::new(),
+        gateway_observability: false,
+        gateway_observability_destinations: Vec::new(),
+        cases_worker: None,
+        webhook_host_binding: None,
+        gateway_platform: true,
+        gateway_auth_routes: true,
+    };
+    // The shared client the gateway renders (worker.rs `gateway_platform_files`).
+    let db_client = include_str!("../../templates/scaffold/db_client.tera");
+    assert!(db_client.contains("futures::lock::Mutex"));
+    let cargo =
+        render_template_with_project(&tera, "scaffold/gateway_cargo_toml.tera", &ctx, &project)
+            .unwrap();
+    let manifest: toml::Value = toml::from_str(&cargo).expect("Cargo.toml parses");
+    let deps = manifest["dependencies"].as_table().unwrap();
+    assert!(deps.contains_key("futures"), "{cargo}");
+}
