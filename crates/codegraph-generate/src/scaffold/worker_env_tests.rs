@@ -449,7 +449,6 @@ fn gateway_platform_declares_every_crate_its_db_client_uses() {
     let tera = crate::template_engine::create_tera(&template_dir).unwrap();
     let mut project = ProjectConfig::default();
     project.database.persistence_provider = crate::profile::PersistenceProvider::Cornucopia;
-    project.codegen.db_statement_functions = true;
     let ctx = super::worker::WorkerScaffoldContext {
         compatibility_date: config.workers.compatibility_date().to_string(),
         head_sampling_rate: 1.0,
@@ -470,10 +469,15 @@ fn gateway_platform_declares_every_crate_its_db_client_uses() {
     // The shared client the gateway renders (worker.rs `gateway_platform_files`).
     let db_client = include_str!("../../templates/scaffold/db_client.tera");
     assert!(db_client.contains("futures::lock::Mutex"));
-    let cargo =
-        render_template_with_project(&tera, "scaffold/gateway_cargo_toml.tera", &ctx, &project)
-            .unwrap();
-    let manifest: toml::Value = toml::from_str(&cargo).expect("Cargo.toml parses");
-    let deps = manifest["dependencies"].as_table().unwrap();
-    assert!(deps.contains_key("futures"), "{cargo}");
+    // Declared exactly when the client uses it: an unused dependency is a
+    // cargo warning, and the generated tree builds warning-free.
+    for on in [false, true] {
+        project.codegen.db_statement_functions = on;
+        let cargo =
+            render_template_with_project(&tera, "scaffold/gateway_cargo_toml.tera", &ctx, &project)
+                .unwrap();
+        let manifest: toml::Value = toml::from_str(&cargo).expect("Cargo.toml parses");
+        let deps = manifest["dependencies"].as_table().unwrap();
+        assert_eq!(deps.contains_key("futures"), on, "{cargo}");
+    }
 }
