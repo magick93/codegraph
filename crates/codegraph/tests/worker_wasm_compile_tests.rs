@@ -1570,6 +1570,7 @@ fn fixture_child_operations() -> Vec<codegraph_core::types::DddServiceOperation>
                 action: "add".to_string(),
             }),
             condition_paths: Vec::new(),
+            steps: Vec::new(),
             ordinal: 0,
         },
         codegraph_core::types::DddServiceOperation {
@@ -1595,6 +1596,7 @@ fn fixture_child_operations() -> Vec<codegraph_core::types::DddServiceOperation>
                 action: "save".to_string(),
             }),
             condition_paths: Vec::new(),
+            steps: Vec::new(),
             ordinal: 1,
         },
         codegraph_core::types::DddServiceOperation {
@@ -1620,6 +1622,7 @@ fn fixture_child_operations() -> Vec<codegraph_core::types::DddServiceOperation>
                 action: "remove".to_string(),
             }),
             condition_paths: Vec::new(),
+            steps: Vec::new(),
             ordinal: 2,
         },
     ]
@@ -1862,6 +1865,7 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     transition: None,
                     child_scope: None,
                     condition_paths: Vec::new(),
+                    steps: Vec::new(),
                     ordinal: 0,
                 },
                 // Issue #671: a `save` op invoking a decision service — the
@@ -1892,6 +1896,7 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     transition: None,
                     child_scope: None,
                     condition_paths: Vec::new(),
+                    steps: Vec::new(),
                     ordinal: 1,
                 },
                 // Issue #1091 Phase 3: a decision op whose DMN input reads a
@@ -1920,6 +1925,7 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     transition: None,
                     child_scope: None,
                     condition_paths: Vec::new(),
+                    steps: Vec::new(),
                     ordinal: 2,
                 },
                 codegraph_core::types::DddServiceOperation {
@@ -1941,6 +1947,7 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     transition: None,
                     child_scope: None,
                     condition_paths: Vec::new(),
+                    steps: Vec::new(),
                     ordinal: 0,
                 },
             ],
@@ -1975,6 +1982,7 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     transition: None,
                     child_scope: None,
                     condition_paths: Vec::new(),
+                    steps: Vec::new(),
                     ordinal: 0,
                 },
                 codegraph_core::types::DddServiceOperation {
@@ -1996,6 +2004,7 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     transition: None,
                     child_scope: None,
                     condition_paths: Vec::new(),
+                    steps: Vec::new(),
                     ordinal: 1,
                 },
             ],

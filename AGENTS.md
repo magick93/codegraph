@@ -1862,6 +1862,37 @@ construction site, two read paths, named refusals:
   compiles native AND wasm32 in a sea_orm-free scratch crate) +
   `--test artifact_kit_tests` (the bump) + the standing canaries.
 
+### Composite service operations (issue #1104, pherolang#525) — mirrored, refused
+
+`onboard => [PersonService.enrol, WorkerService.register,
+EmploymentService.start { manager = enrol }] capability Onboard throws
+Conflict;` runs several service operations in one unit of work. Each step
+is a public BODY operation of an injected service with one DTO input
+(upstream E0433–E0440); bindings arrive resolved, implicit ones included.
+
+- **Graph**: `DddServiceOperation.steps: Vec<DddStepRef { service,
+  service_ref, operation, bindings: Vec<DddStepBinding { member,
+  from_step }> }>` inside `:DddService.operations_json`
+  (`GRAPH_FORMAT_VERSION` 36). `is_composite()` on both the IR and the
+  mirror.
+- **Not lowered yet**: every composite is a named Error before any tree is
+  written (`ValidationPass::check_service_op_composites`, check
+  `service_op_composite`, `service_ops::composite_refusals`), and doctor
+  `--ddd-files` prints the same text as `FAIL ddd composites — …`
+  (`composite_refusal_message`). The route plane and
+  `dead_surface_warnings` skip composites, so a composite never routes as
+  a seam or warns as entity-unbound.
+- **Why not yet**: a step's body is `let x = self.create(draft); return
+  x;` over a declared repository op `X create(Draft draft)`. The body
+  lowering (`body_lower.rs`) accepts only `self.findById`/`self.save` on an
+  item-addressed record, so collection-level create bodies come first, then
+  the composite route (one collection-level `POST …/actions/{op}`, a
+  non-committing `_exec_in` per step, one commit). Plan:
+  `docs/proposals/008-composite-service-operations.md`.
+- Gates: `cargo test -p codegraph --test composite_service_op_tests` (the
+  steps + bindings mirror, the refusal text, the run writes no tree, the
+  doctor FAIL).
+
 ### Declared error vocabulary + `throws` (DD7, issue #665)
 
 The DD7 error vocabulary is now a generated plane end to end — ingest,
@@ -8420,8 +8451,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `35` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v35.md`.
+  `36` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v36.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8435,7 +8466,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 36` while the constant is 35), NOT derived from
+  (`formatVersion 37` while the constant is 36), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -8498,7 +8529,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   33→34 `:Property` gains `open_end` and `:CompositeRange` drops it
   (range-wrapper open ends, issue #1055),
   34→35 `:DddDesign` gains `lifecycle_json` and `:Capability` gains
-  `scope` (the `.ddd` persistence lifecycle, issue #1049) —
+  `scope` (the `.ddd` persistence lifecycle, issue #1049),
+  35→36 `DddServiceOperation.steps` (composite service operations,
+  issue #1104, pherolang#525) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -11328,7 +11361,8 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.13.2` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.3` (#1070: unblocked once restingstate 3f57d52 moved to oxc 0.162, whose `oxc_allocator` no longer depends on bumpalo; 0.6.3 leaves `grafeo-storage`'s on-disk format untouched — only clippy-style rewrites in `file/manager.rs` and `wal/reader.rs` — so `GRAFEO_STORAGE_GENERATION` stays 3). 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ 292acea (yestechgroup/pherolang main, pherolang#521; was ac3fb4a; still v0.5.0, no FORMAT_VERSION moved) — restingstate moves to 3f57d52 (oxc 0.162, the `xstate-core` → `restingstate-core` crate rename) and phero-driver pins `polyglot-sql =0.14.6`, which codegraph follows; 0.14.6 still types `date - date` as a date, so the #978 check-text rewrite stays, and its parser recurses deeper (the `repository_sql` teeth KAT now runs polyglot on the checker's 32 MiB stack). Closes #1070.
+  - `phero-*` @ 0ecb0f8 (yestechgroup/pherolang main, pherolang#526 + #523; was 292acea; still v0.5.0) — composite service operations (pherolang#525): `ServiceOperation.steps` (`StepRef { service, serviceRef, operation, bindings: [StepBinding { member, fromStep }] }`), an ordered list of injected body operations run as one unit of work; `DDD_MODEL_FORMAT_VERSION` 5 → 6 (the DDD goldens re-blessed, the upstream `composites.{mox,ddd,evt,ddd.json}` fixture copied verbatim to `tests/fixtures/composites/`). Codegraph mirrors the steps (`DddServiceOperation.steps`, `GRAPH_FORMAT_VERSION` 35 → 36) and refuses each composite by name until it lowers (see "Composite service operations"). Data-backed delegations (pherolang#523: `tenant`, `member of`, `delegation … via <GrantRecord>`) ingest but grant nothing, with a named warning (`ifml_actor_import::data_backed_delegation_warnings`). The `.ddd` front door now skips a design's `.ddd`/`.dmn`/`.evt`/`.cmmn` imports when collecting `.mox` domains (`phero_imports::collect_ddd_domains`, the upstream `ddd_domain_imports` rule); before, an imported `.evt` contract was compiled as a `.mox` domain and failed. No dependency moved.
+  - Previous pin: `phero-*` @ 292acea (yestechgroup/pherolang main, pherolang#521; was ac3fb4a; still v0.5.0, no FORMAT_VERSION moved) — restingstate moves to 3f57d52 (oxc 0.162, the `xstate-core` → `restingstate-core` crate rename) and phero-driver pins `polyglot-sql =0.14.6`, which codegraph follows; 0.14.6 still types `date - date` as a date, so the #978 check-text rewrite stays, and its parser recurses deeper (the `repository_sql` teeth KAT now runs polyglot on the checker's 32 MiB stack). Closes #1070.
   - Previous pin: `phero-*` @ ac3fb4a (yestechgroup/pherolang main, pherolang#520; was 62545ce; still v0.5.0, no FORMAT_VERSION moved) — the CMMN `when` lowering accepts `?.`, `?:` and domain enum literals (pherolang#504), and `examples/support`'s `NewTicket` carries `refundCents` (pherolang#482), so the case-runtime fixture's `support.ddd` is verbatim again and `raise(NewTicket)` generates (#913 closed). `polyglot-sql` stays `=0.14.4`: phero-driver pins it exactly, so it moves only in lockstep with a pherolang bump. The cases worker `PHERO_REV`, the generated case-app Cargo templates and the workspace + workers_gate locks move with it.
   - Previous pin: `phero-*` @ 62545ce (yestechgroup/pherolang main, the pherolang#519 squash-merge adding the `example` constraint keyword, on top of pherolang#517; was 74369cc) — `FeatureConstraints.examples` (the `.mox` `example` values) flows into `PropertyNode.examples` (grafeo `:Property.examples`, `GRAPH_FORMAT_VERSION` 32 → 33) and drives the hurl contract fixtures (#1043). pherolang#517 moves `DDD_MODEL_FORMAT_VERSION` 4 → 5 for the entity-design persistence `lifecycle { … }` block: codegraph does not lower it yet, so each one is a named hard error on the run path and in `doctor --ddd-files` (`ingest::ddd_invokes::unlowered_lifecycles`, retired by #1049 — see "The `.ddd` persistence lifecycle"), and `tests/fixtures/ddd/*.ddd.json` were re-blessed for format 5. The generated case-app Cargo templates, the cases worker `PHERO_REV` and the workspace + workers_gate locks move with it.
   - Previous pin: `phero-*` @ 74369cc (yestechgroup/pherolang main, pherolang#515 closing pherolang#514; was 658997f; also carries #512/#513) — IFML commands gain a typed `output:` kind (`phero_ir::ifml::CommandOutput { Table, Details, Json, None, Custom }`; an unknown kind is checker error E0112, which the IFML front door treats as a hard error) and `ManifestCommand.output`; `IFML_MANIFEST_FORMAT_VERSION` 2 → 3. Upstream's `IfmlManifest::from_json` accepts only v3, so codegraph reads the stored blob through ONE reader, `codegraph_generate::ifml::manifest::read_manifest`, which accepts v2 (every `output = None`) and v3 and turns anything else into a named error (it replaced a silent `.ok()?` in the IFML action e2e plane). `GRAPH_FORMAT_VERSION` 27 → 28 so warm caches re-ingest the manifest. #512 adds per-call `mappings`, `refuse when` and `effective <field>` to an `invokes` entry (`DecisionRef`); codegraph does not mirror them yet (#987), so `ingest::ddd_invokes::unlowered_invokes_clauses` refuses each by name on the run path (`Error::DddModel`) and in `codegraph doctor --ddd-files` (`FAIL ddd invokes — …`). Gates: `pherolang_fixture_sweep`, `ifml_command_manifest_tests` (upstream `examples/support/cli.ifml` through compile → ingest → `get_ifml_manifest`, mock + Grafeo), the in-crate `ifml::manifest` + `ingest::ddd_invokes` KATs, `artifact_kit_tests`. Epic #578, issue #991.

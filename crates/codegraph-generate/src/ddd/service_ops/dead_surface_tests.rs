@@ -39,6 +39,7 @@ fn service_op(name: &str, is_protected: bool) -> DddServiceOperation {
         transition: None,
         child_scope: None,
         condition_paths: Vec::new(),
+        steps: Vec::new(),
         ordinal: 0,
     }
 }

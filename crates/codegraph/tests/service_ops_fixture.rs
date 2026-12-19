@@ -515,6 +515,7 @@ pub fn authored_boundary_graph() -> codegraph_core::types::DddModelGraph {
             action: action.to_string(),
         }),
         condition_paths: Vec::new(),
+        steps: Vec::new(),
         ordinal,
     };
 

@@ -1,0 +1,69 @@
+// Composite service operations (pherolang#525): several aggregates, one
+// unit of work. Steps span two modules of one application.
+import "composites.mox";
+import "composites.evt";
+
+application Hiring {
+    base nz.example.hiring
+    module people {
+        service PersonService {
+            inject PersonRepository;
+            Person enrol(PersonDraft draft) => PersonRepository {
+                let person = self.create(draft);
+                return person;
+            }
+        }
+        entity Person repository PersonRepository {
+            findById;
+            save;
+            Person create(PersonDraft draft);
+        }
+        dto PersonDraft {
+            String name;
+        }
+    }
+    module staff {
+        service WorkerService {
+            inject WorkerRepository;
+            Worker register(WorkerDraft draft) throws Conflict => WorkerRepository {
+                let worker = self.create(draft);
+                return worker;
+            }
+        }
+        service EmploymentService {
+            inject EmploymentRepository;
+            Employment start(EmploymentDraft draft) => EmploymentRepository {
+                let employment = self.create(draft);
+                return employment;
+            }
+        }
+        service OnboardingService {
+            inject PersonService;
+            inject WorkerService;
+            inject EmploymentService;
+            hire => [PersonService.enrol, WorkerService.register] capability Onboard emits WorkerOnboarded { workerId = register.id; personId = enrol.id; } throws Conflict;
+            onboard => [PersonService.enrol, WorkerService.register, EmploymentService.start { manager = enrol }] capability Onboard throws Conflict;
+        }
+        entity Worker repository WorkerRepository {
+            findById;
+            save;
+            Worker create(WorkerDraft draft);
+        }
+        entity Employment repository EmploymentRepository {
+            findById;
+            save;
+            Employment create(EmploymentDraft draft);
+        }
+        dto WorkerDraft from Worker {
+            person = person.id;
+            role;
+        }
+
+        dto EmploymentDraft from Employment {
+            worker = worker.id;
+            manager = manager.id;
+            mentor = mentor.id;
+            startDate;
+        }
+    }
+}

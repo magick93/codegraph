@@ -1,6 +1,12 @@
 # Proposal: composite service operations (several aggregates, one transaction)
 
-Status: **proposed** — consumer issue: #1104 (needed by crewbase#228)
+Status: **implemented upstream** (pherolang#525, commit 0ecb0f8) — consumer issue: #1104
+(needed by crewbase#228)
+Shipped as: `ServiceOperation.steps: Vec<StepRef { service, service_ref, operation,
+bindings: Vec<StepBinding { member, from_step }> }>`, `DDD_MODEL_FORMAT_VERSION` 6.
+One change from this draft: a step must be a statement-BODY operation with one DTO
+input (`Worker register(WorkerDraft draft) => WorkerRepository { … }`), not any public
+op. codegraph mirrors the steps and refuses each composite by name until it lowers.
 
 Target: pherolang (phero-driver ddd designs; phero-ir `ServiceOperation`)
 

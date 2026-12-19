@@ -26,6 +26,7 @@ fn create_op(
         child_scope: None,
         invokes: Vec::new(),
         decision_refs: Vec::new(),
+        steps: Vec::new(),
         ordinal: 0,
     }
 }

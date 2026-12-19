@@ -930,6 +930,34 @@ pub fn check_cases_lock(lock_dir: &Path) -> usize {
     0
 }
 
+/// The run path's composite refusals (issue #1104) over a compiled design,
+/// in declaration order.
+fn composite_refusals_of(model: &phero_ir::ddd::DddModel) -> Vec<String> {
+    model
+        .modules
+        .iter()
+        .flat_map(|module| &module.services)
+        .flat_map(|service| {
+            service
+                .operations
+                .iter()
+                .filter(|op| op.is_composite())
+                .map(move |op| {
+                    let steps: Vec<String> = op
+                        .steps
+                        .iter()
+                        .map(|step| format!("{}.{}", step.service, step.operation))
+                        .collect();
+                    codegraph_generate::ddd::service_ops::composite_refusal_message(
+                        &service.name,
+                        &op.name,
+                        &steps,
+                    )
+                })
+        })
+        .collect()
+}
+
 fn check_ddd_files(
     ddd_files: &[PathBuf],
     domain_config: Option<&codegraph_config::DomainConfig>,
@@ -964,6 +992,17 @@ fn check_ddd_files(
                         hard += 1;
                         for refusal in &unlowered {
                             println!("FAIL ddd unsupported — {}: {refusal}", path.display());
+                        }
+                        continue;
+                    }
+                    // Composite service operations (issue #1104): the run
+                    // path refuses them by name, so doctor does too (the
+                    // same message).
+                    let composites = composite_refusals_of(model);
+                    if !composites.is_empty() {
+                        hard += 1;
+                        for refusal in &composites {
+                            println!("FAIL ddd composites — {}: {refusal}", path.display());
                         }
                         continue;
                     }

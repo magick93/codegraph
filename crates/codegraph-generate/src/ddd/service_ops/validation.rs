@@ -677,6 +677,11 @@ pub async fn dead_surface_warnings(
                     // the bound case).
                     continue;
                 }
+                if op.is_composite() {
+                    // `composite_refusals` names it (issue #1104); it is not
+                    // an entity-binding question either.
+                    continue;
+                }
                 if bind_entity(model, op, db, &type_suffix).await.is_none() {
                     warnings.push(format!(
                         "service op `{}::{}` binds no entity (no capability \
@@ -882,4 +887,43 @@ pub async fn session_kind_never_both_warnings(
         }
     }
     Ok(warnings)
+}
+
+/// The composite service operations (issue #1104, pherolang#525) the
+/// generator cannot lower yet, one named refusal each.
+///
+/// A composite runs several service operations in one unit of work. Until
+/// codegraph lowers it, generating the rest of the model would leave the
+/// operation with no API surface while the run reports success, so the
+/// pre-generation pass refuses it by name. The text is shared with
+/// `codegraph doctor --ddd-files` ([`composite_refusal_message`]).
+pub async fn composite_refusals(db: &dyn GraphQuerier) -> Result<Vec<String>, GraphError> {
+    let models = db.get_ddd_models().await?;
+    let mut refusals = Vec::new();
+    for model in &models {
+        for service in &model.services {
+            for op in &service.operations {
+                if op.is_composite() {
+                    let steps: Vec<String> = op
+                        .steps
+                        .iter()
+                        .map(|step| format!("{}.{}", step.service, step.operation))
+                        .collect();
+                    refusals.push(composite_refusal_message(&service.name, &op.name, &steps));
+                }
+            }
+        }
+    }
+    Ok(refusals)
+}
+
+/// The one spelling of a composite refusal: the run path's validation
+/// finding and the doctor FAIL line both print it.
+pub fn composite_refusal_message(service: &str, op: &str, steps: &[String]) -> String {
+    format!(
+        "composite service op `{service}::{op}` runs [{}] in one unit of work; \
+         codegraph does not lower composite operations yet (issue #1104), so it \
+         would emit no API surface — remove it or wait for composite support",
+        steps.join(", ")
+    )
 }

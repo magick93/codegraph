@@ -1933,6 +1933,7 @@ fn ddd_fixture() -> DddModelGraph {
                         delegation_operation: None,
                         capabilities: vec!["BorrowBooks".to_string()],
                         condition_paths: Vec::new(),
+                        steps: Vec::new(),
                         ordinal: 0,
                         is_protected: false,
                         condition: None,
@@ -1954,6 +1955,7 @@ fn ddd_fixture() -> DddModelGraph {
                         delegation_operation: Some("save".to_string()),
                         capabilities: vec![],
                         condition_paths: Vec::new(),
+                        steps: Vec::new(),
                         ordinal: 1,
                         is_protected: false,
                         condition: Some(r#"status == "OnLoan""#.to_string()),
@@ -1985,6 +1987,7 @@ fn ddd_fixture() -> DddModelGraph {
                     delegation_operation: Some("save".to_string()),
                     capabilities: vec![],
                     condition_paths: Vec::new(),
+                    steps: Vec::new(),
                     ordinal: 0,
 
                     is_protected: false,

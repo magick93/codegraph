@@ -195,7 +195,27 @@ impl ValidationPass {
         issues.extend(Self::check_case_deployment(db, &options).await);
         issues.extend(Self::check_event_transports(db, &options).await);
         issues.extend(Self::check_entity_lifecycle(db, config).await);
+        issues.extend(Self::check_service_op_composites(db).await);
         issues
+    }
+
+    /// Composite service operations (issue #1104, pherolang#525) are not
+    /// lowered yet: each one is a named Error before any tree is written,
+    /// never an operation that silently emits no API surface.
+    async fn check_service_op_composites(db: &dyn GraphQuerier) -> Vec<ValidationIssue> {
+        let Ok(refusals) = codegraph_generate::ddd::service_ops::composite_refusals(db).await
+        else {
+            return Vec::new();
+        };
+        refusals
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(service op composite)".into(),
+                check: "service_op_composite",
+                message,
+            })
+            .collect()
     }
 
     /// `entity_lifecycle` (Error, issue #1049 slice C): a `.ddd` lifecycle's

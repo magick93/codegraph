@@ -205,7 +205,13 @@
 /// `:DddDesign` gains `lifecycle_json` and `:Capability` gains `scope`. A
 /// pre-v35 cached graph would serve no lifecycle, so a soft-deleting design
 /// would silently hard-delete — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 35;
+///
+/// Bumped to 36 for composite service operations (issue #1104,
+/// pherolang#525): `DddServiceOperation.steps` rides inside
+/// `:DddService.operations_json`. A pre-v36 cached graph would serve a
+/// composite as an operation with no implementation — cold re-ingest
+/// instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 36;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

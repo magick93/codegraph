@@ -69,7 +69,7 @@ pub use ddd::{
     DddDocumentField, DddDtoMember, DddDtoShapeNode, DddErrorDecl, DddInvariant, DddLifecycle,
     DddMarkerKind, DddModelGraph, DddModuleNode, DddPagination, DddParam, DddRepositoryNode,
     DddRepositoryOperation, DddSearchField, DddSearchNode, DddServiceNode, DddServiceOperation,
-    DddTransitionRef,
+    DddStepBinding, DddStepRef, DddTransitionRef,
 };
 pub use deploy::{
     DeployApplicationNode, DeployBindingNode, DeployComponentNode, DeployConnectionNode,

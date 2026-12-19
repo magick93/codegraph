@@ -241,6 +241,8 @@ const COMMITTED_ARTIFACTS: &[(&str, ArtifactKind)] = &[
     (LIBRARY_DDD, ArtifactKind::DddModel),
     // The upstream CM1 owned-case conformance golden (epic #872 B1).
     ("ddd/owned-cases.ddd.json", ArtifactKind::DddModel),
+    // The upstream composite service-op conformance golden (issue #1104).
+    ("composites/composites.ddd.json", ArtifactKind::DddModel),
     (ORDERS_EVT, ArtifactKind::EventModel),
     (SOD_ACTOR, ArtifactKind::ActorModel),
 ];
@@ -705,7 +707,7 @@ fn a_newer_format_version_names_the_upgrade() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
         errors[0].contains(
-            "unsupported DDD design artifact formatVersion 99: this tool reads formatVersion 5 \
+            "unsupported DDD design artifact formatVersion 99: this tool reads formatVersion 6 \
              — regenerate the artifact with a matching pherolang version"
         ),
         "the version gate is upstream's wording (naming the fix): {errors:?}"

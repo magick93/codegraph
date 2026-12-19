@@ -1341,6 +1341,7 @@ mod tests {
             transition: None,
             child_scope: None,
             condition_paths: Vec::new(),
+            steps: Vec::new(),
             ordinal: 0,
         }
     }

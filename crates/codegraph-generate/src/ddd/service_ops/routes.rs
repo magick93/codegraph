@@ -554,7 +554,10 @@ pub async fn routes_for_entity(
     for model in &models {
         for service in &model.services {
             for op in &service.operations {
-                if op.is_protected {
+                // A composite (issue #1104) has no implementation of its own;
+                // it is refused by name pre-generation (`composite_refusals`)
+                // until it lowers, and never routes as a seam.
+                if op.is_protected || op.is_composite() {
                     continue;
                 }
                 let Some(bound) = bind_entity(model, op, db, &type_suffix).await else {

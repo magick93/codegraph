@@ -1,0 +1,20 @@
+package nz.example.hiring
+
+class Person {
+    id String id
+    String name
+}
+
+class Worker {
+    id String id
+    refers Person[1] person
+    String role
+}
+
+class Employment {
+    id String id
+    refers Worker[1] worker
+    refers Person[1] manager
+    refers Person[0..1] mentor
+    String startDate
+}

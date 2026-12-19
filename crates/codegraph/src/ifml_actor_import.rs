@@ -372,6 +372,60 @@ fn import_actor_source(
 ///
 /// Public so tests (and future policy consumers) can exercise the grant
 /// mapping — including `expr_json` canonicalization — without a database.
+/// The warning for a data-backed delegation (pherolang#523, issue #1104):
+/// `delegation X ... via <GrantRecord> ...` holds only while a modeled grant
+/// record says so. codegraph does not evaluate grant records, and no
+/// generated gate reads delegations, so the delegation grants nothing. That
+/// fails closed; the warning keeps it from being silent.
+pub fn data_backed_delegation_message(delegation: &str, grant_record: &str) -> String {
+    format!(
+        "actor policy: delegation `{delegation}` is data-backed (via `{grant_record}`); \
+         codegraph does not enforce data-backed delegations yet, so it grants nothing \
+         (issue #1104)"
+    )
+}
+
+/// Every data-backed delegation of `model`, as its warning message, in
+/// declaration order (issue #1104).
+pub fn data_backed_delegation_warnings(model: &ActorModel) -> Vec<String> {
+    model
+        .blocks
+        .iter()
+        .flat_map(|block| &block.delegations)
+        .filter_map(|delegation| {
+            let via = delegation.via.as_ref()?;
+            Some(data_backed_delegation_message(
+                &delegation.name,
+                &grant_record_name(&via.class),
+            ))
+        })
+        .collect()
+}
+
+fn grant_record_name(class: &phero_ir::TypeRef) -> String {
+    match class {
+        phero_ir::TypeRef::Class { name, .. } => name.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Prints [`data_backed_delegation_message`] once per delegation per process
+/// (a policy is converted once per source that reaches it).
+fn warn_data_backed_delegation(name: &str, grant_record_class: &phero_ir::TypeRef) {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let message = data_backed_delegation_message(name, &grant_record_name(grant_record_class));
+    let first = WARNED
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .map(|mut warned| warned.insert(message.clone()))
+        .unwrap_or(true);
+    if first {
+        eprintln!("warning: {message}");
+    }
+}
+
 pub fn actor_policy_from_model(model: &ActorModel) -> ActorPolicyModel {
     actor_policy_from_source(model, None)
 }
@@ -445,6 +499,9 @@ pub fn actor_policy_from_source(model: &ActorModel, source: Option<&str>) -> Act
         }
         purposes.extend(block.purposes.iter().cloned());
         for delegation in &block.delegations {
+            if let Some(via) = &delegation.via {
+                warn_data_backed_delegation(&delegation.name, &via.class);
+            }
             delegations.push(DelegationRecord {
                 name: delegation.name.clone(),
                 from_actor: delegation.from.clone(),
