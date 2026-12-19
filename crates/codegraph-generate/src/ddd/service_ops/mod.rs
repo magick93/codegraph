@@ -77,6 +77,7 @@
 //! lowering (abstract bodies, service-to-service/search/finder delegation)
 //! answer 501 naming the gap.
 
+mod create_shape;
 mod execution;
 mod injected_guard;
 pub(crate) mod policy;

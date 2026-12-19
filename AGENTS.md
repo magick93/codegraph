@@ -1694,6 +1694,12 @@ never reached the graph. #667 makes the boundary a plane:
   Output-only boundaries (any derived member) and unknown boundaries are named
   refusals riding `ValidationPass::check_service_op_bodies`. Both OpenAPI
   documents register every boundary as a component schema.
+- **Reference-id members (issue #1104)**: a `select` member `person =
+  person.id` over the source class's scalar `refers Person person` selects the
+  stored FK: the boundary types it `uuid::Uuid` and the mapping fills the
+  `person_id` request field (`dto_boundaries::reference_id_field`, the
+  `resolve_field` convention). A required one counts as a required entity
+  reference (no hurl create leg).
 - **Collection-level create body (issue #767)**: a **create-shaped** op — no
   statement body, no machine transition, no record-scoped load, a lone modeled
   INPUT boundary parameter, a return slot resolving to the bound entity's
@@ -1882,16 +1888,22 @@ is a public BODY operation of an injected service with one DTO input
   (`composite_refusal_message`). The route plane and
   `dead_surface_warnings` skip composites, so a composite never routes as
   a seam or warns as entity-unbound.
-- **Why not yet**: a step's body is `let x = self.create(draft); return
-  x;` over a declared repository op `X create(Draft draft)`. The body
-  lowering (`body_lower.rs`) accepts only `self.findById`/`self.save` on an
-  item-addressed record, so collection-level create bodies come first, then
-  the composite route (one collection-level `POST …/actions/{op}`, a
-  non-committing `_exec_in` per step, one commit). Plan:
-  `docs/proposals/008-composite-service-operations.md`.
+- **The steps lower on their own (Phase B)**: a body that is exactly
+  `let x = self.create(<input>); return x;`, over the receiver's declared
+  `X create(XDraft input)` repository op (`ddd::design::is_declared_create`,
+  which also keeps that op out of the equality-finder plane), is the #767
+  create-shaped op written out: `create_shape::is_create_body` routes it to
+  `create_execution` (collection-level `POST …/{entity}/actions/{op}`, 201).
+  Any other body calling `self.create` is a named body refusal naming the
+  supported shape.
+- **Still not lowered**: the composite route itself (one collection-level
+  `POST …/actions/{op}`, a non-committing `_exec_in` per step, one commit).
+  Plan: `docs/proposals/008-composite-service-operations.md`.
 - Gates: `cargo test -p codegraph --test composite_service_op_tests` (the
   steps + bindings mirror, the refusal text, the run writes no tree, the
-  doctor FAIL).
+  doctor FAIL, and the steps lowering over the fixture with its composites
+  stripped) + `service_ops_compile_gate -- --ignored
+  generated_app_with_create_step_bodies_compiles`.
 
 ### Declared error vocabulary + `throws` (DD7, issue #665)
 

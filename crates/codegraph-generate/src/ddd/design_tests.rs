@@ -723,3 +723,41 @@ fn stereotype_mismatch_detector() {
     // no design → silent
     surface.warn_stereotype_mismatch("Unknown", false);
 }
+
+/// Issue #1104: `X create(XDraft draft);` is the create builtin's typed twin
+/// — recognised by shape, so it never lowers as an equality finder.
+#[test]
+fn a_declared_create_is_recognised_by_its_shape() {
+    let draft = |type_json: serde_json::Value| DddParam {
+        name: "draft".to_string(),
+        type_json,
+        multiplicity: None,
+    };
+    let op = |name: &str, param: serde_json::Value, ret: &str| DddRepositoryOperation {
+        name: name.to_string(),
+        builtin: None,
+        return_type: Some(class_json(ret)),
+        return_multiplicity: None,
+        params: vec![draft(param)],
+        ordinal: 0,
+        is_protected: false,
+        query_json: None,
+        sql_json: None,
+        capabilities: Vec::new(),
+    };
+    let dto = serde_json::json!({"dto": "PersonDraft"});
+    assert!(is_declared_create(
+        &op("create", dto.clone(), "Person"),
+        "nz.example.library::Person"
+    ));
+    // Another name, a domain-typed parameter, or another class: not a create.
+    assert!(!is_declared_create(
+        &op("enrol", dto.clone(), "Person"),
+        "Person"
+    ));
+    assert!(!is_declared_create(
+        &op("create", string_json(), "Person"),
+        "Person"
+    ));
+    assert!(!is_declared_create(&op("create", dto, "Worker"), "Person"));
+}

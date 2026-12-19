@@ -165,7 +165,22 @@ pub async fn plan_boundary_request(
                 boundary.name, member.name
             ));
         }
-        let name = codegraph_naming::to_snake_case(&member.name);
+        // `source` is the boundary struct's field, `name` the request's.
+        let source = codegraph_naming::to_snake_case(&member.name);
+        let mut name = source.clone();
+        // Issue #1104: `person = person.id` fills the `person_id` FK field.
+        if !fields.contains_key(&name)
+            && let Some(reference) = crate::ddd::dto_boundaries::reference_id_field(
+                boundary,
+                member,
+                target.db,
+                target.config,
+            )
+            .await
+            && fields.contains_key(&reference)
+        {
+            name = reference;
+        }
         let Some(field) = fields.get(&name) else {
             let accepted: Vec<&str> = fields.keys().map(String::as_str).collect();
             return Err(format!(
@@ -194,13 +209,15 @@ pub async fn plan_boundary_request(
         match kind {
             RequestDtoKind::Create => {
                 if member_type == field.rust_type {
-                    lines.push(format!("        {name}: {BOUNDARY_BINDING}.{name},"));
+                    lines.push(format!("        {name}: {BOUNDARY_BINDING}.{source},"));
                 } else if !member_optional && field.rust_type == format!("Option<{member_type}>") {
                     // An optional COLUMN of a many-valued member: the DTO keeps
                     // `Option<Vec<T>>` while the boundary's `[0..*]` is a plain
                     // `Vec<T>` — an absent list and an empty one are the same
                     // wire meaning, so the mapping wraps it.
-                    lines.push(format!("        {name}: Some({BOUNDARY_BINDING}.{name}),"));
+                    lines.push(format!(
+                        "        {name}: Some({BOUNDARY_BINDING}.{source}),"
+                    ));
                 } else {
                     return Err(type_mismatch(
                         boundary,
@@ -240,17 +257,20 @@ pub async fn plan_boundary_request(
                 // A clearable field (issue #1056) is `Option<Option<T>>`: an
                 // absent optional member keeps the stored value.
                 let line = match (field.clearable, member_optional) {
-                    (true, true) => format!("        {name}: {BOUNDARY_BINDING}.{name}.map(Some),"),
-                    (true, false) => {
-                        format!("        {name}: Some(Some({BOUNDARY_BINDING}.{name})),")
+                    (true, true) => {
+                        format!("        {name}: {BOUNDARY_BINDING}.{source}.map(Some),")
                     }
-                    (false, true) => format!("        {name}: {BOUNDARY_BINDING}.{name},"),
-                    (false, false) => format!("        {name}: Some({BOUNDARY_BINDING}.{name}),"),
+                    (true, false) => {
+                        format!("        {name}: Some(Some({BOUNDARY_BINDING}.{source})),")
+                    }
+                    (false, true) => format!("        {name}: {BOUNDARY_BINDING}.{source},"),
+                    (false, false) => format!("        {name}: Some({BOUNDARY_BINDING}.{source}),"),
                 };
                 lines.push(line);
             }
         }
-        if is_required_class_ref(member) {
+        // A reference-id member is a stored FK like a class-typed one.
+        if is_required_class_ref(member) || (name != source && !member_optional) {
             required_class_refs.push(name.clone());
         }
         covered.push(name);

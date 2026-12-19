@@ -841,6 +841,16 @@ pub(crate) async fn resolve_member_type(
         codelist_import: None,
         boundary_import: None,
     };
+    // Issue #1104: `person = person.id` selects a referenced aggregate's
+    // identity — the stored FK, a `uuid::Uuid` whatever the `id` feature's
+    // declared type.
+    if let Some(shape) = shape_by_name.get(boundary)
+        && reference_id_field(shape, member, db, config)
+            .await
+            .is_some()
+    {
+        return Ok(base("uuid::Uuid".to_string()));
+    }
     match signature_type(&member.type_json) {
         DddSignatureType::Domain(type_ref) => {
             match &type_ref {
@@ -931,6 +941,40 @@ pub(crate) async fn resolve_member_type(
 
 /// Resolve a class reference to its ingested schema (exact, then the
 /// configured `+type_suffix`). The leaf name is what phero-ir carries.
+/// The request-DTO field a `select` member fills when it selects a
+/// referenced aggregate's identity (issue #1104): `person = person.id` over
+/// the source class's scalar `refers Person person` is the stored FK, the
+/// `person_id` field ([`codegraph_core::types::resolve_field`]). `None` for
+/// every other member.
+pub(crate) async fn reference_id_field(
+    shape: &DddDtoShapeNode,
+    member: &codegraph_core::types::DddDtoMember,
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+) -> Option<String> {
+    let [feature, id] = member.path.as_slice() else {
+        return None;
+    };
+    if member.kind != "select" || id != "id" {
+        return None;
+    }
+    let class = crate::ddd::signature::signature_type_opt(shape.source_json.as_ref())?
+        .class_name()?
+        .to_string();
+    let schema = resolve_class_schema(db, config, &class).await?;
+    let properties = db.get_properties(&schema.title).await.ok()?;
+    let property = properties.iter().find(|p| {
+        p.name == *feature
+            || codegraph_naming::to_snake_case(&p.name) == codegraph_naming::to_snake_case(feature)
+    })?;
+    let is_reference = matches!(
+        property.effective_kind(),
+        Some(codegraph_type_contracts::RefClassificationKind::EntityReference)
+    );
+    (is_reference && !property.is_array)
+        .then(|| codegraph_core::types::resolve_field(property).rust_field_name)
+}
+
 async fn resolve_class_schema(
     db: &dyn GraphQuerier,
     config: &DomainConfig,

@@ -41,6 +41,36 @@ use crate::error::Result;
 /// so each design/finder/search warns at most once.
 static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
+/// A declared repository operation of the create shape (issue #1104):
+/// `X create(XDraft draft);` — named `create`, not a builtin, one parameter
+/// that is a modeled DTO boundary, returning the repository's design class
+/// (single-valued). A service body calls it as `self.create(draft)`; the
+/// create plane (issue #767) is its lowering.
+pub(crate) fn is_declared_create(
+    op: &codegraph_core::types::DddRepositoryOperation,
+    design_class: &str,
+) -> bool {
+    if op.builtin.is_some()
+        || op.name != "create"
+        || op.params.len() != 1
+        || op.params[0].multiplicity.is_some()
+        || op.return_multiplicity.is_some()
+        || op.query_json.is_some()
+        || op.sql_json.is_some()
+    {
+        return false;
+    }
+    if crate::ddd::signature::signature_type(&op.params[0].type_json)
+        .dto_name()
+        .is_none()
+    {
+        return false;
+    }
+    crate::ddd::signature::signature_type_opt(op.return_type.as_ref())
+        .and_then(|slot| slot.class_name().map(str::to_string))
+        .is_some_and(|name| leaf_name(&name) == leaf_name(design_class))
+}
+
 pub(crate) fn warn_once(key: &str, message: &str) {
     let set = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
     if let Ok(mut set) = set.lock()
@@ -457,6 +487,13 @@ impl DddDesignSurface {
             // Sculptor semantics). `protected` declared finders still lower:
             // the repository is internal, protection governs the API plane.
             if op.builtin.is_none() {
+                // Issue #1104: `X create(XDraft draft);` is the create
+                // builtin's typed twin, called from a service body as
+                // `self.create(draft)` and lowered on the create plane — it
+                // is never an equality finder.
+                if is_declared_create(op, &design.class) {
+                    continue;
+                }
                 // DD9 (issue #659): a `query` block routes to the typed-query
                 // plane. A lowering failure is a hard, named rejection.
                 // DD10 (pherolang#505): a `sql` clause lowers to a checked

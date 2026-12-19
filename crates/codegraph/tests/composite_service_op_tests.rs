@@ -234,3 +234,151 @@ fn doctor_fails_on_a_composite() {
     let err = summary.expect_err("the composite is a hard doctor failure");
     assert!(err.to_string().contains("1 hard check(s) failed"), "{err}");
 }
+
+// ── Phase B: the steps lower on their own ───────────────────────────────
+
+/// The fixture's design without `OnboardingService` (the composites) and the
+/// `.evt` import only its `emits` reads — so the steps generate alone.
+fn steps_only_design(dir: &std::path::Path) -> PathBuf {
+    let source = std::fs::read_to_string(fixture("composites.ddd")).unwrap();
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in source.lines() {
+        if line.trim() == "import \"composites.evt\";" {
+            continue;
+        }
+        if line.trim_start().starts_with("service OnboardingService") {
+            skipping = true;
+            continue;
+        }
+        if skipping {
+            if line == "        }" {
+                skipping = false;
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    assert!(!out.contains("OnboardingService"), "composites stripped");
+    std::fs::copy(fixture("composites.mox"), dir.join("composites.mox")).unwrap();
+    let path = dir.join("composites.ddd");
+    std::fs::write(&path, out).unwrap();
+    path
+}
+
+async fn run_steps_only(design: &str) -> Result<tempfile::TempDir, String> {
+    let src = tempfile::tempdir().unwrap();
+    let ddd_path = steps_only_design(src.path());
+    if !design.is_empty() {
+        let text = std::fs::read_to_string(&ddd_path).unwrap();
+        std::fs::write(&ddd_path, text.replace("return person;", design)).unwrap();
+    }
+    let out = tempfile::tempdir().unwrap();
+    let mox = vec![src.path().join("composites.mox")];
+    let ddd = vec![ddd_path];
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture("domains.toml"),
+        output: out.path(),
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox,
+            ddd_files: &ddd,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(out.path().join("no-profiles.toml")),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .map(|_| out)
+    .map_err(|e| format!("{e:?}"))
+}
+
+fn read(out: &tempfile::TempDir, rel: &str) -> String {
+    std::fs::read_to_string(out.path().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+#[tokio::test]
+async fn create_step_bodies_lower_as_collection_level_creates() {
+    let out = run_steps_only("").await.expect("the steps generate");
+    for (entity, op) in [
+        ("person", "enrol"),
+        ("worker", "register"),
+        ("employment", "start"),
+    ] {
+        let router = read(&out, "src/api/hiring/router.rs");
+        assert!(
+            router.contains(&format!("\"/actions/{op}\"")),
+            "{entity} mounts the collection-level `{op}` route:\n{router}"
+        );
+        let handler = read(&out, &format!("src/api/hiring/{entity}_handler.rs"));
+        let title = format!("{}{}", entity[..1].to_uppercase(), &entity[1..]);
+        assert!(
+            handler.contains(&format!("Create{title}Request")),
+            "`{op}` builds the create request"
+        );
+        assert!(
+            handler.contains("StatusCode::CREATED"),
+            "`{op}` answers 201"
+        );
+        assert!(!handler.contains(&format!("service op `{op}` is not implemented")));
+    }
+    let worker = read(&out, "src/api/hiring/worker_handler.rs");
+    assert!(
+        worker.contains("person_id"),
+        "`person` maps onto `person_id`"
+    );
+    let employment = read(&out, "src/api/hiring/employment_handler.rs");
+    for field in ["worker_id", "manager_id", "mentor_id"] {
+        assert!(employment.contains(field), "`start` maps onto `{field}`");
+    }
+}
+
+#[tokio::test]
+async fn a_create_body_with_more_statements_stays_a_named_refusal() {
+    let src = tempfile::tempdir().unwrap();
+    let ddd = steps_only_design(src.path());
+    let text = std::fs::read_to_string(&ddd).unwrap();
+    std::fs::write(
+        &ddd,
+        text.replace(
+            "return person;",
+            "person.name = \"x\";\n                return person;",
+        ),
+    )
+    .unwrap();
+    let config = codegraph_config::config::parse_domain_config(&fixture("domains.toml")).unwrap();
+    let engine = codegraph_grafeo::GrafeoEngine::in_memory().unwrap();
+    codegraph::ingest::mox_ingest::ingest_mox_files(
+        &engine,
+        &engine,
+        &[src.path().join("composites.mox")],
+        &config,
+        &config.defaults.type_suffix,
+    )
+    .await
+    .unwrap();
+    codegraph::ingest::ddd_ingest::ingest_ddd_files(&engine, &engine, &[ddd], &config)
+        .await
+        .unwrap();
+    let refusals = codegraph_generate::ddd::service_ops::body_refusals(&engine, &config)
+        .await
+        .unwrap();
+    let enrol: Vec<&String> = refusals.iter().filter(|r| r.contains("`enrol`")).collect();
+    assert_eq!(enrol.len(), 1, "{refusals:?}");
+    assert!(
+        enrol[0].contains("let x = self.create(input); return x;"),
+        "the refusal names the supported shape: {}",
+        enrol[0]
+    );
+    // The canonical steps refuse nothing.
+    assert!(
+        !refusals
+            .iter()
+            .any(|r| r.contains("`register`") || r.contains("`start`")),
+        "{refusals:?}"
+    );
+}

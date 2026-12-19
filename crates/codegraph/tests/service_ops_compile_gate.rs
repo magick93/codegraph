@@ -541,6 +541,78 @@ postgres_schema = "library"
         .expect("the generated app with a collection-level create body must compile");
 }
 
+/// Issue #1104: the composite STEPS lower on their own — each
+/// `let x = self.create(draft); return x;` body is a collection-level create
+/// whose boundary maps reference ids onto the `_id` FK fields. The fixture is
+/// the pherolang composites conformance design with the composites removed
+/// (they are refused by name until they lower).
+#[tokio::test]
+#[ignore = "slow: cargo check over the generated app; needs the full dep stack"]
+async fn generated_app_with_create_step_bodies_compiles() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/composites");
+    let out_dir = gate_tempdir();
+    let output = out_dir.path().join("app");
+    fs::create_dir_all(&output).unwrap();
+    let source = fs::read_to_string(fixture.join("composites.ddd")).unwrap();
+    let mut design = String::new();
+    let mut skipping = false;
+    for line in source.lines() {
+        if line.trim() == "import \"composites.evt\";" {
+            continue;
+        }
+        if line.trim_start().starts_with("service OnboardingService") {
+            skipping = true;
+            continue;
+        }
+        if skipping {
+            skipping = line != "        }";
+            continue;
+        }
+        design.push_str(line);
+        design.push('\n');
+    }
+    let ddd = out_dir.path().join("composites.ddd");
+    fs::write(&ddd, design).unwrap();
+    fs::copy(
+        fixture.join("composites.mox"),
+        out_dir.path().join("composites.mox"),
+    )
+    .unwrap();
+    let profiles_path = write_profiles(out_dir.path());
+    let mox_files = vec![out_dir.path().join("composites.mox")];
+    let ddd_files = vec![ddd];
+
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture.join("domains.toml"),
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox_files,
+            ddd_files: &ddd_files,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("generation over the composite steps must succeed");
+
+    let handler = fs::read_to_string(output.join("src/api/hiring/employment_handler.rs"))
+        .expect("the Employment handler must emit");
+    assert!(
+        handler.contains("let item = CreateEmploymentRequest {")
+            && handler.contains("worker_id: payload.worker,")
+            && handler.contains("manager_id: payload.manager,"),
+        "the step boundary must construct the create DTO:\n{handler}"
+    );
+
+    codegraph::driver::check_generated_output_warning_free(&output)
+        .expect("the generated app with create step bodies must compile");
+}
+
 /// Issue #1091: with `db_statement_functions` on, service-op writes call the
 /// command plane's one-statement `update_returning` / `create_returning`
 /// (the `save` arm, the statement-body save, the child `add`/`save`, and the
