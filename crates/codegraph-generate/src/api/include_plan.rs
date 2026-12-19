@@ -332,7 +332,20 @@ pub fn build_include_plan(
     ctx: &IncludePlanCtx<'_>,
     project: &ProjectConfig,
 ) -> IncludePlan {
-    build_include_plan_with_support(include_support_for(project), paths, ctx)
+    let mut plan = build_include_plan_with_support(include_support_for(project), paths, ctx);
+    // A lazy SeaORM unit (issue #1091) begins on its first `conn()`, which
+    // is async; the blocks spell the unit's transaction one way.
+    if crate::db::statement_fns::lazy_seaorm_unit(project) {
+        let conn = crate::db::statement_fns::unit_conn(
+            project,
+            "unit",
+            crate::db::statement_fns::ConnError::App,
+        );
+        for block in [&mut plan.get_block, &mut plan.list_block] {
+            *block = block.replace("(unit.conn(),", &format!("({conn},"));
+        }
+    }
+    plan
 }
 
 /// [`build_include_plan`] with an explicit support verdict — the entry point

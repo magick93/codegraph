@@ -86,7 +86,11 @@ fn file(dir: &Path, suffix: &str) -> String {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.to_string_lossy().ends_with(suffix) {
+            } else if path.to_string_lossy().ends_with(suffix)
+                // The lock_version migration (issue #1091) shares the
+                // `_{schema}_{table}.sql` tail; it is not the table file.
+                && !path.to_string_lossy().contains("_lock_version_")
+            {
                 hits.push(path);
             }
         }

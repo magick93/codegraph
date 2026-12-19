@@ -5,6 +5,8 @@ pub mod boundary_derive;
 pub mod boundary_map;
 pub mod command;
 pub mod cornucopia_repo;
+mod cornucopia_repo_aggregate;
+mod cornucopia_repo_gather;
 mod cornucopia_repo_hydrate;
 pub mod cornucopia_repo_include;
 mod cornucopia_repo_lifecycle_ops;
@@ -35,6 +37,7 @@ mod repository_sql_check_text;
 pub mod rules;
 pub mod service_ops;
 pub mod signature;
+pub mod update_patch;
 pub mod validations;
 
 #[cfg(test)]

@@ -486,6 +486,14 @@ pub struct ExecutionRenderFacts {
     /// cornucopia plane with `db_pipelining` on. A decision op's read models
     /// then load in one round trip.
     pub pipelined_reads: bool,
+    /// The command plane emits `update_returning` (issue #1091): the write
+    /// and the read-back are one statement-function call.
+    pub update_returning: bool,
+    /// The command plane emits `create_returning` (issue #1091).
+    pub create_returning: bool,
+    /// The entity is versioned: `update_returning` takes the
+    /// `expected_version` slot (actions pass `None`).
+    pub optimistic_lock: bool,
 }
 
 /// How an API-key session fares at a route's actor-policy gate (issue
@@ -626,6 +634,10 @@ pub struct ServiceOpRoute {
     /// Empty = the op invokes nothing (byte-identical arm).
     #[serde(skip)]
     pub decision_calls: Vec<crate::ddd::decisions::DecisionCall>,
+    /// The record and the op's checked-SQL read models in one gather
+    /// function call (issue #1091 Phase 3). `None` = the expanded loads.
+    #[serde(default)]
+    pub gather: Option<crate::db::statement_fns_gather::GatherPlan>,
 }
 
 /// The compact injected-scope guard facts the hurl contract's planner

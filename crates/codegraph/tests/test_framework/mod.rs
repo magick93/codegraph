@@ -10,6 +10,7 @@ pub mod pgmq;
 pub mod playwright;
 pub mod postgres;
 pub mod process;
+pub mod statement_counter;
 pub mod validators;
 
 use std::path::Path;

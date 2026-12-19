@@ -409,8 +409,15 @@ fn render_command(
     };
     match &c.kind {
         RemoteCommandKind::Create | RemoteCommandKind::Update => {
+            // Issue #1091: an edit of a versioned entity forwards the loaded
+            // row's lock_version as If-Match.
+            let version_arg = if c.if_match {
+                "; version?: number | null"
+            } else {
+                ""
+            };
             s.push_str(&format!(
-                "export const {export_} = command('unchecked', async (args: {{ id: string | null; data: Record<string, unknown> }}) => {{\n",
+                "export const {export_} = command('unchecked', async (args: {{ id: string | null; data: Record<string, unknown>{version_arg} }}) => {{\n",
                 export_ = c.export
             ));
             s.push_str(&format!(
@@ -418,7 +425,11 @@ fn render_command(
                 base = c.base_path
             ));
             s.push_str("\t\tmethod: args.id ? 'PUT' : 'POST',\n");
-            s.push_str("\t\theaders: { 'Content-Type': 'application/json' },\n");
+            if c.if_match {
+                s.push_str("\t\theaders: {\n\t\t\t'Content-Type': 'application/json',\n\t\t\t...(args.id && args.version != null ? { 'If-Match': `\"${args.version}\"` } : {})\n\t\t},\n");
+            } else {
+                s.push_str("\t\theaders: { 'Content-Type': 'application/json' },\n");
+            }
             s.push_str("\t\tbody: JSON.stringify(args.data)\n");
             s.push_str("\t});\n");
             s.push_str("\tconst created = await response.json().catch(() => null);\n");

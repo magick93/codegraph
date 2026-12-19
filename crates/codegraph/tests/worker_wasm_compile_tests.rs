@@ -323,6 +323,37 @@ pub mod compensation {
             }
         }
 
+        // --! peers_for_pay_run (name) : (peers)
+        // Issue #1091 Phase 3: the single-row checked-SQL read model the
+        // `grade` decision op reads; one column, so the row is the scalar.
+        pub struct PeersForPayRunStmt;
+
+        pub fn peers_for_pay_run() -> PeersForPayRunStmt {
+            PeersForPayRunStmt
+        }
+
+        pub struct PeersForPayRunQuery<'c, 'a, 's, C: GenericClient> {
+            _marker: PhantomData<(&'c C, &'a String, &'s ())>,
+        }
+
+        impl PeersForPayRunStmt {
+            pub fn bind<'c, 'a, 's, C: GenericClient>(
+                &'s self,
+                _client: &'c C,
+                _name: &'a String,
+            ) -> PeersForPayRunQuery<'c, 'a, 's, C> {
+                PeersForPayRunQuery {
+                    _marker: PhantomData,
+                }
+            }
+        }
+
+        impl<'c, 'a, 's, C: GenericClient> PeersForPayRunQuery<'c, 'a, 's, C> {
+            pub async fn opt(&self) -> Result<Option<i32>, Error> {
+                unreachable!("check stub never executes")
+            }
+        }
+
         // --! count_pay_run (f_compensation_id?) : (count)
         pub struct CountPayRunStmt;
 
@@ -1638,6 +1669,33 @@ fn fixture_pay_run_repository() -> codegraph_core::types::DddRepositoryNode {
                 ),
                 capabilities: Vec::new(),
             },
+            // Issue #1091 Phase 3: a single-row checked-SQL read model the
+            // `grade` decision op reads; with statement functions it rides
+            // the op's one gather call.
+            codegraph_core::types::DddRepositoryOperation {
+                name: "peersFor".to_string(),
+                builtin: None,
+                return_type: Some(serde_json::json!({"dto": "PayRunPeers"})),
+                return_multiplicity: None,
+                params: vec![codegraph_core::types::DddParam {
+                    name: "name".to_string(),
+                    type_json: serde_json::json!({"type": "primitive", "value": "string"}),
+                    multiplicity: None,
+                }],
+                ordinal: 0,
+                is_protected: false,
+                query_json: None,
+                sql_json: Some(
+                    serde_json::to_value(phero_ir::ddd::SqlQuerySpec::new(
+                        "queries/peers.sql",
+                        "SELECT count(*)::int AS peers FROM compensation.pay_run p WHERE p.name = :name",
+                        vec!["name".to_string()],
+                        vec!["peers".to_string()],
+                    ))
+                    .unwrap(),
+                ),
+                capabilities: Vec::new(),
+            },
             codegraph_core::types::DddRepositoryOperation {
                 name: "findAll".to_string(),
                 builtin: Some("findAll".to_string()),
@@ -1818,7 +1876,10 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     capabilities: vec!["ApprovePayRun".to_string()],
                     is_protected: false,
                     condition: None,
-                    emits: Vec::new(),
+                    // Issue #1091: with `events_producer` on (the statement
+                    // functions leg) the save publishes `PayRunAnnotated`
+                    // through `update_with_events_returning`. Inert otherwise.
+                    emits: vec!["PayRunAnnotated".to_string()],
                     invokes: vec!["NoteForName".to_string()],
                     decision_refs: vec![codegraph_core::types::DddDecisionRef {
                         service: "NoteForName".to_string(),
@@ -1832,6 +1893,34 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     child_scope: None,
                     condition_paths: Vec::new(),
                     ordinal: 1,
+                },
+                // Issue #1091 Phase 3: a decision op whose DMN input reads a
+                // checked-SQL read model — gathered with the record in one
+                // statement-function call.
+                codegraph_core::types::DddServiceOperation {
+                    name: "grade".to_string(),
+                    return_type: None,
+                    return_multiplicity: None,
+                    params: Vec::new(),
+                    delegation_target: Some("PayRunRepository".to_string()),
+                    delegation_operation: Some("save".to_string()),
+                    capabilities: vec!["ApprovePayRun".to_string()],
+                    is_protected: false,
+                    condition: None,
+                    emits: Vec::new(),
+                    invokes: vec!["PeerNote".to_string()],
+                    decision_refs: vec![codegraph_core::types::DddDecisionRef {
+                        service: "PeerNote".to_string(),
+                        contract: Some("peers.dmn".to_string()),
+                        version: None,
+                    }],
+                    throws: Vec::new(),
+                    bodies: Default::default(),
+                    body_receiver: None,
+                    transition: None,
+                    child_scope: None,
+                    condition_paths: Vec::new(),
+                    ordinal: 2,
                 },
                 codegraph_core::types::DddServiceOperation {
                     name: "approve".to_string(),
@@ -1966,6 +2055,56 @@ decision_model Notes {
     }
 }
 
+/// The decision model the `grade` op invokes (issue #1091 Phase 3): its
+/// `peers` input is supplied by the single-row `peersFor` read model.
+fn fixture_peers_decision_model() -> codegraph_core::types::CaseDecisionModelNode {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("peers.dmn"),
+        r#"
+decision_model Peers {
+    inputs {
+        name: string;
+        peers: int;
+    }
+    decisions {
+        decision notes {
+            output string;
+            logic expression "if peers > 1 then \"busy \" + name else \"quiet \" + name"
+        }
+    }
+    requirements {
+        information {
+            notes requires name;
+            notes requires peers;
+        }
+    }
+    services {
+        service PeerNote {
+            inputs { name peers }
+            outputs { notes }
+            encapsulates { notes }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let root = dir.path().join("fixture.ddd");
+    let decisions = codegraph::ingest::compiler_stack::gather_design_decisions(
+        &root.display().to_string(),
+        "import \"peers.dmn\";\n",
+        &[],
+    )
+    .expect("the fixture peers decision model compiles");
+    let decision = decisions.into_iter().next().unwrap();
+    codegraph_core::types::CaseDecisionModelNode {
+        key: decision.written,
+        model_json: decision.model.to_json().expect("the model serializes"),
+        tables: Vec::new(),
+    }
+}
+
 fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
     // The service-op plane (issue #590): one capability-gated delegation op
     // on the fixture entity. The worker handlers + routes must compile on
@@ -1981,7 +2120,7 @@ fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
             // Issue #671: the `.dmn` the `annotate` op invokes — its
             // decision plane (`src/domain/compensation/decisions.rs` +
             // `phero-backend-dmn`) compiles natively AND on wasm32.
-            decision_models: vec![fixture_decision_model()],
+            decision_models: vec![fixture_decision_model(), fixture_peers_decision_model()],
         },
         modules: Vec::new(),
         designs: vec![
@@ -2038,22 +2177,40 @@ fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
         services: fixture_services(),
         searches: Vec::new(),
         // Issue #977: the checked-SQL read model's returned DTO.
-        dto_shapes: vec![codegraph_core::types::DddDtoShapeNode {
-            application: "Compilecheck".to_string(),
-            module: "compensation".to_string(),
-            name: "PayRunLabel".to_string(),
-            source_json: None,
-            direction: "output".to_string(),
-            members: vec![codegraph_core::types::DddDtoMember {
-                name: "label".to_string(),
-                kind: "declared".to_string(),
-                type_json: serde_json::json!({"type": "primitive", "value": "string"}),
-                multiplicity_json: None,
-                path: Vec::new(),
-                expression: None,
-            }],
-            ordinal: 0,
-        }],
+        dto_shapes: vec![
+            codegraph_core::types::DddDtoShapeNode {
+                application: "Compilecheck".to_string(),
+                module: "compensation".to_string(),
+                name: "PayRunLabel".to_string(),
+                source_json: None,
+                direction: "output".to_string(),
+                members: vec![codegraph_core::types::DddDtoMember {
+                    name: "label".to_string(),
+                    kind: "declared".to_string(),
+                    type_json: serde_json::json!({"type": "primitive", "value": "string"}),
+                    multiplicity_json: None,
+                    path: Vec::new(),
+                    expression: None,
+                }],
+                ordinal: 0,
+            },
+            codegraph_core::types::DddDtoShapeNode {
+                application: "Compilecheck".to_string(),
+                module: "compensation".to_string(),
+                name: "PayRunPeers".to_string(),
+                source_json: None,
+                direction: "output".to_string(),
+                members: vec![codegraph_core::types::DddDtoMember {
+                    name: "peers".to_string(),
+                    kind: "declared".to_string(),
+                    type_json: serde_json::json!({"type": "primitive", "value": "int"}),
+                    multiplicity_json: None,
+                    path: Vec::new(),
+                    expression: None,
+                }],
+                ordinal: 1,
+            },
+        ],
     }
 }
 
@@ -2347,6 +2504,7 @@ fn worker_build_plan() -> BuildPlan {
         event_idempotency: false,
         auth_api_routes: true,
         db_pipelining: true,
+        db_statement_functions: false,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,
@@ -3256,4 +3414,510 @@ async fn generated_worker_with_cloudflare_event_queues_checks() {
         "wasm32-unknown-unknown",
     ]);
     assert_check_green("wasm32 domain worker lib (cloudflare queues)", &wasm_worker);
+}
+
+// ── Statement functions (issue #1091) ────────────────────────────────────
+
+/// The served tables per statement function, read from the emitted `--!`
+/// annotations.
+#[derive(Clone, Copy)]
+struct StubTables<'a> {
+    cg_tables: &'a [String],
+    list_tables: &'a [String],
+    scoped_tables: &'a [String],
+    search_tables: &'a [String],
+    update_tables: &'a [String],
+    create_tables: &'a [(String, bool)],
+    delete_tables: &'a [String],
+    gathers: &'a [(String, String)],
+}
+
+/// The stub surface the flag-on worker adds: per `cg_get_{t}` query its
+/// constructor + bind + `.one()` (the JSON aggregate), inserted into module
+/// `{t}`; the row structs derive `Deserialize` (the real cornucopia row
+/// structs do, `derive-traits` in `cornucopia.toml`).
+fn statement_fns_queries_rs(tables: &StubTables<'_>) -> String {
+    let StubTables {
+        cg_tables,
+        list_tables,
+        scoped_tables,
+        search_tables,
+        update_tables,
+        create_tables,
+        delete_tables,
+        gathers,
+    } = *tables;
+    let mut text = QUERIES_RS.replace("#[derive(Debug)]", "#[derive(Debug, serde::Deserialize)]");
+    // (query, struct stem, bind parameters, `one()` result) per stub.
+    let mut extra: Vec<(String, String, String, &str)> = Vec::new();
+    for table in scoped_tables {
+        extra.push((
+            table.clone(),
+            "CgGetScoped".to_string(),
+            "_session: &'a S, _id: &'a uuid::Uuid, _parent_id: &'a uuid::Uuid, _include_deleted: &'a bool"
+                .to_string(),
+            "Option<serde_json::Value>",
+        ));
+    }
+    for table in search_tables {
+        extra.push((
+            table.clone(),
+            "CgSearch".to_string(),
+            "_session: &'a S, _q: &'a String, _page_size: &'a i64, _offset: &'a i64, _include_deleted: &'a bool"
+                .to_string(),
+            "serde_json::Value",
+        ));
+    }
+    for table in update_tables {
+        extra.push((
+            table.clone(),
+            "CgUpdate".to_string(),
+            "_session: &'a S, _id: &'a uuid::Uuid, _patch: &'a String, _previous: &'a bool"
+                .to_string(),
+            "Option<serde_json::Value>",
+        ));
+    }
+    for (table, parent) in create_tables {
+        let parent = if *parent {
+            ", _parent_id: &'a uuid::Uuid"
+        } else {
+            ""
+        };
+        extra.push((
+            table.clone(),
+            "CgCreate".to_string(),
+            format!("_session: &'a S, _body: &'a String{parent}"),
+            "Option<serde_json::Value>",
+        ));
+        extra.push((
+            table.clone(),
+            "CgBulkCreate".to_string(),
+            format!("_session: &'a S, _items: &'a String{parent}"),
+            "serde_json::Value",
+        ));
+    }
+    for table in delete_tables {
+        extra.push((
+            table.clone(),
+            "CgDelete".to_string(),
+            "_session: &'a S, _id: &'a uuid::Uuid".to_string(),
+            "serde_json::Value",
+        ));
+    }
+    for (table, stem, params, result) in &extra {
+        let pascal = codegraph_naming::to_pascal_case(table);
+        let func = codegraph_naming::to_snake_case(stem);
+        let marker = format!("    pub mod {table} {{\n");
+        // Real cornucopia names a row struct per query; this stub's scoped
+        // query reuses the `get` row, so the scoped name is an alias.
+        let alias = if stem == "CgGetScoped"
+            && !text.contains(&format!("pub struct Get{pascal}Scoped {{"))
+        {
+            format!("        pub type Get{pascal}Scoped = Get{pascal};\n")
+        } else {
+            String::new()
+        };
+        let items = format!(
+            "{alias}        pub struct {stem}{pascal}Stmt;\n\
+             \x20       pub fn {func}_{table}() -> {stem}{pascal}Stmt {{\n\
+             \x20           {stem}{pascal}Stmt\n\
+             \x20       }}\n\
+             \x20       pub struct {stem}{pascal}Query<'c, C: crate::client::GenericClient> {{\n\
+             \x20           _marker: std::marker::PhantomData<&'c C>,\n\
+             \x20       }}\n\
+             \x20       impl {stem}{pascal}Stmt {{\n\
+             \x20           #[allow(clippy::too_many_arguments)]\n\
+             \x20           pub fn bind<'c, 'a, C: crate::client::GenericClient, S: ?Sized>(&self, _client: &'c C, {params}) -> {stem}{pascal}Query<'c, C> {{\n\
+             \x20               {stem}{pascal}Query {{ _marker: std::marker::PhantomData }}\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20       impl<'c, C: crate::client::GenericClient> {stem}{pascal}Query<'c, C> {{\n\
+             \x20           pub async fn one(&self) -> Result<{result}, tokio_postgres::Error> {{\n\
+             \x20               unreachable!(\"check stub never executes\")\n\
+             \x20           }}\n\
+             \x20       }}\n"
+        );
+        assert!(
+            text.contains(&marker),
+            "the stub has no `{table}` query module"
+        );
+        text = text.replacen(&marker, &format!("{marker}{items}"), 1);
+    }
+    // A decision op's gather (issue #1091 Phase 3): `cg_gather_{table}_{op}`.
+    for (table, op) in gathers {
+        let pascal = codegraph_naming::to_pascal_case(&format!("{table}_{op}"));
+        let marker = format!("    pub mod {table} {{\n");
+        let items = format!(
+            "        pub struct CgGather{pascal}Stmt;\n\
+             \x20       pub fn cg_gather_{table}_{op}() -> CgGather{pascal}Stmt {{\n\
+             \x20           CgGather{pascal}Stmt\n\
+             \x20       }}\n\
+             \x20       pub struct CgGather{pascal}Query<'c, C: crate::client::GenericClient> {{\n\
+             \x20           _marker: std::marker::PhantomData<&'c C>,\n\
+             \x20       }}\n\
+             \x20       impl CgGather{pascal}Stmt {{\n\
+             \x20           pub fn bind<'c, 'a, C: crate::client::GenericClient, S: ?Sized>(&self, _client: &'c C, _session: &'a S, _id: &'a uuid::Uuid) -> CgGather{pascal}Query<'c, C> {{\n\
+             \x20               CgGather{pascal}Query {{ _marker: std::marker::PhantomData }}\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20       impl<'c, C: crate::client::GenericClient> CgGather{pascal}Query<'c, C> {{\n\
+             \x20           pub async fn one(&self) -> Result<Option<serde_json::Value>, tokio_postgres::Error> {{\n\
+             \x20               unreachable!(\"check stub never executes\")\n\
+             \x20           }}\n\
+             \x20       }}\n"
+        );
+        assert!(
+            text.contains(&marker),
+            "the stub has no `{table}` query module"
+        );
+        text = text.replacen(&marker, &format!("{marker}{items}"), 1);
+    }
+    for table in list_tables {
+        let pascal = codegraph_naming::to_pascal_case(table);
+        let marker = format!("    pub mod {table} {{\n");
+        let items = format!(
+            "        pub struct CgList{pascal}Stmt;\n\
+             \x20       pub fn cg_list_{table}() -> CgList{pascal}Stmt {{\n\
+             \x20           CgList{pascal}Stmt\n\
+             \x20       }}\n\
+             \x20       pub struct CgList{pascal}Query<'c, C: crate::client::GenericClient> {{\n\
+             \x20           _marker: std::marker::PhantomData<&'c C>,\n\
+             \x20       }}\n\
+             \x20       impl CgList{pascal}Stmt {{\n\
+             \x20           #[allow(clippy::too_many_arguments)]\n\
+             \x20           pub fn bind<'c, 'a, C: crate::client::GenericClient, S: ?Sized, F: ?Sized>(\n\
+             \x20               &self,\n\
+             \x20               _client: &'c C,\n\
+             \x20               _session: &'a S,\n\
+             \x20               _filters: &'a F,\n\
+             \x20               _page_size: &'a i64,\n\
+             \x20               _offset: &'a i64,\n\
+             \x20               _include_deleted: &'a bool,\n\
+             \x20               _children: &'a Option<String>,\n\
+             \x20           ) -> CgList{pascal}Query<'c, C> {{\n\
+             \x20               CgList{pascal}Query {{ _marker: std::marker::PhantomData }}\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20       impl<'c, C: crate::client::GenericClient> CgList{pascal}Query<'c, C> {{\n\
+             \x20           pub async fn one(&self) -> Result<serde_json::Value, tokio_postgres::Error> {{\n\
+             \x20               unreachable!(\"check stub never executes\")\n\
+             \x20           }}\n\
+             \x20       }}\n"
+        );
+        assert!(
+            text.contains(&marker),
+            "the stub has no `{table}` query module"
+        );
+        text = text.replacen(&marker, &format!("{marker}{items}"), 1);
+    }
+    for table in cg_tables {
+        let pascal = codegraph_naming::to_pascal_case(table);
+        let marker = format!("    pub mod {table} {{\n");
+        let items = format!(
+            "        pub struct CgGet{pascal}Stmt;\n\
+             \x20       pub fn cg_get_{table}() -> CgGet{pascal}Stmt {{\n\
+             \x20           CgGet{pascal}Stmt\n\
+             \x20       }}\n\
+             \x20       pub struct CgGet{pascal}Query<'c, C: crate::client::GenericClient> {{\n\
+             \x20           _marker: std::marker::PhantomData<&'c C>,\n\
+             \x20       }}\n\
+             \x20       impl CgGet{pascal}Stmt {{\n\
+             \x20           pub fn bind<'c, 'a, C: crate::client::GenericClient, S: ?Sized>(\n\
+             \x20               &self,\n\
+             \x20               _client: &'c C,\n\
+             \x20               _session: &'a S,\n\
+             \x20               _id: &'a uuid::Uuid,\n\
+             \x20               _include_deleted: &'a bool,\n\
+             \x20           ) -> CgGet{pascal}Query<'c, C> {{\n\
+             \x20               CgGet{pascal}Query {{ _marker: std::marker::PhantomData }}\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20       impl<'c, C: crate::client::GenericClient> CgGet{pascal}Query<'c, C> {{\n\
+             \x20           pub async fn one(&self) -> Result<Option<serde_json::Value>, tokio_postgres::Error> {{\n\
+             \x20               unreachable!(\"check stub never executes\")\n\
+             \x20           }}\n\
+             \x20       }}\n"
+        );
+        assert!(
+            text.contains(&marker),
+            "the stub has no `{table}` query module"
+        );
+        text = text.replacen(&marker, &format!("{marker}{items}"), 1);
+    }
+    text
+}
+
+#[tokio::test]
+#[ignore = "compiles a generated workers workspace for native + wasm32: downloads crates.io deps, ~3-6 min cold (needs the wasm32-unknown-unknown target)"]
+async fn generated_worker_with_statement_functions_checks() {
+    let _tree = TREE_LOCK.lock().await;
+    let mock = build_worker_fixture().await;
+    let config = worker_domain_config();
+    let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let tera = template_engine::create_tera(&template_dir).unwrap();
+
+    let root = tree_root();
+    let _ = fs::remove_dir_all(&root);
+    let output_dir = root.join("app");
+    let domain_types_base = output_dir.join("domain-types");
+    let hooks_tmp = root.join("hooks");
+    fs::create_dir_all(&hooks_tmp).unwrap();
+
+    let ext = worker_extension_points();
+    let repo = repo_root();
+    let mut project = worker_project_config(&repo);
+    project.codegen.db_statement_functions = true;
+    project.codegen.events_producer = true;
+    let mut plan = worker_build_plan();
+    plan.db_statement_functions = true;
+    plan.events_producer = true;
+    // The publishing op (`annotate` emits `PayRunAnnotated`): its write runs
+    // the statement function on the unit's transaction and publishes after
+    // it (issue #1091). The channel is named like the domain, so it shares
+    // the domain's pgmq queue.
+    {
+        use codegraph_core::traits::GraphIngestor;
+        use codegraph_core::types::{EvtChannelNode, EvtEventField, EvtEventNode, EvtModelGraph};
+        mock.ingest_evt_model(&EvtModelGraph {
+            source_path: "compensation.evt".to_string(),
+            events: vec![EvtEventNode {
+                source_path: "compensation.evt".to_string(),
+                name: "PayRunAnnotated".to_string(),
+                version: Some("1.0.0".to_string()),
+                fields: vec![EvtEventField {
+                    name: "name".to_string(),
+                    type_json: serde_json::json!({"type": "primitive", "value": "string"}),
+                    resolved_title: None,
+                    datatype: None,
+                }],
+                cloud_events: None,
+                ordinal: 0,
+            }],
+            channels: vec![EvtChannelNode {
+                source_path: "compensation.evt".to_string(),
+                name: DOMAIN.to_string(),
+                publishes: vec!["PayRunAnnotated".to_string()],
+                scope: None,
+                ordinal: 0,
+            }],
+            subscriptions: Vec::new(),
+        })
+        .await
+        .unwrap();
+    }
+
+    let report =
+        codegraph::generate::run_generators_with_opts(codegraph::generate::GeneratorOpts {
+            integration_manifests: None,
+            db: &mock,
+            config: &config,
+            output_dir: &output_dir,
+            tera: &tera,
+            ui_overrides: &Default::default(),
+            ui_domains: &Default::default(),
+            schema_base_dir: Path::new(""),
+            domain_types_base: Some(&domain_types_base),
+            hooks_base: Some(&hooks_tmp),
+            ext_points: Some(&ext),
+            seed_config: None,
+            build_plan: Some(&plan),
+            profile_name: "default",
+            ifml_frameworks: vec![],
+            ifml_components: None,
+            ux_rules: None,
+            project_config: Some(&project),
+            emdash_plugins: None,
+            domain_config_dir: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !report.has_errors(),
+        "generation should succeed: {}",
+        report.summary()
+    );
+
+    // The statement-function plane is on disk before the build spend: a
+    // migration per served entity, the lazy unit, the adapter call.
+    let emitted = emitted_query_fns(&output_dir);
+    let cg_tables: Vec<String> = emitted
+        .iter()
+        .filter(|name| !name.starts_with("cg_get_scoped_"))
+        .filter_map(|name| name.strip_prefix("cg_get_").map(str::to_string))
+        .collect();
+    let scoped_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_get_scoped_").map(str::to_string))
+        .collect();
+    let search_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_search_").map(str::to_string))
+        .collect();
+    let update_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_update_").map(str::to_string))
+        .collect();
+    // A child entity's create function takes the parent id (its `--!`
+    // header names `parent_id`).
+    let create_tables: Vec<(String, bool)> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_create_").map(str::to_string))
+        .map(|t| {
+            let sql = fs::read_to_string(
+                output_dir
+                    .join("queries")
+                    .join(DOMAIN)
+                    .join(format!("{t}.sql")),
+            )
+            .unwrap_or_default();
+            let parent = sql.contains(&format!("--! cg_create_{t} (session, body, parent_id)"));
+            (t, parent)
+        })
+        .collect();
+    let delete_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_delete_").map(str::to_string))
+        .collect();
+    // Issue #1091 Phase 3: the `grade` decision op gathers its record and
+    // its `peersFor` read model in one statement-function call.
+    let gathers: Vec<(String, String)> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix(&format!("cg_gather_{TABLE}_")))
+        .map(|op| (TABLE.to_string(), op.to_string()))
+        .collect();
+    assert_eq!(
+        gathers,
+        vec![(TABLE.to_string(), "grade".to_string())],
+        "the decision op over a read model must be gathered: {emitted:?}"
+    );
+    assert!(
+        cg_tables.contains(&TABLE.to_string()),
+        "the root entity must be served by a statement function: {emitted:?}"
+    );
+    let migrations: Vec<String> = fs::read_dir(output_dir.join("migrations"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| codegraph::generate::db::statement_fns::is_statement_fn_migration(n))
+        .collect();
+    let list_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_list_").map(str::to_string))
+        .collect();
+    assert!(
+        list_tables.contains(&TABLE.to_string()),
+        "the root entity must list through a statement function: {emitted:?}"
+    );
+    let served: std::collections::BTreeSet<&String> = cg_tables
+        .iter()
+        .chain(&list_tables)
+        .chain(&scoped_tables)
+        .chain(&search_tables)
+        .chain(&delete_tables)
+        .collect();
+    assert_eq!(migrations.len(), served.len(), "{migrations:?}");
+    let worker_src = output_dir.join("workers").join(DOMAIN).join("src");
+    let uow = fs::read_to_string(worker_src.join("uow.rs")).unwrap();
+    assert!(uow.contains("pub fn fn_conn(&self)"), "the lazy unit");
+    let adapter = fs::read_to_string(
+        worker_src
+            .join("domain")
+            .join(DOMAIN)
+            .join(TABLE)
+            .join("cornucopia_repository_impl.rs"),
+    )
+    .unwrap();
+    assert!(
+        adapter.contains("async fn find_aggregate_by_id("),
+        "{adapter}"
+    );
+    assert!(adapter.contains("async fn list_aggregate("), "{adapter}");
+    assert!(adapter.contains("async fn gather_grade("), "{adapter}");
+    assert!(
+        !codegraph_files_containing(&worker_src, ".gather_grade_in(&unit,").is_empty(),
+        "the `grade` handler loads its record through the gather"
+    );
+    // The publishing op (issue #1091): the command writes through the
+    // statement function on the unit's own transaction, then publishes.
+    let publishing =
+        codegraph_files_containing(&worker_src, "pub async fn update_with_events_returning_in(");
+    assert!(!publishing.is_empty(), "the publishing command method");
+    assert!(
+        !codegraph_files_containing(&worker_src, "unit.fn_tx_conn().await").is_empty(),
+        "the publishing write joins the unit's transaction"
+    );
+    assert!(uow.contains("pub async fn fn_tx_conn("), "{uow}");
+    assert!(
+        !codegraph_files_containing(&worker_src, ".update_with_events_returning_in(&unit,")
+            .is_empty(),
+        "the `annotate` handler writes through update_with_events_returning"
+    );
+    // The one-statement update (issue #1091 Phase 2), when the root's shape
+    // is served, writes through the unit's write connection.
+    if update_tables.contains(&TABLE.to_string()) {
+        assert!(adapter.contains("async fn update_aggregate("), "{adapter}");
+        assert!(
+            uow.contains("pub async fn fn_write_conn<'s>("),
+            "the write connection"
+        );
+    }
+
+    install_cornucopia_stub(&output_dir);
+    let queries_dir = output_dir.join("cornucopia-queries");
+    fs::write(
+        queries_dir.join("Cargo.toml"),
+        format!(
+            "{}serde = {{ version = \"1\", features = [\"derive\"] }}\nserde_json = \"1\"\n",
+            cornucopia_queries_stub::CARGO_TOML
+        ),
+    )
+    .unwrap();
+    let stub = statement_fns_queries_rs(&StubTables {
+        cg_tables: &cg_tables,
+        list_tables: &list_tables,
+        scoped_tables: &scoped_tables,
+        search_tables: &search_tables,
+        update_tables: &update_tables,
+        create_tables: &create_tables,
+        delete_tables: &delete_tables,
+        gathers: &gathers,
+    });
+    fs::write(queries_dir.join("src").join("queries.rs"), &stub).unwrap();
+    let mut expected = stub_query_fns();
+    expected.extend(cg_tables.iter().map(|t| format!("cg_get_{t}")));
+    expected.extend(list_tables.iter().map(|t| format!("cg_list_{t}")));
+    expected.extend(scoped_tables.iter().map(|t| format!("cg_get_scoped_{t}")));
+    expected.extend(search_tables.iter().map(|t| format!("cg_search_{t}")));
+    expected.extend(update_tables.iter().map(|t| format!("cg_update_{t}")));
+    expected.extend(create_tables.iter().map(|(t, _)| format!("cg_create_{t}")));
+    expected.extend(
+        create_tables
+            .iter()
+            .map(|(t, _)| format!("cg_bulk_create_{t}")),
+    );
+    expected.extend(delete_tables.iter().map(|t| format!("cg_delete_{t}")));
+    expected.extend(gathers.iter().map(|(t, op)| format!("cg_gather_{t}_{op}")));
+    expected.sort();
+    assert_eq!(
+        emitted, expected,
+        "the stub query surface must cover EXACTLY the emitted `--!` annotations"
+    );
+
+    let native = cargo_check(&["check", "-p", WORKER_CRATE]);
+    assert_check_green("native whole-package worker (statement functions)", &native);
+    let wasm_worker = cargo_check(&[
+        "check",
+        "--lib",
+        "-p",
+        WORKER_CRATE,
+        "--no-default-features",
+        "--features",
+        "cloudflare-worker",
+        "--target",
+        "wasm32-unknown-unknown",
+    ]);
+    assert_check_green(
+        "wasm32 domain worker lib (statement functions)",
+        &wasm_worker,
+    );
 }

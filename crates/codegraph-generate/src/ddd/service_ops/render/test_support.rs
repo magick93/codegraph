@@ -25,6 +25,7 @@ pub(super) fn facts(
         // The arm KATs that exercise the sort arity set it explicitly.
         ux_sort_fields: false,
         pipelined_reads: false,
+        ..ExecutionRenderFacts::default()
     }
 }
 
@@ -61,6 +62,7 @@ pub(super) fn route(
         execution_block: String::new(),
         publish_arg: None,
         decision_calls: Vec::new(),
+        gather: None,
     }
 }
 

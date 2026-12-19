@@ -1298,6 +1298,8 @@ impl IfmlE2eTestGenerator {
                     // deferral) — the monolith default.
                     workers_topology: false,
                     ux: None,
+                    statement_functions: false,
+                    gather: false,
                     api_key_authz: self.api_key_authz,
                     pipelined_reads: false,
                 },

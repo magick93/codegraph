@@ -141,6 +141,7 @@ async fn run_monolith(idempotency: bool) -> BTreeMap<String, String> {
         event_idempotency: idempotency,
         auth_api_routes: true,
         db_pipelining: true,
+        db_statement_functions: false,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: false,

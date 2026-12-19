@@ -1,0 +1,22 @@
+import "notes.mox";
+
+application Notes {
+    base notes
+
+    module notes {
+        // Versioned: `optimisticLocking` is the entity-design default.
+        entity Note repository NoteRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        // The opt-out twin: no lock_version, no If-Match.
+        entity Tag !optimisticLocking repository TagRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+    }
+}

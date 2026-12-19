@@ -197,7 +197,18 @@ pub async fn {{ op.fn_name }}_exec(
     use axum::response::IntoResponse;
     let correlation_id = extract_correlation_id(&headers);
     let _ = &body;
-{% if op.record_load | default(value=true) %}
+{% if op.record_load | default(value=true) %}{% if op.gather %}
+    // The record and the read models its decisions read, in one gather
+    // function call (issue #1091).
+    let (response, mut gathered) = state.{{ domain }}_{{ module_name }}_queries
+        .gather_{{ op.gather.op_snake }}({{ param_name }}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())
+        .await
+        .map_err(|e: {{ domain | pascal_case }}Error| {
+            AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find {{ entity_name }}")
+                .with_correlation_id(correlation_id)
+        })?
+        .ok_or_else(|| AppError::not_found("{{ entity_name }} not found").with_correlation_id(correlation_id))?;
+{% else %}
     let {% if op.record_unread | default(value=false) %}_{% endif %}response = state.{{ domain }}_{{ module_name }}_queries
         .{% if role == "child" %}find_by_id_scoped({{ param_name }}, parent_id{% else %}find_by_id({{ param_name }}{% endif %}{% if is_auditable %}, false{% endif %}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())
         .await
@@ -206,7 +217,7 @@ pub async fn {{ op.fn_name }}_exec(
                 .with_correlation_id(correlation_id)
         })?
         .ok_or_else(|| AppError::not_found({% if role == "child" %}format!("{{ entity_name }} { {{- param_name -}} } not found under parent {parent_id}"){% else %}"{{ entity_name }} not found"{% endif %}).with_correlation_id(correlation_id))?;
-{% endif %}
+{% endif %}{% endif %}
 {% if op.authorize_fn | default(value="") | length > 0 %}
 {% if op.authorize_async | default(value=false) %}
     if let Err(reason) = {{ op.fn_name }}_authorize(&state, &api_key_info, &response).await {

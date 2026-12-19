@@ -12,7 +12,21 @@
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         Ok(())
     }
-{% if producer %}
+{% if optimistic_lock %}
+    /// [`Self::update_if_match_in`] in its own unit of work.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_if_match(&self, id: Uuid, cmd: Update{{ entity_name }}Request, expected_version: Option<i64>, source: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<(), {{ domain | pascal_case }}Error> {
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        self.update_if_match_in(&tx, id, cmd, expected_version, source).await?;
+        tx.commit().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        Ok(())
+    }
+{% endif %}{% if producer %}
     /// [`Self::update_with_events_in`] in its own unit of work.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_with_events(&self, id: Uuid, cmd: Update{{ entity_name }}Request, source: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String, outgoing: &[{{ producer.enum_name }}], traceparent: Option<String>) -> Result<(), {{ domain | pascal_case }}Error> {
@@ -31,17 +45,44 @@
     pub async fn update_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, source: {{ project.domain_types_crate }}::SourceContext) -> Result<(), {{ domain | pascal_case }}Error> {
         self.update_with_events_in(unit, id, cmd, source, &[], None).await
     }
+{% if optimistic_lock %}
+    /// [`Self::update_in`] that refuses a stale `If-Match` (issue #1091).
+    pub async fn update_if_match_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, expected_version: Option<i64>, source: {{ project.domain_types_crate }}::SourceContext) -> Result<(), {{ domain | pascal_case }}Error> {
+        self.update_events_if_match_in(unit, id, cmd, expected_version, source, &[], None).await
+    }
 
     /// Publishing variant (issue #820): the service-op handler passes the
     /// events the operation owns; the command publishes them inside the
     /// unit's transaction, after the write (and after_update_tx hooks). A
     /// publish failure rolls the business write back.
+    pub async fn update_with_events_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, source: {{ project.domain_types_crate }}::SourceContext, outgoing: &[{{ producer.enum_name }}], traceparent: Option<String>) -> Result<(), {{ domain | pascal_case }}Error> {
+        self.update_events_if_match_in(unit, id, cmd, None, source, outgoing, traceparent).await
+    }
+
+    /// The update core: the lock-version check (issue #1091), the write,
+    /// the hooks and the publish.
+    #[allow(clippy::too_many_arguments)]
+    async fn update_events_if_match_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, expected_version: Option<i64>, {{ source_param }}: {{ project.domain_types_crate }}::SourceContext, outgoing: &[{{ producer.enum_name }}], traceparent: Option<String>) -> Result<(), {{ domain | pascal_case }}Error> {
+{% else %}
+    /// Publishing variant (issue #820): the service-op handler passes the
+    /// events the operation owns; the command publishes them inside the
+    /// unit's transaction, after the write (and after_update_tx hooks). A
+    /// publish failure rolls the business write back.
     pub async fn update_with_events_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, {{ source_param }}: {{ project.domain_types_crate }}::SourceContext, outgoing: &[{{ producer.enum_name }}], traceparent: Option<String>) -> Result<(), {{ domain | pascal_case }}Error> {
+{% endif %}{% elif optimistic_lock %}
+    /// Update a {{ entity_name }} inside the request's unit of work (issue #1086).
+    pub async fn update_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, source: {{ project.domain_types_crate }}::SourceContext) -> Result<(), {{ domain | pascal_case }}Error> {
+        self.update_if_match_in(unit, id, cmd, None, source).await
+    }
+
+    /// [`Self::update_in`] that refuses a stale `If-Match` (issue #1091):
+    /// `expected_version` is the `lock_version` the caller last read.
+    pub async fn update_if_match_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, expected_version: Option<i64>, {{ source_param }}: {{ project.domain_types_crate }}::SourceContext) -> Result<(), {{ domain | pascal_case }}Error> {
 {% else %}
     /// Update a {{ entity_name }} inside the request's unit of work (issue #1086).
     pub async fn update_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, {{ source_param }}: {{ project.domain_types_crate }}::SourceContext) -> Result<(), {{ domain | pascal_case }}Error> {
 {% endif %}{% if lifecycle_status_guard %}{{ lifecycle_status_guard }}{% endif %}
-        let tx = unit.conn();
+        let tx = unit.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %};
         let crate::uow::Session { correlation_id, organization_id, api_key_id, .. } = unit.session().clone();
         // Hooks, notifications, events and case triggers read the session's
         // ids; a configuration without them reads none.
@@ -72,7 +113,18 @@
 
         {% endif %}
 
-{% if producer %}{{ producer.pre_read }}{% endif %}{% if case_transition_capture %}{{ case_transition_capture }}{% endif %}        self.repo.update(tx, id, cmd).await
+{% if optimistic_lock %}        // Issue #1091: bump lock_version first — ONE statement that also locks
+        // the row — and refuse a stale `If-Match` (the unit rolls the bump
+        // back with everything else). No live row bumps nothing; the write
+        // below then updates nothing and the caller's read-back answers 404.
+        let previous = self.repo.bump_version(tx, id).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        if let (Some(previous), Some(expected)) = (previous, expected_version) {
+            if previous != expected {
+                return Err({{ domain | pascal_case }}Error::PreconditionFailed(format!("{{ entity_name }} {id} is at lock_version {previous}, but If-Match named {expected}")));
+            }
+        }
+{% endif %}{% if producer %}{{ producer.pre_read }}{% endif %}{% if case_transition_capture %}{{ case_transition_capture }}{% endif %}        self.repo.update(tx, id, cmd).await
             .map_err(|e| {
                 let message = e.to_string();
                 if message == "Entity not found or already deleted" || message == "not found" {
@@ -135,4 +187,54 @@
 
         Ok(())
     }
-{% endif %}
+{% if one_statement_update %}
+    /// [`Self::update_returning_in`] in its own unit of work.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_returning(&self, id: Uuid, cmd: Update{{ entity_name }}Request, {% if optimistic_lock %}expected_version: Option<i64>, {% endif %}source: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<Option<super::dto_response::{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        let updated = self.update_returning_in(&tx, id, cmd, {% if optimistic_lock %}expected_version, {% endif %}source).await?;
+        tx.commit().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        Ok(updated)
+    }
+
+    /// Update a {{ entity_name }} and return the updated row (`None` when no
+    /// row was updated), inside the request's unit of work. The write and
+    /// the read-back are ONE generated statement function call (issue
+    /// #1091){% if update_extras %}; this entity's update also runs
+    /// in-transaction work (hooks, events, case triggers), so it takes the
+    /// expanded path and reads the row back through the GET function{% endif %}.
+    pub async fn update_returning_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, {% if optimistic_lock %}expected_version: Option<i64>, {% endif %}source: {{ project.domain_types_crate }}::SourceContext) -> Result<Option<super::dto_response::{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
+{% if update_extras %}        self.update_{% if optimistic_lock %}if_match_{% endif %}in(unit, id, cmd, {% if optimistic_lock %}expected_version, {% endif %}source).await?;
+        self.repo.find_aggregate_by_id(unit.fn_conn(), &unit.session_json(), id{% if is_auditable %}, false{% endif %}).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))
+{% else %}        let _ = source;
+{% if lifecycle_status_guard %}{{ lifecycle_status_guard }}{% endif %}
+{% if project.persistence_provider == "cornucopia" %}        let mut fresh = None;
+        let conn = unit.fn_write_conn(&mut fresh).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        let updated = self.repo.update_aggregate(&conn, &unit.session_json(), id, &cmd{% if optimistic_lock %}, expected_version{% endif %}).await
+{% else %}        let updated = self.repo.update_aggregate(unit.fn_conn(), &unit.session_json(), id, &cmd{% if optimistic_lock %}, expected_version{% endif %}).await
+{% endif %}{% if optimistic_lock %}            .map_err(|e| match e.downcast_ref::<super::repository::StaleVersion>() {
+                // Issue #1091: the function wrote nothing for a stale If-Match.
+                Some(stale) => {{ domain | pascal_case }}Error::PreconditionFailed(format!("{{ entity_name }} {id} is at lock_version {}, but If-Match named {}", stale.current, expected_version.unwrap_or_default())),
+                None => {{ domain | pascal_case }}Error::from_repo_err(e),
+            })?;{% else %}            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% endif %}
+        if updated.is_some() {
+            unit.after_commit(async move {
+                tracing::info!(entity_id = %id, event = "updated", "{{ entity_name }}");
+            });{% if has_extension_points %}
+            if let Some(dispatcher) = self.dispatcher.clone() {
+                let crate::uow::Session { correlation_id, organization_id, .. } = unit.session().clone();
+                unit.after_commit(async move {
+                    dispatcher.notify(organization_id, "{{ entity_ref }}", "updated", id, correlation_id).await;
+                });
+            }{% endif %}
+        }
+        Ok(updated)
+{% endif %}    }
+{% endif %}{% endif %}

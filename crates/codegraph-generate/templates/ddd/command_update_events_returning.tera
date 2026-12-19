@@ -1,0 +1,62 @@
+{% if publish_returning %}
+    /// [`Self::update_with_events_returning_in`] in its own unit of work.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_with_events_returning(&self, id: Uuid, cmd: Update{{ entity_name }}Request, {% if optimistic_lock %}expected_version: Option<i64>, {% endif %}source: {{ project.domain_types_crate }}::SourceContext, correlation_id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String, outgoing: &[{{ producer.enum_name }}], traceparent: Option<String>) -> Result<Option<super::dto_response::{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
+{% if project.persistence_provider == "cornucopia" %}        let db = crate::uow::UowClient::from_source(&*self.client_source).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+{% else %}        let db = crate::uow::UowClient::from_db(&self.db);
+{% endif %}        let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, correlation_id)).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        let updated = self.update_with_events_returning_in(&tx, id, cmd, {% if optimistic_lock %}expected_version, {% endif %}source, outgoing, traceparent).await?;
+        tx.commit().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        Ok(updated)
+    }
+
+    /// Publishing update that returns the updated row (`None` when no row
+    /// was updated; nothing is then published), inside the request's unit
+    /// of work (issue #1091). {% if publish_extras %}This entity's update also
+    /// runs other in-transaction work (hooks, case triggers), so it takes
+    /// the expanded update and reads the row back through the GET function.{% else %}The write and the read-back are ONE
+    /// generated statement-function call on the unit's transaction; the
+    /// events are built from the row it returns and published on the same
+    /// transaction, so a failed publish rolls the write back.{% endif %}
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_with_events_returning_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid, cmd: Update{{ entity_name }}Request, {% if optimistic_lock %}expected_version: Option<i64>, {% endif %}source: {{ project.domain_types_crate }}::SourceContext, outgoing: &[{{ producer.enum_name }}], traceparent: Option<String>) -> Result<Option<super::dto_response::{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
+{% if publish_extras %}{% if optimistic_lock %}        self.update_events_if_match_in(unit, id, cmd, expected_version, source, outgoing, traceparent).await?;
+{% else %}        self.update_with_events_in(unit, id, cmd, source, outgoing, traceparent).await?;
+{% endif %}        self.repo.find_aggregate_by_id(unit.fn_conn(), &unit.session_json(), id{% if is_auditable %}, false{% endif %}).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))
+{% else %}        let _ = source;
+{% if lifecycle_status_guard %}{{ lifecycle_status_guard }}{% endif %}
+        let tx = unit.conn(){% if project.persistence_provider != "cornucopia" %}.await?{% endif %};
+        let crate::uow::Session { correlation_id, organization_id, .. } = unit.session().clone();
+{% if producer.needs_previous_state %}        // The function also returns the pre-write aggregate (the events bind
+        // the previous state), read in the same call before the write.
+{% endif %}{% if project.persistence_provider == "cornucopia" %}        // The unit's own transaction, begun now: the publishes below must
+        // commit (or roll back) with this write.
+        let conn = unit.fn_tx_conn().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+{% set write_conn = "&conn" %}{% else %}{% set write_conn = "unit.fn_conn()" %}{% endif %}{% if producer.needs_previous_state %}        let updated = self.repo.update_aggregate_with_previous({{ write_conn }}, &unit.session_json(), id, &cmd{% if optimistic_lock %}, expected_version{% endif %}, !outgoing.is_empty()).await
+{% else %}        let updated = self.repo.update_aggregate({{ write_conn }}, &unit.session_json(), id, &cmd{% if optimistic_lock %}, expected_version{% endif %}).await
+{% endif %}{% if optimistic_lock %}            .map_err(|e| match e.downcast_ref::<super::repository::StaleVersion>() {
+                // Issue #1091: the function wrote nothing for a stale If-Match.
+                Some(stale) => {{ domain | pascal_case }}Error::PreconditionFailed(format!("{{ entity_name }} {id} is at lock_version {}, but If-Match named {}", stale.current, expected_version.unwrap_or_default())),
+                None => {{ domain | pascal_case }}Error::from_repo_err(e),
+            })?;{% else %}            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% endif %}
+{% if producer.needs_previous_state %}        let Some((updated, publish_before)) = updated else {
+            return Ok(None);
+        };{% else %}        let Some(updated) = updated else {
+            return Ok(None);
+        };{% endif %}
+{{ producer.publish_block_bound }}        unit.after_commit(async move {
+            tracing::info!(entity_id = %id, event = "updated", "{{ entity_name }}");
+        });{% if has_extension_points %}
+        if let Some(dispatcher) = self.dispatcher.clone() {
+            unit.after_commit(async move {
+                dispatcher.notify(organization_id, "{{ entity_ref }}", "updated", id, correlation_id).await;
+            });
+        }{% endif %}
+        Ok(Some(updated))
+{% endif %}    }
+{% endif %}

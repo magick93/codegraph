@@ -1,0 +1,1915 @@
+//! Statements and round trips per request, measured on the wire (issue
+//! #1091, Phase 0).
+//!
+//! On Workers + Hyperdrive every statement is a ~63 ms pool→origin round
+//! trip and pipelining does not overlap them (#1090), so a request costs
+//! what it sends. This gate boots generated apps with their database URL
+//! pointed at a counting proxy (`test_framework::statement_counter`) and
+//! records, for each CRUD operation, the statements sent and the flights
+//! (times the client waited for Postgres).
+//!
+//! # What runs
+//!
+//! * Node-free (PR CI): KATs over the proxy's pure wire parser — a
+//!   pipelined `BEGIN` + bundle is one flight, a serial pair is two, a named
+//!   prepare costs a flight of its own, startup and SSL negotiation are not
+//!   counted — plus the URL rewrite and the baseline file format.
+//! * `statement_counts_stay_within_the_baseline` (`#[ignore]`, Postgres +
+//!   two cold app builds; the ops `runtime` shard): one model (a root with
+//!   child and grandchild collections and a junction) is generated twice —
+//!   the SeaORM monolith (`default` profile) and a native cornucopia domain
+//!   worker (`workers-cornucopia`, built against the REAL cornucopia over the
+//!   migrated band) — and each is driven through create, get, list and
+//!   update. Every operation's counts must stay within
+//!   `tests/fixtures/statement_counts/baseline.txt`; a count below its
+//!   ceiling prints a note so the ceiling can be tightened. Later #1091
+//!   phases lower the ceilings (target: get 1, list 1, update 1).
+//!
+//! Re-record the baseline (review the diff; it is the record of the cost):
+//!
+//! ```bash
+//! STATEMENT_COUNT_BLESS=1 cargo test -p codegraph --test statement_count_runtime_tests -- --ignored --nocapture
+//! ```
+//!
+//! Background statements that are not caused by the request — webhook and
+//! event drain polls, the timer and case workers — are filtered out by
+//! `is_background`. The API-key usage log is NOT filtered: it is a statement
+//! the request causes.
+
+#[path = "gate_reset.rs"]
+mod gate_reset;
+
+#[path = "test_framework/mod.rs"]
+mod test_framework;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use test_framework::axum_server;
+use test_framework::pgmq::apply_pgmq_band;
+use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::process::have_tool;
+use test_framework::statement_counter::{
+    ConnParser, ParsedEvent, StatementCounter, StatementKind, WireReport, rewrite_host_port,
+};
+
+// ── The fixture ───────────────────────────────────────────────────────────
+
+const MODEL_MOX: &str = r#"
+package time
+
+class ProjectType {
+    String name
+}
+
+class TimecardType {
+    String label
+    String[0..1] memo
+    refers ProjectType[0..*] projects
+    contains TimecardItemType[0..*] items
+    contains TimecardRateType[0..*] rates
+}
+
+class TimecardItemType {
+    String note
+    contains TimecardAllowanceType[0..*] allowances
+}
+
+class TimecardAllowanceType {
+    String code
+}
+
+class TimecardRateType {
+    String name
+}
+
+class TimecardNoteType {
+    refers TimecardType timecard
+    String body
+    contains NoteTagType[0..*] tags
+}
+
+class NoteTagType {
+    String tag
+}
+
+class DocumentType {
+    String title
+    String[0..1] note
+}
+
+class TaskType {
+    String title
+    int points
+    String[0..1] grade
+}
+"#;
+
+/// The worker legs' decision op (issue #1091 Phase 3): `grade` invokes a
+/// `.dmn` service whose `peers` input a checked-SQL read model supplies.
+/// Workers only — the SeaORM provider refuses checked SQL by name.
+const WORKER_DESIGN_IMPORTS: &str = "import \"rules/grade.dmn\";\n";
+
+const WORKER_DESIGN_MEMBERS: &str = r#"        entity TaskType repository TaskRepository {
+            findById;
+            save;
+            TaskFacts facts(String title) sql "queries/facts.sql";
+        }
+
+        dto TaskFacts {
+            double peers;
+        }
+
+        service TaskService {
+            inject TaskRepository;
+            inject decision grade_service;
+            grade => TaskRepository.save invokes grade_service;
+        }
+"#;
+
+const GRADE_DMN: &str = r#"
+decision_model Grade {
+    inputs { points: double; peers: double; }
+    decisions {
+        decision grade {
+            output string;
+            logic table "./tables/grade.md"
+        }
+    }
+    requirements {
+        information {
+            grade requires points;
+            grade requires peers;
+        }
+    }
+    services {
+        service grade_service {
+            inputs { points peers }
+            outputs { grade }
+            encapsulates { grade }
+        }
+    }
+}
+"#;
+
+const GRADE_TABLE: &str = "\
+| U | points | peers | grade |
+|:-:|:------:|:-----:|:-----:|
+|   |  `i`   |  `i`  |  `o`  |
+| 1 |   -    | >= 2  | \"busy\" |
+| 2 |   -    | < 2   | \"quiet\" |
+";
+
+/// The read model: how many tasks share the title.
+const FACTS_SQL: &str =
+    "SELECT count(*)::float8 AS peers\nFROM time.task t\nWHERE t.title = :title;\n";
+
+/// A versioned entity (issue #1091): `optimisticLocking` is the `.ddd`
+/// entity-design default, so `DocumentType` carries `lock_version`.
+const DESIGN_DDD: &str = r#"import "time.mox";
+
+application Time {
+    base time
+
+    module time {
+        service DocumentService {
+            inject DocumentRepository;
+            rename => DocumentRepository.save;
+            discard => DocumentRepository.delete;
+        }
+        entity DocumentType repository DocumentRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+    }
+}
+"#;
+
+const DOMAINS_TOML: &str = r#"
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.time]
+label = "Time"
+schema_dir = "time"
+postgres_schema = "time"
+
+[domains.time.entity_config.TimecardType]
+role = "root"
+filter_fields = ["label"]
+
+[domains.time.entity_config.TimecardType.search]
+fts_columns = ["label"]
+
+[domains.time.entity_config.TimecardNoteType]
+role = "child"
+parent = "TimecardType"
+parent_ref = "timecard_id"
+path_segment = "notes"
+
+[domains.time.entity_config.ProjectType]
+role = "root"
+
+[domains.time.entity_config.DocumentType]
+role = "root"
+
+[domains.time.entity_config.TaskType]
+role = "root"
+"#;
+
+const DOMAIN: &str = "time";
+
+fn manifest_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn workspace_root() -> PathBuf {
+    manifest_dir().join("../..")
+}
+
+fn gate_root() -> PathBuf {
+    workspace_root().join("target/statement-count-gate")
+}
+
+fn baseline_path() -> PathBuf {
+    manifest_dir().join("tests/fixtures/statement_counts/baseline.txt")
+}
+
+/// The two legs: which profile generates them and how they are built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leg {
+    /// The SeaORM monolith (`default` profile).
+    Monolith,
+    /// The same monolith with `db_statement_functions = true` (issue #1091
+    /// slice 4): reads call the same generated functions as the worker.
+    MonolithFns,
+    /// A native cornucopia domain worker (`workers-cornucopia`).
+    Worker,
+    /// The same worker with `db_statement_functions = true` (issue #1091):
+    /// reads are one generated function call each.
+    WorkerFns,
+}
+
+impl Leg {
+    fn name(self) -> &'static str {
+        match self {
+            Leg::Monolith => "monolith",
+            Leg::MonolithFns => "monolith-fns",
+            Leg::Worker => "worker",
+            Leg::WorkerFns => "worker-fns",
+        }
+    }
+
+    fn profile(self) -> &'static str {
+        match self {
+            Leg::Monolith | Leg::MonolithFns => "default",
+            Leg::Worker | Leg::WorkerFns => "workers-cornucopia",
+        }
+    }
+
+    fn app_dir(self) -> PathBuf {
+        gate_root().join(self.name()).join("app")
+    }
+
+    /// The cargo cache beside the swept app tree (the #694 split).
+    fn target_dir(self) -> PathBuf {
+        gate_root().join(self.name()).join("target")
+    }
+
+    fn logs_dir(self) -> PathBuf {
+        gate_root().join(self.name()).join("logs")
+    }
+
+    /// A cornucopia worker leg (the decision op runs only there).
+    fn is_worker(self) -> bool {
+        matches!(self, Leg::Worker | Leg::WorkerFns)
+    }
+
+    /// The operations measured on this leg.
+    fn operations(self) -> Vec<&'static str> {
+        let mut ops = OPERATIONS.to_vec();
+        if self.is_worker() {
+            ops.push("action-decide");
+        }
+        ops
+    }
+}
+
+/// The workspace profiles with path deps and no gRPC (no protoc), the
+/// recipes `service_ops_hurl_gate` (monolith) and
+/// `cornucopia_lifecycle_compile_tests` (workers) use.
+fn write_profiles(dir: &Path, leg: Leg) -> PathBuf {
+    let type_contracts = workspace_root().join("crates/codegraph-type-contracts");
+    let mut text = fs::read_to_string(workspace_root().join("profiles.toml"))
+        .expect("workspace profiles.toml");
+    text = text.replace(
+        "[profiles.default.meta]\n",
+        &format!(
+            "[profiles.default.meta]\n\
+             domain_types_base = \"crates/domain-types\"\n\
+             type_contracts_base = \"{}\"\n",
+            type_contracts.display()
+        ),
+    );
+    text = text.replace(
+        "[profiles.default.features]\n",
+        &format!(
+            "[profiles.default.features]\ndependency_strategy = \"path\"\n\
+             db_statement_functions = {}\n",
+            leg == Leg::MonolithFns
+        ),
+    );
+    text = text.replace(
+        "domain_types_base = \"crates/hr-domain-types\"",
+        &format!(
+            "domain_types_base = \"crates/domain-types\"\n\
+             type_contracts_base = \"{}\"",
+            type_contracts.display()
+        ),
+    );
+    text = text.replace(
+        "[profiles.workers-cornucopia.features]\n",
+        &format!(
+            "[profiles.workers-cornucopia.features]\ndependency_strategy = \"path\"\n\
+             db_statement_functions = {}\n",
+            leg == Leg::WorkerFns
+        ),
+    );
+    text = text.replace(
+        "    \"ddl\", \"cornucopia_queries\", \"cornucopia_repo\",",
+        "    \"ddl\", \"sea_orm_entity\", \"cornucopia_queries\", \"cornucopia_repo\",",
+    );
+    let filtered: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("\"grpc_"))
+        .collect();
+    let path = dir.join("profiles.toml");
+    fs::write(&path, filtered.join("\n")).expect("write the gate profiles.toml");
+    path
+}
+
+async fn generate(leg: Leg) -> PathBuf {
+    let scratch = tempfile::tempdir().expect("fixture tempdir");
+    let config = scratch.path().join("domains.toml");
+    let mox = scratch.path().join("model/time.mox");
+    fs::write(&config, DOMAINS_TOML).unwrap();
+    fs::create_dir_all(scratch.path().join("model")).unwrap();
+    fs::write(&mox, MODEL_MOX).unwrap();
+    let ddd = scratch.path().join("model/time.ddd");
+    if leg.is_worker() {
+        let design = DESIGN_DDD
+            .replacen(
+                "import \"time.mox\";\n",
+                &format!("import \"time.mox\";\n{WORKER_DESIGN_IMPORTS}"),
+                1,
+            )
+            .replacen(
+                "    module time {\n",
+                &format!("    module time {{\n{WORKER_DESIGN_MEMBERS}"),
+                1,
+            );
+        assert_ne!(design, DESIGN_DDD, "the design anchors moved");
+        fs::write(&ddd, design).unwrap();
+        let rules = scratch.path().join("model/rules");
+        fs::create_dir_all(rules.join("tables")).unwrap();
+        fs::write(rules.join("grade.dmn"), GRADE_DMN).unwrap();
+        fs::write(rules.join("tables/grade.md"), GRADE_TABLE).unwrap();
+        fs::create_dir_all(scratch.path().join("model/queries")).unwrap();
+        fs::write(scratch.path().join("model/queries/facts.sql"), FACTS_SQL).unwrap();
+    } else {
+        fs::write(&ddd, DESIGN_DDD).unwrap();
+    }
+    let profiles = write_profiles(scratch.path(), leg);
+    let output = leg.app_dir();
+    gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &config,
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &[mox],
+            ddd_files: &[ddd],
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profile_name: leg.profile(),
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap_or_else(|e| panic!("generation of the {} leg must succeed: {e}", leg.name()));
+    output
+}
+
+// ── The baseline ──────────────────────────────────────────────────────────
+
+/// `(leg, operation) → (statements, flights)` ceilings.
+type Baseline = BTreeMap<(String, String), (usize, u64)>;
+
+/// One `leg operation statements flights` line per entry; `#` comments.
+fn parse_baseline(text: &str) -> Result<Baseline, String> {
+    let mut out = Baseline::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let [leg, op, statements, flights] = parts[..] else {
+            return Err(format!("line {}: expected 4 fields: `{line}`", n + 1));
+        };
+        let statements = statements
+            .parse()
+            .map_err(|e| format!("line {}: statements: {e}", n + 1))?;
+        let flights = flights
+            .parse()
+            .map_err(|e| format!("line {}: flights: {e}", n + 1))?;
+        out.insert((leg.to_string(), op.to_string()), (statements, flights));
+    }
+    Ok(out)
+}
+
+fn render_baseline(counts: &Baseline) -> String {
+    let mut text = String::from(
+        "# Statements and flights (round trips) per request — issue #1091.\n\
+         # Written by statement_count_runtime_tests (STATEMENT_COUNT_BLESS=1).\n\
+         # leg operation statements flights\n",
+    );
+    for ((leg, op), (statements, flights)) in counts {
+        text.push_str(&format!("{leg} {op} {statements} {flights}\n"));
+    }
+    text
+}
+
+/// Flights a leg may exceed its baseline by. The SeaORM legs prepare
+/// through sqlx's per-connection statement cache, so whether a statement
+/// costs a Parse round trip depends on which pooled connection the request
+/// gets: their flight counts move by a few between runs while the
+/// statements do not. The pool's own Sync-only round trips on the request's
+/// connections vary too (one run counted 9 flights for an action delete,
+/// the next 14, over identical statements). Statement ceilings are always
+/// exact, and so are the cornucopia legs' flights (one client per request).
+fn flight_slack(leg: &str) -> u64 {
+    if leg.starts_with("monolith") { 6 } else { 0 }
+}
+
+/// Statements a request does not cause: drain polls and background workers.
+fn is_background(sql: &str) -> bool {
+    let sql = sql.to_ascii_lowercase();
+    [
+        "pgmq.read",
+        "pgmq.delete",
+        // The monolith dispatcher's queue discovery poll.
+        "pgmq.list_queues",
+        "pgmq.archive",
+        "webhook_delivery",
+        // The webhook dispatcher handling an earlier write's event.
+        "find_webhook_subscriptions",
+        "claim_case_",
+        "case_timer",
+        "event_consumption",
+        "pg_advisory",
+    ]
+    .iter()
+    .any(|needle| sql.contains(needle))
+}
+
+// ── Node-free KATs ────────────────────────────────────────────────────────
+
+#[test]
+fn background_statements_are_filtered() {
+    assert!(is_background("SELECT * FROM pgmq.read($1, $2, $3)"));
+    assert!(is_background(
+        "SELECT queue_name FROM pgmq.list_queues() WHERE queue_name LIKE 'events_%'"
+    ));
+    assert!(is_background(
+        "SELECT s.url FROM platform.find_webhook_subscriptions($1, $2, $3, $4) s"
+    ));
+    assert!(!is_background("SELECT public.verify_api_key($1) as result"));
+    assert!(!is_background(
+        "SELECT \"time\".\"cg_get_timecard_v1\"($1::text::jsonb, $2::uuid, $3::boolean)"
+    ));
+}
+
+fn frame(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend_from_slice(&(body.len() as u32 + 4).to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+fn cstring(s: &str) -> Vec<u8> {
+    let mut out = s.as_bytes().to_vec();
+    out.push(0);
+    out
+}
+
+fn query(sql: &str) -> Vec<u8> {
+    frame(b'Q', &cstring(sql))
+}
+
+/// `Parse(name, sql) Bind(portal "", name) Execute("") Sync`.
+fn extended(name: &str, sql: &str) -> Vec<u8> {
+    let mut parse = cstring(name);
+    parse.extend(cstring(sql));
+    parse.extend_from_slice(&0u16.to_be_bytes());
+    let mut bind = cstring("");
+    bind.extend(cstring(name));
+    bind.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    let mut execute = cstring("");
+    execute.extend_from_slice(&0u32.to_be_bytes());
+    [
+        frame(b'P', &parse),
+        frame(b'B', &bind),
+        frame(b'E', &execute),
+        frame(b'S', &[]),
+    ]
+    .concat()
+}
+
+fn ready() -> Vec<u8> {
+    frame(b'Z', b"I")
+}
+
+/// A started, authenticated connection (startup message + first `Z`).
+fn started_parser() -> ConnParser {
+    let mut parser = ConnParser::default();
+    let mut startup = 196_608u32.to_be_bytes().to_vec();
+    startup.extend(cstring("user"));
+    startup.extend(cstring("app"));
+    startup.push(0);
+    let mut msg = (startup.len() as u32 + 4).to_be_bytes().to_vec();
+    msg.extend(startup);
+    assert!(parser.feed_client(&msg).is_empty());
+    parser.feed_server(&frame(b'R', &0u32.to_be_bytes()));
+    parser.feed_server(&ready());
+    parser
+}
+
+fn flights(events: &[ParsedEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, ParsedEvent::FlightStart))
+        .count()
+}
+
+fn statements(events: &[ParsedEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ParsedEvent::Statement { sql, .. } => Some(sql.clone()),
+            ParsedEvent::FlightStart => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_accepted_tls_negotiation_marks_the_connection_opaque() {
+    let mut parser = ConnParser::default();
+    let mut ssl = 8u32.to_be_bytes().to_vec();
+    ssl.extend_from_slice(&80_877_103u32.to_be_bytes());
+    assert!(parser.feed_client(&ssl).is_empty());
+    parser.feed_server(b"S");
+    assert!(parser.encrypted);
+    // TLS records are never parsed as messages.
+    assert!(parser.feed_client(&query("SELECT 1")).is_empty());
+}
+
+#[test]
+fn startup_and_ssl_negotiation_are_not_traffic() {
+    let mut parser = ConnParser::default();
+    let mut ssl = 8u32.to_be_bytes().to_vec();
+    ssl.extend_from_slice(&80_877_103u32.to_be_bytes());
+    assert!(parser.feed_client(&ssl).is_empty());
+    // The one-byte refusal, then a startup, auth OK and the first Z.
+    parser.feed_server(b"N");
+    let mut startup = 196_608u32.to_be_bytes().to_vec();
+    startup.extend(cstring("user"));
+    startup.extend(cstring("app"));
+    startup.push(0);
+    let mut msg = (startup.len() as u32 + 4).to_be_bytes().to_vec();
+    msg.extend(startup);
+    assert!(parser.feed_client(&msg).is_empty());
+    parser.feed_server(&[frame(b'R', &0u32.to_be_bytes()), ready()].concat());
+    let events = parser.feed_client(&query("SELECT 1"));
+    assert_eq!(flights(&events), 1);
+    assert_eq!(statements(&events), ["SELECT 1"]);
+}
+
+#[test]
+fn a_pipelined_begin_and_bundle_is_one_flight() {
+    let mut parser = started_parser();
+    // BEGIN and the session bundle written before any reply arrives.
+    let bytes = [
+        query("BEGIN"),
+        extended("", "SELECT set_config($1, $2, true)"),
+    ]
+    .concat();
+    let events = parser.feed_client(&bytes);
+    assert_eq!(flights(&events), 1, "{events:?}");
+    assert_eq!(
+        statements(&events),
+        ["BEGIN", "SELECT set_config($1, $2, true)"]
+    );
+    // Both answered; the next statement opens a new flight.
+    parser.feed_server(&[ready(), ready()].concat());
+    let events = parser.feed_client(&extended("", "SELECT 1"));
+    assert_eq!(flights(&events), 1);
+}
+
+#[test]
+fn a_serial_pair_is_two_flights() {
+    let mut parser = started_parser();
+    let first = parser.feed_client(&query("BEGIN"));
+    parser.feed_server(&ready());
+    let second = parser.feed_client(&extended("", "SELECT 1"));
+    assert_eq!(flights(&first) + flights(&second), 2);
+}
+
+#[test]
+fn a_reply_that_has_not_arrived_keeps_the_flight_open() {
+    let mut parser = started_parser();
+    let first = parser.feed_client(&query("BEGIN"));
+    // No Z yet: the second statement is pipelined into the same flight.
+    let second = parser.feed_client(&query("SELECT 1"));
+    parser.feed_server(&ready());
+    // One of two sync points is still outstanding.
+    let third = parser.feed_client(&query("SELECT 2"));
+    assert_eq!(flights(&first), 1);
+    assert_eq!(flights(&second), 0);
+    assert_eq!(flights(&third), 0);
+}
+
+#[test]
+fn a_named_prepare_costs_its_own_flight() {
+    let mut parser = started_parser();
+    // Parse + Describe + Sync, wait, then Bind + Execute + Sync.
+    let mut parse = cstring("s1");
+    parse.extend(cstring("SELECT $1::int"));
+    parse.extend_from_slice(&0u16.to_be_bytes());
+    let mut describe = vec![b'S'];
+    describe.extend(cstring("s1"));
+    let prepare = [
+        frame(b'P', &parse),
+        frame(b'D', &describe),
+        frame(b'S', &[]),
+    ]
+    .concat();
+    let first = parser.feed_client(&prepare);
+    parser.feed_server(&ready());
+    let mut bind = cstring("");
+    bind.extend(cstring("s1"));
+    bind.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    let mut execute = cstring("");
+    execute.extend_from_slice(&0u32.to_be_bytes());
+    let run = [frame(b'B', &bind), frame(b'E', &execute), frame(b'S', &[])].concat();
+    let second = parser.feed_client(&run);
+    assert_eq!(flights(&first) + flights(&second), 2);
+    // The statement is counted once, at Execute, with the prepared text.
+    assert!(statements(&first).is_empty());
+    assert_eq!(statements(&second), ["SELECT $1::int"]);
+}
+
+#[test]
+fn split_frames_parse_like_whole_ones() {
+    let mut parser = started_parser();
+    let bytes = extended("", "SELECT now()");
+    let mut events = Vec::new();
+    for chunk in bytes.chunks(3) {
+        events.extend(parser.feed_client(chunk));
+    }
+    assert_eq!(flights(&events), 1);
+    assert_eq!(statements(&events), ["SELECT now()"]);
+}
+
+#[test]
+fn report_filters_background_statements_and_their_flights() {
+    use test_framework::statement_counter::WireStatement;
+    let statement = |flight, sql: &str| WireStatement {
+        connection: 0,
+        flight,
+        kind: StatementKind::Extended,
+        sql: sql.to_string(),
+    };
+    let report = WireReport {
+        statements: vec![
+            statement(1, "BEGIN"),
+            statement(1, "SELECT set_config($1,$2,true)"),
+            statement(2, "SELECT * FROM pgmq.read($1, 30, 100)"),
+            statement(3, "SELECT id FROM time.timecard"),
+        ],
+        flights: 3,
+        flight_log: Vec::new(),
+    };
+    let kept = report.without(is_background);
+    assert_eq!(kept.statement_count(), 3);
+    assert_eq!(kept.flights, 2);
+}
+
+/// Flights on a connection that ran none of the request's statements (a
+/// background pool opening and polling) do not count; a statement-less
+/// flight (a named prepare) goes with the next statement on its connection:
+/// counted before a request statement, dropped before a background one.
+#[test]
+fn flights_count_only_on_the_requests_connections() {
+    use test_framework::statement_counter::WireStatement;
+    let statement = |connection, flight, sql: &str| WireStatement {
+        connection,
+        flight,
+        kind: StatementKind::Extended,
+        sql: sql.to_string(),
+    };
+    let report = WireReport {
+        statements: vec![
+            statement(0, 2, "SELECT id FROM time.timecard"),
+            statement(1, 4, "SELECT * FROM pgmq.read($1, 30, 100)"),
+        ],
+        flights: 5,
+        // conn 0: a prepare flight (1) and its execute (2); conn 1: the
+        // background poll (4) and two statement-less flights (3, 5).
+        flight_log: vec![(0, 1), (0, 2), (1, 3), (1, 4), (1, 5)],
+    };
+    assert_eq!(report.without(is_background).flights, 2);
+
+    // One shared connection: a request prepare + execute (1, 2), then a
+    // background prepare + poll (3, 4), then a trailing prepare (5).
+    let shared = WireReport {
+        statements: vec![
+            statement(0, 2, "SELECT id FROM time.timecard"),
+            statement(0, 4, "SELECT * FROM pgmq.read($1, 30, 100)"),
+        ],
+        flights: 5,
+        flight_log: vec![(0, 1), (0, 2), (0, 3), (0, 4), (0, 5)],
+    };
+    assert_eq!(shared.without(is_background).flights, 2);
+}
+
+#[test]
+fn generated_values_are_masked_inside_strings() {
+    let id = "aafc2785-1a18-4c5e-b072-ccde553da2b0";
+    assert_eq!(
+        mask_uuids(&format!("/api/v1/time/timecard/{id}/project")),
+        "/api/v1/time/timecard/<generated>/project"
+    );
+    let body = normalize_body(&format!(
+        r#"{{"data":{{"id":"{id}","created_at":"2026-12-18T10:00:00.1+00:00","label":"x"}},"meta":{{"c":1}}}}"#
+    ));
+    assert_eq!(
+        body,
+        serde_json::json!({"data": {"id": "<generated>", "created_at": "<generated>", "label": "x"}})
+    );
+}
+
+#[test]
+fn database_urls_are_rewritten_to_the_proxy() {
+    let addr: std::net::SocketAddr = "127.0.0.1:6000".parse().unwrap();
+    assert_eq!(
+        rewrite_host_port("postgres://u:p@localhost:5432/db?sslmode=disable", &addr),
+        "postgres://u:p@127.0.0.1:6000/db?sslmode=disable"
+    );
+    assert_eq!(
+        rewrite_host_port("postgresql://localhost/db", &addr),
+        "postgresql://127.0.0.1:6000/db"
+    );
+    assert_eq!(
+        rewrite_host_port("postgres://u@[::1]:5432/db", &addr),
+        "postgres://u@127.0.0.1:6000/db"
+    );
+}
+
+#[test]
+fn the_committed_baseline_parses_and_covers_both_legs() {
+    let text = fs::read_to_string(baseline_path()).expect("the committed baseline");
+    let baseline = parse_baseline(&text).expect("the baseline parses");
+    for leg in LEGS {
+        for op in leg.operations() {
+            assert!(
+                baseline.contains_key(&(leg.name().to_string(), op.to_string())),
+                "the baseline has no `{} {op}` line",
+                leg.name()
+            );
+        }
+    }
+    assert_eq!(
+        render_baseline(&baseline),
+        text,
+        "the baseline is in canonical form"
+    );
+}
+
+// ── The live gate ─────────────────────────────────────────────────────────
+
+const OPERATIONS: [&str; 11] = [
+    "create",
+    "bulk-create",
+    "delete",
+    "get",
+    "list",
+    "update",
+    "scoped-get",
+    "search",
+    "locked-update",
+    "action-save",
+    "action-delete",
+];
+
+const LEGS: [Leg; 4] = [Leg::Monolith, Leg::MonolithFns, Leg::Worker, Leg::WorkerFns];
+
+/// `text` with every embedded UUID (a link `href`, an id) masked.
+fn mask_uuids(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if let Some(candidate) = text.get(i..i + 36)
+            && uuid::Uuid::parse_str(candidate).is_ok()
+        {
+            out.push_str("<generated>");
+            i += 36;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// A response body with every generated value (uuids, timestamps) replaced
+/// by a placeholder, so two runs over different databases compare.
+fn normalize_body(body: &str) -> serde_json::Value {
+    fn walk(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::String(s) => {
+                let timestamp =
+                    s.len() >= 19 && s.as_bytes()[4] == b'-' && s.as_bytes()[10] == b'T';
+                *s = if timestamp {
+                    "<generated>".to_string()
+                } else {
+                    mask_uuids(s)
+                };
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(walk),
+            serde_json::Value::Object(map) => {
+                map.remove("meta");
+                map.values_mut().for_each(walk);
+            }
+            _ => {}
+        }
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("non-JSON body ({e}): {body}"));
+    walk(&mut value);
+    value
+}
+
+/// curl with the API key; returns (status, body).
+async fn http(method: &str, url: &str, api_key: &str, body: Option<&str>) -> (u16, String) {
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args([
+        "-s",
+        // `fields[timecard]` is not a curl glob.
+        "--globoff",
+        "--max-time",
+        "20",
+        "-X",
+        method,
+        "-w",
+        "\n%{http_code}",
+    ])
+    .arg("-H")
+    .arg(format!("Authorization: Bearer {api_key}"))
+    .arg("-H")
+    .arg("Content-Type: application/json");
+    if let Some(body) = body {
+        cmd.args(["--data-binary", body]);
+    }
+    cmd.arg(url);
+    let out = cmd.output().await.expect("spawn curl");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (body, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
+    (status.trim().parse().unwrap_or(0), body.to_string())
+}
+
+/// curl with the API key and extra headers; returns (status, ETag, body).
+async fn http_versioned(
+    method: &str,
+    url: &str,
+    api_key: &str,
+    if_match: Option<&str>,
+    body: Option<&str>,
+) -> (u16, Option<String>, String) {
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args([
+        "-s",
+        "--max-time",
+        "20",
+        "-D",
+        "-",
+        "-X",
+        method,
+        "-w",
+        "\n%{http_code}",
+    ])
+    .arg("-H")
+    .arg(format!("Authorization: Bearer {api_key}"))
+    .arg("-H")
+    .arg("Content-Type: application/json");
+    if let Some(version) = if_match {
+        cmd.arg("-H").arg(format!("If-Match: {version}"));
+    }
+    if let Some(body) = body {
+        cmd.args(["--data-binary", body]);
+    }
+    cmd.arg(url);
+    let out = cmd.output().await.expect("spawn curl");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (rest, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
+    let (head, body) = rest.split_once("\r\n\r\n").unwrap_or(("", rest));
+    let etag = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("etag")
+            .then(|| value.trim().to_string())
+    });
+    (status.trim().parse().unwrap_or(0), etag, body.to_string())
+}
+
+/// `{"status": …, "body": …}`: an error answer recorded with its status.
+fn with_status(status: u16, body: &str) -> String {
+    let body = serde_json::from_str(body).unwrap_or(serde_json::Value::String(body.to_string()));
+    serde_json::json!({"status": status, "body": body}).to_string()
+}
+
+fn data_id(body: &str) -> String {
+    let value: serde_json::Value =
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("non-JSON body ({e}): {body}"));
+    value
+        .pointer("/data/id")
+        .or_else(|| value.pointer("/id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("no id in: {body}"))
+        .to_string()
+}
+
+/// Let asynchronous statements a request caused (the API-key usage log)
+/// reach the wire before the report is taken.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+/// The optimistic-locking requests of [`drive`] (issue #1091): the
+/// versioned DocumentType. Its create, GET and PUT answer with an ETag (the
+/// lock_version); a stale If-Match is refused 412 and writes nothing; the
+/// current one is measured. `unknown` is an id no document has. Returns the
+/// document's URL, which the service-op requests reuse.
+async fn drive_versioned(
+    counter: &StatementCounter,
+    base: &str,
+    api_key: &str,
+    unknown: &str,
+    reports: &mut BTreeMap<String, WireReport>,
+    bodies: &mut BTreeMap<String, String>,
+) -> Result<String, String> {
+    let documents = format!("{base}/document");
+    let (status, etag, body) = http_versioned(
+        "POST",
+        &documents,
+        api_key,
+        None,
+        Some(r#"{"title":"v1","note":"n"}"#),
+    )
+    .await;
+    if status != 201 || etag.as_deref() != Some("\"1\"") {
+        return Err(format!(
+            "create document answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    let document = data_id(&body);
+    let doc = format!("{documents}/{document}");
+    let (status, etag, body) = http_versioned(
+        "PUT",
+        &doc,
+        api_key,
+        Some("\"7\""),
+        Some(r#"{"title":"stale"}"#),
+    )
+    .await;
+    if status != 412 || etag.is_some() {
+        return Err(format!(
+            "a stale If-Match answered {status} (ETag {etag:?}): {body}"
+        ));
+    }
+    bodies.insert(
+        "locked update stale".to_string(),
+        with_status(status, &body),
+    );
+    settle().await;
+    let mark = counter.mark();
+    let (status, etag, body) = http_versioned(
+        "PUT",
+        &doc,
+        api_key,
+        Some("\"1\""),
+        Some(r#"{"title":"v2"}"#),
+    )
+    .await;
+    settle().await;
+    if status != 200 || etag.as_deref() != Some("\"2\"") {
+        return Err(format!(
+            "the current If-Match answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    reports.insert("locked-update".to_string(), counter.since(mark));
+    bodies.insert("locked update".to_string(), body);
+    let (status, etag, body) =
+        http_versioned("PUT", &doc, api_key, None, Some(r#"{"note":null}"#)).await;
+    if status != 200 || etag.as_deref() != Some("\"3\"") {
+        return Err(format!(
+            "an update without If-Match answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    bodies.insert("locked update without If-Match".to_string(), body);
+    let (status, etag, body) = http_versioned("GET", &doc, api_key, None, None).await;
+    if status != 200 || etag.as_deref() != Some("\"3\"") {
+        return Err(format!(
+            "get document answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    bodies.insert("locked get".to_string(), body);
+    for (name, url, version) in [
+        ("locked update malformed", doc.clone(), "abc"),
+        (
+            "locked update unknown",
+            format!("{documents}/{unknown}"),
+            "\"1\"",
+        ),
+    ] {
+        let (status, _, body) = http_versioned(
+            "PUT",
+            &url,
+            api_key,
+            Some(version),
+            Some(r#"{"title":"x"}"#),
+        )
+        .await;
+        bodies.insert(name.to_string(), with_status(status, &body));
+    }
+    Ok(doc)
+}
+
+/// Drive create, get, list and update through `base` and return each
+/// operation's report.
+async fn drive(
+    leg: Leg,
+    counter: &StatementCounter,
+    base: &str,
+    api_key: &str,
+    other_org_key: &str,
+) -> Result<(BTreeMap<String, WireReport>, BTreeMap<String, String>), String> {
+    let mut reports = BTreeMap::new();
+    let mut bodies = BTreeMap::new();
+    // A junction target first (not measured).
+    let (status, body) = http(
+        "POST",
+        &format!("{base}/project"),
+        api_key,
+        Some(r#"{"name":"statement-count"}"#),
+    )
+    .await;
+    if status != 201 {
+        return Err(format!("create project answered {status}: {body}"));
+    }
+    let project = data_id(&body);
+    settle().await;
+
+    let create_body = format!(
+        r#"{{"label":"statement-count","projects":["{project}"],
+            "items":[{{"note":"a","allowances":[{{"code":"x"}},{{"code":"y"}}]}},
+                     {{"note":"b","allowances":[{{"code":"z"}}]}}],
+            "rates":[{{"name":"base"}}]}}"#
+    );
+    let mark = counter.mark();
+    let (status, body) = http(
+        "POST",
+        &format!("{base}/timecard"),
+        api_key,
+        Some(&create_body),
+    )
+    .await;
+    settle().await;
+    if status != 201 {
+        return Err(format!("create timecard answered {status}: {body}"));
+    }
+    reports.insert("create".to_string(), counter.since(mark));
+    bodies.insert("create".to_string(), body.clone());
+    let id = data_id(&body);
+
+    let mark = counter.mark();
+    let (status, body) = http("GET", &format!("{base}/timecard/{id}"), api_key, None).await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("get timecard answered {status}: {body}"));
+    }
+    reports.insert("get".to_string(), counter.since(mark));
+    bodies.insert("get".to_string(), body);
+
+    let mark = counter.mark();
+    let (status, body) = http(
+        "GET",
+        &format!("{base}/timecard?page_size=20"),
+        api_key,
+        None,
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("list timecard answered {status}: {body}"));
+    }
+    reports.insert("list".to_string(), counter.since(mark));
+    bodies.insert("list".to_string(), body);
+    // Not measured: a sparse fieldset (#1002) hydrates no child.
+    let (status, body) = http(
+        "GET",
+        &format!("{base}/timecard?page_size=20&fields[timecard]=label"),
+        api_key,
+        None,
+    )
+    .await;
+    if status != 200 {
+        return Err(format!("sparse list answered {status}: {body}"));
+    }
+    bodies.insert("list sparse".to_string(), body);
+    // Not measured: a page past the end still carries the filtered total.
+    let (status, body) = http(
+        "GET",
+        &format!("{base}/timecard?page=5&page_size=20"),
+        api_key,
+        None,
+    )
+    .await;
+    if status != 200 {
+        return Err(format!("empty page answered {status}: {body}"));
+    }
+    bodies.insert("list past the end".to_string(), body);
+    // Not measured: a filter (#999) that matches, and one that does not.
+    for (name, value) in [
+        ("list filtered", "statement-count"),
+        ("list filtered out", "nope"),
+    ] {
+        let (status, body) = http(
+            "GET",
+            &format!("{base}/timecard?page_size=20&filter[label]={value}"),
+            api_key,
+            None,
+        )
+        .await;
+        if status != 200 {
+            return Err(format!("`{name}` answered {status}: {body}"));
+        }
+        bodies.insert(name.to_string(), body);
+    }
+
+    let mark = counter.mark();
+    let (status, body) = http(
+        "PUT",
+        &format!("{base}/timecard/{id}"),
+        api_key,
+        Some(r#"{"label":"statement-count-updated"}"#),
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("update timecard answered {status}: {body}"));
+    }
+    reports.insert("update".to_string(), counter.since(mark));
+    bodies.insert("update".to_string(), body);
+    // A nested child under the timecard, with its own child level.
+    let notes = format!("{base}/timecard/{id}/notes");
+    let (status, body) = http(
+        "POST",
+        &notes,
+        api_key,
+        Some(r#"{"body":"statement-count","tags":[{"tag":"a"},{"tag":"b"}]}"#),
+    )
+    .await;
+    if status != 201 {
+        return Err(format!("create note answered {status}: {body}"));
+    }
+    let note = data_id(&body);
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http("GET", &format!("{notes}/{note}"), api_key, None).await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("scoped get answered {status}: {body}"));
+    }
+    reports.insert("scoped-get".to_string(), counter.since(mark));
+    bodies.insert("scoped get".to_string(), body);
+    // Not measured: the note is not under another timecard (the scoped
+    // function binds the parent), nor visible to another organization.
+    let (status, body) = http(
+        "GET",
+        &format!("{base}/timecard/{project}/notes/{note}"),
+        api_key,
+        None,
+    )
+    .await;
+    if status != 404 {
+        return Err(format!(
+            "a note under the wrong parent answered {status}: {body}"
+        ));
+    }
+    let (status, body) = http("GET", &format!("{notes}/{note}"), other_org_key, None).await;
+    if status != 404 {
+        return Err(format!(
+            "another organization's scoped get answered {status}: {body}"
+        ));
+    }
+
+    // Search hits with distinct ranks, so the order is deterministic.
+    for label in ["needle", "needle needle", "needle needle needle"] {
+        let (status, body) = http(
+            "POST",
+            &format!("{base}/timecard"),
+            api_key,
+            Some(&format!(
+                r#"{{"label":"{label}","projects":["{project}"],"items":[{{"note":"n","allowances":[{{"code":"c"}}]}}],"rates":[]}}"#
+            )),
+        )
+        .await;
+        if status != 201 {
+            return Err(format!("create search hit answered {status}: {body}"));
+        }
+    }
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http(
+        "GET",
+        &format!("{base}/timecard?q=needle&page_size=20"),
+        api_key,
+        None,
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("search answered {status}: {body}"));
+    }
+    reports.insert("search".to_string(), counter.since(mark));
+    bodies.insert("search".to_string(), body);
+    for (name, query) in [
+        ("search miss", "q=haystack&page_size=20"),
+        ("search page 2", "q=needle&page=2&page_size=2"),
+        // A sorted list: the function takes no ORDER BY, so the SeaORM
+        // monolith keeps the expanded query for it (issue #1091 slice 4).
+        ("list sorted", "page_size=20&sort=label&order=desc"),
+    ] {
+        let (status, body) = http("GET", &format!("{base}/timecard?{query}"), api_key, None).await;
+        if status != 200 {
+            return Err(format!("`{name}` answered {status}: {body}"));
+        }
+        bodies.insert(name.to_string(), body);
+    }
+
+    // Not measured: the update function must write exactly what the
+    // expanded path writes (issue #1091 Phase 2) — a body replacing every
+    // child level and the junction, an optional cleared with `null`, an
+    // unknown id and another organization's row.
+    let item = format!("{base}/timecard/{id}");
+    let (status, body) = http(
+        "PUT",
+        &item,
+        api_key,
+        Some(&format!(
+            r#"{{"memo":"kept","projects":["{project}"],
+                "items":[{{"note":"c","allowances":[{{"code":"p"}}]}},{{"note":"d","allowances":[]}}],
+                "rates":[{{"name":"overtime"}},{{"name":"night"}}]}}"#
+        )),
+    )
+    .await;
+    if status != 200 {
+        return Err(format!("update with children answered {status}: {body}"));
+    }
+    bodies.insert("update children".to_string(), body);
+    let (status, body) = http("PUT", &item, api_key, Some(r#"{"label":"relabelled"}"#)).await;
+    if status != 200 {
+        return Err(format!("label-only update answered {status}: {body}"));
+    }
+    bodies.insert("update keeps children".to_string(), body);
+    let (status, body) = http("PUT", &item, api_key, Some(r#"{"memo":null}"#)).await;
+    if status != 200 {
+        return Err(format!("clearing update answered {status}: {body}"));
+    }
+    bodies.insert("update clears".to_string(), body);
+    let (status, body) = http("GET", &item, api_key, None).await;
+    if status != 200 {
+        return Err(format!("get after the updates answered {status}: {body}"));
+    }
+    bodies.insert("get after updates".to_string(), body);
+    let (status, body) = http(
+        "PUT",
+        &format!("{base}/timecard/{project}"),
+        api_key,
+        Some(r#"{"label":"nobody"}"#),
+    )
+    .await;
+    bodies.insert("update unknown".to_string(), with_status(status, &body));
+    let (status, body) = http("PUT", &item, other_org_key, Some(r#"{"label":"theirs"}"#)).await;
+    bodies.insert("update other org".to_string(), with_status(status, &body));
+    if status == 200 {
+        return Err(format!("another organization updated the timecard: {body}"));
+    }
+
+    let doc = drive_versioned(counter, base, api_key, &project, &mut reports, &mut bodies).await?;
+
+    // Service-op actions (issue #1091): `rename` is a `save` delegation (the
+    // record load, then the write and its read-back), `discard` a `delete`
+    // delegation. Another organization's action 404s at the record load.
+    let (status, body) = http(
+        "POST",
+        &format!("{doc}/actions/rename"),
+        other_org_key,
+        Some(r#"{"title":"theirs"}"#),
+    )
+    .await;
+    if status != 404 {
+        return Err(format!(
+            "another organization's action answered {status}: {body}"
+        ));
+    }
+    bodies.insert("action other org".to_string(), with_status(status, &body));
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http(
+        "POST",
+        &format!("{doc}/actions/rename"),
+        api_key,
+        Some(r#"{"title":"v3"}"#),
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("the rename action answered {status}: {body}"));
+    }
+    reports.insert("action-save".to_string(), counter.since(mark));
+    bodies.insert("action save".to_string(), body);
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http(
+        "POST",
+        &format!("{doc}/actions/discard"),
+        api_key,
+        Some("{}"),
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("the discard action answered {status}: {body}"));
+    }
+    reports.insert("action-delete".to_string(), counter.since(mark));
+    bodies.insert("action delete".to_string(), body);
+    let (status, body) = http("GET", &doc, api_key, None).await;
+    bodies.insert("get after discard".to_string(), with_status(status, &body));
+    if leg.is_worker() {
+        drive_decision(
+            counter,
+            base,
+            api_key,
+            other_org_key,
+            &mut reports,
+            &mut bodies,
+        )
+        .await?;
+    }
+
+    // Not measured: the reads the statement function must answer as the
+    // expanded path does — another organization's key sees nothing (the
+    // function installs the RLS session itself), a deleted row is gone from
+    // a default read and back with `?include_deleted=true`.
+    let (status, body) = http("GET", &item, other_org_key, None).await;
+    if status != 404 {
+        return Err(format!(
+            "another organization's GET answered {status}: {body}"
+        ));
+    }
+    let (status, body) = http("DELETE", &item, other_org_key, None).await;
+    bodies.insert(
+        "delete by another organization".to_string(),
+        with_status(status, &body),
+    );
+    if status != 404 {
+        return Err(format!(
+            "another organization's DELETE answered {status}: {body}"
+        ));
+    }
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http("DELETE", &item, api_key, None).await;
+    settle().await;
+    if status != 204 {
+        return Err(format!("delete timecard answered {status}: {body}"));
+    }
+    reports.insert("delete".to_string(), counter.since(mark));
+    let (status, body) = http("DELETE", &item, api_key, None).await;
+    bodies.insert("delete again".to_string(), with_status(status, &body));
+    if status != 404 {
+        return Err(format!(
+            "a second DELETE of one timecard answered {status}: {body}"
+        ));
+    }
+    let (status, body) = http("GET", &item, api_key, None).await;
+    if status != 404 {
+        return Err(format!(
+            "get of a deleted timecard answered {status}: {body}"
+        ));
+    }
+    let (status, body) = http(
+        "GET",
+        &format!("{item}?include_deleted=true"),
+        api_key,
+        None,
+    )
+    .await;
+    if status != 200 {
+        return Err(format!(
+            "get with include_deleted answered {status}: {body}"
+        ));
+    }
+
+    // A bulk create (issue #1091), last so its rows (one function call,
+    // one transaction: equal `created_at`) do not reorder the lists above:
+    // two valid items and one linking a project that does not exist, whose
+    // foreign-key violation fails only that item (partial success, 207).
+    let bulk_body = format!(
+        r#"[{{"label":"bulk-a","projects":["{project}"],
+              "items":[{{"note":"a","allowances":[{{"code":"x"}}]}}],"rates":[{{"name":"base"}}]}},
+            {{"label":"bulk-missing","projects":["00000000-0000-4000-8000-000000000001"]}},
+            {{"label":"bulk-b","items":[{{"note":"b","allowances":[]}}]}}]"#
+    );
+    let mark = counter.mark();
+    let (status, body) = http(
+        "POST",
+        &format!("{base}/timecard"),
+        api_key,
+        Some(&bulk_body),
+    )
+    .await;
+    settle().await;
+    if status != 207 {
+        return Err(format!("bulk create answered {status}: {body}"));
+    }
+    reports.insert("bulk-create".to_string(), counter.since(mark));
+    let parsed: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("bulk create body: {e}: {body}"))?;
+    let created = parsed["success"].as_array().map_or(0, Vec::len);
+    let failed = parsed["failed"].as_array().cloned().unwrap_or_default();
+    if created != 2 || failed.len() != 1 || failed[0]["index"] != 1 {
+        return Err(format!(
+            "bulk create: expected two created and item 1 failed, got {body}"
+        ));
+    }
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    if !error.contains("foreign key constraint") {
+        return Err(format!(
+            "bulk create: the failed item must name its foreign key, got {error:?}"
+        ));
+    }
+    bodies.insert("bulk create".to_string(), body);
+    for item in parsed["success"].as_array().into_iter().flatten() {
+        let label = item["label"].as_str().unwrap_or_default();
+        let created_id = item["id"].as_str().unwrap_or_default();
+        let (status, body) = http(
+            "GET",
+            &format!("{base}/timecard/{created_id}"),
+            api_key,
+            None,
+        )
+        .await;
+        if status != 200 {
+            return Err(format!(
+                "get of bulk-created {label} answered {status}: {body}"
+            ));
+        }
+        bodies.insert(format!("get bulk {label}"), body);
+    }
+    Ok((reports, bodies))
+}
+
+/// The worker crate's package name and binary (`name = "…"` in its manifest).
+fn worker_package(output: &Path) -> String {
+    let manifest = fs::read_to_string(output.join("workers").join(DOMAIN).join("Cargo.toml"))
+        .expect("the time worker manifest");
+    manifest
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("name = \"")
+                .and_then(|rest| rest.strip_suffix('"'))
+        })
+        .expect("the worker package name")
+        .to_string()
+}
+
+/// The compiler warnings of a build (the message line of each), without the
+/// per-crate summaries.
+fn compiler_warnings(stderr: &str) -> std::collections::BTreeSet<String> {
+    stderr
+        .lines()
+        .filter(|l| l.starts_with("warning: ") && !l.starts_with("warning: `"))
+        .filter(|l| !l.contains("unused workspace dependency"))
+        .map(str::to_string)
+        .collect()
+}
+
+fn build_worker(
+    leg: Leg,
+    output: &Path,
+    cornucopia_url: &str,
+) -> Result<(PathBuf, std::collections::BTreeSet<String>), String> {
+    let package = worker_package(output);
+    fs::create_dir_all(leg.logs_dir()).map_err(|e| e.to_string())?;
+    let out = Command::new("cargo")
+        .args(["build", "-p", &package, "--manifest-path"])
+        .arg(output.join("workers").join("Cargo.toml"))
+        .env("CORNUCOPIA_DATABASE_URL", cornucopia_url)
+        .env("CARGO_TARGET_DIR", leg.target_dir())
+        .env("CARGO_TERM_COLOR", "never")
+        // Fresh compiler output for the warning comparison.
+        .env("CARGO_INCREMENTAL", "0")
+        .output()
+        .map_err(|e| format!("spawn cargo build: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let tail: Vec<&str> = stderr.lines().rev().take(60).collect();
+        return Err(format!(
+            "cargo build of the worker failed:\n{}",
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        ));
+    }
+    let bin = leg.target_dir().join("debug").join(&package);
+    if bin.is_file() {
+        Ok((
+            bin,
+            compiler_warnings(&String::from_utf8_lossy(&out.stderr)),
+        ))
+    } else {
+        Err(format!("expected the worker binary at {}", bin.display()))
+    }
+}
+
+/// The API base a booted leg serves the `time` domain under.
+fn api_base(leg: Leg, port: u16) -> String {
+    match leg {
+        Leg::Monolith | Leg::MonolithFns => format!("http://127.0.0.1:{port}/api/v1/{DOMAIN}"),
+        Leg::Worker | Leg::WorkerFns => format!("http://127.0.0.1:{port}"),
+    }
+}
+
+/// Generate, migrate, build and boot one leg behind the counter; drive it.
+/// One measured leg.
+struct Measured {
+    reports: BTreeMap<String, WireReport>,
+    /// Response bodies by operation, for the equivalence check.
+    bodies: BTreeMap<String, String>,
+    /// The worker build's compiler warnings (empty for the monolith).
+    warnings: std::collections::BTreeSet<String>,
+}
+
+/// The decision op (issue #1091 Phase 3): `grade` evaluates `grade_service`
+/// over the task and the `facts` read model (how many tasks share its title).
+/// Measured with no body (the gathered read model applies); then, not
+/// measured, a body that changes the read model's argument (the read model
+/// runs again with it) and another organization's task (404).
+async fn drive_decision(
+    counter: &StatementCounter,
+    base: &str,
+    api_key: &str,
+    other_org_key: &str,
+    reports: &mut BTreeMap<String, WireReport>,
+    bodies: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let tasks = format!("{base}/task");
+    let mut ids = Vec::new();
+    for title in ["alpha", "alpha", "solo"] {
+        let (status, body) = http(
+            "POST",
+            &tasks,
+            api_key,
+            Some(&format!(r#"{{"title":"{title}","points":3}}"#)),
+        )
+        .await;
+        if status != 201 {
+            return Err(format!("create task answered {status}: {body}"));
+        }
+        ids.push(data_id(&body));
+    }
+    let task = format!("{tasks}/{}", ids[0]);
+    let (status, body) = http(
+        "POST",
+        &format!("{task}/actions/grade"),
+        other_org_key,
+        Some("{}"),
+    )
+    .await;
+    if status != 404 {
+        return Err(format!(
+            "another organization's decision answered {status}: {body}"
+        ));
+    }
+    bodies.insert("decide other org".to_string(), with_status(status, &body));
+    settle().await;
+    let mark = counter.mark();
+    let (status, body) = http(
+        "POST",
+        &format!("{task}/actions/grade"),
+        api_key,
+        Some("{}"),
+    )
+    .await;
+    settle().await;
+    if status != 200 {
+        return Err(format!("the grade action answered {status}: {body}"));
+    }
+    reports.insert("action-decide".to_string(), counter.since(mark));
+    expect_grade(&body, "busy", "alpha has a peer")?;
+    bodies.insert("decide".to_string(), body);
+    // `solo` has no peer: the stored title's read model says so.
+    let (status, body) = http(
+        "POST",
+        &format!("{tasks}/{}/actions/grade", ids[2]),
+        api_key,
+        Some("{}"),
+    )
+    .await;
+    expect_grade(&body, "quiet", "solo has no peer")?;
+    bodies.insert("decide solo".to_string(), with_status(status, &body));
+    // A body that renames `solo` to `alpha`: the read model must see the
+    // new title (two peers), not the stored one.
+    let (status, body) = http(
+        "POST",
+        &format!("{tasks}/{}/actions/grade", ids[2]),
+        api_key,
+        Some(r#"{"title":"alpha"}"#),
+    )
+    .await;
+    expect_grade(&body, "busy", "renamed to alpha, it has peers")?;
+    bodies.insert("decide overridden".to_string(), with_status(status, &body));
+    Ok(())
+}
+
+/// The decided `grade` of a decision action's response.
+fn expect_grade(body: &str, grade: &str, why: &str) -> Result<(), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("non-JSON decision body ({e}): {body}"))?;
+    match value["data"]["grade"].as_str() {
+        Some(found) if found == grade => Ok(()),
+        found => Err(format!(
+            "{why}: expected grade `{grade}`, got {found:?}: {body}"
+        )),
+    }
+}
+
+async fn measure(leg: Leg) -> Result<Measured, String> {
+    let base = resolve_base_target()
+        .await
+        .map_err(|e| format!("postgres: {e}"))?;
+    let output = generate(leg).await;
+    let db = GateDb::create(base).await?;
+    let result = async {
+        db.apply_prelude().await?;
+        let db_url = db.url();
+        let scratch = codegraph_ops::pg::PgTarget::from_url(&db_url)
+            .map_err(|e| format!("scratch target: {e}"))?;
+        apply_pgmq_band(&db, &scratch, &output).await?;
+        // The functional pgmq stand-in's queue tables and sequences are the
+        // admin's; the domain event triggers send as app_user (the
+        // `ddd_lifecycle_runtime_tests` grant).
+        db.exec_as_admin(
+            "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA pgmq TO app_user; \
+             GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA pgmq TO app_user;",
+        )
+        .await?;
+        let api_key = db.provision_api_key().await?;
+        let other_org_key = other_org_api_key(&scratch).await?;
+
+        let (bin, warnings) = match leg {
+            Leg::Monolith | Leg::MonolithFns => (
+                axum_server::build_app(
+                    &output.join("Cargo.toml"),
+                    &output,
+                    &leg.target_dir(),
+                    &leg.logs_dir(),
+                    "app",
+                )?,
+                Default::default(),
+            ),
+            Leg::Worker | Leg::WorkerFns => build_worker(leg, &output, &db_url)?,
+        };
+
+        // `localhost` can resolve to ::1 first while Postgres listens on
+        // 127.0.0.1 only: take the first address that accepts.
+        let mut upstream = None;
+        for addr in tokio::net::lookup_host(format!("{}:{}", scratch.host, scratch.port))
+            .await
+            .map_err(|e| format!("resolve postgres: {e}"))?
+        {
+            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+                upstream = Some(addr);
+                break;
+            }
+        }
+        let upstream = upstream.ok_or("no resolved postgres address accepts connections")?;
+        let counter = StatementCounter::start(upstream)
+            .await
+            .map_err(|e| format!("start the counter: {e}"))?;
+        let proxied = counter.proxied_url(&db_url);
+        let jwt_secret = "statement-count-gate-jwt-secret-0123456789abcdef";
+        let server = axum_server::boot_server(
+            &bin,
+            &[
+                ("DATABASE_URL", proxied.as_str()),
+                ("SUPABASE_JWT_SECRET", jwt_secret),
+                ("APP_NAME", "statement-count-gate"),
+            ],
+            &format!("statement-count-{}", leg.name()),
+            &leg.logs_dir(),
+        )
+        .await?;
+        let reports = drive(
+            leg,
+            &counter,
+            &api_base(leg, server.port),
+            &api_key,
+            &other_org_key,
+        )
+        .await;
+        drop(server);
+        let (reports, bodies) = reports?;
+        if counter.encrypted_connections() > 0 {
+            return Err(format!(
+                "{} connection(s) negotiated TLS through the counter and could not be counted",
+                counter.encrypted_connections()
+            ));
+        }
+        // A request that reached no statement is a broken measurement (the
+        // app bypassed the proxy), never a zero.
+        if let Some((op, _)) = reports.iter().find(|(_, r)| r.statement_count() == 0) {
+            return Err(format!(
+                "`{op}` recorded no statement: the app bypassed the counter"
+            ));
+        }
+        Ok(Measured {
+            reports,
+            bodies,
+            warnings,
+        })
+    }
+    .await;
+    db.cleanup().await;
+    result
+}
+
+/// A wildcard key of a second organization (the cross-tenant read).
+async fn other_org_api_key(target: &codegraph_ops::pg::PgTarget) -> Result<String, String> {
+    let out = codegraph_ops::db::psql_query(
+        target,
+        "SELECT public.create_api_key('00000000-0000-0000-0000-000000000002'::uuid, \
+         'statement-count-other-org', \
+         '[{\"entity_type\":\"*\",\"entity_id\":\"*\",\"action\":\"*\"}]'::jsonb)::text;",
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(out.trim())
+        .map_err(|e| format!("create_api_key returned non-JSON ({e}): {out}"))?;
+    value
+        .get("key")
+        .and_then(|k| k.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("create_api_key returned no key: {out}"))
+}
+
+fn gate_prerequisites() -> Result<(), String> {
+    for tool in ["psql", "cargo", "curl"] {
+        if !have_tool(tool) {
+            return Err(format!("`{tool}` is not installed"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "live gate: needs Postgres and cold builds of the generated monolith and worker"]
+async fn statement_counts_stay_within_the_baseline() {
+    if let Err(reason) = gate_prerequisites() {
+        println!("SKIPPING statement_count_runtime_tests: {reason}");
+        return;
+    }
+    match resolve_base_target().await {
+        Ok(base) if database_reachable(&base).await => {}
+        _ => {
+            println!("SKIPPING statement_count_runtime_tests: no reachable postgres");
+            return;
+        }
+    }
+
+    let mut measured = Baseline::new();
+    let mut failures = Vec::new();
+    let mut get_bodies = BTreeMap::new();
+    let mut warnings = BTreeMap::new();
+    for leg in LEGS {
+        let Measured {
+            reports,
+            bodies,
+            warnings: leg_warnings,
+        } = measure(leg)
+            .await
+            .unwrap_or_else(|e| panic!("the {} leg failed: {e}", leg.name()));
+        let bodies: BTreeMap<String, serde_json::Value> = bodies
+            .iter()
+            .map(|(op, body)| (op.clone(), normalize_body(body)))
+            .collect();
+        get_bodies.insert(leg.name(), bodies);
+        warnings.insert(leg.name(), leg_warnings);
+        for (op, report) in reports {
+            let report = report.without(is_background);
+            println!(
+                "{} {op}: {} statements, {} flights\n{}",
+                leg.name(),
+                report.statement_count(),
+                report.flights,
+                report.render()
+            );
+            measured.insert(
+                (leg.name().to_string(), op),
+                (report.statement_count(), report.flights),
+            );
+        }
+    }
+    for leg in LEGS {
+        gate_reset::reclaim_build_cache_on_ci(&leg.target_dir());
+    }
+    // The statement functions add no compiler warning to the generated
+    // worker (the expanded worker's own warnings predate #1091).
+    let added: Vec<&String> = warnings[Leg::WorkerFns.name()]
+        .difference(&warnings[Leg::Worker.name()])
+        .collect();
+    assert!(
+        added.is_empty(),
+        "the statement-function worker adds compiler warnings: {added:#?}"
+    );
+    // The statement functions answer exactly what the expanded path does,
+    // on both providers.
+    for (expanded, fns) in [
+        (Leg::Worker, Leg::WorkerFns),
+        (Leg::Monolith, Leg::MonolithFns),
+    ] {
+        for (op, body) in &get_bodies[expanded.name()] {
+            assert_eq!(
+                &get_bodies[fns.name()][op],
+                body,
+                "the {} `{op}` differs from the {} `{op}`",
+                fns.name(),
+                expanded.name()
+            );
+        }
+    }
+
+    if std::env::var_os("STATEMENT_COUNT_BLESS").is_some() {
+        fs::create_dir_all(baseline_path().parent().unwrap()).unwrap();
+        fs::write(baseline_path(), render_baseline(&measured)).unwrap();
+        println!("blessed {}", baseline_path().display());
+        return;
+    }
+    let baseline = parse_baseline(&fs::read_to_string(baseline_path()).expect("the baseline"))
+        .expect("the baseline parses");
+    for (key, (statements, flights)) in &measured {
+        let Some(&(max_statements, max_flights)) = baseline.get(key) else {
+            failures.push(format!("{} {}: no baseline line", key.0, key.1));
+            continue;
+        };
+        let slack = flight_slack(&key.0);
+        if *statements > max_statements || *flights > max_flights + slack {
+            failures.push(format!(
+                "{} {}: {statements} statements / {flights} flights exceeds the baseline \
+                 {max_statements} / {max_flights}",
+                key.0, key.1
+            ));
+        } else if *statements < max_statements || *flights + slack < max_flights {
+            println!(
+                "note: {} {} now costs {statements} / {flights}, below the baseline \
+                 {max_statements} / {max_flights} — tighten it (STATEMENT_COUNT_BLESS=1)",
+                key.0, key.1
+            );
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "statement counts regressed:\n{}",
+        failures.join("\n")
+    );
+}

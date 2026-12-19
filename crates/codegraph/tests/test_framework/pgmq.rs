@@ -24,9 +24,11 @@ pub const PGMQ_FUNCTIONAL_SHIM: &str = r#"
 -- Functional pgmq stand-in (no extension available).
 CREATE SCHEMA IF NOT EXISTS pgmq;
 
+-- `msg_id` is an identity column, as in pgmq 1.5.1: inserting needs only
+-- the table grant the migration band gives, not a sequence grant.
 CREATE OR REPLACE FUNCTION pgmq.create(p_name text) RETURNS void
 AS $shim$ BEGIN
-  EXECUTE format('CREATE TABLE IF NOT EXISTS pgmq.q_%I (msg_id BIGSERIAL PRIMARY KEY, read_ct INT DEFAULT 0, enqueued_at TIMESTAMPTZ DEFAULT now(), vt TIMESTAMPTZ NOT NULL DEFAULT now(), message JSONB)', p_name);
+  EXECUTE format('CREATE TABLE IF NOT EXISTS pgmq.q_%I (msg_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, read_ct INT DEFAULT 0, enqueued_at TIMESTAMPTZ DEFAULT now(), vt TIMESTAMPTZ NOT NULL DEFAULT now(), message JSONB)', p_name);
 END $shim$ LANGUAGE plpgsql;
 
 -- One two-argument overload, as in pgmq 1.5.1: `pgmq.send($1, $2)` is

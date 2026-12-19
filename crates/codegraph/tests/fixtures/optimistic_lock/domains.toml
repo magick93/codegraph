@@ -1,0 +1,7 @@
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.notes]
+label = "Notes"
+schema_dir = "notes"
+postgres_schema = "notes"

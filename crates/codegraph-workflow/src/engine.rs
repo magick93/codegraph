@@ -64,7 +64,15 @@ pub struct LoadedDefinition {
     /// The workflow-managed column (config `status_field`) — the write-both
     /// target on the entity's own table.
     pub status_field: String,
+    /// The entity's table carries the optimistic-lock column, so every
+    /// write-both statement also bumps it (issue #1091).
+    pub versioned: bool,
 }
+
+/// The optimistic-lock column the generator adds to versioned tables
+/// (`codegraph_generate::lifecycle::LOCK_VERSION_COLUMN`). A modeled feature
+/// with this name is refused, so its presence is exact.
+pub const LOCK_VERSION_COLUMN: &str = "lock_version";
 
 /// Load workflow definition by (tenant, domain, entity_table), building the
 /// kernel runtime and verifying the drift hash (issue #816): a row whose
@@ -80,7 +88,13 @@ async fn load_definition(
 ) -> Result<LoadedDefinition, WorkflowError> {
     let row = tx
         .query_one(
-            r#"SELECT id, initial_state, terminal_states, state_machine, status_field
+            r#"SELECT id, initial_state, terminal_states, state_machine, status_field,
+                      EXISTS (
+                          SELECT 1 FROM pg_catalog.pg_attribute a
+                          WHERE a.attrelid = to_regclass(format('%I.%I', $2::text, $3::text))
+                            AND a.attname = 'lock_version'
+                            AND NOT a.attisdropped
+                      ) AS versioned
                FROM platform.workflow_definition
                WHERE tenant_id IN ($1, '00000000-0000-0000-0000-000000000000'::uuid)
                  AND domain = $2 AND entity_table = $3 AND is_active = true
@@ -99,6 +113,7 @@ async fn load_definition(
     let initial_state = row.get_string("initial_state")?;
     let terminal_states = row.get_string_vec("terminal_states")?;
     let status_field = row.get_string("status_field")?;
+    let versioned = row.get_opt_bool("versioned")?.unwrap_or(false);
     let sm_json = row.get_json("state_machine")?;
     let envelope = WorkflowDefinition::from_json(&sm_json)
         .map_err(|e| WorkflowError::Internal(Box::new(e)))?;
@@ -133,6 +148,7 @@ async fn load_definition(
         runtime,
         definition: envelope,
         status_field,
+        versioned,
     })
 }
 
@@ -329,11 +345,18 @@ async fn write_entity_status(
     domain: &str,
     entity_table: &str,
     status_field: &str,
+    versioned: bool,
     entity_id: Uuid,
     new_state: &str,
 ) -> Result<(), WorkflowError> {
+    let bump = if versioned {
+        let col = quote_ident(LOCK_VERSION_COLUMN);
+        format!(", {col} = {col} + 1")
+    } else {
+        String::new()
+    };
     let sql = format!(
-        "UPDATE {}.{} SET {} = $1 WHERE id = $2",
+        "UPDATE {}.{} SET {} = $1{bump} WHERE id = $2",
         quote_ident(domain),
         quote_ident(entity_table),
         quote_ident(status_field),
@@ -532,6 +555,7 @@ pub async fn transition_with_guards(
         &ctx.domain,
         &ctx.entity_table,
         &def.status_field,
+        def.versioned,
         ctx.entity_id,
         &ctx.target_state,
     )
@@ -665,6 +689,7 @@ pub async fn approval_action(
             &ctx.domain,
             &ctx.entity_table,
             &def.status_field,
+            def.versioned,
             ctx.entity_id,
             &from,
         )
@@ -726,6 +751,7 @@ pub async fn approval_action(
             &ctx.domain,
             &ctx.entity_table,
             &def.status_field,
+            def.versioned,
             ctx.entity_id,
             &to,
         )

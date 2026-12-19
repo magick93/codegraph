@@ -22,7 +22,7 @@
 
     /// [`Self::restore`] inside the request's unit of work (issue #1086).
     pub async fn restore_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid{% if restore_state %}, state: String{% endif %}) -> Result<(), {{ domain | pascal_case }}Error> {
-        let tx = unit.conn();
+        let tx = unit.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %};
         self.repo.restore(tx, id{% if restore_state %}, state{% endif %}).await
             .map_err(lifecycle_op_error)?;
         unit.after_commit(async move {
@@ -47,7 +47,7 @@
 
     /// [`Self::purge`] inside the request's unit of work (issue #1086).
     pub async fn purge_in(&self, unit: &crate::uow::Tx<'_>, id: Uuid) -> Result<(), {{ domain | pascal_case }}Error> {
-        let tx = unit.conn();
+        let tx = unit.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %};
         self.repo.purge(tx, id).await
             .map_err(lifecycle_op_error)?;
         unit.after_commit(async move {

@@ -10,9 +10,9 @@ use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
 use super::cornucopia_lifecycle_ops::write_lifecycle_ops_queries;
+use super::cornucopia_row_cols::{RowTail, needs_text_cast, row_col_list, row_hints};
 use crate::ddd::repository_emitter::{
-    ChildTableInfo, EntityTree, JunctionTableInfo, RepositoryImplEmitter, TreeColumn,
-    include_soft_delete_marker,
+    ChildTableInfo, EntityTree, RepositoryImplEmitter, TreeColumn, include_soft_delete_marker,
 };
 
 /// Generates annotated Cornucopia SQL files for an entity's CRUD surface.
@@ -70,38 +70,12 @@ impl EntityGenerator for CornucopiaQueryGenerator {
             return Ok(Vec::new());
         }
 
-        let parent_ref = crate::resolve_parent_fk_column_same_domain(
-            schema_title,
-            &self.parent_candidates,
-            config
-                .domains
-                .get(domain)
-                .and_then(|d| d.get_entity_config(schema_title)),
-            domain,
-            config,
-            db,
-        )
-        .await;
-
-        let tree = RepositoryImplEmitter
-            .query_entity_tree(db, schema_title, domain, config, parent_ref.as_deref())
-            .await?;
-
-        if tree.table_name.is_empty() {
+        let Some((tree, pg_types)) =
+            entity_tree_and_pg_types(db, schema_title, domain, config, &self.parent_candidates)
+                .await?
+        else {
             return Ok(Vec::new());
-        }
-
-        // Column → PostgreSQL type name, from the persistence IR (used to
-        // derive SQL casts for columns whose rust_type doesn't reveal the DB
-        // type, e.g. geometry/geography columns stored as String).
-        let entity_ir =
-            build_persistence_entity(db, schema_title, domain, config, &self.parent_candidates)
-                .await?;
-        let pg_types: std::collections::HashMap<String, String> = entity_ir
-            .columns
-            .iter()
-            .map(|c| (c.column_name.clone(), c.pg_type()))
-            .collect();
+        };
 
         let mut sql = render_entity_sql(schema_title, domain, config, &tree, &pg_types);
 
@@ -134,12 +108,78 @@ impl EntityGenerator for CornucopiaQueryGenerator {
             }
         }
 
+        // Statement functions (issue #1091): built from the queries above,
+        // so they select exactly what the expanded path does.
+        let mut files = Vec::new();
+        let gathers =
+            super::statement_fns_gather::gather_plans(db, config, project, domain, schema_title)
+                .await;
+        if let Some(fns) = super::statement_fns::entity_functions(
+            &tree,
+            domain,
+            &sql,
+            super::statement_fns::ServedReads::for_tree(project, &tree),
+            &gathers,
+        )? {
+            sql.push_str(&fns.query_sql);
+            files.push(GeneratedFile {
+                path: self.output_dir.join(&fns.migration_path),
+                content: fns.migration_sql,
+            });
+        }
         let rel_path = format!("queries/{}/{}.sql", domain, tree.table_name);
-        Ok(vec![GeneratedFile {
-            path: self.output_dir.join(&rel_path),
-            content: sql,
-        }])
+        files.insert(
+            0,
+            GeneratedFile {
+                path: self.output_dir.join(&rel_path),
+                content: sql,
+            },
+        );
+        Ok(files)
     }
+}
+
+/// The entity's repository tree (its parent reference resolved the way the
+/// query plane resolves it) and each column's PostgreSQL type from the
+/// persistence IR — the inputs of [`render_entity_sql`]. `None` for a title
+/// with no table. Shared by the cornucopia generator and the SeaORM
+/// statement functions (issue #1091), so both render the same queries.
+pub(crate) async fn entity_tree_and_pg_types(
+    db: &dyn GraphQuerier,
+    schema_title: &str,
+    domain: &str,
+    config: &DomainConfig,
+    parent_candidates: &[codegraph_core::types::ParentCandidate],
+) -> Result<Option<(EntityTree, std::collections::HashMap<String, String>)>> {
+    let parent_ref = crate::resolve_parent_fk_column_same_domain(
+        schema_title,
+        parent_candidates,
+        config
+            .domains
+            .get(domain)
+            .and_then(|d| d.get_entity_config(schema_title)),
+        domain,
+        config,
+        db,
+    )
+    .await;
+    let tree = RepositoryImplEmitter
+        .query_entity_tree(db, schema_title, domain, config, parent_ref.as_deref())
+        .await?;
+    if tree.table_name.is_empty() {
+        return Ok(None);
+    }
+    // Column → PostgreSQL type name, from the persistence IR (used to
+    // derive SQL casts for columns whose rust_type doesn't reveal the DB
+    // type, e.g. geometry/geography columns stored as String).
+    let entity_ir =
+        build_persistence_entity(db, schema_title, domain, config, parent_candidates).await?;
+    let pg_types = entity_ir
+        .columns
+        .iter()
+        .map(|c| (c.column_name.clone(), c.pg_type()))
+        .collect();
+    Ok(Some((tree, pg_types)))
 }
 
 /// The Postgres cast target for a column — explicit range casts win; otherwise
@@ -210,12 +250,12 @@ fn is_array_col(col: &TreeColumn) -> bool {
 }
 
 /// The snake_case entity name used to prefix query function names.
-fn snake_name(tree: &EntityTree) -> String {
+pub(super) fn snake_name(tree: &EntityTree) -> String {
     codegraph_naming::to_snake_case(&tree.entity_name)
 }
 
 /// Render the full SQL file for one entity.
-fn render_entity_sql(
+pub(super) fn render_entity_sql(
     schema_title: &str,
     domain: &str,
     config: &DomainConfig,
@@ -272,7 +312,7 @@ fn render_entity_sql(
         soft_delete_col,
         &row_cols,
         pg_types,
-        tree.append_only,
+        RowTail::of(tree),
     );
     if let Some(ref parent_fk) = tree.parent_ref {
         write_get_scoped_queries(
@@ -283,7 +323,7 @@ fn render_entity_sql(
             &row_cols,
             parent_fk,
             pg_types,
-            tree.append_only,
+            RowTail::of(tree),
         );
     }
 
@@ -299,6 +339,17 @@ fn render_entity_sql(
         soft_delete_col,
         pg_types,
     );
+
+    // ── lock version bump (issue #1091): before every update ─────────────
+    if tree.optimistic_lock {
+        let live = soft_delete_col.map(|sd| sd.sql_live(&format!("\"{}\"", sd.column)));
+        sql.push_str(&format!(
+            "--! bump_version_{entity_name} (id) : (previous)\n\
+             --- Bump {entity_name}'s lock_version, locking the row; returns the previous version.\n\
+             {};\n\n",
+            super::lock_version::bump_sql(&table, ":id", live.as_deref())
+        ));
+    }
 
     // ── delete ─────────────────────────────────────────────────────────
     let marker_rust_type = soft_delete_col
@@ -321,7 +372,7 @@ fn render_entity_sql(
 
     // ── junction tables (array-of-entity-ref `refers`, issue #539) ─────
     for j in &tree.junction_tables {
-        write_junction_queries(&mut sql, tree, j);
+        super::cornucopia_junction_queries::write_junction_queries(&mut sql, tree, j);
     }
 
     // Nested filters are `EXISTS` predicates of the list/count statements
@@ -355,7 +406,7 @@ fn render_entity_sql(
             hf,
             &row_cols,
             pg_types,
-            tree.append_only,
+            RowTail::of(tree),
         );
     }
 
@@ -401,8 +452,8 @@ fn write_lineage_queries(
     row_cols: &[&TreeColumn],
     pg_types: &std::collections::HashMap<String, String>,
 ) {
-    let cols = row_col_list(row_cols, pg_types, tree.append_only);
-    let hints = row_hints(row_cols, tree.append_only);
+    let cols = row_col_list(row_cols, pg_types, RowTail::of(tree));
+    let hints = row_hints(row_cols, RowTail::of(tree));
     let predecessor = crate::lineage::PREDECESSOR_COLUMN;
     sql.push_str(&format!(
         "--! successors_of_{entity_name} ({predecessor}) : ({hints})\n\
@@ -457,8 +508,8 @@ fn write_design_finder_queries(
     if tree.design_finders.is_empty() {
         return;
     }
-    let cols = row_col_list(row_cols, pg_types, tree.append_only);
-    let hints = row_hints(row_cols, tree.append_only);
+    let cols = row_col_list(row_cols, pg_types, RowTail::of(tree));
+    let hints = row_hints(row_cols, RowTail::of(tree));
 
     for finder in &tree.design_finders {
         // DD10 checked SQL read models (pherolang#505) render the authored
@@ -700,91 +751,6 @@ fn design_finder_query_name(
     format!("{}_{}", finder.method_name, entity_name)
 }
 
-fn row_col_list(
-    cols: &[&TreeColumn],
-    pg_types: &std::collections::HashMap<String, String>,
-    append_only: bool,
-) -> String {
-    let mut names: Vec<String> = vec!["\"id\"".to_string()];
-    for c in cols {
-        names.push(select_col(
-            c.field_name.trim_start_matches("r#"),
-            c,
-            pg_types,
-        ));
-    }
-    names.push("\"created_at\"".to_string());
-    // Append-only entities (#284) carry no updated_at column.
-    if !append_only {
-        names.push("\"updated_at\"".to_string());
-    }
-    names.join(", ")
-}
-
-/// One SELECT column, aliased to the Rust field name the row hints (and
-/// the repository emitter's `row.<field>` accessors) use: physical columns
-/// renamed at the DDL (codelist-ref `reward` → `reward_code`) must still
-/// surface under their field names, and cornucopia validates the hints
-/// against the RETURNED column names.
-fn select_col(
-    field_name: &str,
-    c: &TreeColumn,
-    pg_types: &std::collections::HashMap<String, String>,
-) -> String {
-    let expr = if needs_text_cast(c, pg_types) {
-        format!("\"{}\"::text", c.pg_column_name)
-    } else {
-        format!("\"{}\"", c.pg_column_name)
-    };
-    if c.pg_column_name == field_name {
-        expr
-    } else {
-        format!("{expr} AS \"{field_name}\"")
-    }
-}
-
-/// Whether a column's DB type needs an explicit `::text` cast in SELECT lists
-/// because its mapped Rust type (String) cannot be read directly by
-/// tokio-postgres (ranges, geometry/geography, vector, numeric — `String`'s
-/// `FromSql` rejects all of these, even for NULL values, because
-/// `Row::try_get` type-checks `accepts()` before checking for NULL).
-fn needs_text_cast(col: &TreeColumn, pg_types: &std::collections::HashMap<String, String>) -> bool {
-    if col.pg_cast.is_some() {
-        return true;
-    }
-    let Some(pg) = pg_types.get(&col.pg_column_name) else {
-        return false;
-    };
-    let pg_upper = pg.to_uppercase();
-    pg_upper.contains("GEOMETRY")
-        || pg_upper.contains("GEOGRAPHY")
-        || pg_upper.contains("VECTOR")
-        || pg_upper.contains("RANGE")
-        || pg_upper.contains("NUMERIC")
-}
-
-fn row_hints(cols: &[&TreeColumn], append_only: bool) -> String {
-    let mut hints: Vec<String> = vec!["id".to_string()];
-    for c in cols {
-        // Hints name the cornucopia-generated struct fields — the Rust
-        // field names the repository emitter reads (`row.reward`). The
-        // SELECT list aliases each physical column to its field name (see
-        // `select_col`), so hint == returned column == struct field.
-        let name = c.field_name.trim_start_matches("r#");
-        hints.push(if c.is_nullable {
-            format!("{}?", name)
-        } else {
-            name.to_string()
-        });
-    }
-    hints.push("created_at".to_string());
-    // Append-only entities (#284) carry no updated_at column.
-    if !append_only {
-        hints.push("updated_at".to_string());
-    }
-    hints.join(", ")
-}
-
 pub(crate) fn write_list_queries(
     sql: &mut String,
     table: &str,
@@ -794,9 +760,9 @@ pub(crate) fn write_list_queries(
     pg_types: &std::collections::HashMap<String, String>,
     tree: &EntityTree,
 ) {
-    let append_only = tree.append_only;
-    let cols = row_col_list(row_cols, pg_types, append_only);
-    let hints = row_hints(row_cols, append_only);
+    let tail = RowTail::of(tree);
+    let cols = row_col_list(row_cols, pg_types, tail);
+    let hints = row_hints(row_cols, tail);
     // Issue #999: filters are optional parameters of the list AND the count,
     // so paging and `total` describe the filtered set.
     let filters = super::cornucopia_list_filters::list_filter_params(tree);
@@ -846,10 +812,10 @@ fn write_get_scoped_queries(
     row_cols: &[&TreeColumn],
     parent_fk: &str,
     pg_types: &std::collections::HashMap<String, String>,
-    append_only: bool,
+    tail: RowTail,
 ) {
-    let cols = row_col_list(row_cols, pg_types, append_only);
-    let hints = row_hints(row_cols, append_only);
+    let cols = row_col_list(row_cols, pg_types, tail);
+    let hints = row_hints(row_cols, tail);
 
     for (suffix, include_deleted) in [("", false), ("_including_deleted", true)] {
         let mut clauses = vec![
@@ -877,10 +843,10 @@ fn write_get_queries(
     soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
     row_cols: &[&TreeColumn],
     pg_types: &std::collections::HashMap<String, String>,
-    append_only: bool,
+    tail: RowTail,
 ) {
-    let cols = row_col_list(row_cols, pg_types, append_only);
-    let hints = row_hints(row_cols, append_only);
+    let cols = row_col_list(row_cols, pg_types, tail);
+    let hints = row_hints(row_cols, tail);
 
     for (suffix, include_deleted) in [("", false), ("_including_deleted", true)] {
         let mut clauses = vec!["\"id\" = :id".to_string()];
@@ -1148,8 +1114,8 @@ fn render_include_sql(tree: &EntityTree, facts: &IncludeQueryFacts<'_>) -> Strin
         .iter()
         .filter(|c| !c.is_composite_range || c.range_bounds.is_some())
         .collect();
-    let cols = row_col_list(&row_cols, facts.target_pg_types, target.append_only);
-    let hints = row_hints(&row_cols, target.append_only);
+    let cols = row_col_list(&row_cols, facts.target_pg_types, RowTail::of(target));
+    let hints = row_hints(&row_cols, RowTail::of(target));
     let soft_delete = include_soft_delete_marker(target);
     let soft_delete = soft_delete.as_ref();
 
@@ -1205,8 +1171,8 @@ fn render_include_sql(tree: &EntityTree, facts: &IncludeQueryFacts<'_>) -> Strin
                 .iter()
                 .filter(|c| !c.is_composite_range || c.range_bounds.is_some())
                 .collect();
-            let cols = prefixed_row_col_list("l", &leaf_cols, leaf_pg_types, leaf.append_only);
-            let hints = row_hints(&leaf_cols, leaf.append_only);
+            let cols = prefixed_row_col_list("l", &leaf_cols, leaf_pg_types, RowTail::of(leaf));
+            let hints = row_hints(&leaf_cols, RowTail::of(leaf));
             // Both hops' soft-delete markers apply (issue #784, derived from
             // the read plane's auditable decision — one derivation for both
             // providers): the intermediate row must be visible (the GET
@@ -1260,7 +1226,7 @@ fn render_include_sql(tree: &EntityTree, facts: &IncludeQueryFacts<'_>) -> Strin
 
     let fk = facts.fk_column;
     let batch_cols =
-        prefixed_row_col_list("t", &row_cols, facts.target_pg_types, target.append_only);
+        prefixed_row_col_list("t", &row_cols, facts.target_pg_types, RowTail::of(target));
     let single_soft = soft_delete
         .map(|sd| format!("\n  AND {}", sd.sql_live(&format!("\"{}\"", sd.column))))
         .unwrap_or_default();
@@ -1302,7 +1268,7 @@ fn prefixed_row_col_list(
     prefix: &str,
     cols: &[&TreeColumn],
     pg_types: &std::collections::HashMap<String, String>,
-    append_only: bool,
+    tail: RowTail,
 ) -> String {
     let mut names: Vec<String> = vec![format!("\"{prefix}\".\"id\"")];
     for c in cols {
@@ -1314,8 +1280,14 @@ fn prefixed_row_col_list(
         ));
     }
     names.push(format!("\"{prefix}\".\"created_at\""));
-    if !append_only {
+    if !tail.append_only {
         names.push(format!("\"{prefix}\".\"updated_at\""));
+    }
+    if tail.lock_version {
+        names.push(format!(
+            "\"{prefix}\".\"{}\"",
+            crate::lifecycle::LOCK_VERSION_COLUMN
+        ));
     }
     names.join(", ")
 }
@@ -1796,52 +1768,6 @@ fn write_child_queries(
     }
 }
 
-/// Emit list/link/unlink queries for a junction (array-of-entity-ref `refers`)
-/// table (issue #539). The cornucopia path previously had NO junction writer:
-/// the DDL created the table, the DTO accepted the ids, and every create/update
-/// silently dropped them. The adapter calls these on create (link per id),
-/// update (unlink + re-link), and response construction (list).
-fn write_junction_queries(sql: &mut String, tree: &EntityTree, j: &JunctionTableInfo) {
-    let entity_name = snake_name(tree);
-    let table = format!("\"{}\".\"{}\"", j.sql_schema_name, j.sql_table_name);
-    let pfk = &j.parent_fk_column;
-    let cfk = &j.child_fk_column;
-    sql.push_str(&format!(
-        "--! list_{entity}_{junction} ({pfk}) : ({cfk})\n\
-         --- Linked ids for {entity}.{field}.\n\
-         SELECT \"{cfk}\"\n\
-         FROM {table}\n\
-         WHERE \"{pfk}\" = :{pfk}\n\
-         ORDER BY \"created_at\";\n\n\
-         --! list_{entity}_{junction}_batch (parent_ids) : (batch_parent_id, {cfk})\n\
-         --- Linked ids for many {entity} rows in one round trip (issue #997).\n\
-         SELECT \"{pfk}\" AS \"batch_parent_id\", \"{cfk}\"\n\
-         FROM {table}\n\
-         WHERE \"{pfk}\" = ANY(:parent_ids::uuid[])\n\
-         ORDER BY \"created_at\";\n\n\
-         --! link_{entity}_{junction} ({pfk}, {cfk})\n\
-         --- Link one {cfk} to a {entity} row.\n\
-         INSERT INTO {table} (\"{pfk}\", \"{cfk}\")\n\
-         VALUES (:{pfk}, :{cfk}){on_conflict};\n\n\
-         --! unlink_{entity}_{junction} ({pfk})\n\
-         --- Unlink all ids from a {entity} row (update-replace).\n\
-         DELETE FROM {table}\n\
-         WHERE \"{pfk}\" = :{pfk};\n\n",
-        entity = entity_name,
-        junction = j.sql_table_name,
-        field = j.field_name,
-        table = table,
-        pfk = pfk,
-        cfk = cfk,
-        // Issue #664: a set / unique-list link is set-aware (dedupe on write).
-        on_conflict = if j.collection.is_distinct() {
-            format!("\nON CONFLICT (\"{pfk}\", \"{cfk}\") DO NOTHING")
-        } else {
-            String::new()
-        },
-    ));
-}
-
 fn write_search_queries(
     sql: &mut String,
     table: &str,
@@ -1911,9 +1837,9 @@ fn write_tree_query(
     hierarchy_field: &str,
     row_cols: &[&TreeColumn],
     pg_types: &std::collections::HashMap<String, String>,
-    append_only: bool,
+    tail: RowTail,
 ) {
-    let cols = row_col_list(row_cols, pg_types, append_only);
+    let cols = row_col_list(row_cols, pg_types, tail);
     let prefixed: Vec<String> = std::iter::once("c.\"id\"".to_string())
         .chain(row_cols.iter().map(|c| {
             if needs_text_cast(c, pg_types) {
@@ -1923,9 +1849,13 @@ fn write_tree_query(
             }
         }))
         .chain(std::iter::once("c.\"created_at\"".to_string()))
-        .chain(std::iter::once("c.\"updated_at\"".to_string()).filter(|_| !append_only))
+        .chain(std::iter::once("c.\"updated_at\"".to_string()).filter(|_| !tail.append_only))
+        .chain(
+            std::iter::once(format!("c.\"{}\"", crate::lifecycle::LOCK_VERSION_COLUMN))
+                .filter(|_| tail.lock_version),
+        )
         .collect();
-    let hints = row_hints(row_cols, append_only);
+    let hints = row_hints(row_cols, tail);
     sql.push_str(&format!(
         "--! tree_{entity_name} (root_id, max_depth?) : ({hints})\n\
          --- Recursive subtree rooted at a {entity_name}.\n\

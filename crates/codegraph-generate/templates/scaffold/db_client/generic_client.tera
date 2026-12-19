@@ -31,7 +31,7 @@ macro_rules! generic_client {
             fn prepare(&self, query: &str) -> impl Future<Output = Result<Statement, Error>> + Send {
                 async move {
                     match self {
-                        $(Self::$unit(client) => GenericClient::prepare(*client, query).await,)?
+                        $(Self::$unit(client{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*client, *lazy).await?; {% endif %}GenericClient::prepare(*client, query).await{% if project.db_statement_functions %} }{% endif %},)?
                         #[cfg(not(target_arch = "wasm32"))]
                         Self::Deadpool(client) => GenericClient::prepare(client, query).await,
                         #[cfg(target_arch = "wasm32")]
@@ -50,7 +50,7 @@ macro_rules! generic_client {
             {
                 async move {
                     match self {
-                        $(Self::$unit(client) => GenericClient::execute(*client, query, params).await,)?
+                        $(Self::$unit(client{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*client, *lazy).await?; {% endif %}GenericClient::execute(*client, query, params).await{% if project.db_statement_functions %} }{% endif %},)?
                         #[cfg(not(target_arch = "wasm32"))]
                         Self::Deadpool(client) => match typed::plan(query, params, PARAM_TYPES) {
                             Some((sql, params)) => GenericClient::execute_typed(client, sql, &params).await,
@@ -78,7 +78,7 @@ macro_rules! generic_client {
             ) -> impl Future<Output = Result<u64, Error>> + Send {
                 async move {
                     match self {
-                        $(Self::$unit(client) => GenericClient::execute_typed(*client, statement, typed_params).await,)?
+                        $(Self::$unit(client{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*client, *lazy).await?; {% endif %}GenericClient::execute_typed(*client, statement, typed_params).await{% if project.db_statement_functions %} }{% endif %},)?
                         #[cfg(not(target_arch = "wasm32"))]
                         Self::Deadpool(client) => GenericClient::execute_typed(client, statement, typed_params).await,
                         #[cfg(target_arch = "wasm32")]
@@ -101,7 +101,7 @@ macro_rules! generic_client {
             {
                 async move {
                     match self {
-                        $(Self::$unit(client) => GenericClient::query_one(*client, statement, params).await,)?
+                        $(Self::$unit(client{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*client, *lazy).await?; {% endif %}GenericClient::query_one(*client, statement, params).await{% if project.db_statement_functions %} }{% endif %},)?
                         #[cfg(not(target_arch = "wasm32"))]
                         Self::Deadpool(client) => match typed::plan(statement, params, PARAM_TYPES) {
                             Some((sql, params)) => GenericClient::query_typed_one(client, sql, &params).await,
@@ -129,7 +129,7 @@ macro_rules! generic_client {
             ) -> impl Future<Output = Result<Row, Error>> + Send {
                 async move {
                     match self {
-                        $(Self::$unit(client) => GenericClient::query_typed_one(*client, statement, typed_params).await,)?
+                        $(Self::$unit(client{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*client, *lazy).await?; {% endif %}GenericClient::query_typed_one(*client, statement, typed_params).await{% if project.db_statement_functions %} }{% endif %},)?
                         #[cfg(not(target_arch = "wasm32"))]
                         Self::Deadpool(client) => GenericClient::query_typed_one(client, statement, typed_params).await,
                         #[cfg(target_arch = "wasm32")]
@@ -152,7 +152,7 @@ macro_rules! generic_client {
             {
                 async move {
                     match self {
-                        $(Self::$unit(client) => GenericClient::query_opt(*client, statement, params).await,)?
+                        $(Self::$unit(client{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*client, *lazy).await?; {% endif %}GenericClient::query_opt(*client, statement, params).await{% if project.db_statement_functions %} }{% endif %},)?
                         #[cfg(not(target_arch = "wasm32"))]
                         Self::Deadpool(client) => match typed::plan(statement, params, PARAM_TYPES) {
                             Some((sql, params)) => GenericClient::query_typed_opt(client, sql, &params).await,
@@ -180,7 +180,7 @@ macro_rules! generic_client {
             ) -> impl Future<Output = Result<Option<Row>, Error>> + Send {
                 async move {
                     match self {
-                        $(Self::$unit(client) => GenericClient::query_typed_opt(*client, statement, typed_params).await,)?
+                        $(Self::$unit(client{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*client, *lazy).await?; {% endif %}GenericClient::query_typed_opt(*client, statement, typed_params).await{% if project.db_statement_functions %} }{% endif %},)?
                         #[cfg(not(target_arch = "wasm32"))]
                         Self::Deadpool(client) => GenericClient::query_typed_opt(client, statement, typed_params).await,
                         #[cfg(target_arch = "wasm32")]
@@ -203,7 +203,7 @@ macro_rules! generic_client {
             {
                 async move {
                     match self {
-                        $(Self::$unit(client) => GenericClient::query(*client, query, params).await,)?
+                        $(Self::$unit(client{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*client, *lazy).await?; {% endif %}GenericClient::query(*client, query, params).await{% if project.db_statement_functions %} }{% endif %},)?
                         #[cfg(not(target_arch = "wasm32"))]
                         Self::Deadpool(client) => match typed::plan(query, params, PARAM_TYPES) {
                             Some((sql, params)) => client.query_typed(sql, &params).await,
@@ -234,7 +234,7 @@ macro_rules! generic_client {
             {
                 async move {
                     match self {
-                        $(Self::$unit(client) => GenericClient::query_raw(*client, statement, params).await,)?
+                        $(Self::$unit(client{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*client, *lazy).await?; {% endif %}GenericClient::query_raw(*client, statement, params).await{% if project.db_statement_functions %} }{% endif %},)?
                         #[cfg(not(target_arch = "wasm32"))]
                         Self::Deadpool(client) => match typed::plan(statement, params, PARAM_TYPES) {
                             Some((sql, params)) => GenericClient::query_typed_raw(client, sql, &params).await,
@@ -262,7 +262,7 @@ macro_rules! generic_client {
             ) -> impl Future<Output = Result<RowStream, Error>> + Send {
                 async move {
                     match self {
-                        $(Self::$unit(client) => GenericClient::query_typed_raw(*client, statement, typed_params).await,)?
+                        $(Self::$unit(client{% if project.db_statement_functions %}, lazy{% endif %}) => {% if project.db_statement_functions %}{ unit_begin(*client, *lazy).await?; {% endif %}GenericClient::query_typed_raw(*client, statement, typed_params).await{% if project.db_statement_functions %} }{% endif %},)?
                         #[cfg(not(target_arch = "wasm32"))]
                         Self::Deadpool(client) => GenericClient::query_typed_raw(client, statement, typed_params).await,
                         #[cfg(target_arch = "wasm32")]

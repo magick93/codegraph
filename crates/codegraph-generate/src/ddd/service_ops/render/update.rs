@@ -45,6 +45,7 @@ pub(super) fn update_block(op: &ServiceOpRoute, state: Option<&ServiceOpState>) 
         &op.render_facts.entity_table,
         &op.decision_calls,
         op.render_facts.pipelined_reads,
+        op.gather.is_some(),
     ));
 
     match state {
@@ -212,6 +213,9 @@ fn update_tail(op: &ServiceOpRoute) -> String {
     if facts.auditable {
         reload_call.push_str(", false");
     }
+    if facts.update_returning {
+        return update_returning_tail(facts, op.publish_arg.as_deref(), &domain_error);
+    }
     let method = if op.publish_arg.is_some() {
         "update_with_events"
     } else {
@@ -269,6 +273,74 @@ fn update_tail(op: &ServiceOpRoute) -> String {
         publish_args = publish_args,
     )
 }
+/// The update arm's tail when the command plane emits `update_returning`
+/// (issue #1091, `db_statement_functions`): the write and the read-back are
+/// ONE statement-function call, so there is no queries re-read. The route
+/// already proved ownership with its (scoped) load; the function updates by
+/// id. A versioned entity's action passes no expected version (actions take
+/// no `If-Match`) and still bumps `lock_version`.
+///
+/// A publishing op (issue #820) calls `update_with_events_returning`: the
+/// same one-call write on the unit's transaction, with the publishes after
+/// it.
+fn update_returning_tail(
+    facts: &super::super::types::ExecutionRenderFacts,
+    publish_arg: Option<&str>,
+    domain_error: &str,
+) -> String {
+    let expected = if facts.optimistic_lock {
+        "        None,\n"
+    } else {
+        ""
+    };
+    let (method, publish_args) = match publish_arg {
+        Some(arg) => (
+            "update_with_events_returning",
+            format!("        {arg},\n        extract_traceparent(&headers),\n"),
+        ),
+        None => ("update_returning", String::new()),
+    };
+    format!(
+        concat!(
+            "    let cmd: crate::domain::{domain}::{table}::dto_update::Update{entity}Request =\n",
+            "        serde_json::from_value(value).map_err(|e| {{\n",
+            "            AppError::bad_request(format!(\"invalid {entity} update body: {{e}}\"))\n",
+            "                .with_correlation_id(correlation_id)\n",
+            "        }})?;\n",
+            "    // One statement-function call writes and returns the row (issue #1091).\n",
+            "    let updated = state.{domain}_{table}_commands.{method}(\n",
+            "        {param},\n",
+            "        cmd,\n",
+            "{expected}",
+            "        {types}::SourceContext::api(),\n",
+            "        correlation_id,\n",
+            "        api_key_info.api_key_id,\n",
+            "        api_key_info.organization_id,\n",
+            "        api_key_info.user_id,\n",
+            "        api_key_info.role.clone(),\n",
+            "{publish_args}",
+            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to update {entity}\")\n",
+            "            .with_correlation_id(correlation_id)\n",
+            "    }})?\n",
+            "    .ok_or_else(|| AppError::not_found(\"{entity} not found\").with_correlation_id(correlation_id))?;\n",
+            "    Ok(axum::Json(serde_json::json!({{\n",
+            "        \"data\": updated,\n",
+            "        \"meta\": {{ \"correlation_id\": correlation_id.to_string() }}\n",
+            "    }})).into_response())",
+        ),
+        domain = facts.domain,
+        table = facts.entity_table,
+        entity = facts.entity_name,
+        param = facts.id_param,
+        types = facts.domain_types_crate,
+        domain_error = domain_error,
+        expected = expected,
+        method = method,
+        publish_args = publish_args,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use crate::ddd::service_ops::render::{render_execution_block, test_support};
@@ -671,6 +743,7 @@ mod tests {
             auditable: false,
             ux_sort_fields: false,
             pipelined_reads: false,
+            ..ExecutionRenderFacts::default()
         };
         let block = render_execution_block(&op);
         // The kernel arm shape (probes + verdict) with the child op's own
@@ -820,5 +893,58 @@ mod tests {
         let block = render_execution_block(&named);
         assert!(block.contains("codegraph_workflow::MachineRuntime::from_json(&machine_ir)"));
         assert!(block.contains("runtime.transition_for(&current_state, candidate).is_some()"));
+    }
+
+    /// Issue #1091: with the command plane's `update_returning`, the write and
+    /// the read-back are one call — no queries re-read; a versioned entity
+    /// passes `None` for the expected version.
+    #[test]
+    fn update_returning_replaces_the_write_and_the_reload() {
+        let mut op = matrix_route("touch", ExecutionKind::Update { state: None });
+        op.render_facts.update_returning = true;
+        let block = render_execution_block(&op);
+        assert!(
+            block.contains("let updated = state.common_task_commands.update_returning(\n        task_id,\n        cmd,\n        domain_types::SourceContext::api(),"),
+            "{block}"
+        );
+        assert!(!block.contains("_queries"), "{block}");
+        assert!(block.contains(".ok_or_else(|| AppError::not_found(\"Task not found\")"));
+
+        op.render_facts.optimistic_lock = true;
+        let locked = render_execution_block(&op);
+        assert!(
+            locked.contains(
+                "        cmd,\n        None,\n        domain_types::SourceContext::api(),"
+            ),
+            "{locked}"
+        );
+
+        // A publishing op writes through the same one call and passes its
+        // events; no queries re-read.
+        op.publish_arg = Some("&[]".to_string());
+        let publishing = render_execution_block(&op);
+        assert!(
+            publishing.contains(
+                "let updated = state.common_task_commands.update_with_events_returning(\n"
+            ),
+            "{publishing}"
+        );
+        assert!(
+            publishing.contains(
+                "        api_key_info.role.clone(),\n        &[],\n        extract_traceparent(&headers),\n    ).await"
+            ),
+            "{publishing}"
+        );
+        assert!(!publishing.contains("_queries"), "{publishing}");
+
+        // Without the statement functions a publishing op keeps the
+        // expanded write + re-read.
+        op.render_facts.update_returning = false;
+        let expanded = render_execution_block(&op);
+        assert!(
+            expanded.contains("_commands.update_with_events("),
+            "{expanded}"
+        );
+        assert!(expanded.contains("_queries"), "{expanded}");
     }
 }

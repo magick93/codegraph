@@ -677,6 +677,23 @@ pub fn render_cornucopia_query(plan: &SqlPlan, fn_name: &str, operation: &str) -
             }
         })
         .collect();
+    format!(
+        "--! {fn_name} ({params}) : ({hints})\n\
+         --- Checked SQL read model `{operation}` ({path}), declared in the .ddd design.\n\
+         {select};\n\n",
+        params = params.join(", "),
+        hints = hints.join(", "),
+        path = plan.path,
+        select = cornucopia_select(plan),
+    )
+}
+
+/// The statement of one checked-SQL operation without its header or the
+/// closing `;`: the authored SQL (placeholders renamed snake_case and cast
+/// where the bind needs it) wrapped so every column is cast to its member's
+/// type. The cornucopia query and the gather statement function (issue
+/// #1091) both read it, so they run the same statement.
+pub fn cornucopia_select(plan: &SqlPlan) -> String {
     let select: Vec<String> = plan
         .columns
         .iter()
@@ -705,15 +722,10 @@ pub fn render_cornucopia_query(plan: &SqlPlan, fn_name: &str, operation: &str) -
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "--! {fn_name} ({params}) : ({hints})\n\
-         --- Checked SQL read model `{operation}` ({path}), declared in the .ddd design.\n\
-         SELECT {select}\n\
+        "SELECT {select}\n\
          FROM (\n\
          {body}\n\
-         ) AS q({aliases});\n\n",
-        params = params.join(", "),
-        hints = hints.join(", "),
-        path = plan.path,
+         ) AS q({aliases})",
         select = select.join(", "),
         aliases = aliases.join(", "),
     )

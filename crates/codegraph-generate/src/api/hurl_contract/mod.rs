@@ -45,6 +45,7 @@ mod include_deleted;
 mod invariants;
 mod lifecycle;
 mod machine;
+mod version;
 
 use invariants::{InvariantContractFacts, invariant_contract_facts};
 
@@ -1488,6 +1489,23 @@ async fn build_entity_contract(
         },
     )
     .await;
+    // Issue #1091: a versioned entity's If-Match legs ride the same slot,
+    // after the update roundtrip they reuse (only when it pins 200).
+    let mut machine_sections = machine_sections;
+    if has("update")
+        && has("read")
+        && !invariant_facts.update_denied
+        && crate::lifecycle::EntityLifecycle::resolve(db, config, domain, &schema.title)
+            .await?
+            .optimistic_lock
+    {
+        machine_sections.extend(version::version_sections(&version::VersionLegInputs {
+            entity_url: &entity_url,
+            capture_ref: &capture_ref,
+            update_body: &update_body,
+            read_query: &lifecycle.read_query,
+        }));
+    }
 
     Ok(EntityContractCtx {
         domain: domain.to_string(),

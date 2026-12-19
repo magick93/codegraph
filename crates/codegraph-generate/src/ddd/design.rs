@@ -587,10 +587,9 @@ impl DddDesignSurface {
     fn warn_flags(&self, app: &str, design: &DddDesignNode) {
         let flags = &design.flags;
         // `optimisticLocking` is defaulted ON for entity designs (pherolang
-        // #47) and recorded on the flag plane; its version-column emission
-        // remains a tracked deferral, so it no longer warns (a warning on
-        // every entity design would be noise). Explicit opt-outs keep their
-        // signals below.
+        // #47) and lowered by `EntityLifecycle::optimistic_lock` (issue
+        // #1091: the `lock_version` column, `If-Match`, 412), so it needs no
+        // signal here.
         if flags.cache {
             warn_once(
                 &format!("flag:cache:{app}::{}", design.class),

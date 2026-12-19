@@ -32,6 +32,35 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
 {% endif %}
     ) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}
+{%- if one_statement_create %}
+    /// `create` as ONE generated statement function call (issue #1091): the
+    /// function installs `session`, writes the row, its child rows and
+    /// links, and returns the created aggregate.
+    async fn create_aggregate(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        cmd: &Create{{ entity_name }}Request,
+{%- if parent_ref %}
+        parent_id: Uuid,
+{%- endif %}
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Every item's `create` as ONE generated statement function call
+    /// (issue #1091), each item in its own subtransaction: one result per
+    /// item, in order — the created aggregate, or the item's database error
+    /// as `(SQLSTATE, message, constraint)`.
+    #[allow(clippy::type_complexity)]
+    async fn bulk_create_aggregate(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        items: &[Create{{ entity_name }}Request],
+{%- if parent_ref %}
+        parent_id: Uuid,
+{%- endif %}
+    ) -> Result<Vec<Result<Option<{{ entity_name }}Response>, (Option<String>, String, Option<String>)>>, Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}
 
 {% if has_find_by_id %}
     async fn find_by_id(
@@ -43,7 +72,30 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
 {% endif %}
     ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}
-{% if has_read or has_find_by_id_scoped %}
+{% if one_statement_get %}
+
+    /// `find_by_id` as ONE generated statement function call (issue #1091):
+    /// the function installs `session` (the unit's JSON session) itself, so
+    /// it needs no transaction.
+    async fn find_aggregate_by_id(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        id: Uuid,
+{% if is_auditable %}
+        include_deleted: bool,
+{% endif %}
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;{% for g in gathers %}
+
+    /// The record, its children and the read models `{{ g.op_snake }}` evaluates
+    /// over, as ONE generated gather function call (issue #1091).
+    async fn {{ g.method }}(
+        &self,
+        db: &C,
+        session: &str,
+        id: Uuid,
+    ) -> Result<Option<({{ entity_name }}Response, {{ g.struct_name }})>, Box<dyn std::error::Error + Send + Sync>>;{% endfor %}
+{% endif %}{% if has_read or has_find_by_id_scoped %}
 {% if has_find_by_id_scoped %}
 
     /// Find by ID scoped to a parent entity (verifies ownership).
@@ -56,7 +108,20 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         include_deleted: bool,
 {% endif %}
     ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+{% if one_statement_get_scoped %}
+    /// `find_by_id_scoped` as ONE generated statement function call (issue
+    /// #1091): the function installs `session` itself.
+    async fn find_aggregate_by_id_scoped(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        id: Uuid,
+        parent_id: Uuid,
+{% if is_auditable %}
+        include_deleted: bool,
 {% endif %}
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% endif %}
 {% endif %}
 
 {% if has_update %}
@@ -66,7 +131,47 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         id: Uuid,
         cmd: Update{{ entity_name }}Request,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+{% if optimistic_lock %}
+    /// Bump the row's `lock_version` before an update (issue #1091): ONE
+    /// statement that also locks the row. Returns the version the row had
+    /// BEFORE the bump; `None` when no live row exists.
+    async fn bump_version(
+        &self,
+        tx: &C,
+        id: Uuid,
+    ) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}
+{%- if one_statement_update %}
+    /// `update` as ONE generated statement function call (issue #1091): the
+    /// function installs `session`, writes the patch and returns the updated
+    /// aggregate (`None` when no row was updated).{% if optimistic_lock %} A
+    /// stored version other than `expected_version` fails with
+    /// [`StaleVersion`] and writes nothing.{% endif %}
+    async fn update_aggregate(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        id: Uuid,
+        cmd: &Update{{ entity_name }}Request,
+{%- if optimistic_lock %}
+        expected_version: Option<i64>,
+{%- endif %}
+    ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// [`Self::update_aggregate`], also returning the pre-write aggregate
+    /// when `previous` is set (read by the same call, before the write).
+    async fn update_aggregate_with_previous(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        id: Uuid,
+        cmd: &Update{{ entity_name }}Request,
+{%- if optimistic_lock %}
+        expected_version: Option<i64>,
+{%- endif %}
+        previous: bool,
+    ) -> Result<Option<({{ entity_name }}Response, Option<{{ entity_name }}Response>)>, Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% endif %}
 
 {% if has_delete %}
     async fn delete(
@@ -74,6 +179,16 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         tx: &C,
         id: Uuid,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{%- if one_statement_delete %}
+    /// `delete` as ONE generated statement function call (issue #1091): the
+    /// function installs `session` and deletes; `true` when a row was
+    /// deleted.
+    async fn delete_aggregate(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        id: Uuid,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}{% if lifecycle_ops.restore %}
     /// Clear the soft-delete marker of a deleted row (issue #1049): "not
     /// found" for an unknown row, "Entity is not deleted" for a live one.
@@ -108,7 +223,25 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         // fieldset, issue #1002.
         children: Option<&std::collections::HashSet<String>>,
     ) -> Result<(Vec<{{ entity_name }}Response>, u64), Box<dyn std::error::Error + Send + Sync>>;
+{% if one_statement_list %}
+
+    /// `list` as ONE generated statement function call (issue #1091): the
+    /// total, the page and its children; the function installs `session`
+    /// itself.
+    async fn list_aggregate(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        page: u64,
+        page_size: u64,
+        filters: &std::collections::HashMap<String, String>,
+{% if is_auditable %}
+        include_deleted: bool,
 {% endif %}
+{% if ux_sort %}        sort: Option<(String, bool)>,
+{% endif %}        children: Option<&std::collections::HashSet<String>>,
+    ) -> Result<(Vec<{{ entity_name }}Response>, u64), Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% endif %}
 {% if has_fts %}
 
     /// Full-text search: returns matching IDs (ranked) and total count.
@@ -123,7 +256,22 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         include_deleted: bool,
 {% endif %}
     ) -> Result<(Vec<Uuid>, u64), Box<dyn std::error::Error + Send + Sync>>;
+{% if one_statement_search %}
+    /// `search` as ONE generated statement function call (issue #1091): the
+    /// total and the hydrated hits in rank order; the function installs
+    /// `session` itself.
+    async fn search_aggregate(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        query: &str,
+        page: u64,
+        page_size: u64,
+{% if is_auditable %}
+        include_deleted: bool,
 {% endif %}
+    ) -> Result<(Vec<{{ entity_name }}Response>, u64), Box<dyn std::error::Error + Send + Sync>>;
+{% endif %}{% endif %}
 {% if has_embeddings %}
 
     /// Semantic similarity search: returns matching IDs ordered by cosine similarity.
@@ -204,3 +352,30 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
 {%- endif %}
 {%- endif %}
 }
+{%- if optimistic_lock and one_statement_update %}
+
+/// The stored `lock_version` differed from the caller's `If-Match` (issue
+/// #1091): the one-statement update wrote nothing.
+#[derive(Debug)]
+pub struct StaleVersion {
+    /// The row's current version.
+    pub current: i64,
+}
+
+impl std::fmt::Display for StaleVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the row's lock_version is {}", self.current)
+    }
+}
+
+impl std::error::Error for StaleVersion {}
+{%- endif %}{%- for g in gathers %}
+
+/// The read models `{{ g.method }}` returns beside the record (issue #1091):
+/// each `None` when its statement returned no row.
+pub struct {{ g.struct_name }} {
+{%- for r in g.reads %}
+    pub {{ r.method }}: Option<{{ r.dto }}>,
+{%- endfor %}
+}
+{%- endfor %}

@@ -737,6 +737,7 @@ pub(crate) fn render_decision_block(
     table: &str,
     calls: &[DecisionCall],
     pipelined: bool,
+    gathered: bool,
 ) -> String {
     if calls.is_empty() {
         return String::new();
@@ -747,6 +748,18 @@ pub(crate) fn render_decision_block(
         "    // outputs join the patch (DTO decode, invariants and save follow).\n",
         "    {\n",
         "        let mut decision_context = serde_json::to_value(&response).unwrap_or_default();\n",
+    ));
+    // A gathered read model (issue #1091) holds the stored record's
+    // arguments; the snapshot tells the handler whether they still apply.
+    let compares = gathered
+        && calls
+            .iter()
+            .flat_map(|c| &c.providers)
+            .any(|p| !p.sql_members.is_empty() && !p.args.is_empty());
+    if compares {
+        block.push_str("        let stored = decision_context.clone();\n");
+    }
+    block.push_str(concat!(
         "        if let (Some(context), Some(patch)) = (decision_context.as_object_mut(), value.as_object()) {\n",
         "            for (key, item) in patch {\n",
         "                context.insert(key.clone(), item.clone());\n",
@@ -769,7 +782,10 @@ pub(crate) fn render_decision_block(
                 .iter()
                 .take_while(|p| !p.sql_members.is_empty())
                 .count();
-            if pipelined && run > 1 {
+            if gathered {
+                block.push_str(&render_sql_provider_gathered(domain, table, provider));
+                index += 1;
+            } else if pipelined && run > 1 {
                 block.push_str(&render_sql_providers_joined(
                     domain,
                     table,
@@ -860,23 +876,63 @@ pub(crate) fn render_decision_block(
 /// joins the context under the DMN input's name (`null` for no row). A
 /// failure is a 422 naming the read model.
 fn render_sql_provider(domain: &str, table: &str, provider: &InputProvider) -> String {
-    let fail = |what: &str| {
-        format!(
+    let mut out = sql_provider_head(provider, "(issue #980)");
+    out.push_str(&sql_provider_fetch(domain, table, provider, "            "));
+    out.push_str(&sql_provider_members(provider));
+    out
+}
+
+/// [`render_sql_provider`] for an op whose record load is a gather (issue
+/// #1091): the gather already returned this read model's row over the
+/// stored record, so it is used while every argument the decision context
+/// holds still equals the stored record's value. A body override, or an
+/// earlier `invokes` output that changed an argument, runs the read model
+/// as before — the result is the expanded path's either way.
+fn render_sql_provider_gathered(domain: &str, table: &str, provider: &InputProvider) -> String {
+    let mut out = sql_provider_head(
+        provider,
+        "(issue #980), gathered with the record (issue #1091)",
+    );
+    if provider.args.is_empty() {
+        out.push_str(&format!(
+            "            let row = gathered.{}.take();\n",
+            provider.fn_name
+        ));
+    } else {
+        let keys = provider
+            .args
+            .iter()
+            .map(|(_, wire, _)| format!("{wire:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!(
             concat!(
-                ".map_err(|e| AppError {{\n",
-                "                status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,\n",
-                "                code: \"DECISION_INPUT_FAILED\",\n",
-                "                message: format!(\"{what}: {{e}}\"),\n",
-                "                details: None,\n",
-                "                correlation_id: Some(correlation_id),\n",
-                "            }})?"
+                "            let row = if [{keys}].iter().all(|key| decision_context.get(*key) == stored.get(*key)) {{\n",
+                "                gathered.{field}.take()\n",
+                "            }} else {{\n",
             ),
-            what = what,
-        )
-    };
-    let mut out = format!(
+            keys = keys,
+            field = provider.fn_name,
+        ));
+        let fetch = sql_provider_fetch(domain, table, provider, "                ");
+        // The fetch ends `let row = <call>;`: the branch yields the call.
+        let fetch = fetch
+            .replacen("                let row = ", "                ", 1)
+            .trim_end()
+            .trim_end_matches(';')
+            .to_string();
+        out.push_str(&fetch);
+        out.push_str("\n            };\n");
+    }
+    out.push_str(&sql_provider_members(provider));
+    out
+}
+
+/// A checked-SQL provider's comment and opening brace.
+fn sql_provider_head(provider: &InputProvider, why: &str) -> String {
+    format!(
         concat!(
-            "        // {inputs}: supplied by the checked SQL read model `{function}` (issue #980).\n",
+            "        // {inputs}: supplied by the checked SQL read model `{function}` {why}.\n",
             "        {{\n",
         ),
         inputs = provider
@@ -886,13 +942,36 @@ fn render_sql_provider(domain: &str, table: &str, provider: &InputProvider) -> S
             .collect::<Vec<_>>()
             .join(", "),
         function = provider.function,
-    );
+        why = why,
+    )
+}
+
+/// The `.map_err` turning a read-model failure into a 422 naming `what`.
+fn provider_fail(what: &str) -> String {
+    format!(
+        concat!(
+            ".map_err(|e| AppError {{\n",
+            "                status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,\n",
+            "                code: \"DECISION_INPUT_FAILED\",\n",
+            "                message: format!(\"{what}: {{e}}\"),\n",
+            "                details: None,\n",
+            "                correlation_id: Some(correlation_id),\n",
+            "            }})?"
+        ),
+        what = what,
+    )
+}
+
+/// Decode the read model's arguments from the decision context and run it
+/// (`let row = …;`), each line indented by `pad`.
+fn sql_provider_fetch(domain: &str, table: &str, provider: &InputProvider, pad: &str) -> String {
+    let mut out = String::new();
     let mut args = Vec::new();
     for (index, (param, wire, ty)) in provider.args.iter().enumerate() {
         let local = format!("arg_{index}");
         out.push_str(&format!(
-            "            let {local}: {ty} = serde_json::from_value(decision_context.get({wire:?}).cloned().unwrap_or_default()){};\n",
-            fail(&format!("read model `{}` parameter `{param}`", provider.function)),
+            "{pad}let {local}: {ty} = serde_json::from_value(decision_context.get({wire:?}).cloned().unwrap_or_default()){};\n",
+            provider_fail(&format!("read model `{}` parameter `{param}`", provider.function)),
         ));
         args.push(local);
     }
@@ -910,10 +989,17 @@ fn render_sql_provider(domain: &str, table: &str, provider: &InputProvider) -> S
         .collect::<Vec<_>>()
         .join(", ");
     out.push_str(&format!(
-        "            let row = state.{domain}_{table}_queries.{fn_name}({call_args}).await{};\n",
-        fail(&format!("read model `{}`", provider.function)),
+        "{pad}let row = state.{domain}_{table}_queries.{fn_name}({call_args}).await{};\n",
+        provider_fail(&format!("read model `{}`", provider.function)),
         fn_name = provider.fn_name,
     ));
+    out
+}
+
+/// Lay the read model's members into the decision context and close the
+/// provider's block.
+fn sql_provider_members(provider: &InputProvider) -> String {
+    let mut out = String::new();
     if let [(member, input)] = provider.sql_members.as_slice() {
         out.push_str(&format!(
             concat!(
@@ -1435,7 +1521,7 @@ mod tests {
                 sql_members: Vec::new(),
             }]
         );
-        let block = render_decision_block("shop", "order", &calls, false);
+        let block = render_decision_block("shop", "order", &calls, false, false);
         assert!(
             block.contains("crate::domain::shop::functions::provide::manual_impls()"),
             "{block}"
@@ -1467,7 +1553,10 @@ mod tests {
 
     #[test]
     fn no_invokes_renders_nothing() {
-        assert_eq!(render_decision_block("shop", "order", &[], false), "");
+        assert_eq!(
+            render_decision_block("shop", "order", &[], false, false),
+            ""
+        );
         let calls = decision_calls_for(
             &bare_op(Vec::new()),
             &graph(),
@@ -1495,6 +1584,7 @@ mod tests {
                 providers: Vec::new(),
                 ..Default::default()
             }],
+            false,
             false,
         );
         assert!(block.contains("crate::domain::shop::decisions::apply("));
@@ -1625,7 +1715,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        let block = render_decision_block("shop", "product", &calls, false);
+        let block = render_decision_block("shop", "product", &calls, false, false);
         assert_eq!(block.matches("let evaluated = ").count(), 1, "{block}");
         assert!(
             block.contains(
@@ -1639,5 +1729,70 @@ mod tests {
         let export = block.find("decisions::export(").unwrap();
         let second = block.find("\"GradeIt\"").unwrap();
         assert!(first < export && export < second, "{block}");
+    }
+
+    /// One call fed by a checked-SQL read model with `args`.
+    fn read_model_call(args: Vec<(String, String, String)>) -> DecisionCall {
+        DecisionCall {
+            key: "rules/grade.dmn".into(),
+            service: "grade_service".into(),
+            inputs: vec![("peers".into(), "peers".into())],
+            outputs: vec![("grade".into(), "grade".into(), "grade".into())],
+            sole_decision: true,
+            providers: vec![InputProvider {
+                input: "peers".into(),
+                function: "TaskRepository.facts".into(),
+                fn_name: "facts".into(),
+                args,
+                sql_members: vec![("peers".into(), "peers".into())],
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// Issue #1091 Phase 3: a gathered read model is used while its
+    /// arguments still equal the stored record; otherwise it runs as before.
+    #[test]
+    fn a_gathered_read_model_runs_again_only_when_an_argument_changed() {
+        let call = read_model_call(vec![("title".into(), "title".into(), "String".into())]);
+        let block = render_decision_block("time", "task", std::slice::from_ref(&call), true, true);
+        let stored = block
+            .find("let stored = decision_context.clone();")
+            .unwrap();
+        let overlay = block.find("for (key, item) in patch").unwrap();
+        assert!(
+            stored < overlay,
+            "the snapshot precedes the body overlay:\n{block}"
+        );
+        assert!(
+            block.contains(
+                "let row = if [\"title\"].iter().all(|key| decision_context.get(*key) == stored.get(*key)) {\n\
+                 \x20               gathered.facts.take()\n\
+                 \x20           } else {\n"
+            ),
+            "{block}"
+        );
+        assert!(
+            block.contains("state.time_task_queries.facts(arg_0, api_key_info.api_key_id"),
+            "the fallback runs the read model:\n{block}"
+        );
+        assert!(!block.contains("try_join!"), "{block}");
+        // The expanded block is unchanged by the flag's absence.
+        let expanded = render_decision_block("time", "task", &[call], false, false);
+        assert!(!expanded.contains("gathered"), "{expanded}");
+        assert!(!expanded.contains("let stored"), "{expanded}");
+    }
+
+    /// An argument-less read model always takes the gathered row, so no
+    /// snapshot is taken.
+    #[test]
+    fn an_argument_less_gathered_read_model_takes_the_row() {
+        let block =
+            render_decision_block("time", "task", &[read_model_call(Vec::new())], false, true);
+        assert!(
+            block.contains("let row = gathered.facts.take();"),
+            "{block}"
+        );
+        assert!(!block.contains("let stored"), "{block}");
     }
 }

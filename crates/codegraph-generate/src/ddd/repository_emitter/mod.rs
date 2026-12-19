@@ -1,3 +1,4 @@
+mod aggregate;
 mod child;
 mod context;
 mod crud;

@@ -83,7 +83,7 @@ impl {{ entity_name }}QueryHandler {
 
     /// [`Self::find_by_id`] on the request's unit of work (issue #1086).
     pub async fn find_by_id_in(&self, tx: &crate::uow::Tx<'_>, id: Uuid{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<Option<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
-        let {% if project.hooks_api_crate or mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id(tx.conn(), id{% if is_auditable %}, include_deleted{% endif %}).await
+        let {% if project.hooks_api_crate or mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = {% if one_statement_get %}self.repo.find_aggregate_by_id(tx.fn_conn(), &tx.session_json(), id{% if is_auditable %}, include_deleted{% endif %}).await{% else %}self.repo.find_by_id(tx.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %}, id{% if is_auditable %}, include_deleted{% endif %}).await{% endif %}
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
 
         {% if project.hooks_api_crate %}
@@ -142,7 +142,7 @@ impl {{ entity_name }}QueryHandler {
 
     /// [`Self::find_by_id_scoped`] on the request's unit of work (issue #1086).
     pub async fn find_by_id_scoped_in(&self, tx: &crate::uow::Tx<'_>, id: Uuid, parent_id: Uuid{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<Option<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
-        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.find_by_id_scoped(tx.conn(), id, parent_id{% if is_auditable %}, include_deleted{% endif %}).await
+        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = {% if one_statement_get_scoped %}self.repo.find_aggregate_by_id_scoped(tx.fn_conn(), &tx.session_json(), id, parent_id{% if is_auditable %}, include_deleted{% endif %}).await{% else %}self.repo.find_by_id_scoped(tx.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %}, id, parent_id{% if is_auditable %}, include_deleted{% endif %}).await{% endif %}
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
 {% if mox_derived_names | default(value=[]) | length > 0 %}
         // SELECT-time population of mox derived fields (issue #508).
@@ -191,7 +191,13 @@ impl {{ entity_name }}QueryHandler {
 
     /// [`Self::list_filtered_sparse`] on the request's unit of work (issue #1086).
     pub async fn list_filtered_sparse_in(&self, tx: &crate::uow::Tx<'_>, page: u64, page_size: u64, filters: &std::collections::HashMap<String, String>{% if is_auditable %}, include_deleted: bool{% endif %}{% if ux_sort %}, sort: Option<(String, bool)>{% endif %}, children: Option<&std::collections::HashSet<String>>) -> Result<(Vec<{{ entity_name }}Response>, u64), {{ domain | pascal_case }}Error> {
-        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = self.repo.list(tx.conn(), page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, children).await
+        let {% if mox_derived_names | default(value=[]) | length > 0 %}mut {% endif %}result = {% if one_statement_list and ux_sort and project.persistence_provider != "cornucopia" %}(if sort.is_none() {
+            // A sorted list keeps the expanded query: the statement function
+            // takes no dynamic ORDER BY (issue #1091).
+            self.repo.list_aggregate(tx.fn_conn(), &tx.session_json(), page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}, sort, children).await
+        } else {
+            self.repo.list(tx.conn().await?, page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}, sort, children).await
+        }){% elif one_statement_list %}self.repo.list_aggregate(tx.fn_conn(), &tx.session_json(), page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, children).await{% else %}self.repo.list(tx.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %}, page, page_size, filters{% if is_auditable %}, include_deleted{% endif %}{% if ux_sort %}, sort{% endif %}, children).await{% endif %}
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
 {% if mox_derived_names | default(value=[]) | length > 0 %}
         // SELECT-time population of mox derived fields (issue #508).
@@ -230,18 +236,20 @@ impl {{ entity_name }}QueryHandler {
 
     /// [`Self::search`] on the request's unit of work (issue #1086).
     pub async fn search_in(&self, tx: &crate::uow::Tx<'_>, query: &str, page: u64, page_size: u64{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<(Vec<{{ entity_name }}Response>, u64), {{ domain | pascal_case }}Error> {
-        let (ids, total) = self.repo.search_ids(tx.conn(), query, page, page_size{% if is_auditable %}, include_deleted{% endif %}).await
+{% if one_statement_search %}        self.repo.search_aggregate(tx.fn_conn(), &tx.session_json(), query, page, page_size{% if is_auditable %}, include_deleted{% endif %}).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))
+{% else %}        let (ids, total) = self.repo.search_ids(tx.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %}, query, page, page_size{% if is_auditable %}, include_deleted{% endif %}).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(resp) = self.repo.find_by_id(tx.conn(), id{% if is_auditable %}, include_deleted{% endif %}).await
+            if let Some(resp) = self.repo.find_by_id(tx.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %}, id{% if is_auditable %}, include_deleted{% endif %}).await
                 .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?
             {
                 results.push(resp);
             }
         }
         Ok((results, total))
-    }
+{% endif %}    }
 {% endif %}
 {% if has_embeddings %}
 
@@ -260,11 +268,11 @@ impl {{ entity_name }}QueryHandler {
 
     /// [`Self::semantic_search`] on the request's unit of work (issue #1086).
     pub async fn semantic_search_in(&self, tx: &crate::uow::Tx<'_>, embedding: &[f32], limit: u64{% if is_auditable %}, include_deleted: bool{% endif %}) -> Result<Vec<{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
-        let ids = self.repo.semantic_search_ids(tx.conn(), embedding, limit{% if is_auditable %}, include_deleted{% endif %}).await
+        let ids = self.repo.semantic_search_ids(tx.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %}, embedding, limit{% if is_auditable %}, include_deleted{% endif %}).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(resp) = self.repo.find_by_id(tx.conn(), id{% if is_auditable %}, include_deleted{% endif %}).await
+            if let Some(resp) = self.repo.find_by_id(tx.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %}, id{% if is_auditable %}, include_deleted{% endif %}).await
                 .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?
             {
                 results.push(resp);
@@ -292,7 +300,7 @@ impl {{ entity_name }}QueryHandler {
 
     /// [`Self::find_tree`] on the request's unit of work (issue #1086).
     pub async fn find_tree_in(&self, tx: &crate::uow::Tx<'_>, id: Uuid, max_depth: Option<i32>) -> Result<Vec<{% if tree_include %}serde_json::Value{% else %}{{ entity_name }}Response{% endif %}>, {{ domain | pascal_case }}Error> {
-        let rows = self.repo.find_tree(tx.conn(), id, max_depth).await
+        let rows = self.repo.find_tree(tx.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %}, id, max_depth).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         Ok(rows)
     }

@@ -510,6 +510,7 @@ async fn run_scenarios(target: &PgTarget) -> anyhow::Result<()> {
         event_idempotency: true,
         auth_api_routes: true,
         db_pipelining: true,
+        db_statement_functions: false,
         case_workflows_preview: false,
         case_workflows_runtime: codegraph::profile::CaseWorkflowsRuntime::Compiled,
         event_archive: true,

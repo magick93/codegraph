@@ -142,7 +142,7 @@ fn skip(msg: &str) {
 
 /// The workspace default profile with path deps, gRPC stripped, and the
 /// producer flag ON (the same recipe as the compile gate).
-fn write_profiles(dir: &Path) -> PathBuf {
+fn write_profiles(dir: &Path, statement_functions: bool) -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
     let type_contracts = workspace_root.join("crates/codegraph-type-contracts");
@@ -158,7 +158,10 @@ fn write_profiles(dir: &Path) -> PathBuf {
     );
     text = text.replace(
         "[profiles.default.features]\n",
-        "[profiles.default.features]\ndependency_strategy = \"path\"\n",
+        &format!(
+            "[profiles.default.features]\ndependency_strategy = \"path\"\n\
+             db_statement_functions = {statement_functions}\n"
+        ),
     );
     text = text.replace("events_producer = false", "events_producer = true");
     let body: Vec<&str> = text
@@ -261,7 +264,33 @@ async fn producer_events_publish_in_the_command_transaction() {
         skip("postgres not reachable");
         return;
     }
+    // The expanded write, then the statement-function write (issue #1091):
+    // the same legs must hold for both. They run in sequence over one app
+    // directory, so the second build reuses the first one's cache.
+    let mut failures = Vec::new();
+    for statement_functions in [false, true] {
+        println!("gate: db_statement_functions = {statement_functions}");
+        if let Err(error) = run_variant(base.clone(), statement_functions).await {
+            failures.push(format!(
+                "db_statement_functions = {statement_functions}: {error}"
+            ));
+        }
+    }
+    // The app build is dead weight once the gate has run; on CI it is
+    // reclaimed so the job's later gates keep their disk (#842). The logs
+    // live in their own directory and survive.
+    gate_reset::reclaim_build_cache_on_ci(&gate_target_dir());
+    assert!(
+        failures.is_empty(),
+        "events-producer live gate failed: {}",
+        failures.join("; ")
+    );
+}
 
+async fn run_variant(
+    base: codegraph_ops::pg::PgTarget,
+    statement_functions: bool,
+) -> Result<(), String> {
     // 1. Generate the publishing fixture app.
     let fixture = tempfile::tempdir().expect("fixture tempdir");
     let root = fixture.path();
@@ -269,7 +298,7 @@ async fn producer_events_publish_in_the_command_transaction() {
     fs::write(root.join("payroll.ddd"), PAYROLL_DDD).unwrap();
     fs::write(root.join("payroll.evt"), PAYROLL_EVT).unwrap();
     fs::write(root.join("domains.toml"), DOMAINS_TOML).unwrap();
-    let profiles = write_profiles(root);
+    let profiles = write_profiles(root, statement_functions);
     let output = gate_app_dir();
     gate_reset::reset_generated_source(&output).expect("reset the gate app dir");
     fs::create_dir_all(&output).unwrap();
@@ -291,6 +320,37 @@ async fn producer_events_publish_in_the_command_transaction() {
     })
     .await
     .expect("generation over the publishing fixture must succeed");
+
+    // 1a. The flag decides the write path (issue #1091): with the statement
+    // functions the action writes through `update_with_events_returning`
+    // (one call on the unit's transaction, no reload); without them the
+    // expanded `update_with_events` + a queries re-read.
+    let handlers = fs::read_to_string(output.join("src/api/payroll/pay_run_handler.rs"))
+        .expect("the gate app emits the pay_run handler");
+    assert_eq!(
+        handlers.contains(".update_with_events_returning_in(&unit,"),
+        statement_functions,
+        "the publishing action's write path follows db_statement_functions"
+    );
+    // An event binds `previousState`: with statement functions the update
+    // function returns the pre-write aggregate too, so the command issues no
+    // separate pre-read.
+    let command = fs::read_to_string(output.join("src/domain/payroll/pay_run/command.rs"))
+        .expect("the gate app emits the pay_run command");
+    let returning = command
+        .split("pub async fn update_with_events_returning_in(")
+        .nth(1)
+        .map(|rest| rest.split("\n    pub async fn ").next().unwrap_or(rest));
+    if statement_functions {
+        let returning = returning.expect("the returning publishing update");
+        assert!(
+            returning.contains("update_aggregate_with_previous(")
+                && !returning.contains("let publish_before = if !outgoing.is_empty()"),
+            "the previous state rides the update function: {returning}"
+        );
+    } else {
+        assert!(returning.is_none(), "no returning update without the flag");
+    }
 
     // 1b. The catalogue's runtime-publication marks (issue #820 slice c): the
     // planner facts reach the generated document, naming the REAL queue each
@@ -370,12 +430,15 @@ async fn producer_events_publish_in_the_command_transaction() {
             "SELECT platform_organization_id FROM payroll.pay_run ORDER BY created_at LIMIT 1;",
         )
         .await?;
-        let count = scalar(&scratch, "SELECT count(*) FROM pgmq.q_events_payroll;").await?;
+        // Producer envelopes carry `event`; the domain's CRUD trigger also
+        // enqueues `event_type` envelopes on this queue (the channel named
+        // like the domain shares its queue), which these legs do not count.
+        let count = scalar(&scratch, "SELECT count(*) FROM pgmq.q_events_payroll WHERE message ? 'event';").await?;
         assert_eq!(count, "1", "exactly one PayRunPosted message");
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->>'event' FROM pgmq.q_events_payroll;"
+                "SELECT message->>'event' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             "PayRunPosted"
@@ -383,7 +446,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->'payload'->>'pay_run_id' FROM pgmq.q_events_payroll;"
+                "SELECT message->'payload'->>'pay_run_id' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             row_id,
@@ -392,7 +455,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->'payload'->>'pay_run_status' FROM pgmq.q_events_payroll;"
+                "SELECT message->'payload'->>'pay_run_status' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             "Posted"
@@ -400,7 +463,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->'payload'->>'previous_state' FROM pgmq.q_events_payroll;"
+                "SELECT message->'payload'->>'previous_state' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             "Draft"
@@ -408,7 +471,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->'payload'->>'next_state' FROM pgmq.q_events_payroll;"
+                "SELECT message->'payload'->>'next_state' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             "Posted"
@@ -416,7 +479,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->'payload'->>'total' FROM pgmq.q_events_payroll;"
+                "SELECT message->'payload'->>'total' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             "42"
@@ -424,7 +487,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->'payload'->>'correlation_id' FROM pgmq.q_events_payroll;"
+                "SELECT message->'payload'->>'correlation_id' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             CORRELATION_ID
@@ -432,7 +495,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->'payload'->>'organization_id' FROM pgmq.q_events_payroll;"
+                "SELECT message->'payload'->>'organization_id' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             tenant
@@ -440,7 +503,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert!(
             scalar(
                 &scratch,
-                "SELECT message->'payload'->>'occurred_on' FROM pgmq.q_events_payroll;"
+                "SELECT message->'payload'->>'occurred_on' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?
             .starts_with("20"),
@@ -449,7 +512,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->>'entity_table' FROM pgmq.q_events_payroll;"
+                "SELECT message->>'entity_table' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             "pay_run"
@@ -457,7 +520,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->>'entity_id' FROM pgmq.q_events_payroll;"
+                "SELECT message->>'entity_id' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             row_id
@@ -465,7 +528,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->>'traceparent' FROM pgmq.q_events_payroll;"
+                "SELECT message->>'traceparent' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             TRACEPARENT
@@ -473,7 +536,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         assert_eq!(
             scalar(
                 &scratch,
-                "SELECT message->>'tenant_id' FROM pgmq.q_events_payroll;"
+                "SELECT message->>'tenant_id' FROM pgmq.q_events_payroll WHERE message ? 'event';"
             )
             .await?,
             tenant
@@ -497,7 +560,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         fs::write(&fail_probe, PROBE_ROLLBACK_FAIL).map_err(|e| format!("write probe: {e}"))?;
         run_hurl(server.port, &api_key, &[fail_probe])?;
         assert_eq!(
-            scalar(&scratch, "SELECT count(*) FROM pgmq.q_events_payroll;").await?,
+            scalar(&scratch, "SELECT count(*) FROM pgmq.q_events_payroll WHERE message ? 'event';").await?,
             "1",
             "the failed second publish must roll the first message back"
         );
@@ -520,7 +583,7 @@ async fn producer_events_publish_in_the_command_transaction() {
         )
         .await?;
         assert_eq!(
-            scalar(&scratch, "SELECT count(*) FROM pgmq.q_events_audit;").await?,
+            scalar(&scratch, "SELECT count(*) FROM pgmq.q_events_audit WHERE message ? 'event';").await?,
             "1",
             "the rolled-back approve left the audit queue untouched"
         );
@@ -537,11 +600,11 @@ async fn producer_events_publish_in_the_command_transaction() {
         .map_err(|e| format!("write probe: {e}"))?;
         run_hurl(server.port, &api_key, &[ok_probe])?;
         assert_eq!(
-            scalar(&scratch, "SELECT count(*) FROM pgmq.q_events_payroll;").await?,
+            scalar(&scratch, "SELECT count(*) FROM pgmq.q_events_payroll WHERE message ? 'event';").await?,
             "2"
         );
         assert_eq!(
-            scalar(&scratch, "SELECT count(*) FROM pgmq.q_events_audit;").await?,
+            scalar(&scratch, "SELECT count(*) FROM pgmq.q_events_audit WHERE message ? 'event';").await?,
             "2",
             "the replay publishes the audit event too (one per approve)"
         );
@@ -558,14 +621,8 @@ async fn producer_events_publish_in_the_command_transaction() {
     }
     .await;
 
-    // The app build is dead weight once the gate has run; on CI it is
-    // reclaimed so the job's later gates keep their disk (#842). The logs
-    // live in their own directory and survive.
-    gate_reset::reclaim_build_cache_on_ci(&gate_target_dir());
     db.cleanup().await;
-    if let Err(error) = result {
-        panic!("events-producer live gate failed: {error}");
-    }
+    result
 }
 
 fn gate_prerequisites() -> Result<(), String> {

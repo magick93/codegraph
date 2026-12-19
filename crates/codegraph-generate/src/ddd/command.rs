@@ -67,6 +67,48 @@ pub struct CommandContext {
     /// The delete can refuse with "Entity has contained records" (a
     /// lifecycle's `propagation Restrict`, issue #1049 slice C).
     pub contained_refusal: bool,
+    /// `update_returning` runs the update as ONE generated statement
+    /// function call (issue #1091 Phase 2,
+    /// [`crate::db::statement_fns::serves_update`]).
+    #[serde(default)]
+    pub one_statement_update: bool,
+    /// The update carries in-transaction work beside the write (hooks, a
+    /// producer publish, a case trigger): `update_returning` then runs the
+    /// expanded update and reads the row back through the GET function.
+    #[serde(default)]
+    pub update_extras: bool,
+    /// `update_with_events_returning`: the publishing update writes through
+    /// the statement function inside the unit's transaction and publishes
+    /// from the row it returns (issue #1091). Set with `one_statement_update`
+    /// and a producer.
+    #[serde(default)]
+    pub publish_returning: bool,
+    /// The publishing update has in-transaction work besides the publish
+    /// (hooks, a case trigger): `update_with_events_returning` then runs the
+    /// expanded update and reads the row back through the GET function.
+    #[serde(default)]
+    pub publish_extras: bool,
+    /// `create_returning` runs the single-item create as ONE generated
+    /// statement function call ([`crate::db::statement_fns::serves_create`]).
+    #[serde(default)]
+    pub one_statement_create: bool,
+    /// The create carries in-transaction work (hooks, a case start):
+    /// `create_returning` runs the expanded create and reads back through the
+    /// GET function.
+    #[serde(default)]
+    pub create_extras: bool,
+    /// `delete_in` runs the delete as ONE generated statement function call
+    /// ([`crate::db::statement_fns::serves_delete`]; never with hooks).
+    #[serde(default)]
+    pub one_statement_delete: bool,
+    /// The GET function's `include_deleted` parameter exists (an auditable
+    /// entity); read only by `update_returning`.
+    #[serde(default)]
+    pub is_auditable: bool,
+    /// The entity is versioned (issue #1091): the update bumps
+    /// `lock_version` first and `update_if_match` refuses a stale version.
+    #[serde(default)]
+    pub optimistic_lock: bool,
 }
 
 /// The status-marker guard of a `.ddd` lifecycle (issue #1049): a request
@@ -111,9 +153,15 @@ pub struct ProducerCommandContext {
     pub enum_definition: String,
     /// The pre-write re-read (empty when no binding needs `previousState`).
     pub pre_read: String,
+    /// Some binding needs `previousState`: a statement-function write asks
+    /// the function for the pre-write aggregate instead of `pre_read`.
+    pub needs_previous_state: bool,
     /// The publish block (empty only when no plans exist, which never
     /// reaches here).
     pub publish_block: String,
+    /// The publish block over the row a statement-function write returned
+    /// (`updated`, issue #1091): no re-read.
+    pub publish_block_bound: String,
 }
 
 pub struct CommandGenerator {
@@ -241,6 +289,7 @@ impl EntityGenerator for CommandGenerator {
                     &domain_error,
                     auditable,
                 ),
+                needs_previous_state: plans.iter().any(|plan| plan.needs_previous_state),
                 publish_block: crate::events::producer::render::render_publish_block(
                     &plans,
                     &domain,
@@ -249,6 +298,16 @@ impl EntityGenerator for CommandGenerator {
                     &domain_error,
                     auditable,
                     &module_name,
+                ),
+                publish_block_bound: crate::events::producer::render::render_publish_block_bound(
+                    &plans,
+                    &domain,
+                    &module_name,
+                    &entity_name,
+                    &domain_error,
+                    auditable,
+                    &module_name,
+                    "updated",
                 ),
             })
         };
@@ -283,7 +342,41 @@ impl EntityGenerator for CommandGenerator {
         let contained_refusal = lifecycle.declared
             && lifecycle.propagation == codegraph_core::types::DddDeletionPropagation::Restrict;
 
+        let served = crate::db::statement_fns::served_writes_for(
+            db,
+            schema_title,
+            &domain,
+            config,
+            project,
+            parent_ref.as_deref(),
+        )
+        .await?;
+        let has_hooks = !project.identity.hooks_api_crate.is_empty();
+        let returning = crate::db::statement_fns::ReturningWrites::decide(
+            served,
+            &operations,
+            lifecycle.optimistic_lock,
+        );
+        let one_statement_update = returning.update;
+        let one_statement_create = returning.create;
+        let one_statement_delete =
+            served.delete && operations.contains(&"delete".to_string()) && !has_hooks;
+        let is_auditable = served.is_auditable;
+        let publish_extras =
+            has_hooks || case_trigger.is_some() || case_transition_capture.is_some();
+        let update_extras = publish_extras || producer.is_some();
+        let publish_returning = one_statement_update && producer.is_some();
+        let create_extras = has_hooks || case_start.is_some();
         let ctx = CommandContext {
+            optimistic_lock: lifecycle.optimistic_lock,
+            one_statement_update,
+            one_statement_create,
+            create_extras,
+            one_statement_delete,
+            is_auditable,
+            update_extras,
+            publish_returning,
+            publish_extras,
             has_create: operations.contains(&"create".to_string()),
             has_update: operations.contains(&"update".to_string()),
             has_delete: operations.contains(&"delete".to_string()),
@@ -300,6 +393,7 @@ impl EntityGenerator for CommandGenerator {
             producer: producer.map(|p| ProducerCommandContext {
                 pre_read: on_unit_conn(&p.pre_read),
                 publish_block: on_unit_conn(&p.publish_block),
+                publish_block_bound: on_unit_conn(&p.publish_block_bound),
                 ..p
             }),
             case_trigger: case_trigger.as_deref().map(on_unit_conn),

@@ -27,6 +27,18 @@ pub struct QueryContext {
     pub has_find_by_id: bool,
     /// The query handler emits `find_by_id_scoped` (issue #869).
     pub has_find_by_id_scoped: bool,
+    /// `find_by_id` runs as one generated statement function call (issue
+    /// #1091, [`crate::db::statement_fns::serves_get`]).
+    pub one_statement_get: bool,
+    /// `list` runs as one generated statement function call (issue #1091,
+    /// [`crate::db::statement_fns::serves_list`]).
+    pub one_statement_list: bool,
+    /// `find_by_id_scoped` runs as one generated statement function call
+    /// (issue #1091, [`crate::db::statement_fns::serves_get_scoped`]).
+    pub one_statement_get_scoped: bool,
+    /// `search` runs as one generated statement function call (issue #1091,
+    /// [`crate::db::statement_fns::serves_search`]).
+    pub one_statement_search: bool,
     pub has_fts: bool,
     pub has_embeddings: bool,
     pub filter_fields: Vec<FilterFieldInfo>,
@@ -304,6 +316,24 @@ impl EntityGenerator for QueryGenerator {
             }
         }
 
+        // The gather of each decision op (issue #1091 Phase 3): the record
+        // and the op's read models in one statement-function call.
+        for plan in crate::db::statement_fns_gather::gather_plans(
+            db,
+            config,
+            project,
+            &domain,
+            schema_title,
+        )
+        .await
+        {
+            push_gather_method(
+                &mut include_query_methods,
+                &format!("{}Error", codegraph_naming::to_pascal_case(&domain)),
+                &entity_name,
+                &plan,
+            );
+        }
         let loaders =
             crate::ddd::loaders::QueryLoaders::for_operations(&operations, parent_ref.is_some());
         let ctx = QueryContext {
@@ -312,6 +342,13 @@ impl EntityGenerator for QueryGenerator {
             has_list: operations.contains(&"list".to_string()),
             has_find_by_id: loaders.find_by_id,
             has_find_by_id_scoped: loaders.find_by_id_scoped,
+            one_statement_get: crate::db::statement_fns::serves_get(project, loaders),
+            one_statement_get_scoped: crate::db::statement_fns::serves_get_scoped(project, loaders),
+            one_statement_search: crate::db::statement_fns::serves_search(project, has_fts),
+            one_statement_list: crate::db::statement_fns::serves_list(
+                project,
+                operations.contains(&"list".to_string()),
+            ),
             has_fts,
             has_embeddings,
             filter_fields,
@@ -555,5 +592,45 @@ fn push_unit_query_method(out: &mut String, m: &UnitQueryMethod<'_>) {
     ));
     out.push_str(&format!(
         "            .map_err(|e| {error_type}::from_repo_err(e))\n    }}\n"
+    ));
+}
+
+/// One gather method pair (issue #1091 Phase 3): `gather_{op}` on its own
+/// unit and `gather_{op}_in` on the request's. The gather precedes the op's
+/// write, so it runs on the unit's write connection — never answered by a
+/// query cache (issue #1082).
+fn push_gather_method(
+    out: &mut String,
+    error_type: &str,
+    entity_name: &str,
+    plan: &crate::db::statement_fns_gather::GatherPlan,
+) {
+    let name = plan.method();
+    let ret = format!(
+        "Option<({entity_name}Response, super::repository::{})>",
+        plan.struct_name(entity_name)
+    );
+    out.push_str(&format!(
+        "\n    /// The record and the read models `{op}` evaluates over, in ONE gather\n\
+         \x20   /// statement-function call (issue #1091).\n\
+         \x20   pub async fn {name}(&self, id: Uuid, api_key_id: Uuid, organization_id: Uuid, user_id: Uuid, role: String) -> Result<{ret}, {error_type}> {{\n\
+         \x20       let db = crate::uow::UowClient::from_source(&*self.client_source).await\n\
+         \x20           .map_err(|e| {error_type}::from_repo_err(e))?;\n\
+         \x20       let tx = db.begin(crate::uow::Session::new(api_key_id, organization_id, user_id, role, Uuid::new_v4())).await\n\
+         \x20           .map_err(|e| {error_type}::from_repo_err(e))?;\n\
+         \x20       let result = self.{name}_in(&tx, id).await?;\n\
+         \x20       tx.release();\n\
+         \x20       Ok(result)\n\
+         \x20   }}\n\n\
+         \x20   /// [`Self::{name}`] on the request's unit of work: the gather precedes the\n\
+         \x20   /// op's write, so it runs on the write connection (issue #1082).\n\
+         \x20   pub async fn {name}_in(&self, tx: &crate::uow::Tx<'_>, id: Uuid) -> Result<{ret}, {error_type}> {{\n\
+         \x20       let mut fresh = None;\n\
+         \x20       let conn = tx.fn_write_conn(&mut fresh).await\n\
+         \x20           .map_err(|e| {error_type}::from_repo_err(e))?;\n\
+         \x20       self.repo.{name}(&conn, &tx.session_json(), id).await\n\
+         \x20           .map_err(|e| {error_type}::from_repo_err(e))\n\
+         \x20   }}\n",
+        op = plan.op_snake,
     ));
 }

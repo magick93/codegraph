@@ -1084,9 +1084,8 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   filters out — SeaORM `Condition` builder, cornucopia
   `(:p IS NULL OR col = :p)` idiom), many rows; feature universe from the
   graph (`EntityFeatures::from_graph`), enum/class features excluded.
-  `optimisticLocking` emission (version column + conflict check) remains
-  a tracked deferral — recorded, no longer warned (default-on would warn
-  on every design).
+  `optimisticLocking` is lowered (issue #1091): see "Optimistic locking:
+  the lock version and `If-Match`".
 - **Gates**: `cargo test -p codegraph --test ddd_golden_tests` (committed
   pherolang `library.{mox,ddd,ddd.json}` fixture byte-compared in-process —
   the CLI-gates treatment, node-free) and `--test ddd_pipeline_tests`
@@ -1099,8 +1098,7 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   delegation ops by the #590 service-op plane — see "Service ops lower to
   API surface"; service-to-service/search delegation and `save` payloads
   remain seams); `compile_ddd_str_with_actors` (capabilities recorded
-  unvalidated, same as the pherolang CLI); optimistic-locking/cache
-  emission; nonPersistent DDL suppression; search backends beyond
+  unvalidated, same as the pherolang CLI); cache emission; nonPersistent DDL suppression; search backends beyond
   Postgres FTS + document projections; per-field analyzers/boosts in the
   FTS plumbing; ddd on the classify/ifml-generate paths; LSP for `.ddd`.
 
@@ -8500,6 +8498,304 @@ tokio-postgres's named prepare. Rules for worker templates (details in
 - The test stub `test_framework/cornucopia_queries_stub.rs` carries a
   `param_types` module that returns `None`.
 
+## Statements per request on the wire (issue #1091, Phase 0)
+
+#1091 cuts each operation to one or two generated Postgres statements
+(Hyperdrive costs a round trip per statement, #1090). Phase 0 is the gauge:
+
+- **`test_framework/statement_counter.rs`**: a TCP proxy that forwards the
+  wire protocol and counts statements (`Query`, `Execute`) and flights (round
+  trips: a flight closes when every `Query`/`Sync` sent in it has its
+  `ReadyForQuery`; pipelined messages join it, a named prepare is its own).
+  The proxied URL forces `sslmode=disable`; a TLS connection or an operation
+  with no statement fails the measurement instead of reading as zero.
+- **`statement_count_runtime_tests`** (ignored; ops `runtime` shard, `just
+  ops-statement-counts`): one model (root + child + grandchild collections +
+  a `refers[]` junction) as the SeaORM monolith and a native cornucopia
+  worker (real cornucopia build), driven through create/get/list/update.
+  Counts must stay within `tests/fixtures/statement_counts/baseline.txt`
+  (re-record with `STATEMENT_COUNT_BLESS=1`, review the diff); a lower count
+  prints a note to tighten the ceiling. Drain polls are filtered
+  (`is_background`), the API-key usage log is counted.
+- Node-free KATs over the parser run in PR CI (same binary, no flags).
+- Baseline and findings (the cornucopia client does pipeline `BEGIN` + the
+  bundle locally; the SeaORM monolith reads children per parent row):
+  `docs/tdd/1091-statement-functions.tdd.md`.
+
+## One-statement reads and updates (issue #1091, Phase 1 + Phase 2 slice 1)
+
+`db_statement_functions = true` (strict `[features]` bool, default off,
+byte-identical when off) turns a GET into ONE statement, on both providers:
+
+- **Function** (`db/statement_fns.rs`): `cg_get_{e}_v{hash}(p_session jsonb,
+  p_id uuid, p_include_deleted boolean) RETURNS jsonb`, plpgsql, SECURITY
+  INVOKER. It sets the `app.*` keys of `p_session` + the `app_user` role, then
+  runs the bodies of the entity's own generated `get_{e}` and
+  `list_{e}_{child}_batch` queries (read back from the queries file — one
+  derivation). Emitted as `migrations/9{12-digit hash}_statement_fns_{d}_{e}.sql`
+  (versioned by content; `pipeline` never renumbers it) plus a `cg_get_{e}`
+  cornucopia query.
+- **Adapter** (`ddd/cornucopia_repo_aggregate.rs`): `find_aggregate_by_id`
+  decodes the JSON into cornucopia's row structs and hydrates through the
+  shared emitter (`cornucopia_repo_hydrate::Source::Aggregate`).
+- **Lazy unit** (`uow.tera`/`db_client.tera`): `DbTx::Unit(&DbClient,
+  Option<&LazyBegin>)` — `BEGIN` + bundle go out before the first ordinary
+  statement only; `Tx::fn_conn()` never begins; `Tx::session_json()` is the
+  bundle's pairs (`session_pairs`, one list).
+- **One predicate**: `statement_fns::serves_get(project, loaders)` (flag,
+  Postgres target, the query handler's `find_by_id` loader).
+- **List** (slice 2): `cg_list_{e}_v{hash}(p_session, p_filters jsonb,
+  p_page_size, p_offset, p_include_deleted, p_children jsonb)` returns
+  `{total, rows, <batches>}` from the generated `count_{e}`/`list_{e}`
+  bodies, with each `:f_x` read as `(p_filters->>'f_x')`
+  (`list_filter_params`, one derivation) and top-level child reads gated by
+  the sparse fieldset. Adapter `list_aggregate`; predicate
+  `serves_list(project, has_list)`. Worker list 11/7 → 3/3.
+- **Scoped GET and search** (slice 3): `cg_get_scoped_{e}` (the GET builder
+  over the `get_{e}_scoped` bodies, `p_parent_id`) and `cg_search_{e}`
+  (`search_{e}` ids in rank order, each hit's `get_{e}` row, children read
+  once over all hits; search is the list endpoint's `?q=`, 1-based pages as
+  `search_ids`). Adapters `find_aggregate_by_id_scoped` / `search_aggregate`;
+  predicates `serves_get_scoped(project, loaders)` / `serves_search(project,
+  has_fts)`, gathered by `ServedReads::for_tree`. Worker scoped GET 8/5 →
+  3/3, search over three hits 22/14 → 3/3. Semantic search stays N+1.
+- **SeaORM monolith** (slice 4): the same functions and migration
+  (`statement_fns::statement_functions_for`, built from the same rendered
+  cornucopia queries; the SeaORM repository generator writes the file). The
+  predicates need the flag and a Postgres target, not cornucopia. The SeaORM
+  unit is lazy (`Tx::conn()` is async and begins on first use;
+  `Tx::fn_conn()` is `FnConn::Tx` once begun, else `FnConn::Pool`), and every
+  SeaORM `conn()` site awaits it (`statement_fns::unit_conn`). The impl
+  decodes into local row structs of the cornucopia rows' shape and reuses the
+  cornucopia hydration (`cornucopia_repo_aggregate::Plane::SeaOrm`). A
+  `?sort=` list keeps the expanded query; SeaORM search keeps its 0-based
+  paging (cornucopia's is 1-based — a pre-existing difference). Monolith get /
+  list / scoped GET / search → 3 statements each.
+- **The one-statement update** (Phase 2 slice 1,
+  `db/statement_fns_write.rs`): `cg_update_{e}_v{hash}(p_session, p_id,
+  p_patch jsonb)` installs the session, runs the entity's own
+  `update_{e}`, each child's `delete_…` + `insert_…` (only when the patch
+  carries the field; child ids `gen_random_uuid()`) and each junction's
+  `unlink_…` + `link_…`, then returns the GET function's aggregate (NULL
+  when no row was updated: missing, deleted, another tenant's). Parameters
+  bind from the query headers (`query_params`).
+  - **The patch** (`ddd/update_patch.rs`, `{e}_update_patch(&cmd)`) is
+    keyed by the queries' parameters and built from the cornucopia
+    adapter's own bind expressions (`update_bind_entries`,
+    `child_bind_expr`), so both paths send a column the same text. Both
+    repository planes emit `update_aggregate`.
+  - **Served** (`serves_update`): the GET is served and the update's shape
+    fits the text transport (`update_shape_supported`: no array, structured
+    wrapper or composite-range column, no contained entity or range/array
+    child column, not append-only). Otherwise the expanded path.
+  - **Command + PUT**: `update_returning[_in]` returns the updated row;
+    the PUT calls it and drops its re-read. An update with in-transaction
+    work (hooks, an #820 producer, a case trigger) runs the expanded update
+    and reads back through the GET function (`update_extras`).
+  - **Never through the query cache**: `Tx::fn_write_conn` (cornucopia)
+    runs a write in a begun unit's transaction, else on the unit's fresh
+    source (`UowClient::with_fresh_source`; workers pass the `_NOCACHE`
+    binding), else begins the unit. Every flagged worker carries the
+    cache-disabled binding (`WorkerDomain.fresh_writes`, the
+    `[workers.environments]` refusal). On wasm32 a missing `_NOCACHE`
+    binding falls back to the transaction, not the cached source.
+  - Worker and monolith PUT: 7 statements → 3 (the key check, the call,
+    the usage log).
+- **The one-statement create and delete** (Phase 2 slice 3,
+  `statement_fns_write::{create_function, delete_function}`):
+  - `cg_create_{e}_v{hash}(p_session, p_body jsonb[, p_parent_id uuid])`
+    runs the entity's own `create_{e}` body (`RETURNING "id" INTO v_id`),
+    every child table's inserts and every junction's links, and returns the
+    GET aggregate. `p_body` comes from `{e}_create_body(&cmd)`
+    (`update_patch::emit_create_body`), built from the adapter's own
+    `create_bind_expr`s.
+  - `cg_delete_{e}_v{hash}(p_session, p_id)` runs `delete_{e}` (soft or
+    hard) and returns `true` when a row was deleted.
+  - **Served** (`serves_create` / `serves_delete`, gathered for the command
+    and handler generators by `served_writes_for`): create needs the served
+    GET and `create_shape_supported` (the update's text-transport rule);
+    delete needs `delete_shape_supported` (no lifecycle propagation step).
+  - **Command**: `create_returning[_in]` (a hook or case start runs the
+    expanded create, then reads back through the GET function); `delete_in`
+    calls `delete_aggregate` when there are no hooks (`false` → 404). The
+    single-item POST calls `create_returning`. A hard delete of a missing row is now 404 on the SeaORM
+    monolith too (the expanded SeaORM hard delete answered 204).
+  - Worker and monolith POST: 14 statements → 3; DELETE: 6/7 → 3.
+- **The one-statement bulk create**
+  (`statement_fns_write::bulk_create_function`):
+  - `cg_bulk_create_{e}_v{hash}(p_session, p_items jsonb[, p_parent_id])`
+    installs the session once, then runs the single create's steps
+    (`create_steps`) for each item inside its own `BEGIN … EXCEPTION`
+    block, a subtransaction. A failing item rolls back alone, as its own
+    transaction did on the expanded path. The result is one entry per item:
+    `{"ok": <GET aggregate>}`, or
+    `{"err": {"code", "message", "constraint"}}` from
+    `GET STACKED DIAGNOSTICS`.
+  - It is emitted beside the create (`served.create`) on both providers.
+    The repository method is `bulk_create_aggregate`.
+  - The command is `bulk_create_returning[_in]` (`ddd/command_bulk_returning.tera`).
+    1. Garde validation and the machine/lifecycle guards (`bulk_prepare`)
+       run per item. Refused items are not sent.
+    2. One call runs on `fn_write_conn`.
+    3. Each item error goes through
+       `crate::error::classify_sqlstate`, the SQLSTATE table
+       `classify_db_error` uses. It is rendered only with the flag on, so
+       flag-off `error.rs` is byte-identical. The item text therefore
+       equals the expanded path's.
+  - With hooks or a case start, it runs `bulk_create` and reads the rows
+    back through the GET function.
+  - The bulk POST (207) calls it, with no per-item `find_by_id`.
+  - Every item in a batch shares one transaction timestamp (`created_at`).
+  - Bulk POST of 3 items: 33 statements → 3 (key check, the call, usage
+    log).
+- **Service-op writes** (Phase 2 slice 4): with the flag on, a `.ddd`
+  service op's write calls the command plane's `update_returning` /
+  `create_returning` and drops its separate `find_by_id` re-read: the `save`
+  arm (`render/update.rs`), the statement-body save (`body_lower.rs`
+  `returning_write`), the child `add`/`save` (`render/child_op.rs`) and the
+  collection create (`render/create.rs`, `let id = response.id;` only when a
+  guard or invariant block follows). The facts ride `ExecutionRenderFacts`
+  (`update_returning`, `create_returning`, `optimistic_lock` — an action
+  passes `None` for the expected version) and come from
+  `statement_fns::ReturningWrites::decide`, the rule the command generator
+  uses to emit those methods (`routes.rs::returning_writes`, gated on
+  `BodyRenderContext.statement_functions`). Publishing ops (#820) call
+  `update_with_events_returning`: the same function call, but on the unit's
+  own transaction (`Tx::fn_tx_conn`, cornucopia — never the fresh source;
+  SeaORM begins with `unit.conn()`), then the publishes on that transaction
+  built from the returned row (`render_publish_block_bound`, no re-read), so
+  a failed publish still rolls the write back. A `previousState` binding
+  asks the same call for the pre-write aggregate (`cg_update_…`'s
+  `p_previous`, returned under `previous`; repository
+  `update_aggregate_with_previous`), so no separate pre-read; hooks or case
+  triggers keep the expanded write.
+  Gates: `events_producer_live_gate` runs both flag settings (teeth: the
+  write off the transaction fails the rollback leg) and
+  `worker_wasm_compile_tests :: generated_worker_with_statement_functions_checks`
+  (the fixture's `annotate` publishes). Service-op
+  deletes already rode `delete_in` (slice 3). Action save: 9 statements → 4
+  (key check, record load, the write, usage log) on both function legs.
+- **Decision-op gather** (Phase 3 part A, `db/statement_fns_gather.rs`): a
+  decision op (`invokes`) whose DMN inputs read checked-SQL read models
+  loads the record AND every read model in ONE function,
+  `cg_gather_{e}_{op}_v{hash}(p_session, p_id, p_include_deleted)` = the GET
+  body plus `'rm_<method>'` per read model, each placeholder bound to the
+  stored column (`(SELECT cg_rec."col" FROM s.t AS cg_rec WHERE cg_rec."id" =
+  p_id)`). The SELECT is `repository_sql::cornucopia_select`, the cornucopia
+  query's own statement.
+  - **Where**: cornucopia only (SeaORM refuses DD10 read models), flag on,
+    no hooks crate, no mox derived fields, the GET served, not a nested
+    record load, every read-model argument a plain stored column. One plan:
+    `plan_for_route` fills `ServiceOpRoute.gather` in the route plane;
+    `gather_plans` reads it back for the query file, repository trait
+    (`gather_{op}` + `{E}{Op}Gathered`), cornucopia adapter
+    (`ddd/cornucopia_repo_gather.rs`) and query handler.
+  - **Handler**: `let (response, mut gathered) = …gather_{op}(…)` replaces
+    the record load; `decisions::render_decision_block(…, gathered)` snapshots
+    `stored` before the body overlay and takes `gathered.<rm>.take()` while
+    every read-model argument in the decision context equals the stored
+    record, else runs the read model as before (a body override or an earlier
+    `invokes` output). The query method runs on `Tx::fn_write_conn` (never the
+    Hyperdrive query cache: a write follows).
+  - Worker decision op: 10 statements → 4 (key check, gather, write, usage
+    log). Chained `invokes` share the one gather, however many read models.
+- Gates: `statement_count_runtime_tests` `worker-fns` and `monolith-fns` legs
+  (bodies equal to the expanded leg of the same provider; cross-tenant 404;
+  deleted-row reads; creates with children and links; another org's and a
+  repeated DELETE 404; PUTs replacing every child level, keeping children,
+  clearing an optional, unknown and foreign ids; `rename`/`discard` service-op
+  actions and another org's action 404; the workers' `grade` decision op with
+  its read model — the gathered row, a body that changes its argument, and
+  another org's 404; no new warning), `ddd_decision_chain_tests ::
+  decision_ops_gather_their_read_models_with_statement_functions`, `service_ops_compile_gate --
+  --ignored generated_service_op_writes_with_statement_functions_compile`, `worker_wasm_compile_tests ::
+  generated_worker_with_statement_functions_checks` (native + wasm32; its
+  `grade` op over the `peersFor` read model compiles the gather plane) and
+  `repository_compile_tests :: statement_function_repository_plane_compiles`.
+  Record: `docs/tdd/1091-statement-functions.tdd.md`.
+
+## Optimistic locking: the lock version and `If-Match` (issue #1091)
+
+Every `.ddd` ENTITY design is versioned by default (`optimisticLocking`, the
+Sculptor default; `!optimisticLocking` opts out). Not behind a flag: a
+contract change for models with designs. Entities without a design, value
+designs, append-only entities and entities without an `update` op are never
+versioned. Byte-identical for trees without designs.
+
+- **One decision**: `EntityLifecycle::optimistic_lock_for(append_only,
+  operations, design)` (`lifecycle.rs`), filled by `EntityLifecycle::resolve`
+  and by the repository tree (`EntityTree.optimistic_lock`). Column
+  `LOCK_VERSION_COLUMN = "lock_version"` (not `version`: a modeled `version`
+  is common); a modeled feature that snake-cases to it is the validation
+  refusal `optimistic_lock` (`lock_version_refusals`).
+- **Schema**: the column rides its OWN content-versioned migration,
+  `migrations/8{12 digits}_lock_version_{schema}_{table}.sql`
+  (`db/lock_version.rs`): `ALTER TABLE … ADD COLUMN IF NOT EXISTS
+  "lock_version" BIGINT NOT NULL DEFAULT 1`. The table file never changes (a
+  changed applied file is a hard boot-runner error); `pipeline.rs` never
+  renumbers the file (`is_lock_version_migration`); the ops harness counts it
+  as an `ADD COLUMN`, so the drift check never calls it stale.
+- **Reads**: `{E}Response.lock_version: i64` (`#[serde(default)]`, DTO
+  casing `lockVersion` under camel); every construction of the entity's own
+  response sets it (`repository_emitter::dto::emit_lock_version_field`,
+  include targets via `include_target_versioned`; cornucopia SELECT lists
+  through `cornucopia_row_cols::RowTail`). GET-by-id, create and PUT answer
+  `ETag: "<lock_version>"`.
+- **Writes**: the repository's `bump_version(tx, id) -> Option<i64>` is ONE
+  statement (`lock_version::bump_sql`: `UPDATE … SET lock_version =
+  lock_version + 1 WHERE id = $1 AND <live> RETURNING lock_version - 1`) that
+  also takes the row lock (the SeaORM #852 single-child lock is not emitted
+  for versioned entities). The command runs it before every update and
+  refuses a stale expected version with `{Domain}Error::PreconditionFailed`
+  (the unit rolls the bump back); no live row falls through to the existing
+  404. `update_if_match[_in](…, expected_version, …)`; `update[_in]` passes
+  `None`, so service ops and hand-written callers keep their signatures and
+  still bump. The domain error variant exists only in domains holding a
+  versioned entity.
+- **HTTP**: the PUT reads `If-Match` (`if_match_version`: absent or `*` ⇒ no
+  check, `"N"`/`N` ⇒ version N, anything else ⇒ 400) and maps
+  `PreconditionFailed` to 412 `PRECONDITION_FAILED` (a struct literal; the
+  app error plane does not move). OpenAPI documents the header, 400 and 412.
+- **Statement function** (`db_statement_functions`): `cg_update_…` gains
+  `p_expected bigint`; it reads the live row's version under `FOR UPDATE`,
+  returns `{"stale_version": v}` (writing nothing) when stale, then runs the
+  bump query's body and the update. The adapter turns that into
+  `repository::StaleVersion`, which `update_returning_in` maps to 412.
+- **UIs**: the entity edit pages (remote plane) pass `version:
+  data.item.<lock key>` to `updateItem`, which sends `If-Match`; the IFML
+  form's edit-mode submit sends the loaded row's version
+  (`RenderSubmit.if_match`, `ResolvedApi.optimistic_lock`) on both the remote
+  command and the client fetch. A 412 surfaces through the existing fail
+  leg. The legacy entity client-plane stores send no header (still valid:
+  `If-Match` is optional).
+- **hurl**: after the PUT roundtrip, a stale `If-Match: "0"` PUT pins 412,
+  then the captured `ETag` PUT pins 200 with a new `ETag`
+  (`api/hurl_contract/version.rs`; only when the roundtrip pins 200).
+- **Workflow transitions bump it**: the workflow engine's write-both
+  status UPDATE (`codegraph-workflow` `engine.rs::write_entity_status` —
+  user transitions, approve/reject, timers) also sets
+  `"lock_version" = "lock_version" + 1` when the entity's table has the
+  column. The definition load asks the catalog in the same statement
+  (`pg_attribute` over `to_regclass(domain.table)`, `AS versioned`), so no
+  extra round trip and no seed change. The workflow routes take no
+  `If-Match`. Gate: `cargo test -p codegraph-workflow --test
+  write_both_tests` (+ `-- --ignored`, the live pin's `pay_slip` leg).
+- **Not bumped**: child-entity writes, soft delete and restore.
+- **Consumer migration**: regenerate; existing rows get `lock_version = 1`. A
+  hand-written `*Repository` impl for a versioned entity adds `bump_version`;
+  a struct-literal `{E}Response` without `..Default::default()` sets
+  `lock_version`. Clients may start sending `If-Match` (optional).
+- **Gates**: `cargo test -p codegraph --test optimistic_lock_tests` (both
+  providers' planes over `tests/fixtures/optimistic_lock/`, plus the
+  `!optimisticLocking` twin), the `lifecycle`/`lock_version`/
+  `statement_fns_write`/`version_sections`/remote KATs, and
+  `statement_count_runtime_tests -- --ignored` (the versioned
+  `DocumentType`: ETag on create/GET/PUT, a stale `If-Match` 412 that writes
+  nothing, the current one 200, malformed 400, unknown 404, bodies equal per
+  provider pair; `locked-update` is 3 statements on both function legs).
+  The versioned cornucopia plane compiles for real in that gate and in
+  `cornucopia_lifecycle_compile_tests` (its designs default to versioned).
+
 ## One transaction per request (issue #1086)
 
 Every generated HTTP request runs in ONE database transaction (a unit of
@@ -11843,64 +12139,4 @@ preserves both.
   `testData()` is rendered from the ui field set, which can miss create-DTO
   members (a required `immutable_fields` entry is the in-repo reproduction —
   `dto_create.tera` keeps it, `create_fields` drops it). `ui/e2e_test/
-  ux_guards.rs::fixture_supplement_for` runs the IFML seed planner
-  (`ifml::e2e_test::create_body_supplement` over `plan_seed` — the DTO's own
-  surface via `build_dto_context`, ONE derivation for both planes) and
-  `_dep_setup.tera`'s `test_data` section appends each uncovered required
-  member (`fixture_supplement`, empty ⇒ byte-identical bodies). A required
-  field neither plane can seed WITHHOLDS the ux spec with
-  `warning: ux-rules: … ux spec withheld — the create DTO requires …`.
-- **#323 — one entity per ux spec**: the spec drives the entity's own list
-  route; when another entity of the domain resolves to the same route (same
-  segment under the same parent chain), the spec would assert one entity's
-  columns against the other's page, so both are withheld with a warning
-  naming the route and the other entity (`list_route_owner_conflict`). The
-  depth-2 ux spec now opens the grandparent-hop UI route (`UI_PATH`, the
-  crud spec's rule) instead of the API base path.
-- Gates: `cargo test -p codegraph --test ux_rules_tests` (the supplement
-  pin over `task.ux.test.ts` + `task.api.crud.test.ts`, the no-supplement
-  twin, the nested-child resolution pin, the shared-route withholding pin)
-  + `ui::e2e_test::ux_guards` route KAT.
-
-### Support-matrix doctor check (issue #862)
-
-`codegraph doctor` warns (`WARN support matrix — <feature> under workers:
-…`, +1 soft warning each) when the resolved plan selects a combination the v1
-matrix (#849 §3) does not claim: `[media]`, gRPC generators, and
-`events_producer = true` under `deployment_topology = "workers"`.
-`init/support_matrix.rs::unsupported_combinations` keys on the plan + parsed
-`domains.toml` only; graph-dependent cells stay run-path warnings. The
-`events_producer` cell stays a WARN after #842 with an accurate reason: the
-worker crate's cornucopia publish seam is live-gated
-(`events_producer_workers_runtime_tests`), but no worker route triggers a
-publish over HTTP (the action plane is monolith-only). Gate: the
-in-crate `init::support_matrix` KATs.
-
-### Child-table projection contract (issue #460)
-
-One derivation rule across every plane: **a composition edge lowers to an FK
-on the child side.** A contained value object (contains-only, no referring
-edges) projects as a `{parent}_{feature}` child table; a contains-target that
-is also a refers target ("refers wins" → entity) projects as the synthetic
-`{parent}_id` back-ref FK **on the entity's own table** (DDL via the
-`ArrayItems` ParentCandidate through `add_parent_fk`, CASCADE; the repo plane
-mirrors it with `ChildTableInfo.is_back_ref` — create-and-link, back-ref
-hydration, `ORDER BY id`). Naming flows through two `codegraph-naming`
-helpers — `child_table_name(parent, feature)` and
-`child_parent_fk_column(parent)` (suffix-aware, moved from codegraph-core) —
-used by DDL, repository, entity, junction, codelist, and filter planes;
-duplicate `format!` derivations are gone.
-
-Enforcement: `crates/codegraph-generate/src/consistency.rs`
-(`check_child_table_consistency`, run from `pipeline.rs` when the profile
-carries the `ddl` generator) builds both planes' table universes and
-hard-errors (`Config`) when repository SQL targets a table the DDL never
-creates — the pre-fix failure was `person_legal_documents` INSERTs against a
-`legal_document`-only DDL (500 on every person create/list). Ops-less trees
-(e.g. a `.ddd`-designed VO whose design carries no repository) emit no SQL
-and are skipped. mox-first FK retention: `generated_table_set` now unions
-the graph's entity tables with the config `entities` lists, so previously
-dropped FK constraints (all of them, mox-first having no entities key)
-survive — flag-off canaries re-blessed for exactly this (2 migration files
-gain guarded FK-constraint blocks). Gate: `cargo test -p codegraph --test
-mox_child_table_consistency_tests`.
+  ux_guards.rs::fixture_supplement_for` runs the IFML see

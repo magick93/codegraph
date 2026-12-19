@@ -37,6 +37,31 @@ pub struct RepositoryContext {
     pub has_find_by_id: bool,
     /// The trait declares `find_by_id_scoped` (issue #869).
     pub has_find_by_id_scoped: bool,
+    /// `find_by_id` runs as one generated statement function call (issue
+    /// #1091, [`crate::db::statement_fns::serves_get`]).
+    pub one_statement_get: bool,
+    /// `list` runs as one generated statement function call (issue #1091,
+    /// [`crate::db::statement_fns::serves_list`]).
+    pub one_statement_list: bool,
+    /// `find_by_id_scoped` runs as one generated statement function call
+    /// (issue #1091, [`crate::db::statement_fns::serves_get_scoped`]).
+    pub one_statement_get_scoped: bool,
+    /// `search` runs as one generated statement function call (issue #1091,
+    /// [`crate::db::statement_fns::serves_search`]).
+    pub one_statement_search: bool,
+    /// `update` also runs as one generated statement function call (issue
+    /// #1091 Phase 2, [`crate::db::statement_fns::serves_update`]).
+    pub one_statement_update: bool,
+    /// `create` / `delete` also run as one generated statement function call
+    /// (issue #1091 Phase 2, [`crate::db::statement_fns::serves_create`],
+    /// [`crate::db::statement_fns::serves_delete`]).
+    #[serde(default)]
+    pub one_statement_create: bool,
+    #[serde(default)]
+    pub one_statement_delete: bool,
+    /// The entity is versioned (issue #1091): the trait declares
+    /// `bump_version`, and `update_aggregate` takes the expected version.
+    pub optimistic_lock: bool,
     pub filter_fields: Vec<FilterFieldInfo>,
     /// FK column for parent-scoped lookups (child entities only).
     pub parent_ref: Option<String>,
@@ -72,6 +97,26 @@ pub struct RepositoryContext {
     pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
     /// A Status marker: `restore` takes the target state.
     pub restore_state: bool,
+    /// The gather methods of the entity's decision ops (issue #1091 Phase
+    /// 3): the route plane's own plans, so the trait declares exactly what
+    /// the cornucopia adapter emits and the handlers call.
+    pub gathers: Vec<TraitGather>,
+}
+
+/// One `gather_{op}` declaration and its result struct.
+#[derive(Debug, Serialize)]
+pub struct TraitGather {
+    pub op_snake: String,
+    pub method: String,
+    pub struct_name: String,
+    pub reads: Vec<TraitGatherRead>,
+}
+
+/// One read model a gather returns.
+#[derive(Debug, Serialize)]
+pub struct TraitGatherRead {
+    pub method: String,
+    pub dto: String,
 }
 
 pub struct RepositoryTraitGenerator {
@@ -244,17 +289,55 @@ impl EntityGenerator for RepositoryTraitGenerator {
             .query_entity_tree(db, schema_title, &domain, config, parent_ref.as_deref())
             .await?;
         let lineage = impl_tree.lineage();
+        let one_statement_update = crate::db::statement_fns::serves_update(project, &impl_tree);
+        let one_statement_create = crate::db::statement_fns::serves_create(project, &impl_tree);
+        let one_statement_delete = crate::db::statement_fns::serves_delete(project, &impl_tree);
         let lifecycle_ops = impl_tree.lifecycle_ops.clone();
         let restore_state = impl_tree
             .soft_delete()
             .is_some_and(|marker| marker.restore_takes_state());
         let design_finders = impl_tree.design_finders;
+        // The route plane only plans a gather where the GET is served.
+        let gathers: Vec<TraitGather> = crate::db::statement_fns_gather::gather_plans(
+            db,
+            config,
+            project,
+            &domain,
+            schema_title,
+        )
+        .await
+        .into_iter()
+        .map(|plan| TraitGather {
+            method: plan.method(),
+            struct_name: plan.struct_name(&entity_name),
+            reads: plan
+                .reads
+                .iter()
+                .map(|r| TraitGatherRead {
+                    method: r.method.clone(),
+                    dto: r.dto.clone(),
+                })
+                .collect(),
+            op_snake: plan.op_snake,
+        })
+        .collect();
 
         let loaders =
             crate::ddd::loaders::QueryLoaders::for_operations(&operations, parent_ref.is_some());
         let ctx = RepositoryContext {
             has_find_by_id: loaders.repository_find_by_id(has_fts, has_embeddings),
             has_find_by_id_scoped: loaders.find_by_id_scoped,
+            one_statement_get: crate::db::statement_fns::serves_get(project, loaders),
+            one_statement_get_scoped: crate::db::statement_fns::serves_get_scoped(project, loaders),
+            one_statement_search: crate::db::statement_fns::serves_search(project, has_fts),
+            one_statement_update,
+            one_statement_create,
+            one_statement_delete,
+            optimistic_lock: impl_tree.optimistic_lock,
+            one_statement_list: crate::db::statement_fns::serves_list(
+                project,
+                operations.contains(&"list".to_string()),
+            ),
             has_create: operations.contains(&"create".to_string()),
             has_read: operations.contains(&"read".to_string()),
             has_update: operations.contains(&"update".to_string()),
@@ -282,6 +365,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
             lineage,
             lifecycle_ops,
             restore_state,
+            gathers,
         };
 
         // Issue #268 (namespace_layout): namespaced repositories emit
@@ -316,9 +400,30 @@ impl EntityGenerator for RepositoryTraitGenerator {
         // `cornucopia_repository_impl.rs` from the cornucopia_repo generator
         // instead.
         if !project.is_cornucopia() {
+            // Statement functions (issue #1091 slice 4): the SeaORM monolith
+            // calls the same generated functions as the cornucopia worker,
+            // built from the same rendered queries, so this generator writes
+            // their migration (cornucopia builds get it from the cornucopia
+            // query generator).
+            let functions = crate::db::statement_fns::statement_functions_for(
+                db,
+                schema_title,
+                &domain,
+                config,
+                project,
+                &self.parent_candidates,
+            )
+            .await?
+            .map(|(_, fns)| fns);
+            if let Some(fns) = &functions {
+                files.push(GeneratedFile {
+                    path: self.output_dir.join(&fns.migration_path),
+                    content: fns.migration_sql.clone(),
+                });
+            }
             let emitter = RepositoryImplEmitter;
             let impl_content = emitter
-                .emit_with_registry(
+                .emit_with_functions(
                     db,
                     schema_title,
                     &domain,
@@ -327,6 +432,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
                     &include_paths,
                     project,
                     &self.type_registry,
+                    functions.as_ref().map(|fns| &fns.names),
                 )
                 .await?;
             files.push(GeneratedFile {

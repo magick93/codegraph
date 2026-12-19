@@ -88,6 +88,11 @@ pub struct UiPageContext {
     /// `{% if media_fields %}`-gated).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub media_fields: Vec<UiPageMediaField>,
+    /// The JSON key of a versioned entity's `lock_version` (issue #1091):
+    /// the edit page sends it back as `If-Match`. `None` ⇒ byte-identical
+    /// pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_version_key: Option<String>,
 }
 
 /// One media field with an app-plane route (issue #633): the detail page's
@@ -505,6 +510,11 @@ impl EntityGenerator for UiPageGenerator {
             Vec::new()
         };
 
+        let lock_version_key =
+            crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title)
+                .await?
+                .optimistic_lock
+                .then(|| crate::lifecycle::lock_version_json_key(project));
         let ctx = UiPageContext {
             tid: crate::ui::testids::for_module(&module_name),
             entity_name,
@@ -535,6 +545,7 @@ impl EntityGenerator for UiPageGenerator {
             ux_sort,
             shared_tid: crate::ui::testids::shared(),
             media_fields,
+            lock_version_key,
         };
 
         let routes_base = self
@@ -2136,5 +2147,6 @@ pub(crate) fn test_page_context() -> UiPageContext {
         ux_sort: None,
         shared_tid: testids::shared(),
         media_fields: Vec::new(),
+        lock_version_key: None,
     }
 }

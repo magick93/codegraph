@@ -166,8 +166,17 @@ impl EntityGenerator for CornucopiaRepoGenerator {
 
         // Include targets and child response types are imported up front;
         // keep only the ones the emitted body names.
+        // The gather methods of the entity's decision ops (issue #1091).
+        let gathers = crate::db::statement_fns_gather::gather_plans(
+            db,
+            config,
+            project,
+            domain,
+            schema_title,
+        )
+        .await;
         let code = crate::rust_usage::prune_imports_by(
-            &emit_adapter(&tree, domain, project, ux_sort, &include_plans),
+            &emit_adapter(&tree, domain, project, ux_sort, &include_plans, &gathers),
             crate::rust_usage::generated_import_used,
         );
 
@@ -209,6 +218,7 @@ fn emit_adapter(
     project: &ProjectConfig,
     ux_sort: bool,
     includes: &[IncludeAdapterPlan<'_>],
+    gathers: &[crate::db::statement_fns_gather::GatherPlan],
 ) -> String {
     let entity_name = &tree.entity_name;
     let mut code = CodeWriter::new();
@@ -320,6 +330,15 @@ fn emit_adapter(
     if needs_find_by_id {
         emit_adapter_find_by_id(tree, &mut code);
     }
+    let one_statement_get = crate::db::statement_fns::serves_get(project, loaders);
+    if one_statement_get {
+        super::cornucopia_repo_aggregate::emit_adapter_find_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+        super::cornucopia_repo_gather::emit_adapter_gathers(tree, gathers, &mut code);
+    }
 
     // ── find_by_id_scoped ───────────────────────────────────────────────
     // Gated like the trait method (issue #869, `ddd::loaders`) — never an
@@ -327,15 +346,55 @@ fn emit_adapter(
     if loaders.find_by_id_scoped {
         emit_adapter_find_by_id_scoped(tree, &mut code);
     }
+    let one_statement_get_scoped = crate::db::statement_fns::serves_get_scoped(project, loaders);
+    if one_statement_get_scoped {
+        super::cornucopia_repo_aggregate::emit_adapter_find_aggregate_scoped(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+    }
 
     // ── update ──────────────────────────────────────────────────────────
     if tree.has_update {
         emit_adapter_update(tree, &mut code);
     }
+    if tree.optimistic_lock {
+        emit_adapter_bump_version(tree, &mut code);
+    }
+    let one_statement_update = crate::db::statement_fns::serves_update(project, tree);
+    if one_statement_update {
+        super::cornucopia_repo_aggregate::emit_adapter_update_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+    }
+
+    let one_statement_create = crate::db::statement_fns::serves_create(project, tree);
+    if one_statement_create {
+        super::cornucopia_repo_aggregate::emit_adapter_create_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+        super::cornucopia_repo_aggregate::emit_adapter_bulk_create_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+    }
 
     // ── delete ──────────────────────────────────────────────────────────
     if tree.has_delete {
         emit_adapter_delete(tree, &mut code);
+    }
+    if crate::db::statement_fns::serves_delete(project, tree) {
+        super::cornucopia_repo_aggregate::emit_adapter_delete_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
 
     // ── list (only when the trait declares it — matches the SeaORM
@@ -343,10 +402,27 @@ fn emit_adapter(
     if tree.has_list {
         emit_adapter_list(tree, &mut code, ux_sort);
     }
+    let one_statement_list = crate::db::statement_fns::serves_list(project, tree.has_list);
+    if one_statement_list {
+        super::cornucopia_repo_aggregate::emit_adapter_list_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+            ux_sort,
+        );
+    }
 
     // ── search (FTS) ────────────────────────────────────────────────────
     if tree.has_fts {
         emit_adapter_search(tree, &mut code);
+    }
+    let one_statement_search = crate::db::statement_fns::serves_search(project, tree.has_fts);
+    if one_statement_search {
+        super::cornucopia_repo_aggregate::emit_adapter_search_aggregate(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
     }
 
     // ── semantic search ─────────────────────────────────────────────────
@@ -367,6 +443,41 @@ fn emit_adapter(
     super::cornucopia_repo_lifecycle_ops::emit_adapter_lifecycle_ops(tree, &mut code);
 
     wln!(code, "}}");
+    if one_statement_update {
+        super::update_patch::emit_update_patch(tree, &mut code);
+    }
+    if one_statement_create {
+        super::update_patch::emit_create_body(tree, &mut code);
+    }
+    if one_statement_get {
+        super::cornucopia_repo_aggregate::emit_aggregate_struct(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+        super::cornucopia_repo_gather::emit_gather_structs(tree, gathers, &mut code);
+    }
+    if one_statement_list {
+        super::cornucopia_repo_aggregate::emit_list_aggregate_struct(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+    }
+    if one_statement_get_scoped {
+        super::cornucopia_repo_aggregate::emit_scoped_aggregate_struct(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+    }
+    if one_statement_search {
+        super::cornucopia_repo_aggregate::emit_search_aggregate_struct(
+            super::cornucopia_repo_aggregate::Plane::Cornucopia,
+            tree,
+            &mut code,
+        );
+    }
 
     // ── `?include=` hydration helpers (issue #781 P1) ───────────────────
     //
@@ -558,7 +669,7 @@ pub(crate) fn emit_adapter_create_like(tree: &EntityTree, successor: bool, code:
 /// Scalar columns bind as text (`Option<String>` for nullable DTO fields —
 /// NULL binds cleanly) because the SQL casts `:param::text::{type}`. Array
 /// columns bind typed (`Vec<T>` / `Option<Vec<T>>`).
-fn create_bind_expr(col: &crate::ddd::repository_emitter::TreeColumn) -> String {
+pub(crate) fn create_bind_expr(col: &crate::ddd::repository_emitter::TreeColumn) -> String {
     let field = &col.field_name;
     if col.is_structured_wrapper {
         if col.is_nullable {
@@ -765,6 +876,27 @@ fn emit_adapter_find_by_id_scoped(tree: &EntityTree, code: &mut CodeWriter) {
 }
 
 /// Emit update: COALESCE-based partial update, then replace child rows.
+/// The optimistic-locking bump (issue #1091): the `bump_version_{e}` query
+/// returns the version before the increment, `None` without a live row.
+fn emit_adapter_bump_version(tree: &EntityTree, code: &mut CodeWriter) {
+    let qmod = qmod(tree);
+    wln!(code);
+    wln!(
+        code,
+        "    async fn bump_version(\n\
+         \x20       &self,\n\
+         \x20       tx: &C,\n\
+         \x20       id: Uuid,\n\
+         \x20   ) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>> {{"
+    );
+    wln!(
+        code,
+        "        {qmod}::bump_version_{snake}().bind(tx, &id).opt().await.map_err(db_err)",
+        snake = tree.table_name,
+    );
+    wln!(code, "    }}");
+}
+
 fn emit_adapter_update(tree: &EntityTree, code: &mut CodeWriter) {
     let entity_name = &tree.entity_name;
     let qmod = qmod(tree);
@@ -1637,7 +1769,7 @@ fn emit_child_insert_one(
 }
 
 /// Rust bind expression for a child column.
-fn child_bind_expr(col: &ChildColumn, item_var: &str) -> String {
+pub(crate) fn child_bind_expr(col: &ChildColumn, item_var: &str) -> String {
     let field = &col.field_name;
     if let Some(bounds) = &col.range_bounds {
         // A composite range binds the codec literal (issue #1053); the
@@ -1751,12 +1883,24 @@ fn emit_range_update_checks(tree: &EntityTree, code: &mut CodeWriter) {
 
 /// Rust bind expressions for the main update query (COALESCE semantics).
 fn update_bind_args(tree: &EntityTree) -> Vec<String> {
+    update_bind_entries(tree)
+        .into_iter()
+        .map(|(_, expr)| format!("&{expr}"))
+        .collect()
+}
+
+/// Each `update_{e}` parameter after `id` with the expression the adapter
+/// binds to it, in the query's order. The statement-function patch
+/// (issue #1091, `ddd::update_patch`) is built from the same expressions,
+/// so both paths send a column the same text.
+pub(crate) fn update_bind_entries(tree: &EntityTree) -> Vec<(String, String)> {
     let mut args = Vec::new();
     for col in &tree.direct_columns {
         if col.is_workflow_managed || col.is_composite_range || col.is_media {
             continue;
         }
         let field = &col.field_name;
+        let param = field.trim_start_matches("r#").to_string();
         // Issue #1056: a clearable field is `Option<Option<T>>` — bind the
         // inner value, then the `_clear` flag (`null` was sent).
         if tree.is_clearable(col) {
@@ -1765,28 +1909,41 @@ fn update_bind_args(tree: &EntityTree) -> Vec<String> {
             } else {
                 "v.to_string()"
             };
-            args.push(format!(
-                "&cmd.{field}.as_ref().and_then(|v| v.as_ref()).map(|v| {convert})"
+            args.push((
+                param.clone(),
+                format!("cmd.{field}.as_ref().and_then(|v| v.as_ref()).map(|v| {convert})"),
             ));
-            args.push(format!("&matches!(cmd.{field}, Some(None))"));
+            args.push((
+                format!("{param}_clear"),
+                format!("matches!(cmd.{field}, Some(None))"),
+            ));
             continue;
         }
         if col.is_structured_wrapper {
-            args.push(format!(
-                "&cmd.{field}.as_ref().map(|v| serde_json::to_value(v).unwrap_or_default())"
+            args.push((
+                param,
+                format!(
+                    "cmd.{field}.as_ref().map(|v| serde_json::to_value(v).unwrap_or_default())"
+                ),
             ));
         } else if col.is_array || col.rust_type.starts_with("Vec<") {
             if col.dto_rust_type.is_some() {
-                args.push(format!(
-                    "&cmd.{field}.as_ref().map(|v| v.iter().map(|x| x.to_string()).collect::<Vec<String>>())"
+                args.push((
+                    param,
+                    format!(
+                        "cmd.{field}.as_ref().map(|v| v.iter().map(|x| x.to_string()).collect::<Vec<String>>())"
+                    ),
                 ));
             } else if let Some(bind) = distinct_array_bind(col, true) {
-                args.push(bind);
+                args.push((param, bind.trim_start_matches('&').to_string()));
             } else {
-                args.push(format!("&cmd.{field}"));
+                args.push((param, format!("cmd.{field}")));
             }
         } else {
-            args.push(format!("&cmd.{field}.as_ref().map(|v| v.to_string())"));
+            args.push((
+                param,
+                format!("cmd.{field}.as_ref().map(|v| v.to_string())"),
+            ));
         }
     }
     args

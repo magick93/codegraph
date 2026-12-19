@@ -132,7 +132,8 @@ jobs:
           # Events-producer workers/cornucopia leg (#842), the media runtime
           # gate over RustFS (#695/#795, r2 + s3), the cornucopia include
           # runtime pin (#781 P1), batched child hydration (#997), list
-          # filters in SQL (#999), the cornucopia `.ddd` lifecycle plane
+          # filters in SQL (#999), statements per request on the wire
+          # (#1091), the cornucopia `.ddd` lifecycle plane
           # compiled against real queries (#1049) and executed under RLS (#1061),
           # the cornucopia build script's parameter
           # types over the typed protocol (#964), SQLSTATE error mapping
@@ -145,6 +146,7 @@ jobs:
               cargo test -p codegraph --test cornucopia_include_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_batch_hydration_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_list_filter_tests -- --ignored --nocapture
+              cargo test -p codegraph --test statement_count_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_lifecycle_compile_tests -- --ignored --nocapture
               cargo test -p codegraph --test ddd_lifecycle_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test clearable_update_tests -- --ignored --nocapture

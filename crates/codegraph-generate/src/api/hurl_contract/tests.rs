@@ -410,6 +410,7 @@ fn child_op_boundary_payload_drives_the_contract_body() {
         execution_block: String::new(),
         publish_arg: None,
         decision_calls: Vec::new(),
+        gather: None,
     };
     let legs = actions::child_action_legs(
         &route,
@@ -542,6 +543,7 @@ fn create_payload_with_a_required_entity_ref_emits_no_create_leg() {
         execution_block: String::new(),
         publish_arg: None,
         decision_calls: Vec::new(),
+        gather: None,
     };
     let legs = actions::state_aware_legs(
         &[route],
@@ -603,6 +605,7 @@ fn child_payload_with_a_required_entity_ref_keeps_the_failure_footprint() {
         execution_block: String::new(),
         publish_arg: None,
         decision_calls: Vec::new(),
+        gather: None,
     };
     let legs = actions::child_action_legs(
         &route,

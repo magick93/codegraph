@@ -53,6 +53,7 @@ pub(super) fn build_submit(
             navigate_url,
             client_validate: form_has_messages(c),
             validation_only: true,
+            if_match: None,
         });
     };
     let (url_expr, method, create_url_expr, edit_param) = match id_param {
@@ -69,6 +70,12 @@ pub(super) fn build_submit(
             None,
         ),
     };
+    // Issue #1091: an edit of a versioned entity sends the loaded row's
+    // lock_version back as If-Match (the form state is the loaded row).
+    let if_match = (edit_param.is_some() && api.optimistic_lock).then(|| {
+        let state = format!("{}_form_state", sanitize_ident(&c.name));
+        format!("({state}.lockVersion ?? {state}.lock_version ?? null) as number | null")
+    });
     Some(RenderSubmit {
         handler_name,
         url_expr,
@@ -79,6 +86,7 @@ pub(super) fn build_submit(
         navigate_url,
         client_validate: form_has_messages(c),
         validation_only: false,
+        if_match,
     })
 }
 

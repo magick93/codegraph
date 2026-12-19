@@ -189,6 +189,7 @@
 			const result = await {{ comp.submit.remote_command.export }}({
 {% if comp.submit.remote_command.id_param %}				id: viewParams.{{ comp.submit.remote_command.id_param }} || null,
 {% else %}				id: null,
+{% endif %}{% if comp.submit.if_match %}				version: {{ comp.submit.if_match }},
 {% endif %}				data: {% if comp.form_payload %}payload{% else %}formData{% endif %}
 			});
 			if (!result.ok) {
@@ -202,7 +203,7 @@
 			if (isEdit) {
 				response = await fetch(`${API_BASE}` + {{ comp.submit.url_expr }}, {
 					method: '{{ comp.submit.method }}',
-					headers: apiHeaders,
+					headers: {% if comp.submit.if_match %}{ ...apiHeaders, ...(({{ comp.submit.if_match }}) != null ? { 'If-Match': `"${ {{ comp.submit.if_match }} }"` } : {}) }{% else %}apiHeaders{% endif %},
 					body: JSON.stringify({% if comp.form_payload %}payload{% else %}formData{% endif %})
 				});
 			} else {
@@ -215,7 +216,7 @@
 {%- else %}
 			const response = await fetch(`${API_BASE}` + {{ comp.submit.url_expr }}, {
 				method: '{{ comp.submit.method }}',
-				headers: apiHeaders,
+				headers: {% if comp.submit.if_match %}{ ...apiHeaders, ...(({{ comp.submit.if_match }}) != null ? { 'If-Match': `"${ {{ comp.submit.if_match }} }"` } : {}) }{% else %}apiHeaders{% endif %},
 				body: JSON.stringify({% if comp.form_payload %}payload{% else %}formData{% endif %})
 			});
 {%- endif %}
