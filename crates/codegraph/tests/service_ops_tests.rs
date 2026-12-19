@@ -2672,6 +2672,7 @@ async fn unresolvable_throws_entry_fails_validation_naming_the_op() {
                 child_scope: None,
                 condition_paths: Vec::new(),
                 steps: Vec::new(),
+                emitted_refs: Vec::new(),
                 ordinal: 0,
             }],
             ordinal: 0,

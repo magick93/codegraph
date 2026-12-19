@@ -24,6 +24,32 @@ pub(super) fn attach_publish_args(
         return;
     };
     let plans = index.for_entity(domain, schema_title);
+    for route in service_ops.iter_mut() {
+        // A composite (issue #1104) publishes in its own handler, after its
+        // last step, from the steps' records.
+        if let ExecutionKind::Composite { plan } = &mut route.execution {
+            let op_plans: Vec<_> = plans
+                .iter()
+                .filter(|p| {
+                    p.service == route.service
+                        && p.op == route.op_name
+                        && matches!(p.arm, crate::events::producer::ProducerArm::Composite)
+                })
+                .cloned()
+                .collect();
+            let first = plan
+                .steps
+                .first()
+                .map(|step| step.local.clone())
+                .unwrap_or_default();
+            plan.publish = crate::events::producer::render::render_composite_publish(
+                &op_plans,
+                &plan.publish_conn,
+                module_name,
+                &format!("{first}.id"),
+            );
+        }
+    }
     for route in service_ops {
         // Update routes publish through the command; a statement body only
         // through its single write site (issue #844) — a multi-write body

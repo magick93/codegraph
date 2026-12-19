@@ -66,10 +66,10 @@ pub use ddd::{
     DddAggregateBoundary, DddAggregateMembership, DddAggregateOrigin, DddApplicationNode,
     DddChildRef, DddConditionPath, DddConditionScope, DddDecisionRef, DddDeletedVisibility,
     DddDeletion, DddDeletionMarker, DddDeletionPropagation, DddDesignFlags, DddDesignNode,
-    DddDocumentField, DddDtoMember, DddDtoShapeNode, DddErrorDecl, DddInvariant, DddLifecycle,
-    DddMarkerKind, DddModelGraph, DddModuleNode, DddPagination, DddParam, DddRepositoryNode,
-    DddRepositoryOperation, DddSearchField, DddSearchNode, DddServiceNode, DddServiceOperation,
-    DddStepBinding, DddStepRef, DddTransitionRef,
+    DddDocumentField, DddDtoMember, DddDtoShapeNode, DddEmittedRef, DddErrorDecl, DddInvariant,
+    DddLifecycle, DddMarkerKind, DddModelGraph, DddModuleNode, DddPagination, DddParam,
+    DddPayloadBinding, DddRepositoryNode, DddRepositoryOperation, DddSearchField, DddSearchNode,
+    DddServiceNode, DddServiceOperation, DddStepBinding, DddStepRef, DddTransitionRef,
 };
 pub use deploy::{
     DeployApplicationNode, DeployBindingNode, DeployComponentNode, DeployConnectionNode,

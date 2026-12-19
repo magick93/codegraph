@@ -891,6 +891,23 @@ fn service_operation_node(
         is_protected: op.is_protected,
         condition: op.condition.clone(),
         emits: op.emits.clone(),
+        emitted_refs: op
+            .emitted_refs
+            .iter()
+            .map(|event| codegraph_core::types::DddEmittedRef {
+                name: event.name.clone(),
+                contract: event.contract.clone(),
+                payload: event
+                    .payload
+                    .iter()
+                    .map(|binding| codegraph_core::types::DddPayloadBinding {
+                        field: binding.field.clone(),
+                        expr: binding.expr.clone(),
+                        explicit: binding.source == phero_ir::ddd::BindingSource::Explicit,
+                    })
+                    .collect(),
+            })
+            .collect(),
         invokes: op.invokes.clone(),
         // Issue #671: the resolved identity of each `invokes` name
         // (index-aligned); `contract` is `None` on a loose compile.

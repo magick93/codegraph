@@ -67,7 +67,15 @@ pub struct BodyRenderContext {
     /// the cornucopia provider, with no lifecycle-hooks crate (whose
     /// `on_query` the expanded load runs). Default `false`.
     pub gather: bool,
+    /// The handler expression of the request unit's transaction connection
+    /// (issue #1104: a composite publishes its `emits` on it). The SeaORM
+    /// unit under `db_statement_functions` begins on first use, so its
+    /// `conn()` is async there.
+    pub unit_conn: String,
 }
+
+/// The default [`BodyRenderContext::unit_conn`].
+const UNIT_CONN: &str = "unit.conn()";
 
 impl Default for BodyRenderContext {
     /// The plane's default names — the fallback for the read-side callers
@@ -84,6 +92,7 @@ impl Default for BodyRenderContext {
             pipelined_reads: false,
             statement_functions: false,
             gather: false,
+            unit_conn: UNIT_CONN.to_string(),
         }
     }
 }
@@ -104,6 +113,12 @@ impl BodyRenderContext {
             gather: crate::db::statement_fns::statement_fns_target(project)
                 && project.is_cornucopia()
                 && project.identity.hooks_api_crate.is_empty(),
+            unit_conn: if !project.is_cornucopia() && project.codegen.db_statement_functions {
+                "unit.conn().await\n        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?"
+                    .to_string()
+            } else {
+                UNIT_CONN.to_string()
+            },
         }
     }
 
@@ -247,6 +262,9 @@ pub(super) fn covered_statuses(execution: &ExecutionKind) -> Vec<u16> {
         // Issue #767: the collection-level create documents 201 + the DTO's
         // validation 422, and there is no record-load 404.
         ExecutionKind::Create { .. } => covered.extend([201u16, 422]),
+        // Issue #1104: a composite documents 201, the steps' 422 and the 409
+        // a step's unique key answers on a repeat.
+        ExecutionKind::Composite { .. } => covered.extend([201u16, 409, 422]),
         // Issue #768: the item-addressed projection read keeps the record
         // load (404); the collection-addressed read loads none — an empty
         // collection is a 200 with `[]`.
@@ -360,6 +378,20 @@ pub async fn routes_for_entity(
     domain: &str,
     entity_title: &str,
     body: &BodyRenderContext,
+) -> Result<Vec<ServiceOpRoute>, String> {
+    routes_for_entity_inner(db, config, domain, entity_title, body, true).await
+}
+
+/// [`routes_for_entity`], with the composite routes (issue #1104) planned
+/// only when `with_composites` is set: a composite resolves its LATER steps
+/// through this function on their own entities, without their composites.
+pub(super) async fn routes_for_entity_inner(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+    entity_title: &str,
+    body: &BodyRenderContext,
+    with_composites: bool,
 ) -> Result<Vec<ServiceOpRoute>, String> {
     let models = db.get_ddd_models().await.map_err(|e| e.to_string())?;
     // A model may carry aggregate child operations with no service at all
@@ -699,21 +731,7 @@ pub async fn routes_for_entity(
                     throws: &throws,
                 };
                 if create_shape && op.delegation_target.is_some() {
-                    // The predicate's widened `save`-delegation arm changes the
-                    // op's lowering from an item-addressed update to a
-                    // collection-level create; name it so a consumer can see
-                    // the reclassification (unreachable through the pinned
-                    // compiler, reachable through a hand-built artifact).
-                    crate::ddd::design::warn_once(
-                        &format!("create-shape:{}::{}", service.name, op.name),
-                        &format!(
-                            "service op `{}` returns the bound entity with a lone input \
-                             boundary and delegates to `save` — it lowers as a \
-                             COLLECTION-level create (201) rather than an item-addressed \
-                             update",
-                            op.name
-                        ),
-                    );
+                    warn_create_reclassification(&service.name, &op.name);
                 }
                 let execution = if let Some(plan) = evaluate {
                     ExecutionKind::Evaluate { plan }
@@ -783,6 +801,12 @@ pub async fn routes_for_entity(
                     execution_block: String::new(),
                     publish_arg: None,
                     gather: None,
+                    composite_step: super::composite::is_composite_step(
+                        &models,
+                        &service.name,
+                        &op.name,
+                    ),
+                    exec_in_block: String::new(),
                     decision_calls,
                 };
                 // Issue #1091 Phase 3: the record and the op's read models
@@ -802,6 +826,31 @@ pub async fn routes_for_entity(
                 routes.push(route);
             }
         }
+    }
+
+    if with_composites {
+        let composites = super::composite::composite_routes(
+            super::composite::CompositeCtx {
+                db,
+                config,
+                domain,
+                entity_title,
+                body,
+                type_suffix: &type_suffix,
+                surface: surface.as_ref(),
+                fields: &fields,
+                response_type: &format!(
+                    "crate::domain::{domain}::{module_name}::dto_response::{response_type}"
+                ),
+                machine_states: &machine_states,
+                render_facts: &render_facts,
+            },
+            &models,
+            &routes,
+            &mut seen,
+        )
+        .await?;
+        routes.extend(composites);
     }
 
     child_op_routes(
@@ -1390,6 +1439,22 @@ fn body_carrier_hint(type_json: &serde_json::Value) -> String {
     }
 }
 
+/// The predicate's widened `save`-delegation arm changes the op's lowering
+/// from an item-addressed update to a collection-level create; name it so a
+/// consumer can see the reclassification (unreachable through the pinned
+/// compiler, reachable through a hand-built artifact).
+fn warn_create_reclassification(service: &str, op: &str) {
+    crate::ddd::design::warn_once(
+        &format!("create-shape:{service}::{op}"),
+        &format!(
+            "service op `{op}` returns the bound entity with a lone input \
+             boundary and delegates to `save` — it lowers as a \
+             COLLECTION-level create (201) rather than an item-addressed \
+             update"
+        ),
+    );
+}
+
 /// The entity title an operation binds to, if any (resolution order in the
 /// module doc).
 pub(crate) async fn bind_entity(
@@ -1779,6 +1844,8 @@ async fn child_op_routes(
                     publish_arg: None,
                     decision_calls: Vec::new(),
                     gather: None,
+                    composite_step: false,
+                    exec_in_block: String::new(),
                 };
                 // Issue #778: the pre-rendered execution body (a child op
                 // whose lowering is a seam/read/delete renders here too).

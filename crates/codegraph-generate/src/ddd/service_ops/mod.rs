@@ -77,6 +77,8 @@
 //! lowering (abstract bodies, service-to-service/search/finder delegation)
 //! answer 501 naming the gap.
 
+mod composite;
+pub(crate) use composite::step_operation;
 mod create_shape;
 mod execution;
 mod injected_guard;
@@ -102,10 +104,10 @@ pub use projection::projection_shape_candidate_public;
 pub use routes::{BodyRenderContext, routes_for_entity};
 pub(crate) use routes::{bind_entity, schema_title_for_class};
 pub use types::{
-    ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, EvaluatePlan, ExecutionKind,
-    ExecutionRenderFacts, FreshFixtureGuard, InjectedGuard, ProjectionReadPlan, ServiceOpRoute,
-    ServiceOpState, ServiceOpTransition, SqlReadParam, SqlReadPlan, StateName, TriggerName,
-    WireKey,
+    ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, CompositeBinding, CompositePlan,
+    CompositeStep, EvaluatePlan, ExecutionKind, ExecutionRenderFacts, FreshFixtureGuard,
+    InjectedGuard, ProjectionReadPlan, ServiceOpRoute, ServiceOpState, ServiceOpTransition,
+    SqlReadParam, SqlReadPlan, StateName, TriggerName, WireKey,
 };
 pub use validation::{
     OpRef, PROTECTED_CHILD_OP_REASON, PROTECTED_OP_REASON, api_key_authz_warnings, body_refusals,

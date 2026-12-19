@@ -63,6 +63,19 @@ pub fn payload_expr(binding: &ProducerBinding, ctx: &PublishRender<'_>) -> Strin
             *is_codelist,
             &format!("{}.{response_field}", ctx.response),
         ),
+        ProducerBinding::Step {
+            payload_type,
+            rust_type,
+            is_codelist,
+            step_local,
+            response_field,
+            ..
+        } => adapt(
+            rust_type,
+            payload_type,
+            *is_codelist,
+            &format!("{step_local}.{response_field}"),
+        ),
         ProducerBinding::Context {
             fact,
             rust_type,
@@ -360,8 +373,84 @@ pub fn render_publish_block_bound(
 fn binding_payload_field(binding: &ProducerBinding) -> &str {
     match binding {
         ProducerBinding::Record { payload_field, .. }
+        | ProducerBinding::Step { payload_field, .. }
         | ProducerBinding::Context { payload_field, .. } => payload_field,
     }
+}
+
+/// The publish block of a composite service operation (issue #1104),
+/// spliced after its last step and before the commit: each planned event is
+/// built from the steps' records and published on the request's unit of
+/// work, so a failed publish rolls every step back. `conn` is the unit's
+/// transaction connection; `entity_table` / `entity_id` name the first
+/// step's record. Empty when nothing publishes.
+#[must_use]
+pub fn render_composite_publish(
+    plans: &[ProducerPlan],
+    conn: &str,
+    entity_table: &str,
+    entity_id: &str,
+) -> String {
+    let unique = unique_plans(plans);
+    if unique.is_empty() {
+        return String::new();
+    }
+    let ctx = PublishRender::default();
+    let mut out = format!(
+        concat!(
+            "    // The composite's `emits` (issue #1104): published on this unit's\n",
+            "    // transaction after the last step, so a failed publish rolls every step back.\n",
+            "    let publish_conn = {conn};\n",
+            "    let publish_ctx = crate::events::emit::EventContext {{\n",
+            "        tenant_id: api_key_info.organization_id,\n",
+            "        correlation_id,\n",
+            "        traceparent: extract_traceparent(&headers),\n",
+            "        entity_table: Some(\"{entity_table}\"),\n",
+            "        entity_id: Some({entity_id}),\n",
+            "    }};\n",
+        ),
+        conn = conn,
+        entity_table = entity_table,
+        entity_id = entity_id,
+    );
+    for plan in unique {
+        let variant = variant_name(&plan.event.name);
+        let payload_type = payload_struct_name(&plan.event.name);
+        let local = format!(
+            "{}_payload",
+            codegraph_naming::to_snake_case(&plan.event.name)
+        );
+        out.push_str(&format!(
+            "    let {local} = crate::events::contracts::{payload_type} {{\n"
+        ));
+        for binding in &plan.bindings {
+            out.push_str(&format!(
+                "        {}: {},\n",
+                codegraph_naming::to_snake_case(binding_payload_field(binding)),
+                payload_expr(binding, &ctx)
+            ));
+        }
+        out.push_str("    };\n");
+        for (index, channel) in plan.publish.iter().enumerate() {
+            let argument = if index + 1 == plan.publish.len() {
+                local.clone()
+            } else {
+                format!("{local}.clone()")
+            };
+            out.push_str(&format!(
+                concat!(
+                    "    crate::events::emit::publish_{snake}_in_tx(publish_conn, crate::events::emit::{enum_name}::{variant}({argument}), &publish_ctx)\n",
+                    "        .await\n",
+                    "        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;\n",
+                ),
+                snake = channel.name_snake,
+                enum_name = channel_enum_name(&channel.name),
+                variant = variant,
+                argument = argument,
+            ));
+        }
+    }
+    out
 }
 
 /// The handler call argument: the outgoing variants for one op.
@@ -427,12 +516,14 @@ mod tests {
                     .map(|binding| EventFieldDef {
                         name: match binding {
                             ProducerBinding::Record { payload_field, .. }
+                            | ProducerBinding::Step { payload_field, .. }
                             | ProducerBinding::Context { payload_field, .. } => {
                                 payload_field.clone()
                             }
                         },
                         rust_type: match binding {
                             ProducerBinding::Record { payload_type, .. }
+                            | ProducerBinding::Step { payload_type, .. }
                             | ProducerBinding::Context { payload_type, .. } => payload_type.clone(),
                         },
                         resolved_title: None,

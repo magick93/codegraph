@@ -542,6 +542,14 @@ pub struct DddServiceOperation {
     /// validated at the wire layer. Serde-defaulted for read-compat.
     #[serde(default)]
     pub emits: Vec<String>,
+    /// The resolved identities of [`Self::emits`] (phero-ir
+    /// `ServiceOperation::emitted_refs`), index-aligned with it: the
+    /// declaring contract and the payload bindings (`workerId =
+    /// register.id`). A composite operation (issue #1104) publishes from its
+    /// steps' records through these bindings. Serde-defaulted and omitted
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emitted_refs: Vec<DddEmittedRef>,
     /// Decision-service names the `invokes` clause declares (pherolang #78's
     /// `.dmn` surface): loosely-coupled references into the decision
     /// plane, not validated at the wire layer. Serde-defaulted for
@@ -639,6 +647,32 @@ pub struct DddStepRef {
     /// resolved (explicit and implicit), in the input DTO's member order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<DddStepBinding>,
+}
+
+/// The resolved identity of one emitted event (phero-ir `EventRef`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DddEmittedRef {
+    /// The event name, as the `emits` clause spells it.
+    pub name: String,
+    /// The declaring `.evt` contract, when it was supplied at compile time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
+    /// The payload bindings, in the contract's field order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payload: Vec<DddPayloadBinding>,
+}
+
+/// One payload binding of a [`DddEmittedRef`]: the event field and the
+/// expression that fills it (`register.id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DddPayloadBinding {
+    /// The event field, as the contract declares it.
+    pub field: String,
+    /// The binding expression, as authored or completed by the compiler.
+    pub expr: String,
+    /// The source wrote the binding (`false`: the compiler completed it).
+    #[serde(default)]
+    pub explicit: bool,
 }
 
 /// One resolved binding of a [`DddStepRef`] (phero-ir `StepBinding`): the

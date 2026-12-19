@@ -211,7 +211,12 @@
 /// `:DddService.operations_json`. A pre-v36 cached graph would serve a
 /// composite as an operation with no implementation — cold re-ingest
 /// instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 36;
+///
+/// Bumped to 37 for the emitted-event payload bindings (issue #1104 Phase
+/// C): `DddServiceOperation.emitted_refs` rides inside
+/// `:DddService.operations_json`. A pre-v37 cached graph would serve a
+/// composite's `emits` with no bindings — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 37;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

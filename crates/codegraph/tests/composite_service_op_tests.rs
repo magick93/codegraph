@@ -140,14 +140,23 @@ fn a_non_composite_operation_serializes_without_steps() {
     );
 }
 
-/// Until composites lower (issue #1104), every composite is a named refusal
-/// before any tree is written — never an operation with no API surface
-/// while the run reports success.
+/// Every composite of the fixture lowers (issue #1104 Phase C), so the
+/// pre-generation walker refuses none — and none is reported as an
+/// entity-unbound op.
 #[tokio::test]
-async fn every_composite_is_refused_by_name_before_generation() {
+async fn the_fixture_composites_lower_with_no_refusal() {
     let domain_config =
         codegraph_config::config::parse_domain_config(&fixture("domains.toml")).unwrap();
-    let mock = MockEngine::new();
+    let mock = codegraph_grafeo::GrafeoEngine::in_memory().unwrap();
+    codegraph::ingest::mox_ingest::ingest_mox_files(
+        &mock,
+        &mock,
+        &[fixture("composites.mox")],
+        &domain_config,
+        &domain_config.defaults.type_suffix,
+    )
+    .await
+    .unwrap();
     codegraph::ingest::ddd_ingest::ingest_ddd_files(
         &mock,
         &mock,
@@ -156,23 +165,12 @@ async fn every_composite_is_refused_by_name_before_generation() {
     )
     .await
     .unwrap();
-    let refusals = codegraph_generate::ddd::service_ops::composite_refusals(&mock)
-        .await
-        .unwrap();
-    assert_eq!(
-        refusals,
-        [
-            "composite service op `OnboardingService::hire` runs [PersonService.enrol, \
-             WorkerService.register] in one unit of work; codegraph does not lower \
-             composite operations yet (issue #1104), so it would emit no API surface — \
-             remove it or wait for composite support",
-            "composite service op `OnboardingService::onboard` runs [PersonService.enrol, \
-             WorkerService.register, EmploymentService.start] in one unit of work; \
-             codegraph does not lower composite operations yet (issue #1104), so it would \
-             emit no API surface — remove it or wait for composite support",
-        ]
-    );
-    // A composite is not also reported as an entity-unbound op.
+    let body = codegraph_generate::ddd::service_ops::BodyRenderContext::default();
+    let refusals =
+        codegraph_generate::ddd::service_ops::composite_refusals(&mock, &domain_config, &body)
+            .await
+            .unwrap();
+    assert!(refusals.is_empty(), "{refusals:?}");
     let dead = codegraph_generate::ddd::service_ops::dead_surface_warnings(&mock, &domain_config)
         .await
         .unwrap();
@@ -182,17 +180,19 @@ async fn every_composite_is_refused_by_name_before_generation() {
     );
 }
 
-#[tokio::test]
-async fn a_run_over_a_composite_fails_validation_and_writes_no_tree() {
+/// The full fixture through `driver::run`.
+async fn run_fixture() -> tempfile::TempDir {
     let out = tempfile::tempdir().unwrap();
     let mox = vec![fixture("composites.mox")];
     let ddd = vec![fixture("composites.ddd")];
-    let err = codegraph::driver::run(codegraph::driver::RunArgs {
+    let evt = vec![fixture("composites.evt")];
+    codegraph::driver::run(codegraph::driver::RunArgs {
         config_path: &fixture("domains.toml"),
         output: out.path(),
         sources: codegraph::driver::SourceArgs {
             mox_files: &mox,
             ddd_files: &ddd,
+            evt_files: &evt,
             ..Default::default()
         },
         generation: codegraph::driver::GenerationArgs::default(),
@@ -203,36 +203,118 @@ async fn a_run_over_a_composite_fails_validation_and_writes_no_tree() {
         },
     })
     .await
-    .expect_err("a composite must refuse the run");
-    let message = format!("{err:?}");
-    assert!(message.contains("Validation"), "{message}");
-    assert!(!out.path().join("src").exists(), "no tree is written");
+    .expect("the composites generate");
+    out
 }
 
-#[test]
-fn doctor_fails_on_a_composite() {
-    let summary = codegraph::init::commands::cmd_doctor(&codegraph::init::commands::DoctorArgs {
-        config: fixture("domains.toml"),
-        schemas: None,
-        classifier: None,
-        profiles_config: None,
-        mox_files: vec![fixture("composites.mox")],
-        rosetta_files: vec![],
-        ddd_files: vec![fixture("composites.ddd")],
-        evt_files: vec![],
-        deploy_files: vec![],
-        actor_files: Vec::new(),
-        ifml_files: vec![],
-        extension_points: None,
-        fail_on_findings: false,
-        graph_artifact: None,
-        emit_graph: None,
-        graph_reachability: vec![],
-    });
-    // The `FAIL ddd composites` lines print the run path's text (above);
-    // a hard check fails doctor.
-    let err = summary.expect_err("the composite is a hard doctor failure");
-    assert!(err.to_string().contains("1 hard check(s) failed"), "{err}");
+/// The text of the `pub async fn {name}(` item in `source`.
+fn fn_text<'a>(source: &'a str, name: &str) -> &'a str {
+    let start = source
+        .find(&format!("pub async fn {name}("))
+        .unwrap_or_else(|| panic!("no `{name}` in:\n{source}"));
+    let rest = &source[start..];
+    let end = rest.find("\n}\n").map_or(rest.len(), |i| i + 3);
+    &rest[..end]
+}
+
+#[tokio::test]
+async fn a_composite_runs_its_steps_on_one_unit_and_answers_one_record_per_step() {
+    let out = run_fixture().await;
+    let router = read(&out, "src/api/hiring/router.rs");
+    assert!(
+        router.contains("\"/actions/hire\", axum::routing::post(person_handler::service_op_hire)"),
+        "{router}"
+    );
+    let person = read(&out, "src/api/hiring/person_handler.rs");
+    let hire = fn_text(&person, "service_op_hire_exec");
+    let enrol = hire
+        .find("service_op_enrol_exec_in(&unit,")
+        .expect("step enrol runs on the unit");
+    let register = hire
+        .find("crate::api::hiring::worker_handler::service_op_register_exec_in(&unit,")
+        .expect("step register runs on the unit");
+    assert!(enrol < register, "the steps run in order:\n{hire}");
+    assert!(
+        hire.contains("step_register_input_object.insert(\"person\".to_string(), serde_json::json!(step_enrol.id));"),
+        "register's `person` is enrol's id:\n{hire}"
+    );
+    assert_eq!(hire.matches("unit_db.begin(").count(), 1, "{hire}");
+    assert_eq!(hire.matches("unit.commit()").count(), 1, "{hire}");
+    assert!(
+        hire.contains("\"enrol\": step_enrol,") && hire.contains("\"register\": step_register,"),
+        "{hire}"
+    );
+    assert!(hire.contains("StatusCode::CREATED"), "{hire}");
+    assert!(
+        person.contains("pub struct HireCompositeRequest"),
+        "{person}"
+    );
+    let onboard = fn_text(&person, "service_op_onboard_exec");
+    assert!(
+        onboard.contains("step_start_input_object.insert(\"manager\".to_string(), serde_json::json!(step_enrol.id));")
+            && onboard.contains("step_start_input_object.insert(\"worker\".to_string(), serde_json::json!(step_register.id));"),
+        "{onboard}"
+    );
+    // The steps' callables run on their caller's unit and commit nothing.
+    let worker = read(&out, "src/api/hiring/worker_handler.rs");
+    let register_in = fn_text(&worker, "service_op_register_exec_in");
+    assert!(
+        register_in.contains("unit: &crate::uow::Tx<'_>,"),
+        "{register_in}"
+    );
+    assert!(
+        register_in.contains(".create_in(&unit, item,"),
+        "{register_in}"
+    );
+    assert!(
+        !register_in.contains("unit.commit()") && !register_in.contains("unit_db"),
+        "{register_in}"
+    );
+    assert!(
+        register_in.trim_end().ends_with("Ok(response)\n}")
+            || register_in.contains("    Ok(response)\n}"),
+        "{register_in}"
+    );
+    // The hurl actions contract pins the 201 and the rolled-back 422.
+    let hurl_dir = out.path().join("hurl");
+    let actions = std::fs::read_dir(&hurl_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("_hiring_person_actions.hurl"))
+        })
+        .expect("the Person actions contract");
+    let contract = std::fs::read_to_string(actions).unwrap();
+    let hire_post = "/person/actions/hire";
+    assert!(contract.contains(hire_post), "{contract}");
+    // One leg per `# service op` header.
+    let legs: Vec<&str> = contract.split("# service op ").skip(1).collect();
+    let created = legs
+        .iter()
+        .find(|leg| leg.contains(hire_post) && leg.contains("HTTP 201"))
+        .unwrap_or_else(|| panic!("a 201 leg for `hire`:\n{contract}"));
+    assert!(
+        created.contains(
+            "{\"enrol\":{\"name\":\"contract-sample\"},\"register\":{\"role\":\"contract-sample\"}}"
+        ),
+        "both steps, the bound member left out:\n{created}"
+    );
+    assert!(
+        legs.iter().any(|leg| leg.contains(hire_post)
+            && leg.contains("HTTP 422")
+            && leg.contains("{\"enrol\":{\"name\":\"contract-sample\"}}")),
+        "a 422 leg for `hire` without its last step:\n{contract}"
+    );
+    let enrol_in = fn_text(&person, "service_op_enrol_exec_in");
+    assert!(
+        enrol_in.contains(
+            "Result<crate::domain::hiring::person::dto_response::PersonResponse, AppError>"
+        ),
+        "{enrol_in}"
+    );
 }
 
 // ── Phase B: the steps lower on their own ───────────────────────────────
@@ -380,5 +462,88 @@ async fn a_create_body_with_more_statements_stays_a_named_refusal() {
             .iter()
             .any(|r| r.contains("`register`") || r.contains("`start`")),
         "{refusals:?}"
+    );
+}
+
+/// The producer profile for the publishing pin: `events_producer` on.
+const PRODUCER_PROFILE: &str = r#"
+[profiles.default.meta]
+name = "default"
+version = "1.0.0"
+description = ""
+
+[profiles.default.features]
+events_producer = true
+
+[profiles.default.api]
+generators = [
+    "ddl", "sea_orm_entity", "dto", "domain_types_dto", "repository",
+    "command", "query", "handler", "router", "errors", "evt_events",
+]
+"#;
+
+/// With `events_producer` on, `hire`'s `emits WorkerOnboarded { workerId =
+/// register.id; personId = enrol.id; }` publishes from the composite handler,
+/// after the last step and before the commit, on the unit's connection — and
+/// the first step entity's command plane publishes nothing for it.
+#[tokio::test]
+async fn a_composite_publishes_its_emits_from_the_step_records_on_its_unit() {
+    let src = tempfile::tempdir().unwrap();
+    for name in ["composites.mox", "composites.ddd"] {
+        std::fs::copy(fixture(name), src.path().join(name)).unwrap();
+    }
+    let evt = std::fs::read_to_string(fixture("composites.evt")).unwrap();
+    std::fs::write(
+        src.path().join("composites.evt"),
+        format!("{evt}\nchannel onboarding {{\n    publishes WorkerOnboarded;\n}}\n"),
+    )
+    .unwrap();
+    let profiles = src.path().join("profiles.toml");
+    std::fs::write(&profiles, PRODUCER_PROFILE).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mox = vec![src.path().join("composites.mox")];
+    let ddd = vec![src.path().join("composites.ddd")];
+    let evt = vec![src.path().join("composites.evt")];
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture("domains.toml"),
+        output: out.path(),
+        sources: codegraph::driver::SourceArgs {
+            mox_files: &mox,
+            ddd_files: &ddd,
+            evt_files: &evt,
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("the publishing composite generates");
+    let person = read(&out, "src/api/hiring/person_handler.rs");
+    let hire = fn_text(&person, "service_op_hire_exec");
+    let register = hire
+        .find("service_op_register_exec_in(&unit,")
+        .expect("step register");
+    let publish = hire
+        .find("crate::events::emit::publish_onboarding_in_tx(publish_conn, crate::events::emit::OnboardingEvent::WorkerOnboarded(worker_onboarded_payload), &publish_ctx)")
+        .unwrap_or_else(|| panic!("the composite publishes:\n{hire}"));
+    assert!(
+        register < publish,
+        "the publish follows the last step:\n{hire}"
+    );
+    assert!(
+        hire.contains("worker_id: step_register.id.to_string(),")
+            && hire.contains("person_id: step_enrol.id.to_string(),"),
+        "the payload binds the step records:\n{hire}"
+    );
+    assert!(hire.contains("let publish_conn = unit.conn();"), "{hire}");
+    assert!(hire.contains("entity_id: Some(step_enrol.id),"), "{hire}");
+    let command = read(&out, "src/domain/hiring/person/command.rs");
+    assert!(
+        !command.contains("WorkerOnboarded"),
+        "the Person command publishes nothing:\n{command}"
     );
 }

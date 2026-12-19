@@ -63,6 +63,8 @@ pub(super) fn route(
         publish_arg: None,
         decision_calls: Vec::new(),
         gather: None,
+        composite_step: false,
+        exec_in_block: String::new(),
     }
 }
 

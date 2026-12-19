@@ -25,6 +25,7 @@
 
 mod basic;
 mod child_op;
+mod composite;
 mod create;
 mod projection;
 mod sql_read;
@@ -111,6 +112,18 @@ fn render_execution_arm(op: &ServiceOpRoute) -> String {
         ExecutionKind::ProjectionRead { plan } => projection::projection_block(op, plan),
         ExecutionKind::SqlRead { plan } => sql_read::sql_read_block(op, plan),
         ExecutionKind::Evaluate { plan } => sql_read::evaluate_block(op, plan),
+        ExecutionKind::Composite { plan } => composite::composite_block(op, plan),
+    }
+}
+
+/// The body of a composite step's non-committing `_exec_in` callable
+/// (issue #1104): the step's create arm, ending in the created record
+/// instead of the 201 envelope. Empty for an op that is no create.
+#[must_use]
+pub fn render_exec_in_block(op: &ServiceOpRoute) -> String {
+    match &op.execution {
+        ExecutionKind::Create { plan } => create::create_record_block(op, plan),
+        _ => String::new(),
     }
 }
 

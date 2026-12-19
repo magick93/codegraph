@@ -427,8 +427,16 @@ pub async fn body_refusals(
         if !config.domains.contains_key(domain.as_str()) {
             continue;
         }
-        if let Err(reason) =
-            routes_for_entity(db, config, &domain, &title, &BodyRenderContext::default()).await
+        // Composites are `composite_refusals`' to name (issue #1104).
+        if let Err(reason) = super::routes::routes_for_entity_inner(
+            db,
+            config,
+            &domain,
+            &title,
+            &BodyRenderContext::default(),
+            false,
+        )
+        .await
         {
             refusals.push(reason);
         }
@@ -890,40 +898,76 @@ pub async fn session_kind_never_both_warnings(
 }
 
 /// The composite service operations (issue #1104, pherolang#525) the
-/// generator cannot lower yet, one named refusal each.
+/// generator cannot lower, one named refusal each.
 ///
-/// A composite runs several service operations in one unit of work. Until
-/// codegraph lowers it, generating the rest of the model would leave the
-/// operation with no API surface while the run reports success, so the
-/// pre-generation pass refuses it by name. The text is shared with
-/// `codegraph doctor --ddd-files` ([`composite_refusal_message`]).
-pub async fn composite_refusals(db: &dyn GraphQuerier) -> Result<Vec<String>, GraphError> {
+/// A composite routes on its FIRST step's entity: the walker plans that
+/// entity's routes, so every refusal the composite planner names (a step
+/// that is not a create, a cross-domain step under the workers topology, a
+/// bound member that is no entity id, …) fails the run before any tree is
+/// written. A composite whose first step binds no entity would route nowhere
+/// at all, so it is refused here too.
+pub async fn composite_refusals(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    body: &BodyRenderContext,
+) -> Result<Vec<String>, GraphError> {
     let models = db.get_ddd_models().await?;
+    let type_suffix = config.defaults.type_suffix.clone();
     let mut refusals = Vec::new();
+    let mut titles: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for model in &models {
         for service in &model.services {
             for op in &service.operations {
-                if op.is_composite() {
-                    let steps: Vec<String> = op
-                        .steps
-                        .iter()
-                        .map(|step| format!("{}.{}", step.service, step.operation))
-                        .collect();
-                    refusals.push(composite_refusal_message(&service.name, &op.name, &steps));
+                if !op.is_composite() || op.is_protected {
+                    continue;
+                }
+                let steps: Vec<String> = op
+                    .steps
+                    .iter()
+                    .map(|step| format!("{}.{}", step.service, step.operation))
+                    .collect();
+                let first = super::composite::step_operation(model, &op.steps[0]);
+                let bound = match first {
+                    Some(first) => bind_entity(model, first, db, &type_suffix).await,
+                    None => None,
+                };
+                match bound {
+                    Some(title) => {
+                        titles.insert(title);
+                    }
+                    None => {
+                        refusals.push(composite_refusal_message(&service.name, &op.name, &steps))
+                    }
                 }
             }
         }
     }
+    for title in titles {
+        let Ok(Some(schema)) = db.get_schema(&title).await else {
+            continue;
+        };
+        let Some(domain) = schema.domain.clone() else {
+            continue;
+        };
+        if !config.domains.contains_key(domain.as_str()) {
+            continue;
+        }
+        if let Err(reason) = routes_for_entity(db, config, &domain, &title, body).await {
+            refusals.push(reason);
+        }
+    }
+    refusals.sort();
+    refusals.dedup();
     Ok(refusals)
 }
 
-/// The one spelling of a composite refusal: the run path's validation
-/// finding and the doctor FAIL line both print it.
+/// The refusal for a composite whose first step binds no entity: it would
+/// route on no entity and emit no API surface.
 pub fn composite_refusal_message(service: &str, op: &str, steps: &[String]) -> String {
     format!(
-        "composite service op `{service}::{op}` runs [{}] in one unit of work; \
-         codegraph does not lower composite operations yet (issue #1104), so it \
-         would emit no API surface — remove it or wait for composite support",
+        "composite service op `{service}::{op}` runs [{}] in one unit of work, but \
+         its first step binds no entity, so the composite has no route to run on \
+         (issue #1104) — the first step must create a modeled entity",
         steps.join(", ")
     )
 }

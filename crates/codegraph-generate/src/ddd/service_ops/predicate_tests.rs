@@ -27,6 +27,7 @@ fn create_op(
         invokes: Vec::new(),
         decision_refs: Vec::new(),
         steps: Vec::new(),
+        emitted_refs: Vec::new(),
         ordinal: 0,
     }
 }

@@ -195,15 +195,25 @@ impl ValidationPass {
         issues.extend(Self::check_case_deployment(db, &options).await);
         issues.extend(Self::check_event_transports(db, &options).await);
         issues.extend(Self::check_entity_lifecycle(db, config).await);
-        issues.extend(Self::check_service_op_composites(db).await);
+        issues.extend(Self::check_service_op_composites(db, config, &options).await);
         issues
     }
 
-    /// Composite service operations (issue #1104, pherolang#525) are not
-    /// lowered yet: each one is a named Error before any tree is written,
-    /// never an operation that silently emits no API surface.
-    async fn check_service_op_composites(db: &dyn GraphQuerier) -> Vec<ValidationIssue> {
-        let Ok(refusals) = codegraph_generate::ddd::service_ops::composite_refusals(db).await
+    /// Composite service operations (issue #1104, pherolang#525): every
+    /// composite the planner cannot lower is a named Error before any tree is
+    /// written, never an operation that silently emits no API surface.
+    async fn check_service_op_composites(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+        options: &ValidationOptions,
+    ) -> Vec<ValidationIssue> {
+        let body = codegraph_generate::ddd::service_ops::BodyRenderContext {
+            workers_topology: options.workers_topology,
+            api_key_authz: options.api_key_authz,
+            ..Default::default()
+        };
+        let Ok(refusals) =
+            codegraph_generate::ddd::service_ops::composite_refusals(db, config, &body).await
         else {
             return Vec::new();
         };

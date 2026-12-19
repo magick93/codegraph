@@ -29,6 +29,13 @@ const KEEP_OWN_TRANSACTIONS: &[&str] = &["bulk_create"];
 /// The unit's local names in a rewritten handler.
 pub const UNIT: &str = "unit";
 
+/// The parameter a composite step's `_exec_in` callable takes (issue #1104):
+/// its caller's unit.
+pub const STEP_UNIT_PARAM: &str = "unit: &crate::uow::Tx<'_>";
+
+/// A composite's call into a step's `_exec_in` callable (issue #1104).
+const STEP_CALL: &str = "_exec_in(&unit,";
+
 /// Rewrite every handler of a rendered module onto one unit of work.
 pub fn thread_unit(content: &str) -> String {
     let mut out = String::with_capacity(content.len() + 1024);
@@ -97,14 +104,27 @@ fn thread_fn(item: &str) -> String {
         return item.to_string();
     };
     let (rewritten, calls) = rewrite_calls(close);
-    if calls == 0 && !rewritten.contains("unit.conn()") {
+    // A composite service operation (issue #1104) runs its steps' `_exec_in`
+    // callables on the unit it opens here.
+    let composite = rewritten.contains(STEP_CALL);
+    if calls == 0 && !rewritten.contains("unit.conn()") && !composite {
         return item.to_string();
+    }
+    if signature.contains(STEP_UNIT_PARAM) {
+        // A composite step's callable runs on its caller's unit: it opens,
+        // commits and releases nothing (issue #1104).
+        let mut out = String::with_capacity(item.len());
+        out.push_str(head);
+        out.push_str(&rewritten);
+        out.push_str("}\n");
+        return out;
     }
     // A handler that writes, or queues work for after the commit (a case
     // domain-event signal), commits; a pure read releases.
     let writes = rewritten.contains("_commands.")
         || rewritten.contains("_commands\n")
-        || rewritten.contains("unit.after_commit(");
+        || rewritten.contains("unit.after_commit(")
+        || composite;
     let mut out = String::with_capacity(item.len() + 1024);
     out.push_str(head);
     out.push_str(
@@ -355,6 +375,57 @@ async fn helper(state: &AppState, api_key_info: &ApiKeyInfo) -> Result<(), Strin
 }
 ";
         assert_eq!(thread_unit(src), src);
+    }
+
+    /// Issue #1104: a composite step's `_exec_in` runs on its caller's unit —
+    /// its calls move onto `unit`, and it opens and commits nothing.
+    #[test]
+    fn a_step_callable_runs_on_its_callers_unit_without_committing() {
+        let src = "\
+pub async fn service_op_enrol_exec_in(
+    unit: &crate::uow::Tx<'_>,
+    state: AppState,
+    api_key_info: ApiKeyInfo,
+    headers: HeaderMap,
+    body: Option<Json<serde_json::Value>>,
+) -> Result<PersonResponse, AppError> {
+    let correlation_id = extract_correlation_id(&headers);
+    let id = state.hiring_person_commands.create(item, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await?;
+    Ok(response)
+}
+";
+        let out = thread_unit(src);
+        assert!(
+            out.contains(".create_in(&unit, item, domain_types::SourceContext::api()).await?"),
+            "{out}"
+        );
+        assert!(!out.contains("unit_db"), "{out}");
+        assert!(
+            !out.contains("unit.commit()") && !out.contains("unit.release()"),
+            "{out}"
+        );
+        assert!(out.ends_with("    Ok(response)\n}\n"), "{out}");
+    }
+
+    /// Issue #1104: a composite calls only its steps' `_exec_in` callables —
+    /// it still opens one unit and commits it once.
+    #[test]
+    fn a_composite_opens_one_unit_and_commits_its_steps() {
+        let src = "\
+pub async fn service_op_hire_exec(
+    state: AppState,
+    api_key_info: ApiKeyInfo,
+    headers: HeaderMap,
+    body: Option<Json<serde_json::Value>>,
+) -> Result<axum::response::Response, AppError> {
+    let correlation_id = extract_correlation_id(&headers);
+    let step_enrol = service_op_enrol_exec_in(&unit, state.clone(), api_key_info.clone(), headers.clone(), None).await?;
+    Ok(Json(step_enrol).into_response())
+}
+";
+        let out = thread_unit(src);
+        assert_eq!(out.matches("unit_db.begin(").count(), 1, "{out}");
+        assert_eq!(out.matches("unit.commit()").count(), 1, "{out}");
     }
 
     #[test]

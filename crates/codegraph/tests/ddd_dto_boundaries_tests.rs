@@ -1397,6 +1397,7 @@ async fn walker_refuses_an_item_projection_read_over_an_entity_without_read() {
         invokes: Vec::new(),
         decision_refs: Vec::new(),
         steps: Vec::new(),
+        emitted_refs: Vec::new(),
         ordinal: 0,
     };
     let mut model = model(shapes);

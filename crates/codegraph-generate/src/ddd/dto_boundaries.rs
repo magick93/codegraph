@@ -244,8 +244,16 @@ impl DtoBoundaryIndex {
             {
                 continue;
             }
+            let reference_id = reference_id_field(shape, member, db, config)
+                .await
+                .is_some();
             let Ok((one, member_valid)) = async {
                 use crate::ddd::signature::{DddSignatureType, signature_type};
+                // A reference-id member (`person = person.id`, issue #1104)
+                // is the stored FK: a `uuid::Uuid`, whatever the id's type.
+                if reference_id {
+                    return Ok((class_sample(), true));
+                }
                 match signature_type(&member.type_json) {
                     DddSignatureType::Domain(phero_ir::TypeRef::Primitive(primitive)) => {
                         Ok((primitive_sample(&primitive), true))
