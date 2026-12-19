@@ -51,6 +51,10 @@ pub struct UiScaffoldContext {
     /// without the auth middleware ever seeing it. Degenerate fallback:
     /// the old synthetic probe when the model carries no entities.
     pub auth_probe_path: String,
+    /// The split-session e2e test's page (issue #1102): the first ROOT
+    /// entity's list route, whose server load needs `locals.apiKey`. `None`
+    /// when the model has no root entity (the test is then skipped).
+    pub session_probe_route: Option<String>,
     /// Pinned `@tanstack/svelte-form` version (from `crate::forms`).
     pub tanstack_svelte_form_version: &'static str,
     /// Pinned `zod` version (from `crate::forms`).
@@ -237,9 +241,29 @@ impl GlobalGenerator for UiScaffoldGenerator {
             })
             .unwrap_or_else(|| format!("/api/{}/__auth_probe__", project.identity.api_version));
 
+        let session_probe_route = generation_order.iter().find_map(|entry| {
+            let entity_cfg = config
+                .domains
+                .get(&entry.domain)
+                .and_then(|d| d.get_entity_config(&entry.schema_title));
+            if entity_cfg.and_then(|ec| ec.role.as_deref()) == Some("child") {
+                return None;
+            }
+            domains
+                .iter()
+                .find(|d| d.name == entry.domain)
+                .and_then(|d| {
+                    let stripped = config.defaults.strip_suffix(&entry.schema_title);
+                    let module_name = codegraph_naming::to_snake_case(&stripped);
+                    d.entities.iter().find(|e| e.module_name == module_name)
+                })
+                .map(|e| format!("/{}/{}", entry.domain, e.path_segment))
+        });
+
         let ctx = UiScaffoldContext {
             app_name: config.defaults.app_name.clone(),
             auth_probe_path,
+            session_probe_route,
             domains,
             has_integrations: self.has_integrations,
             has_webhooks: self.has_webhooks,
@@ -589,6 +613,10 @@ fn core_scaffold_templates(ui: &Path, src: &Path, lib: &Path) -> Vec<(&'static s
             src.join("routes").join("(app)").join("+layout.svelte"),
         ),
         (
+            "ui/scaffold/root_layout.tera",
+            src.join("routes").join("+layout.svelte"),
+        ),
+        (
             "ui/scaffold/root_redirect.tera",
             src.join("routes").join("+page.svelte"),
         ),
@@ -680,6 +708,13 @@ fn test_scaffold_templates(ui: &Path, src: &Path, lib: &Path) -> Vec<(&'static s
                 .join("e2e")
                 .join("auth")
                 .join("global-teardown.ts"),
+        ),
+        (
+            "ui/test/split_session.test.tera",
+            ui.join("tests")
+                .join("e2e")
+                .join("session")
+                .join("split-session.test.ts"),
         ),
         (
             "ui/scaffold/persona_fixtures.tera",

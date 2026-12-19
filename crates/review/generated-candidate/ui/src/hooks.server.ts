@@ -7,6 +7,22 @@ const SUPABASE_URL = PUBLIC_SUPABASE_URL ?? 'http://localhost:54321';
 const REF = new URL(SUPABASE_URL).hostname.split('.')[0];
 const SB_AUTH_COOKIE = `sb-${REF}-auth-token`;
 
+// @supabase/ssr stores a session longer than 3180 characters as numbered
+// chunks (`<name>.0`, `<name>.1`, …) instead of one cookie (issue #1102).
+// Read the unsplit cookie, or join the chunks in order, as its
+// `combineChunks` does.
+function readSessionCookie(get: (name: string) => string | undefined): string | undefined {
+	const whole = get(SB_AUTH_COOKIE);
+	if (whole) return whole;
+	const parts: string[] = [];
+	for (let i = 0; ; i++) {
+		const part = get(`${SB_AUTH_COOKIE}.${i}`);
+		if (!part) break;
+		parts.push(part);
+	}
+	return parts.length > 0 ? parts.join('') : undefined;
+}
+
 export const handle: Handle = ({ event, resolve }) =>
 	paraglideMiddleware(event.request, ({ request: localizedRequest, locale }) => {
 		// SvelteKit 3 makes `RequestEvent.request` readonly: the localized
@@ -14,7 +30,7 @@ export const handle: Handle = ({ event, resolve }) =>
 		// mutated (issue #634).
 		const localizedEvent = { ...event, request: localizedRequest };
 
-		const raw = event.cookies.get(SB_AUTH_COOKIE);
+		const raw = readSessionCookie((name) => event.cookies.get(name));
 		if (raw) {
 			try {
 				const encoded = raw.startsWith('base64-') ? raw.slice(7) : raw;

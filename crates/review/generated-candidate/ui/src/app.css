@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+/* Tailwind skips node_modules when it scans for class names, and the linked
+   workspace packages are reached through it — name them so their classes are
+   built too (issue #1102). */
+@source "../node_modules/@app/ui";
+@source "../node_modules/@app/entities";
+
 @custom-variant data-open {
 	&:where([data-state="open"]), &:where([data-open]:not([data-open="false"])) {
 		@slot;

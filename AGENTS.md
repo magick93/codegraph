@@ -6441,6 +6441,47 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
   built CLI and a stateful stub API (ops-core shard); a stub that stops
   revoking fails it.
 
+## Generated UI: split sessions, request-shaped forms, Tailwind (issue #1102)
+
+Three faults a real first tenant hit (crewbase staging):
+
+- **Split session cookie.** `@supabase/ssr` stores a session longer than
+  3180 characters as `sb-<ref>-auth-token.0`, `.1`, …. The server hook
+  (`ui/scaffold/hooks_server.tera`) reads the unsplit cookie or joins the
+  chunks in order (`readSessionCookie`, the `combineChunks` rule) before
+  decoding, so `locals.apiKey` is set either way. The e2e global setup
+  (`global_setup.tera`) writes the storage-state cookie chunked exactly as
+  the browser client would (`sessionCookieChunks`), and gives every ACME
+  owner persona `LARGE_SESSION_METADATA` so its session is always split;
+  `tests/e2e/session/split-session.test.ts` (`ui/test/split_session.test.tera`,
+  the `e2e` project) asserts the chunks and loads the first root entity's
+  list page as that owner (200, no `/login`). Recorded: under the remote
+  plane a missing `locals.apiKey` can still fall back to the server's
+  `API_KEY` env, which this test cannot tell apart.
+- **Forms follow the request DTO.** `ddd::array_ref_carries_dto_field` is
+  the ONE rule for a many-valued entity reference: a field of the DTOs only
+  when its target resolves and carries no back-reference column (an inverse
+  list such as `refers Worker[] workers opposite person` has none).
+  `resolve_dto_fields` and `ui::common::collect_ui_fields` both ask it, so
+  the hand-rolled and TanStack forms, the TS entity types and the e2e test
+  data never render or send a key the request refuses (`deny_unknown_fields`
+  → 422).
+- **Tailwind is wired.** `vite_config.tera` loads `tailwindcss()`; the
+  scaffold emits a root `src/routes/+layout.svelte`
+  (`ui/scaffold/root_layout.tera`) that imports `../app.css` for the
+  `(app)`, `(auth)` and `(views)` groups; `app.css` names
+  `../node_modules/@<scope>/{ui,entities}` with `@source` (Tailwind skips
+  `node_modules`). The nightly `fresh_init_ui_gate` fails when the built CSS
+  lacks the theme (`--background:`), a generated-route utility (`.text-6xl`)
+  or a UI-package utility (`lg:grid-cols-3`).
+- Gates: `cargo test -p codegraph --test generated_ui_customer_faults_tests`
+  (node-free: the form/request comparison over an `opposite` fixture for
+  both form planes, the hook/setup/spec and Tailwind wiring pins) +
+  `fresh_init_ui_gate -- --ignored` (the built CSS). The ux/forms canaries
+  and the review fixture were re-blessed for exactly the six scaffold files
+  (`app.css`, `hooks.server.ts`, `global-setup.ts`, `vite.config.ts`, the new
+  root layout and split-session spec).
+
 ## Generated integration testing (#463)
 
 Every generated app ships its integration tests: hurl API contracts +
