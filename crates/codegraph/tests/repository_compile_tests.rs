@@ -1448,6 +1448,7 @@ async fn statement_function_repository_plane_compiles() {
         "list_aggregate(",
         "search_aggregate(",
         "update_aggregate(",
+        "update_aggregate_with_previous(",
         "fn timecard_update_patch(",
     ] {
         assert!(

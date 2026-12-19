@@ -191,8 +191,24 @@ fn the_update_function_binds_every_parameter_from_the_patch() {
         create.contains("VALUES (p_id, ((r2.value #>> '{}')::uuid))"),
         "{create}"
     );
-    // The result is the GET function's aggregate of the updated row.
-    assert!(create.contains("RETURN \"time\".\"cg_get_timecard_v1\"(p_session, p_id, false);"));
+    // The result is the GET function's aggregate of the updated row, with
+    // the pre-write aggregate under `previous` when `p_previous` asked for it.
+    assert!(
+        create.contains(
+            "RETURN \"time\".\"cg_get_timecard_v1\"(p_session, p_id, false)\n        \
+             || CASE WHEN v_previous IS NULL THEN '{}'::jsonb\n                \
+             ELSE jsonb_build_object('previous', v_previous) END;"
+        ),
+        "{create}"
+    );
+    assert!(create.contains("(p_session jsonb, p_id uuid, p_patch jsonb, p_previous boolean)"));
+    let previous = create
+        .find("IF p_previous THEN\n        v_previous := \"time\".\"cg_get_timecard_v1\"(p_session, p_id, false);")
+        .expect("the pre-write read");
+    assert!(
+        previous < create.find("UPDATE").expect("the update"),
+        "{create}"
+    );
     // The session goes in first, as in every read.
     assert!(create.find("set_config('role', 'app_user', true)") < create.find("UPDATE"));
 }
@@ -264,7 +280,9 @@ fn a_versioned_update_checks_the_lock_before_writing() {
     let (_, create) = update_function(&tree, &queries, "\"time\".\"cg_get_timecard_v1\"")
         .expect("the update function");
     assert!(
-        create.contains("(p_session jsonb, p_id uuid, p_patch jsonb, p_expected bigint)"),
+        create.contains(
+            "(p_session jsonb, p_id uuid, p_patch jsonb, p_expected bigint, p_previous boolean)"
+        ),
         "{create}"
     );
     let lock = create
@@ -279,7 +297,14 @@ fn a_versioned_update_checks_the_lock_before_writing() {
     let write = create
         .find("UPDATE \"time\".\"timecard\"\n")
         .expect("the update body");
-    assert!(lock < stale && stale < bump && bump < write, "{create}");
+    // The pre-write read follows the lock (and the stale refusal).
+    let previous = create
+        .find("IF p_previous THEN")
+        .expect("the pre-write read");
+    assert!(
+        lock < stale && stale < previous && previous < bump && bump < write,
+        "{create}"
+    );
     // The unversioned function is unchanged: no expected version, no lock read.
     let (_, plain) = update_function(&timecard(), QUERIES, "\"time\".\"cg_get_timecard_v1\"")
         .expect("the update function");

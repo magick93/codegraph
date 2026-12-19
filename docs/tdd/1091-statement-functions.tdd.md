@@ -557,8 +557,8 @@ read model.
 - **Command.** `update_with_events_returning[_in]` (emitted when the update
   is served and the entity has producer plans,
   `templates/ddd/command_update_events_returning.tera`): the lifecycle
-  guard, the producer's pre-read (only for `previousState`), ONE
-  `update_aggregate` call, then the publishes from the row it returned, then
+  guard, ONE `update_aggregate` call (`update_aggregate_with_previous` when
+  an event binds `previousState`, see below), then the publishes from the row it returned, then
   the after-commit log and notify. `None` (no row updated) publishes
   nothing; a stale `If-Match` is 412 as on the PUT.
 - **Same transaction.** The write must commit with its publishes, so it
@@ -582,3 +582,30 @@ read model.
   grant the band never gives). The live gate counts only producer
   envelopes (`message ? 'event'`): the CRUD trigger also enqueues on the
   domain's queue.
+
+## The previous state rides the update function (landed)
+
+An event that binds `previousState` / `fromState` needed the pre-write row,
+which the returning publishing update read with a separate `find_by_id`.
+
+- **SQL.** `cg_update_{e}` takes a last `p_previous boolean`. When set, it
+  reads the GET aggregate before the write (after the row lock and the stale
+  refusal on a versioned entity) and returns the updated aggregate merged
+  with `{"previous": …}`. A NULL result (no row updated) stays NULL. Every
+  served update function carries the parameter; it is not a producer
+  decision in the DB plane.
+- **Repository.** Both planes emit `update_aggregate_with_previous(…,
+  previous)` → `Option<(Response, Option<Response>)>`; the pre-write
+  aggregate hydrates like the updated one. `update_aggregate` passes
+  `false`.
+- **Command.** When a plan needs the previous state
+  (`ProducerCommandContext.needs_previous_state`), the returning publishing
+  update calls it with `!outgoing.is_empty()` and binds `publish_before`;
+  the bound publish block is unchanged. The expanded publishing update and
+  the extras branch keep `render_pre_read`.
+- **Semantics.** The same read the pre-read did: inside the transaction,
+  before the write, not row-locked on an unversioned entity.
+- **Gates.** `statement_fns_write_tests` (parameter, read placement, merge);
+  `events_producer_live_gate` (the payroll fixture binds `previousState`;
+  the flag-on run asserts the call and no pre-read, and the payload carries
+  the previous state); the worker wasm and repository compile pins.

@@ -147,8 +147,16 @@ pub(crate) fn update_function(
         };
         sql = bind(&sql, &param, &value);
     }
-    let mut declare = String::from("    v_n bigint;\n");
+    let mut declare = String::from("    v_n bigint;\n    v_previous jsonb;\n");
     let mut body = String::from(SESSION_INSTALL);
+    // `p_previous` (issue #1091): the pre-write aggregate, read in the same
+    // transaction before the write, for an event that binds the previous
+    // state. A versioned entity reads it after the row lock below.
+    let previous_read = format!(
+        "    IF p_previous THEN\n\
+         \x20       v_previous := {get_function}(p_session, p_id, false);\n\
+         \x20   END IF;\n"
+    );
     if tree.optimistic_lock {
         // Issue #1091: lock the live row and read its version; a stale
         // `p_expected` writes nothing and returns the current version (the
@@ -173,6 +181,7 @@ pub(crate) fn update_function(
              \x20   IF p_expected IS NOT NULL AND p_expected <> v_prev THEN\n\
              \x20       RETURN jsonb_build_object('stale_version', v_prev);\n\
              \x20   END IF;\n\
+             {previous_read}\
              {} INTO v_prev;\n",
             indent(
                 &super::lock_version::lock_sql(&table, "p_id", live.as_deref(), "v_prev"),
@@ -180,6 +189,8 @@ pub(crate) fn update_function(
             ),
             indent(&bump, 4)
         );
+    } else {
+        body.push_str(&previous_read);
     }
     let _ = write!(
         body,
@@ -250,15 +261,20 @@ pub(crate) fn update_function(
         );
     }
     let params = if tree.optimistic_lock {
-        "(p_session jsonb, p_id uuid, p_patch jsonb, p_expected bigint)"
+        "(p_session jsonb, p_id uuid, p_patch jsonb, p_expected bigint, p_previous boolean)"
     } else {
-        "(p_session jsonb, p_id uuid, p_patch jsonb)"
+        "(p_session jsonb, p_id uuid, p_patch jsonb, p_previous boolean)"
     };
+    // A NULL aggregate (no row updated) stays NULL after the merge.
     let create = definition_returning(
         params,
         &declare,
         &body,
-        &format!("{get_function}(p_session, p_id, false)"),
+        &format!(
+            "{get_function}(p_session, p_id, false)\n\
+             \x20       || CASE WHEN v_previous IS NULL THEN '{{}}'::jsonb\n\
+             \x20               ELSE jsonb_build_object('previous', v_previous) END"
+        ),
     );
     Ok((
         function_name(tree, &format!("cg_update_{snake}"), &create),

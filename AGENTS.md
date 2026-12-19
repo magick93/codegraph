@@ -8665,7 +8665,10 @@ byte-identical when off) turns a GET into ONE statement, on both providers:
   SeaORM begins with `unit.conn()`), then the publishes on that transaction
   built from the returned row (`render_publish_block_bound`, no re-read), so
   a failed publish still rolls the write back. A `previousState` binding
-  keeps its pre-write read; hooks or case triggers keep the expanded write.
+  asks the same call for the pre-write aggregate (`cg_update_…`'s
+  `p_previous`, returned under `previous`; repository
+  `update_aggregate_with_previous`), so no separate pre-read; hooks or case
+  triggers keep the expanded write.
   Gates: `events_producer_live_gate` runs both flag settings (teeth: the
   write off the transaction fails the rollback leg) and
   `worker_wasm_compile_tests :: generated_worker_with_statement_functions_checks`

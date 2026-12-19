@@ -153,6 +153,9 @@ pub struct ProducerCommandContext {
     pub enum_definition: String,
     /// The pre-write re-read (empty when no binding needs `previousState`).
     pub pre_read: String,
+    /// Some binding needs `previousState`: a statement-function write asks
+    /// the function for the pre-write aggregate instead of `pre_read`.
+    pub needs_previous_state: bool,
     /// The publish block (empty only when no plans exist, which never
     /// reaches here).
     pub publish_block: String,
@@ -286,6 +289,7 @@ impl EntityGenerator for CommandGenerator {
                     &domain_error,
                     auditable,
                 ),
+                needs_previous_state: plans.iter().any(|plan| plan.needs_previous_state),
                 publish_block: crate::events::producer::render::render_publish_block(
                     &plans,
                     &domain,

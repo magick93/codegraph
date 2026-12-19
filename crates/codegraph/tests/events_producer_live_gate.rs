@@ -332,6 +332,25 @@ async fn run_variant(
         statement_functions,
         "the publishing action's write path follows db_statement_functions"
     );
+    // An event binds `previousState`: with statement functions the update
+    // function returns the pre-write aggregate too, so the command issues no
+    // separate pre-read.
+    let command = fs::read_to_string(output.join("src/domain/payroll/pay_run/command.rs"))
+        .expect("the gate app emits the pay_run command");
+    let returning = command
+        .split("pub async fn update_with_events_returning_in(")
+        .nth(1)
+        .map(|rest| rest.split("\n    pub async fn ").next().unwrap_or(rest));
+    if statement_functions {
+        let returning = returning.expect("the returning publishing update");
+        assert!(
+            returning.contains("update_aggregate_with_previous(")
+                && !returning.contains("let publish_before = if !outgoing.is_empty()"),
+            "the previous state rides the update function: {returning}"
+        );
+    } else {
+        assert!(returning.is_none(), "no returning update without the flag");
+    }
 
     // 1b. The catalogue's runtime-publication marks (issue #820 slice c): the
     // planner facts reach the generated document, naming the REAL queue each

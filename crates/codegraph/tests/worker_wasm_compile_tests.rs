@@ -3472,7 +3472,8 @@ fn statement_fns_queries_rs(tables: &StubTables<'_>) -> String {
         extra.push((
             table.clone(),
             "CgUpdate".to_string(),
-            "_session: &'a S, _id: &'a uuid::Uuid, _patch: &'a String".to_string(),
+            "_session: &'a S, _id: &'a uuid::Uuid, _patch: &'a String, _previous: &'a bool"
+                .to_string(),
             "Option<serde_json::Value>",
         ));
     }

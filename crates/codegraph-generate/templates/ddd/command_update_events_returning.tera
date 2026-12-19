@@ -31,20 +31,24 @@
 {% if lifecycle_status_guard %}{{ lifecycle_status_guard }}{% endif %}
         let tx = unit.conn(){% if project.persistence_provider != "cornucopia" %}.await?{% endif %};
         let crate::uow::Session { correlation_id, organization_id, .. } = unit.session().clone();
-{{ producer.pre_read }}{% if project.persistence_provider == "cornucopia" %}        // The unit's own transaction, begun now: the publishes below must
+{% if producer.needs_previous_state %}        // The function also returns the pre-write aggregate (the events bind
+        // the previous state), read in the same call before the write.
+{% endif %}{% if project.persistence_provider == "cornucopia" %}        // The unit's own transaction, begun now: the publishes below must
         // commit (or roll back) with this write.
         let conn = unit.fn_tx_conn().await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
-        let updated = self.repo.update_aggregate(&conn, &unit.session_json(), id, &cmd{% if optimistic_lock %}, expected_version{% endif %}).await
-{% else %}        let updated = self.repo.update_aggregate(unit.fn_conn(), &unit.session_json(), id, &cmd{% if optimistic_lock %}, expected_version{% endif %}).await
+{% set write_conn = "&conn" %}{% else %}{% set write_conn = "unit.fn_conn()" %}{% endif %}{% if producer.needs_previous_state %}        let updated = self.repo.update_aggregate_with_previous({{ write_conn }}, &unit.session_json(), id, &cmd{% if optimistic_lock %}, expected_version{% endif %}, !outgoing.is_empty()).await
+{% else %}        let updated = self.repo.update_aggregate({{ write_conn }}, &unit.session_json(), id, &cmd{% if optimistic_lock %}, expected_version{% endif %}).await
 {% endif %}{% if optimistic_lock %}            .map_err(|e| match e.downcast_ref::<super::repository::StaleVersion>() {
                 // Issue #1091: the function wrote nothing for a stale If-Match.
                 Some(stale) => {{ domain | pascal_case }}Error::PreconditionFailed(format!("{{ entity_name }} {id} is at lock_version {}, but If-Match named {}", stale.current, expected_version.unwrap_or_default())),
                 None => {{ domain | pascal_case }}Error::from_repo_err(e),
             })?;{% else %}            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;{% endif %}
-        let Some(updated) = updated else {
+{% if producer.needs_previous_state %}        let Some((updated, publish_before)) = updated else {
             return Ok(None);
-        };
+        };{% else %}        let Some(updated) = updated else {
+            return Ok(None);
+        };{% endif %}
 {{ producer.publish_block_bound }}        unit.after_commit(async move {
             tracing::info!(entity_id = %id, event = "updated", "{{ entity_name }}");
         });{% if has_extension_points %}

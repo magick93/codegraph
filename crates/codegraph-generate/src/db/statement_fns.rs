@@ -544,20 +544,22 @@ pub fn entity_functions(
         names.update = Some(qualified_name.clone());
         // A versioned entity's function takes the expected version too
         // (`If-Match`, issue #1091).
+        // The last parameter asks for the pre-write aggregate too (an event
+        // binding the previous state).
         let (params, expected, signature) = if tree.optimistic_lock {
             (
                 ", expected?",
                 ", :expected::bigint",
-                "jsonb, uuid, jsonb, bigint",
+                "jsonb, uuid, jsonb, bigint, boolean",
             )
         } else {
-            ("", "", "jsonb, uuid, jsonb")
+            ("", "", "jsonb, uuid, jsonb, boolean")
         };
         let _ = write!(
             query_sql,
-            "--! {query} (session, id, patch{params}) : (aggregate?)\n\
+            "--! {query} (session, id, patch{params}, previous) : (aggregate?)\n\
              --- One-statement update (issue #1091): the session, the write and the updated aggregate.\n\
-             SELECT {name}(:session::text::jsonb, :id, :patch::text::jsonb{expected}) AS \"aggregate\";\n\n",
+             SELECT {name}(:session::text::jsonb, :id, :patch::text::jsonb{expected}, :previous::boolean) AS \"aggregate\";\n\n",
             query = update_query_name(tree),
             name = qualified_name,
         );

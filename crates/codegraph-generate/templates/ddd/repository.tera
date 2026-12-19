@@ -157,6 +157,20 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         expected_version: Option<i64>,
 {%- endif %}
     ) -> Result<Option<{{ entity_name }}Response>, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// [`Self::update_aggregate`], also returning the pre-write aggregate
+    /// when `previous` is set (read by the same call, before the write).
+    async fn update_aggregate_with_previous(
+        &self,
+        db: {% if project.persistence_provider == "cornucopia" %}&C{% else %}crate::uow::FnConn<'_>{% endif %},
+        session: &str,
+        id: Uuid,
+        cmd: &Update{{ entity_name }}Request,
+{%- if optimistic_lock %}
+        expected_version: Option<i64>,
+{%- endif %}
+        previous: bool,
+    ) -> Result<Option<({{ entity_name }}Response, Option<{{ entity_name }}Response>)>, Box<dyn std::error::Error + Send + Sync>>;
 {% endif %}{% endif %}
 
 {% if has_delete %}

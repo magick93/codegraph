@@ -273,22 +273,44 @@ pub(crate) fn emit_adapter_find_aggregate(
 /// update as one function call returning the updated aggregate, `None` when
 /// no row was updated. The request travels as the JSON patch
 /// `ddd::update_patch` builds from the adapter's own bind expressions.
+/// Then `update_aggregate_with_previous`: the same call, also returning the
+/// pre-write aggregate when `previous` is set (an event binding the previous
+/// state reads it without a separate statement).
 pub(crate) fn emit_adapter_update_aggregate(
     plane: Plane<'_>,
     tree: &EntityTree,
     code: &mut CodeWriter,
 ) {
+    emit_update_aggregate_method(plane, tree, code, false);
+    emit_update_aggregate_method(plane, tree, code, true);
+}
+
+fn emit_update_aggregate_method(
+    plane: Plane<'_>,
+    tree: &EntityTree,
+    code: &mut CodeWriter,
+    with_previous: bool,
+) {
     let entity = &tree.entity_name;
+    let (name, previous_param, returns) = if with_previous {
+        (
+            "update_aggregate_with_previous",
+            "\n        previous: bool,",
+            format!("({entity}Response, Option<{entity}Response>)"),
+        )
+    } else {
+        ("update_aggregate", "", format!("{entity}Response"))
+    };
     wln!(code);
     wln!(
         code,
-        "    async fn update_aggregate(\n\
+        "    async fn {name}(\n\
          \x20       &self,\n\
          \x20       db: {},\n\
          \x20       session: &str,\n\
          \x20       id: Uuid,\n\
-         \x20       cmd: &Update{entity}Request,{expected}\n\
-         \x20   ) -> Result<Option<{entity}Response>, Box<dyn std::error::Error + Send + Sync>> {{",
+         \x20       cmd: &Update{entity}Request,{expected}{previous_param}\n\
+         \x20   ) -> Result<Option<{returns}>, Box<dyn std::error::Error + Send + Sync>> {{",
         plane.conn_type(),
         expected = if tree.optimistic_lock {
             "\n        expected_version: Option<i64>,"
@@ -309,6 +331,11 @@ pub(crate) fn emit_adapter_update_aggregate(
     if tree.optimistic_lock {
         args.push(arg("expected_version", "expected_version", "bigint"));
     }
+    if with_previous {
+        args.push(arg("previous", "previous", "boolean"));
+    } else {
+        args.push(arg("false", "false", "boolean"));
+    }
     plane.emit_call(tree, code, Read::Update, &args);
     if tree.optimistic_lock {
         // Issue #1091: a stale `If-Match` wrote nothing; the function
@@ -323,10 +350,35 @@ pub(crate) fn emit_adapter_update_aggregate(
         );
         wln!(code, "        }}");
     }
+    if with_previous {
+        // The pre-write aggregate rides under `previous`; it hydrates
+        // exactly like the updated one.
+        wln!(
+            code,
+            "        let previous = match value.get(\"previous\").filter(|v| !v.is_null()).cloned() {{"
+        );
+        wln!(code, "            Some(value) => {{");
+        emit_decode(code, tree, "Aggregate");
+        wln!(code, "        let row = aggregate.root;");
+        emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Some(");
+        wln!(code, "        )");
+        wln!(code, "            }}");
+        wln!(code, "            None => None,");
+        wln!(code, "        }};");
+    }
     emit_decode(code, tree, "Aggregate");
     wln!(code, "        let row = aggregate.root;");
-    emit_response_expr_from_aggregate(tree, code, "row", "        ", "        Ok(Some(");
-    wln!(code, "        ))");
+    let open = if with_previous {
+        "        Ok(Some(("
+    } else {
+        "        Ok(Some("
+    };
+    emit_response_expr_from_aggregate(tree, code, "row", "        ", open);
+    if with_previous {
+        wln!(code, "        , previous)))");
+    } else {
+        wln!(code, "        ))");
+    }
     wln!(code, "    }}");
 }
 
