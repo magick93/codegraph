@@ -1951,9 +1951,16 @@ is a public BODY operation of an injected service with one DTO input
   generated_app_with_composites_compiles` (three variants: plain,
   statement functions, statement functions + producer over the fixture's
   `.evt` plus a channel and a subscription).
-- Deferred: non-create steps, cross-domain composites under workers, the
-  live rollback gate over Postgres, a repeat-409 hurl leg for client-keyed
-  steps, and an IFML/CLI surface.
+- Non-create steps (update, transition, delete, read) are blocked upstream:
+  a step's only input is one DTO, and pherolang's body checker gives DTOs no
+  readable members, so a step cannot name the record it loads
+  (`E0360 … unknown feature `worker` on class `WorkerRef``). Proposal 009
+  (`docs/proposals/009-dto-members-in-statement-bodies.md`) asks for typed
+  DTO members; codegraph then lowers input-addressed bodies (the load on the
+  request's unit, a collection-level route) and accepts them as steps.
+- Deferred: cross-domain composites under workers, the live rollback gate
+  over Postgres, a repeat-409 hurl leg for client-keyed steps, and an
+  IFML/CLI surface.
 - Recorded, not fixed: an `.evt` with no subscription emits unused imports
   in `src/events/consumers.rs` (and with no channel, in `emit.rs`) — a
   pre-existing warning in the events plane, as are its `sea_orm` raw-SQL
@@ -11318,7 +11325,9 @@ child operations, 005 multi-machine `when` scoping, 006 register properties
 + session-kind grants). **All six shipped upstream in pherolang 0.3** — each
 file now records the IR field it became and the codegraph consumer issue
 (#660, #668, #662, #661, #663, #668/#670); Part B of 006 stays
-decision-gated.
+decision-gated. 008 (composite service operations) shipped in pherolang#525;
+009 (DTO members in statement bodies, for non-create composite steps) is
+proposed.
 
 ## Branch & PR Workflow
 
