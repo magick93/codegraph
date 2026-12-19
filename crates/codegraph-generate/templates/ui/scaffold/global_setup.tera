@@ -23,12 +23,13 @@ async function createOrgUser(
   email: string,
   password: string,
   orgName: string,
+  extraMetadata: Record<string, unknown> = {},
 ): Promise<{ userId: string; orgId: string }> {
   const { data, error } = await supabaseAdmin.auth.admin.createUser({
     email,
     password,
     email_confirm: true,
-    user_metadata: { org_name: orgName },
+    user_metadata: { org_name: orgName, ...extraMetadata },
   });
   if (error) throw new Error(`Failed to create user ${email}: ${error.message}`);
 
@@ -69,11 +70,13 @@ async function addUserToOrg(
   password: string,
   orgId: string,
   role: string,
+  userMetadata: Record<string, unknown> = {},
 ): Promise<string> {
   const { data, error } = await supabaseAdmin.auth.admin.createUser({
     email,
     password,
     email_confirm: true,
+    user_metadata: userMetadata,
   });
   if (error) throw new Error(`Failed to create user ${email}: ${error.message}`);
 
@@ -102,6 +105,35 @@ async function createApiKey(orgId: string, name: string): Promise<string> {
   const parsed = typeof result === 'string' ? JSON.parse(result) : result;
   return parsed.key;
 }
+
+// @supabase/ssr's MAX_CHUNK_SIZE: a cookie value whose URI-encoded length
+// exceeds it is split into `<name>.0`, `<name>.1`, …
+const SESSION_CHUNK_SIZE = 3180;
+
+// The cookies @supabase/ssr's `createChunks` writes for one session value.
+// The value is `base64-` + base64url, which URI encoding leaves unchanged,
+// so plain character slices match its chunk boundaries.
+function sessionCookieChunks(
+  name: string,
+  value: string,
+): { name: string; value: string }[] {
+  if (encodeURIComponent(value).length <= SESSION_CHUNK_SIZE) {
+    return [{ name, value }];
+  }
+  const chunks: { name: string; value: string }[] = [];
+  for (let i = 0; i * SESSION_CHUNK_SIZE < value.length; i++) {
+    chunks.push({
+      name: `${name}.${i}`,
+      value: value.slice(i * SESSION_CHUNK_SIZE, (i + 1) * SESSION_CHUNK_SIZE),
+    });
+  }
+  return chunks;
+}
+
+// Metadata that pushes the ACME owner's session past the chunk size, so every
+// owner-authenticated test (server-rendered pages included) runs with a split
+// session cookie — the shape real signups reach (issue #1102).
+const LARGE_SESSION_METADATA = { session_padding: 'x'.repeat(2400) };
 
 function base64urlEncode(str: string): string {
   return Buffer.from(str, 'utf-8').toString('base64url');
@@ -140,20 +172,21 @@ async function saveStorageState(
   const maxAge = 400 * 24 * 60 * 60;
   const expires = Math.floor(Date.now() / 1000) + maxAge;
 
-  // Write Playwright storage state JSON directly
+  // Write Playwright storage state JSON directly. A session longer than
+  // @supabase/ssr's chunk size is stored as numbered chunks, exactly as the
+  // browser client would (issue #1102), so the tests exercise the hook's
+  // chunk joining.
   const storageState = {
-    cookies: [
-      {
-        name: cookieName,
-        value: encoded,
-        domain: 'localhost',
-        path: '/',
-        expires,
-        httpOnly: false,
-        secure: false,
-        sameSite: 'Lax' as const,
-      },
-    ],
+    cookies: sessionCookieChunks(cookieName, encoded).map(({ name, value }) => ({
+      name,
+      value,
+      domain: 'localhost',
+      path: '/',
+      expires,
+      httpOnly: false,
+      secure: false,
+      sameSite: 'Lax' as const,
+    })),
     origins: [],
   };
 
@@ -182,7 +215,12 @@ async function globalSetup(config: FullConfig) {
   pgPool = new pg.Pool({ connectionString: DATABASE_URL });
 
   console.log('[setup] Creating ACME Corp org and owner...');
-  const acme = await createOrgUser(ACME_OWNER_EMAIL, TEST_PASSWORD, `Test ACME ${timestamp}`);
+  const acme = await createOrgUser(
+    ACME_OWNER_EMAIL,
+    TEST_PASSWORD,
+    `Test ACME ${timestamp}`,
+    LARGE_SESSION_METADATA,
+  );
 
   console.log('[setup] Creating HighFive Inc org and owner...');
   const highfive = await createOrgUser(HIGHFIVE_OWNER_EMAIL, TEST_PASSWORD, `Test HighFive ${timestamp}`);
@@ -220,7 +258,7 @@ async function globalSetup(config: FullConfig) {
     const managerEmail = `test-acme-manager-w${i}-${timestamp}@example.test`;
     const highfiveEmail = `test-highfive-owner-w${i}-${timestamp}@example.test`;
 
-    await addUserToOrg(ownerEmail, TEST_PASSWORD, acme.orgId, 'owner');
+    await addUserToOrg(ownerEmail, TEST_PASSWORD, acme.orgId, 'owner', LARGE_SESSION_METADATA);
     await addUserToOrg(employeeEmail, TEST_PASSWORD, acme.orgId, 'member');
     await addUserToOrg(managerEmail, TEST_PASSWORD, acme.orgId, 'member');
     await addUserToOrg(highfiveEmail, TEST_PASSWORD, highfive.orgId, 'owner');

@@ -17,6 +17,7 @@ pub mod design;
 pub mod dto;
 pub mod dto_boundaries;
 mod dto_fields;
+pub(crate) use dto_fields::array_ref_carries_dto_field;
 pub mod errors;
 pub mod event;
 pub mod functions;

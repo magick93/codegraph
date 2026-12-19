@@ -11,7 +11,8 @@
 //!    `packages/*` + `generated/ui`),
 //! 4. the `PRIMITIVES.md` install command — the shadcn-svelte CLI against the
 //!    emitted `components.json`, with exactly [`SHADCN_PRIMITIVES`],
-//! 5. `vite build`.
+//! 5. `vite build`, then the built CSS must carry the Tailwind theme and the
+//!    utilities of the generated routes and the linked UI package (#1102).
 //!
 //! The lane gates on the BUILD, not on `svelte-check`: a fresh tree still
 //! carries type-only findings tracked elsewhere (the kit-3 `$env` move, G1 in
@@ -143,4 +144,40 @@ async fn fresh_init_ui_installs_and_builds_without_stubs() {
     run(&project, "pnpm", &["install", "--no-frozen-lockfile"]);
     run(&ui, "pnpm", &["exec", "svelte-kit", "sync"]);
     run(&ui, "pnpm", &["exec", "vite", "build"]);
+    assert_built_css_is_styled(&ui);
+}
+
+/// The production build carries the Tailwind output (issue #1102): the
+/// theme from `app.css`, a utility only a generated route uses (`text-6xl`,
+/// the error page) and one only the linked `@<scope>/ui` package uses
+/// (`lg:grid-cols-3`, its Dashboard). Without the vite plugin, the root
+/// layout's `app.css` import or the package `@source`, one of them is
+/// missing and the shipped app renders as plain HTML.
+fn assert_built_css_is_styled(ui: &Path) {
+    let mut css = String::new();
+    let mut stack = vec![ui.join(".svelte-kit").join("output").join("client")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "css") {
+                css.push_str(&fs::read_to_string(&path).unwrap_or_default());
+            }
+        }
+    }
+    for (needle, why) in [
+        ("--background:", "the app.css theme"),
+        (".text-6xl", "a utility used by a generated route"),
+        (
+            "lg\\:grid-cols-3",
+            "a utility used by the linked UI package",
+        ),
+    ] {
+        assert!(
+            css.contains(needle),
+            "the built CSS lacks {why} (`{needle}`); {} bytes of CSS",
+            css.len()
+        );
+    }
 }

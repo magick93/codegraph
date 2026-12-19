@@ -67,6 +67,8 @@ pub async fn collect_ui_fields(
     };
 
     let mut fields = Vec::new();
+    // The schema's table name, read once on the first array reference.
+    let mut table_name: Option<String> = None;
 
     for prop in &props {
         // Media references are not form fields (issue #633): the upload lives
@@ -273,6 +275,27 @@ pub async fn collect_ui_fields(
         }
 
         let is_entity_ref = prop.effective_kind() == Some(RefClassificationKind::EntityReference);
+        // An inverse list (`refers Worker[] workers opposite person`) is no
+        // field of the request DTOs (issue #1102): the DTO plane's own rule
+        // decides, so no form renders or sends a key the API refuses.
+        if is_entity_ref && prop.is_array {
+            let module_name = match &table_name {
+                Some(t) => t.clone(),
+                None => {
+                    let schema = match current_domain {
+                        Some(domain) => db.get_schema_in_domain(schema_title, domain).await?,
+                        None => db.get_schema(schema_title).await?,
+                    };
+                    let t = schema.map(|s| s.pg_table_name()).unwrap_or_default();
+                    table_name = Some(t.clone());
+                    t
+                }
+            };
+            if !crate::ddd::array_ref_carries_dto_field(db, prop, schema_title, &module_name).await
+            {
+                continue;
+            }
+        }
         let is_codelist = matches!(
             prop.effective_kind(),
             Some(RefClassificationKind::CodelistReference)

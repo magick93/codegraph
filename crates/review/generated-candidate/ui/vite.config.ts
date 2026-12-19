@@ -2,11 +2,15 @@
 import adapter from '@sveltejs/adapter-auto';
 import { paraglideVitePlugin } from '@inlang/paraglide-js';
 import { sveltekit } from '@sveltejs/kit/vite';
+import tailwindcss from '@tailwindcss/vite';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
 	plugins: [
+		// Tailwind v4 compiles src/app.css (imported by the root layout); without
+		// the plugin the generated app ships unstyled (issue #1102).
+		tailwindcss(),
 		sveltekit({
 			adapter: adapter(),
 			preprocess: vitePreprocess(),

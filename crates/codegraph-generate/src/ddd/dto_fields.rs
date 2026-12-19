@@ -368,6 +368,40 @@ pub(super) struct DtoFieldResolution<'a> {
 /// verbatim from `build_dto_context` (issue #751); the caller keeps the
 /// preamble (schema fetch, entity config, media plan) and the post-loop
 /// context assembly.
+/// Whether a many-valued entity reference (`refers T[] x`) is a field of the
+/// entity's create/update/response DTOs: only when it is a junction — the
+/// target resolves and carries no back-reference column to this entity. An
+/// inverse list (`refers Worker[] workers opposite person`, whose target holds
+/// `person_id`) has no DTO field: its rows are managed through the target's
+/// own endpoints. The ONE rule: the DTO plane and the UI field collector
+/// (`ui::common::collect_ui_fields`) both ask it, so a generated form can
+/// never send a key the request refuses (issue #1102).
+pub(crate) async fn array_ref_carries_dto_field(
+    db: &dyn GraphQuerier,
+    prop: &PropertyNode,
+    schema_title: &str,
+    module_name: &str,
+) -> bool {
+    let Some(target) = db
+        .get_array_item_schema(&prop.name, schema_title)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return false;
+    };
+    let has_back_ref = db
+        .get_properties(&target.title)
+        .await
+        .map(|ps| {
+            ps.iter().any(|p| {
+                codegraph_naming::is_back_ref_column(&p.pg_column_name(), module_name, schema_title)
+            })
+        })
+        .unwrap_or(false);
+    !has_back_ref
+}
+
 pub(super) async fn resolve_dto_fields(
     r: &DtoFieldResolution<'_>,
     props: &[PropertyNode],
@@ -484,34 +518,12 @@ pub(super) async fn resolve_dto_fields(
         //    for case.party_ids): no field on the parent DTO — children are
         //    managed through their own endpoints.
         if prop.is_array && prop.effective_kind() == Some(RefClassificationKind::EntityReference) {
-            let target =
-                r.db.get_array_item_schema(&prop.name, r.schema_title)
-                    .await
-                    .ok()
-                    .flatten();
-            let has_back_ref = match &target {
-                Some(t) => {
-                    r.db.get_properties(&t.title)
-                        .await
-                        .map(|ps| {
-                            ps.iter().any(|p| {
-                                codegraph_naming::is_back_ref_column(
-                                    &p.pg_column_name(),
-                                    r.module_name,
-                                    r.schema_title,
-                                )
-                            })
-                        })
-                        .unwrap_or(false)
-                }
-                None => false,
-            };
             // The repository junction writer requires a resolvable target
             // (`if !has_back_ref && let Some(t) = target` in the repository
             // emitter). Emitting the DTO field when the target is dangling
             // would accept ids no query ever writes — the #539 silent-drop
             // shape. Both planes skip together.
-            if !has_back_ref && target.is_some() {
+            if array_ref_carries_dto_field(r.db, prop, r.schema_title, r.module_name).await {
                 let field_def = codegraph_core::types::resolve_field(prop);
                 fields.push(DtoField {
                     name: field_def.rust_field_name.clone(),
