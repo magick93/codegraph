@@ -963,6 +963,106 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(400)).await;
 }
 
+/// The optimistic-locking requests of [`drive`] (issue #1091): the
+/// versioned DocumentType. Its create, GET and PUT answer with an ETag (the
+/// lock_version); a stale If-Match is refused 412 and writes nothing; the
+/// current one is measured. `unknown` is an id no document has. Returns the
+/// document's URL, which the service-op requests reuse.
+async fn drive_versioned(
+    counter: &StatementCounter,
+    base: &str,
+    api_key: &str,
+    unknown: &str,
+    reports: &mut BTreeMap<String, WireReport>,
+    bodies: &mut BTreeMap<String, String>,
+) -> Result<String, String> {
+    let documents = format!("{base}/document");
+    let (status, etag, body) = http_versioned(
+        "POST",
+        &documents,
+        api_key,
+        None,
+        Some(r#"{"title":"v1","note":"n"}"#),
+    )
+    .await;
+    if status != 201 || etag.as_deref() != Some("\"1\"") {
+        return Err(format!(
+            "create document answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    let document = data_id(&body);
+    let doc = format!("{documents}/{document}");
+    let (status, etag, body) = http_versioned(
+        "PUT",
+        &doc,
+        api_key,
+        Some("\"7\""),
+        Some(r#"{"title":"stale"}"#),
+    )
+    .await;
+    if status != 412 || etag.is_some() {
+        return Err(format!(
+            "a stale If-Match answered {status} (ETag {etag:?}): {body}"
+        ));
+    }
+    bodies.insert(
+        "locked update stale".to_string(),
+        with_status(status, &body),
+    );
+    settle().await;
+    let mark = counter.mark();
+    let (status, etag, body) = http_versioned(
+        "PUT",
+        &doc,
+        api_key,
+        Some("\"1\""),
+        Some(r#"{"title":"v2"}"#),
+    )
+    .await;
+    settle().await;
+    if status != 200 || etag.as_deref() != Some("\"2\"") {
+        return Err(format!(
+            "the current If-Match answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    reports.insert("locked-update".to_string(), counter.since(mark));
+    bodies.insert("locked update".to_string(), body);
+    let (status, etag, body) =
+        http_versioned("PUT", &doc, api_key, None, Some(r#"{"note":null}"#)).await;
+    if status != 200 || etag.as_deref() != Some("\"3\"") {
+        return Err(format!(
+            "an update without If-Match answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    bodies.insert("locked update without If-Match".to_string(), body);
+    let (status, etag, body) = http_versioned("GET", &doc, api_key, None, None).await;
+    if status != 200 || etag.as_deref() != Some("\"3\"") {
+        return Err(format!(
+            "get document answered {status} with ETag {etag:?}: {body}"
+        ));
+    }
+    bodies.insert("locked get".to_string(), body);
+    for (name, url, version) in [
+        ("locked update malformed", doc.clone(), "abc"),
+        (
+            "locked update unknown",
+            format!("{documents}/{unknown}"),
+            "\"1\"",
+        ),
+    ] {
+        let (status, _, body) = http_versioned(
+            "PUT",
+            &url,
+            api_key,
+            Some(version),
+            Some(r#"{"title":"x"}"#),
+        )
+        .await;
+        bodies.insert(name.to_string(), with_status(status, &body));
+    }
+    Ok(doc)
+}
+
 /// Drive create, get, list and update through `base` and return each
 /// operation's report.
 async fn drive(
@@ -1225,94 +1325,7 @@ async fn drive(
         return Err(format!("another organization updated the timecard: {body}"));
     }
 
-    // Optimistic locking (issue #1091): the versioned DocumentType. Its
-    // create, GET and PUT answer with an ETag (the lock_version); a stale
-    // If-Match is refused 412 and writes nothing; the current one is
-    // measured.
-    let documents = format!("{base}/document");
-    let (status, etag, body) = http_versioned(
-        "POST",
-        &documents,
-        api_key,
-        None,
-        Some(r#"{"title":"v1","note":"n"}"#),
-    )
-    .await;
-    if status != 201 || etag.as_deref() != Some("\"1\"") {
-        return Err(format!(
-            "create document answered {status} with ETag {etag:?}: {body}"
-        ));
-    }
-    let document = data_id(&body);
-    let doc = format!("{documents}/{document}");
-    let (status, etag, body) = http_versioned(
-        "PUT",
-        &doc,
-        api_key,
-        Some("\"7\""),
-        Some(r#"{"title":"stale"}"#),
-    )
-    .await;
-    if status != 412 || etag.is_some() {
-        return Err(format!(
-            "a stale If-Match answered {status} (ETag {etag:?}): {body}"
-        ));
-    }
-    bodies.insert(
-        "locked update stale".to_string(),
-        with_status(status, &body),
-    );
-    settle().await;
-    let mark = counter.mark();
-    let (status, etag, body) = http_versioned(
-        "PUT",
-        &doc,
-        api_key,
-        Some("\"1\""),
-        Some(r#"{"title":"v2"}"#),
-    )
-    .await;
-    settle().await;
-    if status != 200 || etag.as_deref() != Some("\"2\"") {
-        return Err(format!(
-            "the current If-Match answered {status} with ETag {etag:?}: {body}"
-        ));
-    }
-    reports.insert("locked-update".to_string(), counter.since(mark));
-    bodies.insert("locked update".to_string(), body);
-    let (status, etag, body) =
-        http_versioned("PUT", &doc, api_key, None, Some(r#"{"note":null}"#)).await;
-    if status != 200 || etag.as_deref() != Some("\"3\"") {
-        return Err(format!(
-            "an update without If-Match answered {status} with ETag {etag:?}: {body}"
-        ));
-    }
-    bodies.insert("locked update without If-Match".to_string(), body);
-    let (status, etag, body) = http_versioned("GET", &doc, api_key, None, None).await;
-    if status != 200 || etag.as_deref() != Some("\"3\"") {
-        return Err(format!(
-            "get document answered {status} with ETag {etag:?}: {body}"
-        ));
-    }
-    bodies.insert("locked get".to_string(), body);
-    for (name, url, version) in [
-        ("locked update malformed", doc.clone(), "abc"),
-        (
-            "locked update unknown",
-            format!("{documents}/{project}"),
-            "\"1\"",
-        ),
-    ] {
-        let (status, _, body) = http_versioned(
-            "PUT",
-            &url,
-            api_key,
-            Some(version),
-            Some(r#"{"title":"x"}"#),
-        )
-        .await;
-        bodies.insert(name.to_string(), with_status(status, &body));
-    }
+    let doc = drive_versioned(counter, base, api_key, &project, &mut reports, &mut bodies).await?;
 
     // Service-op actions (issue #1091): `rename` is a `save` delegation (the
     // record load, then the write and its read-back), `discard` a `delete`
