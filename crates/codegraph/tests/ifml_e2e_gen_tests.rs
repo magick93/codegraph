@@ -560,9 +560,15 @@ async fn integrated_views_land_in_the_route_group() {
         "the view page must be emitted inside the (views) group:\n{home_page}"
     );
     read(&ui, "src/routes/(views)/home/+page.ts");
+    // The root layout is the entity scaffold's stylesheet layout (issue
+    // #1102); the IFML shell and hydration layouts stay scoped to `(views)`,
+    // so nothing IFML wraps the entity app.
+    let root_layout = read(&ui, "src/routes/+layout.svelte");
     assert!(
-        !ui.join("src/routes/+layout.svelte").exists(),
-        "integrated mode must not emit a root layout over the entity app"
+        root_layout.contains("import '../app.css';")
+            && !root_layout.contains("afterNavigate")
+            && !root_layout.contains("hydrated"),
+        "integrated mode must not emit an IFML root layout over the entity app:\n{root_layout}"
     );
     // Standalone route files must not appear next to the group.
     assert!(
