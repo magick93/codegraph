@@ -2,7 +2,7 @@
 source: crates/codegraph/tests/policy_rls_tests.rs
 expression: hashes
 ---
-".codegraph-manifest.json": 334bc218903e6657f372afa566dc71c86a7ddb8602ff7a8a393fc5f07f72d16f
+".codegraph-manifest.json": 1c95005b1b4ee97e0a2d819b45ca94107327605267e987f0281c213acaf2a900
 Cargo.toml: 75fd7b0c0240afd58e76eedacb02d7aa738fc5ea41927f5fb5a6d925d9e11673
 build.rs: 25da040c54e009a2032a4298979b8b6e10bd6b3f56eb8df24d37085cee99b597
 cli/Cargo.toml: 29047eccc8122e50342b31892222059f421d3e89ad1a296d60c8319d6ea94369
@@ -697,11 +697,11 @@ ui/messages/en.json: ccaf10166e64c5c839243f0b0dfdd95a00294798192b649246238b65154
 ui/package.json: adc339e803008dfd7b1509bbec440a868b0544808f714f28b079581cb071491f
 ui/playwright.config.ts: 8576b98def8060183400ce1a487f5ba9d5673698953363e108f0d20584fadfb6
 ui/project.inlang/settings.json: c9feab3c64ac8d62f84743ca6eca9a3c68a5e6ddcda456e1ad08b284b6866a15
-ui/src/app.css: 5a1d242bb439648eddc8b5bb36876275e1acf6cc9cd9a6a89c533341846ccea2
+ui/src/app.css: 0fb016dce3a9f1169fcf28e03f74b8e9a32eb768a44bf4e4a840ad6903da8569
 ui/src/app.d.ts: ca1a8e2c35b7d6835a3c16383e02259157f781f481007124dd9e4c53669a45ee
 ui/src/app.html: 90b65b54546b27d5ed56d12776a6d3e46538169897be042282fc31fe03698625
 ui/src/env.ts: f32f30ef01e64fab194466bdb4c6c340f43d800675cf3bc3892852c9f17ffb6e
-ui/src/hooks.server.ts: 75c028da2228193f2ad3e7126af344384ce37127efcfba153862c28d14ea0ed3
+ui/src/hooks.server.ts: 8fbe654ebdce74a4cc764ab6dc3872810e567fc0804ed3c157a9d6a7b264d1f9
 ui/src/hooks.ts: 63b10115be5284dfe891bad97d5ed961236a76bb6a2593b76ab92dc4dcd044e7
 ui/src/lib/api/client.ts: 6f9ed125722f8aa7ad021736dd6c8655ce0960e600f2e508fa756540bf5c53ce
 ui/src/lib/api/types.ts: e9b225c400cd85202fb4d703c34ba3b08767d15a984da28c828bcb8dfce30b6f
@@ -925,6 +925,7 @@ ui/src/routes/(app)/settings/webhooks/new/+page.svelte: 9747c47b9e841f6e5abe3392
 ui/src/routes/(auth)/login/+page.svelte: 24b94b90b16db2a879995f411171fd8da2e21ca4db58ebcd12df780e5b2dadae
 ui/src/routes/(auth)/signup/+page.svelte: b6253f3a9780814f5e7789c61b9f983d1f6806615d98dd10466066ac4f8abe52
 ui/src/routes/+error.svelte: b4805f9337bd17db4b6236efc8908ee4b09ada90d4797f3d0ee77f34cffefcee
+ui/src/routes/+layout.svelte: 00609185fa5f9c917dc4cad18a535f9f0213559cd7e6e5f8a90fa787798dd7ef
 ui/src/routes/+page.svelte: 657b33fde22e52b312f02bc5e0fcdd79bddc962ca0d863672abc369cb4baa477
 ui/src/routes/auth/callback/+server.ts: 067d4bfa7f68afb509518bafd1217c39353bfe0b3b6048cd02a18e843d5eb900
 ui/src/routes/common/amount/descriptor.ts: f97a3fb5db5fdaa676413576632205abafdb87fda24b9c8fa5092e1c48329008
@@ -951,10 +952,11 @@ ui/src/routes/rsvp/rsvp/descriptor.ts: 408097b43d5e45cbef52896c9ac5eff71e8f385d6
 ui/src/routes/version/+page.svelte: 598f46b21d94986cf07ef6265affdc1686e1ce85cc81122eb8bb53951070deae
 ui/src/routes/version/+server.ts: 8f1562b09fce4ab4c72e7f9a6e1a6ea48b75d8c6c28eda0a02034cbfb6220349
 ui/tests/e2e/auth.test.ts: 67e8b29ce6dffcd9dd8ea4024b064806287e97d239611706a872647faf4a3b99
-ui/tests/e2e/auth/global-setup.ts: 665c31026c417c73ce2d00b4541c9c082181c603b7dc9017d7ba20d4f8935332
+ui/tests/e2e/auth/global-setup.ts: b8b65a5845f6568256af95fecfb0d80693312303ea6bdb42f8e7927b58a3b711
 ui/tests/e2e/auth/global-teardown.ts: d69a514f7eed1d9ebc206fc041dc2b19f397233acd1664e4c55091543b5019b6
 ui/tests/e2e/fixtures/personas.ts: 8e4b297126c9f9e956635a1df6870139be90b9970d7ae3be726f53a46e182ee1
 ui/tests/e2e/helpers.ts: 6d456986b14e8017a5b0cfa3c280ba4db799a1ff848bdfb0934ef2e751a76e8a
+ui/tests/e2e/session/split-session.test.ts: 698390d968b65b5f51c739b0469c2ab48f46fdfea8cec1860b4d2b24d50ead07
 ui/tests/e2e/webhooks/webhooks-crud.test.ts: aeb27a05db014f33bb575aff8978394a9d02c19e40162e9f773bec2b4f5b0b44
 ui/tests/e2e/webhooks/webhooks-delivery.test.ts: 4c2cd2c5bef7febbf2b4c6e7643fadf51058878c69a4cf9098fe36349854c281
 ui/tests/generated/_support/pom.ts: 2459641de575bda37317d4a9b6328fd0107e18a1441e3abc6572d55757d4689e
@@ -1107,4 +1109,4 @@ ui/tests/generated/rsvp/rsvp.owner.crud.test.ts: 9256c1f70b6992931e8f460d5530792
 ui/tests/generated/rsvp/rsvp.page.ts: 3ea0e2315bb5b438e5e75b2700a2eb3c561278e692de6068d2212b3cb80f8fa8
 ui/tests/generated/rsvp/rsvp.validation.test.ts: 23755f6d852aa4d02d98994e8fa172f15675a079f45d2d8ded549ad80fbcf2a4
 ui/tsconfig.json: 647e13a56c66c2ec870f75ee84375dd8d93568f82b274f549c5b6734eefa9a5b
-ui/vite.config.ts: de0752ab5836a8db89286fff1aac0778a5adf19b5aaabe3c2406da230472ac6f
+ui/vite.config.ts: 06a5de30fb6afd81d7ddd7f3a9c623e95acf114a2631079a7536225a7f4ba9e3
