@@ -206,11 +206,11 @@ ceeeb2e0f2a615b6f59bcdf685e01f1d1eb1859129681d259340dda8fc97b43c  ui/messages/en
 6273537af4c2f0d10b8b458b27a570b5af6b956f1c089cbfc4f170f6db54f816  ui/package.json
 8576b98def8060183400ce1a487f5ba9d5673698953363e108f0d20584fadfb6  ui/playwright.config.ts
 c9feab3c64ac8d62f84743ca6eca9a3c68a5e6ddcda456e1ad08b284b6866a15  ui/project.inlang/settings.json
-5a1d242bb439648eddc8b5bb36876275e1acf6cc9cd9a6a89c533341846ccea2  ui/src/app.css
+7bdc77847ad6cdfb5211dec4673c345e0841abf8f635cb12fe05c961fd0feb7e  ui/src/app.css
 dfdcdcea006a059118da4e9c1ca673178d0b76d2fc9ebef78316450d9408c502  ui/src/app.d.ts
 90b65b54546b27d5ed56d12776a6d3e46538169897be042282fc31fe03698625  ui/src/app.html
 8a9e496eb45c9fa5d5d9e58beaef8a7fc19bd9fc09dae71947957cfe4ff3194c  ui/src/env.ts
-0709b592db3f5187d5cee2e3343996c42179bdee6d09c5c21196c208ccfc4927  ui/src/hooks.server.ts
+51274b052f2e98594a230b28b354e7826c7246757e73bb4326e24bafe914f294  ui/src/hooks.server.ts
 e84143fac5a9289c1f3dd25f59f883bee91b53670b63281a71a45fb9366680aa  ui/src/hooks.ts
 60ceea8b027cfd390623ac6c1b47ccfa5b35ca2252a5829722d891c4b73fdb95  ui/src/lib/api/client.ts
 9f88acd77eeeb90c3297f5aada5e3404daf286cad864353f2e05b2f7be531e7b  ui/src/lib/api/types.ts
@@ -308,6 +308,7 @@ d406c6269d0fb85ed737f4e3a513ececaa6d9f0a4e22b1424244d8967a563429  ui/src/routes/
 84f6bd4f55185e092f2700b0673404a6261f0cd1f42c4f57113ae84bf74b791d  ui/src/routes/(auth)/login/+page.svelte
 2e643c300768a94b2c6f88b233b32768039539820403fd2cb522e0c684a7f804  ui/src/routes/(auth)/signup/+page.svelte
 eccc0cce0853dfe2923f1f04d3c123fee93d8cd53eade8e80f83f81729e376d0  ui/src/routes/+error.svelte
+89f36f29b10d20806a36c67edcb9f3fb7290fe2b1a00d9577b44150d316ca7ba  ui/src/routes/+layout.svelte
 483c0067bae42b4d3027fd06ac37a4090c57a71e18add494099d29a124cbe439  ui/src/routes/+page.svelte
 9b607a9e72cdef210b9ea8a7f7170f73eb517ba955839f3193edc49826e8d890  ui/src/routes/auth/callback/+server.ts
 25f6d532bc8f8fd9c7ba1345391f79b6a1a2e4073913802c82c2a7d1865ac162  ui/src/routes/catalog/category/descriptor.ts
@@ -317,10 +318,11 @@ e043b9d43a36580e51cf0faa391ac713ee46147f3a73ed9beead9cd532510c86  ui/src/routes/
 598f46b21d94986cf07ef6265affdc1686e1ce85cc81122eb8bb53951070deae  ui/src/routes/version/+page.svelte
 8f1562b09fce4ab4c72e7f9a6e1a6ea48b75d8c6c28eda0a02034cbfb6220349  ui/src/routes/version/+server.ts
 967ac260b6ccf77ced431fc85ce77b61325bcb9fa54e7806cf8cf65515ae5bae  ui/tests/e2e/auth.test.ts
-665c31026c417c73ce2d00b4541c9c082181c603b7dc9017d7ba20d4f8935332  ui/tests/e2e/auth/global-setup.ts
+b8b65a5845f6568256af95fecfb0d80693312303ea6bdb42f8e7927b58a3b711  ui/tests/e2e/auth/global-setup.ts
 d69a514f7eed1d9ebc206fc041dc2b19f397233acd1664e4c55091543b5019b6  ui/tests/e2e/auth/global-teardown.ts
 8e4b297126c9f9e956635a1df6870139be90b9970d7ae3be726f53a46e182ee1  ui/tests/e2e/fixtures/personas.ts
 e1ca8deb425f0a6d9f34aacafc17d36d174eaa40a75f5451da3d55e2e7b9fe0d  ui/tests/e2e/helpers.ts
+226f129749e80cd205439140e92197fd7ee7381b56111a1080b04b0e4572d1a9  ui/tests/e2e/session/split-session.test.ts
 9ab72f4dfdcd082dd6eb432680004c93a77a81c2dcf3591d3eec3c4b204949fe  ui/tests/e2e/webhooks/webhooks-crud.test.ts
 a6d0eb6318ea063c6c850730bc86cca3cccc554501e2f343acd024cb8b57e7eb  ui/tests/e2e/webhooks/webhooks-delivery.test.ts
 3c7995875645b9b7ca0972917861444dd7270acb6d4a7c1ea265d176cd313ffe  ui/tests/generated/_support/pom.ts
@@ -357,4 +359,4 @@ e39720dd06ff66013b1036d635182b38d3386aca74141e81075df6f27a542778  ui/tests/gener
 0004518cb3a280c289c8c4b809975f0647429afd0b776508d55ee2dd621218ba  ui/tests/generated/catalog/product.ux.test.ts
 9e434d55add237668555eefeff42e1ff7d19bf9c28f3edeaaedb2bd1d0f5820d  ui/tests/generated/catalog/product.validation.test.ts
 647e13a56c66c2ec870f75ee84375dd8d93568f82b274f549c5b6734eefa9a5b  ui/tsconfig.json
-eaba52b4fe4d2c3280852132b5aaac1fe8cd0963f7159a55ed5c04fd560b43a1  ui/vite.config.ts
+5fc8103b9d8f8d52803d8bd02e47a6087e098f79c33069732448effde0d6086b  ui/vite.config.ts
