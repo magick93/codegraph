@@ -335,6 +335,114 @@ pub fn write_child_ops_fixture_with_sources(config_text: &str, ddd_source: &str)
     }
 }
 
+// ── Issue #1107: child operations guarded on the aggregate root ───────
+
+/// The root-guard model: the child-ops aggregate with a machine on the root.
+pub const ROOT_GUARD_MOX: &str = r#"
+package payroll
+
+enum PayRunStatus {
+    Draft = 0
+    Calculated = 1
+}
+
+class PayRunType {
+    String payRunId
+    PayRunStatus payRunStatus
+    int total
+    refers PayRunLineType[] lines opposite payRun
+}
+
+class PayRunLineType {
+    String lineId
+    int quantity
+    String [0..1] notes
+    refers PayRunType[0..1] payRun opposite lines
+}
+"#;
+
+pub const ROOT_GUARD_DDD: &str = r#"
+import "childops.mox";
+
+application Payroll {
+    module payroll {
+        entity PayRunType scaffold repository PayRunRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        machine payRunStatus: PayRunStatus {
+            initial Draft;
+            Draft -> Calculated via Calculate;
+            terminal Calculated;
+        }
+        entity PayRunLineType scaffold repository PayRunLineRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        dto PayRunLineDraft from PayRunLineType {
+            lineId;
+            quantity;
+            notes;
+        }
+        children PayRunType {
+            boolean addLine(PayRunLineDraft line) => lines.add capability RecordPayRunLines when (root.payRunStatus == Draft);
+            boolean saveLine(PayRunLineDraft line) => lines.save when (root.payRunStatus == Draft);
+            boolean relabelLine(PayRunLineDraft line) => lines.save when (root.payRunStatus == PayRunStatus.Draft && quantity > 0);
+            boolean removeLine() => lines.remove when (root.payRunStatus == Calculated);
+        }
+    }
+}
+"#;
+
+/// `Clerk` (the BaseJump `owner`, the first actor) may record lines;
+/// `Viewer` (the `member`, the last actor) may not.
+pub const ROOT_GUARD_ACTOR: &str = r#"
+import "childops.mox"
+
+actors Payroll {
+    actor Clerk
+    actor Viewer
+
+    capability RecordPayRunLines on PayRunType
+    capability ViewPayRun on PayRunType
+
+    grant Clerk {
+        permit RecordPayRunLines
+    }
+    grant Viewer {
+        permit ViewPayRun
+    }
+}
+"#;
+
+/// Write the root-guard fixture (issue #1107).
+pub fn write_root_guard_fixture() -> Fixture {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_path_buf();
+    std::mem::forget(dir);
+    let schemas_dir = root.join("model-schemas");
+    fs::create_dir_all(&schemas_dir).unwrap();
+    let mox = root.join("childops.mox");
+    fs::write(&mox, ROOT_GUARD_MOX).unwrap();
+    let ddd = root.join("childops.ddd");
+    fs::write(&ddd, ROOT_GUARD_DDD).unwrap();
+    let actor = root.join("policy.actor");
+    fs::write(&actor, ROOT_GUARD_ACTOR).unwrap();
+    let config = root.join("domains.toml");
+    fs::write(&config, CHILD_OPS_DOMAINS_TOML).unwrap();
+    Fixture {
+        schemas_dir,
+        mox,
+        ddd,
+        actor,
+        config,
+    }
+}
+
 // ── Issue #666 slice 4b: authored aggregate boundaries ─────────────────
 
 /// [`CHILD_OPS_DDD`] with the AUTHORED boundary clauses (DD4): `root` on

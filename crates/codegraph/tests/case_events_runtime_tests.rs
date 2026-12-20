@@ -50,7 +50,7 @@ const CMMN_REV: &str = "2e39d015c8666b144a1a12fa1897b5e087388257";
 /// Lockstep with the emitted `cedar-policy` pin (issue #877; the compile
 /// pin's `the_emitted_cedar_pin_is_the_tested_one` holds the template).
 const CEDAR_REQ: &str = "~4.15";
-const PHERO_REV: &str = "292acea37c0bb6b01796692040eaf59181c4656e";
+const PHERO_REV: &str = "1c341a7f27803ef45a56bcc32fd02b1c55784716";
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/case_runtime")

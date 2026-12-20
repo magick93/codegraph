@@ -1469,6 +1469,7 @@ async fn collection_add_plans_ok_then_not_found_legs() {
             read_back: true,
             parent_load: None,
             payload: None,
+            root_guard: None,
         },
         record_load: false,
         record_unread: false,

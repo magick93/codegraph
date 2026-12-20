@@ -66,6 +66,9 @@ pub struct BodyRenderContext {
     /// the cornucopia provider, with no lifecycle-hooks crate (whose
     /// `on_query` the expanded load runs). Default `false`.
     pub gather: bool,
+    /// How a child operation's parent-state guard (issue #1107) spells its
+    /// parent row lock on the request's unit of work.
+    pub row_lock: super::types::RowLock,
 }
 
 impl Default for BodyRenderContext {
@@ -83,6 +86,7 @@ impl Default for BodyRenderContext {
             pipelined_reads: false,
             statement_functions: false,
             gather: false,
+            row_lock: super::types::RowLock::default(),
         }
     }
 }
@@ -103,6 +107,7 @@ impl BodyRenderContext {
             gather: crate::db::statement_fns::statement_fns_target(project)
                 && project.is_cornucopia()
                 && project.identity.hooks_api_crate.is_empty(),
+            row_lock: super::types::RowLock::for_project(project),
         }
     }
 
@@ -822,6 +827,7 @@ pub async fn routes_for_entity(
             authored_parent: authored_routing.as_ref(),
             surface_ops: &surface_ops,
             render_facts: &render_facts,
+            row_lock: body.row_lock,
         },
         &mut seen,
         &mut routes,
@@ -1359,7 +1365,10 @@ async fn child_execution(
             );
         }
     }
-    if op.condition.is_some() {
+    // Issue #1107: a guard that reads the aggregate root (`root.<field>`)
+    // has a record to evaluate — the parent — so it is planned by the
+    // child loop's root-guard pass instead of seamed here.
+    if op.condition.is_some() && !super::root_guard::reads_root(op) {
         if action == ChildAction::Add {
             return Ok(seam(format!(
                 "child operation `{}` declares a `when` guard, but `add` runs before the \
@@ -1387,6 +1396,7 @@ async fn child_execution(
         // add (a seamed add renders the 501 arm, never the create).
         parent_load: None,
         payload,
+        root_guard: None,
     })
 }
 
@@ -1649,6 +1659,8 @@ struct ChildOpCtx<'a> {
     /// The handler-template names a pre-rendered execution block splices
     /// (issue #778) — the CHILD's own, since the ctx entity IS the child.
     render_facts: &'a ExecutionRenderFacts,
+    /// The parent-state guard's row-lock spelling (issue #1107).
+    row_lock: super::types::RowLock,
 }
 
 /// Collect the aggregate child operations (issue #661) that resolve to THIS
@@ -1679,6 +1691,7 @@ async fn child_op_routes(
         authored_parent,
         surface_ops,
         render_facts,
+        row_lock,
     } = ctx;
     // ── Aggregate child operations (issue #661) ─────────────────────────
     //
@@ -1810,6 +1823,7 @@ async fn child_op_routes(
                         child_class,
                         read_back,
                         payload,
+                        root_guard,
                         ..
                     } if action == ChildAction::Add => ExecutionKind::ChildOp {
                         action,
@@ -1820,6 +1834,7 @@ async fn child_op_routes(
                             child_parent_load(db, config, domain, parent_title, &op.name).await?,
                         ),
                         payload,
+                        root_guard,
                     },
                     ExecutionKind::ChildOp {
                         action,
@@ -1827,6 +1842,7 @@ async fn child_op_routes(
                         child_class,
                         read_back,
                         payload,
+                        root_guard,
                         ..
                     } => ExecutionKind::ChildOp {
                         action,
@@ -1835,6 +1851,7 @@ async fn child_op_routes(
                         read_back,
                         parent_load: None,
                         payload,
+                        root_guard,
                     },
                     other => other,
                 };
@@ -1857,6 +1874,32 @@ async fn child_op_routes(
                         op.name, design.class
                     ));
                 }
+                // Issue #1107 (pherolang#528): a guard that reads the
+                // aggregate root locks and loads the parent and evaluates
+                // the whole condition over it; the authorize fn below then
+                // gates the capability only.
+                let reads_root = super::root_guard::reads_root(op);
+                let mut execution = execution;
+                if reads_root && let ExecutionKind::ChildOp { root_guard, .. } = &mut execution {
+                    let load =
+                        child_parent_load(db, config, domain, parent_title, &op.name).await?;
+                    *root_guard = super::root_guard::plan_root_guard(
+                        op,
+                        super::root_guard::RootGuardInput {
+                            db,
+                            parent_title,
+                            child_title: entity_title,
+                            child_fields: fields,
+                            child_states: machine_states,
+                            action,
+                            record_load,
+                            row_lock,
+                            load,
+                        },
+                    )
+                    .await?
+                    .map(Box::new);
+                }
                 // The policy surface (capability membership + the op-level
                 // `when`, which types against the CHILD class as `self`).
                 // `add` carries no loaded record, so a guard there was seamed
@@ -1868,7 +1911,7 @@ async fn child_op_routes(
                         &op.name,
                         parent_title,
                         &op.capabilities,
-                        if record_load {
+                        if record_load && !reads_root {
                             op.condition.as_deref()
                         } else {
                             None

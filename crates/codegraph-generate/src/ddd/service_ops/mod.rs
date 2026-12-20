@@ -82,6 +82,7 @@ mod injected_guard;
 pub(crate) mod policy;
 mod projection;
 pub mod render;
+mod root_guard;
 pub(crate) mod routes;
 mod sql_read;
 mod transitions;
@@ -102,9 +103,9 @@ pub use routes::{BodyRenderContext, routes_for_entity};
 pub(crate) use routes::{bind_entity, schema_title_for_class};
 pub use types::{
     ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, EvaluatePlan, ExecutionKind,
-    ExecutionRenderFacts, FreshFixtureGuard, InjectedGuard, ProjectionReadPlan, ServiceOpRoute,
-    ServiceOpState, ServiceOpTransition, SqlReadParam, SqlReadPlan, StateName, TriggerName,
-    WireKey,
+    ExecutionRenderFacts, FreshFixtureGuard, InjectedGuard, ProjectionReadPlan, RootGuard, RowLock,
+    ServiceOpRoute, ServiceOpState, ServiceOpTransition, SqlReadParam, SqlReadPlan, StateName,
+    TriggerName, WireKey,
 };
 pub use validation::{
     OpRef, PROTECTED_CHILD_OP_REASON, PROTECTED_OP_REASON, api_key_authz_warnings, body_refusals,

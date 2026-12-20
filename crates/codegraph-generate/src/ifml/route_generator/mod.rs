@@ -17,6 +17,7 @@ use self::ux::{UxGeneration, resolve_generation_ux};
 use self::workflow::js_quote;
 use super::querier::{IfmlGraphQuerier, IfmlQuerier};
 
+mod child_actions;
 mod context;
 mod forms_plane;
 mod hydration;

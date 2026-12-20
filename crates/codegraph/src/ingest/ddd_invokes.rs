@@ -16,6 +16,9 @@
 //! path (`ingest_ddd_files`) and `codegraph doctor --ddd-files`, before any
 //! tree is written.
 //!
+//! A composite service operation (pherolang#525: an ordered list of steps
+//! run in one unit of work) is refused here too, for the same reason.
+//!
 //! (An entity design's persistence `lifecycle { … }` block, pherolang#371,
 //! used to be refused here too; issue #1049 lowers it.)
 
@@ -43,12 +46,30 @@ pub fn unlowered_invokes_clauses(model: &DddModel) -> Vec<String> {
     refusals
 }
 
-/// The refusals of one operation's `invokes` entries.
+/// The refusals of one operation's `invokes` entries, plus a composite
+/// delegation (pherolang#525, `onboard => [WorkerService.register, …]`):
+/// the service-op plane has no lowering for the ordered steps yet, so the
+/// route would answer a misleading 501 — refused by name instead.
 fn operation_refusals(owner: &str, op: &ServiceOperation) -> Vec<String> {
-    op.decision_refs
+    let mut refusals: Vec<String> = op
+        .decision_refs
         .iter()
         .flat_map(|decision| decision_refusals(owner, decision))
-        .collect()
+        .collect();
+    if !op.steps.is_empty() {
+        let steps: Vec<String> = op
+            .steps
+            .iter()
+            .map(|step| format!("{}.{}", step.service, step.operation))
+            .collect();
+        refusals.push(format!(
+            "{owner}: delegates to the composite steps `[{}]` (pherolang#525), which \
+             codegraph does not lower yet; declare the steps as separate operations \
+             until composite operations are supported",
+            steps.join(", ")
+        ));
+    }
+    refusals
 }
 
 /// The refusals of one `invokes` entry: one per declared clause.
@@ -153,6 +174,23 @@ mod tests {
         assert_eq!(refusals.len(), 1);
         assert!(
             refusals[0].starts_with("child operation `approve`: `invokes LineCheck`"),
+            "{}",
+            refusals[0]
+        );
+    }
+
+    #[test]
+    fn composite_operations_are_refused_by_name() {
+        let mut op = ServiceOperation::new("onboard");
+        op.steps
+            .push(phero_ir::ddd::StepRef::new("WorkerService", "register"));
+        op.steps
+            .push(phero_ir::ddd::StepRef::new("EmploymentService", "start"));
+        let refusals = unlowered_invokes_clauses(&model_with(op));
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert!(
+            refusals[0].contains("`[WorkerService.register, EmploymentService.start]`")
+                && refusals[0].starts_with("service operation `Payroll.onboard`"),
             "{}",
             refusals[0]
         );

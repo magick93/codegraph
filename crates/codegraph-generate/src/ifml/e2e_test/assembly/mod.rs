@@ -1302,6 +1302,7 @@ impl IfmlE2eTestGenerator {
                     gather: false,
                     api_key_authz: self.api_key_authz,
                     pipelined_reads: false,
+                    row_lock: service_ops::RowLock::default(),
                 },
             )
             .await

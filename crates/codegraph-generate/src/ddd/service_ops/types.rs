@@ -155,6 +155,59 @@ pub struct ChildParentLoad {
     pub auditable: bool,
 }
 
+/// How the handler spells the parent row lock of a [`RootGuard`] (issue
+/// #1107): the statement runs on the request's unit of work, and each
+/// persistence plane reaches that connection differently.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowLock {
+    /// SeaORM, eager unit: `unit.conn()` is the open `DatabaseTransaction`.
+    #[default]
+    SeaOrm,
+    /// SeaORM with `db_statement_functions` (a lazily begun unit):
+    /// `unit.conn()` is async and begins the transaction.
+    SeaOrmLazy,
+    /// cornucopia: `unit.conn()` is the unit's `DbTx`, queried through the
+    /// typed client (the #964 Hyperdrive rule: parameter types spelled out).
+    Cornucopia,
+}
+
+impl RowLock {
+    /// The spelling for one project configuration.
+    #[must_use]
+    pub fn for_project(project: &crate::ProjectConfig) -> Self {
+        if project.is_cornucopia() {
+            Self::Cornucopia
+        } else if crate::db::statement_fns::lazy_seaorm_unit(project) {
+            Self::SeaOrmLazy
+        } else {
+            Self::SeaOrm
+        }
+    }
+}
+
+/// The parent-state guard of an aggregate child operation (issue #1107,
+/// pherolang#528): `when (root.<field> …)` evaluated over the parent row,
+/// which the handler locks (`FOR SHARE`) for the rest of the request's
+/// transaction before it loads and checks it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RootGuard {
+    /// The authored condition source.
+    pub condition: String,
+    /// The guard lowered to a Rust boolean over `root_record` (the loaded
+    /// parent) and, for `save`/`remove`, `response` (the loaded child).
+    pub lowered: String,
+    /// The parent's query slot and arity (the #692 load facts).
+    pub load: ChildParentLoad,
+    /// The parent table, schema-qualified and quoted (`"payroll"."pay_run"`).
+    pub lock_table: String,
+    /// How the lock statement reaches the unit's connection.
+    pub row_lock: RowLock,
+    /// The fresh-fixture verdict the hurl contract pins the action leg by
+    /// (the #663 three-verdict model).
+    pub fresh_fixture: FreshFixtureGuard,
+}
+
 /// The pre-rendered construction of an entity request DTO from a modeled
 /// input boundary (issue #767).
 ///
@@ -259,6 +312,14 @@ pub enum ExecutionKind {
         /// child's own generated request DTO — byte-identical.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<BoundaryPayloadPlan>,
+        /// Issue #1107 (pherolang#528): the operation's `when` reads the
+        /// aggregate ROOT (`root.<field>`). The handler locks the parent
+        /// row, loads it inside the request's unit of work and evaluates
+        /// the guard before the write; a guard that does not hold is 403.
+        /// `None` for every operation whose guard reads no root field —
+        /// byte-identical.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root_guard: Option<Box<RootGuard>>,
     },
     /// A projection READ (issue #768): a public abstract op whose return
     /// slot is a projection boundary of the bound entity. The handler loads
@@ -426,6 +487,16 @@ impl ExecutionKind {
     pub fn child_payload(&self) -> Option<&BoundaryPayloadPlan> {
         match self {
             Self::ChildOp { payload, .. } => payload.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The parent-state guard of an aggregate child operation (issue
+    /// #1107), when its `when` reads the root.
+    #[must_use]
+    pub fn child_root_guard(&self) -> Option<&RootGuard> {
+        match self {
+            Self::ChildOp { root_guard, .. } => root_guard.as_deref(),
             _ => None,
         }
     }

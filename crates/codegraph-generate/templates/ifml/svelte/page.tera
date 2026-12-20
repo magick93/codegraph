@@ -226,6 +226,9 @@
 				return;
 			}
 {%- endif %}
+{%- if comp.submit.refresh_js %}
+			{{ comp.submit.refresh_js }}
+{%- endif %}
 {%- if comp.submit.navigate_url %}
 			goto({{ comp.submit.navigate_url }});
 {%- endif %}

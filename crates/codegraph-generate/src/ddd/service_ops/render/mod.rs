@@ -215,6 +215,7 @@ mod tests {
                     read_back: false,
                     parent_load: None,
                     payload: None,
+                    root_guard: None,
                 },
             ),
             (
