@@ -27,6 +27,13 @@ command = "worker-build --release --no-default-features --features cloudflare-wo
 [[hyperdrive]]
 binding = "PLATFORM_DB"
 id = "<REPLACE_WITH_HYPERDRIVE_ID>"
+# Cache-disabled binding for the auth checks (issue #1106): the API-key
+# check, the membership lookup and the usage log must reach Postgres on every
+# request. Create it with
+#   npx wrangler hyperdrive create {{ gateway_name }}-nocache --connection-string=... --caching-disabled
+[[hyperdrive]]
+binding = "PLATFORM_DB_NOCACHE"
+id = "<REPLACE_WITH_CACHE_DISABLED_HYPERDRIVE_ID>"
 {% endif %}
 {% for domain in domains %}
 {%- if domain.in_gateway %}

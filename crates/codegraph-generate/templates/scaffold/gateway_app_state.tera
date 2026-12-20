@@ -17,6 +17,10 @@ pub struct AppState {
     /// Cornucopia client source: deadpool pool in native dev builds, a
     /// per-request Hyperdrive client in the Cloudflare Worker slice.
     pub client_source: Arc<dyn ClientSource>,
+    /// Client source for the auth checks (issue #1106): on Workers the
+    /// cache-disabled `PLATFORM_DB_NOCACHE` binding; natively (and until
+    /// `with_fresh_client_source` is called) it is `client_source`.
+    pub fresh_client_source: Arc<dyn ClientSource>,
     /// Database connection parameters (Hyperdrive binding or DATABASE_URL).
     pub db_params: DbConnectionParams,
     pub jwt_secret: String,
@@ -35,11 +39,19 @@ impl AppState {
         supabase_url: Option<String>,
     ) -> Self {
         Self {
+            fresh_client_source: client_source.clone(),
             client_source,
             db_params,
             jwt_secret,
             supabase_url,
         }
+    }
+
+    /// Route the auth checks through their own client source — on Workers,
+    /// the cache-disabled Hyperdrive binding.
+    pub fn with_fresh_client_source(mut self, fresh: Arc<dyn ClientSource>) -> Self {
+        self.fresh_client_source = fresh;
+        self
     }
 }
 

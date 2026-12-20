@@ -430,3 +430,56 @@ async fn workers_gateway_serves_the_auth_routes() {
     // The monolith route module is never emitted under workers.
     assert!(!output.join("src/api/auth_routes.rs").exists());
 }
+
+/// Issue #1106: under the workers topology every auth check reads through a
+/// cache-disabled Hyperdrive config, the usage log is written in
+/// `ctx.wait_until` after the response, and the fast key check ships.
+#[tokio::test]
+async fn workers_auth_reads_the_cache_disabled_source() {
+    let (_root, output) = generate_workers().await;
+    let gateway = read(&output, "workers/gateway/src/worker.rs");
+    for needle in [
+        r#".hyperdrive("PLATFORM_DB_NOCACHE")"#,
+        ".with_fresh_client_source(fresh)",
+        ".remove::<crate::middleware::PendingUsageLog>()",
+        "ctx.wait_until(log.write());",
+    ] {
+        assert!(
+            gateway.contains(needle),
+            "the gateway lacks {needle}:\n{gateway}"
+        );
+    }
+    let wrangler = read(&output, "workers/gateway/wrangler.toml");
+    assert!(
+        wrangler.contains("binding = \"PLATFORM_DB_NOCACHE\""),
+        "{wrangler}"
+    );
+    let middleware = read(&output, "workers/gateway/src/middleware.rs");
+    assert!(
+        !middleware.contains(".client_source\n") && middleware.contains(".fresh_client_source"),
+        "{middleware}"
+    );
+    let workers = std::fs::read_dir(output.join("workers"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.join("src/middleware.rs").exists() && !p.ends_with("gateway"))
+        .collect::<Vec<_>>();
+    assert!(!workers.is_empty(), "no domain worker generated");
+    for worker in workers {
+        let entry = std::fs::read_to_string(worker.join("src/worker.rs")).unwrap();
+        assert!(
+            entry.contains("ctx.wait_until(log.write());"),
+            "{}: the fetch handler writes the usage log after the response",
+            worker.display()
+        );
+        let wrangler = std::fs::read_to_string(worker.join("wrangler.toml")).unwrap();
+        assert!(
+            wrangler.contains("_NOCACHE\""),
+            "{}: every worker binds the cache-disabled config:\n{wrangler}",
+            worker.display()
+        );
+    }
+    let digest = read(&output, "migrations/0017_api_key_digest.sql");
+    assert!(digest.contains("WHERE key_digest = v_digest AND is_active = TRUE"));
+}

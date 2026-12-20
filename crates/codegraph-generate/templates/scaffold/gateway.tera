@@ -313,12 +313,31 @@ mod worker_impl {
             .or_else(|_| env.var("PUBLIC_SUPABASE_URL"))
             .map(|v| v.to_string())
             .ok();
-        Ok(PlatformAppState::new(
-            std::sync::Arc::new(HyperdriveClientSource::new(params.clone())),
-            params,
-            jwt_secret,
-            supabase_url,
-        ))
+        let client_source: std::sync::Arc<dyn crate::db_client::ClientSource> =
+            std::sync::Arc::new(HyperdriveClientSource::new(params.clone()));
+        // The auth checks read through the cache-disabled binding (issue
+        // #1106): a cached API-key or membership lookup stays valid for up to
+        // a minute after a revoke or a role change.
+        let fresh: std::sync::Arc<dyn crate::db_client::ClientSource> = match env
+            .hyperdrive("PLATFORM_DB_NOCACHE")
+            .map(|h| h.connection_string())
+            .ok()
+            .and_then(|s| DbConnectionParams::from_connection_string(&s).ok())
+        {
+            Some(fresh) => std::sync::Arc::new(HyperdriveClientSource::new(fresh)),
+            None => {
+                if env.hyperdrive("PLATFORM_DB").is_ok() {
+                    worker::console_warn!(
+                        "PLATFORM_DB_NOCACHE hyperdrive binding missing: the auth checks read \
+                         through the cached PLATFORM_DB binding, which can keep a revoked API \
+                         key valid; bind a Hyperdrive config created with --caching-disabled"
+                    );
+                }
+                client_source.clone()
+            }
+        };
+        Ok(PlatformAppState::new(client_source, params, jwt_secret, supabase_url)
+            .with_fresh_client_source(fresh))
     }
 {% endif %}
 
@@ -326,7 +345,7 @@ mod worker_impl {
     async fn fetch(
         req: HttpRequest,
         env: Env,
-        _ctx: Context,
+        {% if gateway_platform %}ctx{% else %}_ctx{% endif %}: Context,
     ) -> Result<axum::http::Response<axum::body::Body>> {
 {% if gateway_observability %}        super::console_observability::init();
 {% endif %}        let state = GatewayState { env };
@@ -390,7 +409,15 @@ mod worker_impl {
             axum::routing::get(crate::openapi::openapi_json),
         );
 {% endif %}        let mut response = app.call(req).await?;
-        for (name, value) in crate::cors::cors_headers(&cors, origin.as_ref()) {
+{% if gateway_platform %}        // The API-key usage log the auth middleware left on the response
+        // (issue #1106), written after the response.
+        if let Some(log) = response
+            .extensions_mut()
+            .remove::<crate::middleware::PendingUsageLog>()
+        {
+            ctx.wait_until(log.write());
+        }
+{% endif %}        for (name, value) in crate::cors::cors_headers(&cors, origin.as_ref()) {
             response.headers_mut().insert(name, value);
         }
         Ok(response)

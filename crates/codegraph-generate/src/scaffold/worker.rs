@@ -275,6 +275,11 @@ pub struct WorkerDomain {
     /// `db_statement_functions`): a write must not run through the cached
     /// Hyperdrive binding, so the worker carries the cache-disabled one.
     pub fresh_writes: bool,
+    /// Whether the auth middleware reads through the cache-disabled binding
+    /// (issue #1106): the API-key check, the JWT org/role lookup and the
+    /// usage log must not be answered from the Hyperdrive query cache, so
+    /// every cornucopia worker carries it.
+    pub fresh_auth: bool,
     /// Whether this domain's service ops invoke a `.dmn` decision service
     /// (issue #671): gates the `phero-ir`/`phero-backend-dmn` dependencies
     /// the generated `src/domain/<domain>/decisions.rs` evaluates through.
@@ -316,10 +321,11 @@ pub struct WorkerDomain {
 
 impl WorkerDomain {
     /// Whether the worker drains webhooks or events, whose reads must bypass
-    /// the Hyperdrive query cache (issue #1082), or calls a generated write
-    /// function, which must not be answered from it (issue #1091).
+    /// the Hyperdrive query cache (issue #1082), calls a generated write
+    /// function, which must not be answered from it (issue #1091), or
+    /// authenticates through the database (issue #1106).
     pub fn needs_fresh_reads(&self) -> bool {
-        self.has_webhooks || self.has_events || self.fresh_writes
+        self.has_webhooks || self.has_events || self.fresh_writes || self.fresh_auth
     }
 
     /// The cache-disabled Hyperdrive binding those drains read through.
@@ -594,6 +600,9 @@ pub fn build_worker_domains(
                 hooks_api_path: String::new(),
                 has_events,
                 fresh_writes: false,
+                // Issue #1106: the workers topology is cornucopia-only, and
+                // its auth middleware reads the database on every request.
+                fresh_auth: true,
                 has_decisions: false,
                 extra_event_queues,
                 cf_event_producers: Vec::new(),
@@ -678,6 +687,17 @@ fn auth_migrations(
         content: render_template_with_project(
             tera,
             "db/active_org_migration.tera",
+            &grant_ctx,
+            project,
+        )?,
+    });
+    // Issue #1106: the fast API-key verification the worker auth middleware
+    // calls on the cache-disabled binding.
+    files.push(GeneratedFile {
+        path: crate::db::migrations_root(output_dir).join(crate::db::API_KEY_DIGEST_MIGRATION),
+        content: render_template_with_project(
+            tera,
+            "db/api_key_digest_migration.tera",
             &grant_ctx,
             project,
         )?,

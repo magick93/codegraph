@@ -21,7 +21,7 @@ pub struct AppState {
 {% if project.persistence_provider == "cornucopia" %}
     /// Cornucopia client source: deadpool pool in native dev builds, a
     /// per-request Hyperdrive client in the Cloudflare Worker slice.
-    pub client_source: Arc<dyn ClientSource>,{% if has_webhooks or has_events or fresh_writes %}
+    pub client_source: Arc<dyn ClientSource>,{% if has_webhooks or has_events or fresh_writes or fresh_auth %}
     /// Client source for reads that must be fresh (issue #1082): the webhook
     /// and event drains claim work with `pgmq.read(..)`, which a Hyperdrive
     /// query cache serves again for up to a minute. On Workers this is the
@@ -115,7 +115,7 @@ impl AppState {
             ){%- if has_machine_guards %}.with_guards(Arc::new(
                 {{ project.domain_types_crate }}::machines::DefaultMachineGuards,
             )){%- endif %}),
-{% if has_webhooks or has_events or fresh_writes %}            fresh_client_source: client_source.clone(),
+{% if has_webhooks or has_events or fresh_writes or fresh_auth %}            fresh_client_source: client_source.clone(),
 {% endif %}            client_source,
             db_params,
             #[cfg(not(target_arch = "wasm32"))]
@@ -148,7 +148,7 @@ impl AppState {
                 }
             }){% endif %}
     }
-{% if has_webhooks or has_events or fresh_writes %}
+{% if has_webhooks or has_events or fresh_writes or fresh_auth %}
     /// Route the fresh reads (the webhook and event drains) through their own
     /// client source — on Workers, the cache-disabled Hyperdrive binding.
     pub fn with_fresh_client_source(mut self, fresh: Arc<dyn ClientSource>) -> Self {

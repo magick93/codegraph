@@ -12093,11 +12093,64 @@ back a stale `attempt`. (`wrangler dev` has no cache, so it passed locally.)
   through a stand-in that caches reads like Hyperdrive reproduces the
   duplicate rows and hidden events; routed as generated, three events give
   three rows and three POSTs), plus `worker_env_tests`.
-- **Recorded, not fixed.** The auth middleware's key/JWT lookups still read
-  through the cached binding; a queue send
+- **Recorded, not fixed.** A queue send
   that fails after the insert still re-inserts on the next drain; the
   `.deploy` model does not name the second binding; no gate runs against a
   real hosted Hyperdrive.
+
+## Auth checks bypass the Hyperdrive query cache (issue #1106)
+
+The workers auth middleware ran `SELECT public.verify_api_key($1)`,
+`SELECT public.resolve_jwt_context_for_org($1, $2)` and
+`SELECT public.log_api_key_usage(..)` on the cached `HYPERDRIVE` binding:
+a revoked key or a changed membership stayed valid for up to a minute, and
+an identical repeat of the usage log was answered without running (one row
+for many requests).
+
+- **Cache-disabled source**: `WorkerDomain.fresh_auth` (true for every
+  worker — the topology is cornucopia-only) joins `needs_fresh_reads()`, so
+  every worker binds `{binding}_NOCACHE` and carries `fresh_client_source`;
+  `worker_middleware.tera` runs all three calls on it. The gateway's platform
+  surface reads `PLATFORM_DB_NOCACHE` (fallback `PLATFORM_DB` with a
+  `console_warn!`; `gateway_app_state.tera::with_fresh_client_source`).
+- **Usage log off the response path**: the middleware attaches a
+  `PendingUsageLog` to the response (wasm32) and the worker and gateway
+  fetch handlers write it in `ctx.wait_until`; natively it is
+  `tokio::spawn`ed. A failure is logged, never surfaced.
+- **Fast key check** (`migrations/0017_api_key_digest.sql`,
+  `db/api_key_digest_migration.tera`, `crate::db::API_KEY_DIGEST_MIGRATION`,
+  both scaffolds): `api_keys.key_digest` (SHA-256, unique partial index).
+  `verify_api_key` looks the digest up first; a key without one (every key
+  minted before, and each new key until its first use) is checked once with
+  bcrypt and then gets its digest. Keys are 32 random bytes, so an unkeyed
+  digest is safe. `verify_api_key_context` calls it, so every mode benefits.
+- **Other `SELECT fn(..)` writes**: the gateway's `mint_api_key` /
+  `revoke_api_key` run inside a transaction (never cached); the drains and
+  write functions already ride the fresh source (#1082, #1091).
+- **Deploy environments**: a deployed worker without
+  `hyperdrive_nocache_id` (or `hyperdrive_nocache_ids.<domain>`) is refused
+  by name; `hyperdrive_nocache_ids.gateway` sets the gateway's binding.
+- **Consumer migration**: create a cache-disabled Hyperdrive config
+  (`wrangler hyperdrive create <name> --caching-disabled`) for every worker
+  and the gateway, fill the generated `_NOCACHE` ids, and add
+  `hyperdrive_nocache_id` to each `[workers.environments.<env>]`.
+- **Gates**: `cargo test -p codegraph --test auth_hyperdrive_cache_tests`
+  (node-free: every auth statement on the fresh source, the stand-in caches
+  all three, the hand-off, the digest-first lookup) and `-- --ignored` (live:
+  the emitted statements through the caching stand-in reproduce one usage
+  row for five requests and a revoked key that still verifies; uncached,
+  five rows and the key refused), `auth_api_routes_tests ::
+  workers_auth_reads_the_cache_disabled_source` (the generated tree),
+  `codegraph-ops --test authz_contract -- --ignored
+  api_key_digest_verification_in_db` (first use records the digest; the
+  fast path refuses revoked, expired and wrong keys), the
+  `api_key_digest_migration_matches_the_live_fixture` drift pin (re-bless
+  `API_KEY_DIGEST_BLESS=1`), `worker_env_tests`, and the worker/gateway
+  compile gates (native + wasm32). The caching stand-in is shared with the
+  #1082 test (`test_framework/hyperdrive_cache.rs`).
+- **Recorded**: a membership change is pinned by routing only (the live leg
+  measures the API-key calls); the monolith awaits its usage log inline (it
+  has no query cache).
 
 ## Migration versions are unique (issue #1080)
 

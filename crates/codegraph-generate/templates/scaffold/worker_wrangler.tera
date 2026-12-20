@@ -25,8 +25,10 @@ binding = "{{ hyperdrive_binding }}"
 id = "<REPLACE_WITH_HYPERDRIVE_ID>"
 # Local dev: point hyperdrive at your local Postgres.
 # localConnectionString = "postgres://user:pass@localhost:5432/{{ postgres_schema }}"
-{% if has_webhooks or has_events or fresh_writes %}
-# Cache-disabled binding for the webhook and event drains (issue #1082).
+{% if has_webhooks or has_events or fresh_writes or fresh_auth %}
+# Cache-disabled binding for the auth middleware (issue #1106) and the
+# webhook and event drains (issue #1082). The API-key check, the membership
+# lookup and the usage log must reach Postgres on every request.
 # Hyperdrive caches reads it does not recognise as writes, `pgmq.read(..)`
 # included, so a cached drain re-delivers one event for up to a minute and
 # hides the next ones. Create a second config over the same database with

@@ -764,6 +764,17 @@ impl GlobalGenerator for ScaffoldGenerator {
                 project,
             )?,
         });
+        // Issue #1106: the fast API-key verification.
+        files.push(GeneratedFile {
+            path: crate::db::migrations_root(&self.output_dir)
+                .join(crate::db::API_KEY_DIGEST_MIGRATION),
+            content: render_template_with_project(
+                tera,
+                "db/api_key_digest_migration.tera",
+                &ctx,
+                project,
+            )?,
+        });
         // Issue #993: the identity + API-key admin routes, and their SQL
         // (list / revoke / mint with the scope-subset check) as their own
         // migration — 0002 is an applied file.
@@ -1198,6 +1209,39 @@ mod tests {
             sql,
             "the authz_contract active-org fixture drifted from \
              db/active_org_migration.tera (re-bless with ACTIVE_ORG_BLESS=1)"
+        );
+    }
+
+    /// Issue #1106: the fast API-key verification is the file the
+    /// `authz_contract` live lane applies; the committed fixture cannot drift
+    /// from the template.
+    #[test]
+    fn api_key_digest_migration_matches_the_live_fixture() {
+        let sql = render_template_with_project(
+            &tera(),
+            "db/api_key_digest_migration.tera",
+            &test_ctx(),
+            &crate::ProjectConfig::default(),
+        )
+        .unwrap();
+        for needle in [
+            "ADD COLUMN IF NOT EXISTS key_digest TEXT",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_api_keys_key_digest",
+            "WHERE key_digest = v_digest AND is_active = TRUE",
+            "SET key_digest = v_digest",
+        ] {
+            assert!(sql.contains(needle), "missing {needle}:\n{sql}");
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../codegraph-ops/tests/fixtures/api_key_digest.sql");
+        if std::env::var_os("API_KEY_DIGEST_BLESS").is_some() {
+            std::fs::write(&fixture, &sql).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&fixture).unwrap_or_default(),
+            sql,
+            "the authz_contract API-key digest fixture drifted from \
+             db/api_key_digest_migration.tera (re-bless with API_KEY_DIGEST_BLESS=1)"
         );
     }
 
