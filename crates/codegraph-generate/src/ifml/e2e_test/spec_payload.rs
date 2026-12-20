@@ -279,6 +279,10 @@ pub struct ActionTest {
     /// under the seeded parent) instead of a button click. `None` keeps
     /// the item-addressed click rendering byte-identical.
     pub collection_add: Option<ActionCollectionAdd>,
+    /// The page hides the action while its own-record guard refuses (issue
+    /// #1113): the 403 leg asserts the button is gone and then proves the
+    /// server's refusal with a direct POST, instead of clicking.
+    pub client_guarded: bool,
 }
 
 /// The collection-add payload (issue #692): everything the action spec and

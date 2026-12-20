@@ -96,6 +96,46 @@ pub struct DomainConfig {
     /// wrangler configs.
     #[serde(default)]
     pub workers: WorkersConfig,
+    /// Per-service-operation guards the `.ddd` grammar cannot spell yet
+    /// (issue #1113): `[service_ops."Service.op"]`, keyed by the service
+    /// name and the operation name as authored. Absent: no extra guards
+    /// (byte-identical output).
+    #[serde(default)]
+    pub service_ops: HashMap<String, ServiceOpGuardConfig>,
+}
+
+/// `[service_ops."Service.op"]` — guards over the caller (issue #1113).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServiceOpGuardConfig {
+    /// The record's subject, as a path from the bound record: a stored
+    /// field (`userId`) or one scalar reference then a field of the record
+    /// it names (`subject.userId`). The signed-in user acting on a record
+    /// whose subject is themselves is refused (403).
+    pub forbid_self: Option<String>,
+    /// Org roles the self-check does not apply to (`["owner"]`).
+    pub unless_roles: Vec<String>,
+}
+
+impl ServiceOpGuardConfig {
+    /// The `forbid_self` path's segments, or an error naming the problem:
+    /// one or two non-empty identifier segments.
+    pub fn forbid_self_path(&self) -> Option<Result<Vec<String>, String>> {
+        let path = self.forbid_self.as_deref()?;
+        let segments: Vec<String> = path.split('.').map(str::to_string).collect();
+        let valid = |s: &str| {
+            !s.is_empty()
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !s.starts_with(|c: char| c.is_ascii_digit())
+        };
+        if segments.is_empty() || segments.len() > 2 || !segments.iter().all(|s| valid(s)) {
+            return Some(Err(format!(
+                "`forbid_self = \"{path}\"` must be a field (`userId`) or one reference \
+                 then a field (`subject.userId`)"
+            )));
+        }
+        Some(Ok(segments))
+    }
 }
 
 /// `[cases]` — the embedded case runtime's versioning declarations.

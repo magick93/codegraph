@@ -414,6 +414,8 @@ pub(super) async fn contained_child_routes(
                     record_unread: false,
                     authorize_async: false,
                     authorize_unit: false,
+                    self_guard_block: String::new(),
+                    client_guard: None,
                     api_key: super::policy::api_key_gate(surface, &op.capabilities),
                     injected_guard: None,
                     invariant_block: None,

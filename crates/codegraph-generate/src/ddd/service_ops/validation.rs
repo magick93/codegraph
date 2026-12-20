@@ -532,31 +532,37 @@ pub async fn guard_refusals(
     workers_topology: bool,
 ) -> Result<Vec<String>, GraphError> {
     let models = db.get_ddd_models().await?;
-    if models.iter().all(|model| {
-        model.services.iter().all(|service| {
-            service.operations.iter().all(|op| {
-                !op.condition_paths.iter().any(|path| {
-                    matches!(
-                        path.scope,
-                        codegraph_core::types::DddConditionScope::Injected { .. }
-                    )
+    let injected = |op: &codegraph_core::types::DddServiceOperation| {
+        op.condition_paths.iter().any(|path| {
+            matches!(
+                path.scope,
+                codegraph_core::types::DddConditionScope::Injected { .. }
+            )
+        })
+    };
+    // Issue #1113: a `[service_ops."S.op"]` caller guard is checked the
+    // same way, and a key naming no operation is refused.
+    let mut refusals = super::self_guard::unknown_keys(
+        config,
+        &models
+            .iter()
+            .flat_map(|model| {
+                model.services.iter().flat_map(|service| {
+                    service
+                        .operations
+                        .iter()
+                        .map(|op| super::self_guard::config_key(&service.name, &op.name))
                 })
             })
-        })
-    }) {
-        return Ok(Vec::new());
-    }
+            .collect::<Vec<_>>(),
+    );
     let type_suffix = config.defaults.type_suffix.clone();
     let mut titles: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for model in &models {
         for service in &model.services {
             for op in &service.operations {
-                let guarded = op.condition_paths.iter().any(|path| {
-                    matches!(
-                        path.scope,
-                        codegraph_core::types::DddConditionScope::Injected { .. }
-                    )
-                });
+                let guarded = injected(op)
+                    || super::self_guard::guard_config(config, &service.name, &op.name).is_some();
                 if !guarded || op.is_protected {
                     continue;
                 }
@@ -566,7 +572,6 @@ pub async fn guard_refusals(
             }
         }
     }
-    let mut refusals = Vec::new();
     for title in titles {
         let Ok(Some(schema)) = db.get_schema(&title).await else {
             continue;

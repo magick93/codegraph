@@ -233,7 +233,7 @@ pub async fn {{ op.fn_name }}_exec(
 {% endif %}
         return Err(AppError::forbidden(reason).with_correlation_id(correlation_id));
     }
-{% endif %}
+{% endif %}{% if op.self_guard_block | default(value="") | length > 0 %}{{ op.self_guard_block }}{% endif %}
 {% if op.execution.kind == "seam" %}{# the seam arm's else-branch tag line #}
 {% endif %}
 {{ op.execution_block }}

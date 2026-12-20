@@ -651,6 +651,22 @@ pub(crate) fn render_action_spec(
             None => s.push_str("\t\tawait ui.open();\n"),
         }
         for act in &action.acts {
+            // Issue #1113: a client-guarded action is hidden once its guard
+            // refuses — assert that, and prove the server's 403 directly.
+            if action.client_guarded && act.kind == ActionActKind::Forbidden {
+                s.push_str(&format!(
+                    "\t\tawait expect(ui.{}Action{op_pascal}()).toHaveCount(0);\n",
+                    action.component
+                ));
+                s.push_str(&format!(
+                    "\t\tconst refused = await request.post(apiUrl(`{}/${{createdId}}/actions/{}`), {{ data: {{}} }});\n",
+                    action.fixture.base_path, action.op_snake
+                ));
+                s.push_str(
+                    "\t\texpect(refused.status(), 'the guard still refuses on the server').toBe(403);\n",
+                );
+                continue;
+            }
             s.push_str(&format!("\t\tawait ui.action{pascal}{op_pascal}();\n"));
             match act.kind {
                 ActionActKind::Ok => {

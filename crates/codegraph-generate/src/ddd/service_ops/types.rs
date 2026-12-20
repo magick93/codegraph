@@ -669,6 +669,16 @@ pub struct ServiceOpRoute {
     /// rows on the request's own transaction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub authorize_unit: bool,
+    /// The pre-rendered caller guard (issue #1113, `[service_ops."S.op"]
+    /// forbid_self`): runs after the authorize gate, over the loaded
+    /// record. Empty when the op declares none (byte-identical handler).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub self_guard_block: String,
+    /// The op-level `when` guard as TypeScript over the bound record
+    /// ([`super::client_guard::RECORD`] placeholder), when the record alone
+    /// decides it (issue #1113): the UI hides the action it would refuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_guard: Option<String>,
     /// How an API-key session fares at this route's authorization gate
     /// (issue #635), decided from the SAME policy surface the authorize fn
     /// renders from. `Unaffected` under `api_key_mode = "bypass"` (and for

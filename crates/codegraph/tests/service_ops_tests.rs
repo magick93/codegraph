@@ -1390,6 +1390,139 @@ async fn injected_guards_lower_under_workers_topology() {
     }
 }
 
+/// The guard fixture with a `[service_ops]` caller guard appended.
+fn guard_fixture_with_caller_guard(table: &str) -> fixture::Fixture {
+    let fixture = write_guard_fixture();
+    let mut config = fs::read_to_string(&fixture.config).unwrap();
+    config.push_str(table);
+    fs::write(&fixture.config, config).unwrap();
+    fixture
+}
+
+async fn submit_route(
+    fixture: &fixture::Fixture,
+    workers: bool,
+) -> codegraph_generate::ddd::service_ops::ServiceOpRoute {
+    let engine = ingest_guard(fixture).await;
+    let config = codegraph_config::config::parse_domain_config(&fixture.config).unwrap();
+    let body = codegraph_generate::ddd::service_ops::BodyRenderContext {
+        workers_topology: workers,
+        row_lock: if workers {
+            codegraph_generate::ddd::service_ops::RowLock::Cornucopia
+        } else {
+            codegraph_generate::ddd::service_ops::RowLock::SeaOrm
+        },
+        ..Default::default()
+    };
+    codegraph_generate::ddd::service_ops::routes_for_entity(
+        &engine,
+        &config,
+        "guardpay",
+        "PayRunType",
+        &body,
+    )
+    .await
+    .expect("the caller guard lowers")
+    .into_iter()
+    .find(|route| route.op_name == "submit")
+    .expect("the submit route")
+}
+
+#[tokio::test]
+async fn a_caller_guard_compares_the_caller_with_the_records_subject() {
+    // Issue #1113: `forbid_self` names the record's subject — here through
+    // the `timecard` reference — and `unless_roles` the roles it does not
+    // apply to. The handler refuses the caller acting on a record about
+    // themselves (403), after the authorize gate.
+    let fixture = guard_fixture_with_caller_guard(
+        r#"
+[service_ops."PayRunGuardService.submit"]
+forbid_self = "timecard.timecardId"
+unless_roles = ["owner"]
+"#,
+    );
+    for workers in [false, true] {
+        let route = submit_route(&fixture, workers).await;
+        let block = &route.self_guard_block;
+        assert!(
+            block.contains(r#"!matches!(api_key_info.role.as_str(), "owner" | "api_key")"#)
+                && block.contains("if !api_key_info.user_id.is_nil()")
+                && block.contains("let subject: Option<String> = match response.timecard_id {")
+                && block.contains(
+                    r#""SELECT \"timecard_id\"::text FROM \"guardpay\".\"timecard\" WHERE \"id\" = $1 AND \"deleted_at\" IS NULL""#
+                )
+                && block.contains("return Err(AppError::forbidden("),
+            "workers = {workers}: the subject is read through the reference:\n{block}"
+        );
+        let read = if workers {
+            "crate::db_client::TypedClient::query_typed_opt("
+        } else {
+            "sea_orm::ConnectionTrait::query_one_raw("
+        };
+        assert!(block.contains(read), "workers = {workers}: {block}");
+    }
+
+    // An own field compares the loaded record; no reference read.
+    let fixture = guard_fixture_with_caller_guard(
+        r#"
+[service_ops."PayRunGuardService.submit"]
+forbid_self = "payRunId"
+"#,
+    );
+    let route = submit_route(&fixture, false).await;
+    assert!(
+        route
+            .self_guard_block
+            .contains("let subject: Option<String> = Some(response.pay_run_id.to_string());")
+            && !route.self_guard_block.contains("query_one_raw"),
+        "{}",
+        route.self_guard_block
+    );
+}
+
+#[tokio::test]
+async fn a_caller_guard_on_an_unknown_operation_or_field_is_refused() {
+    let fixture = guard_fixture_with_caller_guard(
+        r#"
+[service_ops."PayRunGuardService.sumbit"]
+forbid_self = "payRunId"
+
+[service_ops."PayRunGuardService.submit"]
+forbid_self = "timecard.nobody"
+"#,
+    );
+    let engine = ingest_guard(&fixture).await;
+    let config = codegraph_config::config::parse_domain_config(&fixture.config).unwrap();
+    let issues = codegraph::validate::ValidationPass::run(&engine, &config).await;
+    let errors: Vec<&str> = issues
+        .iter()
+        .filter(|i| {
+            matches!(i.severity, codegraph::validate::Severity::Error)
+                && i.check == "service_op_guard"
+        })
+        .map(|i| i.message.as_str())
+        .collect();
+    assert!(
+        errors
+            .iter()
+            .any(|m| m.contains("PayRunGuardService.sumbit")
+                && m.contains("names no service operation")),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|m| m.contains("has no stored field `nobody`")),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn no_caller_guard_keeps_the_route_unchanged() {
+    let route = submit_route(&write_guard_fixture(), false).await;
+    assert!(route.self_guard_block.is_empty());
+}
+
 #[tokio::test]
 async fn no_ddd_services_keeps_router_and_handler_free_of_actions() {
     // Schemas + mox only: no `.ddd` input ⇒ no service nodes ⇒ no action

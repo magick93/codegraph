@@ -77,6 +77,7 @@
 //! lowering (abstract bodies, service-to-service/search/finder delegation)
 //! answer 501 naming the gap.
 
+pub mod client_guard;
 pub mod contained;
 mod execution;
 mod injected_guard;
@@ -85,6 +86,7 @@ mod projection;
 pub mod render;
 mod root_guard;
 pub(crate) mod routes;
+pub mod self_guard;
 mod sql_read;
 mod transitions;
 mod types;

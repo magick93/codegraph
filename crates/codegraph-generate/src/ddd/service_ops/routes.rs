@@ -759,6 +759,8 @@ pub async fn routes_for_entity(
                     record_unread: false,
                     authorize_async: !injected.is_empty(),
                     authorize_unit: injected.iter().any(|scope| scope.direct_load.is_some()),
+                    self_guard_block: String::new(),
+                    client_guard: None,
                     api_key: super::policy::api_key_gate(surface.as_ref(), &op.capabilities),
                     injected_guard,
                     invariant_block: None,
@@ -775,6 +777,36 @@ pub async fn routes_for_entity(
                     gather: None,
                     decision_calls,
                 };
+                // Issue #1113 ask 3: the guard the page can decide from the
+                // record it holds hides the action button it would refuse.
+                if injected.is_empty() && record_load {
+                    route.client_guard = op.condition.as_deref().and_then(|condition| {
+                        super::client_guard::lower_client_guard(
+                            condition,
+                            &fields,
+                            &machine_states,
+                            body.dto_casing,
+                        )
+                    });
+                }
+                // Issue #1113: the configured caller guard, rendered over
+                // the loaded record.
+                if let Some(block) =
+                    super::self_guard::plan_self_guard(super::self_guard::SelfGuardInput {
+                        db,
+                        config,
+                        service: &service.name,
+                        op: &op.name,
+                        entity_title,
+                        props: &props,
+                        record_load,
+                        row_lock: body.row_lock,
+                        key_bypass: surface.as_ref().is_none_or(|policy| policy.key_bypass),
+                    })
+                    .await?
+                {
+                    route.self_guard_block = block;
+                }
                 // Issue #1091 Phase 3: the record and the op's read models
                 // in one gather function call.
                 route.gather = gather_tree.as_ref().and_then(|tree| {
@@ -1994,6 +2026,8 @@ async fn child_op_routes(
                     record_unread: false,
                     authorize_async: false,
                     authorize_unit: false,
+                    self_guard_block: String::new(),
+                    client_guard: None,
                     api_key: super::policy::api_key_gate(surface, &op.capabilities),
                     injected_guard: None,
                     invariant_block: None,
