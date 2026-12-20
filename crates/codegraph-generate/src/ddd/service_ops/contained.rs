@@ -302,6 +302,12 @@ pub(super) async fn contained_child_routes(
     if contained.is_empty() {
         return Ok(());
     }
+    // Issue #1112: a contained add changes the root, so a versioned root's
+    // `lock_version` moves with it (the command's own decision).
+    let versioned = crate::lifecycle::EntityLifecycle::resolve(db, config, domain, entity_title)
+        .await
+        .map_err(|e| e.to_string())?
+        .optimistic_lock;
     for model in models {
         for design in &model.designs {
             if design.resolved_title.as_deref() != Some(entity_title) {
@@ -358,6 +364,7 @@ pub(super) async fn contained_child_routes(
                     ),
                     parent_load: load,
                     root_guard,
+                    versioned,
                 };
                 // The capability gate: the authorize fn has no record (the
                 // guard owns the `when`).
@@ -406,6 +413,7 @@ pub(super) async fn contained_child_routes(
                     record_load: false,
                     record_unread: false,
                     authorize_async: false,
+                    authorize_unit: false,
                     api_key: super::policy::api_key_gate(surface, &op.capabilities),
                     injected_guard: None,
                     invariant_block: None,

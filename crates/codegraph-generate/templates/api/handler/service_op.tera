@@ -227,7 +227,7 @@ pub async fn {{ op.fn_name }}_exec(
 {% endif %}{% endif %}
 {% if op.authorize_fn | default(value="") | length > 0 %}
 {% if op.authorize_async | default(value=false) %}
-    if let Err(reason) = {{ op.fn_name }}_authorize(&state, &api_key_info, &response).await {
+    if let Err(reason) = {{ op.fn_name }}_authorize(&state, &api_key_info, &response{% if op.authorize_unit | default(value=false) %}, &unit{% endif %}).await {
 {% else %}
     if let Err(reason) = {{ op.fn_name }}_authorize(api_key_info.role.as_str(){% if op.record_load | default(value=true) %}, &response{% endif %}) {
 {% endif %}

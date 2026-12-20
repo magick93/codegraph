@@ -618,32 +618,16 @@ pub async fn routes_for_entity(
                 // domain, query slot, FK) plus the class fields the
                 // comparison lowers over. Unresolvable shapes are named
                 // generation errors — never a silently narrower guard.
-                let injected =
-                    resolve_injected_scopes(db, config, entity_title, op, &props, &design_surface)
-                        .await?;
-                // Issue #663, workers topology: the #590 action handlers
-                // run in per-domain worker crates whose AppState carries
-                // only its own domain's query slots — a cross-domain
-                // injected load renders a field no worker crate has
-                // (E0599 at consumer build, silently). The plane refuses
-                // both scopes until the worker async-AppState story
-                // exists (the #338 "guards stay doc-only under workers"
-                // conservatism).
-                if body.workers_topology && !injected.is_empty() {
-                    return Err(format!(
-                        "service op `{}` carries an injected-scope `when` guard, but the \
-                         deployment topology is `workers`: the action handlers run in \
-                         per-domain worker crates whose AppState carries only its own \
-                         domain's query slots, so the injected load cannot address the \
-                         `{}` aggregate — use the monolith topology for injected guards \
-                         (a recorded #663 deferral, not a silent break)",
-                        op.name,
-                        injected
-                            .first()
-                            .map(|scope| scope.root.as_str())
-                            .unwrap_or("injected")
-                    ));
-                }
+                let injected = resolve_injected_scopes(
+                    db,
+                    config,
+                    entity_title,
+                    op,
+                    &props,
+                    &design_surface,
+                    body.workers_topology,
+                )
+                .await?;
                 let injected_guard = super::injected_guard::injected_guard_facts(op, &injected);
                 let authorize_fn = render_authorize_fn_with_injected(
                     &snake,
@@ -774,6 +758,7 @@ pub async fn routes_for_entity(
                     record_load,
                     record_unread: false,
                     authorize_async: !injected.is_empty(),
+                    authorize_unit: injected.iter().any(|scope| scope.direct_load.is_some()),
                     api_key: super::policy::api_key_gate(surface.as_ref(), &op.capabilities),
                     injected_guard,
                     invariant_block: None,
@@ -859,6 +844,7 @@ async fn resolve_injected_scopes(
     op: &codegraph_core::types::DddServiceOperation,
     props: &[PropertyNode],
     design_surface: &Option<DddDesignSurface>,
+    workers_topology: bool,
 ) -> Result<Vec<InjectedScope>, String> {
     let type_suffix = config.defaults.type_suffix.clone();
     // Distinct injected scopes, in the condition's declaration order.
@@ -977,6 +963,29 @@ async fn resolve_injected_scopes(
         };
         let injected_fields = db.get_properties(&title).await.map_err(|e| e.to_string())?;
         let machine = design_surface.as_ref().and_then(|s| s.machine_for(&title));
+        let scope_fields = fields_for(&injected_fields);
+        // Issue #1113: under workers the worker crate holds no other
+        // domain's query slot, so the related row is read with one
+        // statement on the request's own unit (same transaction, same RLS
+        // session — every domain shares the database).
+        let direct_load = if workers_topology {
+            Some(
+                direct_load(
+                    db,
+                    config,
+                    op,
+                    repository,
+                    &title,
+                    &injected_domain,
+                    &injected_schema,
+                    &injected_fields,
+                    &scope_fields,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         scopes.push(InjectedScope {
             root: repository.clone(),
             local: to_snake_case(repository),
@@ -991,15 +1000,77 @@ async fn resolve_injected_scopes(
             .map_err(|e| e.to_string())?,
             fk_field: fk.0,
             fk_optional: fk.1,
-            fields: fields_for(&injected_fields),
+            fields: scope_fields,
             machine: machine.map(|m| InjectedMachine {
                 states: m.states().into_iter().map(str::to_string).collect(),
                 field: m.field,
                 initial: m.initial,
             }),
+            direct_load,
         });
     }
     Ok(scopes)
+}
+
+/// The Workers load of one injected scope (issue #1113): the columns the
+/// guard's condition reads from that scope, the schema-qualified table, and
+/// its live predicate. A field the condition reads that has no column is a
+/// named error (never a silently narrower guard).
+#[allow(clippy::too_many_arguments)]
+async fn direct_load(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    op: &codegraph_core::types::DddServiceOperation,
+    repository: &str,
+    title: &str,
+    domain: &str,
+    schema: &codegraph_core::types::SchemaNode,
+    props: &[PropertyNode],
+    fields: &std::collections::HashMap<String, super::types::FieldInfo>,
+) -> Result<super::when_lower::DirectLoad, String> {
+    let mut columns: Vec<super::when_lower::DirectColumn> = Vec::new();
+    for path in &op.condition_paths {
+        let codegraph_core::types::DddConditionScope::Injected {
+            repository: root, ..
+        } = &path.scope
+        else {
+            continue;
+        };
+        if root != repository {
+            continue;
+        }
+        let name = path.field.split('.').next().unwrap_or(&path.field);
+        let (Some(field), Some(prop)) = (
+            fields.get(name),
+            props
+                .iter()
+                .find(|p| p.name == name || to_snake_case(&p.name) == name),
+        ) else {
+            return Err(format!(
+                "service op `{}`: the `when` guard reads `{repository}.{name}`, which is \
+                 not a stored field of `{title}`",
+                op.name
+            ));
+        };
+        if columns.iter().any(|c| c.rust_name == field.rust_name) {
+            continue;
+        }
+        if let Some(column) =
+            super::when_lower::DirectColumn::for_field(field, &prop.pg_column_name())
+        {
+            columns.push(column);
+        }
+    }
+    let live = crate::lifecycle::EntityLifecycle::resolve(db, config, domain, title)
+        .await
+        .map_err(|e| e.to_string())?
+        .soft_delete
+        .map(|marker| marker.sql_live(&format!("\"{}\"", marker.column)));
+    Ok(super::when_lower::DirectLoad {
+        table: format!("\"{domain}\".\"{}\"", schema.pg_table_name()),
+        live,
+        columns,
+    })
 }
 
 /// The execution lowering for one aggregate child operation (issue #661).
@@ -1922,6 +1993,7 @@ async fn child_op_routes(
                     record_load,
                     record_unread: false,
                     authorize_async: false,
+                    authorize_unit: false,
                     api_key: super::policy::api_key_gate(surface, &op.capabilities),
                     injected_guard: None,
                     invariant_block: None,

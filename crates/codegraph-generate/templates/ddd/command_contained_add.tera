@@ -19,7 +19,16 @@
     /// [`Self::{{ add.method }}`] inside the request's unit of work (issue #1109).
     pub async fn {{ add.method }}_in(&self, unit: &crate::uow::Tx<'_>, parent_id: Uuid, item: {{ add.request_type }}) -> Result<(), {{ domain | pascal_case }}Error> {
         let tx = unit.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %};
-        self.repo.{{ add.method }}(tx, parent_id, &item).await
+{% if optimistic_lock %}        // Issue #1112: the row changes the root, so bump its lock_version
+        // first — one statement that also takes the row lock — and a stale
+        // If-Match on a later PUT is refused. No live root ⇒ not found.
+        if self.repo.bump_version(tx, parent_id).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?
+            .is_none()
+        {
+            return Err({{ domain | pascal_case }}Error::NotFound);
+        }
+{% endif %}        self.repo.{{ add.method }}(tx, parent_id, &item).await
             .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
         unit.after_commit(async move {
             tracing::info!(entity_id = %parent_id, event = "{{ add.field }}_row_added", "{{ entity_name }}");

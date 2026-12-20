@@ -113,6 +113,7 @@ fn render_execution_arm(op: &ServiceOpRoute) -> String {
             request_type,
             parent_load,
             root_guard,
+            versioned,
         } => child_op::contained_add_block(
             op,
             feature,
@@ -120,6 +121,7 @@ fn render_execution_arm(op: &ServiceOpRoute) -> String {
             request_type,
             parent_load,
             root_guard.as_deref(),
+            *versioned,
         ),
         ExecutionKind::Create { plan } => create::create_block(op, plan),
         ExecutionKind::ProjectionRead { plan } => projection::projection_block(op, plan),

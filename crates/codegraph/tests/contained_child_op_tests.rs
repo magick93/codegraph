@@ -57,10 +57,14 @@ async fn contained_add_inserts_one_row_into_the_roots_child_table() {
         "the contained add must mount on the timecard router:\n{router}"
     );
 
-    // lock → load → guard → insert, all on the request's unit of work.
+    // lock → load → guard → insert, all on the request's unit of work. The
+    // timecard is versioned (the `.ddd` default), and the add bumps its
+    // lock_version, so the guard takes the update lock from the start: a
+    // share lock followed by the bump would deadlock two concurrent adds
+    // (issue #1112).
     let handler = read(&src.join("api/time/timecard_handler.rs"));
     let arm = exec_fn(&handler, "service_op_add_timecard_item");
-    let lock = r#""SELECT 1 FROM \"time\".\"timecard\" WHERE \"id\" = $1 FOR SHARE""#;
+    let lock = r#""SELECT 1 FROM \"time\".\"timecard\" WHERE \"id\" = $1 FOR UPDATE""#;
     let load = "state.time_timecard_queries\n            .find_by_id_in(&unit, parent_id";
     let guard = r#"if !((root_record.timecard_status.to_string() == "Open")) {"#;
     let insert = "state.time_timecard_commands.add_items_item_in(&unit, parent_id, item";
@@ -82,6 +86,12 @@ async fn contained_add_inserts_one_row_into_the_roots_child_table() {
     assert!(
         arm.contains("StatusCode::CREATED") && arm.contains("\"data\": latest"),
         "the add answers 201 with the reloaded aggregate:\n{arm}"
+    );
+    // Issue #1112: the 201 carries the bumped version as its ETag.
+    assert!(
+        arm.contains("let etag = lock_version_etag(latest.lock_version);")
+            && arm.contains("[(axum::http::header::ETAG, etag)],"),
+        "the add answers the root's new lock_version as ETag:\n{arm}"
     );
     // The capability gate: the authorize fn, without the record.
     let authorize = &handler[position(&handler, "fn service_op_add_timecard_item_authorize(")..];
@@ -117,6 +127,16 @@ async fn contained_add_inserts_one_row_into_the_roots_child_table() {
         command.contains("pub async fn add_items_item_in(")
             && command.contains("self.repo.add_items_item(tx, parent_id, &item)"),
         "the command plane drives the repository insert:\n{command}"
+    );
+    // Issue #1112: the insert changes the root, so its lock_version moves
+    // first, in the same transaction — a PUT holding the pre-add ETag is
+    // then refused 412 instead of replacing the list.
+    let add_in = &command[position(&command, "pub async fn add_items_item_in(")..];
+    let add_in = &add_in[..position(add_in, "\n    }\n")];
+    assert!(
+        position(add_in, "self.repo.bump_version(tx, parent_id)")
+            < position(add_in, "self.repo.add_items_item(tx, parent_id, &item)"),
+        "the root's lock_version is bumped before the insert:\n{add_in}"
     );
 
     // A routed contained add reports no route gap.

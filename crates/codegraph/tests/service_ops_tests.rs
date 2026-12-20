@@ -1306,13 +1306,13 @@ async fn injected_guard_with_dotted_path_is_a_named_generation_error() {
 }
 
 #[tokio::test]
-async fn injected_guards_refuse_under_workers_topology() {
-    // Issue #663 review fix: under `deployment_topology = "workers"` the
-    // #590 action handlers run in per-domain worker crates whose AppState
-    // carries only its OWN domain's query slots — a cross-domain injected
-    // load renders a field no worker crate has (E0599 at consumer build,
-    // silently). The plane refuses (named error) instead of breaking the
-    // worker; the monolith keeps lowering (the sibling test).
+async fn injected_guards_lower_under_workers_topology() {
+    // Issue #1113 (retiring the #663 workers refusal): a worker crate holds
+    // only its own domain's query slots, so under the workers topology the
+    // injected guard reads the related row with ONE statement on the
+    // request's own unit — same transaction, same RLS session (every domain
+    // shares the database) — selecting exactly the columns its condition
+    // reads. The monolith keeps the query-plane load.
     let fixture = write_guard_fixture();
     let engine = ingest_guard(&fixture).await;
     let config = codegraph_config::config::parse_domain_config(&fixture.config).unwrap();
@@ -1320,7 +1320,7 @@ async fn injected_guards_refuse_under_workers_topology() {
         workers_topology: true,
         ..Default::default()
     };
-    let err = codegraph_generate::ddd::service_ops::routes_for_entity(
+    let routes = codegraph_generate::ddd::service_ops::routes_for_entity(
         &engine,
         &config,
         "guardpay",
@@ -1328,12 +1328,33 @@ async fn injected_guards_refuse_under_workers_topology() {
         &body,
     )
     .await
-    .expect_err("the workers topology must refuse injected guards");
+    .expect("the workers topology lowers injected guards");
+    let route = routes
+        .iter()
+        .find(|route| route.authorize_async && route.injected_guard.is_some())
+        .unwrap_or_else(|| panic!("the injected guard must lower under workers: {routes:?}"));
     assert!(
-        err.contains("workers") && err.contains("injected-scope `when` guard"),
-        "the refusal must name the topology and the guard: {err}"
+        route.authorize_unit,
+        "the workers gate takes the unit: {route:?}"
     );
-    // The monolith (default context) lowers.
+    let authorize = route.authorize_fn.as_deref().expect("an authorize fn");
+    assert!(
+        authorize.contains("unit: &crate::uow::Tx<'_>,")
+            && authorize.contains("crate::db_client::TypedClient::query_typed_opt(\n        unit.conn(),")
+            && authorize.contains(
+                r#""SELECT \"timecard_status\"::text FROM \"guardpay\".\"timecard\" WHERE \"id\" = $1 AND \"deleted_at\" IS NULL""#
+            )
+            && authorize.contains("&[(&timecard_repository_id, tokio_postgres::types::Type::UUID)]")
+            && authorize.contains(
+                "timecard_status: timecard_repository_row.try_get::<_, String>(0)"
+            ),
+        "the related row is read on the request's unit:\n{authorize}"
+    );
+    assert!(
+        !authorize.contains("_queries"),
+        "no other domain's query slot is named under workers:\n{authorize}"
+    );
+    // The monolith (default context) keeps the query-plane load.
     let routes = codegraph_generate::ddd::service_ops::routes_for_entity(
         &engine,
         &config,
@@ -1343,34 +1364,30 @@ async fn injected_guards_refuse_under_workers_topology() {
     )
     .await
     .expect("the monolith lowers the injected guard");
+    let route = routes
+        .iter()
+        .find(|route| route.authorize_async && route.injected_guard.is_some())
+        .unwrap_or_else(|| panic!("the monolith leg must keep the async guard: {routes:?}"));
     assert!(
-        routes
-            .iter()
-            .any(|route| route.authorize_async && route.injected_guard.is_some()),
-        "the monolith leg must keep the async guard: {routes:?}"
+        !route.authorize_unit,
+        "the monolith gate is unchanged: {route:?}"
     );
-    // The refusal rides the PRE-GENERATION validation pass (issue #663
-    // review round 2): with the topology threaded, `run_with_topology`
-    // hard-fails BEFORE any tree is written; without it the pass is blind
-    // and a workers run would exit 0 with the action surface missing.
-    let issues =
-        codegraph::validate::ValidationPass::run_with_topology(&engine, &config, true).await;
     assert!(
-        issues.iter().any(|i| {
-            matches!(i.severity, codegraph::validate::Severity::Error)
-                && i.check == "service_op_guard"
-                && i.message.contains("workers")
-        }),
-        "the threaded validation pass must surface the workers refusal: {issues:?}"
+        route
+            .authorize_fn
+            .as_deref()
+            .is_some_and(|f| f.contains("_queries\n        .find_by_id(")),
+        "the monolith loads through the query plane: {route:?}"
     );
-    let issues =
-        codegraph::validate::ValidationPass::run_with_topology(&engine, &config, false).await;
-    assert!(
-        !issues
-            .iter()
-            .any(|i| i.check == "service_op_guard" && i.message.contains("workers")),
-        "the monolith pass must not refuse: {issues:?}"
-    );
+    // Neither validation pass refuses.
+    for workers in [true, false] {
+        let issues =
+            codegraph::validate::ValidationPass::run_with_topology(&engine, &config, workers).await;
+        assert!(
+            !issues.iter().any(|i| i.check == "service_op_guard"),
+            "no guard refusal (workers = {workers}): {issues:?}"
+        );
+    }
 }
 
 #[tokio::test]

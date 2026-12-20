@@ -44,7 +44,7 @@ pub(super) fn child_op_block(
             // itself, so it replaces the #692 load-or-404 (same 404).
             if let Some(guard) = root_guard {
                 block.push('\n');
-                block.push_str(&root_guard_block(op, guard, facts));
+                block.push_str(&root_guard_block(op, guard, facts, ParentLock::Share));
             } else if let Some(load) = parent_load {
                 block.push('\n');
                 block.push_str(&parent_load_block(load, facts));
@@ -65,7 +65,7 @@ pub(super) fn child_op_block(
         ChildAction::Save => {
             block.push('\n');
             if let Some(guard) = root_guard {
-                block.push_str(&root_guard_block(op, guard, facts));
+                block.push_str(&root_guard_block(op, guard, facts, ParentLock::Share));
             }
             block.push_str(CHILD_SAVE_INTRO);
             block.push('\n');
@@ -79,7 +79,7 @@ pub(super) fn child_op_block(
         ChildAction::Remove => {
             block.push('\n');
             if let Some(guard) = root_guard {
-                block.push_str(&root_guard_block(op, guard, facts));
+                block.push_str(&root_guard_block(op, guard, facts, ParentLock::Share));
             }
             block.push_str(&remove_block(facts));
         }
@@ -122,6 +122,26 @@ fn parent_load_block(load: &ChildParentLoad, facts: &ExecutionRenderFacts) -> St
     )
 }
 
+/// How the parent-state guard locks the parent row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParentLock {
+    /// `FOR SHARE`: the write touches only the child (issue #1107).
+    Share,
+    /// `FOR UPDATE`: the write also updates the parent (a versioned root's
+    /// `lock_version`, issue #1112). Taking the share lock and then the
+    /// update would deadlock two concurrent writers.
+    Update,
+}
+
+impl ParentLock {
+    fn clause(self) -> &'static str {
+        match self {
+            Self::Share => "FOR SHARE",
+            Self::Update => "FOR UPDATE",
+        }
+    }
+}
+
 /// The parent-state guard (issue #1107, pherolang#528): lock the parent row
 /// on the request's unit of work, load it through the parent's RLS-scoped
 /// query plane, and evaluate the `when` over it. The lock (`FOR SHARE`)
@@ -133,6 +153,7 @@ fn root_guard_block(
     op: &ServiceOpRoute,
     guard: &RootGuard,
     facts: &ExecutionRenderFacts,
+    mode: ParentLock,
 ) -> String {
     let load = &guard.load;
     let not_found = format!(
@@ -140,8 +161,9 @@ fn root_guard_block(
         entity = load.entity
     );
     let sql = super::super::rust_string_literal(&format!(
-        "SELECT 1 FROM {} WHERE \"id\" = $1 FOR SHARE",
-        guard.lock_table
+        "SELECT 1 FROM {} WHERE \"id\" = $1 {}",
+        guard.lock_table,
+        mode.clause()
     ));
     let db_error = "|e| AppError::from_db_error(e).with_correlation_id(correlation_id)";
     let lock = match guard.row_lock {
@@ -526,9 +548,15 @@ pub(super) fn contained_add_block(
     request_type: &str,
     parent_load: &ChildParentLoad,
     root_guard: Option<&RootGuard>,
+    versioned: bool,
 ) -> String {
     let facts = &op.render_facts;
     let domain_error = domain_error(facts);
+    let lock = if versioned {
+        ParentLock::Update
+    } else {
+        ParentLock::Share
+    };
     let mut block = format!(
         concat!(
             "    // Aggregate child operation over a contained collection (issue\n",
@@ -542,7 +570,7 @@ pub(super) fn contained_add_block(
         id = facts.id_param,
     );
     match root_guard {
-        Some(guard) => block.push_str(&root_guard_block(op, guard, facts)),
+        Some(guard) => block.push_str(&root_guard_block(op, guard, facts, lock)),
         None => block.push_str(&parent_load_block(parent_load, facts)),
     }
     block.push_str(&format!(
@@ -587,8 +615,10 @@ pub(super) fn contained_add_block(
             "                .with_correlation_id(correlation_id)\n",
             "        }})?\n",
             "        .ok_or_else(|| AppError::internal(\"{entity} vanished after the add\").with_correlation_id(correlation_id))?;\n",
+            "{etag}",
             "    Ok((\n",
             "        StatusCode::CREATED,\n",
+            "{etag_header}",
             "        axum::Json(serde_json::json!({{\n",
             "            \"data\": latest,\n",
             "            \"meta\": {{ \"correlation_id\": correlation_id.to_string() }}\n",
@@ -603,6 +633,20 @@ pub(super) fn contained_add_block(
         feature = feature,
         entity = facts.entity_name,
         audit = audit_arity(facts),
+        etag = if versioned {
+            concat!(
+                "    // Issue #1112: the add moved the root's lock_version; the new\n",
+                "    // version is the 201's ETag, so a later PUT sends it as If-Match.\n",
+                "    let etag = lock_version_etag(latest.lock_version);\n",
+            )
+        } else {
+            ""
+        },
+        etag_header = if versioned {
+            "        [(axum::http::header::ETAG, etag)],\n"
+        } else {
+            ""
+        },
     ));
     debug_assert!(block.ends_with('\n'));
     block.pop();

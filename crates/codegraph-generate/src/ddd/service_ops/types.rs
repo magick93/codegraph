@@ -340,6 +340,12 @@ pub enum ExecutionKind {
         /// The #1107 parent-state guard (lock + load + `root.` check).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         root_guard: Option<Box<RootGuard>>,
+        /// The root is versioned (issue #1112): the command bumps its
+        /// `lock_version` in the insert's transaction, the guard locks the
+        /// parent `FOR UPDATE` (a `FOR SHARE` then `UPDATE` deadlocks two
+        /// concurrent adds), and the 201 carries the new version as `ETag`.
+        #[serde(default)]
+        versioned: bool,
     },
     /// A projection READ (issue #768): a public abstract op whose return
     /// slot is a projection boundary of the bound entity. The handler loads
@@ -658,6 +664,11 @@ pub struct ServiceOpRoute {
     /// `(role, &response)` shape — byte-identical flag-off output.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub authorize_async: bool,
+    /// The async gate also takes the request's unit of work (issue #1113):
+    /// under the workers topology its injected scopes read their related
+    /// rows on the request's own transaction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authorize_unit: bool,
     /// How an API-key session fares at this route's authorization gate
     /// (issue #635), decided from the SAME policy surface the authorize fn
     /// renders from. `Unaffected` under `api_key_mode = "bypass"` (and for
