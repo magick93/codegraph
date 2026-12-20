@@ -160,7 +160,12 @@ async fn resolve_subject(
     let is_ref = !fk.is_array
         && fk.effective_kind()
             == Some(codegraph_type_contracts::RefClassificationKind::EntityReference);
-    let Some(target) = fk.ref_target.as_deref().filter(|_| is_ref) else {
+    let Some(target) = fk
+        .ref_target
+        .as_deref()
+        .filter(|_| is_ref)
+        .map(super::routes::ref_target_stem)
+    else {
         return Err(format!(
             "`[service_ops.\"{key}\"] forbid_self`: `{reference}` of `{}` is not a \
              single reference to another entity",

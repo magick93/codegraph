@@ -2029,21 +2029,22 @@ own-record field".
     own-machine state is the existing state-aware planner's input; a
     non-transition op's own-record conjunct naming a non-initial state
     pinning 200 is the documented pre-#663 surface).
-- **Workers topology**: an injected guard REFUSES under
-  `deployment_topology = "workers"` (named generation error) — the #590
-  action handlers run in per-domain worker crates whose `AppState`
-  carries only its OWN domain's query slots, so a cross-domain injected
-  load renders a field no worker crate has (E0599 at consumer build,
-  silently). Same-domain loads would compile, but the plane refuses both
-  until the worker async-AppState story exists (the #338 "guards stay
-  doc-only under workers" conservatism). `BodyRenderContext::
-  workers_topology` rides `from_project` so every `routes_for_entity`
-  caller sees it, and the refusal reaches the PRE-GENERATION pass:
-  `ValidationPass::run_with_topology` (the driver threads
-  `build_plan.deployment_topology`; the plan-less `generate` path
-  validates monolith) — without it the refusal was invisible to
-  validation and a workers run exited 0 with the action surface
-  silently missing.
+- **Workers topology (issue #1113, the #663 refusal retired)**: a worker
+  crate's `AppState` holds only its own domain's query slots, so under
+  `deployment_topology = "workers"` each injected scope carries a
+  `DirectLoad` (`when_lower.rs`, built by `routes.rs::direct_load`): one
+  `SELECT "col"::cast, … FROM "{domain}"."{table}" WHERE "id" = $1 [AND
+  <live>]` of exactly the columns the condition reads, run on the
+  request's own unit (`crate::db_client::TypedClient::query_typed_opt(
+  unit.conn(), …)`) — same transaction and RLS session as the write, so a
+  foreign or soft-deleted row reads as absent and denies. The row decodes
+  into a local struct with the lowered field names (codelists and dates
+  as text — their `Display` — ints `i64`, floats `f64`), so the guard's
+  lowering is unchanged. The async authorize fn takes `unit:
+  &crate::uow::Tx<'_>` (`ServiceOpRoute.authorize_unit`); the monolith
+  keeps the query-plane load (byte-identical). Gates: `service_ops_tests
+  :: injected_guards_lower_under_workers_topology` + the
+  `worker_wasm_compile_tests` fixture's `review` op (native + wasm32).
 - **Gates**: `cargo test -p codegraph --test service_ops_tests` (27:
   the guard end-to-end + the refusal classes + the multi-machine pin +
   the workers refusal incl. the threaded-validation pin),
@@ -2061,9 +2062,8 @@ own-record field".
 - **Deferred**: a class-typed service-parameter arm as the id source
   (today's source is the own-record FK only); `db/expr_sql.rs` policy-
   plane cross-table predicates (the #663 issue scopes them OUT — the
-  policy plane keeps `expr_sql`'s own-record subset); injected guards
-  under the workers topology (the refusal above is the recorded
-  deferral); the IFML action e2e planner's injected-guard legs (the hurl
+  policy plane keeps `expr_sql`'s own-record subset); ~~injected guards
+  under the workers topology~~ (landed, issue #1113 — see above); the IFML action e2e planner's injected-guard legs (the hurl
   contract carries them; the guard fixture is not an IFML fixture);
   `DddConditionPath.field_type` rides the graph unread (the documented
   lowering contract for consumers — the lowering re-parses the source);
@@ -2360,6 +2360,72 @@ root's own child table (`time.timecard_items`, never a standalone
 - **Recorded**: `save`/`remove` by row id (child rows carry no id in their
   response DTO yet), and the POM action surface (body-less buttons) leaves
   the contained add unbuilt.
+
+### A contained add moves the root's version (issue #1112)
+
+A contained `add` changes the root, so a versioned root (the `.ddd`
+`optimisticLocking` default) bumps its `lock_version` in the insert's
+transaction, BEFORE the insert (`command_contained_add.tera`: the
+repository's `bump_version`; no live root ⇒ `NotFound`). A `PUT` holding
+the pre-add `ETag` is then refused 412 instead of replacing the list and
+dropping the new row. The `updated_at` stamp moves with the bump (the
+table's update trigger). The #1107 root guard locks the parent `FOR
+UPDATE` for a versioned root (`render/child_op.rs::ParentLock`) — a `FOR
+SHARE` followed by the bump's `UPDATE` deadlocks two concurrent adds — and
+the 201 carries the new version as `ETag`
+(`ExecutionKind::ContainedAdd.versioned`). Unversioned roots and entity
+child ops keep `FOR SHARE` and no bump. Gate: `contained_child_op_tests ::
+contained_add_inserts_one_row_into_the_roots_child_table` (lock order,
+the bump before the insert, the ETag). Recorded: contained `save`/`remove`
+must take the same bump when they land; no live leg yet drives the stale
+`PUT` 412 or two concurrent adds.
+
+### Caller guards and guard-aware actions (issue #1113)
+
+- **`[service_ops."Service.op"]`** in domains.toml
+  (`codegraph_config::ServiceOpGuardConfig`, `deny_unknown_fields`):
+  `forbid_self = "subject.userId"` names the record's SUBJECT — a stored
+  field of the bound record, or one scalar reference then a field of the
+  record it names — and `unless_roles = ["owner"]` the org roles exempt
+  from it. The `.ddd` grammar cannot name the caller yet, so the rule rides
+  config (the `[functions]` precedent); `docs/proposals/
+  008-caller-guards.md` is the upstream ask.
+- **Rendering** (`ddd/service_ops/self_guard.rs`, `ServiceOpRoute.
+  self_guard_block`, slotted after the authorize call in
+  `api/handler/service_op.tera`): the caller's `user_id` equal to the
+  subject's text form answers 403 naming the rule, before any write. A nil
+  user (an agent key), an exempt role, an absent subject, and — under
+  `api_key_mode = "bypass"` — every API-key session pass. A path through a
+  reference reads `"{column}"::text` of the referenced row on the
+  request's unit (SeaORM `query_one_raw`, cornucopia `TypedClient`), live
+  predicate included, on both topologies.
+- **Refusals** (`ValidationPass::check_service_op_guards`, `guard_refusals`):
+  a key naming no service operation, a path that is not one or two
+  identifiers, an unknown field, a many-valued subject, a hop over a
+  non-reference, and an op with no record load are named pre-generation
+  errors.
+- **The UI hides actions its guard would refuse**
+  (`ddd/service_ops/client_guard.rs`): an op-level `when` over the bound
+  record's OWN fields lowers to TypeScript (`ServiceOpRoute.client_guard`,
+  `__record__` placeholder; `===`/`!==`, numeric orderings, null checks,
+  `&& || !`, bare and qualified machine states; codelists compare by wire
+  value, which is their `Display`). The IFML route generator ANDs it into
+  the action button's `{#if}` gate over the details record (`data.{item}`
+  on the client plane, the component's awaited query under the remote
+  plane). Anything the record cannot decide (an injected or root path,
+  arithmetic, calls) leaves the button to the server. The action spec's
+  403 leg for such an op asserts the button is gone and POSTs the route
+  directly, expecting 403 (`ActionTest.client_guarded`).
+- **Gates**: `service_ops_tests` (`a_caller_guard_*`,
+  `no_caller_guard_keeps_the_route_unchanged`), the `self_guard` and
+  `client_guard` KATs, `action_guard_ui_tests` (the gated button + the spec
+  leg), and the `worker_wasm_compile_tests` fixture's `review` op (both
+  guards, cornucopia, native + wasm32).
+- **Recorded, not done**: the hurl contract carries no self-guard legs
+  (contract requests ride an API key, which has no user); a JWT persona
+  leg in a live gate is the follow-up. The caller guard is not mirrored
+  client-side (the page holds no user id), and form-component action
+  buttons are not guard-gated.
 
 ### The collection add loads the parent first (issue #692)
 

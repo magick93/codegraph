@@ -1883,6 +1883,15 @@ fn fixture_pay_run_line_repository() -> codegraph_core::types::DddRepositoryNode
     }
 }
 
+/// Issue #1113: the injected repository the `review` guard reads through —
+/// the compensation record the pay run refers to.
+fn fixture_compensation_repository() -> codegraph_core::types::DddRepositoryNode {
+    let mut repository = fixture_pay_run_line_repository();
+    repository.name = "CompensationRepository".to_string();
+    repository.design_class = "Compensation".to_string();
+    repository
+}
+
 fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
     vec![
         codegraph_core::types::DddServiceNode {
@@ -1890,9 +1899,52 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
             module: "compensation".to_string(),
             name: "PayRunService".to_string(),
             description: None,
-            dependencies: vec!["PayRunRepository".to_string()],
+            dependencies: vec![
+                "PayRunRepository".to_string(),
+                "CompensationRepository".to_string(),
+            ],
             decision_dependencies: Vec::new(),
             operations: vec![
+                // Issue #1113: an injected-scope guard under workers (the
+                // compensation row is read on the request's unit) and a
+                // `[service_ops]` caller guard through the same reference.
+                codegraph_core::types::DddServiceOperation {
+                    name: "review".to_string(),
+                    return_type: None,
+                    return_multiplicity: None,
+                    params: Vec::new(),
+                    delegation_target: Some("PayRunRepository".to_string()),
+                    delegation_operation: Some("save".to_string()),
+                    capabilities: vec!["ApprovePayRun".to_string()],
+                    is_protected: false,
+                    condition: Some(
+                        "CompensationRepository.name != \"closed\" && name != \"x\"".to_string(),
+                    ),
+                    emits: Vec::new(),
+                    invokes: Vec::new(),
+                    decision_refs: Vec::new(),
+                    throws: Vec::new(),
+                    bodies: Default::default(),
+                    body_receiver: None,
+                    transition: None,
+                    child_scope: None,
+                    condition_paths: vec![
+                        codegraph_core::types::DddConditionPath {
+                            scope: codegraph_core::types::DddConditionScope::Injected {
+                                repository: "CompensationRepository".to_string(),
+                                class: "Compensation".to_string(),
+                            },
+                            field: "name".to_string(),
+                            field_type: serde_json::json!({"type": "primitive", "value": "string"}),
+                        },
+                        codegraph_core::types::DddConditionPath {
+                            scope: codegraph_core::types::DddConditionScope::OwnRecord,
+                            field: "name".to_string(),
+                            field_type: serde_json::json!({"type": "primitive", "value": "string"}),
+                        },
+                    ],
+                    ordinal: 0,
+                },
                 // Issue #977: a delegation to the checked-SQL `labelsFor` —
                 // a collection-level QUERY route over the query plane.
                 codegraph_core::types::DddServiceOperation {
@@ -2221,10 +2273,30 @@ fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
                 ordinal: 1,
                 lifecycle: None,
             },
+            // Issue #1113: the injected class's design — the `review`
+            // guard reads its `name` on the request's unit.
+            codegraph_core::types::DddDesignNode {
+                application: "Compilecheck".to_string(),
+                module: "compensation".to_string(),
+                class: "Compensation".to_string(),
+                resolved_title: Some(SCALAR_TARGET_TITLE.to_string()),
+                stereotype: "entity".to_string(),
+                is_abstract: false,
+                flags: codegraph_core::types::DddDesignFlags::default(),
+                machine_json: None,
+                machine_ir_json: None,
+                machine_provenance_json: None,
+                child_operations: Vec::new(),
+                aggregate_boundary: None,
+                invariants: Vec::new(),
+                ordinal: 2,
+                lifecycle: None,
+            },
         ],
         repositories: vec![
             fixture_pay_run_repository(),
             fixture_pay_run_line_repository(),
+            fixture_compensation_repository(),
         ],
         services: fixture_services(),
         searches: Vec::new(),
@@ -2375,6 +2447,11 @@ webhooks = true
 # for an entity with no config entry, so the root entry is load-bearing.
 [domains.compensation.entity_config.PayRunType]
 role = "root"
+
+# Issue #1113: the caller guard through the `compensation` reference.
+[service_ops."PayRunService.review"]
+forbid_self = "compensation.name"
+unless_roles = ["owner"]
 
 # codegraph#671: the decision input provider (hand-owned body).
 [functions."LineCount"]
@@ -2678,6 +2755,26 @@ fn assert_generated_surface(output_dir: &Path) {
     assert!(
         !codegraph_files_containing(&worker_src, ".labels_for_in(&unit, prefix)").is_empty(),
         "a worker handler runs the checked-SQL read through the query plane"
+    );
+    // Issue #1113: the injected guard and the caller guard read the
+    // compensation row on the request's unit (no other query slot).
+    assert!(
+        !codegraph_files_containing(
+            &worker_src,
+            "service_op_review_authorize(&state, &api_key_info, &response, &unit).await"
+        )
+        .is_empty()
+            && !codegraph_files_containing(
+                &worker_src,
+                "let compensation_repository = CompensationRepositoryGuard {"
+            )
+            .is_empty()
+            && !codegraph_files_containing(
+                &worker_src,
+                "the caller cannot act on a record about themselves"
+            )
+            .is_empty(),
+        "the review op's guards render on the worker's unit"
     );
     let handlers =
         codegraph_files_containing(&worker_src, "provider.line_count(&ctx, arg_0).await");

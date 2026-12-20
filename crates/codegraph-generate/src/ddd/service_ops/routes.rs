@@ -964,6 +964,9 @@ async fn resolve_injected_scopes(
                     && p.effective_kind()
                         == Some(codegraph_type_contracts::RefClassificationKind::EntityReference)
                     && p.ref_target.as_deref().is_some_and(|target| {
+                        // A JSON-ingested ref keeps its raw `$ref` path
+                        // (`dom/json/X.json`): compare its file stem.
+                        let target = ref_target_stem(target);
                         target == title
                             || target == class_leaf
                             || format!("{class_leaf}{type_suffix}") == target
@@ -1042,6 +1045,14 @@ async fn resolve_injected_scopes(
         });
     }
     Ok(scopes)
+}
+
+/// The title a `ref_target` names: the target itself, or the file stem of a
+/// raw JSON `$ref` path (`compensation/json/CompensationType.json` →
+/// `CompensationType`).
+pub(crate) fn ref_target_stem(target: &str) -> &str {
+    let leaf = target.rsplit('/').next().unwrap_or(target);
+    leaf.strip_suffix(".json").unwrap_or(leaf)
 }
 
 /// The Workers load of one injected scope (issue #1113): the columns the
