@@ -618,32 +618,16 @@ pub async fn routes_for_entity(
                 // domain, query slot, FK) plus the class fields the
                 // comparison lowers over. Unresolvable shapes are named
                 // generation errors — never a silently narrower guard.
-                let injected =
-                    resolve_injected_scopes(db, config, entity_title, op, &props, &design_surface)
-                        .await?;
-                // Issue #663, workers topology: the #590 action handlers
-                // run in per-domain worker crates whose AppState carries
-                // only its own domain's query slots — a cross-domain
-                // injected load renders a field no worker crate has
-                // (E0599 at consumer build, silently). The plane refuses
-                // both scopes until the worker async-AppState story
-                // exists (the #338 "guards stay doc-only under workers"
-                // conservatism).
-                if body.workers_topology && !injected.is_empty() {
-                    return Err(format!(
-                        "service op `{}` carries an injected-scope `when` guard, but the \
-                         deployment topology is `workers`: the action handlers run in \
-                         per-domain worker crates whose AppState carries only its own \
-                         domain's query slots, so the injected load cannot address the \
-                         `{}` aggregate — use the monolith topology for injected guards \
-                         (a recorded #663 deferral, not a silent break)",
-                        op.name,
-                        injected
-                            .first()
-                            .map(|scope| scope.root.as_str())
-                            .unwrap_or("injected")
-                    ));
-                }
+                let injected = resolve_injected_scopes(
+                    db,
+                    config,
+                    entity_title,
+                    op,
+                    &props,
+                    &design_surface,
+                    body.workers_topology,
+                )
+                .await?;
                 let injected_guard = super::injected_guard::injected_guard_facts(op, &injected);
                 let authorize_fn = render_authorize_fn_with_injected(
                     &snake,
@@ -774,6 +758,9 @@ pub async fn routes_for_entity(
                     record_load,
                     record_unread: false,
                     authorize_async: !injected.is_empty(),
+                    authorize_unit: injected.iter().any(|scope| scope.direct_load.is_some()),
+                    self_guard_block: String::new(),
+                    client_guard: None,
                     api_key: super::policy::api_key_gate(surface.as_ref(), &op.capabilities),
                     injected_guard,
                     invariant_block: None,
@@ -790,6 +777,36 @@ pub async fn routes_for_entity(
                     gather: None,
                     decision_calls,
                 };
+                // Issue #1113 ask 3: the guard the page can decide from the
+                // record it holds hides the action button it would refuse.
+                if injected.is_empty() && record_load {
+                    route.client_guard = op.condition.as_deref().and_then(|condition| {
+                        super::client_guard::lower_client_guard(
+                            condition,
+                            &fields,
+                            &machine_states,
+                            body.dto_casing,
+                        )
+                    });
+                }
+                // Issue #1113: the configured caller guard, rendered over
+                // the loaded record.
+                if let Some(block) =
+                    super::self_guard::plan_self_guard(super::self_guard::SelfGuardInput {
+                        db,
+                        config,
+                        service: &service.name,
+                        op: &op.name,
+                        entity_title,
+                        props: &props,
+                        record_load,
+                        row_lock: body.row_lock,
+                        key_bypass: surface.as_ref().is_none_or(|policy| policy.key_bypass),
+                    })
+                    .await?
+                {
+                    route.self_guard_block = block;
+                }
                 // Issue #1091 Phase 3: the record and the op's read models
                 // in one gather function call.
                 route.gather = gather_tree.as_ref().and_then(|tree| {
@@ -859,6 +876,7 @@ async fn resolve_injected_scopes(
     op: &codegraph_core::types::DddServiceOperation,
     props: &[PropertyNode],
     design_surface: &Option<DddDesignSurface>,
+    workers_topology: bool,
 ) -> Result<Vec<InjectedScope>, String> {
     let type_suffix = config.defaults.type_suffix.clone();
     // Distinct injected scopes, in the condition's declaration order.
@@ -946,6 +964,9 @@ async fn resolve_injected_scopes(
                     && p.effective_kind()
                         == Some(codegraph_type_contracts::RefClassificationKind::EntityReference)
                     && p.ref_target.as_deref().is_some_and(|target| {
+                        // A JSON-ingested ref keeps its raw `$ref` path
+                        // (`dom/json/X.json`): compare its file stem.
+                        let target = super::direct_load::ref_target_stem(target);
                         target == title
                             || target == class_leaf
                             || format!("{class_leaf}{type_suffix}") == target
@@ -977,6 +998,29 @@ async fn resolve_injected_scopes(
         };
         let injected_fields = db.get_properties(&title).await.map_err(|e| e.to_string())?;
         let machine = design_surface.as_ref().and_then(|s| s.machine_for(&title));
+        let scope_fields = fields_for(&injected_fields);
+        // Issue #1113: under workers the worker crate holds no other
+        // domain's query slot, so the related row is read with one
+        // statement on the request's own unit (same transaction, same RLS
+        // session — every domain shares the database).
+        let direct_load = if workers_topology {
+            Some(
+                super::direct_load::direct_load(
+                    db,
+                    config,
+                    op,
+                    repository,
+                    &title,
+                    &injected_domain,
+                    &injected_schema,
+                    &injected_fields,
+                    &scope_fields,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         scopes.push(InjectedScope {
             root: repository.clone(),
             local: to_snake_case(repository),
@@ -991,12 +1035,13 @@ async fn resolve_injected_scopes(
             .map_err(|e| e.to_string())?,
             fk_field: fk.0,
             fk_optional: fk.1,
-            fields: fields_for(&injected_fields),
+            fields: scope_fields,
             machine: machine.map(|m| InjectedMachine {
                 states: m.states().into_iter().map(str::to_string).collect(),
                 field: m.field,
                 initial: m.initial,
             }),
+            direct_load,
         });
     }
     Ok(scopes)
@@ -1922,6 +1967,9 @@ async fn child_op_routes(
                     record_load,
                     record_unread: false,
                     authorize_async: false,
+                    authorize_unit: false,
+                    self_guard_block: String::new(),
+                    client_guard: None,
                     api_key: super::policy::api_key_gate(surface, &op.capabilities),
                     injected_guard: None,
                     invariant_block: None,

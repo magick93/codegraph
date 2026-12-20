@@ -104,6 +104,7 @@ pub(super) async fn plan_root_guard(
             field: m.field,
             initial: m.initial,
         }),
+        direct_load: None,
     };
     let mut states = input.child_states.to_vec();
     if let Some(machine) = &scope.machine {

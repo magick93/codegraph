@@ -1662,6 +1662,7 @@ Content-Type: application/json
 HTTP 201
 [Captures]
 card: jsonpath "$.data.id"
+created_etag: header "ETag"
 
 POST {{base_url}}/api/v1/time/timecard/{{card}}/actions/add_timecard_item
 Authorization: Bearer {{member_jwt}}
@@ -1679,6 +1680,7 @@ HTTP 201
 [Asserts]
 jsonpath "$.data.items" count == 1
 jsonpath "$.data.items[0].description" == "first"
+header "ETag" != "{{created_etag}}"
 
 GET {{base_url}}/api/v1/time/timecard/{{card}}
 Authorization: Bearer {{owner_jwt}}
@@ -1686,6 +1688,22 @@ HTTP 200
 [Asserts]
 jsonpath "$.data.items" count == 1
 jsonpath "$.data.items[0].hours" == 3
+
+# Issue #1112: the add moved the timecard's version, so a PUT holding the
+# pre-add ETag is refused and the added row survives.
+PUT {{base_url}}/api/v1/time/timecard/{{card}}
+Authorization: Bearer {{owner_jwt}}
+If-Match: {{created_etag}}
+Content-Type: application/json
+{"items": [{"description": "replacement", "hours": 1}]}
+HTTP 412
+
+GET {{base_url}}/api/v1/time/timecard/{{card}}
+Authorization: Bearer {{owner_jwt}}
+HTTP 200
+[Asserts]
+jsonpath "$.data.items" count == 1
+jsonpath "$.data.items[0].description" == "first"
 "#;
 
 /// Once the timecard is `Submitted`: the add is refused by the root guard
@@ -1703,7 +1721,7 @@ GET {{base_url}}/api/v1/time/timecard/{{card}}
 Authorization: Bearer {{owner_jwt}}
 HTTP 200
 [Asserts]
-jsonpath "$.data.items" count == 1
+jsonpath "$.data.items" count == 3
 "#;
 
 /// Issue #1109 "done when": adding a row to an `Open` timecard answers 2xx
@@ -1840,6 +1858,42 @@ async fn contained_child_add_serves_over_http() {
             rows, "1",
             "the add must write one row to time.timecard_items"
         );
+        // Issue #1112: two simultaneous adds both land (the guard's
+        // FOR UPDATE takes the bump's lock first, so they serialize
+        // instead of deadlocking).
+        let url = format!(
+            "http://127.0.0.1:{}/api/v1/time/timecard/{card}/actions/add_timecard_item",
+            server.port
+        );
+        let adds: Vec<std::process::Child> = (0..2)
+            .map(|i| {
+                std::process::Command::new("curl")
+                    .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST"])
+                    .args(["-H", &format!("Authorization: Bearer {owner_jwt}")])
+                    .args(["-H", "Content-Type: application/json"])
+                    .args([
+                        "-d",
+                        &format!(r#"{{"description": "concurrent-{i}", "hours": 1}}"#),
+                    ])
+                    .arg(&url)
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .expect("spawn curl")
+            })
+            .collect();
+        for add in adds {
+            let out = add.wait_with_output().map_err(|e| format!("curl: {e}"))?;
+            let status = String::from_utf8_lossy(&out.stdout).to_string();
+            if status != "201" {
+                return Err(format!("a concurrent add answered {status}, not 201"));
+            }
+        }
+        let rows = scalar(
+            &scratch,
+            &format!("SELECT count(*) FROM time.timecard_items WHERE timecard_id = '{card}';"),
+        )
+        .await?;
+        assert_eq!(rows, "3", "both concurrent adds must land");
         codegraph_ops::db::psql_exec(
             &scratch,
             &format!("UPDATE time.timecard SET timecard_status = 'Submitted' WHERE id = '{card}';"),
@@ -1861,7 +1915,7 @@ async fn contained_child_add_serves_over_http() {
             &format!("SELECT count(*) FROM time.timecard_items WHERE timecard_id = '{card}';"),
         )
         .await?;
-        assert_eq!(rows, "1", "the refused add must write nothing");
+        assert_eq!(rows, "3", "the refused add must write nothing");
         Ok::<(), String>(())
     }
     .await;

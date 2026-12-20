@@ -764,6 +764,11 @@ pub struct RenderActionButton {
     /// applies.
     pub gate_open: String,
     pub gate_close: String,
+    /// The op's own-record `when` guard as TypeScript over the
+    /// [`crate::ddd::service_ops::client_guard::RECORD`] placeholder
+    /// (issue #1113): the button renders only while the guard holds.
+    #[serde(skip)]
+    pub(super) guard_ts: Option<String>,
 }
 
 /// Typed-table render context derived from a `ComponentSpec::Table`
@@ -2161,6 +2166,15 @@ fn wire_fetch_and_command_plane(
                     btn.gate_close = gate.close;
                 }
             }
+            // Issue #1113: the record the details component holds — the
+            // action's own-record guard reads it.
+            let guard_record = if !fetch_item {
+                None
+            } else if remote {
+                Some(comp.data_var.clone())
+            } else {
+                Some(format!("data.{}", comp.item_key))
+            };
             for btn in &mut comp.action_buttons {
                 if btn.requires.is_empty() {
                     btn.gate_open = control_gate.open.clone();
@@ -2170,6 +2184,19 @@ fn wire_fetch_and_command_plane(
                     let gate = control_gate.compose_with_event(&btn.requires);
                     btn.gate_open = gate.open;
                     btn.gate_close = gate.close;
+                }
+                if let (Some(guard), Some(record)) = (&btn.guard_ts, &guard_record) {
+                    let guard =
+                        guard.replace(crate::ddd::service_ops::client_guard::RECORD, record);
+                    btn.gate_open = match btn
+                        .gate_open
+                        .strip_prefix("{#if ")
+                        .and_then(|s| s.strip_suffix('}'))
+                    {
+                        Some(gate) => format!("{{#if {gate} && {guard}}}"),
+                        None => format!("{{#if {guard}}}"),
+                    };
+                    btn.gate_close = "{/if}".to_string();
                 }
             }
         }
@@ -2593,6 +2620,10 @@ pub(super) async fn page_component_context(
                         api.as_ref().expect("api checked").base_path,
                         id_param.as_ref().expect("id_param checked"),
                     ),
+                    guard_ts: entity_routes
+                        .iter()
+                        .find(|route| action_target_key(&route.op_name) == op_snake)
+                        .and_then(|route| route.client_guard.clone()),
                     op: op_snake.clone(),
                     requires: e.requires.clone(),
                     remote_command: None,

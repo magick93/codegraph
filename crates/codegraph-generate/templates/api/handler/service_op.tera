@@ -227,13 +227,13 @@ pub async fn {{ op.fn_name }}_exec(
 {% endif %}{% endif %}
 {% if op.authorize_fn | default(value="") | length > 0 %}
 {% if op.authorize_async | default(value=false) %}
-    if let Err(reason) = {{ op.fn_name }}_authorize(&state, &api_key_info, &response).await {
+    if let Err(reason) = {{ op.fn_name }}_authorize(&state, &api_key_info, &response{% if op.authorize_unit | default(value=false) %}, &unit{% endif %}).await {
 {% else %}
     if let Err(reason) = {{ op.fn_name }}_authorize(api_key_info.role.as_str(){% if op.record_load | default(value=true) %}, &response{% endif %}) {
 {% endif %}
         return Err(AppError::forbidden(reason).with_correlation_id(correlation_id));
     }
-{% endif %}
+{% endif %}{% if op.self_guard_block | default(value="") | length > 0 %}{{ op.self_guard_block }}{% endif %}
 {% if op.execution.kind == "seam" %}{# the seam arm's else-branch tag line #}
 {% endif %}
 {{ op.execution_block }}

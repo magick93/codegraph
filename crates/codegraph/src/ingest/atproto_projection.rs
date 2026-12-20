@@ -336,6 +336,7 @@ mod tests {
             events: Default::default(),
             cases: Default::default(),
             workers: Default::default(),
+            service_ops: Default::default(),
             rbac: None,
             domains,
         }

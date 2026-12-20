@@ -1387,6 +1387,7 @@ impl IfmlE2eTestGenerator {
                 fixture,
                 acts,
                 collection_add: child_fixture,
+                client_guarded: route.client_guard.is_some(),
             });
             pom_actions.push(super::pom::PomAction {
                 component: component_name.clone(),

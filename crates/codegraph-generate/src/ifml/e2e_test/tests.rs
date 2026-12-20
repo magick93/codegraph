@@ -1344,6 +1344,7 @@ fn action_spec_renders_legs_through_the_pom() {
                 },
             ],
             collection_add: None,
+            client_guarded: false,
         }],
     };
 
@@ -1424,6 +1425,7 @@ fn guarded_action_specs_seed_the_permitted_persona() {
                 },
             ],
             collection_add: None,
+            client_guarded: false,
         }],
     };
 
@@ -1474,6 +1476,9 @@ async fn collection_add_plans_ok_then_not_found_legs() {
         record_load: false,
         record_unread: false,
         authorize_async: false,
+        authorize_unit: false,
+        self_guard_block: String::new(),
+        client_guard: None,
         api_key: Default::default(),
         injected_guard: None,
         invariant_block: None,
@@ -1614,6 +1619,7 @@ fn collection_add_spec_drives_the_pom_method_with_the_parent_fixture() {
                 child_body: "{ 'line_id': 'ws692-line', 'quantity': 3 }".to_string(),
                 bogus_parent_id: "00000000-0000-0000-0000-000000000000".to_string(),
             }),
+            client_guarded: false,
         }],
     };
 

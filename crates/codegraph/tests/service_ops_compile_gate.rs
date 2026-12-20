@@ -533,6 +533,13 @@ async fn generated_app_with_design_invariants_compiles() {
 #[ignore = "slow: cargo check over the generated app; needs the full dep stack"]
 async fn generated_app_with_injected_guard_compiles() {
     let fixture = write_guard_fixture();
+    // Issue #1113: a caller guard through the `timecard` reference — its
+    // SeaORM read on the request's unit compiles with the rest.
+    let mut config = fs::read_to_string(&fixture.config).unwrap();
+    config.push_str(
+        "\n[service_ops.\"PayRunGuardService.submit\"]\nforbid_self = \"timecard.timecardId\"\nunless_roles = [\"owner\"]\n",
+    );
+    fs::write(&fixture.config, config).unwrap();
     let _engine = ingest_guard(&fixture).await;
 
     let out_dir = gate_tempdir();
@@ -575,6 +582,11 @@ async fn generated_app_with_injected_guard_compiles() {
     assert!(
         handler.contains("response.timecard_id"),
         "the id must come from the own-record FK:\n{handler}"
+    );
+    assert!(
+        handler.contains("the caller cannot act on a record about themselves")
+            && handler.contains("sea_orm::ConnectionTrait::query_one_raw("),
+        "the caller guard must render on the unit:\n{handler}"
     );
 
     codegraph::driver::check_generated_output_warning_free(&output)
