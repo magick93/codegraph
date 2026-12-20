@@ -418,5 +418,5 @@ impl {{ entity_name }}CommandHandler {
 
         Ok(())
     }
-{% endif %}{% include "ddd/command_lifecycle.tera" %}
+{% endif %}{% include "ddd/command_contained_add.tera" %}{% include "ddd/command_lifecycle.tera" %}
 }

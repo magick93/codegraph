@@ -1437,3 +1437,100 @@ async fn api_key_admin_functions_in_db() {
 async fn active_organization_resolution_in_db() {
     active_organization_resolution(admin_target()).await;
 }
+
+/// Issue #1106: `verify_api_key` looks a key up by its SHA-256 digest; a
+/// key without one is checked once with bcrypt and then gets it. Revoked,
+/// expired and wrong keys stay invalid on both paths.
+async fn api_key_digest_verification(admin: PgTarget) {
+    if skip_if_no_psql() {
+        return;
+    }
+    let _guard = DB_LOCK.lock().await;
+    let (scratch, ..) = setup(&admin).await;
+    let owner = PgTarget {
+        db: scratch.db.clone(),
+        role: "fixture".into(),
+        ..admin.clone()
+    };
+    let migration = include_str!("fixtures/api_key_digest.sql");
+    for pass in ["first", "second"] {
+        psql_exec(&owner, migration)
+            .await
+            .unwrap_or_else(|e| panic!("{pass} apply of the digest migration: {e}"));
+    }
+    let q = |sql: String| {
+        let owner = owner.clone();
+        async move {
+            psql_query(&owner, &sql)
+                .await
+                .unwrap_or_else(|e| panic!("{sql}: {e}"))
+                .trim()
+                .to_string()
+        }
+    };
+    const ORG: &str = "50000000-0000-4000-8000-000000001106";
+    let minted = q(format!(
+        "SELECT public.create_api_key('{ORG}'::uuid, 'digest', '[]'::jsonb)::text"
+    ))
+    .await;
+    let minted: serde_json::Value = serde_json::from_str(&minted).unwrap();
+    let key = minted["key"].as_str().unwrap().to_string();
+    let id = minted["id"].as_str().unwrap().to_string();
+    let digest_of = |id: &str| {
+        format!("SELECT coalesce(key_digest, '') FROM api_keys_private.api_keys WHERE id = '{id}'")
+    };
+
+    assert_eq!(
+        q(digest_of(&id)).await,
+        "",
+        "a new key has no digest before its first use"
+    );
+    let verify = |key: &str| format!("SELECT public.verify_api_key('{key}')::text");
+    let first: serde_json::Value = serde_json::from_str(&q(verify(&key)).await).unwrap();
+    assert_eq!(first["valid"], true, "{first}");
+    assert_eq!(first["api_key_id"], id.as_str());
+    let expected = q(format!("SELECT encode(digest('{key}', 'sha256'), 'hex')")).await;
+    assert_eq!(
+        q(digest_of(&id)).await,
+        expected,
+        "the first use records the digest"
+    );
+    let second: serde_json::Value = serde_json::from_str(&q(verify(&key)).await).unwrap();
+    assert_eq!(second["valid"], true, "the fast path verifies: {second}");
+    assert_eq!(second["organization_id"], ORG);
+
+    // A wrong key with the same prefix matches neither path.
+    let mut wrong = key.clone();
+    let last = wrong.pop().unwrap();
+    wrong.push(if last == 'a' { 'b' } else { 'a' });
+    let denied: serde_json::Value = serde_json::from_str(&q(verify(&wrong)).await).unwrap();
+    assert_eq!(denied["valid"], false, "{denied}");
+
+    // A revoked key is refused on the fast path.
+    q(format!(
+        "UPDATE api_keys_private.api_keys SET is_active = false WHERE id = '{id}'"
+    ))
+    .await;
+    let revoked: serde_json::Value = serde_json::from_str(&q(verify(&key)).await).unwrap();
+    assert_eq!(revoked["valid"], false, "{revoked}");
+
+    // An expired key is refused on the slow path and on the fast path.
+    let expiring = q(format!(
+        "SELECT public.create_api_key('{ORG}'::uuid, 'expiring', '[]'::jsonb, now() - interval '1 minute')::text"
+    ))
+    .await;
+    let expiring: serde_json::Value = serde_json::from_str(&expiring).unwrap();
+    let expiring_key = expiring["key"].as_str().unwrap().to_string();
+    for path in ["slow", "fast"] {
+        let expired: serde_json::Value =
+            serde_json::from_str(&q(verify(&expiring_key)).await).unwrap();
+        assert_eq!(expired["valid"], false, "{path} path: {expired}");
+        assert_eq!(expired["error"], "API key has expired", "{path} path");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a running Postgres (set DATABASE_URL or default localhost:5432)"]
+async fn api_key_digest_verification_in_db() {
+    api_key_digest_verification(admin_target()).await;
+}

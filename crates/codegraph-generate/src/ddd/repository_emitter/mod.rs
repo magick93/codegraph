@@ -24,6 +24,6 @@ pub use emitter::RepositoryImplEmitter;
 pub(crate) use finders::{FinderBinding, finder_columns, finder_param_binds_as_text};
 pub(crate) use include_soft_delete::include_soft_delete_marker;
 pub use types::{
-    ChildColumn, ChildTableInfo, DEDUPE_ORDERED, DtoValueKind, EntityTree, JunctionTableInfo,
-    Lineage, LineageRoot, TreeColumn, TreeIncludeResolved, UxSortColumn,
+    ChildColumn, ChildTableInfo, ContainedAddMethod, DEDUPE_ORDERED, DtoValueKind, EntityTree,
+    JunctionTableInfo, Lineage, LineageRoot, TreeColumn, TreeIncludeResolved, UxSortColumn,
 };

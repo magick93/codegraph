@@ -443,6 +443,105 @@ pub fn write_root_guard_fixture() -> Fixture {
     }
 }
 
+// ── Issue #1109: child operations over a CONTAINED collection ────────
+
+/// `Timecard` contains its items; `addTimecardItem` inserts one row into
+/// the timecard's own child table behind a capability and a root guard.
+pub const CONTAINED_MOX: &str = r#"
+package time
+
+enum TimecardStatus {
+    Open = 0
+    Submitted = 1
+}
+
+class TimecardType {
+    String timecardId
+    TimecardStatus timecardStatus
+    contains TimecardItemType[] items
+}
+
+class TimecardItemType {
+    String description
+    int hours
+}
+"#;
+
+pub const CONTAINED_DDD: &str = r#"
+import "childops.mox";
+
+application Time {
+    module time {
+        entity TimecardType scaffold repository TimecardRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        machine timecardStatus: TimecardStatus {
+            initial Open;
+            Open -> Submitted via Submit;
+            terminal Submitted;
+        }
+        children TimecardType {
+            TimecardItemType addTimecardItem(TimecardItemType item) => items.add capability RecordTimecardItems when (root.timecardStatus == Open);
+        }
+    }
+}
+"#;
+
+pub const CONTAINED_ACTOR: &str = r#"
+import "childops.mox"
+
+actors Time {
+    actor Clerk
+    actor Viewer
+
+    capability RecordTimecardItems on TimecardType
+    capability ViewTimecard on TimecardType
+
+    grant Clerk {
+        permit RecordTimecardItems
+    }
+    grant Viewer {
+        permit ViewTimecard
+    }
+}
+"#;
+
+pub const CONTAINED_DOMAINS_TOML: &str = r#"
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.time]
+label = "Time"
+schema_dir = "model-schemas"
+postgres_schema = "time"
+"#;
+
+pub fn write_contained_fixture() -> Fixture {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_path_buf();
+    std::mem::forget(dir);
+    let schemas_dir = root.join("model-schemas");
+    fs::create_dir_all(&schemas_dir).unwrap();
+    let mox = root.join("childops.mox");
+    fs::write(&mox, CONTAINED_MOX).unwrap();
+    let ddd = root.join("childops.ddd");
+    fs::write(&ddd, CONTAINED_DDD).unwrap();
+    let actor = root.join("policy.actor");
+    fs::write(&actor, CONTAINED_ACTOR).unwrap();
+    let config = root.join("domains.toml");
+    fs::write(&config, CONTAINED_DOMAINS_TOML).unwrap();
+    Fixture {
+        schemas_dir,
+        mox,
+        ddd,
+        actor,
+        config,
+    }
+}
+
 // ── Issue #666 slice 4b: authored aggregate boundaries ─────────────────
 
 /// [`CHILD_OPS_DDD`] with the AUTHORED boundary clauses (DD4): `root` on

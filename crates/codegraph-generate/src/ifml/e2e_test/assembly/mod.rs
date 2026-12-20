@@ -1576,6 +1576,12 @@ pub(super) async fn plan_action_legs(
         ExecutionKind::Create { .. } => {
             return Vec::new();
         }
+        // A contained-collection `add` (issue #1109) posts a row body; the
+        // POM action surface is a body-less button, so it stays unbuilt (the
+        // hurl contract and the IFML form cover it).
+        ExecutionKind::ContainedAdd { .. } => {
+            return Vec::new();
+        }
         // A projection read (issue #768): the ITEM-addressed shape is a
         // read-only 200 over the seeded record — a real button. The
         // collection-addressed shape is a collection-level POST, so like

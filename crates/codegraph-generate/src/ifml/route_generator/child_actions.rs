@@ -70,13 +70,22 @@ pub(super) async fn child_add_binding(
     routes: &[ServiceOpRoute],
 ) -> Option<ChildAddBinding> {
     let entity = c.entity.as_deref()?;
-    let route = c.events.iter().find_map(|event| {
-        let IfmlAction::Action(target) = &event.action else {
-            return None;
-        };
-        let key = action_target_key(target);
+    let schema = db.get_schema(entity).await.ok().flatten().or(db
+        .get_schema(&format!("{entity}{}", config.defaults.type_suffix))
+        .await
+        .ok()
+        .flatten())?;
+    let targets: Vec<String> = c
+        .events
+        .iter()
+        .filter_map(|event| match &event.action {
+            IfmlAction::Action(target) => Some(action_target_key(target)),
+            _ => None,
+        })
+        .collect();
+    let route = targets.iter().find_map(|key| {
         routes.iter().find(|route| {
-            action_target_key(&route.op_name) == key
+            action_target_key(&route.op_name) == *key
                 && matches!(
                     route.execution,
                     ExecutionKind::ChildOp {
@@ -85,12 +94,21 @@ pub(super) async fn child_add_binding(
                     }
                 )
         })
-    })?;
-    let schema = db.get_schema(entity).await.ok().flatten().or(db
-        .get_schema(&format!("{entity}{}", config.defaults.type_suffix))
-        .await
-        .ok()
-        .flatten())?;
+    });
+    let Some(route) = route else {
+        // Issue #1109: an `add` over a CONTAINED collection mounts on the
+        // root (`…/{root}/{root_id}/actions/{op}`), not on the child.
+        return contained_add_binding(
+            db,
+            config,
+            api_version,
+            &schema.title,
+            &targets,
+            params,
+            id_param,
+        )
+        .await;
+    };
     let domain = schema.domain.clone()?;
     let configured = config
         .domains
@@ -123,6 +141,59 @@ pub(super) async fn child_add_binding(
             parent_api.base_path, route.snake
         ),
     })
+}
+
+/// The root-mounted binding of a contained-collection `add` (issue #1109)
+/// whose child class is `child_title`.
+async fn contained_add_binding(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    api_version: &str,
+    child_title: &str,
+    targets: &[String],
+    params: &[ParameterDef],
+    id_param: Option<&str>,
+) -> Option<ChildAddBinding> {
+    let models = db.get_ddd_models().await.ok()?;
+    let type_suffix = config.defaults.type_suffix.as_str();
+    let mut roots: Vec<String> = Vec::new();
+    for design in models.iter().flat_map(|m| m.designs.iter()) {
+        if let Some(root) = design.resolved_title.as_ref()
+            && !design.child_operations.is_empty()
+            && !roots.contains(root)
+        {
+            roots.push(root.clone());
+        }
+    }
+    for root in roots {
+        let ops =
+            crate::ddd::service_ops::contained::contained_child_ops(db, &root, type_suffix).await;
+        let Some(op) = ops.iter().find(|op| {
+            op.is_lowered()
+                && op.child_title == child_title
+                && targets.contains(&action_target_key(&op.op_name))
+        }) else {
+            continue;
+        };
+        let root_api = resolve_entity_api(db, config, &root, api_version).await?;
+        let root_segment = root_api.base_path.rsplit('/').next()?.to_string();
+        let router_param = format!("{}_id", root_segment.replace('-', "_"));
+        let parent_param = params
+            .iter()
+            .find(|p| codegraph_naming::to_snake_case(&p.name) == router_param)
+            .map(|p| p.name.clone())
+            .or_else(|| id_param.map(str::to_string))?;
+        let op_snake = codegraph_naming::to_snake_case(&op.op_name);
+        return Some(ChildAddBinding {
+            route: format!(
+                "{}/{PARENT_PLACEHOLDER}/actions/{op_snake}",
+                root_api.base_path
+            ),
+            op_snake,
+            parent_param,
+        });
+    }
+    None
 }
 
 #[cfg(test)]

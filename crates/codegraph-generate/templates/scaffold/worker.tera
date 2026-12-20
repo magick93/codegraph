@@ -152,19 +152,20 @@ mod worker_impl {
             .or_else(|_| env.var("PUBLIC_SUPABASE_URL"))
             .map(|v| v.to_string())
             .ok();
-{% if has_webhooks or has_events or fresh_writes %}        let state = AppState::new(client_source, params, jwt_secret, supabase_url, (*env).clone());
-        // The drains read through the cache-disabled binding (issue #1082):
-        // Hyperdrive caches `pgmq.read(..)` and the delivery-row reads, which
-        // re-delivered one event many times and hid the next ones.
+{% if has_webhooks or has_events or fresh_writes or fresh_auth %}        let state = AppState::new(client_source, params, jwt_secret, supabase_url, (*env).clone());
+        // The drains and the auth middleware read through the cache-disabled
+        // binding (issues #1082, #1106): Hyperdrive caches `pgmq.read(..)`
+        // and the delivery-row reads, which re-delivered one event many
+        // times, and the API-key and membership lookups, which kept a
+        // revoked key or a changed role valid for up to a minute.
         let fresh = fresh_client_source(env, state.client_source.clone());
         Ok(state.with_fresh_client_source(fresh))
     }
 
     /// The client source for reads that must be fresh: the cache-disabled
     /// `{{ hyperdrive_binding }}_NOCACHE` binding, else a plain `DATABASE_URL`
-    /// var. Without either the drains keep the cached source and a warning
-    /// says so (that is the issue #1082 failure: one event delivered many
-    /// times, later events hidden).
+    /// var. Without either the drains and the auth checks keep the cached
+    /// source and a warning says so (the issue #1082 and #1106 failures).
     fn fresh_client_source(
         env: &Env,
         cached: Arc<dyn crate::db_client::ClientSource>,
@@ -179,9 +180,10 @@ mod worker_impl {
             Some(params) => Arc::new(HyperdriveClientSource::new(params)),
             None => {
                 worker::console_warn!(
-                    "{{ hyperdrive_binding }}_NOCACHE hyperdrive binding missing: the webhook and \
-                     event drains read through the cached {{ hyperdrive_binding }} binding, which \
-                     can deliver one event many times; bind a Hyperdrive config created with \
+                    "{{ hyperdrive_binding }}_NOCACHE hyperdrive binding missing: the auth checks \
+                     and the webhook and event drains read through the cached \
+                     {{ hyperdrive_binding }} binding, which can keep a revoked API key valid and \
+                     deliver one event many times; bind a Hyperdrive config created with \
                      --caching-disabled"
                 );
                 cached
@@ -225,14 +227,25 @@ mod worker_impl {
     async fn fetch(
         req: HttpRequest,
         env: Env,
-        _ctx: Context,
+        {% if project.persistence_provider == "cornucopia" %}ctx{% else %}_ctx{% endif %}: Context,
     ) -> Result<axum::http::Response<axum::body::Body>> {
 {% if observability %}
         super::console_observability::init();
 {% endif %}
         let state = app_state_from_env(&env).await?;
-        Ok(router(state).call(req).await?)
-    }
+{% if project.persistence_provider == "cornucopia" %}        let mut response = router(state).call(req).await?;
+        // The API-key usage log the auth middleware left on the response
+        // (issue #1106): written after the response, kept alive by the
+        // runtime until it lands.
+        if let Some(log) = response
+            .extensions_mut()
+            .remove::<crate::middleware::PendingUsageLog>()
+        {
+            ctx.wait_until(log.write());
+        }
+        Ok(response)
+{% else %}        Ok(router(state).call(req).await?)
+{% endif %}    }
 {% if has_workflow_timers or has_webhooks or has_events %}
 
     /// Cron-triggered periodic sweep for the {{ name }} domain.

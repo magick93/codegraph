@@ -552,6 +552,12 @@ impl RepositoryImplEmitter {
         // Restore/purge (issue #1049 slice B) — nothing renders unless a
         // scoped capability names the soft-deleting class.
         self.emit_lifecycle_ops_fns(&tree, &mut code);
+        // Contained-collection inserts (issue #1109).
+        super::child::emit_contained_add_fns(
+            &tree,
+            &project.identity.domain_types_crate,
+            &mut code,
+        );
         // One-statement reads (issue #1091 slice 4) — nothing renders unless
         // the repository generator passes the entity's functions.
         if let Some(names) = functions {
@@ -1316,6 +1322,27 @@ impl RepositoryImplEmitter {
         .await?
         .unwrap_or_default();
 
+        // Issue #1109: the root's contained-collection `add` operations,
+        // each backed by one written child table.
+        let contained_adds = crate::ddd::service_ops::contained::contained_adds(
+            db,
+            schema_title,
+            &config.defaults.type_suffix,
+        )
+        .await
+        .into_iter()
+        .filter(|add| {
+            child_tables
+                .iter()
+                .any(|c| c.field_name == add.field && !c.is_back_ref && c.is_written())
+        })
+        .map(|add| super::ContainedAddMethod {
+            method: add.method,
+            field: add.field,
+            child_struct: add.child_struct,
+        })
+        .collect();
+
         Ok(EntityTree {
             entity_name,
             module_name: module_name.clone(),
@@ -1346,6 +1373,7 @@ impl RepositoryImplEmitter {
             soft_delete_override,
             deleted_visible_by_default,
             lifecycle_ops,
+            contained_adds,
             propagation,
             clearable_fields,
             optimistic_lock,

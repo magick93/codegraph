@@ -97,6 +97,7 @@ mod tests {
             soft_delete_override: None,
             deleted_visible_by_default: false,
             lifecycle_ops: Default::default(),
+            contained_adds: Vec::new(),
             propagation: Default::default(),
             clearable_fields: Default::default(),
             optimistic_lock: false,

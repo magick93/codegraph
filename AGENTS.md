@@ -2182,9 +2182,9 @@ child plane — the cross-aggregate 501 seam retires FOR OPS THAT CARRY IT:
   fix — never a top-level route that drops the parent anchor. A `protected`
   child op emits no route and no WARN of its own (issue #619: it warns only
   when an `.ifml` action binds it, through `ifml_dead_triggers`).
-  Contained children (mox `contains` ⇒ value object,
-  upstream Rule 6 forbids a standalone repository) are out of scope by
-  design.
+  Contained children (mox `contains` ⇒ value object, upstream Rule 6
+  forbids a standalone repository) lower on the ROOT instead (issue #1109,
+  below).
 - **The retained cross-aggregate refusal** (an op WITHOUT `child_scope`
   whose delegation targets another class's repository) keeps its 501 and
   its improved message: it names `children <Root> { … => <feature>.<add|
@@ -2300,9 +2300,66 @@ child's own fields.
   generated_app_with_root_guarded_child_operations_compiles` (SeaORM, eager
   and lazy units) + `worker_wasm_compile_tests -- --ignored` (the fixture's
   `addLine`/`saveLine` carry a root guard: cornucopia, native + wasm32).
-- **Recorded**: a live gate driving the 403/2xx legs against Postgres; a
-  root guard that reads an operation parameter (`line.quantity`) is a named
-  refusal; IFML `save`/`remove` child actions on item rows.
+- **Live gate**: `service_ops_hurl_gate -- --ignored
+  root_guarded_child_actions_serve_over_http` (the ops `live-b` shard,
+  which runs the whole binary): the emitted contract with an API key, then a probe as
+  JWT persona sessions (`test_framework::personas`, shared with the case MVP
+  gate) — the member's `add` 403s on the capability, the Draft-guarded
+  `add`/`save`/`relabel` land and `remove` 403s; the gate stamps the parent
+  `Calculated` over psql, after which those three 403 and `remove` lands; a
+  psql proof that no refused leg wrote a row. Teeth: a guard rendered always
+  true fails both `remove` legs.
+- **Recorded**: a root guard that reads an operation parameter
+  (`line.quantity`) is a named refusal; IFML `save`/`remove` child actions on
+  item rows.
+
+### Child operations on a contained collection (issue #1109)
+
+A `children <Root>` `add` over a CONTAINED collection (`contains Item[]
+items`) used to compile and then emit nothing (the child pass skipped every
+non-entity child, with no warning). It now lowers to ONE insert into the
+root's own child table (`time.timecard_items`, never a standalone
+`time.timecard_item`), so every read of the root sees the row.
+
+- **One derivation** (`ddd/service_ops/contained.rs`): `contained_child_ops`
+  (an array property of the root whose element is a non-entity schema,
+  reached through the op's `childScope.feature`), `contained_adds` (the
+  lowered `add`s, one per field) — read by the repository trait, both
+  repository impls, the command plane and the route plane.
+- **Route**: on the ROOT, item-addressed: `POST …/{root}/{root_id}/actions/
+  {op}` (`ExecutionKind::ContainedAdd`, rendered by
+  `render/child_op.rs::contained_add_block`). The capability rides the
+  authorize fn (no record); a `root.` guard is the #1107 lock + load + check
+  (a guard reading anything else is a named refusal — the row does not
+  exist yet); otherwise the #692 load-or-404. The body is one validated
+  `Create{Root}{Child}Request`; the answer is 201 with the reloaded root.
+- **Writes**: `{Root}Repository::add_{field}_item(tx, parent_id, &item)` —
+  SeaORM `repository_emitter/child.rs::emit_contained_add_fns`, cornucopia
+  `cornucopia_repo_contained.rs` (the create's own `insert_{e}_{child}`
+  query, grandchildren included) — and the command's
+  `add_{field}_item[_in]`.
+- **IFML**: a form whose action targets the contained `add` posts the root's
+  route (`child_actions.rs::contained_add_binding`), the root id read from
+  the view param named like the router's (`timecardId`), else the view's id.
+- **Route gaps are named** (`contained::child_op_route_gaps`): the run-path
+  `child_op_route` Warning and `doctor --ddd-files` (`doctor_child_ops.rs`,
+  `WARN child operation — …`, the same text) name every non-protected child
+  operation that gets no route: a contained `save`/`remove` (not lowered
+  yet), a child that is neither an entity nor a contained collection, an
+  unresolved class, and an entity child not declared nested.
+- **Gates**: `cargo test -p codegraph --test contained_child_op_tests` (the
+  emitted surface, the route-gap warning, the IFML submit, doctor parity) +
+  `service_ops_compile_gate -- --ignored
+  generated_app_with_contained_child_adds_compiles` (SeaORM, eager and lazy
+  units) + `worker_wasm_compile_tests -- --ignored` (the fixture's
+  `addAnnotation` over the contained `annotations`: cornucopia, native +
+  wasm32) + the live `service_ops_hurl_gate -- --ignored
+  contained_child_add_serves_over_http` (Open → 201 and the row reads back;
+  Submitted → 403 and nothing written; a member without the capability →
+  403). Teeth: a guard dropped from the block fails the Submitted leg.
+- **Recorded**: `save`/`remove` by row id (child rows carry no id in their
+  response DTO yet), and the POM action surface (body-less buttons) leaves
+  the contained add unbuilt.
 
 ### The collection add loads the parent first (issue #692)
 
@@ -10793,6 +10850,11 @@ the generated app error plane (`src/error.rs`) carries ONE classifier,
   `P0403` in the Postgres log, the same body with a wildcard key → 201).
   The create path (`templates/ddd/command.tera`) has no machine seed and
   no kernel call — the race hypothesis is structurally impossible.
+- **Delete handlers (issue #1111)** — the CRUD delete maps a refusal through
+  `AppError::from_domain_error` like update (keeping the not-found 404 and
+  the #1049 Restrict 409), so a `42501`/`P0403` refusal is 403 and a `23503`
+  is 422, not a 500. Pin: `error_mapping_runtime_tests ::
+  generated_error_plane_is_assembly_ready`.
 - **Call sites** — `command.tera`'s inline `contains("duplicate key")`
   check is retired (only the repository plane's typed not-found sentinel
   is matched, by EXACT string); `tree.tera` (both provider arms — the
@@ -12031,11 +12093,64 @@ back a stale `attempt`. (`wrangler dev` has no cache, so it passed locally.)
   through a stand-in that caches reads like Hyperdrive reproduces the
   duplicate rows and hidden events; routed as generated, three events give
   three rows and three POSTs), plus `worker_env_tests`.
-- **Recorded, not fixed.** The auth middleware's key/JWT lookups still read
-  through the cached binding; a queue send
+- **Recorded, not fixed.** A queue send
   that fails after the insert still re-inserts on the next drain; the
   `.deploy` model does not name the second binding; no gate runs against a
   real hosted Hyperdrive.
+
+## Auth checks bypass the Hyperdrive query cache (issue #1106)
+
+The workers auth middleware ran `SELECT public.verify_api_key($1)`,
+`SELECT public.resolve_jwt_context_for_org($1, $2)` and
+`SELECT public.log_api_key_usage(..)` on the cached `HYPERDRIVE` binding:
+a revoked key or a changed membership stayed valid for up to a minute, and
+an identical repeat of the usage log was answered without running (one row
+for many requests).
+
+- **Cache-disabled source**: `WorkerDomain.fresh_auth` (true for every
+  worker — the topology is cornucopia-only) joins `needs_fresh_reads()`, so
+  every worker binds `{binding}_NOCACHE` and carries `fresh_client_source`;
+  `worker_middleware.tera` runs all three calls on it. The gateway's platform
+  surface reads `PLATFORM_DB_NOCACHE` (fallback `PLATFORM_DB` with a
+  `console_warn!`; `gateway_app_state.tera::with_fresh_client_source`).
+- **Usage log off the response path**: the middleware attaches a
+  `PendingUsageLog` to the response (wasm32) and the worker and gateway
+  fetch handlers write it in `ctx.wait_until`; natively it is
+  `tokio::spawn`ed. A failure is logged, never surfaced.
+- **Fast key check** (`migrations/0017_api_key_digest.sql`,
+  `db/api_key_digest_migration.tera`, `crate::db::API_KEY_DIGEST_MIGRATION`,
+  both scaffolds): `api_keys.key_digest` (SHA-256, unique partial index).
+  `verify_api_key` looks the digest up first; a key without one (every key
+  minted before, and each new key until its first use) is checked once with
+  bcrypt and then gets its digest. Keys are 32 random bytes, so an unkeyed
+  digest is safe. `verify_api_key_context` calls it, so every mode benefits.
+- **Other `SELECT fn(..)` writes**: the gateway's `mint_api_key` /
+  `revoke_api_key` run inside a transaction (never cached); the drains and
+  write functions already ride the fresh source (#1082, #1091).
+- **Deploy environments**: a deployed worker without
+  `hyperdrive_nocache_id` (or `hyperdrive_nocache_ids.<domain>`) is refused
+  by name; `hyperdrive_nocache_ids.gateway` sets the gateway's binding.
+- **Consumer migration**: create a cache-disabled Hyperdrive config
+  (`wrangler hyperdrive create <name> --caching-disabled`) for every worker
+  and the gateway, fill the generated `_NOCACHE` ids, and add
+  `hyperdrive_nocache_id` to each `[workers.environments.<env>]`.
+- **Gates**: `cargo test -p codegraph --test auth_hyperdrive_cache_tests`
+  (node-free: every auth statement on the fresh source, the stand-in caches
+  all three, the hand-off, the digest-first lookup) and `-- --ignored` (live:
+  the emitted statements through the caching stand-in reproduce one usage
+  row for five requests and a revoked key that still verifies; uncached,
+  five rows and the key refused), `auth_api_routes_tests ::
+  workers_auth_reads_the_cache_disabled_source` (the generated tree),
+  `codegraph-ops --test authz_contract -- --ignored
+  api_key_digest_verification_in_db` (first use records the digest; the
+  fast path refuses revoked, expired and wrong keys), the
+  `api_key_digest_migration_matches_the_live_fixture` drift pin (re-bless
+  `API_KEY_DIGEST_BLESS=1`), `worker_env_tests`, and the worker/gateway
+  compile gates (native + wasm32). The caching stand-in is shared with the
+  #1082 test (`test_framework/hyperdrive_cache.rs`).
+- **Recorded**: a membership change is pinned by routing only (the live leg
+  measures the API-key calls); the monolith awaits its usage log inline (it
+  has no query cache).
 
 ## Migration versions are unique (issue #1080)
 

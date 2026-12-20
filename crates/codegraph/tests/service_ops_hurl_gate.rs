@@ -12,9 +12,15 @@
 //! → approve 200 → approve replay 409: the machine guard, unconditional
 //! grant → notify 501 → unknown-id read 404) and a DB-level proof that the
 //! submitted row really advanced to `Calculating`, and the lowered
-//! statement body's assignment really persisted. Capability/role policy
-//! gates have NO legs here (API-key sessions bypass them); the emitted
-//! contract pins no 403 either.
+//! statement body's assignment really persisted. The payroll contract has
+//! no capability legs (API-key sessions bypass them; it pins no 403 either).
+//!
+//! The root-guard gate (issue #1107) drives child operations guarded on the
+//! parent's state as JWT persona sessions: a member without the capability
+//! is refused, the Draft-guarded `add`/`save` land, `remove` (guarded on
+//! `Calculated`) is refused until the gate moves the parent to `Calculated`
+//! in the database, after which the Draft guards refuse and `remove` lands,
+//! with a psql proof that no refused leg wrote a row.
 //!
 //! The gate parses the CREATE entry and the action-route base out of the
 //! EMITTED contract rather than hardcoding them, so wire-key casing or
@@ -153,6 +159,17 @@ fn write_profiles(dir: &Path) -> std::path::PathBuf {
 /// Run hurl over the given files against the booted server (the
 /// `rules_guard_api_gate` recipe, verbatim).
 fn run_hurl(port: u16, api_key: &str, files: &[PathBuf]) -> Result<(), String> {
+    run_hurl_with(port, api_key, &[], files)
+}
+
+/// [`run_hurl`] with extra `--variable name=value` pairs (persona tokens,
+/// ids carried between probe files).
+fn run_hurl_with(
+    port: u16,
+    api_key: &str,
+    variables: &[(&str, String)],
+    files: &[PathBuf],
+) -> Result<(), String> {
     let mut cmd = Command::new("hurl");
     cmd.arg("--test")
         .arg("--error-format")
@@ -160,8 +177,11 @@ fn run_hurl(port: u16, api_key: &str, files: &[PathBuf]) -> Result<(), String> {
         .arg("--variable")
         .arg(format!("base_url=http://127.0.0.1:{port}"))
         .arg("--variable")
-        .arg(format!("api_key={api_key}"))
-        .args(files);
+        .arg(format!("api_key={api_key}"));
+    for (name, value) in variables {
+        cmd.arg("--variable").arg(format!("{name}={value}"));
+    }
+    cmd.args(files);
     let out = cmd
         .output()
         .map_err(|e| format!("failed to spawn hurl: {e}"))?;
@@ -1241,6 +1261,612 @@ async fn aggregate_child_actions_serve_over_http() {
     }
     .await;
 
+    db.cleanup().await;
+    result.unwrap();
+}
+
+// ── Issue #1107: child operations guard on the parent's state ──────────
+
+/// The root-guard gate's root (its own app, so its cargo cache never
+/// collides with the other two gates).
+fn root_guard_gate_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/service-ops-root-guard-gate")
+}
+
+/// The gate's signing secret for the persona tokens.
+const ROOT_GUARD_JWT_SECRET: &str = "ws1107-root-guard-gate-jwt-secret-0123456789";
+/// `Clerk` — the BaseJump `owner` maps to the first actor, who holds
+/// `RecordPayRunLines`.
+const ROOT_GUARD_OWNER: &str = "00000000-0000-0000-0000-0000000c1e0c";
+/// `Viewer` — the BaseJump `member` maps to the last actor, who does not.
+const ROOT_GUARD_MEMBER: &str = "00000000-0000-0000-0000-0000000f1e00";
+
+/// While the parent sits in `Draft` (the machine's initial state): a session
+/// without the capability is refused, the guarded `add`/`save` and the
+/// child-reading `relabel` land, and `remove` (guarded on `Calculated`) is
+/// refused with the line untouched. API keys bypass the capability gate, so
+/// every leg here is a persona session.
+const ROOT_GUARD_DRAFT_PROBE: &str = r#"# WS1107 root-guard probe, part 1 — the parent in Draft.
+POST {{base_url}}/api/v1/payroll/pay-run
+Authorization: Bearer {{api_key}}
+{
+  "pay_run_id": "ws1107-parent",
+  "pay_run_status": "Draft",
+  "total": 1
+}
+
+HTTP 201
+[Captures]
+parent: jsonpath "$.data.id"
+
+# the member holds no RecordPayRunLines: the authorize fn refuses
+POST {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/actions/add_line
+Authorization: Bearer {{member_jwt}}
+{
+  "line_id": "ws1107-member-line",
+  "quantity": 1
+}
+
+HTTP 403
+[Asserts]
+jsonpath "$.error.message" contains "RecordPayRunLines"
+
+# the owner adds under a Draft parent: the guard holds
+POST {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/actions/add_line
+Authorization: Bearer {{owner_jwt}}
+{
+  "line_id": "ws1107-line",
+  "quantity": 2
+}
+
+HTTP 200
+[Captures]
+line: jsonpath "$.data.id"
+[Asserts]
+jsonpath "$.data.pay_run_id" == "{{parent}}"
+
+POST {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/{{line}}/actions/save_line
+Authorization: Bearer {{owner_jwt}}
+{
+  "line_id": "ws1107-line",
+  "quantity": 3
+}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data.quantity" == 3
+
+# a guard over the root AND the child's own field (quantity > 0)
+POST {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/{{line}}/actions/relabel_line
+Authorization: Bearer {{owner_jwt}}
+{
+  "line_id": "ws1107-relabelled",
+  "quantity": 4
+}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data.line_id" == "ws1107-relabelled"
+
+# remove is guarded on Calculated: refused while the parent is Draft
+POST {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/{{line}}/actions/remove_line
+Authorization: Bearer {{owner_jwt}}
+
+HTTP 403
+[Asserts]
+jsonpath "$.error.message" contains "when` condition not met"
+
+# … and the line is still there
+GET {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/{{line}}
+Authorization: Bearer {{api_key}}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data.quantity" == 4
+"#;
+
+/// After the gate moves the parent to `Calculated` in the database: the
+/// Draft-guarded `add`/`save`/`relabel` are refused and write nothing, and
+/// `remove` now lands.
+const ROOT_GUARD_CALCULATED_PROBE: &str = r#"# WS1107 root-guard probe, part 2 — the parent in Calculated.
+POST {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/actions/add_line
+Authorization: Bearer {{owner_jwt}}
+{
+  "line_id": "ws1107-late-line",
+  "quantity": 5
+}
+
+HTTP 403
+[Asserts]
+jsonpath "$.error.message" contains "when` condition not met"
+
+POST {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/{{line}}/actions/save_line
+Authorization: Bearer {{owner_jwt}}
+{
+  "line_id": "ws1107-line",
+  "quantity": 99
+}
+
+HTTP 403
+
+POST {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/{{line}}/actions/relabel_line
+Authorization: Bearer {{owner_jwt}}
+{
+  "line_id": "ws1107-late-label",
+  "quantity": 6
+}
+
+HTTP 403
+
+# the refusals left the line as it was
+GET {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/{{line}}
+Authorization: Bearer {{api_key}}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data.quantity" == 4
+jsonpath "$.data.line_id" == "ws1107-relabelled"
+
+POST {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/{{line}}/actions/remove_line
+Authorization: Bearer {{owner_jwt}}
+
+HTTP 200
+
+GET {{base_url}}/api/v1/payroll/pay-run/{{parent}}/pay-run-line/{{line}}
+Authorization: Bearer {{api_key}}
+
+HTTP 404
+"#;
+
+/// The emitted contract must carry the verdicts the fixture's guards prove:
+/// the Draft-guarded `add`/`save` keep their 2xx legs, the
+/// Calculated-guarded `remove` pins 403, and the child-reading `relabel`
+/// (Unverifiable) has no 2xx leg.
+fn assert_root_guard_emitted_surface(actions: &str) -> Result<(), String> {
+    for (needle, why) in [
+        ("/pay-run-line/actions/add_line", "the allowed add leg"),
+        ("added_add_line_id: jsonpath", "the add capture"),
+        ("/actions/save_line", "the allowed save leg"),
+        ("/actions/remove_line", "the refused remove leg"),
+        ("HTTP 403", "the parent-state refusal"),
+    ] {
+        if !actions.contains(needle) {
+            return Err(format!(
+                "the emitted root-guard contract lacks {why} (`{needle}`):\n{actions}"
+            ));
+        }
+    }
+    // Unverifiable guards keep their 404 failure leg only: no relabel request
+    // may be answered by a 2xx.
+    let lines: Vec<&str> = actions.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if line.starts_with("POST ") && line.contains("/actions/relabel_line") {
+            let status = lines[i..].iter().find(|l| l.starts_with("HTTP "));
+            if status.is_some_and(|s| s.starts_with("HTTP 2")) {
+                return Err(format!(
+                    "the child-reading relabel guard cannot be proven on a fresh \
+                     fixture, so it must emit no 2xx leg (`{line}`):\n{actions}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "live gate: needs Postgres, hurl, and a cargo build of the generated app"]
+async fn root_guarded_child_actions_serve_over_http() {
+    use test_framework::personas::{Persona, install_personas, mint_jwt};
+    use test_framework::pgmq::scalar;
+
+    if let Err(reason) = gate_prerequisites(have_tool("hurl")) {
+        skip(&reason);
+        return;
+    }
+    let Ok(base) = resolve_base_target().await else {
+        skip("no usable postgres (DATABASE_URL + docker fallback failed)");
+        return;
+    };
+    if !database_reachable(&base).await {
+        skip("postgres not reachable");
+        return;
+    }
+
+    println!("generating the root-guard fixture app…");
+    let fixture = fixture::write_root_guard_fixture();
+    let root = root_guard_gate_root();
+    let output = root.join("app");
+    gate_reset::reset_generated_source(&output).expect("reset the root-guard gate app dir");
+    let fixture_root = fixture.config.parent().expect("fixture root").to_path_buf();
+    let profiles_path = write_profiles(&fixture_root);
+
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture.config,
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            actor_files: std::slice::from_ref(&fixture.actor),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("generation over the root-guard fixture must succeed");
+
+    let actions = fs::read_to_string(child_actions_path(&output)).expect("read child actions");
+    assert_root_guard_emitted_surface(&actions)
+        .expect("the emitted root-guard contract must carry the proven verdicts");
+    println!("emitted root-guard contract:\n{actions}");
+
+    let db = GateDb::create(base).await.expect("scratch database");
+    db.apply_prelude().await.expect("prelude");
+    let db_url = db.url();
+    let scratch = codegraph_ops::pg::PgTarget::from_url(&db_url).expect("scratch target");
+    let (migrations_dir, _staged) = resolve_migrations_dir(&scratch, &output).await;
+    db.apply_migrations(&migrations_dir)
+        .await
+        .expect("migrations");
+    install_personas(
+        &db,
+        &scratch,
+        &migrations_dir,
+        "Root Guard Gate",
+        &[
+            Persona {
+                user: ROOT_GUARD_OWNER,
+                email: "clerk@root-guard.test",
+                role: "owner",
+            },
+            Persona {
+                user: ROOT_GUARD_MEMBER,
+                email: "viewer@root-guard.test",
+                role: "member",
+            },
+        ],
+    )
+    .await
+    .expect("personas");
+    let api_key = db.provision_api_key().await.expect("api key");
+    let owner_jwt = mint_jwt(ROOT_GUARD_JWT_SECRET, ROOT_GUARD_OWNER);
+    let member_jwt = mint_jwt(ROOT_GUARD_JWT_SECRET, ROOT_GUARD_MEMBER);
+
+    let target_dir = root.join("target");
+    let target_logs = root.join("logs");
+    let result = async {
+        let bin = axum_server::build_app(
+            &output.join("Cargo.toml"),
+            &output,
+            &target_dir,
+            &target_logs,
+            "app",
+        )?;
+        let server = axum_server::boot_server(
+            &bin,
+            &[
+                ("DATABASE_URL", db_url.as_str()),
+                ("SUPABASE_JWT_SECRET", ROOT_GUARD_JWT_SECRET),
+                ("APP_NAME", "root-guard-gate-app"),
+            ],
+            "root-guard-gate-app",
+            &target_logs,
+        )
+        .await?;
+        println!("gate: server booted on 127.0.0.1:{}", server.port);
+        let vars = |extra: &[(&'static str, String)]| -> Vec<(&'static str, String)> {
+            let mut vars = vec![
+                ("owner_jwt", owner_jwt.clone()),
+                ("member_jwt", member_jwt.clone()),
+            ];
+            vars.extend(extra.iter().cloned());
+            vars
+        };
+
+        // The emitted contract first (API key: the capability is bypassed,
+        // the parent-state guard is not), then the hand-authored Draft half.
+        let draft_path = root.join("root_guard_draft_probe.hurl");
+        fs::write(&draft_path, ROOT_GUARD_DRAFT_PROBE)
+            .map_err(|e| format!("write probe file: {e}"))?;
+        run_hurl_with(
+            server.port,
+            &api_key,
+            &vars(&[]),
+            &[child_actions_path(&output), draft_path],
+        )?;
+
+        // Move the probe's parent to Calculated (the fixture models no
+        // transition op, and a PUT may not move the machine field).
+        let parent = scalar(
+            &scratch,
+            "SELECT id FROM payroll.pay_run WHERE pay_run_id = 'ws1107-parent';",
+        )
+        .await?;
+        let line = scalar(
+            &scratch,
+            &format!(
+                "SELECT id FROM payroll.pay_run_line WHERE pay_run_id = '{parent}' \
+                 AND line_id = 'ws1107-relabelled';"
+            ),
+        )
+        .await?;
+        if parent.is_empty() || line.is_empty() {
+            return Err(format!(
+                "the Draft probe's parent ({parent:?}) and line ({line:?}) must exist"
+            ));
+        }
+        codegraph_ops::db::psql_exec(
+            &scratch,
+            &format!(
+                "UPDATE payroll.pay_run SET pay_run_status = 'Calculated' WHERE id = '{parent}';"
+            ),
+        )
+        .await
+        .map_err(|e| format!("stamp Calculated: {e}"))?;
+
+        let calculated_path = root.join("root_guard_calculated_probe.hurl");
+        fs::write(&calculated_path, ROOT_GUARD_CALCULATED_PROBE)
+            .map_err(|e| format!("write probe file: {e}"))?;
+        run_hurl_with(
+            server.port,
+            &api_key,
+            &vars(&[("parent", parent.clone()), ("line", line)]),
+            &[calculated_path],
+        )?;
+
+        // DB-level proof: the refused adds wrote nothing — the parent holds
+        // exactly the one line the owner added, now removed (auditable
+        // entities soft-delete).
+        let counts = scalar(
+            &scratch,
+            &format!(
+                "SELECT count(*) FILTER (WHERE deleted_at IS NULL) || '|' || count(*) \
+                 FROM payroll.pay_run_line WHERE pay_run_id = '{parent}';"
+            ),
+        )
+        .await?;
+        assert_eq!(
+            counts, "0|1",
+            "the refused adds must have written nothing, and the allowed \
+             remove must have deleted the one line (live|total)"
+        );
+        Ok::<(), String>(())
+    }
+    .await;
+
+    // A third app build on the live-b shard: free its cache once the result
+    // is known (a no-op locally, so a warm re-run stays warm; #842).
+    gate_reset::reclaim_build_cache_on_ci(&target_dir);
+    db.cleanup().await;
+    result.unwrap();
+}
+
+// ── Issue #1109: the contained-collection `add`, live ──────────────────
+
+fn contained_gate_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/service-ops-contained-gate")
+}
+
+/// While the timecard is `Open`: a session without `RecordTimecardItems` is
+/// refused, the owner's add lands (201, the reloaded aggregate carries the
+/// row), and a read of the timecard shows it.
+const CONTAINED_OPEN_PROBE: &str = r#"
+POST {{base_url}}/api/v1/time/timecard
+Authorization: Bearer {{api_key}}
+Content-Type: application/json
+{"timecard_id": "ws1109-card", "timecard_status": "Open", "items": []}
+HTTP 201
+[Captures]
+card: jsonpath "$.data.id"
+
+POST {{base_url}}/api/v1/time/timecard/{{card}}/actions/add_timecard_item
+Authorization: Bearer {{member_jwt}}
+Content-Type: application/json
+{"description": "denied", "hours": 1}
+HTTP 403
+[Asserts]
+jsonpath "$.error.message" contains "RecordTimecardItems"
+
+POST {{base_url}}/api/v1/time/timecard/{{card}}/actions/add_timecard_item
+Authorization: Bearer {{owner_jwt}}
+Content-Type: application/json
+{"description": "first", "hours": 3}
+HTTP 201
+[Asserts]
+jsonpath "$.data.items" count == 1
+jsonpath "$.data.items[0].description" == "first"
+
+GET {{base_url}}/api/v1/time/timecard/{{card}}
+Authorization: Bearer {{owner_jwt}}
+HTTP 200
+[Asserts]
+jsonpath "$.data.items" count == 1
+jsonpath "$.data.items[0].hours" == 3
+"#;
+
+/// Once the timecard is `Submitted`: the add is refused by the root guard
+/// and writes nothing.
+const CONTAINED_SUBMITTED_PROBE: &str = r#"
+POST {{base_url}}/api/v1/time/timecard/{{card}}/actions/add_timecard_item
+Authorization: Bearer {{owner_jwt}}
+Content-Type: application/json
+{"description": "late", "hours": 2}
+HTTP 403
+[Asserts]
+jsonpath "$.error.message" contains "when` condition not met"
+
+GET {{base_url}}/api/v1/time/timecard/{{card}}
+Authorization: Bearer {{owner_jwt}}
+HTTP 200
+[Asserts]
+jsonpath "$.data.items" count == 1
+"#;
+
+/// Issue #1109 "done when": adding a row to an `Open` timecard answers 2xx
+/// and the row appears when the timecard is read back; on a `Submitted`
+/// timecard it answers 403 and writes nothing.
+#[tokio::test]
+#[ignore = "live gate: needs Postgres, hurl, and a cargo build of the generated app"]
+async fn contained_child_add_serves_over_http() {
+    use test_framework::personas::{Persona, install_personas, mint_jwt};
+    use test_framework::pgmq::scalar;
+
+    if let Err(reason) = gate_prerequisites(have_tool("hurl")) {
+        skip(&reason);
+        return;
+    }
+    let Ok(base) = resolve_base_target().await else {
+        skip("no usable postgres (DATABASE_URL + docker fallback failed)");
+        return;
+    };
+    if !database_reachable(&base).await {
+        skip("postgres not reachable");
+        return;
+    }
+
+    println!("generating the contained-add fixture app…");
+    let fixture = fixture::write_contained_fixture();
+    let root = contained_gate_root();
+    let output = root.join("app");
+    gate_reset::reset_generated_source(&output).expect("reset the contained gate app dir");
+    let fixture_root = fixture.config.parent().expect("fixture root").to_path_buf();
+    let profiles_path = write_profiles(&fixture_root);
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture.config,
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            actor_files: std::slice::from_ref(&fixture.actor),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("generation over the contained-add fixture must succeed");
+
+    let db = GateDb::create(base).await.expect("scratch database");
+    db.apply_prelude().await.expect("prelude");
+    let db_url = db.url();
+    let scratch = codegraph_ops::pg::PgTarget::from_url(&db_url).expect("scratch target");
+    let (migrations_dir, _staged) = resolve_migrations_dir(&scratch, &output).await;
+    db.apply_migrations(&migrations_dir)
+        .await
+        .expect("migrations");
+    install_personas(
+        &db,
+        &scratch,
+        &migrations_dir,
+        "Contained Gate",
+        &[
+            Persona {
+                user: ROOT_GUARD_OWNER,
+                email: "clerk@contained.test",
+                role: "owner",
+            },
+            Persona {
+                user: ROOT_GUARD_MEMBER,
+                email: "viewer@contained.test",
+                role: "member",
+            },
+        ],
+    )
+    .await
+    .expect("personas");
+    let api_key = db.provision_api_key().await.expect("api key");
+    let owner_jwt = mint_jwt(ROOT_GUARD_JWT_SECRET, ROOT_GUARD_OWNER);
+    let member_jwt = mint_jwt(ROOT_GUARD_JWT_SECRET, ROOT_GUARD_MEMBER);
+
+    let target_dir = root.join("target");
+    let target_logs = root.join("logs");
+    let result = async {
+        let bin = axum_server::build_app(
+            &output.join("Cargo.toml"),
+            &output,
+            &target_dir,
+            &target_logs,
+            "app",
+        )?;
+        let server = axum_server::boot_server(
+            &bin,
+            &[
+                ("DATABASE_URL", db_url.as_str()),
+                ("SUPABASE_JWT_SECRET", ROOT_GUARD_JWT_SECRET),
+                ("APP_NAME", "contained-gate-app"),
+            ],
+            "contained-gate-app",
+            &target_logs,
+        )
+        .await?;
+        println!("gate: server booted on 127.0.0.1:{}", server.port);
+        let vars = |extra: &[(&'static str, String)]| -> Vec<(&'static str, String)> {
+            let mut vars = vec![
+                ("owner_jwt", owner_jwt.clone()),
+                ("member_jwt", member_jwt.clone()),
+            ];
+            vars.extend(extra.iter().cloned());
+            vars
+        };
+
+        let open_path = root.join("contained_open_probe.hurl");
+        fs::write(&open_path, CONTAINED_OPEN_PROBE)
+            .map_err(|e| format!("write probe file: {e}"))?;
+        run_hurl_with(server.port, &api_key, &vars(&[]), &[open_path])?;
+
+        let card = scalar(
+            &scratch,
+            "SELECT id FROM time.timecard WHERE timecard_id = 'ws1109-card';",
+        )
+        .await?;
+        if card.is_empty() {
+            return Err("the Open probe's timecard must exist".to_string());
+        }
+        // The row landed in the timecard's own child table.
+        let rows = scalar(
+            &scratch,
+            &format!("SELECT count(*) FROM time.timecard_items WHERE timecard_id = '{card}';"),
+        )
+        .await?;
+        assert_eq!(
+            rows, "1",
+            "the add must write one row to time.timecard_items"
+        );
+        codegraph_ops::db::psql_exec(
+            &scratch,
+            &format!("UPDATE time.timecard SET timecard_status = 'Submitted' WHERE id = '{card}';"),
+        )
+        .await
+        .map_err(|e| format!("stamp Submitted: {e}"))?;
+
+        let submitted_path = root.join("contained_submitted_probe.hurl");
+        fs::write(&submitted_path, CONTAINED_SUBMITTED_PROBE)
+            .map_err(|e| format!("write probe file: {e}"))?;
+        run_hurl_with(
+            server.port,
+            &api_key,
+            &vars(&[("card", card.clone())]),
+            &[submitted_path],
+        )?;
+        let rows = scalar(
+            &scratch,
+            &format!("SELECT count(*) FROM time.timecard_items WHERE timecard_id = '{card}';"),
+        )
+        .await?;
+        assert_eq!(rows, "1", "the refused add must write nothing");
+        Ok::<(), String>(())
+    }
+    .await;
+
+    gate_reset::reclaim_build_cache_on_ci(&target_dir);
     db.cleanup().await;
     result.unwrap();
 }

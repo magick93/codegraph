@@ -206,7 +206,15 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         tx: &C,
         id: Uuid,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
-{% endif %}
+{% endif %}{% for add in contained_adds | default(value=[]) %}
+    /// Insert one `{{ add.field }}` row under `parent_id` (issue #1109).
+    async fn {{ add.method }}(
+        &self,
+        tx: &C,
+        parent_id: Uuid,
+        item: &{{ add.request_type }},
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+{% endfor %}
 
 {% if has_list %}
     async fn list(

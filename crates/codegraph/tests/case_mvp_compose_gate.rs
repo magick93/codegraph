@@ -72,6 +72,7 @@ use std::time::{Duration, Instant};
 use codegraph_ops::pg::PgTarget;
 use serde_json::{Value, json};
 use test_framework::axum_server;
+use test_framework::personas::{Persona, install_personas, mint_jwt};
 use test_framework::pgmq::{apply_pgmq_band, scalar};
 use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
 use test_framework::process::free_port;
@@ -81,9 +82,6 @@ const JWT_SECRET: &str = "case-mvp-gate-secret-0123456789abcdef";
 /// ops harness pins the same value).
 const APP_USER_PASSWORD: &str = "app_user_pass";
 
-/// The organization the personas belong to (the API-key org the shared
-/// gate recipe provisions).
-const ORG: &str = "00000000-0000-0000-0000-000000000001";
 /// The Agent persona (BaseJump `owner` → `Agent`).
 const AGENT_USER: &str = "00000000-0000-0000-0000-00000000a9e1";
 /// The Customer persona (BaseJump `member` → `Customer`).
@@ -96,61 +94,19 @@ owner = [\"Agent\"]
 member = [\"Customer\"]
 ";
 
-/// `auth.users` + BaseJump, the minimum the JWT identity resolution reads —
-/// only where the band left no BaseJump. That is plain Postgres (no `pg_tle`),
-/// and also a scratch database inside the Supabase container: the image
-/// builds `auth` only in its `postgres` database, so BaseJump's install has
-/// no `auth.users` to reference. Applied AFTER the band (see
-/// [`prepare_database`]).
-const PERSONA_STAND_IN: &str = r"
-DO $outer$ BEGIN
-  CREATE SCHEMA IF NOT EXISTS auth;
-  CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text);
-  CREATE SCHEMA IF NOT EXISTS basejump;
-  IF to_regtype('basejump.account_role') IS NULL THEN
-    CREATE TYPE basejump.account_role AS ENUM ('owner', 'member');
-  END IF;
-  CREATE TABLE IF NOT EXISTS basejump.accounts (
-    id uuid PRIMARY KEY,
-    name text,
-    slug text,
-    personal_account boolean NOT NULL DEFAULT false,
-    primary_owner_user_id uuid,
-    created_at timestamptz NOT NULL DEFAULT now()
-  );
-  CREATE TABLE IF NOT EXISTS basejump.account_user (
-    account_id uuid NOT NULL REFERENCES basejump.accounts (id),
-    user_id uuid NOT NULL REFERENCES auth.users (id),
-    account_role basejump.account_role NOT NULL,
-    PRIMARY KEY (account_id, user_id)
-  );
-END $outer$;
--- The band's own role reads these (`0002`'s SECURITY DEFINER readers and its
--- grants to app_user); on the Supabase image that role is not a superuser.
-ALTER SCHEMA auth OWNER TO {owner};
-ALTER TABLE auth.users OWNER TO {owner};
-ALTER SCHEMA basejump OWNER TO {owner};
-ALTER TYPE basejump.account_role OWNER TO {owner};
-ALTER TABLE basejump.accounts OWNER TO {owner};
-ALTER TABLE basejump.account_user OWNER TO {owner};
-";
-
-/// The persona users, the team account, and their memberships (idempotent).
-fn persona_sql() -> String {
-    format!(
-        "INSERT INTO auth.users (id, email) VALUES \
-           ('{AGENT_USER}', 'agent@case-mvp.test'), \
-           ('{CUSTOMER_USER}', 'customer@case-mvp.test') \
-         ON CONFLICT (id) DO NOTHING; \
-         INSERT INTO basejump.accounts (id, name, slug, personal_account, primary_owner_user_id) \
-           VALUES ('{ORG}', 'Case MVP', 'case-mvp', false, '{AGENT_USER}') \
-         ON CONFLICT (id) DO NOTHING; \
-         INSERT INTO basejump.account_user (account_id, user_id, account_role) VALUES \
-           ('{ORG}', '{AGENT_USER}', 'owner'), \
-           ('{ORG}', '{CUSTOMER_USER}', 'member') \
-         ON CONFLICT (account_id, user_id) DO NOTHING;"
-    )
-}
+/// The persona users and their BaseJump roles.
+const PERSONAS: [Persona<'static>; 2] = [
+    Persona {
+        user: AGENT_USER,
+        email: "agent@case-mvp.test",
+        role: "owner",
+    },
+    Persona {
+        user: CUSTOMER_USER,
+        email: "customer@case-mvp.test",
+        role: "member",
+    },
+];
 
 /// The two persona sessions' bearer tokens.
 struct Personas {
@@ -161,124 +117,16 @@ struct Personas {
 impl Personas {
     fn mint() -> Self {
         Self {
-            agent: mint_jwt(AGENT_USER),
-            customer: mint_jwt(CUSTOMER_USER),
+            agent: mint_jwt(JWT_SECRET, AGENT_USER),
+            customer: mint_jwt(JWT_SECRET, CUSTOMER_USER),
         }
     }
 }
 
-fn base64url(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
-        for i in 0..=chunk.len() {
-            out.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]));
-        }
-    }
-    out
-}
-
-fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
-    let mut block = [0u8; 64];
-    if key.len() > 64 {
-        block[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let pad = |byte: u8| block.iter().map(|b| b ^ byte).collect::<Vec<u8>>();
-    let mut inner = Sha256::new();
-    inner.update(pad(0x36));
-    inner.update(message);
-    let mut outer = Sha256::new();
-    outer.update(pad(0x5c));
-    outer.update(inner.finalize());
-    outer.finalize().to_vec()
-}
-
-/// A GoTrue-shaped access token for `user` (HS256 over the gate's secret).
-fn mint_jwt(user: &str) -> String {
-    let exp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|now| now.as_secs())
-        .unwrap_or_default()
-        + 3600;
-    let header = base64url(br#"{"alg":"HS256","typ":"JWT"}"#);
-    let claims = base64url(
-        json!({ "sub": user, "aud": "authenticated", "role": "authenticated", "exp": exp })
-            .to_string()
-            .as_bytes(),
-    );
-    let signing_input = format!("{header}.{claims}");
-    let signature = base64url(&hmac_sha256(
-        JWT_SECRET.as_bytes(),
-        signing_input.as_bytes(),
-    ));
-    format!("{signing_input}.{signature}")
-}
-
-/// The band, then — when it left no BaseJump — the stand-in and a re-apply of
-/// the band files that read BaseJump, then the personas.
-///
-/// The ORDER matters: `0001_basejump_install.sql` drops the `basejump`
-/// schema before installing the real one through `pg_tle`, so a stand-in
-/// installed first would be dropped; and `0002`/`0004` create their BaseJump
-/// readers (`resolve_user_org`, the role functions) only when the tables
-/// exist, so they are re-applied over the stand-in.
+/// The band, then the personas (see [`install_personas`] for the ordering).
 async fn prepare_database(db: &GateDb, scratch: &PgTarget, app: &Path) -> Result<(), String> {
     apply_pgmq_band(db, scratch, app).await?;
-    let basejump = scalar(
-        scratch,
-        "SELECT coalesce(to_regclass('basejump.account_user')::text, '');",
-    )
-    .await?;
-    if basejump.is_empty() {
-        db.exec_as_admin(&PERSONA_STAND_IN.replace("{owner}", &format!("\"{}\"", scratch.user)))
-            .await?;
-        let mut readers: Vec<PathBuf> = fs::read_dir(app.join("migrations"))
-            .map_err(|e| e.to_string())?
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                let name = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or_default();
-                name.ends_with(".sql")
-                    && !name.contains("basejump_install")
-                    && fs::read_to_string(path).is_ok_and(|sql| sql.contains("basejump."))
-            })
-            .collect();
-        readers.sort();
-        for path in readers {
-            let sql = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            codegraph_ops::db::psql_exec(scratch, &sql)
-                .await
-                .map_err(|e| format!("re-applying {}: {e}", path.display()))?;
-        }
-    }
-    db.exec_as_admin(&persona_sql()).await
-}
-
-#[test]
-fn the_minted_token_is_rfc7519_hs256() {
-    // RFC 4231 test case 2 pins the HMAC.
-    assert_eq!(
-        base64url(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
-        base64url(&[
-            0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e, 0x6a, 0x04, 0x24, 0x26, 0x08, 0x95,
-            0x75, 0xc7, 0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83, 0x9d, 0xec, 0x58, 0xb9,
-            0x64, 0xec, 0x38, 0x43
-        ])
-    );
-    assert_eq!(base64url(b"f"), "Zg");
-    assert_eq!(base64url(b"fo"), "Zm8");
-    assert_eq!(base64url(b"foo"), "Zm9v");
-    assert_eq!(mint_jwt(AGENT_USER).split('.').count(), 3);
+    install_personas(db, scratch, &app.join("migrations"), "Case MVP", &PERSONAS).await
 }
 
 /// A compose project name unique to this run (two runs on one daemon never

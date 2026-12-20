@@ -35,6 +35,10 @@ use std::path::{Path, PathBuf};
 /// call the two-argument resolution.
 pub const ACTIVE_ORG_MIGRATION: &str = "0016_active_org.sql";
 
+/// The fast API-key verification (issue #1106): an indexed SHA-256 lookup
+/// beside the bcrypt hash. 0002 is an applied file, so it rides its own.
+pub const API_KEY_DIGEST_MIGRATION: &str = "0017_api_key_digest.sql";
+
 /// Resolve the repo-level `migrations` root for SQL migrations.
 ///
 /// Migrations are hand-extended at the repository root (`0000`–`0009` bootstrap
