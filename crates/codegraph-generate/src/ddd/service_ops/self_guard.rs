@@ -164,7 +164,7 @@ async fn resolve_subject(
         .ref_target
         .as_deref()
         .filter(|_| is_ref)
-        .map(super::routes::ref_target_stem)
+        .map(super::direct_load::ref_target_stem)
     else {
         return Err(format!(
             "`[service_ops.\"{key}\"] forbid_self`: `{reference}` of `{}` is not a \

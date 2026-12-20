@@ -79,6 +79,7 @@
 
 pub mod client_guard;
 pub mod contained;
+mod direct_load;
 mod execution;
 mod injected_guard;
 pub(crate) mod policy;

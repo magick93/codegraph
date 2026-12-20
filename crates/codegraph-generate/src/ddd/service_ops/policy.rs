@@ -290,15 +290,6 @@ pub(crate) fn render_authorize_fn_with_states(
     )
 }
 
-/// [`render_authorize_fn_with_states`] with the op's injected-scope
-/// `when` paths resolved (issue #663): the gate becomes `async`, takes the
-/// `AppState` (the sibling query slot) and the session, loads every
-/// injected scope through the repository plane's own query, then evaluates
-/// the guard over the loaded records. `record_available` must hold — the
-/// injected ids ride the loaded response — and is refused otherwise.
-/// Empty `injected` renders byte-identically to
-/// [`render_authorize_fn_with_states`].
-#[allow(clippy::too_many_arguments)]
 /// One injected scope's Workers load (issue #1113): select the columns the
 /// guard reads from the related row, on the request's unit of work (same
 /// transaction, same RLS session), into a local carrying exactly those
@@ -362,6 +353,15 @@ fn render_direct_load(scope: &InjectedScope, load: &DirectLoad, message: &str) -
     out
 }
 
+/// [`render_authorize_fn_with_states`] with the op's injected-scope
+/// `when` paths resolved (issue #663): the gate becomes `async`, takes the
+/// `AppState` (the sibling query slot) and the session, loads every
+/// injected scope through the repository plane's own query, then evaluates
+/// the guard over the loaded records. `record_available` must hold — the
+/// injected ids ride the loaded response — and is refused otherwise.
+/// Empty `injected` renders byte-identically to
+/// [`render_authorize_fn_with_states`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_authorize_fn_with_injected(
     snake: &str,
     op_name: &str,
