@@ -10802,6 +10802,11 @@ the generated app error plane (`src/error.rs`) carries ONE classifier,
   `P0403` in the Postgres log, the same body with a wildcard key → 201).
   The create path (`templates/ddd/command.tera`) has no machine seed and
   no kernel call — the race hypothesis is structurally impossible.
+- **Delete handlers (issue #1111)** — the CRUD delete maps a refusal through
+  `AppError::from_domain_error` like update (keeping the not-found 404 and
+  the #1049 Restrict 409), so a `42501`/`P0403` refusal is 403 and a `23503`
+  is 422, not a 500. Pin: `error_mapping_runtime_tests ::
+  generated_error_plane_is_assembly_ready`.
 - **Call sites** — `command.tera`'s inline `contains("duplicate key")`
   check is retired (only the repository plane's typed not-found sentinel
   is matched, by EXACT string); `tree.tera` (both provider arms — the
