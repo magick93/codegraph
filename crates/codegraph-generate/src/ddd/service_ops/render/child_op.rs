@@ -513,6 +513,102 @@ fn remove_block(facts: &ExecutionRenderFacts) -> String {
         entity = facts.entity_name,
     )
 }
+/// The contained-collection `add` (issue #1109): one row inserted into the
+/// ROOT's own child table through the root's command plane. The route is
+/// item-addressed on the root, so the path id IS the parent id. The parent
+/// is loaded (or locked, loaded and guarded — #1107) first; the row is
+/// decoded, validated and inserted; the reloaded aggregate is returned, so
+/// the caller sees the row the way every read of the root sees it.
+pub(super) fn contained_add_block(
+    op: &ServiceOpRoute,
+    feature: &str,
+    method: &str,
+    request_type: &str,
+    parent_load: &ChildParentLoad,
+    root_guard: Option<&RootGuard>,
+) -> String {
+    let facts = &op.render_facts;
+    let domain_error = domain_error(facts);
+    let mut block = format!(
+        concat!(
+            "    // Aggregate child operation over a contained collection (issue\n",
+            "    // #1109): the root's `children {service}` block declared this\n",
+            "    // `add` over its contained `{feature}`. The row is written to the\n",
+            "    // root's own child table, so every read of the root sees it.\n",
+            "    let parent_id = {id};\n",
+        ),
+        service = op.service,
+        feature = feature,
+        id = facts.id_param,
+    );
+    match root_guard {
+        Some(guard) => block.push_str(&root_guard_block(op, guard, facts)),
+        None => block.push_str(&parent_load_block(parent_load, facts)),
+    }
+    block.push_str(&format!(
+        concat!(
+            "    let item: {request_type} = match body {{\n",
+            "        Some(Json(value)) => serde_json::from_value(value).map_err(|e| {{\n",
+            "            AppError::validation(\n",
+            "                \"Invalid {feature} row\",\n",
+            "                vec![crate::error::FieldError {{ field: \"body\".to_string(), message: e.to_string() }}],\n",
+            "            )\n",
+            "            .with_correlation_id(correlation_id)\n",
+            "        }})?,\n",
+            "        None => {{\n",
+            "            return Err(AppError::bad_request(\"A body carrying one {feature} row is required\")\n",
+            "                .with_correlation_id(correlation_id));\n",
+            "        }}\n",
+            "    }};\n",
+        ),
+        request_type = request_type,
+        feature = feature,
+    ));
+    block.push_str(super::REQUEST_VALIDATE_BLOCK);
+    block.push_str(&format!(
+        concat!(
+            "    state.{domain}_{module}_commands.{method}(\n",
+            "        parent_id,\n",
+            "        item,\n",
+            "        correlation_id,\n",
+            "        api_key_info.api_key_id,\n",
+            "        api_key_info.organization_id,\n",
+            "        api_key_info.user_id,\n",
+            "        api_key_info.role.clone(),\n",
+            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to add the {feature} row\")\n",
+            "            .with_correlation_id(correlation_id)\n",
+            "    }})?;\n",
+            "    let latest = state.{domain}_{module}_queries\n",
+            "        .find_by_id(parent_id{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .await\n",
+            "        .map_err(|e: {domain_error}| {{\n",
+            "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to reload {entity}\")\n",
+            "                .with_correlation_id(correlation_id)\n",
+            "        }})?\n",
+            "        .ok_or_else(|| AppError::internal(\"{entity} vanished after the add\").with_correlation_id(correlation_id))?;\n",
+            "    Ok((\n",
+            "        StatusCode::CREATED,\n",
+            "        axum::Json(serde_json::json!({{\n",
+            "            \"data\": latest,\n",
+            "            \"meta\": {{ \"correlation_id\": correlation_id.to_string() }}\n",
+            "        }})),\n",
+            "    )\n",
+            "        .into_response())\n",
+        ),
+        domain = facts.domain,
+        module = facts.entity_table,
+        method = method,
+        domain_error = domain_error,
+        feature = feature,
+        entity = facts.entity_name,
+        audit = audit_arity(facts),
+    ));
+    debug_assert!(block.ends_with('\n'));
+    block.pop();
+    block
+}
+
 #[cfg(test)]
 mod tests {
     use crate::ddd::service_ops::render::{render_execution_block, test_support};

@@ -77,6 +77,8 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
 {% endif %}
 {% if op.execution.kind == "create" %}
     request_body(content = {{ op.execution.plan.request_body | default(value="serde_json::Value") }}, description = "The modeled DTO boundary create body"),
+{% endif %}{% if op.execution.kind == "contained_add" %}
+    request_body(content = {{ op.execution.request_type }}, description = "The {{ op.execution.feature }} row to add"),
 {% endif %}
 {% if op.execution.kind == "body" and op.execution.plan.params | length == 1 and op.execution.plan.params[0].direct_body %}
     request_body(content = {{ op.execution.plan.params[0].request_body }}, description = "The modeled DTO boundary request body"),
@@ -105,6 +107,11 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
         (status = 403, description = "Denied by the actor policy"),
         (status = 405, description = "Not the QUERY method"),
         (status = 422, description = "A missing or mistyped parameter"),
+{% elif op.execution.kind == "contained_add" %}
+        (status = 201, description = "The row was added; the reloaded aggregate", body = {{ entity_name }}Response),
+        (status = 403, description = "Denied by the actor policy or the root guard"),
+        (status = 404, description = "Not found"),
+        (status = 422, description = "Invalid row"),
 {% elif op.execution.kind == "evaluate" %}
         (status = 200, description = "The decision outputs, evaluated without writing", body = {{ project.domain_types_crate }}::dto::{{ op.execution.plan.module }}::{{ op.execution.plan.dto }}),
         (status = 403, description = "Denied by the actor policy"),

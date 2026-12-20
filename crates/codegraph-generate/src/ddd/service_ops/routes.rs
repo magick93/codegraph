@@ -6,6 +6,7 @@ use codegraph_naming::to_snake_case;
 use crate::ddd::design::DddDesignSurface;
 use crate::project_config::DtoKeyCasing;
 
+use super::contained::is_nested_child_of;
 use super::execution::{RouteShape, execution_for, seam};
 use super::policy::{
     PolicySurface, render_authorize_fn_with_injected, render_authorize_fn_with_states,
@@ -272,6 +273,9 @@ pub(super) fn covered_statuses(execution: &ExecutionKind) -> Vec<u16> {
         ExecutionKind::Evaluate { .. } => covered.extend([404u16, 422]),
         ExecutionKind::Seam { .. } => covered.extend([404u16, 501]),
         ExecutionKind::ChildOp { .. } => covered.extend([404u16, 422]),
+        // Issue #1109: the contained add documents 201, the parent 404 and
+        // the row's 422.
+        ExecutionKind::ContainedAdd { .. } => covered.extend([201u16, 404, 422]),
         _ => covered.push(404),
     }
     if execution
@@ -834,6 +838,33 @@ pub async fn routes_for_entity(
     )
     .await?;
 
+    // Issue #1109: child operations over the root's CONTAINED collections
+    // act on the root's own child table, so they mount on the root.
+    if schema.is_entity {
+        super::contained::contained_child_routes(
+            super::contained::ContainedCtx {
+                models: &models,
+                db,
+                config,
+                domain,
+                entity_title,
+                type_suffix: &type_suffix,
+                surface: surface.as_ref(),
+                fields: &fields,
+                domain_types_crate: &body.domain_types_crate,
+                module_name: &module_name,
+                response_type: &response_type,
+                machine_states: &machine_states,
+                raises: &raises,
+                render_facts: &render_facts,
+                row_lock: body.row_lock,
+            },
+            &mut seen,
+            &mut routes,
+        )
+        .await?;
+    }
+
     Ok(routes)
 }
 
@@ -995,42 +1026,6 @@ async fn resolve_injected_scopes(
         });
     }
     Ok(scopes)
-}
-
-/// Whether the entity nests under `parent_title`: config `role = "child"`
-/// with `parent` and `parent_ref` (the WS4 contract), or — since issue
-/// #666 slice 4b — the design's AUTHORED aggregate membership naming this
-/// root. Authored WINS over config; an authored parent that names a
-/// DIFFERENT root leaves the config check to decide, and the WARN walker
-/// records the disagreement.
-fn is_nested_child_of(
-    entity_cfg: Option<&codegraph_config::EntityConfig>,
-    parent_title: &str,
-    parent_class: &str,
-    type_suffix: &str,
-    authored_parent_title: Option<&str>,
-) -> bool {
-    // Authored first: the authored root title is pre-resolved in-domain.
-    if authored_parent_title == Some(parent_title) {
-        return true;
-    }
-    let Some(cfg) = entity_cfg else {
-        return false;
-    };
-    if cfg.role.as_deref() != Some("child") || cfg.parent_ref.is_none() {
-        return false;
-    }
-    let Some(parent) = cfg.parent.as_deref() else {
-        return false;
-    };
-    // The authored `parent` names the parent entity's title (the config
-    // convention) but may use the bare class name — accept the class, its
-    // `+type_suffix` spelling, and the resolved title.
-    let parent_leaf = short_class_name(parent_class);
-    parent == parent_title
-        || parent == parent_leaf
-        || format!("{parent}{type_suffix}") == parent_title
-        || parent == format!("{parent_leaf}{type_suffix}")
 }
 
 /// The execution lowering for one aggregate child operation (issue #661).
@@ -1416,7 +1411,7 @@ async fn child_execution(
 /// cross-domain parent (child ops are same-domain by construction), are
 /// NAMED generation errors — never a handler that references a method the
 /// query plane does not carry.
-async fn child_parent_load(
+pub(super) async fn child_parent_load(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     domain: &str,

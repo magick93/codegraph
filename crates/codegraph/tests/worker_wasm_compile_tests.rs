@@ -1640,6 +1640,40 @@ fn fixture_child_operations() -> Vec<codegraph_core::types::DddServiceOperation>
             condition_paths: Vec::new(),
             ordinal: 2,
         },
+        // Issue #1109: an `add` over the CONTAINED `annotations` collection —
+        // one row inserted into the root's own child table through the
+        // root's cornucopia adapter, behind the #1107 root guard.
+        codegraph_core::types::DddServiceOperation {
+            name: "addAnnotation".to_string(),
+            return_type: None,
+            return_multiplicity: None,
+            params: Vec::new(),
+            delegation_target: None,
+            delegation_operation: None,
+            capabilities: Vec::new(),
+            is_protected: false,
+            condition: Some("root.name != \"locked\"".to_string()),
+            emits: Vec::new(),
+            invokes: Vec::new(),
+            decision_refs: Vec::new(),
+            throws: Vec::new(),
+            bodies: Default::default(),
+            body_receiver: None,
+            transition: None,
+            child_scope: Some(codegraph_core::types::DddChildRef {
+                feature: CONTAINED_CHILD_FIELD.to_string(),
+                class: "compilecheck.Annotation".to_string(),
+                action: "add".to_string(),
+            }),
+            condition_paths: vec![codegraph_core::types::DddConditionPath {
+                scope: codegraph_core::types::DddConditionScope::Root {
+                    class: "compilecheck.PayRun".to_string(),
+                },
+                field: "name".to_string(),
+                field_type: serde_json::json!({"type": "primitive", "value": "string"}),
+            }],
+            ordinal: 3,
+        },
     ]
 }
 
@@ -2699,6 +2733,13 @@ fn assert_generated_surface(output_dir: &Path) {
     assert!(
         worker_handler.contains(r#"if role == "api_key""#),
         "the api_key bypass must render in the worker handler:\n{worker_handler}"
+    );
+    // Issue #1109: the contained `addAnnotation` mounts on the ROOT and
+    // inserts one row through the root's cornucopia adapter.
+    assert!(
+        worker_handler.contains("service_op_add_annotation")
+            && worker_handler.contains(".add_annotations_item_in(&unit, parent_id, item"),
+        "the contained add must call the root's one-row insert:\n{worker_handler}"
     );
     let child_handler =
         fs::read_to_string(worker_src.join(format!("api/{DOMAIN}/pay_run_line_handler.rs")))

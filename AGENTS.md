@@ -2182,9 +2182,9 @@ child plane — the cross-aggregate 501 seam retires FOR OPS THAT CARRY IT:
   fix — never a top-level route that drops the parent anchor. A `protected`
   child op emits no route and no WARN of its own (issue #619: it warns only
   when an `.ifml` action binds it, through `ifml_dead_triggers`).
-  Contained children (mox `contains` ⇒ value object,
-  upstream Rule 6 forbids a standalone repository) are out of scope by
-  design.
+  Contained children (mox `contains` ⇒ value object, upstream Rule 6
+  forbids a standalone repository) lower on the ROOT instead (issue #1109,
+  below).
 - **The retained cross-aggregate refusal** (an op WITHOUT `child_scope`
   whose delegation targets another class's repository) keeps its 501 and
   its improved message: it names `children <Root> { … => <feature>.<add|
@@ -2312,6 +2312,54 @@ child's own fields.
 - **Recorded**: a root guard that reads an operation parameter
   (`line.quantity`) is a named refusal; IFML `save`/`remove` child actions on
   item rows.
+
+### Child operations on a contained collection (issue #1109)
+
+A `children <Root>` `add` over a CONTAINED collection (`contains Item[]
+items`) used to compile and then emit nothing (the child pass skipped every
+non-entity child, with no warning). It now lowers to ONE insert into the
+root's own child table (`time.timecard_items`, never a standalone
+`time.timecard_item`), so every read of the root sees the row.
+
+- **One derivation** (`ddd/service_ops/contained.rs`): `contained_child_ops`
+  (an array property of the root whose element is a non-entity schema,
+  reached through the op's `childScope.feature`), `contained_adds` (the
+  lowered `add`s, one per field) — read by the repository trait, both
+  repository impls, the command plane and the route plane.
+- **Route**: on the ROOT, item-addressed: `POST …/{root}/{root_id}/actions/
+  {op}` (`ExecutionKind::ContainedAdd`, rendered by
+  `render/child_op.rs::contained_add_block`). The capability rides the
+  authorize fn (no record); a `root.` guard is the #1107 lock + load + check
+  (a guard reading anything else is a named refusal — the row does not
+  exist yet); otherwise the #692 load-or-404. The body is one validated
+  `Create{Root}{Child}Request`; the answer is 201 with the reloaded root.
+- **Writes**: `{Root}Repository::add_{field}_item(tx, parent_id, &item)` —
+  SeaORM `repository_emitter/child.rs::emit_contained_add_fns`, cornucopia
+  `cornucopia_repo_contained.rs` (the create's own `insert_{e}_{child}`
+  query, grandchildren included) — and the command's
+  `add_{field}_item[_in]`.
+- **IFML**: a form whose action targets the contained `add` posts the root's
+  route (`child_actions.rs::contained_add_binding`), the root id read from
+  the view param named like the router's (`timecardId`), else the view's id.
+- **Route gaps are named** (`contained::child_op_route_gaps`): the run-path
+  `child_op_route` Warning and `doctor --ddd-files` (`doctor_child_ops.rs`,
+  `WARN child operation — …`, the same text) name every non-protected child
+  operation that gets no route: a contained `save`/`remove` (not lowered
+  yet), a child that is neither an entity nor a contained collection, an
+  unresolved class, and an entity child not declared nested.
+- **Gates**: `cargo test -p codegraph --test contained_child_op_tests` (the
+  emitted surface, the route-gap warning, the IFML submit, doctor parity) +
+  `service_ops_compile_gate -- --ignored
+  generated_app_with_contained_child_adds_compiles` (SeaORM, eager and lazy
+  units) + `worker_wasm_compile_tests -- --ignored` (the fixture's
+  `addAnnotation` over the contained `annotations`: cornucopia, native +
+  wasm32) + the live `service_ops_hurl_gate -- --ignored
+  contained_child_add_serves_over_http` (Open → 201 and the row reads back;
+  Submitted → 403 and nothing written; a member without the capability →
+  403). Teeth: a guard dropped from the block fails the Submitted leg.
+- **Recorded**: `save`/`remove` by row id (child rows carry no id in their
+  response DTO yet), and the POM action surface (body-less buttons) leaves
+  the contained add unbuilt.
 
 ### The collection add loads the parent first (issue #692)
 

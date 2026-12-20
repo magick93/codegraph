@@ -1644,3 +1644,229 @@ async fn root_guarded_child_actions_serve_over_http() {
     db.cleanup().await;
     result.unwrap();
 }
+
+// ── Issue #1109: the contained-collection `add`, live ──────────────────
+
+fn contained_gate_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/service-ops-contained-gate")
+}
+
+/// While the timecard is `Open`: a session without `RecordTimecardItems` is
+/// refused, the owner's add lands (201, the reloaded aggregate carries the
+/// row), and a read of the timecard shows it.
+const CONTAINED_OPEN_PROBE: &str = r#"
+POST {{base_url}}/api/v1/time/timecard
+Authorization: Bearer {{api_key}}
+Content-Type: application/json
+{"timecard_id": "ws1109-card", "timecard_status": "Open", "items": []}
+HTTP 201
+[Captures]
+card: jsonpath "$.data.id"
+
+POST {{base_url}}/api/v1/time/timecard/{{card}}/actions/add_timecard_item
+Authorization: Bearer {{member_jwt}}
+Content-Type: application/json
+{"description": "denied", "hours": 1}
+HTTP 403
+[Asserts]
+jsonpath "$.error.message" contains "RecordTimecardItems"
+
+POST {{base_url}}/api/v1/time/timecard/{{card}}/actions/add_timecard_item
+Authorization: Bearer {{owner_jwt}}
+Content-Type: application/json
+{"description": "first", "hours": 3}
+HTTP 201
+[Asserts]
+jsonpath "$.data.items" count == 1
+jsonpath "$.data.items[0].description" == "first"
+
+GET {{base_url}}/api/v1/time/timecard/{{card}}
+Authorization: Bearer {{owner_jwt}}
+HTTP 200
+[Asserts]
+jsonpath "$.data.items" count == 1
+jsonpath "$.data.items[0].hours" == 3
+"#;
+
+/// Once the timecard is `Submitted`: the add is refused by the root guard
+/// and writes nothing.
+const CONTAINED_SUBMITTED_PROBE: &str = r#"
+POST {{base_url}}/api/v1/time/timecard/{{card}}/actions/add_timecard_item
+Authorization: Bearer {{owner_jwt}}
+Content-Type: application/json
+{"description": "late", "hours": 2}
+HTTP 403
+[Asserts]
+jsonpath "$.error.message" contains "when` condition not met"
+
+GET {{base_url}}/api/v1/time/timecard/{{card}}
+Authorization: Bearer {{owner_jwt}}
+HTTP 200
+[Asserts]
+jsonpath "$.data.items" count == 1
+"#;
+
+/// Issue #1109 "done when": adding a row to an `Open` timecard answers 2xx
+/// and the row appears when the timecard is read back; on a `Submitted`
+/// timecard it answers 403 and writes nothing.
+#[tokio::test]
+#[ignore = "live gate: needs Postgres, hurl, and a cargo build of the generated app"]
+async fn contained_child_add_serves_over_http() {
+    use test_framework::personas::{Persona, install_personas, mint_jwt};
+    use test_framework::pgmq::scalar;
+
+    if let Err(reason) = gate_prerequisites(have_tool("hurl")) {
+        skip(&reason);
+        return;
+    }
+    let Ok(base) = resolve_base_target().await else {
+        skip("no usable postgres (DATABASE_URL + docker fallback failed)");
+        return;
+    };
+    if !database_reachable(&base).await {
+        skip("postgres not reachable");
+        return;
+    }
+
+    println!("generating the contained-add fixture app…");
+    let fixture = fixture::write_contained_fixture();
+    let root = contained_gate_root();
+    let output = root.join("app");
+    gate_reset::reset_generated_source(&output).expect("reset the contained gate app dir");
+    let fixture_root = fixture.config.parent().expect("fixture root").to_path_buf();
+    let profiles_path = write_profiles(&fixture_root);
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture.config,
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            actor_files: std::slice::from_ref(&fixture.actor),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("generation over the contained-add fixture must succeed");
+
+    let db = GateDb::create(base).await.expect("scratch database");
+    db.apply_prelude().await.expect("prelude");
+    let db_url = db.url();
+    let scratch = codegraph_ops::pg::PgTarget::from_url(&db_url).expect("scratch target");
+    let (migrations_dir, _staged) = resolve_migrations_dir(&scratch, &output).await;
+    db.apply_migrations(&migrations_dir)
+        .await
+        .expect("migrations");
+    install_personas(
+        &db,
+        &scratch,
+        &migrations_dir,
+        "Contained Gate",
+        &[
+            Persona {
+                user: ROOT_GUARD_OWNER,
+                email: "clerk@contained.test",
+                role: "owner",
+            },
+            Persona {
+                user: ROOT_GUARD_MEMBER,
+                email: "viewer@contained.test",
+                role: "member",
+            },
+        ],
+    )
+    .await
+    .expect("personas");
+    let api_key = db.provision_api_key().await.expect("api key");
+    let owner_jwt = mint_jwt(ROOT_GUARD_JWT_SECRET, ROOT_GUARD_OWNER);
+    let member_jwt = mint_jwt(ROOT_GUARD_JWT_SECRET, ROOT_GUARD_MEMBER);
+
+    let target_dir = root.join("target");
+    let target_logs = root.join("logs");
+    let result = async {
+        let bin = axum_server::build_app(
+            &output.join("Cargo.toml"),
+            &output,
+            &target_dir,
+            &target_logs,
+            "app",
+        )?;
+        let server = axum_server::boot_server(
+            &bin,
+            &[
+                ("DATABASE_URL", db_url.as_str()),
+                ("SUPABASE_JWT_SECRET", ROOT_GUARD_JWT_SECRET),
+                ("APP_NAME", "contained-gate-app"),
+            ],
+            "contained-gate-app",
+            &target_logs,
+        )
+        .await?;
+        println!("gate: server booted on 127.0.0.1:{}", server.port);
+        let vars = |extra: &[(&'static str, String)]| -> Vec<(&'static str, String)> {
+            let mut vars = vec![
+                ("owner_jwt", owner_jwt.clone()),
+                ("member_jwt", member_jwt.clone()),
+            ];
+            vars.extend(extra.iter().cloned());
+            vars
+        };
+
+        let open_path = root.join("contained_open_probe.hurl");
+        fs::write(&open_path, CONTAINED_OPEN_PROBE)
+            .map_err(|e| format!("write probe file: {e}"))?;
+        run_hurl_with(server.port, &api_key, &vars(&[]), &[open_path])?;
+
+        let card = scalar(
+            &scratch,
+            "SELECT id FROM time.timecard WHERE timecard_id = 'ws1109-card';",
+        )
+        .await?;
+        if card.is_empty() {
+            return Err("the Open probe's timecard must exist".to_string());
+        }
+        // The row landed in the timecard's own child table.
+        let rows = scalar(
+            &scratch,
+            &format!("SELECT count(*) FROM time.timecard_items WHERE timecard_id = '{card}';"),
+        )
+        .await?;
+        assert_eq!(
+            rows, "1",
+            "the add must write one row to time.timecard_items"
+        );
+        codegraph_ops::db::psql_exec(
+            &scratch,
+            &format!("UPDATE time.timecard SET timecard_status = 'Submitted' WHERE id = '{card}';"),
+        )
+        .await
+        .map_err(|e| format!("stamp Submitted: {e}"))?;
+
+        let submitted_path = root.join("contained_submitted_probe.hurl");
+        fs::write(&submitted_path, CONTAINED_SUBMITTED_PROBE)
+            .map_err(|e| format!("write probe file: {e}"))?;
+        run_hurl_with(
+            server.port,
+            &api_key,
+            &vars(&[("card", card.clone())]),
+            &[submitted_path],
+        )?;
+        let rows = scalar(
+            &scratch,
+            &format!("SELECT count(*) FROM time.timecard_items WHERE timecard_id = '{card}';"),
+        )
+        .await?;
+        assert_eq!(rows, "1", "the refused add must write nothing");
+        Ok::<(), String>(())
+    }
+    .await;
+
+    gate_reset::reclaim_build_cache_on_ci(&target_dir);
+    db.cleanup().await;
+    result.unwrap();
+}

@@ -441,6 +441,11 @@ fn emit_adapter(
     // ── append-only lineage (issue #284) ────────────────────────────────
     super::cornucopia_repo_lineage::emit_adapter_lineage(tree, &mut code);
     super::cornucopia_repo_lifecycle_ops::emit_adapter_lifecycle_ops(tree, &mut code);
+    super::cornucopia_repo_contained::emit_adapter_contained_adds(
+        tree,
+        &project.identity.domain_types_crate,
+        &mut code,
+    );
 
     wln!(code, "}}");
     if one_statement_update {
@@ -1699,7 +1704,7 @@ fn emit_child_replace(tree: &EntityTree, code: &mut CodeWriter) {
 }
 
 /// Emit a single child insert call (+ nested children).
-fn emit_child_insert_one(
+pub(super) fn emit_child_insert_one(
     code: &mut CodeWriter,
     tree: &EntityTree,
     child: &ChildTableInfo,

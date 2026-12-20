@@ -195,7 +195,27 @@ impl ValidationPass {
         issues.extend(Self::check_case_deployment(db, &options).await);
         issues.extend(Self::check_event_transports(db, &options).await);
         issues.extend(Self::check_entity_lifecycle(db, config).await);
+        issues.extend(Self::check_child_op_routes(db, config).await);
         issues
+    }
+
+    /// `child_op_route` (Warning, issue #1109): a non-protected aggregate
+    /// child operation that gets no route is named with the reason and the
+    /// fix — a child operation never vanishes silently.
+    async fn check_child_op_routes(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+    ) -> Vec<ValidationIssue> {
+        codegraph_generate::ddd::service_ops::contained::child_op_route_gaps(db, config)
+            .await
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Warning,
+                entity: "(child operation)".to_string(),
+                check: "child_op_route",
+                message,
+            })
+            .collect()
     }
 
     /// `entity_lifecycle` (Error, issue #1049 slice C): a `.ddd` lifecycle's

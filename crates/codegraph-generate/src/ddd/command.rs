@@ -62,6 +62,8 @@ pub struct CommandContext {
     pub lifecycle_status_guard: Option<String>,
     /// Restore/purge (issue #1049 slice B).
     pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
+    /// The contained-collection inserts (issue #1109).
+    pub contained_adds: Vec<crate::ddd::repository::ContainedAddCtx>,
     /// A Status marker: `restore` takes the target state.
     pub restore_state: bool,
     /// The delete can refuse with "Entity has contained records" (a
@@ -339,6 +341,23 @@ impl EntityGenerator for CommandGenerator {
             .is_some_and(|marker| marker.restore_takes_state());
         let lifecycle_ops =
             crate::lifecycle_ops::lifecycle_ops(db, config, &domain, schema_title).await?;
+        let contained_adds: Vec<crate::ddd::repository::ContainedAddCtx> =
+            crate::ddd::service_ops::contained::contained_adds(
+                db,
+                schema_title,
+                &config.defaults.type_suffix,
+            )
+            .await
+            .into_iter()
+            .map(|add| crate::ddd::repository::ContainedAddCtx {
+                request_type: format!(
+                    "{}::{}::{}::Create{}Request",
+                    project.identity.domain_types_crate, domain, module_name, add.child_struct
+                ),
+                method: add.method,
+                field: add.field,
+            })
+            .collect();
         let contained_refusal = lifecycle.declared
             && lifecycle.propagation == codegraph_core::types::DddDeletionPropagation::Restrict;
 
@@ -402,6 +421,7 @@ impl EntityGenerator for CommandGenerator {
             machine_create_guard,
             lifecycle_status_guard,
             lifecycle_ops,
+            contained_adds,
             restore_state,
             contained_refusal,
         };

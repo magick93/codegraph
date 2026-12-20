@@ -328,6 +328,49 @@ async fn generated_app_with_aggregate_child_operations_compiles() {
         .expect("the generated app with aggregate child operations must compile");
 }
 
+/// Issue #1109: the contained-collection `add` (one row inserted into the
+/// root's own child table through the root's command and repository planes,
+/// behind the #1107 lock, load and guard) compiles warning-free in the
+/// whole SeaORM app, eager and lazily begun units alike.
+#[tokio::test]
+#[ignore = "slow: cargo check over the generated app; needs the full dep stack"]
+async fn generated_app_with_contained_child_adds_compiles() {
+    let fixture = fixture::write_contained_fixture();
+    let fixture_root = fixture.config.parent().unwrap().to_path_buf();
+    for features in ["", "db_statement_functions = true\n"] {
+        let out_dir = gate_tempdir();
+        let output = out_dir.path().join("app");
+        fs::create_dir_all(&output).unwrap();
+        let profiles_path = write_profiles_with(&fixture_root, false, features);
+        codegraph::driver::run(codegraph::driver::RunArgs {
+            config_path: &fixture.config,
+            output: &output,
+            sources: codegraph::driver::SourceArgs {
+                mox_files: std::slice::from_ref(&fixture.mox),
+                ddd_files: std::slice::from_ref(&fixture.ddd),
+                actor_files: std::slice::from_ref(&fixture.actor),
+                ..Default::default()
+            },
+            generation: codegraph::driver::GenerationArgs::default(),
+            execution: codegraph::driver::ExecutionArgs {
+                profiles_config_path: Some(profiles_path),
+                no_post_gen: true,
+                ..Default::default()
+            },
+        })
+        .await
+        .expect("generation over the contained-add fixture must succeed");
+        let handler = fs::read_to_string(output.join("src/api/time/timecard_handler.rs")).unwrap();
+        assert!(
+            handler.contains("add_items_item_in(&unit, parent_id, item"),
+            "the contained add must emit before the build ({features:?}):\n{handler}"
+        );
+        codegraph::driver::check_generated_output_warning_free(&output).unwrap_or_else(|e| {
+            panic!("the generated app with contained child adds must compile ({features:?}): {e}")
+        });
+    }
+}
+
 /// Issue #1107 (the #551 policy): child operations guarded on the aggregate
 /// ROOT compile — the parent row lock on the unit's SeaORM connection, the
 /// locked load and the guard over `root_record` (and the loaded child row

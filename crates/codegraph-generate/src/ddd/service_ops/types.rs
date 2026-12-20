@@ -321,6 +321,26 @@ pub enum ExecutionKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         root_guard: Option<Box<RootGuard>>,
     },
+    /// Issue #1109: an aggregate child `add` over a CONTAINED collection
+    /// (`contains Item[] items`). The rows live in the ROOT's own child
+    /// table, so the route is item-addressed on the root and the insert runs
+    /// through the root's repository. The parent load (or the #1107 locked
+    /// load + guard) runs first; one row is inserted; the reloaded aggregate
+    /// is returned.
+    ContainedAdd {
+        /// The contained feature as authored (`items`).
+        feature: String,
+        /// The root command/repository method inserting one row
+        /// (`add_items_item`).
+        method: String,
+        /// The child row's request DTO, fully qualified.
+        request_type: String,
+        /// The root's own load-or-404 (the #692 facts, over the root).
+        parent_load: ChildParentLoad,
+        /// The #1107 parent-state guard (lock + load + `root.` check).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root_guard: Option<Box<RootGuard>>,
+    },
     /// A projection READ (issue #768): a public abstract op whose return
     /// slot is a projection boundary of the bound entity. The handler loads
     /// the record (item-addressed) or the RLS-scoped collection
@@ -477,6 +497,7 @@ impl ExecutionKind {
             | Self::SqlRead { .. }
             | Self::Evaluate { .. }
             | Self::ChildOp { .. }
+            | Self::ContainedAdd { .. }
             | Self::Seam { .. } => None,
         }
     }
@@ -496,7 +517,9 @@ impl ExecutionKind {
     #[must_use]
     pub fn child_root_guard(&self) -> Option<&RootGuard> {
         match self {
-            Self::ChildOp { root_guard, .. } => root_guard.as_deref(),
+            Self::ChildOp { root_guard, .. } | Self::ContainedAdd { root_guard, .. } => {
+                root_guard.as_deref()
+            }
             _ => None,
         }
     }
