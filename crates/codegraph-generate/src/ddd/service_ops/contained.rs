@@ -16,9 +16,8 @@
 use codegraph_config::DomainConfig;
 use codegraph_core::traits::GraphQuerier;
 
-use super::policy::PolicySurface;
 use super::routes::schema_title_for_class;
-use super::types::{ChildAction, ExecutionKind, ExecutionRenderFacts, ServiceOpRoute};
+use super::types::{ChildAction, ExecutionKind, ServiceOpRoute};
 
 /// One child operation over a contained collection of a root entity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,36 +270,17 @@ pub async fn child_op_route_gaps(db: &dyn GraphQuerier, config: &DomainConfig) -
     gaps
 }
 
-/// The inputs of [`contained_child_routes`] (issue #1109).
-pub(super) struct ContainedCtx<'a> {
-    pub(super) models: &'a [codegraph_core::types::DddModelGraph],
-    pub(super) db: &'a dyn GraphQuerier,
-    pub(super) config: &'a DomainConfig,
-    pub(super) domain: &'a str,
-    pub(super) entity_title: &'a str,
-    pub(super) type_suffix: &'a str,
-    pub(super) surface: Option<&'a PolicySurface>,
-    pub(super) fields: &'a std::collections::HashMap<String, super::types::FieldInfo>,
-    pub(super) domain_types_crate: &'a str,
-    pub(super) module_name: &'a str,
-    pub(super) response_type: &'a str,
-    pub(super) machine_states: &'a [String],
-    pub(super) raises: &'a crate::ddd::body_lower::RaiseTable,
-    pub(super) render_facts: &'a ExecutionRenderFacts,
-    pub(super) row_lock: super::types::RowLock,
-}
-
 /// The lowered `add` operations over this ROOT's contained collections
 /// (issue #1109). Each is item-addressed on the root (`POST …/{id}/actions/
 /// {op}`), loads (or locks, loads and guards — #1107) the root, and inserts
 /// one row through the root's command plane. `save`/`remove` are not
 /// lowered; `contained::child_op_route_gaps` names them.
 pub(super) async fn contained_child_routes(
-    ctx: ContainedCtx<'_>,
+    ctx: super::routes::ChildOpCtx<'_>,
     seen: &mut std::collections::HashSet<String>,
     routes: &mut Vec<ServiceOpRoute>,
 ) -> Result<(), String> {
-    let ContainedCtx {
+    let super::routes::ChildOpCtx {
         models,
         db,
         config,
@@ -316,6 +296,7 @@ pub(super) async fn contained_child_routes(
         raises,
         render_facts,
         row_lock,
+        ..
     } = ctx;
     let contained = contained_child_ops(db, entity_title, type_suffix).await;
     if contained.is_empty() {

@@ -809,60 +809,34 @@ pub async fn routes_for_entity(
         }
     }
 
-    child_op_routes(
-        ChildOpCtx {
-            models: &models,
-            db,
-            config,
-            domain,
-            entity_title,
-            type_suffix: &type_suffix,
-            is_entity: schema.is_entity,
-            entity_cfg,
-            surface: surface.as_ref(),
-            fields: &fields,
-            module_name: &module_name,
-            response_type: &response_type,
-            machine_states: &machine_states,
-            raises: &raises,
-            boundaries: &boundary_index,
-            domain_types_crate: &body.domain_types_crate,
-            dto_casing: body.dto_casing,
-            authored_parent: authored_routing.as_ref(),
-            surface_ops: &surface_ops,
-            render_facts: &render_facts,
-            row_lock: body.row_lock,
-        },
-        &mut seen,
-        &mut routes,
-    )
-    .await?;
-
+    let child_ctx = ChildOpCtx {
+        models: &models,
+        db,
+        config,
+        domain,
+        entity_title,
+        type_suffix: &type_suffix,
+        is_entity: schema.is_entity,
+        entity_cfg,
+        surface: surface.as_ref(),
+        fields: &fields,
+        module_name: &module_name,
+        response_type: &response_type,
+        machine_states: &machine_states,
+        raises: &raises,
+        boundaries: &boundary_index,
+        domain_types_crate: &body.domain_types_crate,
+        dto_casing: body.dto_casing,
+        authored_parent: authored_routing.as_ref(),
+        surface_ops: &surface_ops,
+        render_facts: &render_facts,
+        row_lock: body.row_lock,
+    };
+    child_op_routes(child_ctx, &mut seen, &mut routes).await?;
     // Issue #1109: child operations over the root's CONTAINED collections
     // act on the root's own child table, so they mount on the root.
     if schema.is_entity {
-        super::contained::contained_child_routes(
-            super::contained::ContainedCtx {
-                models: &models,
-                db,
-                config,
-                domain,
-                entity_title,
-                type_suffix: &type_suffix,
-                surface: surface.as_ref(),
-                fields: &fields,
-                domain_types_crate: &body.domain_types_crate,
-                module_name: &module_name,
-                response_type: &response_type,
-                machine_states: &machine_states,
-                raises: &raises,
-                render_facts: &render_facts,
-                row_lock: body.row_lock,
-            },
-            &mut seen,
-            &mut routes,
-        )
-        .await?;
+        super::contained::contained_child_routes(child_ctx, &mut seen, &mut routes).await?;
     }
 
     Ok(routes)
@@ -1631,31 +1605,32 @@ pub(crate) async fn bind_entity(
 /// The child-op plane's inputs (issue #661): the resolved route context
 /// `routes_for_entity` already gathered, grouped so the child loop can live
 /// in its own function (the #751 line budget).
-struct ChildOpCtx<'a> {
-    models: &'a [codegraph_core::types::DddModelGraph],
-    db: &'a dyn GraphQuerier,
-    config: &'a DomainConfig,
-    domain: &'a str,
-    entity_title: &'a str,
-    type_suffix: &'a str,
-    is_entity: bool,
-    entity_cfg: Option<&'a codegraph_config::EntityConfig>,
-    surface: Option<&'a PolicySurface>,
-    fields: &'a std::collections::HashMap<String, super::types::FieldInfo>,
-    module_name: &'a str,
-    response_type: &'a str,
-    machine_states: &'a [String],
-    raises: &'a crate::ddd::body_lower::RaiseTable,
-    boundaries: &'a crate::ddd::dto_boundaries::DtoBoundaryIndex,
-    domain_types_crate: &'a str,
-    dto_casing: crate::project_config::DtoKeyCasing,
-    authored_parent: Option<&'a crate::ddd::aggregate::AuthoredParent>,
-    surface_ops: &'a [String],
+#[derive(Clone, Copy)]
+pub(super) struct ChildOpCtx<'a> {
+    pub(super) models: &'a [codegraph_core::types::DddModelGraph],
+    pub(super) db: &'a dyn GraphQuerier,
+    pub(super) config: &'a DomainConfig,
+    pub(super) domain: &'a str,
+    pub(super) entity_title: &'a str,
+    pub(super) type_suffix: &'a str,
+    pub(super) is_entity: bool,
+    pub(super) entity_cfg: Option<&'a codegraph_config::EntityConfig>,
+    pub(super) surface: Option<&'a PolicySurface>,
+    pub(super) fields: &'a std::collections::HashMap<String, super::types::FieldInfo>,
+    pub(super) module_name: &'a str,
+    pub(super) response_type: &'a str,
+    pub(super) machine_states: &'a [String],
+    pub(super) raises: &'a crate::ddd::body_lower::RaiseTable,
+    pub(super) boundaries: &'a crate::ddd::dto_boundaries::DtoBoundaryIndex,
+    pub(super) domain_types_crate: &'a str,
+    pub(super) dto_casing: crate::project_config::DtoKeyCasing,
+    pub(super) authored_parent: Option<&'a crate::ddd::aggregate::AuthoredParent>,
+    pub(super) surface_ops: &'a [String],
     /// The handler-template names a pre-rendered execution block splices
     /// (issue #778) — the CHILD's own, since the ctx entity IS the child.
-    render_facts: &'a ExecutionRenderFacts,
+    pub(super) render_facts: &'a ExecutionRenderFacts,
     /// The parent-state guard's row-lock spelling (issue #1107).
-    row_lock: super::types::RowLock,
+    pub(super) row_lock: super::types::RowLock,
 }
 
 /// Collect the aggregate child operations (issue #661) that resolve to THIS
