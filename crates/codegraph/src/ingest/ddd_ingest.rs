@@ -939,6 +939,10 @@ fn service_operation_node(
                             class: class.clone(),
                         }
                     }
+                    // Issue #1107 (pherolang#528): a child op's `root.<field>`.
+                    phero_ir::ddd::ConditionScope::Root { class } => DddConditionScope::Root {
+                        class: class.clone(),
+                    },
                 },
                 field: path.field.clone(),
                 field_type: to_json(&path.field_type),

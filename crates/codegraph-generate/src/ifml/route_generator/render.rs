@@ -54,6 +54,8 @@ pub(super) fn build_submit(
             client_validate: form_has_messages(c),
             validation_only: true,
             if_match: None,
+            child_add: None,
+            refresh_js: String::new(),
         });
     };
     let (url_expr, method, create_url_expr, edit_param) = match id_param {
@@ -87,6 +89,8 @@ pub(super) fn build_submit(
         client_validate: form_has_messages(c),
         validation_only: false,
         if_match,
+        child_add: None,
+        refresh_js: String::new(),
     })
 }
 

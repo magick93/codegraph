@@ -363,6 +363,10 @@ pub struct PageComponentContext {
     /// under the remote plane exactly when a fetch kind is claimed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) remote_query: Option<String>,
+    /// The statement refreshing this component's remote query (issue
+    /// #1107: a child-add submit refreshes the page's data).
+    #[serde(skip)]
+    pub(crate) remote_refresh: Option<String>,
     /// The component-await TS (loader fn + `$derived(await …)` line),
     /// prebuilt in Rust (the #560 rule). Empty outside the remote plane.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -562,6 +566,16 @@ pub struct RenderSubmit {
     /// casing). `None` ⇒ no header, byte-identical pages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) if_match: Option<String>,
+    /// Issue #1107: the form's action targets an aggregate child `add`; the
+    /// submit posts the nested collection route (the parent id read from
+    /// the view's parameters) and refreshes the page on success.
+    #[serde(skip_serializing)]
+    pub(super) child_add: Option<super::child_actions::ChildAddBinding>,
+    /// The JS run after a successful child-add submit to refresh the page's
+    /// data (`await invalidateAll();`, or the remote queries' refreshes).
+    /// Empty ⇒ nothing rendered, byte-identical.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(super) refresh_js: String,
 }
 
 /// Remote-functions command wiring (issue #557): one server-executed
@@ -602,6 +616,10 @@ pub enum RemoteCommandKind {
     Transition,
     /// POST `{base}/{id}/actions/{op}` (issue #559 action events).
     Op(String),
+    /// POST a nested child collection route with the form's data (issue
+    /// #1107): the path is a JS template literal over `args.id`, the
+    /// parent id.
+    ChildAdd(String),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1428,14 +1446,43 @@ pub(super) async fn build_page_context(
         auth_surface,
         &mut control_gate,
     );
+    // Issue #1107: a child-add submit refreshes the page's data on success
+    // so the new element shows: the client plane re-runs the loads, the
+    // remote plane refreshes every query the page awaits.
+    let refresh_js = if remote {
+        groups
+            .iter()
+            .flat_map(|group| group.components.iter())
+            .filter_map(|comp| comp.remote_refresh.clone())
+            .collect::<Vec<_>>()
+            .join("\n\t\t\t")
+    } else {
+        "await invalidateAll();".to_string()
+    };
+    for comp in groups
+        .iter_mut()
+        .flat_map(|group| group.components.iter_mut())
+    {
+        if let Some(submit) = &mut comp.submit
+            && submit.child_add.is_some()
+            && submit.navigate_url.is_none()
+        {
+            submit.refresh_js = refresh_js.clone();
+        }
+    }
     let components: Vec<PageComponentContext> = groups
         .iter()
         .flat_map(|group| group.components.iter().cloned())
         .collect();
-    let needs_invalidate = !remote
+    let needs_invalidate = (!remote
         && components
             .iter()
-            .any(|comp| comp.transition_url_expr.is_some() || !comp.action_buttons.is_empty());
+            .any(|comp| comp.transition_url_expr.is_some() || !comp.action_buttons.is_empty()))
+        || components.iter().any(|comp| {
+            comp.submit
+                .as_ref()
+                .is_some_and(|s| s.refresh_js.contains("invalidateAll"))
+        });
 
     let has_api_surface = has_submit
         || components
@@ -1883,6 +1930,10 @@ fn wire_fetch_and_command_plane(
                     comp.data_var = format!("{}_data", comp.js_name);
                     let paginate =
                         fetch_list && comp.table.as_ref().map(|t| t.pagination).unwrap_or(true);
+                    comp.remote_refresh = Some(format!(
+                        "void {}.refresh();",
+                        remote_query_call(&query, fetch_list, paginate, id_param.as_deref())
+                    ));
                     comp.await_block = remote_await_block(
                         &comp.js_name,
                         &query,
@@ -2037,7 +2088,20 @@ fn wire_fetch_and_command_plane(
                 }
             }
 
+            // Issue #1107: a child-add submit's command posts the nested
+            // collection route, the parent id riding as `args.id`.
             if remote
+                && let Some(submit) = &mut comp.submit
+                && let Some(binding) = submit.child_add.clone()
+            {
+                submit.remote_command = Some(RemoteCommand {
+                    export: format!("submit{}", remote_pascal(&comp.name)),
+                    base_path: String::new(),
+                    id_param: Some(binding.parent_param.clone()),
+                    kind: RemoteCommandKind::ChildAdd(binding.remote_path()),
+                    if_match: false,
+                });
+            } else if remote
                 && let Some(submit) = &mut comp.submit
                 && let Some(api) = &comp.api
             {
@@ -2433,7 +2497,7 @@ pub(super) async fn page_component_context(
     // collection-add mode (the recorded #661 follow-up). A refusal here is
     // already a hard error in the validation pass, so swallowing it only
     // avoids a duplicate diagnostic.
-    let collection_level_ops: std::collections::HashSet<String> = {
+    let entity_routes: Vec<crate::ddd::service_ops::ServiceOpRoute> = {
         let has_actions = events
             .iter()
             .any(|e| e.action_kind == "action" && !e.target.is_empty());
@@ -2457,26 +2521,58 @@ pub(super) async fn page_component_context(
                         },
                     )
                     .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|route| {
-                        matches!(
-                            route.execution,
-                            crate::ddd::service_ops::ExecutionKind::Create { .. }
-                        )
-                    })
-                    // `.ifml` action targets are PascalCase while the modeled
-                    // op is not (`action("RegisterBook")` → `registerBook`), and
-                    // the binding convention is ASCII-case-insensitive — so
-                    // the membership probe normalizes both sides.
-                    .map(|route| action_target_key(&route.op_name))
-                    .collect(),
-                    None => Default::default(),
+                    .unwrap_or_default(),
+                    None => Vec::new(),
                 }
             }
-            _ => Default::default(),
+            _ => Vec::new(),
         }
     };
+    // Issue #1107: a form whose action targets an aggregate child `add`
+    // posts the nested collection route instead.
+    let child_add = if is_form_component(c) {
+        super::child_actions::child_add_binding(
+            db,
+            config,
+            api_version,
+            c,
+            &vc.params,
+            id_param,
+            &entity_routes,
+        )
+        .await
+    } else {
+        None
+    };
+    let mut submit = submit;
+    if let (Some(binding), Some(submit)) = (&child_add, submit.as_mut()) {
+        submit.url_expr = binding.client_url();
+        submit.method = "POST".to_string();
+        submit.create_url_expr = None;
+        submit.edit_param = None;
+        submit.validation_only = false;
+        submit.if_match = None;
+        submit.child_add = Some(binding.clone());
+    }
+    let mut collection_level_ops: std::collections::HashSet<String> = entity_routes
+        .iter()
+        .filter(|route| {
+            matches!(
+                route.execution,
+                crate::ddd::service_ops::ExecutionKind::Create { .. }
+            )
+        })
+        // `.ifml` action targets are PascalCase while the modeled op is not
+        // (`action("RegisterBook")` → `registerBook`), and the binding
+        // convention is ASCII-case-insensitive — so the membership probe
+        // normalizes both sides.
+        .map(|route| action_target_key(&route.op_name))
+        .collect();
+    // The child-add action rides the form submit (issue #1107), never an
+    // item-addressed button.
+    if let Some(binding) = &child_add {
+        collection_level_ops.insert(binding.op_snake.clone());
+    }
     let action_buttons: Vec<RenderActionButton> = if api.is_some() && id_param.is_some() {
         events
             .iter()
@@ -2652,6 +2748,7 @@ pub(super) async fn page_component_context(
         item_key: "item".to_string(),
         form_data_key: "formData".to_string(),
         remote_query: None,
+        remote_refresh: None,
         await_block: String::new(),
         data_var: String::new(),
         workflow_live: None,
@@ -2691,18 +2788,7 @@ fn remote_await_block(
     id_param: Option<&str>,
     auth_surface: bool,
 ) -> String {
-    let call = if fetch_list {
-        if paginate {
-            format!(
-                "{query}({{ page: page.url.searchParams.get('page') ?? '0', pageSize: page.url.searchParams.get('page_size') ?? '20' }})"
-            )
-        } else {
-            format!("{query}()")
-        }
-    } else {
-        let p = id_param.unwrap_or_default();
-        format!("{query}(viewParams.{p})")
-    };
+    let call = remote_query_call(query, fetch_list, paginate, id_param);
     let catch = if auth_surface {
         ".catch(on_denied)".to_string()
     } else {
@@ -2716,6 +2802,27 @@ fn remote_await_block(
     };
     let tail = if !fetch_list { " : undefined" } else { "" };
     format!("\tconst {js_name}_data = $derived({conditional}await {call}{catch}{tail});\n")
+}
+
+/// The call a component's remote query is awaited (and refreshed) with.
+fn remote_query_call(
+    query: &str,
+    fetch_list: bool,
+    paginate: bool,
+    id_param: Option<&str>,
+) -> String {
+    if fetch_list {
+        if paginate {
+            format!(
+                "{query}({{ page: page.url.searchParams.get('page') ?? '0', pageSize: page.url.searchParams.get('page_size') ?? '20' }})"
+            )
+        } else {
+            format!("{query}()")
+        }
+    } else {
+        let p = id_param.unwrap_or_default();
+        format!("{query}(viewParams.{p})")
+    }
 }
 
 /// The shared denial handler for the component-await plane (issue #571):

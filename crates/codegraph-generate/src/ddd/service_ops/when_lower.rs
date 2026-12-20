@@ -307,6 +307,13 @@ fn resolve_operand(
                 ));
             };
             let Some(scope) = injected.iter().find(|scope| &scope.root == root) else {
+                // A qualified enum literal (`PayRunStatus.Draft`, issue
+                // #1107): an upper-case type name with an upper-case member
+                // is a literal operand, not a field — `lower` accepts it
+                // only when the member is a declared machine state.
+                if starts_upper(root) && starts_upper(&name.value) {
+                    return Ok(None);
+                }
                 return Err(format!(
                     "{subject}: {noun} uses field access `{root}`.{}, which \
                      is not an own-record field; {own_record_tail}",
@@ -500,6 +507,9 @@ fn lower(
             // other receiver is the own-record dotted-navigation refusal.
             match resolve_operand(wording, scopes, expr, record) {
                 Ok(Some((root, field))) => Ok(field_ref(&root, &field)),
+                Ok(None) if states.iter().any(|state| state == &name.value) => {
+                    Ok(rust_string_literal(&name.value))
+                }
                 Ok(None) => reject(&format!(
                     "field access on a non-field receiver (`{}`.{})",
                     write_path(receiver),
@@ -693,6 +703,12 @@ fn field_vs_literal(
             noun = wording.noun,
         )),
     }
+}
+
+/// Whether an identifier starts with an upper-case ASCII letter (a type or
+/// enum-member spelling).
+fn starts_upper(text: &str) -> bool {
+    text.chars().next().is_some_and(|c| c.is_ascii_uppercase())
 }
 
 fn eq_op(rust_op: &str) -> &'static str {

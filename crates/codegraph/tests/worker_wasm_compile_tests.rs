@@ -1556,7 +1556,10 @@ fn fixture_child_operations() -> Vec<codegraph_core::types::DddServiceOperation>
             delegation_operation: None,
             capabilities: Vec::new(),
             is_protected: false,
-            condition: None,
+            // Issue #1107: a guard on the aggregate ROOT — the parent row is
+            // locked on the unit's cornucopia connection (the typed client)
+            // and loaded before the write; it must compile on wasm32.
+            condition: Some("root.name != \"locked\"".to_string()),
             emits: Vec::new(),
             invokes: Vec::new(),
             decision_refs: Vec::new(),
@@ -1569,7 +1572,13 @@ fn fixture_child_operations() -> Vec<codegraph_core::types::DddServiceOperation>
                 class: "compilecheck.PayRunLine".to_string(),
                 action: "add".to_string(),
             }),
-            condition_paths: Vec::new(),
+            condition_paths: vec![codegraph_core::types::DddConditionPath {
+                scope: codegraph_core::types::DddConditionScope::Root {
+                    class: "compilecheck.PayRun".to_string(),
+                },
+                field: "name".to_string(),
+                field_type: serde_json::json!({"type": "primitive", "value": "string"}),
+            }],
             ordinal: 0,
         },
         codegraph_core::types::DddServiceOperation {
@@ -1581,7 +1590,10 @@ fn fixture_child_operations() -> Vec<codegraph_core::types::DddServiceOperation>
             delegation_operation: None,
             capabilities: Vec::new(),
             is_protected: false,
-            condition: None,
+            // Issue #1107: a guard on the aggregate ROOT — the parent row is
+            // locked on the unit's cornucopia connection (the typed client)
+            // and loaded before the write; it must compile on wasm32.
+            condition: Some("root.name != \"locked\"".to_string()),
             emits: Vec::new(),
             invokes: Vec::new(),
             decision_refs: Vec::new(),
@@ -1594,7 +1606,13 @@ fn fixture_child_operations() -> Vec<codegraph_core::types::DddServiceOperation>
                 class: "compilecheck.PayRunLine".to_string(),
                 action: "save".to_string(),
             }),
-            condition_paths: Vec::new(),
+            condition_paths: vec![codegraph_core::types::DddConditionPath {
+                scope: codegraph_core::types::DddConditionScope::Root {
+                    class: "compilecheck.PayRun".to_string(),
+                },
+                field: "name".to_string(),
+                field_type: serde_json::json!({"type": "primitive", "value": "string"}),
+            }],
             ordinal: 1,
         },
         codegraph_core::types::DddServiceOperation {
@@ -2710,6 +2728,20 @@ fn assert_generated_surface(output_dir: &Path) {
         child_handler.contains("service_op_adjust"),
         "the child service op handler must emit:\n{child_handler}"
     );
+    // Issue #1107: the root-guarded `addLine`/`saveLine` lock the parent row
+    // on the unit's cornucopia connection (the typed client, the #964 rule)
+    // and evaluate the guard over the loaded parent.
+    for needle in [
+        "crate::db_client::TypedClient::query_typed_opt(",
+        "FOR SHARE",
+        "tokio_postgres::types::Type::UUID",
+        "root_record.name",
+    ] {
+        assert!(
+            child_handler.contains(needle),
+            "the root guard must carry `{needle}` in the worker crate:\n{child_handler}"
+        );
+    }
     // Issue #661: the aggregate child operations emit into the SAME child
     // handler — the collection-level `add` (create), the item-level `save`
     // (update) and `remove` (delete) — and must compile on both targets.

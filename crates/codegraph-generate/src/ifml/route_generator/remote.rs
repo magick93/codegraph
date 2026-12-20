@@ -253,6 +253,9 @@ impl RemoteModuleContext {
                 RemoteCommandKind::Transition | RemoteCommandKind::Op(_) => {
                     (item_refresh.as_deref(), None)
                 }
+                // The page refreshes its own queries after a child add (the
+                // command cannot know the parent's query args).
+                RemoteCommandKind::ChildAdd(_) => (None, None),
             };
             s.push_str(&render_command(&c.command, item, list));
         }
@@ -408,6 +411,39 @@ fn render_command(
         block
     };
     match &c.kind {
+        RemoteCommandKind::ChildAdd(path) => {
+            // Issue #1107: an aggregate child `add` — POST the nested
+            // collection route with the form's data; `args.id` is the parent.
+            s.push_str(&format!(
+                "export const {export_} = command('unchecked', async (args: {{ id: string | null; data: Record<string, unknown> }}) => {{\n",
+                export_ = c.export
+            ));
+            s.push_str("\tif (!args.id) {\n");
+            s.push_str("\t\treturn { ok: false, message: 'The parent record is not selected', fieldErrors: {} as Record<string, string> };\n");
+            s.push_str("\t}\n");
+            s.push_str(&format!("\tconst response = await apiFetch({path}, {{\n"));
+            s.push_str("\t\tmethod: 'POST',\n");
+            s.push_str("\t\theaders: { 'Content-Type': 'application/json' },\n");
+            s.push_str("\t\tbody: JSON.stringify(args.data)\n");
+            s.push_str("\t});\n");
+            s.push_str("\tconst created = await response.json().catch(() => null);\n");
+            s.push_str("\tif (!response.ok) {\n");
+            s.push_str("\t\tconst fieldErrors: Record<string, string> = {};\n");
+            s.push_str("\t\tconst details = created?.error?.details;\n");
+            s.push_str("\t\tif (Array.isArray(details)) {\n");
+            s.push_str("\t\t\tfor (const d of details) {\n");
+            s.push_str("\t\t\t\tif (d && typeof d.field === 'string' && typeof d.message === 'string') {\n");
+            s.push_str("\t\t\t\t\tfieldErrors[d.field] = d.message;\n");
+            s.push_str("\t\t\t\t}\n");
+            s.push_str("\t\t\t}\n");
+            s.push_str("\t\t}\n");
+            s.push_str("\t\treturn { ok: false, message: created?.error?.message ?? created?.message ?? `Request failed (${response.status})`, fieldErrors };\n");
+            s.push_str("\t}\n");
+            // No single-flight refresh: the page refreshes its own queries.
+
+            s.push_str("\treturn { ok: true, id: created?.data?.id ?? created?.id as string | undefined };\n");
+            s.push_str("});\n");
+        }
         RemoteCommandKind::Create | RemoteCommandKind::Update => {
             // Issue #1091: an edit of a versioned entity forwards the loaded
             // row's lock_version as If-Match.
@@ -473,7 +509,9 @@ fn render_command(
                     ),
                     "JSON.stringify({})",
                 ),
-                RemoteCommandKind::Create | RemoteCommandKind::Update => unreachable!(),
+                RemoteCommandKind::Create
+                | RemoteCommandKind::Update
+                | RemoteCommandKind::ChildAdd(_) => unreachable!(),
             };
             s.push_str(&format!(
                 "export const {export_} = command('unchecked', async (args: {args_type}) => {{\n",
@@ -502,4 +540,38 @@ fn render_command(
 /// planes carry the identical contract (issue #574 S1).
 pub(crate) fn render_server_api_helper() -> String {
     crate::server_api::server_api_helper_ts().to_string()
+}
+
+#[cfg(test)]
+mod child_add_tests {
+    use super::*;
+
+    #[test]
+    fn a_child_add_command_posts_the_nested_route_with_the_parent_as_args_id() {
+        let command = RemoteCommand {
+            export: "submitLineform".to_string(),
+            base_path: String::new(),
+            id_param: Some("payRunId".to_string()),
+            kind: RemoteCommandKind::ChildAdd(
+                "`/api/v1/payroll/pay-run/${args.id}/pay-run-line/actions/add_line`".to_string(),
+            ),
+            if_match: false,
+        };
+        let rendered = render_command(&command, Some("getHeader"), Some("getLines"));
+        assert!(
+            rendered.contains(
+                "apiFetch(`/api/v1/payroll/pay-run/${args.id}/pay-run-line/actions/add_line`, {"
+            ) && rendered.contains("method: 'POST'")
+                && rendered.contains("body: JSON.stringify(args.data)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("if (!args.id) {"),
+            "no parent, no post: {rendered}"
+        );
+        assert!(
+            !rendered.contains(".refresh()"),
+            "the page refreshes its own queries (the command cannot know their args): {rendered}"
+        );
+    }
 }

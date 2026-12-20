@@ -2248,6 +2248,62 @@ child plane — the cross-aggregate 501 seam retires FOR OPS THAT CARRY IT:
   --ddd-files` binding parity (needs the graph to bind an op to its
   entity), and the module ambiguity set's cross-file reach (see below).
 
+### Child operations guard on the parent's state (issue #1107)
+
+pherolang#528 lets a `children <Root>` operation carry the service op's
+`capability` clause and a `when` guard that reads the aggregate root through
+the `root` qualifier: `addLine(PayRunLineDraft line) => lines.add capability
+RecordPayRunLines when (root.payRunStatus == Draft);`. Bare names stay the
+child's own fields.
+
+- **Capability**: rides the existing authorize fn (`op.capabilities`). When
+  the guard reads the root, the authorize fn gates the capability only.
+- **The guard** (`ddd/service_ops/root_guard.rs`, `RootGuard` on
+  `ExecutionKind::ChildOp`): the handler locks the parent row on the
+  request's unit of work (`SELECT 1 FROM "{domain}"."{table}" WHERE "id" =
+  $1 FOR SHARE` — SeaORM `query_one_raw` on `unit.conn()`, awaited when the
+  unit is lazy; cornucopia `TypedClient::query_typed_opt` with `Type::UUID`,
+  the #964 rule), loads it through the parent's RLS-scoped `find_by_id`
+  (both 404 for an unknown or foreign parent), then evaluates the whole
+  condition over `root_record` (and `response`, the loaded child, on
+  `save`/`remove`) and refuses with 403 before any write. On `add` it
+  replaces the #692 parent load. The lock (`RowLock`, from the project)
+  holds until the request commits, so a concurrent transition of the parent
+  waits; `FOR SHARE` needs the session's UPDATE rights on the parent row
+  (RLS UPDATE policies apply).
+- **Lowering**: `when_lower::lower_when_scoped` with the root as a scope
+  (`root` → `root_record`, the parent's fields and machine states). An `add`
+  guard may read only the root (no child row yet); anything outside the
+  closed subset is a named generation error, surfaced pre-tree by
+  `check_service_op_guards`. Qualified enum literals
+  (`PayRunStatus.Draft`) now lower when the member is a declared state.
+  The parent's plain `find_by_id` is required (the #692 fail-closed rule).
+- **hurl** (`child_action_legs`): the #663 three-verdict model over a fresh
+  parent in its machine's initial state — Satisfied keeps the 2xx legs,
+  Denied pins 403 (no element written), anything reading a child field or a
+  non-machine root field is Unverifiable and omits the 2xx leg. The 404
+  failure legs stay. A fixture proves one verdict per guard, so the allowed
+  and refused legs come from guards naming different states.
+- **IFML** (`ifml/route_generator/child_actions.rs`): a form whose action
+  targets a child `add` (`on save -> action("AddLine")`) posts
+  `{parent_base}/${viewParams.<parent param>}/{child}/actions/{op}` with the
+  form's fields (the parent param is the view param named like the router's
+  `{parent}_id`, else the view's id param; the parent from config `parent`,
+  else the authored boundary), never a top-level child path or a root op,
+  and refreshes the page on success (`await invalidateAll();`; under the
+  remote plane, `RemoteCommandKind::ChildAdd` and a refresh of every query
+  the page awaits). The action no longer renders an item-addressed button.
+- **Gates**: `cargo test -p codegraph --test child_op_root_guard_tests`
+  (lock → load → guard → write order on all three actions, the capability
+  gate, the hurl verdicts, the IFML submit + refresh against the mounted
+  route) + `service_ops_compile_gate -- --ignored
+  generated_app_with_root_guarded_child_operations_compiles` (SeaORM, eager
+  and lazy units) + `worker_wasm_compile_tests -- --ignored` (the fixture's
+  `addLine`/`saveLine` carry a root guard: cornucopia, native + wasm32).
+- **Recorded**: a live gate driving the 403/2xx legs against Postgres; a
+  root guard that reads an operation parameter (`line.quantity`) is a named
+  refusal; IFML `save`/`remove` child actions on item rows.
+
 ### The collection add loads the parent first (issue #692)
 
 The #661 collection-level `add` called the child's create command directly
@@ -11328,7 +11384,8 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.13.2` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.3` (#1070: unblocked once restingstate 3f57d52 moved to oxc 0.162, whose `oxc_allocator` no longer depends on bumpalo; 0.6.3 leaves `grafeo-storage`'s on-disk format untouched — only clippy-style rewrites in `file/manager.rs` and `wal/reader.rs` — so `GRAFEO_STORAGE_GENERATION` stays 3). 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ 292acea (yestechgroup/pherolang main, pherolang#521; was ac3fb4a; still v0.5.0, no FORMAT_VERSION moved) — restingstate moves to 3f57d52 (oxc 0.162, the `xstate-core` → `restingstate-core` crate rename) and phero-driver pins `polyglot-sql =0.14.6`, which codegraph follows; 0.14.6 still types `date - date` as a date, so the #978 check-text rewrite stays, and its parser recurses deeper (the `repository_sql` teeth KAT now runs polyglot on the checker's 32 MiB stack). Closes #1070.
+  - `phero-*` @ 1c341a7 (yestechgroup/pherolang main, pherolang#530; was 292acea) — child operations take a `capability` clause and a `when` guard on the aggregate root (`root.<field>`, the new `ConditionScope::Root { class }`, mirrored as `DddConditionScope::Root`; issue #1107, see "Child operations guard on the parent's state"). Also carried: composite service operations (pherolang#525, `DDD_MODEL_FORMAT_VERSION` 5 → 6 — `library.ddd.json` and `owned-cases.ddd.json` re-blessed for the stamp only; a composite delegation is a named refusal on the run path and in doctor, `ddd_invokes::unlowered_invokes_clauses`, until it lowers), statement bodies reading their DTO input (#529, no IR change) and data-backed delegations (#523, not consumed). No `GRAPH_FORMAT_VERSION` move: a model using the new shapes could not compile under the old pin, so no warm cache carries them. The `workers_gate` fixture lock moved with it.
+  - Previous pin: `phero-*` @ 292acea (yestechgroup/pherolang main, pherolang#521; was ac3fb4a; still v0.5.0, no FORMAT_VERSION moved) — restingstate moves to 3f57d52 (oxc 0.162, the `xstate-core` → `restingstate-core` crate rename) and phero-driver pins `polyglot-sql =0.14.6`, which codegraph follows; 0.14.6 still types `date - date` as a date, so the #978 check-text rewrite stays, and its parser recurses deeper (the `repository_sql` teeth KAT now runs polyglot on the checker's 32 MiB stack). Closes #1070.
   - Previous pin: `phero-*` @ ac3fb4a (yestechgroup/pherolang main, pherolang#520; was 62545ce; still v0.5.0, no FORMAT_VERSION moved) — the CMMN `when` lowering accepts `?.`, `?:` and domain enum literals (pherolang#504), and `examples/support`'s `NewTicket` carries `refundCents` (pherolang#482), so the case-runtime fixture's `support.ddd` is verbatim again and `raise(NewTicket)` generates (#913 closed). `polyglot-sql` stays `=0.14.4`: phero-driver pins it exactly, so it moves only in lockstep with a pherolang bump. The cases worker `PHERO_REV`, the generated case-app Cargo templates and the workspace + workers_gate locks move with it.
   - Previous pin: `phero-*` @ 62545ce (yestechgroup/pherolang main, the pherolang#519 squash-merge adding the `example` constraint keyword, on top of pherolang#517; was 74369cc) — `FeatureConstraints.examples` (the `.mox` `example` values) flows into `PropertyNode.examples` (grafeo `:Property.examples`, `GRAPH_FORMAT_VERSION` 32 → 33) and drives the hurl contract fixtures (#1043). pherolang#517 moves `DDD_MODEL_FORMAT_VERSION` 4 → 5 for the entity-design persistence `lifecycle { … }` block: codegraph does not lower it yet, so each one is a named hard error on the run path and in `doctor --ddd-files` (`ingest::ddd_invokes::unlowered_lifecycles`, retired by #1049 — see "The `.ddd` persistence lifecycle"), and `tests/fixtures/ddd/*.ddd.json` were re-blessed for format 5. The generated case-app Cargo templates, the cases worker `PHERO_REV` and the workspace + workers_gate locks move with it.
   - Previous pin: `phero-*` @ 74369cc (yestechgroup/pherolang main, pherolang#515 closing pherolang#514; was 658997f; also carries #512/#513) — IFML commands gain a typed `output:` kind (`phero_ir::ifml::CommandOutput { Table, Details, Json, None, Custom }`; an unknown kind is checker error E0112, which the IFML front door treats as a hard error) and `ManifestCommand.output`; `IFML_MANIFEST_FORMAT_VERSION` 2 → 3. Upstream's `IfmlManifest::from_json` accepts only v3, so codegraph reads the stored blob through ONE reader, `codegraph_generate::ifml::manifest::read_manifest`, which accepts v2 (every `output = None`) and v3 and turns anything else into a named error (it replaced a silent `.ok()?` in the IFML action e2e plane). `GRAPH_FORMAT_VERSION` 27 → 28 so warm caches re-ingest the manifest. #512 adds per-call `mappings`, `refuse when` and `effective <field>` to an `invokes` entry (`DecisionRef`); codegraph does not mirror them yet (#987), so `ingest::ddd_invokes::unlowered_invokes_clauses` refuses each by name on the run path (`Error::DddModel`) and in `codegraph doctor --ddd-files` (`FAIL ddd invokes — …`). Gates: `pherolang_fixture_sweep`, `ifml_command_manifest_tests` (upstream `examples/support/cli.ifml` through compile → ingest → `get_ifml_manifest`, mock + Grafeo), the in-crate `ifml::manifest` + `ingest::ddd_invokes` KATs, `artifact_kit_tests`. Epic #578, issue #991.
