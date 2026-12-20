@@ -2300,9 +2300,18 @@ child's own fields.
   generated_app_with_root_guarded_child_operations_compiles` (SeaORM, eager
   and lazy units) + `worker_wasm_compile_tests -- --ignored` (the fixture's
   `addLine`/`saveLine` carry a root guard: cornucopia, native + wasm32).
-- **Recorded**: a live gate driving the 403/2xx legs against Postgres; a
-  root guard that reads an operation parameter (`line.quantity`) is a named
-  refusal; IFML `save`/`remove` child actions on item rows.
+- **Live gate**: `service_ops_hurl_gate -- --ignored
+  root_guarded_child_actions_serve_over_http` (the ops `live-b` shard,
+  which runs the whole binary): the emitted contract with an API key, then a probe as
+  JWT persona sessions (`test_framework::personas`, shared with the case MVP
+  gate) — the member's `add` 403s on the capability, the Draft-guarded
+  `add`/`save`/`relabel` land and `remove` 403s; the gate stamps the parent
+  `Calculated` over psql, after which those three 403 and `remove` lands; a
+  psql proof that no refused leg wrote a row. Teeth: a guard rendered always
+  true fails both `remove` legs.
+- **Recorded**: a root guard that reads an operation parameter
+  (`line.quantity`) is a named refusal; IFML `save`/`remove` child actions on
+  item rows.
 
 ### The collection add loads the parent first (issue #692)
 

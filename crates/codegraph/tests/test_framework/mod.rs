@@ -6,6 +6,7 @@ pub mod cornucopia_sql;
 pub mod extras;
 pub mod node_project;
 pub mod normalize;
+pub mod personas;
 pub mod pgmq;
 pub mod playwright;
 pub mod postgres;
