@@ -428,14 +428,14 @@ pub async fn body_refusals(
             continue;
         }
         // Composites are `composite_refusals`' to name (issue #1104).
-        if let Err(reason) = super::routes::routes_for_entity_inner(
+        if let Err(reason) = Box::pin(super::routes::routes_for_entity_inner(
             db,
             config,
             &domain,
             &title,
             &BodyRenderContext::default(),
             false,
-        )
+        ))
         .await
         {
             refusals.push(reason);

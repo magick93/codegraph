@@ -388,7 +388,18 @@ pub async fn routes_for_entity(
     entity_title: &str,
     body: &BodyRenderContext,
 ) -> Result<Vec<ServiceOpRoute>, String> {
-    routes_for_entity_inner(db, config, domain, entity_title, body, true).await
+    // Boxed: the planner's future is large, and every validation check and
+    // generator that plans routes would otherwise carry it inline (a debug
+    // build overflowed the 2 MiB test-thread stack).
+    Box::pin(routes_for_entity_inner(
+        db,
+        config,
+        domain,
+        entity_title,
+        body,
+        true,
+    ))
+    .await
 }
 
 /// The op's action parameters: a bodied op's, or a create-shaped op's
