@@ -391,6 +391,85 @@ pub async fn routes_for_entity(
     routes_for_entity_inner(db, config, domain, entity_title, body, true).await
 }
 
+/// The op's action parameters: a bodied op's, or a create-shaped op's
+/// boundary payload (issue #767). Other ops take none.
+fn route_params(
+    op: &codegraph_core::types::DddServiceOperation,
+    create_shape: bool,
+    boundary_index: &crate::ddd::dto_boundaries::DtoBoundaryIndex,
+    body: &BodyRenderContext,
+) -> Result<Vec<crate::ddd::body_params::BodyParam>, String> {
+    if op.bodies.is_empty() && !create_shape {
+        return Ok(Vec::new());
+    }
+    crate::ddd::body_lower::body_params(
+        &op.name,
+        &op.params,
+        boundary_index,
+        &body.domain_types_crate,
+        body.dto_casing,
+    )
+    .map_err(|refusal| refusal.0)
+}
+
+/// The names of the op's declared `throws` vocabulary.
+fn declared_throws(op: &codegraph_core::types::DddServiceOperation) -> Vec<String> {
+    op.throws
+        .iter()
+        .filter_map(|json| json.get("name").and_then(serde_json::Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The facts [`finish_route`] needs beyond the route itself.
+struct FinishRoute<'a> {
+    condition: Option<&'a str>,
+    /// The op's guard reads only the loaded record (no injected scope).
+    client_guard_eligible: bool,
+    fields: &'a std::collections::HashMap<String, super::types::FieldInfo>,
+    machine_states: &'a [String],
+    gather_tree: Option<&'a crate::ddd::repository_emitter::EntityTree>,
+    nested: bool,
+    self_guard: super::self_guard::SelfGuardInput<'a>,
+}
+
+/// Attaches what is decided after the route is built: the client copies of
+/// its guards and the caller guard (issue #1113), the gather plan (issue
+/// #1091 Phase 3) and the pre-rendered execution body (issue #778).
+async fn finish_route(route: &mut ServiceOpRoute, facts: FinishRoute<'_>) -> Result<(), String> {
+    // Issue #1113 ask 3: the guard the page can decide from the record it
+    // holds hides the action button it would refuse.
+    if facts.client_guard_eligible {
+        route.client_guard = facts.condition.and_then(|condition| {
+            super::client_guard::lower_client_guard(
+                condition,
+                facts.fields,
+                facts.machine_states,
+                facts.self_guard.casing,
+            )
+        });
+    }
+    // Issue #1113: the configured caller guard, rendered over the loaded
+    // record.
+    if let Some(plan) = super::self_guard::plan_self_guard(facts.self_guard).await? {
+        route.self_guard_block = plan.block;
+        route.client_caller_guard = plan.client;
+    }
+    // Issue #1091 Phase 3: the record and the op's read models in one gather
+    // function call.
+    route.gather = facts.gather_tree.and_then(|tree| {
+        crate::db::statement_fns_gather::plan_for_route(
+            tree,
+            &route.snake,
+            &route.decision_calls,
+            route.record_load,
+            facts.nested,
+        )
+    });
+    route.execution_block = render_execution_block(route);
+    Ok(())
+}
+
 /// [`routes_for_entity`], with the composite routes (issue #1104) planned
 /// only when `with_composites` is set: a composite resolves its LATER steps
 /// through this function on their own entities, without their composites.
@@ -683,24 +762,8 @@ pub(super) async fn routes_for_entity_inner(
                 )?;
                 // Issue #767: the create-shaped op's boundary IS the
                 // collection-level create payload, so its body resolves too.
-                let params = if op.bodies.is_empty() && !create_shape {
-                    Vec::new()
-                } else {
-                    crate::ddd::body_lower::body_params(
-                        &op.name,
-                        &op.params,
-                        &boundary_index,
-                        &body.domain_types_crate,
-                        body.dto_casing,
-                    )
-                    .map_err(|refusal| refusal.0)?
-                };
-                let throws: Vec<String> = op
-                    .throws
-                    .iter()
-                    .filter_map(|json| json.get("name").and_then(serde_json::Value::as_str))
-                    .map(str::to_string)
-                    .collect();
+                let params = route_params(op, create_shape, &boundary_index, body)?;
+                let throws = declared_throws(op);
                 let shape = RouteShape {
                     domain,
                     entity_title,
@@ -806,52 +869,30 @@ pub(super) async fn routes_for_entity_inner(
                     exec_in_block: String::new(),
                     decision_calls,
                 };
-                // Issue #1113 ask 3: the guard the page can decide from the
-                // record it holds hides the action button it would refuse.
-                if injected.is_empty() && record_load {
-                    route.client_guard = op.condition.as_deref().and_then(|condition| {
-                        super::client_guard::lower_client_guard(
-                            condition,
-                            &fields,
-                            &machine_states,
-                            body.dto_casing,
-                        )
-                    });
-                }
-                // Issue #1113: the configured caller guard, rendered over
-                // the loaded record.
-                if let Some(plan) =
-                    super::self_guard::plan_self_guard(super::self_guard::SelfGuardInput {
-                        db,
-                        config,
-                        service: &service.name,
-                        op: &op.name,
-                        entity_title,
-                        props: &props,
-                        record_load,
-                        row_lock: body.row_lock,
-                        key_bypass: surface.as_ref().is_none_or(|policy| policy.key_bypass),
-                        casing: body.dto_casing,
-                    })
-                    .await?
-                {
-                    route.self_guard_block = plan.block;
-                    route.client_caller_guard = plan.client;
-                }
-                // Issue #1091 Phase 3: the record and the op's read models
-                // in one gather function call.
-                route.gather = gather_tree.as_ref().and_then(|tree| {
-                    crate::db::statement_fns_gather::plan_for_route(
-                        tree,
-                        &route.snake,
-                        &route.decision_calls,
-                        route.record_load,
-                        scoped.is_some(),
-                    )
-                });
-                // Issue #778: the pre-rendered execution body (seam/read/
-                // delete here; the remaining arms stay template-owned).
-                route.execution_block = render_execution_block(&route);
+                finish_route(
+                    &mut route,
+                    FinishRoute {
+                        condition: op.condition.as_deref(),
+                        client_guard_eligible: injected.is_empty() && record_load,
+                        fields: &fields,
+                        machine_states: &machine_states,
+                        gather_tree: gather_tree.as_ref(),
+                        nested: scoped.is_some(),
+                        self_guard: super::self_guard::SelfGuardInput {
+                            db,
+                            config,
+                            service: &service.name,
+                            op: &op.name,
+                            entity_title,
+                            props: &props,
+                            record_load,
+                            row_lock: body.row_lock,
+                            key_bypass: surface.as_ref().is_none_or(|policy| policy.key_bypass),
+                            casing: body.dto_casing,
+                        },
+                    },
+                )
+                .await?;
                 routes.push(route);
             }
         }
