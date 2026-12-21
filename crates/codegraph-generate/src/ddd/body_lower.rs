@@ -726,6 +726,16 @@ impl<'a> Lowerer<'a> {
                      `Option`-typed and declares the raise for the absent row)",
                 ));
             }
+            if call.op.eq_ignore_ascii_case("create") {
+                // Issue #1104: the canonical create body lowers on the
+                // collection-level create plane before it reaches here.
+                return Err(self.refuse(
+                    "`self.create(..)` outside the canonical create body — it lowers \
+                     only as the whole body `let x = self.create(input); return x;` \
+                     over the receiver's declared `X create(XDraft input)` operation, \
+                     taking the operation's lone input boundary",
+                ));
+            }
             return Err(self.refuse(&format!(
                 "the call `self.{}(..)` — the generated action plane lowers only \
                  `self.findById(..)` and `self.save(..)`; a domain operation call \

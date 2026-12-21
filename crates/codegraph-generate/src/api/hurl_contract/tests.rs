@@ -403,6 +403,7 @@ fn child_op_boundary_payload_drives_the_contract_body() {
         authorize_unit: false,
         self_guard_block: String::new(),
         client_guard: None,
+        client_caller_guard: None,
         api_key: Default::default(),
         injected_guard: None,
         invariant_block: None,
@@ -415,6 +416,8 @@ fn child_op_boundary_payload_drives_the_contract_body() {
         publish_arg: None,
         decision_calls: Vec::new(),
         gather: None,
+        composite_step: false,
+        exec_in_block: String::new(),
     };
     let legs = actions::child_action_legs(
         &route,
@@ -539,6 +542,7 @@ fn create_payload_with_a_required_entity_ref_emits_no_create_leg() {
         authorize_unit: false,
         self_guard_block: String::new(),
         client_guard: None,
+        client_caller_guard: None,
         api_key: Default::default(),
         injected_guard: None,
         invariant_block: None,
@@ -551,6 +555,8 @@ fn create_payload_with_a_required_entity_ref_emits_no_create_leg() {
         publish_arg: None,
         decision_calls: Vec::new(),
         gather: None,
+        composite_step: false,
+        exec_in_block: String::new(),
     };
     let legs = actions::state_aware_legs(
         &[route],
@@ -605,6 +611,7 @@ fn child_payload_with_a_required_entity_ref_keeps_the_failure_footprint() {
         authorize_unit: false,
         self_guard_block: String::new(),
         client_guard: None,
+        client_caller_guard: None,
         api_key: Default::default(),
         injected_guard: None,
         invariant_block: None,
@@ -617,6 +624,8 @@ fn child_payload_with_a_required_entity_ref_keeps_the_failure_footprint() {
         publish_arg: None,
         decision_calls: Vec::new(),
         gather: None,
+        composite_step: false,
+        exec_in_block: String::new(),
     };
     let legs = actions::child_action_legs(
         &route,

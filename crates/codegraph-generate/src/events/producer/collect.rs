@@ -109,6 +109,8 @@ struct RawSite {
     entity: Option<String>,
     arm: EmissionArm,
     own_writes: BTreeSet<String>,
+    /// More entity surfaces the site reads (a composite's steps, #1104).
+    extra_entities: Vec<(String, String)>,
 }
 
 #[async_trait]
@@ -200,10 +202,19 @@ impl ProducerSource for GraphProducerSource<'_> {
                             entity: None,
                             arm: EmissionArm::Unknown,
                             own_writes: BTreeSet::new(),
+                            extra_entities: Vec::new(),
                         });
                         continue;
                     }
-                    let entity = bind_entity(model, op, db, &type_suffix).await;
+                    // A composite (issue #1104) routes on its first step's
+                    // entity.
+                    let bound_op = if op.is_composite() {
+                        crate::ddd::service_ops::step_operation(model, &op.steps[0]).unwrap_or(op)
+                    } else {
+                        op
+                    };
+                    let entity = bind_entity(model, bound_op, db, &type_suffix).await;
+                    let mut extra_entities: Vec<(String, String)> = Vec::new();
                     let domain = match &entity {
                         Some(title) => entity_domain(db, config, title)
                             .await
@@ -244,7 +255,19 @@ impl ProducerSource for GraphProducerSource<'_> {
                                                 ));
                                             }
                                         }
-                                        classify_arm(&route.execution)
+                                        if let ExecutionKind::Composite { plan } = &route.execution
+                                        {
+                                            extra_entities = plan
+                                                .steps
+                                                .iter()
+                                                .map(|step| {
+                                                    (step.domain.clone(), step.entity_title.clone())
+                                                })
+                                                .collect();
+                                            EmissionArm::Composite(composite_emission(op, plan))
+                                        } else {
+                                            classify_arm(&route.execution)
+                                        }
                                     }
                                     None => EmissionArm::Unknown,
                                 },
@@ -262,6 +285,7 @@ impl ProducerSource for GraphProducerSource<'_> {
                         entity,
                         arm,
                         own_writes,
+                        extra_entities,
                     });
                 }
             }
@@ -288,6 +312,7 @@ impl ProducerSource for GraphProducerSource<'_> {
                         entity: None,
                         arm: EmissionArm::Unknown,
                         own_writes: BTreeSet::new(),
+                        extra_entities: Vec::new(),
                     });
                 }
             }
@@ -296,31 +321,37 @@ impl ProducerSource for GraphProducerSource<'_> {
         // Resolve the response surfaces (one per distinct bound entity).
         let mut entities: BTreeMap<(String, String), ProducerEntitySurface> = BTreeMap::new();
         let mut writable: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-        for site in &raw_sites {
-            let Some(title) = site.entity.as_deref() else {
-                continue;
-            };
-            let key = (site.domain.clone(), title.to_string());
+        let surface_keys: Vec<(String, String)> = raw_sites
+            .iter()
+            .flat_map(|site| {
+                site.entity
+                    .iter()
+                    .map(|title| (site.domain.clone(), title.clone()))
+                    .chain(site.extra_entities.iter().cloned())
+            })
+            .collect();
+        for key in surface_keys {
             if entities.contains_key(&key) {
                 continue;
             }
-            let context = match build_dto_context(db, title, &site.domain, config).await {
+            let (site_domain, title) = (&key.0, key.1.as_str());
+            let context = match build_dto_context(db, title, site_domain, config).await {
                 Ok(context) => context,
                 Err(error) => {
                     // The planner reports R9 for a missing surface; the cause
                     // must not vanish with it (issue #898).
                     crate::events::model::warn_once(
-                        &format!("producer-surface:{}:{title}", site.domain),
+                        &format!("producer-surface:{site_domain}:{title}"),
                         &format!(
                             "events producer: `{title}` (domain `{}`) has no `{{Entity}}Response` \
                              surface — building its DTO context failed: {error}",
-                            site.domain
+                            *site_domain
                         ),
                     );
                     continue;
                 }
             };
-            let mut surface = surface_from_context(&context, title, &site.domain);
+            let mut surface = surface_from_context(&context, title, site_domain);
             // The natural-key / surrogate-identity alternatives (#821): the
             // graph's `id`-marked features (the DTO's synthetic `id` is the
             // storage key; W1 names the declared column).
@@ -428,6 +459,40 @@ fn routes_ref<'a>(
     routes.iter().find(|route| route.op_name == op)
 }
 
+/// The publishing facts of a composite route (issue #1104): its steps and
+/// the `emits` clause's payload bindings.
+fn composite_emission(
+    op: &codegraph_core::types::DddServiceOperation,
+    plan: &crate::ddd::service_ops::CompositePlan,
+) -> super::planner::CompositeEmission {
+    super::planner::CompositeEmission {
+        steps: plan
+            .steps
+            .iter()
+            .map(|step| super::planner::CompositeStepSource {
+                key: step.key.clone(),
+                local: step.local.clone(),
+                domain: step.domain.clone(),
+                title: step.entity_title.clone(),
+            })
+            .collect(),
+        payload: op
+            .emitted_refs
+            .iter()
+            .map(|event| {
+                (
+                    event.name.clone(),
+                    event
+                        .payload
+                        .iter()
+                        .map(|binding| (binding.field.clone(), binding.expr.clone()))
+                        .collect(),
+                )
+            })
+            .collect(),
+    }
+}
+
 fn classify_arm(execution: &ExecutionKind) -> EmissionArm {
     match execution {
         ExecutionKind::Update { state: Some(state) } => EmissionArm::Transition(state.clone()),
@@ -443,6 +508,8 @@ fn classify_arm(execution: &ExecutionKind) -> EmissionArm {
         },
         ExecutionKind::Body { .. } => EmissionArm::NonPublishing("statement-body"),
         ExecutionKind::Create { .. } => EmissionArm::NonPublishing("create-shaped"),
+        // The collector reads a composite's plan itself (`composite_emission`).
+        ExecutionKind::Composite { .. } => EmissionArm::Unknown,
         ExecutionKind::Delete => EmissionArm::NonPublishing("delete"),
         ExecutionKind::Read
         | ExecutionKind::ProjectionRead { .. }

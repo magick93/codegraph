@@ -108,6 +108,20 @@ pub fn r4(event: &str, service: &str, op: &str, reason: &str) -> String {
     )
 }
 
+/// R13 — a composite's payload binding does not resolve (issue #1104).
+#[must_use]
+pub fn r13(event: &str, service: &str, op: &str, field: &str, expr: &str, reason: &str) -> String {
+    let bound = if expr.is_empty() {
+        String::new()
+    } else {
+        format!(" (bound to `{expr}`)")
+    };
+    format!(
+        "event `{event}` field `{field}`{bound} of composite operation `{service}.{op}` cannot be \
+         published: {reason} — bind it in the `emits` clause as `{field} = <step>.<member>`"
+    )
+}
+
 /// R5 — duplicate emission.
 #[must_use]
 pub fn r5(event: &str, service: &str, op: &str) -> String {

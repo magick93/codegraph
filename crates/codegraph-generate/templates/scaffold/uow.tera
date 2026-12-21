@@ -237,6 +237,13 @@ impl<'a> Tx<'a> {
         Ok(DbTx::Unit(self.client(), None))
     }
 
+    /// Begin the unit's transaction now (issue #1104): a composite service
+    /// operation's later writes must join it, never run on the fresh source
+    /// [`Self::fn_write_conn`] uses for a unit that has not begun.
+    pub async fn begin_now(&self) -> Result<(), DbError> {
+        self.lazy.ensure(self.client()).await
+    }
+
     /// The unit's own transaction, begun now, for a generated WRITE
     /// function whose work must commit with later statements of the same
     /// unit (the events producer's publishes, issue #1091). Never the fresh
@@ -397,7 +404,14 @@ pub struct Tx<'a> {
 }
 
 impl<'a> Tx<'a> {
-{% if project.db_statement_functions %}    /// The connection the generated repositories run on: the first call
+{% if project.db_statement_functions %}    /// Begin the unit's transaction now (issue #1104): a composite service
+    /// operation's later function writes must join it, never run on the
+    /// pool [`Self::fn_conn`] uses for a unit that has not begun.
+    pub async fn begin_now(&self) -> Result<(), DbError> {
+        self.conn().await.map(|_| ())
+    }
+
+    /// The connection the generated repositories run on: the first call
     /// begins the transaction and installs the session.
     pub async fn conn(&self) -> Result<&DatabaseTransaction, DbError> {
         self.tx

@@ -26,6 +26,8 @@ fn create_op(
         child_scope: None,
         invokes: Vec::new(),
         decision_refs: Vec::new(),
+        steps: Vec::new(),
+        emitted_refs: Vec::new(),
         ordinal: 0,
     }
 }
@@ -93,7 +95,7 @@ fn create_shaped_predicate_accepts_the_issue_shape() {
         vec![dto_param("input", "NewBookDraft", false)],
         class_json("Book"),
     );
-    assert!(super::routes::create_shape_candidate(
+    assert!(super::create_shape::create_shape_candidate(
         &op,
         &model,
         "BookType",
@@ -120,7 +122,7 @@ fn create_shaped_predicate_refuses_every_non_create_shape() {
         vec![dto_param("input", "NewBookDraft", false)],
         class_json("Book"),
     );
-    assert!(!super::routes::create_shape_candidate(
+    assert!(!super::create_shape::create_shape_candidate(
         &no_create,
         &model,
         "BookType",
@@ -129,7 +131,7 @@ fn create_shaped_predicate_refuses_every_non_create_shape() {
     ));
 
     // A nested child entity's create is the child-op plane's.
-    assert!(!super::routes::create_shape_candidate(
+    assert!(!super::create_shape::create_shape_candidate(
         &base(),
         &model,
         "BookType",
@@ -140,14 +142,14 @@ fn create_shaped_predicate_refuses_every_non_create_shape() {
     // An op-level `when` guard has no record to evaluate (keeps its seam).
     let mut guarded = base();
     guarded.condition = Some("title == title".to_string());
-    assert!(!super::routes::create_shape_candidate(
+    assert!(!super::create_shape::create_shape_candidate(
         &guarded, &model, "BookType", &surface, None
     ));
 
     // A statement body wins over the create shape.
     let mut bodied = base();
     bodied.bodies.insert("stmt".to_string(), String::new());
-    assert!(!super::routes::create_shape_candidate(
+    assert!(!super::create_shape::create_shape_candidate(
         &bodied, &model, "BookType", &surface, None
     ));
 
@@ -157,7 +159,7 @@ fn create_shaped_predicate_refuses_every_non_create_shape() {
     two_params
         .params
         .push(dto_param("other", "NewBookDraft", false));
-    assert!(!super::routes::create_shape_candidate(
+    assert!(!super::create_shape::create_shape_candidate(
         &two_params,
         &model,
         "BookType",
@@ -173,7 +175,7 @@ fn create_shaped_predicate_refuses_every_non_create_shape() {
         }],
         class_json("Book"),
     );
-    assert!(!super::routes::create_shape_candidate(
+    assert!(!super::create_shape::create_shape_candidate(
         &primitive_param,
         &model,
         "BookType",
@@ -185,7 +187,7 @@ fn create_shaped_predicate_refuses_every_non_create_shape() {
         vec![dto_param("input", "NewBookDraft", false)],
         dto_json("BookSummary"),
     );
-    assert!(!super::routes::create_shape_candidate(
+    assert!(!super::create_shape::create_shape_candidate(
         &dto_return,
         &model,
         "BookType",
@@ -195,7 +197,7 @@ fn create_shaped_predicate_refuses_every_non_create_shape() {
     let mut delete_delegation = base();
     delete_delegation.delegation_target = Some("BookRepository".to_string());
     delete_delegation.delegation_operation = Some("delete".to_string());
-    assert!(!super::routes::create_shape_candidate(
+    assert!(!super::create_shape::create_shape_candidate(
         &delete_delegation,
         &model,
         "BookType",
@@ -206,7 +208,7 @@ fn create_shaped_predicate_refuses_every_non_create_shape() {
     let mut save_delegation = base();
     save_delegation.delegation_target = Some("BookRepository".to_string());
     save_delegation.delegation_operation = Some("save".to_string());
-    assert!(super::routes::create_shape_candidate(
+    assert!(super::create_shape::create_shape_candidate(
         &save_delegation,
         &model,
         "BookType",

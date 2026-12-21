@@ -1479,6 +1479,7 @@ async fn collection_add_plans_ok_then_not_found_legs() {
         authorize_unit: false,
         self_guard_block: String::new(),
         client_guard: None,
+        client_caller_guard: None,
         api_key: Default::default(),
         injected_guard: None,
         invariant_block: None,
@@ -1491,6 +1492,8 @@ async fn collection_add_plans_ok_then_not_found_legs() {
         publish_arg: None,
         decision_calls: Vec::new(),
         gather: None,
+        composite_step: false,
+        exec_in_block: String::new(),
     };
     let legs = super::assembly::plan_action_legs(&db, "PayRunLineType", &route).await;
     let kinds: Vec<ActionActKind> = legs.iter().map(|(kind, _)| *kind).collect();

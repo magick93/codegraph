@@ -17,7 +17,17 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
 {%- endif %}
 {% for op in service_ops %}
 {{ op.authorize_fn | default(value="") }}
-/// Service operation `{{ op.op_name }}` (service `{{ op.service }}`, issue
+{% if op.execution.kind == "composite" %}/// The request body of composite service operation `{{ op.op_name }}`
+/// (issue #1104): one key per step, each the step's input boundary. A
+/// member a step binds from an earlier step's record is filled by the
+/// server and must be left out.
+#[derive(utoipa::ToSchema)]
+pub struct {{ op.execution.plan.request_struct }} {
+{% for step in op.execution.plan.steps %}    /// The input of step `{{ step.label }}`{% if step.bindings %} (filled by the server:{% for b in step.bindings %} `{{ b.member }}` from `{{ b.from }}`{% endfor %}){% endif %}.
+    #[schema(rename = "{{ step.key }}")]
+    pub {{ step.local }}: {{ step.request_body }},
+{% endfor %}}
+{% endif %}/// Service operation `{{ op.op_name }}` (service `{{ op.service }}`, issue
 /// #590): `{% if op.execution.kind == "sql_read" %}QUERY …/actions/{% elif op.execution.kind == "evaluate" %}QUERY …/{id}/actions/{% else %}POST …/{id}/actions/{% endif %}{{ op.snake }}` — the IFML action button's
 /// wire shape (#559) with the actor policy enforced server-side. Child
 /// entities nest the route under the parent and load the record through
@@ -56,7 +66,7 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
         ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
     ),
 {% endif %}
-{% elif op.execution.kind == "create" or op.execution.kind == "sql_read" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}
+{% elif op.execution.kind == "create" or op.execution.kind == "composite" or op.execution.kind == "sql_read" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}
     path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/actions/{{ op.snake }}",
 {% if op.execution.kind == "sql_read" %}    // Served on the HTTP QUERY method (issue #977); OpenAPI 3.1 has no
     // `query` operation, so the path documents `post` plus the extension.
@@ -77,6 +87,8 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
 {% endif %}
 {% if op.execution.kind == "create" %}
     request_body(content = {{ op.execution.plan.request_body | default(value="serde_json::Value") }}, description = "The modeled DTO boundary create body"),
+{% endif %}{% if op.execution.kind == "composite" %}
+    request_body(content = {{ op.execution.plan.request_struct }}, description = "One input per step of the composite operation"),
 {% endif %}{% if op.execution.kind == "contained_add" %}
     request_body(content = {{ op.execution.request_type }}, description = "The {{ op.execution.feature }} row to add"),
 {% endif %}
@@ -84,7 +96,12 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
     request_body(content = {{ op.execution.plan.params[0].request_body }}, description = "The modeled DTO boundary request body"),
 {% endif %}
     responses(
-{% if op.execution.kind == "create" %}
+{% if op.execution.kind == "composite" %}
+        (status = 201, description = "Created: one record per step, keyed by step", body = serde_json::Value),
+        (status = 403, description = "Denied by the actor policy"),
+        (status = 409, description = "A step conflicts with a stored record; nothing was written"),
+        (status = 422, description = "Invalid request body, or a failed validation; nothing was written"),
+{% elif op.execution.kind == "create" %}
         (status = 201, description = "Created", body = {{ entity_name }}Response),
         (status = 403, description = "Denied by the actor policy"),
         (status = 422, description = "Invalid request body, or a failed validation"),
@@ -144,7 +161,7 @@ pub async fn {{ op.fn_name }}(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
     headers: HeaderMap,
-{% if op.execution.kind == "create" %}
+{% if op.execution.kind == "create" or op.execution.kind == "composite" %}
     body: Option<Json<serde_json::Value>>,
 {% elif op.execution.kind == "child_op" and op.execution.action == "add" %}
 {% if op.execution.payload %}
@@ -184,7 +201,7 @@ pub async fn {{ op.fn_name }}(
             correlation_id: Some(extract_correlation_id(&headers)),
         });
     }
-{% endif %}    {{ op.fn_name }}_exec(state, api_key_info, headers{% if op.execution.kind == "child_op" and op.execution.action == "add" %}{{ exec_add_args }}{% elif op.execution.kind == "create" or op.execution.kind == "sql_read" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}{% else %}{{ exec_item_args }}{% endif %}, body).await
+{% endif %}    {{ op.fn_name }}_exec(state, api_key_info, headers{% if op.execution.kind == "child_op" and op.execution.action == "add" %}{{ exec_add_args }}{% elif op.execution.kind == "create" or op.execution.kind == "composite" or op.execution.kind == "sql_read" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}{% else %}{{ exec_item_args }}{% endif %}, body).await
 }
 
 /// The callable body of service operation `{{ op.op_name }}` (issue #875):
@@ -198,7 +215,7 @@ pub async fn {{ op.fn_name }}_exec(
     headers: HeaderMap,
 {% if op.execution.kind == "child_op" and op.execution.action == "add" %}{{ exec_add_params }}{% if op.execution.payload %}    body: Option<Json<serde_json::Value>>,
 {% else %}    body: Create{{ entity_name }}Body,
-{% endif %}{% elif op.execution.kind == "create" or op.execution.kind == "sql_read" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}    body: Option<Json<serde_json::Value>>,
+{% endif %}{% elif op.execution.kind == "create" or op.execution.kind == "composite" or op.execution.kind == "sql_read" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}    body: Option<Json<serde_json::Value>>,
 {% else %}{{ exec_item_params }}    body: Option<Json<serde_json::Value>>,
 {% endif %}) -> Result<axum::response::Response, AppError> {
     use axum::response::IntoResponse;
@@ -240,5 +257,25 @@ pub async fn {{ op.fn_name }}_exec(
 {% if op.execution.kind == "child_op" %}{# the child arm's action-chain tag line #}
 {% endif %}
 }
-{% endfor %}
+{% if op.exec_in_block | default(value="") | length > 0 %}
+/// Service operation `{{ op.op_name }}` as a step of a composite service
+/// operation (issue #1104): the same gates and lowering as
+/// [`{{ op.fn_name }}_exec`], on the CALLER's unit of work — it commits
+/// nothing and answers the created record.
+pub async fn {{ op.fn_name }}_exec_in(
+    unit: &crate::uow::Tx<'_>,
+    state: AppState,
+    api_key_info: ApiKeyInfo,
+    headers: HeaderMap,
+    body: Option<Json<serde_json::Value>>,
+) -> Result<crate::domain::{{ domain }}::{{ module_name }}::dto_response::{{ entity_name }}Response, AppError> {
+    let correlation_id = extract_correlation_id(&headers);
+{% if op.authorize_fn | default(value="") | length > 0 %}
+    if let Err(reason) = {{ op.fn_name }}_authorize(api_key_info.role.as_str()) {
+        return Err(AppError::forbidden(reason).with_correlation_id(correlation_id));
+    }
+{% endif %}
+{{ op.exec_in_block }}
+}
+{% endif %}{% endfor %}
 {% endif %}

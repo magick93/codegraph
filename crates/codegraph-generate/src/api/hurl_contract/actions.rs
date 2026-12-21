@@ -394,6 +394,58 @@ pub(super) fn state_aware_legs(
             });
             continue;
         }
+        // Issue #1104: a composite is COLLECTION-level and answers 201 with one
+        // record per step; a body missing a later step's input answers 422
+        // once the earlier steps ran — the unit rolls them back. A step whose
+        // unbound required entity reference the contract cannot seed omits
+        // both legs (the #767 rule).
+        if let ExecutionKind::Composite { plan } = &op.execution {
+            if plan
+                .steps
+                .iter()
+                .any(|step| !step.required_class_refs.is_empty())
+            {
+                continue;
+            }
+            let body = |steps: &[crate::ddd::service_ops::CompositeStep]| {
+                serde_json::Value::Object(
+                    steps
+                        .iter()
+                        .map(|step| (step.key.clone(), step.sample.clone()))
+                        .collect(),
+                )
+                .to_string()
+            };
+            legs.push(OpLeg {
+                op_name: op.op_name.clone(),
+                service: op.service.clone(),
+                snake: op.snake.clone(),
+                expect: 201,
+                seam_reason: "composite".to_string(),
+                collection: true,
+                body: body(&plan.steps),
+                ..Default::default()
+            });
+            if let Some((last, earlier)) = plan.steps.split_last()
+                && !earlier.is_empty()
+            {
+                legs.push(OpLeg {
+                    op_name: op.op_name.clone(),
+                    service: op.service.clone(),
+                    snake: op.snake.clone(),
+                    expect: 422,
+                    collection: true,
+                    body: body(earlier),
+                    note: format!(
+                        "composite without step `{}`: the earlier steps run, then the \
+                             request fails and the unit rolls them back",
+                        last.key
+                    ),
+                    ..Default::default()
+                });
+            }
+            continue;
+        }
         let leg = match &op.execution {
             ExecutionKind::Seam { reason } => OpLeg {
                 op_name: op.op_name.clone(),

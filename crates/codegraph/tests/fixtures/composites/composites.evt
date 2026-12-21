@@ -1,0 +1,8 @@
+// The onboarding event contract the composites design produces
+// (pherolang#525): a composite's payload binds the steps' returned records.
+import "composites.mox"
+
+event WorkerOnboarded version "1.0.0" {
+    workerId: String;
+    personId: String;
+}

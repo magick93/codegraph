@@ -367,8 +367,80 @@ pub enum ExecutionKind {
     /// outputs (and the record) — nothing is written. Served on the HTTP
     /// `QUERY` method: a safe, body-carrying read.
     Evaluate { plan: EvaluatePlan },
+    /// A composite service operation (issue #1104, pherolang#525): the steps
+    /// — create bodies of injected services — run in order on ONE unit of
+    /// work through each step's own `_exec_in` callable, a later step's
+    /// bound members filled from an earlier step's record id. The route is
+    /// COLLECTION-level on the first step's entity and answers 201 with one
+    /// record per step.
+    Composite { plan: CompositePlan },
     /// No executable lowering; the route answers 501 naming the gap.
     Seam { reason: String },
+}
+
+/// The lowering facts of one composite service operation (issue #1104).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CompositePlan {
+    /// The steps, in run order.
+    pub steps: Vec<CompositeStep>,
+    /// The doc-only request schema the handler module declares for the
+    /// OpenAPI document (`HireCompositeRequest`).
+    pub request_struct: String,
+    /// Some step writes through a one-statement function (issue #1091), so
+    /// the unit begins before the first step: a function write on a unit
+    /// that has not begun would run outside its transaction.
+    #[serde(default)]
+    pub begin_unit: bool,
+    /// The unit's transaction connection expression the publish block uses.
+    #[serde(default)]
+    pub publish_conn: String,
+    /// The pre-rendered publish block of the composite's `emits` (issue
+    /// #1104), attached by the handler generator's post-pass. Empty when
+    /// nothing publishes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub publish: String,
+}
+
+/// One step of a composite operation (issue #1104).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CompositeStep {
+    /// The step's body key and response key: the step operation, as authored.
+    pub key: String,
+    /// The handler-local binding of the step's record (`step_enrol`).
+    pub local: String,
+    /// The authored `Service.operation` the step runs.
+    pub label: String,
+    /// The step's non-committing callable, crate-qualified.
+    pub exec_in: String,
+    /// The step's returned record type, crate-qualified.
+    pub response_type: String,
+    /// The step's input boundary type (the OpenAPI schema of its body key).
+    pub request_body: String,
+    /// The step entity's title.
+    pub entity_title: String,
+    /// The step entity's domain.
+    pub domain: String,
+    /// The step's members filled from an earlier step's record id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<CompositeBinding>,
+    /// The step input the hurl contract sends: the boundary sample minus the
+    /// bound members.
+    pub sample: serde_json::Value,
+    /// Required entity-reference members no binding fills (a generated
+    /// contract cannot seed them, so the hurl legs are omitted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_class_refs: Vec<String>,
+}
+
+/// One bound member of a composite step (issue #1104).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CompositeBinding {
+    /// The member's wire key in the step's input boundary.
+    pub member: String,
+    /// The earlier step's key (`enrol`).
+    pub from: String,
+    /// The earlier step's handler-local record (`step_enrol`).
+    pub from_local: String,
 }
 
 /// The lowering facts of one projection read (issue #768).
@@ -499,6 +571,7 @@ impl ExecutionKind {
             Self::Delete
             | Self::Read
             | Self::Create { .. }
+            | Self::Composite { .. }
             | Self::ProjectionRead { .. }
             | Self::SqlRead { .. }
             | Self::Evaluate { .. }
@@ -679,6 +752,13 @@ pub struct ServiceOpRoute {
     /// decides it (issue #1113): the UI hides the action it would refuse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_guard: Option<String>,
+    /// The caller guard's client copy (issue #1113): a `callerMayAct(…)`
+    /// call over the [`super::client_guard::RECORD`] placeholder, when the
+    /// subject is a field of the bound record itself. `None` when the op
+    /// configures no caller guard, or its subject sits behind a reference
+    /// (the page does not hold it; the server decides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_caller_guard: Option<String>,
     /// How an API-key session fares at this route's authorization gate
     /// (issue #635), decided from the SAME policy surface the authorize fn
     /// renders from. `Unaffected` under `api_key_mode = "bypass"` (and for
@@ -753,6 +833,15 @@ pub struct ServiceOpRoute {
     /// function call (issue #1091 Phase 3). `None` = the expanded loads.
     #[serde(default)]
     pub gather: Option<crate::db::statement_fns_gather::GatherPlan>,
+    /// The op is a step of some composite operation (issue #1104): the
+    /// handler also emits its non-committing `_exec_in` callable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub composite_step: bool,
+    /// The pre-rendered body of the step's `_exec_in` callable (issue #1104):
+    /// the create arm ending in the record, not the 201 envelope. Empty for
+    /// an op that is no composite step.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub exec_in_block: String,
 }
 
 /// The compact injected-scope guard facts the hurl contract's planner

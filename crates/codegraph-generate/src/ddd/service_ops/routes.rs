@@ -7,6 +7,7 @@ use crate::ddd::design::DddDesignSurface;
 use crate::project_config::DtoKeyCasing;
 
 use super::contained::is_nested_child_of;
+use super::create_shape::{create_execution, create_shape_candidate};
 use super::execution::{RouteShape, execution_for, seam};
 use super::policy::{
     PolicySurface, render_authorize_fn_with_injected, render_authorize_fn_with_states,
@@ -67,10 +68,18 @@ pub struct BodyRenderContext {
     /// the cornucopia provider, with no lifecycle-hooks crate (whose
     /// `on_query` the expanded load runs). Default `false`.
     pub gather: bool,
+    /// The handler expression of the request unit's transaction connection
+    /// (issue #1104: a composite publishes its `emits` on it). The SeaORM
+    /// unit under `db_statement_functions` begins on first use, so its
+    /// `conn()` is async there.
+    pub unit_conn: String,
     /// How a child operation's parent-state guard (issue #1107) spells its
     /// parent row lock on the request's unit of work.
     pub row_lock: super::types::RowLock,
 }
+
+/// The default [`BodyRenderContext::unit_conn`].
+const UNIT_CONN: &str = "unit.conn()";
 
 impl Default for BodyRenderContext {
     /// The plane's default names — the fallback for the read-side callers
@@ -87,6 +96,7 @@ impl Default for BodyRenderContext {
             pipelined_reads: false,
             statement_functions: false,
             gather: false,
+            unit_conn: UNIT_CONN.to_string(),
             row_lock: super::types::RowLock::default(),
         }
     }
@@ -108,6 +118,12 @@ impl BodyRenderContext {
             gather: crate::db::statement_fns::statement_fns_target(project)
                 && project.is_cornucopia()
                 && project.identity.hooks_api_crate.is_empty(),
+            unit_conn: if !project.is_cornucopia() && project.codegen.db_statement_functions {
+                "unit.conn().await\n        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?"
+                    .to_string()
+            } else {
+                UNIT_CONN.to_string()
+            },
             row_lock: super::types::RowLock::for_project(project),
         }
     }
@@ -252,6 +268,9 @@ pub(super) fn covered_statuses(execution: &ExecutionKind) -> Vec<u16> {
         // Issue #767: the collection-level create documents 201 + the DTO's
         // validation 422, and there is no record-load 404.
         ExecutionKind::Create { .. } => covered.extend([201u16, 422]),
+        // Issue #1104: a composite documents 201, the steps' 422 and the 409
+        // a step's unique key answers on a repeat.
+        ExecutionKind::Composite { .. } => covered.extend([201u16, 409, 422]),
         // Issue #768: the item-addressed projection read keeps the record
         // load (404); the collection-addressed read loads none — an empty
         // collection is a 200 with `[]`.
@@ -368,6 +387,110 @@ pub async fn routes_for_entity(
     domain: &str,
     entity_title: &str,
     body: &BodyRenderContext,
+) -> Result<Vec<ServiceOpRoute>, String> {
+    // Boxed: the planner's future is large, and every validation check and
+    // generator that plans routes would otherwise carry it inline (a debug
+    // build overflowed the 2 MiB test-thread stack).
+    Box::pin(routes_for_entity_inner(
+        db,
+        config,
+        domain,
+        entity_title,
+        body,
+        true,
+    ))
+    .await
+}
+
+/// The op's action parameters: a bodied op's, or a create-shaped op's
+/// boundary payload (issue #767). Other ops take none.
+fn route_params(
+    op: &codegraph_core::types::DddServiceOperation,
+    create_shape: bool,
+    boundary_index: &crate::ddd::dto_boundaries::DtoBoundaryIndex,
+    body: &BodyRenderContext,
+) -> Result<Vec<crate::ddd::body_params::BodyParam>, String> {
+    if op.bodies.is_empty() && !create_shape {
+        return Ok(Vec::new());
+    }
+    crate::ddd::body_lower::body_params(
+        &op.name,
+        &op.params,
+        boundary_index,
+        &body.domain_types_crate,
+        body.dto_casing,
+    )
+    .map_err(|refusal| refusal.0)
+}
+
+/// The names of the op's declared `throws` vocabulary.
+fn declared_throws(op: &codegraph_core::types::DddServiceOperation) -> Vec<String> {
+    op.throws
+        .iter()
+        .filter_map(|json| json.get("name").and_then(serde_json::Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The facts [`finish_route`] needs beyond the route itself.
+struct FinishRoute<'a> {
+    condition: Option<&'a str>,
+    /// The op's guard reads only the loaded record (no injected scope).
+    client_guard_eligible: bool,
+    fields: &'a std::collections::HashMap<String, super::types::FieldInfo>,
+    machine_states: &'a [String],
+    gather_tree: Option<&'a crate::ddd::repository_emitter::EntityTree>,
+    nested: bool,
+    self_guard: super::self_guard::SelfGuardInput<'a>,
+}
+
+/// Attaches what is decided after the route is built: the client copies of
+/// its guards and the caller guard (issue #1113), the gather plan (issue
+/// #1091 Phase 3) and the pre-rendered execution body (issue #778).
+async fn finish_route(route: &mut ServiceOpRoute, facts: FinishRoute<'_>) -> Result<(), String> {
+    // Issue #1113 ask 3: the guard the page can decide from the record it
+    // holds hides the action button it would refuse.
+    if facts.client_guard_eligible {
+        route.client_guard = facts.condition.and_then(|condition| {
+            super::client_guard::lower_client_guard(
+                condition,
+                facts.fields,
+                facts.machine_states,
+                facts.self_guard.casing,
+            )
+        });
+    }
+    // Issue #1113: the configured caller guard, rendered over the loaded
+    // record.
+    if let Some(plan) = super::self_guard::plan_self_guard(facts.self_guard).await? {
+        route.self_guard_block = plan.block;
+        route.client_caller_guard = plan.client;
+    }
+    // Issue #1091 Phase 3: the record and the op's read models in one gather
+    // function call.
+    route.gather = facts.gather_tree.and_then(|tree| {
+        crate::db::statement_fns_gather::plan_for_route(
+            tree,
+            &route.snake,
+            &route.decision_calls,
+            route.record_load,
+            facts.nested,
+        )
+    });
+    route.execution_block = render_execution_block(route);
+    Ok(())
+}
+
+/// [`routes_for_entity`], with the composite routes (issue #1104) planned
+/// only when `with_composites` is set: a composite resolves its LATER steps
+/// through this function on their own entities, without their composites.
+pub(super) async fn routes_for_entity_inner(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+    entity_title: &str,
+    body: &BodyRenderContext,
+    with_composites: bool,
 ) -> Result<Vec<ServiceOpRoute>, String> {
     let models = db.get_ddd_models().await.map_err(|e| e.to_string())?;
     // A model may carry aggregate child operations with no service at all
@@ -563,7 +686,10 @@ pub async fn routes_for_entity(
     for model in &models {
         for service in &model.services {
             for op in &service.operations {
-                if op.is_protected {
+                // A composite (issue #1104) has no implementation of its own;
+                // it is refused by name pre-generation (`composite_refusals`)
+                // until it lowers, and never routes as a seam.
+                if op.is_protected || op.is_composite() {
                     continue;
                 }
                 let Some(bound) = bind_entity(model, op, db, &type_suffix).await else {
@@ -647,24 +773,8 @@ pub async fn routes_for_entity(
                 )?;
                 // Issue #767: the create-shaped op's boundary IS the
                 // collection-level create payload, so its body resolves too.
-                let params = if op.bodies.is_empty() && !create_shape {
-                    Vec::new()
-                } else {
-                    crate::ddd::body_lower::body_params(
-                        &op.name,
-                        &op.params,
-                        &boundary_index,
-                        &body.domain_types_crate,
-                        body.dto_casing,
-                    )
-                    .map_err(|refusal| refusal.0)?
-                };
-                let throws: Vec<String> = op
-                    .throws
-                    .iter()
-                    .filter_map(|json| json.get("name").and_then(serde_json::Value::as_str))
-                    .map(str::to_string)
-                    .collect();
+                let params = route_params(op, create_shape, &boundary_index, body)?;
+                let throws = declared_throws(op);
                 let shape = RouteShape {
                     domain,
                     entity_title,
@@ -688,21 +798,7 @@ pub async fn routes_for_entity(
                     throws: &throws,
                 };
                 if create_shape && op.delegation_target.is_some() {
-                    // The predicate's widened `save`-delegation arm changes the
-                    // op's lowering from an item-addressed update to a
-                    // collection-level create; name it so a consumer can see
-                    // the reclassification (unreachable through the pinned
-                    // compiler, reachable through a hand-built artifact).
-                    crate::ddd::design::warn_once(
-                        &format!("create-shape:{}::{}", service.name, op.name),
-                        &format!(
-                            "service op `{}` returns the bound entity with a lone input \
-                             boundary and delegates to `save` — it lowers as a \
-                             COLLECTION-level create (201) rather than an item-addressed \
-                             update",
-                            op.name
-                        ),
-                    );
+                    warn_create_reclassification(&service.name, &op.name);
                 }
                 let execution = if let Some(plan) = evaluate {
                     ExecutionKind::Evaluate { plan }
@@ -761,6 +857,7 @@ pub async fn routes_for_entity(
                     authorize_unit: injected.iter().any(|scope| scope.direct_load.is_some()),
                     self_guard_block: String::new(),
                     client_guard: None,
+                    client_caller_guard: None,
                     api_key: super::policy::api_key_gate(surface.as_ref(), &op.capabilities),
                     injected_guard,
                     invariant_block: None,
@@ -775,55 +872,66 @@ pub async fn routes_for_entity(
                     execution_block: String::new(),
                     publish_arg: None,
                     gather: None,
+                    composite_step: super::composite::is_composite_step(
+                        &models,
+                        &service.name,
+                        &op.name,
+                    ),
+                    exec_in_block: String::new(),
                     decision_calls,
                 };
-                // Issue #1113 ask 3: the guard the page can decide from the
-                // record it holds hides the action button it would refuse.
-                if injected.is_empty() && record_load {
-                    route.client_guard = op.condition.as_deref().and_then(|condition| {
-                        super::client_guard::lower_client_guard(
-                            condition,
-                            &fields,
-                            &machine_states,
-                            body.dto_casing,
-                        )
-                    });
-                }
-                // Issue #1113: the configured caller guard, rendered over
-                // the loaded record.
-                if let Some(block) =
-                    super::self_guard::plan_self_guard(super::self_guard::SelfGuardInput {
-                        db,
-                        config,
-                        service: &service.name,
-                        op: &op.name,
-                        entity_title,
-                        props: &props,
-                        record_load,
-                        row_lock: body.row_lock,
-                        key_bypass: surface.as_ref().is_none_or(|policy| policy.key_bypass),
-                    })
-                    .await?
-                {
-                    route.self_guard_block = block;
-                }
-                // Issue #1091 Phase 3: the record and the op's read models
-                // in one gather function call.
-                route.gather = gather_tree.as_ref().and_then(|tree| {
-                    crate::db::statement_fns_gather::plan_for_route(
-                        tree,
-                        &route.snake,
-                        &route.decision_calls,
-                        route.record_load,
-                        scoped.is_some(),
-                    )
-                });
-                // Issue #778: the pre-rendered execution body (seam/read/
-                // delete here; the remaining arms stay template-owned).
-                route.execution_block = render_execution_block(&route);
+                finish_route(
+                    &mut route,
+                    FinishRoute {
+                        condition: op.condition.as_deref(),
+                        client_guard_eligible: injected.is_empty() && record_load,
+                        fields: &fields,
+                        machine_states: &machine_states,
+                        gather_tree: gather_tree.as_ref(),
+                        nested: scoped.is_some(),
+                        self_guard: super::self_guard::SelfGuardInput {
+                            db,
+                            config,
+                            service: &service.name,
+                            op: &op.name,
+                            entity_title,
+                            props: &props,
+                            record_load,
+                            row_lock: body.row_lock,
+                            key_bypass: surface.as_ref().is_none_or(|policy| policy.key_bypass),
+                            casing: body.dto_casing,
+                        },
+                    },
+                )
+                .await?;
                 routes.push(route);
             }
         }
+    }
+
+    if with_composites {
+        let composites = super::composite::composite_routes(
+            super::composite::CompositeCtx {
+                db,
+                config,
+                domain,
+                entity_title,
+                body,
+                type_suffix: &type_suffix,
+                surface: surface.as_ref(),
+                fields: &fields,
+                response_type: &format!(
+                    "crate::domain::{domain}::{module_name}::dto_response::{response_type}"
+                ),
+                machine_states: &machine_states,
+                render_facts: &render_facts,
+            },
+            &models,
+            &routes,
+            &mut seen,
+        )
+        .await?;
+        routes.extend(composites);
     }
 
     let child_ctx = ChildOpCtx {
@@ -1060,155 +1168,6 @@ async fn resolve_injected_scopes(
 /// fix — never a silently broader write, never a patch of the parent row.
 /// The #767 create-shaped predicate (see [`create_execution`]).
 ///
-/// A create-shaped op declares no statement body and no machine transition,
-/// binds the route entity, exposes the entity's `create` op, and has exactly
-/// one parameter that is a modeled INPUT boundary — with a return slot that
-/// resolves to the bound entity's designed class. A nested child entity is
-/// NOT create-shaped: its create rides the child-op plane (the parent anchor
-/// is the route), so a child's abstract op keeps its 501 seam.
-///
-/// A `save` DELEGATION is also accepted (the issue's widened predicate), even
-/// though the pinned compiler cannot express one: a delegating service member
-/// declares no parameter list (`name => Repository.save;`), so the shape is
-/// reachable only through a hand-built/stale artifact. The arm stays for that
-/// class rather than silently lowering it as an update.
-pub(super) fn create_shape_candidate(
-    op: &codegraph_core::types::DddServiceOperation,
-    model: &codegraph_core::types::DddModelGraph,
-    entity_title: &str,
-    surface_ops: &[String],
-    scoped: Option<&str>,
-) -> bool {
-    if !op.bodies.is_empty()
-        || op.transition.is_some()
-        || op.condition.is_some()
-        || scoped.is_some()
-    {
-        // A `when` guard evaluates over the LOADED record; a collection-level
-        // create has none, so a guarded op keeps its pre-#767 item-addressed
-        // 501 seam instead of becoming a hard authorize-lowering error (a
-        // guard over the CREATED record — what the CRUD create's eligibility
-        // plane does — is a recorded follow-up).
-        return false;
-    }
-    if !surface_ops.iter().any(|o| o == "create") {
-        return false;
-    }
-    if op.params.len() != 1 {
-        return false;
-    }
-    // No delegation, or the repository `save` (create-or-update) builtin.
-    match op.delegation_operation.as_deref() {
-        None => {}
-        Some(operation) if operation.eq_ignore_ascii_case("save") => {}
-        Some(_) => return false,
-    }
-    // The lone parameter must be a modeled DTO boundary.
-    if crate::ddd::signature::signature_type(&op.params[0].type_json)
-        .dto_name()
-        .is_none()
-    {
-        return false;
-    }
-    // The return slot must resolve to the bound entity's designed class.
-    let Some(return_name) = crate::ddd::signature::signature_type_opt(op.return_type.as_ref())
-        .and_then(|slot| slot.class_name().map(str::to_string))
-    else {
-        return false;
-    };
-    let Some(entity_class) = model
-        .designs
-        .iter()
-        .find(|d| d.resolved_title.as_deref() == Some(entity_title))
-        .map(|d| d.class.as_str())
-    else {
-        return false;
-    };
-    short_class_name(&return_name) == short_class_name(entity_class)
-}
-
-/// Lower a create-shaped op (issue #767) into the collection-level create
-/// body: the lone modeled boundary parameter becomes the entity's
-/// `Create{Entity}Request` through the shared field-identity mapping
-/// ([`crate::ddd::boundary_map::plan_boundary_request`]). Every unmappable
-/// member is a NAMED generation error — never a silently dropped field.
-async fn create_execution(
-    db: &dyn GraphQuerier,
-    config: &DomainConfig,
-    domain: &str,
-    entity_title: &str,
-    op: &codegraph_core::types::DddServiceOperation,
-    params: &[crate::ddd::body_params::BodyParam],
-    boundaries: &crate::ddd::dto_boundaries::DtoBoundaryIndex,
-) -> Result<ExecutionKind, String> {
-    let Some(param) = params.first() else {
-        return Err(format!(
-            "service op `{}` is create-shaped (returns the bound entity with one modeled \
-             boundary parameter) but the body plane resolved no parameter — regenerate \
-             the graph",
-            op.name
-        ));
-    };
-    if !param.direct_body {
-        return Err(format!(
-            "service op `{}` is create-shaped, but its body resolves to more than one \
-             parameter — a create-shaped op takes exactly ONE input boundary",
-            op.name
-        ));
-    }
-    if param.optional {
-        // An optional boundary extracts to `Option<Boundary>`, and the mapped
-        // construction reads the boundary's FIELDS — a create body is always
-        // present by definition, so an optional one is refused by name rather
-        // than emitting a handler that dereferences an Option.
-        return Err(format!(
-            "service op `{}` is create-shaped and its boundary parameter is OPTIONAL \
-             (`0..1`); a collection-level create body is always present — declare the \
-             parameter required",
-            op.name
-        ));
-    }
-    let boundary_name = crate::ddd::signature::signature_type(&op.params[0].type_json)
-        .dto_name()
-        .unwrap_or_default()
-        .to_string();
-    let Some(shape) = boundaries.get(&boundary_name) else {
-        return Err(format!(
-            "service op `{}`: boundary `{boundary_name}` resolves to no modeled DTO shape",
-            op.name
-        ));
-    };
-    let plan = crate::ddd::boundary_map::plan_boundary_request(
-        crate::ddd::boundary_map::BoundaryTarget {
-            db,
-            config,
-            domain,
-            entity_title,
-        },
-        shape,
-        crate::ddd::boundary_map::BoundaryShapeSet {
-            shapes: boundaries.shape_map(),
-            module_of: boundaries.module_of(),
-        },
-        crate::ddd::boundary_map::RequestDtoKind::Create,
-        param,
-    )
-    .await
-    .map_err(|reason| format!("service op `{}`: {reason}", op.name))?;
-    Ok(ExecutionKind::Create {
-        plan: super::types::BoundaryPayloadPlan {
-            dto_prefix: "Create".to_string(),
-            extraction: plan.extraction,
-            construct: plan.construct,
-            defaulted: plan.defaulted,
-            server_defaults: plan.server_defaults,
-            request_body: param.request_body.clone(),
-            sample: param.sample.clone(),
-            required_class_refs: plan.required_class_refs,
-        },
-    })
-}
-
 /// Lower one aggregate child operation (issue #661), binding a modeled INPUT
 /// boundary whose source class IS the child (issue #767) instead of WARNing
 /// about it.
@@ -1557,6 +1516,22 @@ fn body_carrier_hint(type_json: &serde_json::Value) -> String {
         Some(other) => format!("a `{other}`"),
         None => "an unresolved type".to_string(),
     }
+}
+
+/// The predicate's widened `save`-delegation arm changes the op's lowering
+/// from an item-addressed update to a collection-level create; name it so a
+/// consumer can see the reclassification (unreachable through the pinned
+/// compiler, reachable through a hand-built artifact).
+fn warn_create_reclassification(service: &str, op: &str) {
+    crate::ddd::design::warn_once(
+        &format!("create-shape:{service}::{op}"),
+        &format!(
+            "service op `{op}` returns the bound entity with a lone input \
+             boundary and delegates to `save` — it lowers as a \
+             COLLECTION-level create (201) rather than an item-addressed \
+             update"
+        ),
+    );
 }
 
 /// The entity title an operation binds to, if any (resolution order in the
@@ -1970,6 +1945,7 @@ async fn child_op_routes(
                     authorize_unit: false,
                     self_guard_block: String::new(),
                     client_guard: None,
+                    client_caller_guard: None,
                     api_key: super::policy::api_key_gate(surface, &op.capabilities),
                     injected_guard: None,
                     invariant_block: None,
@@ -1985,6 +1961,8 @@ async fn child_op_routes(
                     publish_arg: None,
                     decision_calls: Vec::new(),
                     gather: None,
+                    composite_step: false,
+                    exec_in_block: String::new(),
                 };
                 // Issue #778: the pre-rendered execution body (a child op
                 // whose lowering is a seam/read/delete renders here too).

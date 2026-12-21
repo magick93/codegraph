@@ -19,13 +19,14 @@ use codegraph_core::types::{
     DddChildRef, DddConditionPath, DddConditionScope, DddDesignFlags, DddDesignNode,
     DddDocumentField, DddDtoMember, DddDtoShapeNode, DddErrorDecl, DddInvariant, DddModelGraph,
     DddModuleNode, DddPagination, DddParam, DddRepositoryNode, DddRepositoryOperation,
-    DddSearchField, DddSearchNode, DddServiceNode, DddServiceOperation, DddTransitionRef,
+    DddSearchField, DddSearchNode, DddServiceNode, DddServiceOperation, DddStepBinding, DddStepRef,
+    DddTransitionRef,
 };
 use phero_driver::{CompileInputs, DomainImports, RuneImports, SchemaImports};
 
 use crate::error::{Error, Result};
 use crate::ingest::phero_imports::{
-    DomainSource, collect_domains, discover_rosetta_files, scan_rune_imports,
+    DomainSource, collect_ddd_domains, discover_rosetta_files, scan_rune_imports,
 };
 
 /// Counters for one [`ingest_ddd_files`] run.
@@ -276,7 +277,7 @@ pub fn read_and_compile_ddd(path: &Path) -> Result<DddCompiled> {
         .unwrap_or_else(|| Path::new("."));
 
     // Transitive `import "x.mox"` collection (the shared .actor plumbing).
-    let domains = collect_domains(dir, &source);
+    let domains = collect_ddd_domains(dir, &source);
 
     // Owned cases (CM1, ADR 0014; issue #872 B1): every `case "<path>";`
     // member's `.cmmn` source plus its own compiled import buckets (designs
@@ -890,6 +891,23 @@ fn service_operation_node(
         is_protected: op.is_protected,
         condition: op.condition.clone(),
         emits: op.emits.clone(),
+        emitted_refs: op
+            .emitted_refs
+            .iter()
+            .map(|event| codegraph_core::types::DddEmittedRef {
+                name: event.name.clone(),
+                contract: event.contract.clone(),
+                payload: event
+                    .payload
+                    .iter()
+                    .map(|binding| codegraph_core::types::DddPayloadBinding {
+                        field: binding.field.clone(),
+                        expr: binding.expr.clone(),
+                        explicit: binding.source == phero_ir::ddd::BindingSource::Explicit,
+                    })
+                    .collect(),
+            })
+            .collect(),
         invokes: op.invokes.clone(),
         // Issue #671: the resolved identity of each `invokes` name
         // (index-aligned); `contract` is `None` on a loose compile.
@@ -946,6 +964,26 @@ fn service_operation_node(
                 },
                 field: path.field.clone(),
                 field_type: to_json(&path.field_type),
+            })
+            .collect(),
+        // Issue #1104 (pherolang#525): a composite's ordered steps, with
+        // every binding resolved upstream (implicit ones included). The
+        // service identity rides as opaque `TargetRef` JSON.
+        steps: op
+            .steps
+            .iter()
+            .map(|step| DddStepRef {
+                service: step.service.clone(),
+                service_ref: opt_json(step.service_ref.as_ref()),
+                operation: step.operation.clone(),
+                bindings: step
+                    .bindings
+                    .iter()
+                    .map(|binding| DddStepBinding {
+                        member: binding.member.clone(),
+                        from_step: binding.from_step,
+                    })
+                    .collect(),
             })
             .collect(),
         ordinal,

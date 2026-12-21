@@ -78,7 +78,10 @@
 //! answer 501 naming the gap.
 
 pub mod client_guard;
+mod composite;
+pub(crate) use composite::step_operation;
 pub mod contained;
+mod create_shape;
 mod direct_load;
 mod execution;
 mod injected_guard;
@@ -106,16 +109,17 @@ pub use projection::projection_shape_candidate_public;
 pub use routes::{BodyRenderContext, routes_for_entity};
 pub(crate) use routes::{bind_entity, schema_title_for_class};
 pub use types::{
-    ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, EvaluatePlan, ExecutionKind,
-    ExecutionRenderFacts, FreshFixtureGuard, InjectedGuard, ProjectionReadPlan, RootGuard, RowLock,
-    ServiceOpRoute, ServiceOpState, ServiceOpTransition, SqlReadParam, SqlReadPlan, StateName,
-    TriggerName, WireKey,
+    ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, CompositeBinding, CompositePlan,
+    CompositeStep, EvaluatePlan, ExecutionKind, ExecutionRenderFacts, FreshFixtureGuard,
+    InjectedGuard, ProjectionReadPlan, RootGuard, RowLock, ServiceOpRoute, ServiceOpState,
+    ServiceOpTransition, SqlReadParam, SqlReadPlan, StateName, TriggerName, WireKey,
 };
 pub use validation::{
     OpRef, PROTECTED_CHILD_OP_REASON, PROTECTED_OP_REASON, api_key_authz_warnings, body_refusals,
-    child_parent_load_refusals, dead_surface_warnings, dead_trigger_message, guard_refusals,
-    ifml_dead_triggers, op_binds_action, protected_binding, session_kind_never_both_warnings,
-    throws_refusals, transition_binding_errors, transition_binding_warnings,
+    child_parent_load_refusals, composite_refusal_message, composite_refusals,
+    dead_surface_warnings, dead_trigger_message, guard_refusals, ifml_dead_triggers,
+    op_binds_action, protected_binding, session_kind_never_both_warnings, throws_refusals,
+    transition_binding_errors, transition_binding_warnings,
 };
 pub use when_lower::InjectedMachine;
 

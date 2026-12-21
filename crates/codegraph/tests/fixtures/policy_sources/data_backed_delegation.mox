@@ -1,0 +1,78 @@
+package leave
+
+/// The client organization that owns the leave records.
+class Organization {
+    id String organizationId
+}
+
+/// An accounting firm advising client organizations.
+class AdvisorFirm {
+    id String advisorFirmId
+}
+
+enum AdvisorAccessStatus {
+    Invited = 0
+    Active = 1
+    Revoked = 2
+    Expired = 3
+}
+
+/// The capability names an advisor grant may admit.
+enum AdvisoryScope {
+    ReadLeaveBalance = 0
+    ReadLeaveRequest = 1
+}
+
+/// A client's explicit grant of read access to an advisor firm
+/// (pherolang#501): the record a data-backed delegation is backed by.
+class AdvisorAccess {
+    id String advisorAccessId
+    refers AdvisorFirm[1] advisorFirm
+    refers Organization[1] clientOrganization
+    AdvisoryScope[] scope { set }
+    AdvisorAccessStatus accessStatus
+    date expiresOn
+}
+
+class LeaveBalance {
+    id String leaveBalanceId
+    refers Organization[1] organization
+    int days
+}
+
+class LeaveRequest {
+    id String leaveRequestId
+    refers Organization[1] organization
+    int days
+}
+
+actors Leave {
+    tenant Organization
+    actor Owner
+    actor Advisor member of AdvisorFirm
+    purpose AdvisoryServices
+    obligation audit
+
+    capability ReadLeaveBalance on LeaveBalance
+    capability ReadLeaveRequest on LeaveRequest
+    capability ApproveLeaveRequest on LeaveRequest
+
+    grant Owner {
+        permit ReadLeaveBalance
+        permit ReadLeaveRequest
+        permit ApproveLeaveRequest
+    }
+
+    delegation AdvisorRead {
+        from Owner
+        to Advisor
+        purpose AdvisoryServices
+        via AdvisorAccess
+            grantee advisorFirm
+            grantor clientOrganization
+            while (accessStatus == AdvisorAccessStatus.Active && expiresOn >= today)
+            scope scope
+        permit ReadLeaveBalance obligation audit
+        permit ReadLeaveRequest when (days > 0)
+    }
+}

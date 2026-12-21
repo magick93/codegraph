@@ -829,7 +829,13 @@ impl EntityGenerator for HandlerGenerator {
             project,
         );
 
-        let has_producer_events = service_ops.iter().any(|route| route.publish_arg.is_some());
+        let has_producer_events = service_ops.iter().any(|route| {
+            route.publish_arg.is_some()
+                || matches!(
+                    &route.execution,
+                    crate::ddd::service_ops::ExecutionKind::Composite { plan } if !plan.publish.is_empty()
+                )
+        });
         let machine_update_guard = if operations.iter().any(|op| op == "update") {
             crate::ddd::machine_field::MachineField::resolve(db, config, &domain, schema_title)
                 .await

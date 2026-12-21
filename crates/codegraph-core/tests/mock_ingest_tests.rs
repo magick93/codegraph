@@ -367,6 +367,8 @@ async fn ingest_ddd_model_round_trips_through_the_mock() {
                 delegation_target: Some("LoanRepository".to_string()),
                 delegation_operation: Some("save".to_string()),
                 capabilities: vec!["RenewBooks".to_string()],
+                steps: Vec::new(),
+                emitted_refs: Vec::new(),
                 ordinal: 0,
                 is_protected: false,
                 condition: None,

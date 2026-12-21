@@ -270,7 +270,18 @@ impl EntityGenerator for CommandGenerator {
         let plans = self
             .producer_plans
             .as_ref()
-            .map(|index| index.for_entity(&domain, schema_title).to_vec())
+            .map(|index| {
+                index
+                    .for_entity(&domain, schema_title)
+                    .iter()
+                    // A composite (issue #1104) publishes from its handler,
+                    // never from the first step entity's command.
+                    .filter(|plan| {
+                        !matches!(plan.arm, crate::events::producer::ProducerArm::Composite)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         let producer = if plans.is_empty() {
             None

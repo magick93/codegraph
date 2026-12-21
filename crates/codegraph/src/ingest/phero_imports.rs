@@ -30,6 +30,34 @@ pub(crate) fn collect_domains(dir: &Path, source: &str) -> Vec<DomainSource> {
     domains
 }
 
+/// The `.mox` domains a `.ddd` design imports, transitively. A design's
+/// `import` line may also name a fragment (`.ddd`), a decision model
+/// (`.dmn`), an event contract (`.evt`) or (refused upstream, E0418) a case
+/// (`.cmmn`); none of those is a domain, so they are skipped here, as the
+/// upstream `.ddd` domain gather skips them (issue #1104: the pherolang#525
+/// composites fixture imports an `.evt` contract).
+pub(crate) fn collect_ddd_domains(dir: &Path, source: &str) -> Vec<DomainSource> {
+    let mut domains: Vec<DomainSource> = Vec::new();
+    let domain_lines: String = source
+        .lines()
+        .filter(|line| {
+            scan_imports(line)
+                .first()
+                .is_none_or(|import| !is_non_domain_design_import(import))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    collect_domains_inner(dir, &domain_lines, &mut domains);
+    domains
+}
+
+/// `true` for a `.ddd` import that is not a `.mox` domain.
+fn is_non_domain_design_import(import: &str) -> bool {
+    [".ddd", ".dmn", ".evt", ".cmmn"]
+        .iter()
+        .any(|extension| import.ends_with(extension))
+}
+
 fn collect_domains_inner(dir: &Path, source: &str, domains: &mut Vec<DomainSource>) {
     for import in scan_imports(source) {
         if domains.iter().any(|d| d.path == import) {

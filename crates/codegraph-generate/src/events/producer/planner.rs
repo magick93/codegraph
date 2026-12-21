@@ -107,9 +107,33 @@ pub enum EmissionArm {
     NonPublishing(&'static str),
     /// The 501 seam (`abstract`).
     Seam,
+    /// A composite service operation (issue #1104): the payload binds the
+    /// steps' records through the `emits` clause's explicit bindings.
+    Composite(CompositeEmission),
     /// The lowering could not be resolved (an existing validation error owns
     /// it) — the planner stays silent rather than guessing.
     Unknown,
+}
+
+/// The publishing facts of a composite operation (issue #1104).
+#[derive(Debug, Clone, Default)]
+pub struct CompositeEmission {
+    /// The steps, in run order.
+    pub steps: Vec<CompositeStepSource>,
+    /// Per event name, its payload bindings `(field, expr)` as resolved.
+    pub payload: BTreeMap<String, Vec<(String, String)>>,
+}
+
+/// One step of a composite, as its payload bindings see it.
+#[derive(Debug, Clone)]
+pub struct CompositeStepSource {
+    /// The step key (`register`): the binding expressions' root.
+    pub key: String,
+    /// The handler-local record of the step (`step_register`).
+    pub local: String,
+    /// The step entity's surface key.
+    pub domain: String,
+    pub title: String,
 }
 
 /// The generated `{Entity}Response` surface (the DTO plane's own names).
@@ -179,6 +203,9 @@ pub struct ProducerPlan {
 pub enum ProducerArm {
     Transition(ServiceOpState),
     Patch,
+    /// A composite service operation (issue #1104): published by the
+    /// composite handler, after its last step, on its unit of work.
+    Composite,
 }
 
 /// How one payload field is supplied.
@@ -192,6 +219,16 @@ pub enum ProducerBinding {
         /// The source DTO type.
         rust_type: String,
         is_optional: bool,
+        is_codelist: bool,
+    },
+    /// A composite step's record field (issue #1104, `register.id`).
+    Step {
+        payload_field: String,
+        /// The step's handler-local record (`step_register`).
+        step_local: String,
+        response_field: String,
+        payload_type: String,
+        rust_type: String,
         is_codelist: bool,
     },
     Context {
@@ -371,7 +408,7 @@ pub fn plan(inputs: &ProducerInputs) -> ProducerReport {
                     ));
                     continue;
                 }
-                EmissionArm::Transition(_) | EmissionArm::Patch => {}
+                EmissionArm::Transition(_) | EmissionArm::Patch | EmissionArm::Composite(_) => {}
             }
 
             // R9 — no `{Entity}Response` surface to match against. Reported
@@ -424,12 +461,53 @@ pub fn plan(inputs: &ProducerInputs) -> ProducerReport {
                 continue;
             }
 
+            // A composite (issue #1104) binds its payload from the steps'
+            // records, explicitly — no name matching, no re-read.
+            if let EmissionArm::Composite(composite) = &site.arm {
+                let Some(bindings) =
+                    bind_composite_fields(inputs, site, event, composite, &mut report)
+                else {
+                    continue;
+                };
+                let Some(publish) = inputs
+                    .publish_targets
+                    .get(event_name)
+                    .filter(|channels| !channels.is_empty())
+                    .cloned()
+                else {
+                    let body = if inputs.cf_only_events.contains(event_name.as_str()) {
+                        messages::r12_cloudflare(event_name)
+                    } else {
+                        messages::r12(event_name)
+                    };
+                    report.refusals.push(diag(site, event_name, body));
+                    continue;
+                };
+                report.plans.push(ProducerPlan {
+                    event: event.clone(),
+                    service: site.service.clone(),
+                    op: site.op.clone(),
+                    domain: site.domain.clone(),
+                    entity: surface.title.clone(),
+                    arm: ProducerArm::Composite,
+                    bindings,
+                    publish,
+                    needs_previous_state: false,
+                    state_field: None,
+                    state_dto_type: None,
+                });
+                continue;
+            }
+
             // Level 5 — the fields.
             let arm = match &site.arm {
                 EmissionArm::Transition(state) => ProducerArm::Transition(state.clone()),
                 EmissionArm::Patch => ProducerArm::Patch,
-                // R4 handled every other arm above.
-                EmissionArm::Seam | EmissionArm::NonPublishing(_) | EmissionArm::Unknown => {
+                // R4 handled every other arm above; a composite returned.
+                EmissionArm::Seam
+                | EmissionArm::NonPublishing(_)
+                | EmissionArm::Unknown
+                | EmissionArm::Composite(_) => {
                     continue;
                 }
             };
@@ -493,6 +571,92 @@ pub fn plan(inputs: &ProducerInputs) -> ProducerReport {
     }
 
     report
+}
+
+/// Bind a composite's payload (issue #1104): every event field takes its
+/// `emits` binding `<step>.<member>` from that step's record. A field with no
+/// binding, a binding naming no step or member, a nullable source and a type
+/// disagreement are named refusals.
+fn bind_composite_fields(
+    inputs: &ProducerInputs,
+    site: &EmissionSite,
+    event: &EventDefinition,
+    composite: &CompositeEmission,
+    report: &mut ProducerReport,
+) -> Option<Vec<ProducerBinding>> {
+    let declared = composite.payload.get(&event.name);
+    let mut bindings = Vec::with_capacity(event.fields.len());
+    for field in &event.fields {
+        let refuse = |report: &mut ProducerReport, expr: &str, reason: &str| {
+            report.refusals.push(diag(
+                site,
+                &event.name,
+                messages::r13(
+                    &event.name,
+                    &site.service,
+                    &site.op,
+                    &field.name,
+                    expr,
+                    reason,
+                ),
+            ));
+        };
+        let Some((_, expr)) =
+            declared.and_then(|bindings| bindings.iter().find(|(name, _)| name == &field.name))
+        else {
+            refuse(report, "", "the `emits` clause binds nothing to it");
+            return None;
+        };
+        let Some((root, member)) = expr.trim().split_once('.') else {
+            refuse(
+                report,
+                expr,
+                "a composite binds a payload field from a step's record (`<step>.<member>`)",
+            );
+            return None;
+        };
+        let Some(step) = composite.steps.iter().find(|step| step.key == root.trim()) else {
+            refuse(report, expr, "it names no step of the composite");
+            return None;
+        };
+        let member = to_snake_case(member.trim());
+        let Some(source) = inputs
+            .entities
+            .get(&(step.domain.clone(), step.title.clone()))
+            .and_then(|surface| surface.fields.iter().find(|f| f.name == member))
+        else {
+            refuse(report, expr, "it names no member of the step's record");
+            return None;
+        };
+        if source.is_optional {
+            refuse(
+                report,
+                expr,
+                "the step's member is optional, and the payload field is required",
+            );
+            return None;
+        }
+        if type_disagreement(field, source).is_some() {
+            refuse(
+                report,
+                expr,
+                &format!(
+                    "the step's member is `{}`, which does not convert to `{}`",
+                    source.rust_type, field.rust_type
+                ),
+            );
+            return None;
+        }
+        bindings.push(ProducerBinding::Step {
+            payload_field: field.name.clone(),
+            step_local: step.local.clone(),
+            response_field: source.name.clone(),
+            payload_type: field.rust_type.clone(),
+            rust_type: source.rust_type.clone(),
+            is_codelist: source.is_codelist,
+        });
+    }
+    Some(bindings)
 }
 
 fn diag(site: &EmissionSite, event: &str, body: String) -> ProducerDiagnostic {

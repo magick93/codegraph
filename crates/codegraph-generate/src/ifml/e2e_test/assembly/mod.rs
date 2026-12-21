@@ -1302,6 +1302,7 @@ impl IfmlE2eTestGenerator {
                     gather: false,
                     api_key_authz: self.api_key_authz,
                     pipelined_reads: false,
+                    unit_conn: service_ops::BodyRenderContext::default().unit_conn,
                     row_lock: service_ops::RowLock::default(),
                 },
             )
@@ -1575,6 +1576,10 @@ pub(super) async fn plan_action_legs(
         // contract and the live gates cover the route in the meantime). The
         // action stays unbuilt rather than guessed.
         ExecutionKind::Create { .. } => {
+            return Vec::new();
+        }
+        // A composite (issue #1104) is collection-level too: unbuilt.
+        ExecutionKind::Composite { .. } => {
             return Vec::new();
         }
         // A contained-collection `add` (issue #1109) posts a row body; the

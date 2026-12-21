@@ -195,8 +195,38 @@ impl ValidationPass {
         issues.extend(Self::check_case_deployment(db, &options).await);
         issues.extend(Self::check_event_transports(db, &options).await);
         issues.extend(Self::check_entity_lifecycle(db, config).await);
+        issues.extend(Self::check_service_op_composites(db, config, &options).await);
         issues.extend(Self::check_child_op_routes(db, config).await);
         issues
+    }
+
+    /// Composite service operations (issue #1104, pherolang#525): every
+    /// composite the planner cannot lower is a named Error before any tree is
+    /// written, never an operation that silently emits no API surface.
+    async fn check_service_op_composites(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+        options: &ValidationOptions,
+    ) -> Vec<ValidationIssue> {
+        let body = codegraph_generate::ddd::service_ops::BodyRenderContext {
+            workers_topology: options.workers_topology,
+            api_key_authz: options.api_key_authz,
+            ..Default::default()
+        };
+        let Ok(refusals) =
+            codegraph_generate::ddd::service_ops::composite_refusals(db, config, &body).await
+        else {
+            return Vec::new();
+        };
+        refusals
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(service op composite)".into(),
+                check: "service_op_composite",
+                message,
+            })
+            .collect()
     }
 
     /// `child_op_route` (Warning, issue #1109): a non-protected aggregate

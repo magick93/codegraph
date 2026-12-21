@@ -542,6 +542,14 @@ pub struct DddServiceOperation {
     /// validated at the wire layer. Serde-defaulted for read-compat.
     #[serde(default)]
     pub emits: Vec<String>,
+    /// The resolved identities of [`Self::emits`] (phero-ir
+    /// `ServiceOperation::emitted_refs`), index-aligned with it: the
+    /// declaring contract and the payload bindings (`workerId =
+    /// register.id`). A composite operation (issue #1104) publishes from its
+    /// steps' records through these bindings. Serde-defaulted and omitted
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emitted_refs: Vec<DddEmittedRef>,
     /// Decision-service names the `invokes` clause declares (pherolang #78's
     /// `.dmn` surface): loosely-coupled references into the decision
     /// plane, not validated at the wire layer. Serde-defaulted for
@@ -601,8 +609,82 @@ pub struct DddServiceOperation {
     /// bump that cold-re-ingests.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub condition_paths: Vec<DddConditionPath>,
+    /// The ordered steps of a **composite** operation (phero-ir
+    /// `ServiceOperation.steps`, pherolang#525 / issue #1104):
+    /// `onboard => [WorkerService.register, EmploymentService.start]` runs
+    /// every step in one unit of work. Empty for every other operation.
+    /// Serde-defaulted and omitted when empty, so every non-composite
+    /// operation serializes exactly as before; a warm graph cache persisted
+    /// before this field existed would serve a composite as an op with no
+    /// implementation, hence the GRAPH_FORMAT_VERSION bump.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<DddStepRef>,
     /// Declaration order within the service.
     pub ordinal: usize,
+}
+
+impl DddServiceOperation {
+    /// `true` for a composite operation (a non-empty step list).
+    pub fn is_composite(&self) -> bool {
+        !self.steps.is_empty()
+    }
+}
+
+/// One step of a composite [`DddServiceOperation`] (phero-ir `StepRef`,
+/// pherolang#525): a public operation of an injected service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DddStepRef {
+    /// The injected service running the step, as written.
+    pub service: String,
+    /// The resolved identity of the service (phero-ir `TargetRef` JSON),
+    /// when the compiler resolved it. The payload stays opaque here
+    /// (codegraph-core takes no phero-* dependency).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_ref: Option<serde_json::Value>,
+    /// The step's public operation on that service.
+    pub operation: String,
+    /// The step's input members bound to records earlier steps returned,
+    /// resolved (explicit and implicit), in the input DTO's member order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<DddStepBinding>,
+}
+
+/// The resolved identity of one emitted event (phero-ir `EventRef`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DddEmittedRef {
+    /// The event name, as the `emits` clause spells it.
+    pub name: String,
+    /// The declaring `.evt` contract, when it was supplied at compile time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
+    /// The payload bindings, in the contract's field order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payload: Vec<DddPayloadBinding>,
+}
+
+/// One payload binding of a [`DddEmittedRef`]: the event field and the
+/// expression that fills it (`register.id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DddPayloadBinding {
+    /// The event field, as the contract declares it.
+    pub field: String,
+    /// The binding expression, as authored or completed by the compiler.
+    pub expr: String,
+    /// The source wrote the binding (`false`: the compiler completed it).
+    #[serde(default)]
+    pub explicit: bool,
+}
+
+/// One resolved binding of a [`DddStepRef`] (phero-ir `StepBinding`): the
+/// step's input member receives the identity of the record step
+/// `from_step` returned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DddStepBinding {
+    /// The bound member of the step's input DTO boundary.
+    pub member: String,
+    /// The 0-based index of the earlier step; always less than the bound
+    /// step's own index.
+    pub from_step: usize,
 }
 
 /// The resolved scope of one [`DddConditionPath`] (phero-ir

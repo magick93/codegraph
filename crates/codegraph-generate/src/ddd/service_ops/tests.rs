@@ -466,6 +466,8 @@ fn execution_maps_repository_builtins_and_save() {
             transition: None,
             child_scope: None,
             condition_paths: Vec::new(),
+            steps: Vec::new(),
+            emitted_refs: Vec::new(),
             ordinal: 0,
         }
     };
@@ -566,6 +568,8 @@ fn service_op(
         transition: None,
         child_scope: None,
         condition_paths: Vec::new(),
+        steps: Vec::new(),
+        emitted_refs: Vec::new(),
         ordinal: 0,
     }
 }
@@ -1241,6 +1245,8 @@ fn op_with_type_json(return_json: serde_json::Value) -> codegraph_core::types::D
         transition: None,
         child_scope: None,
         condition_paths: Vec::new(),
+        steps: Vec::new(),
+        emitted_refs: Vec::new(),
         ordinal: 0,
     }
 }
@@ -1403,6 +1409,8 @@ fn guard_op(condition: &str) -> codegraph_core::types::DddServiceOperation {
         transition: None,
         child_scope: None,
         condition_paths: Vec::new(),
+        steps: Vec::new(),
+        emitted_refs: Vec::new(),
         ordinal: 0,
     }
 }

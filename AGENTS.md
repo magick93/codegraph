@@ -1694,6 +1694,12 @@ never reached the graph. #667 makes the boundary a plane:
   Output-only boundaries (any derived member) and unknown boundaries are named
   refusals riding `ValidationPass::check_service_op_bodies`. Both OpenAPI
   documents register every boundary as a component schema.
+- **Reference-id members (issue #1104)**: a `select` member `person =
+  person.id` over the source class's scalar `refers Person person` selects the
+  stored FK: the boundary types it `uuid::Uuid` and the mapping fills the
+  `person_id` request field (`dto_boundaries::reference_id_field`, the
+  `resolve_field` convention). A required one counts as a required entity
+  reference (no hurl create leg).
 - **Collection-level create body (issue #767)**: a **create-shaped** op — no
   statement body, no machine transition, no record-scoped load, a lone modeled
   INPUT boundary parameter, a return slot resolving to the bound entity's
@@ -1861,6 +1867,105 @@ construction site, two read paths, named refusals:
   `--test ddd_dto_boundaries_compile_tests` (the #551 pin: the emitted plane
   compiles native AND wasm32 in a sea_orm-free scratch crate) +
   `--test artifact_kit_tests` (the bump) + the standing canaries.
+
+### Composite service operations (issue #1104, pherolang#525)
+
+`onboard => [PersonService.enrol, WorkerService.register,
+EmploymentService.start { manager = enrol }] capability Onboard throws
+Conflict;` runs several service operations in one unit of work. Each step
+is a public BODY operation of an injected service with one DTO input
+(upstream E0433–E0440); bindings arrive resolved, implicit ones included.
+
+- **Graph**: `DddServiceOperation.steps: Vec<DddStepRef { service,
+  service_ref, operation, bindings: Vec<DddStepBinding { member,
+  from_step }> }>` and `emitted_refs: Vec<DddEmittedRef { name, contract,
+  payload: Vec<DddPayloadBinding { field, expr, explicit }> }>` inside
+  `:DddService.operations_json` (`GRAPH_FORMAT_VERSION` 36 for the steps,
+  37 for the emitted-event payload bindings). `is_composite()` on both the
+  IR and the mirror.
+- **The steps lower on their own**: a body that is exactly `let x =
+  self.create(<input>); return x;`, over the receiver's declared `X
+  create(XDraft input)` repository op (`ddd::design::is_declared_create`,
+  which also keeps that op out of the equality-finder plane), is the #767
+  create-shaped op written out: `create_shape::is_create_body` routes it to
+  `create_execution` (collection-level `POST …/{entity}/actions/{op}`, 201).
+  Any other body calling `self.create` is a named body refusal naming the
+  supported shape.
+- **The composite route** (`ddd/service_ops/composite.rs`,
+  `ExecutionKind::Composite { plan: CompositePlan }`): collection-level
+  `POST …/{first step entity}/actions/{op}`, body `{ "<step op>": <step
+  input>, … }`, answering `201 { data: { "<step op>": <record>, … }, meta }`.
+  - Each step is planned from its OWN route (`routes_for_entity_inner(…,
+    false)` on the step's entity), so its authorize, guards, invariants and
+    throws are the step's. The composite op's capability renders a
+    record-less authorize fn.
+  - A step op emits a second callable, `{fn}_exec_in(unit: &crate::uow::Tx<'_>,
+    …) -> Result<{Entity}Response, AppError>` (`render_exec_in_block`, the
+    create arm ending `Ok(response)`), only when some composite runs it, so
+    other trees stay byte-identical. `thread_unit` leaves a fn with that
+    parameter uncommitted (its calls move onto `unit`); a fn calling
+    `_exec_in(&unit,` opens one unit and commits it once.
+  - A bound member (`register.person`) is filled with the earlier step's
+    record `id` (wire key under the DTO casing); a client value for it, a
+    missing or unknown step key, or a non-object input is a 422 naming it.
+    Any error returns before the commit, so the earlier steps roll back.
+  - With `db_statement_functions` on, the composite calls `unit.begin_now()`
+    (new on both providers' `Tx`) before the first step: a statement-function
+    write on an unbegun unit would run on the fresh autocommit source.
+  - OpenAPI: a doc-only `{Op}CompositeRequest` (one field per step, typed as
+    its boundary) is the `request_body`; 201/403/409/422 documented.
+  - hurl (the first step entity's actions contract): a 201 leg (every step's
+    boundary sample, bound members left out) and a 422 leg (the last step
+    left out, after the earlier steps ran). A step with an unbound required
+    entity reference omits both (the #767 rule). No repeat-409 leg: the
+    fixture's steps generate their sole identities server-side.
+  - IFML/CLI: unbuilt (collection-level, like #767).
+- **Publishing** (`events_producer = true`): `EmissionArm::Composite`
+  (`events/producer/collect.rs::composite_emission`) binds every event field
+  from its explicit `emits` binding `<step>.<member>` against that step's
+  `{Entity}Response` (`ProducerBinding::Step`; the #820 adaptation rules,
+  `Uuid` → `String` included). A field with no binding, a binding naming no
+  step or member, an optional source or a type disagreement is the new R13
+  refusal (`messages::r13`). The handler publishes after the last step,
+  before the commit, on the unit's connection
+  (`render::render_composite_publish`, `BodyRenderContext.unit_conn`), so a
+  failed publish rolls every step back. The first step entity's command plane
+  never renders a composite plan; the catalogue mark names the arm
+  `composite`.
+- **Refusals** (`service_ops::composite_refusals`, check
+  `service_op_composite`, before any tree is written): a composite whose
+  first step binds no entity, and every planner refusal — a step that does
+  not lower as a create, a nested-child step, a cross-domain step under the
+  workers topology, a binding whose member is not an entity-id member of the
+  step's boundary, a composite carrying a `when` guard. Doctor no longer
+  fails on composites (the planner needs the graph). `body_refusals` skips
+  composites so a refusal is reported once.
+- **Reference-id samples**: a boundary member `person = person.id` samples
+  as a uuid (it fills the stored FK), not the id feature's own type.
+- Gates: `cargo test -p codegraph --test composite_service_op_tests` (the
+  mirror, no refusal over the fixture, the route/handler/`_exec_in`/hurl
+  pins, the publishing pin) + `cargo test -p codegraph-generate --lib --
+  api::unit_of_work` (the two new `thread_unit` modes) +
+  `service_ops_compile_gate -- --ignored
+  generated_app_with_create_step_bodies_compiles
+  generated_app_with_composites_compiles` (three variants: plain,
+  statement functions, statement functions + producer over the fixture's
+  `.evt` plus a channel and a subscription).
+- Non-create steps (update, transition, delete, read) are blocked upstream:
+  a step's only input is one DTO, and pherolang's body checker gives DTOs no
+  readable members, so a step cannot name the record it loads
+  (`E0360 … unknown feature `worker` on class `WorkerRef``). Proposal 009
+  (`docs/proposals/009-dto-members-in-statement-bodies.md`) asks for typed
+  DTO members; codegraph then lowers input-addressed bodies (the load on the
+  request's unit, a collection-level route) and accepts them as steps.
+- Deferred: cross-domain composites under workers, the live rollback gate
+  over Postgres, a repeat-409 hurl leg for client-keyed steps, and an
+  IFML/CLI surface.
+- Recorded, not fixed: an `.evt` with no subscription emits unused imports
+  in `src/events/consumers.rs` (and with no channel, in `emit.rs`) — a
+  pre-existing warning in the events plane, as are its `sea_orm` raw-SQL
+  imports without `event_idempotency`; the compile gate's publishing variant
+  adds a subscription and turns idempotency on.
 
 ### Declared error vocabulary + `throws` (DD7, issue #665)
 
@@ -2421,11 +2526,34 @@ must take the same bump when they land; no live leg yet drives the stale
   `client_guard` KATs, `action_guard_ui_tests` (the gated button + the spec
   leg), and the `worker_wasm_compile_tests` fixture's `review` op (both
   guards, cornucopia, native + wasm32).
-- **Recorded, not done**: the hurl contract carries no self-guard legs
-  (contract requests ride an API key, which has no user); a JWT persona
-  leg in a live gate is the follow-up. The caller guard is not mirrored
-  client-side (the page holds no user id), and form-component action
-  buttons are not guard-gated.
+- **The UI hides an action from the record's subject**: a caller guard
+  whose subject is a field of the bound record has a client copy,
+  `callerMayAct(__record__?.<wire key>, [<unless_roles>])`
+  (`ServiceOpRoute.client_caller_guard`, from `self_guard::SelfGuardPlan`),
+  ANDed into the button's gate beside the `when` copy. The page imports it
+  from `$lib/caller` (`ControlGateContext.caller_import`;
+  `route_generator::CALLER_TS`, regenerated each run, emitted only when a
+  page uses it). The integrated `(views)` layouts publish the user's id and
+  organization role (`__USER_ID__`, `__USER_ORG_ROLE__`, from the session
+  and its BaseJump account) when some page carries a caller guard, guarded
+  views or not; standalone trees publish nothing, so the helper shows the
+  action and the server decides. A subject behind a reference has no client
+  copy (the page does not hold the referenced row).
+- **Form components gate their action buttons too**: the guards apply over
+  the form's loaded record (`data.{formData}`, or the remote query),
+  prefixed with `record &&` because a form in create mode holds none.
+- **Live legs** (`service_ops_hurl_gate -- --ignored
+  contained_child_add_serves_over_http`, `CALLER_GUARD_PROBE`): the
+  contained fixture's `reviewTimecard` carries `forbid_self =
+  "approverUserId"`, `unless_roles = ["owner"]`; as JWT personas the member
+  on a timecard about themselves answers 403 naming the rule, the owner on
+  their own 200, the member on the owner's 200. The generated hurl contract
+  still carries no self-guard legs (its requests ride an API key, which has
+  no user).
+- **Gates (UI)**: `action_guard_ui_tests` (the caller-gated button and
+  helper, the form component's gated buttons, the no-guard twin) +
+  `route_generator::tests::hydration_layouts_are_integrated_only` +
+  `self_guard::tests::the_client_copy_reads_the_records_own_field_with_the_exempt_roles`.
 
 ### The collection add loads the parent first (issue #692)
 
@@ -8599,8 +8727,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `35` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v35.md`.
+  `37` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v37.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8614,7 +8742,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 36` while the constant is 35), NOT derived from
+  (`formatVersion 38` while the constant is 37), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -8677,7 +8805,11 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   33→34 `:Property` gains `open_end` and `:CompositeRange` drops it
   (range-wrapper open ends, issue #1055),
   34→35 `:DddDesign` gains `lifecycle_json` and `:Capability` gains
-  `scope` (the `.ddd` persistence lifecycle, issue #1049) —
+  `scope` (the `.ddd` persistence lifecycle, issue #1049),
+  35→36 `DddServiceOperation.steps` (composite service operations,
+  issue #1104, pherolang#525),
+  36→37 `DddServiceOperation.emitted_refs` (the emitted-event payload
+  bindings a composite publishes from, issue #1104) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -11400,7 +11532,9 @@ child operations, 005 multi-machine `when` scoping, 006 register properties
 + session-kind grants). **All six shipped upstream in pherolang 0.3** — each
 file now records the IR field it became and the codegraph consumer issue
 (#660, #668, #662, #661, #663, #668/#670); Part B of 006 stays
-decision-gated.
+decision-gated. 008 (composite service operations) shipped in pherolang#525;
+009 (DTO members in statement bodies, for non-create composite steps) is
+proposed.
 
 ## Branch & PR Workflow
 
@@ -11512,7 +11646,7 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.13.2` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.3` (#1070: unblocked once restingstate 3f57d52 moved to oxc 0.162, whose `oxc_allocator` no longer depends on bumpalo; 0.6.3 leaves `grafeo-storage`'s on-disk format untouched — only clippy-style rewrites in `file/manager.rs` and `wal/reader.rs` — so `GRAFEO_STORAGE_GENERATION` stays 3). 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ 1c341a7 (yestechgroup/pherolang main, pherolang#530; was 292acea) — child operations take a `capability` clause and a `when` guard on the aggregate root (`root.<field>`, the new `ConditionScope::Root { class }`, mirrored as `DddConditionScope::Root`; issue #1107, see "Child operations guard on the parent's state"). Also carried: composite service operations (pherolang#525, `DDD_MODEL_FORMAT_VERSION` 5 → 6 — `library.ddd.json` and `owned-cases.ddd.json` re-blessed for the stamp only; a composite delegation is a named refusal on the run path and in doctor, `ddd_invokes::unlowered_invokes_clauses`, until it lowers), statement bodies reading their DTO input (#529, no IR change) and data-backed delegations (#523, not consumed). No `GRAPH_FORMAT_VERSION` move: a model using the new shapes could not compile under the old pin, so no warm cache carries them. The `workers_gate` fixture lock moved with it.
+  - `phero-*` @ 1c341a7 (yestechgroup/pherolang main, pherolang#530; was 292acea, by way of 0ecb0f8) — child operations take a `capability` clause and a `when` guard on the aggregate root (`root.<field>`, the new `ConditionScope::Root { class }`, mirrored as `DddConditionScope::Root`; issue #1107, see "Child operations guard on the parent's state"). Composite service operations (pherolang#525/#526): `ServiceOperation.steps` (`StepRef { service, serviceRef, operation, bindings: [StepBinding { member, fromStep }] }`), an ordered list of injected body operations run as one unit of work; `DDD_MODEL_FORMAT_VERSION` 5 → 6 (the DDD goldens re-blessed, the upstream `composites.{mox,ddd,evt,ddd.json}` fixture copied verbatim to `tests/fixtures/composites/`). Codegraph mirrors the steps (`DddServiceOperation.steps`, `GRAPH_FORMAT_VERSION` 35 → 36) and lowers each composite onto one unit of work (see "Composite service operations"). Statement bodies reading their DTO input (#529) carry no IR change. Data-backed delegations (pherolang#523: `tenant`, `member of`, `delegation … via <GrantRecord>`) ingest but grant nothing, with a named warning (`ifml_actor_import::data_backed_delegation_warnings`). The `.ddd` front door now skips a design's `.ddd`/`.dmn`/`.evt`/`.cmmn` imports when collecting `.mox` domains (`phero_imports::collect_ddd_domains`, the upstream `ddd_domain_imports` rule); before, an imported `.evt` contract was compiled as a `.mox` domain and failed. The `workers_gate` fixture lock moved with it.
   - Previous pin: `phero-*` @ 292acea (yestechgroup/pherolang main, pherolang#521; was ac3fb4a; still v0.5.0, no FORMAT_VERSION moved) — restingstate moves to 3f57d52 (oxc 0.162, the `xstate-core` → `restingstate-core` crate rename) and phero-driver pins `polyglot-sql =0.14.6`, which codegraph follows; 0.14.6 still types `date - date` as a date, so the #978 check-text rewrite stays, and its parser recurses deeper (the `repository_sql` teeth KAT now runs polyglot on the checker's 32 MiB stack). Closes #1070.
   - Previous pin: `phero-*` @ ac3fb4a (yestechgroup/pherolang main, pherolang#520; was 62545ce; still v0.5.0, no FORMAT_VERSION moved) — the CMMN `when` lowering accepts `?.`, `?:` and domain enum literals (pherolang#504), and `examples/support`'s `NewTicket` carries `refundCents` (pherolang#482), so the case-runtime fixture's `support.ddd` is verbatim again and `raise(NewTicket)` generates (#913 closed). `polyglot-sql` stays `=0.14.4`: phero-driver pins it exactly, so it moves only in lockstep with a pherolang bump. The cases worker `PHERO_REV`, the generated case-app Cargo templates and the workspace + workers_gate locks move with it.
   - Previous pin: `phero-*` @ 62545ce (yestechgroup/pherolang main, the pherolang#519 squash-merge adding the `example` constraint keyword, on top of pherolang#517; was 74369cc) — `FeatureConstraints.examples` (the `.mox` `example` values) flows into `PropertyNode.examples` (grafeo `:Property.examples`, `GRAPH_FORMAT_VERSION` 32 → 33) and drives the hurl contract fixtures (#1043). pherolang#517 moves `DDD_MODEL_FORMAT_VERSION` 4 → 5 for the entity-design persistence `lifecycle { … }` block: codegraph does not lower it yet, so each one is a named hard error on the run path and in `doctor --ddd-files` (`ingest::ddd_invokes::unlowered_lifecycles`, retired by #1049 — see "The `.ddd` persistence lifecycle"), and `tests/fixtures/ddd/*.ddd.json` were re-blessed for format 5. The generated case-app Cargo templates, the cases worker `PHERO_REV` and the workspace + workers_gate locks move with it.

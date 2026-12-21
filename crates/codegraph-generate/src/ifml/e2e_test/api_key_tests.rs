@@ -27,6 +27,7 @@ async fn agent_mode_key_verdict_decides_the_action_legs() {
         authorize_unit: false,
         self_guard_block: String::new(),
         client_guard: None,
+        client_caller_guard: None,
         api_key: ApiKeyGate::Denied {
             reason: "capability `ApprovePayRun` is not granted to agent sessions".to_string(),
         },
@@ -41,6 +42,8 @@ async fn agent_mode_key_verdict_decides_the_action_legs() {
         publish_arg: None,
         decision_calls: Vec::new(),
         gather: None,
+        composite_step: false,
+        exec_in_block: String::new(),
     };
     let kinds = |legs: Vec<(ActionActKind, Option<(String, String)>)>| {
         legs.into_iter().map(|(k, _)| k).collect::<Vec<_>>()

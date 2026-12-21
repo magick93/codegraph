@@ -412,3 +412,40 @@ async fn an_actor_no_session_role_reaches_warns_on_both_paths() {
         "doctor counts the unreachable actor as one soft warning"
     );
 }
+
+/// pherolang#523 data-backed delegations (issue #1104): codegraph does not
+/// evaluate grant records, so the delegation grants nothing. The warning
+/// names it; the delegation record still lands (fail closed, never
+/// silent). The fixture is pherolang's own conformance model, verbatim.
+#[test]
+fn a_data_backed_delegation_is_named_and_grants_nothing() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/policy_sources/data_backed_delegation.mox");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let sources = vec![(path.display().to_string(), source)];
+    let compiled = codegraph::ingest::compiler_stack::compile_files(
+        &sources,
+        &phero_driver::DomainImports::default(),
+    );
+    let model = compiled
+        .model
+        .as_ref()
+        .expect("the delegation model compiles");
+    let policies = codegraph::policy_sources::inline_mox_policies(model, &sources);
+    assert_eq!(policies.len(), 1);
+    assert_eq!(
+        codegraph::ifml_actor_import::data_backed_delegation_warnings(&policies[0].model),
+        [
+            "actor policy: delegation `AdvisorRead` is data-backed (via `AdvisorAccess`); \
+          codegraph does not enforce data-backed delegations yet, so it grants nothing \
+          (issue #1104)"
+        ]
+    );
+    // The advisor holds nothing: no grant names it.
+    let policy = codegraph::ifml_actor_import::actor_policy_from_model(&policies[0].model);
+    assert!(
+        policy.grants.iter().all(|grant| grant.actor != "Advisor"),
+        "{:?}",
+        policy.grants
+    );
+}

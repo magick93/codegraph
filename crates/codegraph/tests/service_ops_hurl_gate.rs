@@ -1724,9 +1724,60 @@ HTTP 200
 jsonpath "$.data.items" count == 3
 "#;
 
+/// Issue #1113: the caller guard (`[service_ops."TimecardService.
+/// reviewTimecard"] forbid_self = "approverUserId" unless_roles = ["owner"]`)
+/// as JWT personas. The contract hurl cannot drive it: its requests carry an
+/// API key, which has no user.
+///
+/// - the member acting on a timecard about themselves: 403 naming the rule;
+/// - the owner acting on a timecard about themselves: 200 (exempt role);
+/// - the member acting on the owner's timecard: 200 (someone else's record).
+const CALLER_GUARD_PROBE: &str = r#"
+POST {{base_url}}/api/v1/time/timecard
+Authorization: Bearer {{api_key}}
+Content-Type: application/json
+{"timecard_id": "ws1113-member", "timecard_status": "Open", "approver_user_id": "{{member_user}}", "items": []}
+HTTP 201
+[Captures]
+member_card: jsonpath "$.data.id"
+
+POST {{base_url}}/api/v1/time/timecard
+Authorization: Bearer {{api_key}}
+Content-Type: application/json
+{"timecard_id": "ws1113-owner", "timecard_status": "Open", "approver_user_id": "{{owner_user}}", "items": []}
+HTTP 201
+[Captures]
+owner_card: jsonpath "$.data.id"
+
+POST {{base_url}}/api/v1/time/timecard/{{member_card}}/actions/review_timecard
+Authorization: Bearer {{member_jwt}}
+Content-Type: application/json
+{}
+HTTP 403
+[Asserts]
+jsonpath "$.error.message" contains "cannot act on a record about themselves"
+
+POST {{base_url}}/api/v1/time/timecard/{{owner_card}}/actions/review_timecard
+Authorization: Bearer {{owner_jwt}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.data.id" == "{{owner_card}}"
+
+POST {{base_url}}/api/v1/time/timecard/{{owner_card}}/actions/review_timecard
+Authorization: Bearer {{member_jwt}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.data.id" == "{{owner_card}}"
+"#;
+
 /// Issue #1109 "done when": adding a row to an `Open` timecard answers 2xx
 /// and the row appears when the timecard is read back; on a `Submitted`
-/// timecard it answers 403 and writes nothing.
+/// timecard it answers 403 and writes nothing. The same app carries the
+/// #1113 caller-guard legs ([`CALLER_GUARD_PROBE`]).
 #[tokio::test]
 #[ignore = "live gate: needs Postgres, hurl, and a cargo build of the generated app"]
 async fn contained_child_add_serves_over_http() {
@@ -1834,6 +1885,19 @@ async fn contained_child_add_serves_over_http() {
             vars.extend(extra.iter().cloned());
             vars
         };
+
+        let caller_path = root.join("caller_guard_probe.hurl");
+        fs::write(&caller_path, CALLER_GUARD_PROBE)
+            .map_err(|e| format!("write probe file: {e}"))?;
+        run_hurl_with(
+            server.port,
+            &api_key,
+            &vars(&[
+                ("owner_user", ROOT_GUARD_OWNER.to_string()),
+                ("member_user", ROOT_GUARD_MEMBER.to_string()),
+            ]),
+            &[caller_path],
+        )?;
 
         let open_path = root.join("contained_open_probe.hurl");
         fs::write(&open_path, CONTAINED_OPEN_PROBE)

@@ -476,6 +476,7 @@ fn runtime_publication_mark(
         let arm = match &plan.arm {
             ProducerArm::Transition(_) => "transition",
             ProducerArm::Patch => "patch",
+            ProducerArm::Composite => "composite",
         };
         if !arms.contains(&arm) {
             arms.push(arm);

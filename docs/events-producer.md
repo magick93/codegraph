@@ -261,6 +261,19 @@ When the event's only channels bind Cloudflare Queues (`events_transport =
 events producer: event `{Event}` is published only on Cloudflare Queues channels — the transactional producer publishes inside the command's database transaction, which a Cloudflare Queue cannot join; publish it on a pgmq channel, or from application code
 ```
 
+### R13 — a composite's payload binding does not resolve (issue #1104)
+
+```
+events producer: event `{Event}` field `{field}` (bound to `{expr}`) of composite operation `{Service}.{op}` cannot be published: {reason} — bind it in the `emits` clause as `{field} = <step>.<member>`
+```
+
+A composite service operation publishes from its steps' records through the
+`emits` clause's explicit bindings only. `{reason}` is one of: the clause
+binds nothing to the field (the `(bound to …)` part is then left out), the
+binding is not `<step>.<member>`, it names no step of the composite, it names
+no member of the step's record, the member is optional, or its type does not
+convert to the payload field's.
+
 R11 and R12 are checked AFTER the payload bindings (R1–R10): a payload
 name/shape error is the more actionable first blocker, so the channel/read
 wiring is fixed once the payload binds.

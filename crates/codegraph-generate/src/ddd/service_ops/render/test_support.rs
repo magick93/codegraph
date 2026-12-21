@@ -54,6 +54,7 @@ pub(super) fn route(
         authorize_unit: false,
         self_guard_block: String::new(),
         client_guard: None,
+        client_caller_guard: None,
         api_key: Default::default(),
         injected_guard: None,
         invariant_block: None,
@@ -66,6 +67,8 @@ pub(super) fn route(
         publish_arg: None,
         decision_calls: Vec::new(),
         gather: None,
+        composite_step: false,
+        exec_in_block: String::new(),
     }
 }
 

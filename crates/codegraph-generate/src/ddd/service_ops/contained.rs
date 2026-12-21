@@ -416,6 +416,7 @@ pub(super) async fn contained_child_routes(
                     authorize_unit: false,
                     self_guard_block: String::new(),
                     client_guard: None,
+                    client_caller_guard: None,
                     api_key: super::policy::api_key_gate(surface, &op.capabilities),
                     injected_guard: None,
                     invariant_block: None,
@@ -428,6 +429,8 @@ pub(super) async fn contained_child_routes(
                     publish_arg: None,
                     decision_calls: Vec::new(),
                     gather: None,
+                    composite_step: false,
+                    exec_in_block: String::new(),
                 };
                 route.execution_block = super::render::render_execution_block(&route);
                 routes.push(route);

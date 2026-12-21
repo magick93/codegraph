@@ -116,6 +116,11 @@ pub(super) async fn finish_routes(
     // `service_ops` moves into the template context.
     for route in service_ops.iter_mut() {
         route.execution_block = crate::ddd::service_ops::render::render_execution_block(route);
+        // Issue #1104: a composite step also gets its non-committing
+        // `_exec_in` callable.
+        if route.composite_step {
+            route.exec_in_block = crate::ddd::service_ops::render::render_exec_in_block(route);
+        }
     }
     // Host-raised case listeners (pherolang#452): an operation a
     // case listens for signals its domain event once it succeeded.

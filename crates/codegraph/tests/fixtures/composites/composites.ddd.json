@@ -1,0 +1,618 @@
+{
+  "formatVersion": 6,
+  "pheroVersion": "0.5.0",
+  "domainFingerprint": {
+    "algorithm": "sha256",
+    "value": "64a57889acfd0e468caf3bc1dfc20048158ea27d2976b770b5186fd6c517ded5",
+    "packages": [
+      "nz.example.hiring"
+    ]
+  },
+  "application": {
+    "name": "Hiring",
+    "base": "nz.example.hiring"
+  },
+  "modules": [
+    {
+      "name": "people",
+      "services": [
+        {
+          "name": "PersonService",
+          "operations": [
+            {
+              "name": "enrol",
+              "returnType": {
+                "type": "class",
+                "value": {
+                  "package": "nz.example.hiring",
+                  "name": "Person"
+                }
+              },
+              "params": [
+                {
+                  "name": "draft",
+                  "type": {
+                    "dto": "PersonDraft"
+                  }
+                }
+              ],
+              "bodies": {
+                "stmt": "{\"stmts\":[{\"kind\":\"let\",\"name\":\"person\",\"expr\":\"self.create(draft)\"},{\"kind\":\"return\",\"expr\":\"person\"}]}"
+              },
+              "bodyReceiver": "PersonRepository"
+            }
+          ],
+          "dependencies": [
+            "PersonRepository"
+          ],
+          "dependencyRefs": [
+            {
+              "kind": "repository",
+              "qualifiedName": "Hiring.people.PersonRepository",
+              "module": "people"
+            }
+          ]
+        }
+      ],
+      "designs": [
+        {
+          "class": "Person",
+          "typeRef": {
+            "type": "class",
+            "value": {
+              "package": "nz.example.hiring",
+              "name": "Person"
+            }
+          },
+          "stereotype": "entity",
+          "flags": {
+            "auditable": true,
+            "optimisticLocking": true
+          },
+          "isAggregateRoot": true,
+          "repository": {
+            "name": "PersonRepository",
+            "operations": [
+              {
+                "name": "findById",
+                "builtin": "findById"
+              },
+              {
+                "name": "save",
+                "builtin": "save"
+              },
+              {
+                "name": "create",
+                "returnType": {
+                  "type": "class",
+                  "value": {
+                    "package": "nz.example.hiring",
+                    "name": "Person"
+                  }
+                },
+                "params": [
+                  {
+                    "name": "draft",
+                    "type": {
+                      "dto": "PersonDraft"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "stereotype": "dto",
+          "dtoShape": {
+            "name": "PersonDraft",
+            "direction": "input",
+            "members": [
+              {
+                "name": "name",
+                "kind": "declared",
+                "type": {
+                  "type": "primitive",
+                  "value": "string"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "staff",
+      "services": [
+        {
+          "name": "WorkerService",
+          "operations": [
+            {
+              "name": "register",
+              "returnType": {
+                "type": "class",
+                "value": {
+                  "package": "nz.example.hiring",
+                  "name": "Worker"
+                }
+              },
+              "params": [
+                {
+                  "name": "draft",
+                  "type": {
+                    "dto": "WorkerDraft"
+                  }
+                }
+              ],
+              "throws": [
+                {
+                  "name": "Conflict",
+                  "scope": "prelude"
+                }
+              ],
+              "bodies": {
+                "stmt": "{\"stmts\":[{\"kind\":\"let\",\"name\":\"worker\",\"expr\":\"self.create(draft)\"},{\"kind\":\"return\",\"expr\":\"worker\"}]}"
+              },
+              "bodyReceiver": "WorkerRepository"
+            }
+          ],
+          "dependencies": [
+            "WorkerRepository"
+          ],
+          "dependencyRefs": [
+            {
+              "kind": "repository",
+              "qualifiedName": "Hiring.staff.WorkerRepository",
+              "module": "staff"
+            }
+          ]
+        },
+        {
+          "name": "EmploymentService",
+          "operations": [
+            {
+              "name": "start",
+              "returnType": {
+                "type": "class",
+                "value": {
+                  "package": "nz.example.hiring",
+                  "name": "Employment"
+                }
+              },
+              "params": [
+                {
+                  "name": "draft",
+                  "type": {
+                    "dto": "EmploymentDraft"
+                  }
+                }
+              ],
+              "bodies": {
+                "stmt": "{\"stmts\":[{\"kind\":\"let\",\"name\":\"employment\",\"expr\":\"self.create(draft)\"},{\"kind\":\"return\",\"expr\":\"employment\"}]}"
+              },
+              "bodyReceiver": "EmploymentRepository"
+            }
+          ],
+          "dependencies": [
+            "EmploymentRepository"
+          ],
+          "dependencyRefs": [
+            {
+              "kind": "repository",
+              "qualifiedName": "Hiring.staff.EmploymentRepository",
+              "module": "staff"
+            }
+          ]
+        },
+        {
+          "name": "OnboardingService",
+          "operations": [
+            {
+              "name": "hire",
+              "capabilities": [
+                "Onboard"
+              ],
+              "capabilityRefs": [
+                {
+                  "name": "Onboard"
+                }
+              ],
+              "emits": [
+                "WorkerOnboarded"
+              ],
+              "emittedRefs": [
+                {
+                  "name": "WorkerOnboarded",
+                  "contract": "composites.evt",
+                  "payload": [
+                    {
+                      "field": "workerId",
+                      "expr": "register.id",
+                      "source": "explicit"
+                    },
+                    {
+                      "field": "personId",
+                      "expr": "enrol.id",
+                      "source": "explicit"
+                    }
+                  ]
+                }
+              ],
+              "emission": {
+                "publication": "transactionalOutbox",
+                "delivery": "atLeastOnce",
+                "firing": "afterCommitOnOwningArm"
+              },
+              "throws": [
+                {
+                  "name": "Conflict",
+                  "scope": "prelude"
+                }
+              ],
+              "steps": [
+                {
+                  "service": "PersonService",
+                  "serviceRef": {
+                    "kind": "service",
+                    "qualifiedName": "Hiring.people.PersonService",
+                    "module": "people"
+                  },
+                  "operation": "enrol"
+                },
+                {
+                  "service": "WorkerService",
+                  "serviceRef": {
+                    "kind": "service",
+                    "qualifiedName": "Hiring.staff.WorkerService",
+                    "module": "staff"
+                  },
+                  "operation": "register",
+                  "bindings": [
+                    {
+                      "member": "person",
+                      "fromStep": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "onboard",
+              "capabilities": [
+                "Onboard"
+              ],
+              "capabilityRefs": [
+                {
+                  "name": "Onboard"
+                }
+              ],
+              "throws": [
+                {
+                  "name": "Conflict",
+                  "scope": "prelude"
+                }
+              ],
+              "steps": [
+                {
+                  "service": "PersonService",
+                  "serviceRef": {
+                    "kind": "service",
+                    "qualifiedName": "Hiring.people.PersonService",
+                    "module": "people"
+                  },
+                  "operation": "enrol"
+                },
+                {
+                  "service": "WorkerService",
+                  "serviceRef": {
+                    "kind": "service",
+                    "qualifiedName": "Hiring.staff.WorkerService",
+                    "module": "staff"
+                  },
+                  "operation": "register",
+                  "bindings": [
+                    {
+                      "member": "person",
+                      "fromStep": 0
+                    }
+                  ]
+                },
+                {
+                  "service": "EmploymentService",
+                  "serviceRef": {
+                    "kind": "service",
+                    "qualifiedName": "Hiring.staff.EmploymentService",
+                    "module": "staff"
+                  },
+                  "operation": "start",
+                  "bindings": [
+                    {
+                      "member": "worker",
+                      "fromStep": 1
+                    },
+                    {
+                      "member": "manager",
+                      "fromStep": 0
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "dependencies": [
+            "PersonService",
+            "WorkerService",
+            "EmploymentService"
+          ],
+          "dependencyRefs": [
+            {
+              "kind": "service",
+              "qualifiedName": "Hiring.people.PersonService",
+              "module": "people"
+            },
+            {
+              "kind": "service",
+              "qualifiedName": "Hiring.staff.WorkerService",
+              "module": "staff"
+            },
+            {
+              "kind": "service",
+              "qualifiedName": "Hiring.staff.EmploymentService",
+              "module": "staff"
+            }
+          ]
+        }
+      ],
+      "designs": [
+        {
+          "class": "Worker",
+          "typeRef": {
+            "type": "class",
+            "value": {
+              "package": "nz.example.hiring",
+              "name": "Worker"
+            }
+          },
+          "stereotype": "entity",
+          "flags": {
+            "auditable": true,
+            "optimisticLocking": true
+          },
+          "isAggregateRoot": true,
+          "repository": {
+            "name": "WorkerRepository",
+            "operations": [
+              {
+                "name": "findById",
+                "builtin": "findById"
+              },
+              {
+                "name": "save",
+                "builtin": "save"
+              },
+              {
+                "name": "create",
+                "returnType": {
+                  "type": "class",
+                  "value": {
+                    "package": "nz.example.hiring",
+                    "name": "Worker"
+                  }
+                },
+                "params": [
+                  {
+                    "name": "draft",
+                    "type": {
+                      "dto": "WorkerDraft"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "class": "Employment",
+          "typeRef": {
+            "type": "class",
+            "value": {
+              "package": "nz.example.hiring",
+              "name": "Employment"
+            }
+          },
+          "stereotype": "entity",
+          "flags": {
+            "auditable": true,
+            "optimisticLocking": true
+          },
+          "isAggregateRoot": true,
+          "repository": {
+            "name": "EmploymentRepository",
+            "operations": [
+              {
+                "name": "findById",
+                "builtin": "findById"
+              },
+              {
+                "name": "save",
+                "builtin": "save"
+              },
+              {
+                "name": "create",
+                "returnType": {
+                  "type": "class",
+                  "value": {
+                    "package": "nz.example.hiring",
+                    "name": "Employment"
+                  }
+                },
+                "params": [
+                  {
+                    "name": "draft",
+                    "type": {
+                      "dto": "EmploymentDraft"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "class": "Worker",
+          "typeRef": {
+            "type": "class",
+            "value": {
+              "package": "nz.example.hiring",
+              "name": "Worker"
+            }
+          },
+          "stereotype": "dto",
+          "dtoShape": {
+            "name": "WorkerDraft",
+            "source": {
+              "type": "class",
+              "value": {
+                "package": "nz.example.hiring",
+                "name": "Worker"
+              }
+            },
+            "direction": "input",
+            "members": [
+              {
+                "name": "person",
+                "kind": "select",
+                "type": {
+                  "type": "primitive",
+                  "value": "string"
+                },
+                "multiplicity": {
+                  "lower": 1,
+                  "upper": {
+                    "finite": 1
+                  }
+                },
+                "path": [
+                  "person",
+                  "id"
+                ]
+              },
+              {
+                "name": "role",
+                "kind": "select",
+                "type": {
+                  "type": "primitive",
+                  "value": "string"
+                },
+                "multiplicity": {
+                  "lower": 1,
+                  "upper": {
+                    "finite": 1
+                  }
+                },
+                "path": [
+                  "role"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "class": "Employment",
+          "typeRef": {
+            "type": "class",
+            "value": {
+              "package": "nz.example.hiring",
+              "name": "Employment"
+            }
+          },
+          "stereotype": "dto",
+          "dtoShape": {
+            "name": "EmploymentDraft",
+            "source": {
+              "type": "class",
+              "value": {
+                "package": "nz.example.hiring",
+                "name": "Employment"
+              }
+            },
+            "direction": "input",
+            "members": [
+              {
+                "name": "worker",
+                "kind": "select",
+                "type": {
+                  "type": "primitive",
+                  "value": "string"
+                },
+                "multiplicity": {
+                  "lower": 1,
+                  "upper": {
+                    "finite": 1
+                  }
+                },
+                "path": [
+                  "worker",
+                  "id"
+                ]
+              },
+              {
+                "name": "manager",
+                "kind": "select",
+                "type": {
+                  "type": "primitive",
+                  "value": "string"
+                },
+                "multiplicity": {
+                  "lower": 1,
+                  "upper": {
+                    "finite": 1
+                  }
+                },
+                "path": [
+                  "manager",
+                  "id"
+                ]
+              },
+              {
+                "name": "mentor",
+                "kind": "select",
+                "type": {
+                  "type": "primitive",
+                  "value": "string"
+                },
+                "multiplicity": {
+                  "lower": 1,
+                  "upper": {
+                    "finite": 1
+                  }
+                },
+                "path": [
+                  "mentor",
+                  "id"
+                ]
+              },
+              {
+                "name": "startDate",
+                "kind": "select",
+                "type": {
+                  "type": "primitive",
+                  "value": "string"
+                },
+                "multiplicity": {
+                  "lower": 1,
+                  "upper": {
+                    "finite": 1
+                  }
+                },
+                "path": [
+                  "startDate"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

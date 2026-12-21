@@ -14,6 +14,21 @@ use super::{REQUEST_VALIDATE_BLOCK, audit_arity, domain_error};
 /// through `garde`, created through the collection-level command, reloaded
 /// and answered with 201.
 pub(super) fn create_block(op: &ServiceOpRoute, plan: &BoundaryPayloadPlan) -> String {
+    let mut block = create_body(op, plan);
+    block.push_str(CREATE_ENVELOPE);
+    block
+}
+
+/// The create arm of a composite step's `_exec_in` callable (issue #1104):
+/// the same statements, answering the created record.
+pub(super) fn create_record_block(op: &ServiceOpRoute, plan: &BoundaryPayloadPlan) -> String {
+    let mut block = create_body(op, plan);
+    block.push_str("    Ok(response)");
+    block
+}
+
+/// Every create statement before the answer.
+fn create_body(op: &ServiceOpRoute, plan: &BoundaryPayloadPlan) -> String {
     let facts = &op.render_facts;
     let mut block = format!(
         concat!(
@@ -51,7 +66,6 @@ pub(super) fn create_block(op: &ServiceOpRoute, plan: &BoundaryPayloadPlan) -> S
     block.push_str(&op.create_guard_block);
     block.push_str(&op.create_invariant_block);
     block.push('\n');
-    block.push_str(CREATE_ENVELOPE);
     block
 }
 

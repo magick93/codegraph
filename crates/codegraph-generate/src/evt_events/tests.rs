@@ -1890,6 +1890,8 @@ async fn catalogue_lists_the_emitting_service_operations() {
                 transition: None,
                 child_scope: None,
                 condition_paths: Vec::new(),
+                steps: Vec::new(),
+                emitted_refs: Vec::new(),
                 ordinal: 0,
             }],
         }],

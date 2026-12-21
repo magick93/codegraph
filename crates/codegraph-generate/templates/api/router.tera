@@ -148,7 +148,7 @@ fn {{ entity.module_name }}_routes() -> Router<AppState> {
         // the handler refuses every other method with a 405.
         .route("/{ {{- entity.param_name -}} }/actions/{{ op.snake }}", axum::routing::any({{ entity.module_name }}_handler::{{ op.fn_name }}))
 {%- else %}
-        .route("{% if (op.execution.kind == "child_op" and op.execution.action == "add") or op.execution.kind == "create" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}/actions/{{ op.snake }}{% else %}/{ {{- entity.param_name -}} }/actions/{{ op.snake }}{% endif %}", axum::routing::post({{ entity.module_name }}_handler::{{ op.fn_name }}))
+        .route("{% if (op.execution.kind == "child_op" and op.execution.action == "add") or op.execution.kind == "create" or op.execution.kind == "composite" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}/actions/{{ op.snake }}{% else %}/{ {{- entity.param_name -}} }/actions/{{ op.snake }}{% endif %}", axum::routing::post({{ entity.module_name }}_handler::{{ op.fn_name }}))
 {%- endif %}
 {%- endfor %}
 {% for mf in entity.media_fields %}
