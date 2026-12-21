@@ -304,6 +304,7 @@ async fn composite_route(
         authorize_unit: false,
         self_guard_block: String::new(),
         client_guard: None,
+        client_caller_guard: None,
         api_key: super::policy::api_key_gate(ctx.surface, &op.capabilities),
         injected_guard: None,
         invariant_block: None,
