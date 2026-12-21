@@ -4151,19 +4151,19 @@ fn hydration_layouts_are_integrated_only() {
 
     let standalone = IfmlRouteGenerator::new(tmp.path(), "svelte");
     assert!(
-        standalone.hydration(&guarded).is_none(),
+        standalone.hydration(&guarded, false).is_none(),
         "standalone output must stay byte-identical — no hydration files"
     );
 
     let integrated =
         IfmlRouteGenerator::new(tmp.path(), "svelte").with_route_root(super::ROUTE_GROUP);
     assert!(
-        integrated.hydration(&unguarded).is_none(),
+        integrated.hydration(&unguarded, false).is_none(),
         "unguarded models read no role surface — nothing to hydrate"
     );
 
     let files = integrated
-        .hydration(&guarded)
+        .hydration(&guarded, false)
         .expect("guarded integrated model hydrates");
     let paths: Vec<String> = files
         .iter()
@@ -4212,6 +4212,38 @@ fn hydration_layouts_are_integrated_only() {
     // Persona safety: null roles must never clobber init-script seeding.
     assert!(
         universal.contains("if (typeof window !== 'undefined' && data.roles) {"),
+        "{universal}"
+    );
+    assert!(
+        !server.contains("userId") && !universal.contains("__USER_ID__"),
+        "no caller guard: the user surface stays out (byte-identical)"
+    );
+
+    // Issue #1113: a caller guard hydrates the user surface, even on a
+    // model with no guarded view.
+    let files = integrated
+        .hydration(&unguarded, true)
+        .expect("a caller-guarded model hydrates");
+    let server = &files
+        .iter()
+        .find(|f| f.path.to_string_lossy().ends_with("+layout.server.ts"))
+        .expect("server layout")
+        .content;
+    assert!(server.contains("userId: session.user.id,"), "{server}");
+    assert!(
+        server.contains("organization: null, userId: null };"),
+        "{server}"
+    );
+    let universal = &files
+        .iter()
+        .find(|f| f.path.to_string_lossy().ends_with("/+layout.ts"))
+        .expect("universal layout")
+        .content;
+    assert!(
+        universal.contains("(globalThis as any).__USER_ID__ = data.userId;")
+            && universal.contains(
+                "(globalThis as any).__USER_ORG_ROLE__ = data.organization?.role ?? null;"
+            ),
         "{universal}"
     );
 }

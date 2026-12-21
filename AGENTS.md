@@ -2421,11 +2421,34 @@ must take the same bump when they land; no live leg yet drives the stale
   `client_guard` KATs, `action_guard_ui_tests` (the gated button + the spec
   leg), and the `worker_wasm_compile_tests` fixture's `review` op (both
   guards, cornucopia, native + wasm32).
-- **Recorded, not done**: the hurl contract carries no self-guard legs
-  (contract requests ride an API key, which has no user); a JWT persona
-  leg in a live gate is the follow-up. The caller guard is not mirrored
-  client-side (the page holds no user id), and form-component action
-  buttons are not guard-gated.
+- **The UI hides an action from the record's subject**: a caller guard
+  whose subject is a field of the bound record has a client copy,
+  `callerMayAct(__record__?.<wire key>, [<unless_roles>])`
+  (`ServiceOpRoute.client_caller_guard`, from `self_guard::SelfGuardPlan`),
+  ANDed into the button's gate beside the `when` copy. The page imports it
+  from `$lib/caller` (`ControlGateContext.caller_import`;
+  `route_generator::CALLER_TS`, regenerated each run, emitted only when a
+  page uses it). The integrated `(views)` layouts publish the user's id and
+  organization role (`__USER_ID__`, `__USER_ORG_ROLE__`, from the session
+  and its BaseJump account) when some page carries a caller guard, guarded
+  views or not; standalone trees publish nothing, so the helper shows the
+  action and the server decides. A subject behind a reference has no client
+  copy (the page does not hold the referenced row).
+- **Form components gate their action buttons too**: the guards apply over
+  the form's loaded record (`data.{formData}`, or the remote query),
+  prefixed with `record &&` because a form in create mode holds none.
+- **Live legs** (`service_ops_hurl_gate -- --ignored
+  contained_child_add_serves_over_http`, `CALLER_GUARD_PROBE`): the
+  contained fixture's `reviewTimecard` carries `forbid_self =
+  "approverUserId"`, `unless_roles = ["owner"]`; as JWT personas the member
+  on a timecard about themselves answers 403 naming the rule, the owner on
+  their own 200, the member on the owner's 200. The generated hurl contract
+  still carries no self-guard legs (its requests ride an API key, which has
+  no user).
+- **Gates (UI)**: `action_guard_ui_tests` (the caller-gated button and
+  helper, the form component's gated buttons, the no-guard twin) +
+  `route_generator::tests::hydration_layouts_are_integrated_only` +
+  `self_guard::tests::the_client_copy_reads_the_records_own_field_with_the_exempt_roles`.
 
 ### The collection add loads the parent first (issue #692)
 

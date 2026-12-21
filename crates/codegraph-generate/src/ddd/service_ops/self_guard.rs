@@ -91,12 +91,45 @@ pub struct SelfGuardInput<'a> {
     pub row_lock: RowLock,
     /// API-key sessions bypass the policy gates (`api_key_mode = "bypass"`).
     pub key_bypass: bool,
+    /// The project's DTO wire-key casing (the client copy reads the record
+    /// the API returned).
+    pub casing: crate::project_config::DtoKeyCasing,
+}
+
+/// A planned caller guard: the handler block and, when the page can decide
+/// it, its client copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfGuardPlan {
+    /// The pre-rendered handler block.
+    pub block: String,
+    /// `callerMayAct(__record__?.<wire key>, [<exempt roles>])` over the
+    /// [`super::client_guard::RECORD`] placeholder, for a subject that is a
+    /// field of the bound record. `None` for a subject reached through a
+    /// reference: the page does not hold the referenced row.
+    pub client: Option<String>,
+}
+
+/// The name of the client helper the pages import from `$lib/caller`.
+pub const CLIENT_HELPER: &str = "callerMayAct";
+
+/// The client copy of a guard over the record's own field `wire_key`.
+fn client_copy(wire_key: &str, guard: &ServiceOpGuardConfig) -> String {
+    let roles: Vec<String> = guard
+        .unless_roles
+        .iter()
+        .map(|role| serde_json::to_string(role).unwrap_or_else(|_| "\"\"".to_string()))
+        .collect();
+    format!(
+        "{CLIENT_HELPER}({}?.{wire_key}, [{}])",
+        super::client_guard::RECORD,
+        roles.join(", ")
+    )
 }
 
 /// The pre-rendered guard block, `None` when the op configures none. An
 /// unresolvable path is a named generation error, never a silently missing
 /// guard.
-pub async fn plan_self_guard(input: SelfGuardInput<'_>) -> Result<Option<String>, String> {
+pub async fn plan_self_guard(input: SelfGuardInput<'_>) -> Result<Option<SelfGuardPlan>, String> {
     let Some(guard) = guard_config(input.config, input.service, input.op) else {
         return Ok(None);
     };
@@ -119,13 +152,17 @@ pub async fn plan_self_guard(input: SelfGuardInput<'_>) -> Result<Option<String>
         ));
     }
     let subject = resolve_subject(&input, &key, &path).await?;
-    Ok(Some(render(
-        &key,
-        guard,
-        &subject,
-        input.row_lock,
-        input.key_bypass,
-    )))
+    let client = match &subject {
+        Subject::Own { rust_name, .. } => Some(client_copy(
+            &super::transitions::dto_wire_key(rust_name, input.casing),
+            guard,
+        )),
+        Subject::Hop { .. } => None,
+    };
+    Ok(Some(SelfGuardPlan {
+        block: render(&key, guard, &subject, input.row_lock, input.key_bypass),
+        client,
+    }))
 }
 
 async fn resolve_subject(
@@ -445,6 +482,18 @@ mod tests {
                 .unwrap()
                 .unwrap(),
             vec!["subject".to_string(), "userId".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_client_copy_reads_the_records_own_field_with_the_exempt_roles() {
+        assert_eq!(
+            client_copy("user_id", &guard("userId", &["owner", "hr_admin"])),
+            "callerMayAct(__record__?.user_id, [\"owner\", \"hr_admin\"])"
+        );
+        assert_eq!(
+            client_copy("userId", &guard("userId", &[])),
+            "callerMayAct(__record__?.userId, [])"
         );
     }
 }

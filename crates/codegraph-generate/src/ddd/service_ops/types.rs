@@ -679,6 +679,13 @@ pub struct ServiceOpRoute {
     /// decides it (issue #1113): the UI hides the action it would refuse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_guard: Option<String>,
+    /// The caller guard's client copy (issue #1113): a `callerMayAct(…)`
+    /// call over the [`super::client_guard::RECORD`] placeholder, when the
+    /// subject is a field of the bound record itself. `None` when the op
+    /// configures no caller guard, or its subject sits behind a reference
+    /// (the page does not hold it; the server decides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_caller_guard: Option<String>,
     /// How an API-key session fares at this route's authorization gate
     /// (issue #635), decided from the SAME policy surface the authorize fn
     /// renders from. `Unaffected` under `api_key_mode = "bypass"` (and for

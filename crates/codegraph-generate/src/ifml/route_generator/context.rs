@@ -178,6 +178,10 @@ pub struct ControlGateContext {
     pub open: String,
     /// Ready-to-render closing marker `{/if}`; empty when inactive.
     pub close: String,
+    /// An action button carries a caller guard (issue #1113): the page
+    /// imports `callerMayAct` from `$lib/caller`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub caller_import: bool,
 }
 
 impl ControlGateContext {
@@ -234,6 +238,7 @@ impl ControlGateContext {
             consts: consts.join("\n\t"),
             open: format!("{{#if {}}}", checks.join(" && ")),
             close: "{/if}".to_string(),
+            caller_import: false,
         }
     }
 
@@ -270,6 +275,7 @@ impl ControlGateContext {
             consts: self.consts.clone(),
             open: format!("{{#if {inner}}}"),
             close: "{/if}".to_string(),
+            caller_import: self.caller_import,
         }
     }
 }
@@ -769,6 +775,12 @@ pub struct RenderActionButton {
     /// (issue #1113): the button renders only while the guard holds.
     #[serde(skip)]
     pub(super) guard_ts: Option<String>,
+    /// The op's caller guard as TypeScript over the same placeholder
+    /// (`callerMayAct(…)` from `$lib/caller`, issue #1113): the button is
+    /// hidden while the signed-in user is the record's subject and holds no
+    /// exempt role.
+    #[serde(skip)]
+    pub(super) caller_guard_ts: Option<String>,
 }
 
 /// Typed-table render context derived from a `ComponentSpec::Table`
@@ -1873,6 +1885,7 @@ fn wire_fetch_and_command_plane(
     let mut file_media: Vec<RenderFileMedia> = Vec::new();
     let mut fetch_state = FetchState::default();
     let mut needs_can_import = false;
+    let mut needs_caller_import = false;
     let mut needs_denial_helper = false;
     let mut needs_browser = false;
     for group in groups {
@@ -2168,12 +2181,22 @@ fn wire_fetch_and_command_plane(
             }
             // Issue #1113: the record the details component holds — the
             // action's own-record guard reads it.
-            let guard_record = if !fetch_item {
-                None
-            } else if remote {
-                Some(comp.data_var.clone())
+            // A form holds its record only in edit mode, so its guard first
+            // checks that the record is there (the action needs its id).
+            let guard_record = if fetch_item {
+                Some(if remote {
+                    comp.data_var.clone()
+                } else {
+                    format!("data.{}", comp.item_key)
+                })
+            } else if fetch_form {
+                Some(if remote {
+                    comp.data_var.clone()
+                } else {
+                    format!("data.{}", comp.form_data_key)
+                })
             } else {
-                Some(format!("data.{}", comp.item_key))
+                None
             };
             for btn in &mut comp.action_buttons {
                 if btn.requires.is_empty() {
@@ -2185,9 +2208,25 @@ fn wire_fetch_and_command_plane(
                     btn.gate_open = gate.open;
                     btn.gate_close = gate.close;
                 }
-                if let (Some(guard), Some(record)) = (&btn.guard_ts, &guard_record) {
-                    let guard =
-                        guard.replace(crate::ddd::service_ops::client_guard::RECORD, record);
+                let parts: Vec<&String> = btn
+                    .guard_ts
+                    .iter()
+                    .chain(btn.caller_guard_ts.iter())
+                    .collect();
+                if btn.caller_guard_ts.is_some() && guard_record.is_some() {
+                    needs_caller_import = true;
+                }
+                if let (false, Some(record)) = (parts.is_empty(), &guard_record) {
+                    let mut guard = parts
+                        .iter()
+                        .map(|part| {
+                            part.replace(crate::ddd::service_ops::client_guard::RECORD, record)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" && ");
+                    if !fetch_item {
+                        guard = format!("{record} && {guard}");
+                    }
                     btn.gate_open = match btn
                         .gate_open
                         .strip_prefix("{#if ")
@@ -2204,6 +2243,7 @@ fn wire_fetch_and_command_plane(
     if needs_can_import && !control_gate.imports.iter().any(|name| name == "can") {
         control_gate.imports.push("can".to_string());
     }
+    control_gate.caller_import = needs_caller_import;
     ComponentPlaneOutputs {
         file_scripts,
         file_imports,
@@ -2624,6 +2664,10 @@ pub(super) async fn page_component_context(
                         .iter()
                         .find(|route| action_target_key(&route.op_name) == op_snake)
                         .and_then(|route| route.client_guard.clone()),
+                    caller_guard_ts: entity_routes
+                        .iter()
+                        .find(|route| action_target_key(&route.op_name) == op_snake)
+                        .and_then(|route| route.client_caller_guard.clone()),
                     op: op_snake.clone(),
                     requires: e.requires.clone(),
                     remote_command: None,
