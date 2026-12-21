@@ -8,6 +8,11 @@
 //! 403 leg asserts the button is gone and proves the server still refuses
 //! with a direct POST.
 //!
+//! A caller guard (`[service_ops] forbid_self` over a field of the record)
+//! hides the action from the record's subject through `$lib/caller`, and a
+//! form component's action buttons carry the same guards as a details
+//! component's (issue #1113 follow-up).
+//!
 //! ```text
 //! cargo test -p codegraph --test action_guard_ui_tests
 //! ```
@@ -25,6 +30,7 @@ enum FilingStatus {
 class FilingType {
     String period
     FilingStatus filingStatus
+    String reviewerUserId
 }
 "#;
 
@@ -46,6 +52,7 @@ application Claims {
         service ClaimsService {
             inject FilingRepository;
             requestFiling => FilingRepository.save transition Request when (filingStatus == Draft);
+            reviewFiling => FilingRepository.findById;
         }
     }
 }
@@ -63,10 +70,31 @@ view "FilingDetail" {
         fields: [period, filingStatus];
 
         on request -> action("RequestFiling");
+        on review -> action("ReviewFiling");
+    }
+}
+
+view "FilingEdit" {
+    params { id: Uuid };
+    label "Edit filing";
+
+    component "editor" {
+        type: form;
+        data: FilingType;
+        field period -> input text {
+            required: true;
+        }
+
+        on request -> action("RequestFiling");
+        on review -> action("ReviewFiling");
     }
 }
 
 action "RequestFiling" {
+    target: FilingType;
+}
+
+action "ReviewFiling" {
     target: FilingType;
 }
 "#;
@@ -80,6 +108,10 @@ api_version = "v1"
 label = "Claims"
 schema_dir = "claims"
 postgres_schema = "claims"
+
+[service_ops."ClaimsService.reviewFiling"]
+forbid_self = "reviewerUserId"
+unless_roles = ["owner"]
 "#;
 
 async fn generate(root: &Path) -> PathBuf {
@@ -160,4 +192,71 @@ async fn the_action_specs_403_leg_asserts_the_hidden_button_and_the_servers_refu
             && spec.contains("toBe(403);"),
         "the refused leg proves the hidden button and the 403:\n{spec}"
     );
+}
+
+#[tokio::test]
+async fn a_caller_guard_hides_the_action_from_the_records_subject() {
+    let root = tempfile::tempdir().unwrap();
+    let out = generate(root.path()).await;
+    let page = read(&out, "svelte/src/routes/filingdetail/+page.svelte");
+    assert!(
+        page.contains("import { callerMayAct } from '$lib/caller';"),
+        "the page imports the caller helper:\n{page}"
+    );
+    let button = page
+        .lines()
+        .find(|line| line.contains("data-testid=\"filing-action-review-filing\""))
+        .unwrap_or_else(|| panic!("the action control renders:\n{page}"));
+    assert!(
+        button.starts_with("{#if callerMayAct(data.item?.reviewer_user_id, [\"owner\"])}"),
+        "the button sits inside the caller guard:\n{button}"
+    );
+    let helper = read(&out, "svelte/src/lib/caller.ts");
+    assert!(
+        helper.contains("export function callerMayAct(subject: unknown, exemptRoles: readonly string[]): boolean {"),
+        "{helper}"
+    );
+    // The server keeps the rule.
+    let handler = read(&out, "src/api/claims/filing_handler.rs");
+    assert!(
+        handler.contains("cannot act on a record about themselves"),
+        "the handler still refuses:\n{handler}"
+    );
+}
+
+#[tokio::test]
+async fn a_form_components_actions_carry_their_guards() {
+    let root = tempfile::tempdir().unwrap();
+    let out = generate(root.path()).await;
+    let page = read(&out, "svelte/src/routes/filingedit/+page.svelte");
+    let line = |testid: &str| {
+        page.lines()
+            .find(|line| line.contains(&format!("data-testid=\"{testid}\"")))
+            .unwrap_or_else(|| panic!("{testid} renders:\n{page}"))
+            .to_string()
+    };
+    let request = line("editor-action-request-filing");
+    assert!(
+        request.starts_with("{#if data.formData && (data.formData?.filing_status === \"Draft\")}"),
+        "the form's action is gated on its loaded record and guard:\n{request}"
+    );
+    let review = line("editor-action-review-filing");
+    assert!(
+        review.starts_with(
+            "{#if data.formData && callerMayAct(data.formData?.reviewer_user_id, [\"owner\"])}"
+        ),
+        "{review}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_without_caller_guards_emits_no_caller_helper() {
+    let root = tempfile::tempdir().unwrap();
+    let out = generate(root.path()).await;
+    let page = read(&out, "svelte/src/routes/filingdetail/+page.svelte");
+    let request = page
+        .lines()
+        .find(|line| line.contains("data-testid=\"filing-action-request-filing\""))
+        .unwrap();
+    assert!(!request.contains("callerMayAct"), "{request}");
 }

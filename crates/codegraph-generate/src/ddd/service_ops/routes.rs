@@ -783,6 +783,7 @@ pub(super) async fn routes_for_entity_inner(
                     authorize_unit: injected.iter().any(|scope| scope.direct_load.is_some()),
                     self_guard_block: String::new(),
                     client_guard: None,
+                    client_caller_guard: None,
                     api_key: super::policy::api_key_gate(surface.as_ref(), &op.capabilities),
                     injected_guard,
                     invariant_block: None,
@@ -819,7 +820,7 @@ pub(super) async fn routes_for_entity_inner(
                 }
                 // Issue #1113: the configured caller guard, rendered over
                 // the loaded record.
-                if let Some(block) =
+                if let Some(plan) =
                     super::self_guard::plan_self_guard(super::self_guard::SelfGuardInput {
                         db,
                         config,
@@ -830,10 +831,12 @@ pub(super) async fn routes_for_entity_inner(
                         record_load,
                         row_lock: body.row_lock,
                         key_bypass: surface.as_ref().is_none_or(|policy| policy.key_bypass),
+                        casing: body.dto_casing,
                     })
                     .await?
                 {
-                    route.self_guard_block = block;
+                    route.self_guard_block = plan.block;
+                    route.client_caller_guard = plan.client;
                 }
                 // Issue #1091 Phase 3: the record and the op's read models
                 // in one gather function call.
@@ -1890,6 +1893,7 @@ async fn child_op_routes(
                     authorize_unit: false,
                     self_guard_block: String::new(),
                     client_guard: None,
+                    client_caller_guard: None,
                     api_key: super::policy::api_key_gate(surface, &op.capabilities),
                     injected_guard: None,
                     invariant_block: None,

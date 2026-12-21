@@ -458,6 +458,7 @@ enum TimecardStatus {
 class TimecardType {
     String timecardId
     TimecardStatus timecardStatus
+    String[0..1] approverUserId
     contains TimecardItemType[] items
 }
 
@@ -482,6 +483,10 @@ application Time {
             initial Open;
             Open -> Submitted via Submit;
             terminal Submitted;
+        }
+        service TimecardService {
+            inject TimecardRepository;
+            reviewTimecard => TimecardRepository.findById;
         }
         children TimecardType {
             TimecardItemType addTimecardItem(TimecardItemType item) => items.add capability RecordTimecardItems when (root.timecardStatus == Open);
@@ -517,6 +522,11 @@ operations = ["create", "read", "update", "delete", "list"]
 label = "Time"
 schema_dir = "model-schemas"
 postgres_schema = "time"
+
+# Issue #1113: the caller guard the live gate drives as JWT personas.
+[service_ops."TimecardService.reviewTimecard"]
+forbid_self = "approverUserId"
+unless_roles = ["owner"]
 "#;
 
 pub fn write_contained_fixture() -> Fixture {

@@ -72,6 +72,9 @@
 {%- for imp in control_gate.imports %}
 	import { {{ imp }} } from '$lib/roles';
 {%- endfor %}
+{%- if control_gate.caller_import | default(value=false) %}
+	import { callerMayAct } from '$lib/caller';
+{%- endif %}
 {%- for imp in imports %}
 	import {{ imp.export_name }} from '{{ imp.import_path }}';
 {%- endfor %}
