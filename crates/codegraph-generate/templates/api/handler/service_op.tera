@@ -15,6 +15,9 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
     }
 }
 {%- endif %}
+{%- if manual_context_block | default(value="") | length > 0 %}
+{{ manual_context_block }}
+{%- endif %}
 {% for op in service_ops %}
 {{ op.authorize_fn | default(value="") }}
 {% if op.execution.kind == "composite" %}/// The request body of composite service operation `{{ op.op_name }}`

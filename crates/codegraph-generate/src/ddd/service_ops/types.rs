@@ -374,6 +374,18 @@ pub enum ExecutionKind {
     /// COLLECTION-level on the first step's entity and answers 201 with one
     /// record per step.
     Composite { plan: CompositePlan },
+    /// A hand-written body (issue #1115, `[service_ops."S.op"] implemented =
+    /// "manual"`): after the route's gates, the handler calls
+    /// `crate::domain::{domain}::{module}::manual_ops::{function}` on the
+    /// request's unit of work with the loaded record and the request body,
+    /// and answers the aggregate it returns.
+    Manual {
+        /// The consumer function (the operation's snake name).
+        function: String,
+        /// The module holding it, crate-relative
+        /// (`crate::domain::payroll::pay_run::manual_ops`).
+        module: String,
+    },
     /// No executable lowering; the route answers 501 naming the gap.
     Seam { reason: String },
 }
@@ -577,6 +589,7 @@ impl ExecutionKind {
             | Self::Evaluate { .. }
             | Self::ChildOp { .. }
             | Self::ContainedAdd { .. }
+            | Self::Manual { .. }
             | Self::Seam { .. } => None,
         }
     }

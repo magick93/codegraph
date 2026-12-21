@@ -226,6 +226,7 @@ pub fn domain_config() -> DomainConfig {
         cases: Default::default(),
         workers: Default::default(),
         service_ops: Default::default(),
+        manual_ops: Default::default(),
         namespaces: HashMap::new(),
         defaults: DefaultsConfig {
             operations: vec![

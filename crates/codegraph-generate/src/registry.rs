@@ -94,7 +94,13 @@ pub(crate) fn build_entity_generators(
                 .with_rules_guards(ctx.build_plan.is_some_and(|bp| bp.has_domain_gen("rules")))
                 // Producer publishing (issue #820 slice b): the handler
                 // passes the events to the command's transactional seam.
-                .with_producer_plans(ctx.producer_plans().cloned()),
+                .with_producer_plans(ctx.producer_plans().cloned())
+                // Hand-written service-operation bodies (issue #1115).
+                .with_manual_ops_dir(ctx.config.manual_ops.dir.as_ref().map(|p| {
+                    ctx.domain_config_dir
+                        .map(|dir| dir.join(p))
+                        .unwrap_or_else(|| p.clone())
+                })),
         ) as Box<dyn EntityGenerator>,
         Box::new(
             api::workflow_action::WorkflowActionGenerator::new(base("workflow_action"))

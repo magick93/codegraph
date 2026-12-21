@@ -107,7 +107,10 @@ fn thread_fn(item: &str) -> String {
     // A composite service operation (issue #1104) runs its steps' `_exec_in`
     // callables on the unit it opens here.
     let composite = rewritten.contains(STEP_CALL);
-    if calls == 0 && !rewritten.contains("unit.conn()") && !composite {
+    // A hand-written operation body (issue #1115) runs on the unit too, and
+    // may write through it.
+    let manual = rewritten.contains(crate::ddd::service_ops::render::MANUAL_CONTEXT);
+    if calls == 0 && !rewritten.contains("unit.conn()") && !composite && !manual {
         return item.to_string();
     }
     if signature.contains(STEP_UNIT_PARAM) {
@@ -124,7 +127,8 @@ fn thread_fn(item: &str) -> String {
     let writes = rewritten.contains("_commands.")
         || rewritten.contains("_commands\n")
         || rewritten.contains("unit.after_commit(")
-        || composite;
+        || composite
+        || manual;
     let mut out = String::with_capacity(item.len() + 1024);
     out.push_str(head);
     out.push_str(

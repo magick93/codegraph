@@ -714,10 +714,16 @@ pub(super) async fn routes_for_entity_inner(
                 // no response.
                 // Issue #980: an abstract op that invokes decision services
                 // and returns an output DTO evaluates over the loaded record.
-                let evaluate = super::sql_read::evaluate_plan(op, model, body.dto_casing);
-                let create_shape = evaluate.is_none()
+                // Issue #1115: a hand-written body (lowered by `execution_for`)
+                // replaces every other lowering; the route stays item-addressed.
+                let manual = super::self_guard::manual_config(config, &service.name, &op.name);
+                let evaluate =
+                    (!manual).then(|| super::sql_read::evaluate_plan(op, model, body.dto_casing));
+                let evaluate = evaluate.flatten();
+                let create_shape = !manual
+                    && evaluate.is_none()
                     && create_shape_candidate(op, model, entity_title, &surface_ops, scoped);
-                let projection_shape = if evaluate.is_some() {
+                let projection_shape = if manual || evaluate.is_some() {
                     None
                 } else {
                     super::projection::projection_shape_candidate(
@@ -730,7 +736,7 @@ pub(super) async fn routes_for_entity_inner(
                 };
                 // Issue #977: a delegation to a DD10 checked-SQL repository
                 // operation is a collection-level read — no record to load.
-                let sql_target = if create_shape {
+                let sql_target = if manual || create_shape {
                     None
                 } else {
                     super::sql_read::sql_read_target(op, model, entity_title)

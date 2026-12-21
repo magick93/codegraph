@@ -203,6 +203,69 @@ async fn generated_app_with_service_ops_compiles() {
         .expect("the generated app with service ops must pass the compile gate");
 }
 
+/// Issue #1115: hand-written service-operation bodies compile. Two
+/// `implemented = "manual"` operations — a root op whose committed body
+/// patches the pay run through the command plane and reads it back on the
+/// request's unit, and a nested child op over the parent-scoped load — plus
+/// a third whose write-once stub the generator writes itself.
+#[tokio::test]
+#[ignore = "slow: cargo check over the generated app; needs the full dep stack"]
+async fn generated_app_with_manual_operation_bodies_compiles() {
+    let fixture = write_fixture_in("manual_ops_gate", PAYROLL_DDD);
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/manual_ops");
+    let mut config = fs::read_to_string(&fixture.config).unwrap();
+    config.push_str(&format!(
+        r#"
+[service_ops."PayRunService.approve"]
+implemented = "manual"
+
+[service_ops."PayRunLineService.adjust"]
+implemented = "manual"
+
+[manual_ops]
+dir = "{}"
+"#,
+        committed.display()
+    ));
+    fs::write(&fixture.config, config).unwrap();
+
+    let out_dir = gate_tempdir();
+    let output = out_dir.path().join("app");
+    fs::create_dir_all(&output).unwrap();
+    let profiles_path = write_profiles(fixture.config.parent().unwrap());
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture.config,
+        output: &output,
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs::default(),
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles_path),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("generation over the manual-ops fixture must succeed");
+
+    let body = fs::read_to_string(output.join("src/domain/payroll/pay_run/manual_ops.rs")).unwrap();
+    assert!(
+        body.contains("update_in(context.unit"),
+        "the committed body is copied"
+    );
+    let handler = fs::read_to_string(output.join("src/api/payroll/pay_run_handler.rs")).unwrap();
+    assert!(
+        handler.contains("manual_ops::approve(&context, response"),
+        "{handler}"
+    );
+
+    codegraph::driver::check_generated_output_warning_free(&output)
+        .expect("the generated app with hand-written bodies must pass the compile gate");
+}
+
 /// Issue #660: the AUTHORED-BINDING plane compiles. The same app recipe over
 /// the binding fixture (two machine-bearing designs in one module, every
 /// machine-bound op declaring `transition <EnumType>.<Trigger>`) — the

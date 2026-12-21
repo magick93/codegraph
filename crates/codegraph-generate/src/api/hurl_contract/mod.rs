@@ -216,6 +216,9 @@ struct EntityContractCtx {
 const DECLARED_NOT_FOUND_NOTE: &str =
     "declared `throws NotFound` (DD7): the action on a missing row answers 404";
 
+/// The one leg a hand-written operation body carries (issue #1115).
+const MANUAL_NOTE: &str = "hand-written body (issue #1115): its outcome is the consumer's; the record load answers 404 for a missing row";
+
 /// Context for the per-entity `actions` hurl file (issue #590): a fresh
 /// CREATE fixture then one POST per service op, pinning route existence
 /// and the lowering.

@@ -78,6 +78,10 @@ pub(super) fn execution_for(
     service: &str,
     shape: &RouteShape<'_>,
 ) -> Result<ExecutionKind, String> {
+    // A hand-written body (issue #1115) wins over every generated lowering.
+    if super::self_guard::manual_config(config, service, &op.name) {
+        return super::self_guard::manual_execution(service, &op.name, shape);
+    }
     // A checked body WINS over the delegation lowering (issue #662). The
     // upstream compiler attaches a body only to an operation that declares
     // one, so `bodies` non-empty is the author's explicit intent.

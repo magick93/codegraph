@@ -17,8 +17,8 @@ pub use config::{
     parse_ui_domains_config_str, parse_ui_overrides_config, parse_ui_overrides_config_str,
 };
 pub use config::{
-    DEFAULT_COMPATIBILITY_DATE, ServiceOpGuardConfig, WORKER_SECRETS, WorkersConfig,
-    WorkersEnvironment,
+    DEFAULT_COMPATIBILITY_DATE, ManualOpsConfig, ServiceOpGuardConfig, ServiceOpImplementation,
+    WORKER_SECRETS, WorkersConfig, WorkersEnvironment,
 };
 pub use error::DomainConfigError;
 pub use ifml_components::{

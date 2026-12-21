@@ -19,7 +19,7 @@
 //! on the request's own unit of work (same transaction and RLS session, on
 //! both topologies — every domain shares the database).
 
-use codegraph_config::{DomainConfig, ServiceOpGuardConfig};
+use codegraph_config::{DomainConfig, ServiceOpGuardConfig, ServiceOpImplementation};
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::PropertyNode;
 use codegraph_naming::to_snake_case;
@@ -42,6 +42,41 @@ pub fn guard_config<'c>(
         .service_ops
         .get(&config_key(service, op))
         .filter(|guard| guard.forbid_self.is_some())
+}
+
+/// Whether `service.op` is `implemented = "manual"` (issue #1115).
+pub fn manual_config(config: &DomainConfig, service: &str, op: &str) -> bool {
+    config
+        .service_ops
+        .get(&config_key(service, op))
+        .is_some_and(|entry| entry.implemented == Some(ServiceOpImplementation::Manual))
+}
+
+/// The module a manual operation's consumer function lives in (issue
+/// #1115): `crate::domain::{domain}::{module}::manual_ops`.
+pub fn manual_module(domain: &str, module: &str) -> String {
+    format!("crate::domain::{domain}::{module}::manual_ops")
+}
+
+/// The lowering of a manual operation (issue #1115): the route must load
+/// the record it hands the body, so the entity must expose `read`.
+pub(super) fn manual_execution(
+    service: &str,
+    op: &str,
+    shape: &super::RouteShape<'_>,
+) -> Result<super::types::ExecutionKind, String> {
+    if !shape.record_load {
+        return Err(format!(
+            "service op `{service}.{op}` is `implemented = \"manual\"`, but `{}` exposes no \
+             `read`: a hand-written body runs over the route's loaded record (add `findById` \
+             to the design's repository)",
+            shape.entity_title
+        ));
+    }
+    Ok(super::types::ExecutionKind::Manual {
+        function: to_snake_case(op),
+        module: manual_module(shape.domain, shape.entity_table),
+    })
 }
 
 /// Every `[service_ops]` key that names no service operation of the graph,
@@ -406,6 +441,7 @@ mod tests {
         ServiceOpGuardConfig {
             forbid_self: Some(path.to_string()),
             unless_roles: roles.iter().map(|r| r.to_string()).collect(),
+            implemented: None,
         }
     }
 

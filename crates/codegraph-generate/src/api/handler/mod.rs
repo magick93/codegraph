@@ -24,6 +24,7 @@ mod imports;
 pub mod include_deleted;
 mod invariants;
 mod lifecycle_ops;
+mod manual_ops;
 mod path_extractors;
 mod producer;
 mod service_op_routes;
@@ -329,6 +330,10 @@ pub struct HandlerContext {
     /// Some service op answers the 501 seam: the `service_op_not_implemented`
     /// helper is emitted only then.
     pub uses_service_op_seam: bool,
+    /// The `ManualOpContext` type a hand-written service-operation body
+    /// receives (issue #1115); empty when no operation is manual.
+    #[serde(default)]
+    pub manual_context_block: String,
     /// The delete can answer 409 (a lifecycle's `propagation Restrict`).
     pub contained_refusal: bool,
     #[serde(default)]
@@ -432,6 +437,9 @@ pub struct HandlerGenerator {
     /// when the emitted `rules.rs` module exists to answer the calls.
     rules_guards: bool,
     boundaries: crate::ddd::dto_boundaries::BoundaryIndexCache,
+    /// The committed hand-written bodies (issue #1115, `[manual_ops] dir`),
+    /// resolved against `domains.toml`'s directory.
+    manual_ops_dir: Option<PathBuf>,
 }
 
 impl HandlerGenerator {
@@ -443,7 +451,16 @@ impl HandlerGenerator {
             producer_plans: None,
             rules_guards: false,
             type_registry: TypeRegistryHandle::ambient(),
+            manual_ops_dir: None,
         }
+    }
+
+    /// Where the committed hand-written service-operation bodies live
+    /// (issue #1115): `{dir}/{domain}/{module}.rs` is copied verbatim.
+    #[must_use]
+    pub fn with_manual_ops_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.manual_ops_dir = dir;
+        self
     }
 
     /// Attach the run's producer plans (issue #820 slice b): publishing
@@ -872,6 +889,7 @@ impl EntityGenerator for HandlerGenerator {
             one_statement_create,
             uses_correlation_id: true,
             uses_service_op_seam: true,
+            manual_context_block: String::new(),
             has_create: operations.contains(&"create".to_string()),
             has_producer_events,
             has_read: operations.contains(&"read".to_string()),
@@ -970,6 +988,14 @@ impl EntityGenerator for HandlerGenerator {
             || !ctx.mox_ops.is_empty()
             || !ctx.service_ops.is_empty()
             || ctx.lifecycle_ops_block.contains("extract_correlation_id(");
+        let manual_ops = manual_ops::manual_routes(&ctx.service_ops);
+        // A body file left from an earlier run keeps compiling while it
+        // stays (its operations moved back to generated lowerings).
+        if !manual_ops.is_empty()
+            || manual_ops::body_path(&self.output_dir, &domain, &module_name).exists()
+        {
+            ctx.manual_context_block = manual_ops::CONTEXT_BLOCK.to_string();
+        }
         ctx.uses_service_op_seam = ctx.service_ops.iter().any(|route| {
             route
                 .execution_block
@@ -988,7 +1014,7 @@ impl EntityGenerator for HandlerGenerator {
             )),
             crate::rust_usage::generated_import_used,
         );
-        Ok(vec![GeneratedFile {
+        let mut files = vec![GeneratedFile {
             path: self
                 .output_dir
                 .join("src")
@@ -996,7 +1022,16 @@ impl EntityGenerator for HandlerGenerator {
                 .join(&domain)
                 .join(format!("{}_handler.rs", module_name)),
             content,
-        }])
+        }];
+        files.extend(manual_ops::body_file(
+            &self.output_dir,
+            self.manual_ops_dir.as_deref(),
+            &domain,
+            &module_name,
+            &ctx.entity_name,
+            &manual_ops,
+        )?);
+        Ok(files)
     }
 }
 
