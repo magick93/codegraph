@@ -16,6 +16,10 @@
 //! path (`ingest_ddd_files`) and `codegraph doctor --ddd-files`, before any
 //! tree is written.
 //!
+//! A composite service operation (pherolang#525) is not refused here: issue
+//! #1104 lowers it (`ddd::service_ops::composite`), and the shapes it cannot
+//! lower are named by the `service_op_composite` validation check.
+//!
 //! (An entity design's persistence `lifecycle { … }` block, pherolang#371,
 //! used to be refused here too; issue #1049 lowers it.)
 
@@ -156,5 +160,13 @@ mod tests {
             "{}",
             refusals[0]
         );
+    }
+
+    #[test]
+    fn composite_operations_are_not_refused_here() {
+        let mut op = ServiceOperation::new("onboard");
+        op.steps
+            .push(phero_ir::ddd::StepRef::new("WorkerService", "register"));
+        assert!(unlowered_invokes_clauses(&model_with(op)).is_empty());
     }
 }

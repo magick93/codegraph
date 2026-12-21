@@ -59,6 +59,7 @@ CORS_ALLOWED_ORIGINS = "https://staging.app.example.com"
 [workers.environments.production]
 name_suffix = ""
 hyperdrive_id = "hd-prod"
+hyperdrive_nocache_id = "hd-prod-nocache"
 hyperdrive_nocache_ids = { core = "hd-prod-core-nocache" }
 "#;
 
@@ -304,10 +305,10 @@ fn validation_refuses_a_missing_hyperdrive_id() {
 }
 
 /// A draining worker (core has webhooks) binds its cache-disabled config
-/// beside the cached one in every environment (issue #1082); a worker with
-/// no drain binds only the cached one.
+/// beside the cached one in every environment (issue #1082), and so does a
+/// worker with no drain, for its auth checks (issue #1106).
 #[test]
-fn draining_workers_bind_the_cache_disabled_config() {
+fn every_worker_binds_the_cache_disabled_config() {
     let wrangler = render_worker(&config(ENVIRONMENTS), "core");
     let top: Vec<&str> = wrangler["hyperdrive"]
         .as_array()
@@ -332,10 +333,15 @@ fn draining_workers_bind_the_cache_disabled_config() {
         "the per-domain id overrides the shared one"
     );
 
+    // Issue #1106: a worker that drains nothing still binds it — its auth
+    // middleware reads through it.
     let payroll = render_worker(&config(ENVIRONMENTS), "payroll");
-    assert_eq!(payroll["hyperdrive"].as_array().map(Vec::len), Some(1));
+    assert_eq!(payroll["hyperdrive"].as_array().map(Vec::len), Some(2));
     let staging = env(&payroll, "staging").expect("[env.staging]");
-    assert_eq!(staging["hyperdrive"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        staging["hyperdrive"][1]["binding"].as_str(),
+        Some("HYPERDRIVE_NOCACHE")
+    );
 }
 
 #[test]
@@ -352,8 +358,9 @@ fn validation_refuses_a_draining_worker_without_a_cache_disabled_id() {
 
 #[test]
 fn validation_refuses_a_binding_to_an_undeployed_worker() {
-    let config =
-        config("[workers.environments.staging]\ndomains = [\"payroll\"]\nhyperdrive_id = \"x\"\n");
+    let config = config(
+        "[workers.environments.staging]\ndomains = [\"payroll\"]\nhyperdrive_id = \"x\"\nhyperdrive_nocache_id = \"y\"\n",
+    );
     let err = validate(&config, &domains(&config)).unwrap_err();
     assert!(
         err.contains("the `payroll` worker binds `core`, which this environment does not deploy"),
@@ -425,6 +432,10 @@ fn a_write_function_worker_needs_a_cache_disabled_id() {
         "[workers.environments.staging]\nhyperdrive_id = \"x\"\nhyperdrive_nocache_ids = { core = \"y\" }\n",
     );
     let mut workers = domains(&config);
+    // Without the auth checks (issue #1106) only the write functions ask for it.
+    for worker in &mut workers {
+        worker.fresh_auth = false;
+    }
     let baseline = validate(&config, &workers);
     assert!(baseline.is_ok(), "payroll drains nothing: {baseline:?}");
     for worker in &mut workers {
@@ -480,4 +491,21 @@ fn gateway_platform_declares_every_crate_its_db_client_uses() {
         let deps = manifest["dependencies"].as_table().unwrap();
         assert_eq!(deps.contains_key("futures"), on, "{cargo}");
     }
+}
+
+/// Issue #1106: every worker's auth middleware reads through the
+/// cache-disabled config, so a deployed worker without its id is refused.
+#[test]
+fn every_deployed_worker_needs_a_cache_disabled_id_for_its_auth_checks() {
+    let config = config(
+        "[workers.environments.staging]\nhyperdrive_id = \"x\"\nhyperdrive_nocache_ids = { core = \"y\" }\n",
+    );
+    let workers = domains(&config);
+    assert!(domain(&workers, "payroll").needs_fresh_reads());
+    let err = validate(&config, &workers).unwrap_err();
+    assert!(
+        err.contains("no cache-disabled Hyperdrive id for the `payroll` worker"),
+        "{err}"
+    );
+    assert!(err.contains("auth checks"), "{err}");
 }

@@ -155,6 +155,59 @@ pub struct ChildParentLoad {
     pub auditable: bool,
 }
 
+/// How the handler spells the parent row lock of a [`RootGuard`] (issue
+/// #1107): the statement runs on the request's unit of work, and each
+/// persistence plane reaches that connection differently.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowLock {
+    /// SeaORM, eager unit: `unit.conn()` is the open `DatabaseTransaction`.
+    #[default]
+    SeaOrm,
+    /// SeaORM with `db_statement_functions` (a lazily begun unit):
+    /// `unit.conn()` is async and begins the transaction.
+    SeaOrmLazy,
+    /// cornucopia: `unit.conn()` is the unit's `DbTx`, queried through the
+    /// typed client (the #964 Hyperdrive rule: parameter types spelled out).
+    Cornucopia,
+}
+
+impl RowLock {
+    /// The spelling for one project configuration.
+    #[must_use]
+    pub fn for_project(project: &crate::ProjectConfig) -> Self {
+        if project.is_cornucopia() {
+            Self::Cornucopia
+        } else if crate::db::statement_fns::lazy_seaorm_unit(project) {
+            Self::SeaOrmLazy
+        } else {
+            Self::SeaOrm
+        }
+    }
+}
+
+/// The parent-state guard of an aggregate child operation (issue #1107,
+/// pherolang#528): `when (root.<field> …)` evaluated over the parent row,
+/// which the handler locks (`FOR SHARE`) for the rest of the request's
+/// transaction before it loads and checks it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RootGuard {
+    /// The authored condition source.
+    pub condition: String,
+    /// The guard lowered to a Rust boolean over `root_record` (the loaded
+    /// parent) and, for `save`/`remove`, `response` (the loaded child).
+    pub lowered: String,
+    /// The parent's query slot and arity (the #692 load facts).
+    pub load: ChildParentLoad,
+    /// The parent table, schema-qualified and quoted (`"payroll"."pay_run"`).
+    pub lock_table: String,
+    /// How the lock statement reaches the unit's connection.
+    pub row_lock: RowLock,
+    /// The fresh-fixture verdict the hurl contract pins the action leg by
+    /// (the #663 three-verdict model).
+    pub fresh_fixture: FreshFixtureGuard,
+}
+
 /// The pre-rendered construction of an entity request DTO from a modeled
 /// input boundary (issue #767).
 ///
@@ -259,6 +312,40 @@ pub enum ExecutionKind {
         /// child's own generated request DTO — byte-identical.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<BoundaryPayloadPlan>,
+        /// Issue #1107 (pherolang#528): the operation's `when` reads the
+        /// aggregate ROOT (`root.<field>`). The handler locks the parent
+        /// row, loads it inside the request's unit of work and evaluates
+        /// the guard before the write; a guard that does not hold is 403.
+        /// `None` for every operation whose guard reads no root field —
+        /// byte-identical.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root_guard: Option<Box<RootGuard>>,
+    },
+    /// Issue #1109: an aggregate child `add` over a CONTAINED collection
+    /// (`contains Item[] items`). The rows live in the ROOT's own child
+    /// table, so the route is item-addressed on the root and the insert runs
+    /// through the root's repository. The parent load (or the #1107 locked
+    /// load + guard) runs first; one row is inserted; the reloaded aggregate
+    /// is returned.
+    ContainedAdd {
+        /// The contained feature as authored (`items`).
+        feature: String,
+        /// The root command/repository method inserting one row
+        /// (`add_items_item`).
+        method: String,
+        /// The child row's request DTO, fully qualified.
+        request_type: String,
+        /// The root's own load-or-404 (the #692 facts, over the root).
+        parent_load: ChildParentLoad,
+        /// The #1107 parent-state guard (lock + load + `root.` check).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root_guard: Option<Box<RootGuard>>,
+        /// The root is versioned (issue #1112): the command bumps its
+        /// `lock_version` in the insert's transaction, the guard locks the
+        /// parent `FOR UPDATE` (a `FOR SHARE` then `UPDATE` deadlocks two
+        /// concurrent adds), and the 201 carries the new version as `ETag`.
+        #[serde(default)]
+        versioned: bool,
     },
     /// A projection READ (issue #768): a public abstract op whose return
     /// slot is a projection boundary of the bound entity. The handler loads
@@ -489,6 +576,7 @@ impl ExecutionKind {
             | Self::SqlRead { .. }
             | Self::Evaluate { .. }
             | Self::ChildOp { .. }
+            | Self::ContainedAdd { .. }
             | Self::Seam { .. } => None,
         }
     }
@@ -499,6 +587,18 @@ impl ExecutionKind {
     pub fn child_payload(&self) -> Option<&BoundaryPayloadPlan> {
         match self {
             Self::ChildOp { payload, .. } => payload.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The parent-state guard of an aggregate child operation (issue
+    /// #1107), when its `when` reads the root.
+    #[must_use]
+    pub fn child_root_guard(&self) -> Option<&RootGuard> {
+        match self {
+            Self::ChildOp { root_guard, .. } | Self::ContainedAdd { root_guard, .. } => {
+                root_guard.as_deref()
+            }
             _ => None,
         }
     }
@@ -637,6 +737,21 @@ pub struct ServiceOpRoute {
     /// `(role, &response)` shape — byte-identical flag-off output.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub authorize_async: bool,
+    /// The async gate also takes the request's unit of work (issue #1113):
+    /// under the workers topology its injected scopes read their related
+    /// rows on the request's own transaction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authorize_unit: bool,
+    /// The pre-rendered caller guard (issue #1113, `[service_ops."S.op"]
+    /// forbid_self`): runs after the authorize gate, over the loaded
+    /// record. Empty when the op declares none (byte-identical handler).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub self_guard_block: String,
+    /// The op-level `when` guard as TypeScript over the bound record
+    /// ([`super::client_guard::RECORD`] placeholder), when the record alone
+    /// decides it (issue #1113): the UI hides the action it would refuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_guard: Option<String>,
     /// How an API-key session fares at this route's authorization gate
     /// (issue #635), decided from the SAME policy surface the authorize fn
     /// renders from. `Unaffected` under `api_key_mode = "bypass"` (and for

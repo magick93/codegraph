@@ -246,6 +246,61 @@ pub(crate) struct InjectedScope {
     /// planner's fresh-fixture reasoning and (via its states) the guard's
     /// enum-literal namespace.
     pub machine: Option<InjectedMachine>,
+    /// The Workers-topology load (issue #1113): one statement on the
+    /// request's own unit of work instead of another domain's query slot.
+    /// `None` on the monolith, which keeps the query-plane load.
+    pub direct_load: Option<DirectLoad>,
+}
+
+/// The related row a Workers injected guard reads (issue #1113): every
+/// domain shares one database, so the guard selects exactly the columns
+/// its condition reads, on the request's transaction and RLS session.
+#[derive(Debug, Clone)]
+pub struct DirectLoad {
+    /// The schema-qualified, quoted table (`"crm"."account"`).
+    pub table: String,
+    /// The table's live predicate, when it soft-deletes (`"deleted_at" IS
+    /// NULL`): a deleted related row reads as absent, as `find_by_id` does.
+    pub live: Option<String>,
+    /// The read columns, in select order.
+    pub columns: Vec<DirectColumn>,
+}
+
+/// One column a [`DirectLoad`] reads.
+#[derive(Debug, Clone)]
+pub struct DirectColumn {
+    /// The field the lowered condition names (`FieldInfo::rust_name`).
+    pub rust_name: String,
+    /// The SELECT expression (`"status"::text`).
+    pub select: String,
+    /// The Rust type it decodes to (`String`, `Option<i64>`, …).
+    pub rust_type: String,
+}
+
+impl DirectColumn {
+    /// The column read for `field`, or `None` for a kind the guard cannot
+    /// compare (the lowering refuses those anyway). Codelists read their
+    /// stored code, which is their `Display`; dates read ISO text, which is
+    /// `NaiveDate`'s `Display` — so the lowered comparisons are unchanged.
+    pub fn for_field(field: &FieldInfo, column: &str) -> Option<Self> {
+        let (cast, ty) = match field.kind {
+            FieldKind::String | FieldKind::Codelist | FieldKind::Date => ("text", "String"),
+            FieldKind::Bool => ("boolean", "bool"),
+            FieldKind::Integer => ("int8", "i64"),
+            FieldKind::Float => ("float8", "f64"),
+            FieldKind::Unsupported => return None,
+        };
+        let rust_type = if field.optional {
+            format!("Option<{ty}>")
+        } else {
+            ty.to_string()
+        };
+        Some(Self {
+            rust_name: field.rust_name.clone(),
+            select: format!("\"{column}\"::{cast}"),
+            rust_type,
+        })
+    }
 }
 
 /// One injected class's designed machine (issue #663).
@@ -307,6 +362,13 @@ fn resolve_operand(
                 ));
             };
             let Some(scope) = injected.iter().find(|scope| &scope.root == root) else {
+                // A qualified enum literal (`PayRunStatus.Draft`, issue
+                // #1107): an upper-case type name with an upper-case member
+                // is a literal operand, not a field — `lower` accepts it
+                // only when the member is a declared machine state.
+                if starts_upper(root) && starts_upper(&name.value) {
+                    return Ok(None);
+                }
                 return Err(format!(
                     "{subject}: {noun} uses field access `{root}`.{}, which \
                      is not an own-record field; {own_record_tail}",
@@ -500,6 +562,9 @@ fn lower(
             // other receiver is the own-record dotted-navigation refusal.
             match resolve_operand(wording, scopes, expr, record) {
                 Ok(Some((root, field))) => Ok(field_ref(&root, &field)),
+                Ok(None) if states.iter().any(|state| state == &name.value) => {
+                    Ok(rust_string_literal(&name.value))
+                }
                 Ok(None) => reject(&format!(
                     "field access on a non-field receiver (`{}`.{})",
                     write_path(receiver),
@@ -693,6 +758,12 @@ fn field_vs_literal(
             noun = wording.noun,
         )),
     }
+}
+
+/// Whether an identifier starts with an upper-case ASCII letter (a type or
+/// enum-member spelling).
+fn starts_upper(text: &str) -> bool {
+    text.chars().next().is_some_and(|c| c.is_ascii_uppercase())
 }
 
 fn eq_op(rust_op: &str) -> &'static str {

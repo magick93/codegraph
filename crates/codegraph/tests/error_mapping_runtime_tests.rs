@@ -220,6 +220,32 @@ async fn generated_error_plane_is_assembly_ready() {
         !app_error.contains("contains(\"duplicate key\")"),
         "the Display-based unique classifier must be gone:\n{app_error}"
     );
+
+    // Issue #1111: a refused delete keeps the classified status (403 for a
+    // scope/role/RLS denial, 422 for a foreign key) instead of a 500.
+    let handler_path = errors_path
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .unwrap()
+        .join("api/rsvp/rsvp_handler.rs");
+    let handler = fs::read_to_string(&handler_path)
+        .unwrap_or_else(|e| panic!("{} must exist: {e}", handler_path.display()));
+    let delete = handler
+        .split("pub async fn delete(")
+        .nth(1)
+        .expect("the rsvp handler emits a delete fn");
+    let delete = delete.split("\npub async fn ").next().unwrap();
+    assert!(
+        delete.contains(
+            "AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to delete Rsvp\")"
+        ),
+        "the delete handler must map a refusal through the domain error's status:\n{delete}"
+    );
+    assert!(
+        !delete.contains("AppError::internal(format!(\"Failed to delete"),
+        "the delete handler must not collapse every refusal to a 500:\n{delete}"
+    );
 }
 
 // ── The scratch crate ────────────────────────────────────────────────────

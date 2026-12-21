@@ -77,15 +77,20 @@
 //! lowering (abstract bodies, service-to-service/search/finder delegation)
 //! answer 501 naming the gap.
 
+pub mod client_guard;
 mod composite;
 pub(crate) use composite::step_operation;
+pub mod contained;
 mod create_shape;
+mod direct_load;
 mod execution;
 mod injected_guard;
 pub(crate) mod policy;
 mod projection;
 pub mod render;
+mod root_guard;
 pub(crate) mod routes;
+pub mod self_guard;
 mod sql_read;
 mod transitions;
 mod types;
@@ -106,8 +111,8 @@ pub(crate) use routes::{bind_entity, schema_title_for_class};
 pub use types::{
     ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, CompositeBinding, CompositePlan,
     CompositeStep, EvaluatePlan, ExecutionKind, ExecutionRenderFacts, FreshFixtureGuard,
-    InjectedGuard, ProjectionReadPlan, ServiceOpRoute, ServiceOpState, ServiceOpTransition,
-    SqlReadParam, SqlReadPlan, StateName, TriggerName, WireKey,
+    InjectedGuard, ProjectionReadPlan, RootGuard, RowLock, ServiceOpRoute, ServiceOpState,
+    ServiceOpTransition, SqlReadParam, SqlReadPlan, StateName, TriggerName, WireKey,
 };
 pub use validation::{
     OpRef, PROTECTED_CHILD_OP_REASON, PROTECTED_OP_REASON, api_key_authz_warnings, body_refusals,

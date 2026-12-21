@@ -19,6 +19,14 @@ use codegraph_config::DomainConfig;
 
 use super::repository_emitter::RepositoryImplEmitter;
 
+/// One contained-collection insert the trait declares (issue #1109).
+#[derive(Debug, Clone, Serialize)]
+pub struct ContainedAddCtx {
+    pub method: String,
+    pub field: String,
+    pub request_type: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct RepositoryContext {
     pub entity_name: String,
@@ -95,6 +103,9 @@ pub struct RepositoryContext {
     pub lineage: Option<crate::ddd::repository_emitter::Lineage>,
     /// Restore/purge (issue #1049 slice B) — the entity tree's own set.
     pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
+    /// The contained-collection inserts (issue #1109) — the entity tree's
+    /// own set, so the trait declares what both impls emit.
+    pub contained_adds: Vec<ContainedAddCtx>,
     /// A Status marker: `restore` takes the target state.
     pub restore_state: bool,
     /// The gather methods of the entity's decision ops (issue #1091 Phase
@@ -293,6 +304,19 @@ impl EntityGenerator for RepositoryTraitGenerator {
         let one_statement_create = crate::db::statement_fns::serves_create(project, &impl_tree);
         let one_statement_delete = crate::db::statement_fns::serves_delete(project, &impl_tree);
         let lifecycle_ops = impl_tree.lifecycle_ops.clone();
+        let contained_adds: Vec<ContainedAddCtx> = impl_tree
+            .contained_adds
+            .iter()
+            .map(|add| ContainedAddCtx {
+                method: add.method.clone(),
+                field: add.field.clone(),
+                request_type: add.request_type(
+                    &project.identity.domain_types_crate,
+                    &impl_tree.schema_name,
+                    &impl_tree.module_name,
+                ),
+            })
+            .collect();
         let restore_state = impl_tree
             .soft_delete()
             .is_some_and(|marker| marker.restore_takes_state());
@@ -364,6 +388,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
             design_finders,
             lineage,
             lifecycle_ops,
+            contained_adds,
             restore_state,
             gathers,
         };

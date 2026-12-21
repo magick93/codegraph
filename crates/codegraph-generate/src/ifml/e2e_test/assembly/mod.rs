@@ -1303,6 +1303,7 @@ impl IfmlE2eTestGenerator {
                     api_key_authz: self.api_key_authz,
                     pipelined_reads: false,
                     unit_conn: service_ops::BodyRenderContext::default().unit_conn,
+                    row_lock: service_ops::RowLock::default(),
                 },
             )
             .await
@@ -1387,6 +1388,7 @@ impl IfmlE2eTestGenerator {
                 fixture,
                 acts,
                 collection_add: child_fixture,
+                client_guarded: route.client_guard.is_some(),
             });
             pom_actions.push(super::pom::PomAction {
                 component: component_name.clone(),
@@ -1578,6 +1580,12 @@ pub(super) async fn plan_action_legs(
         }
         // A composite (issue #1104) is collection-level too: unbuilt.
         ExecutionKind::Composite { .. } => {
+            return Vec::new();
+        }
+        // A contained-collection `add` (issue #1109) posts a row body; the
+        // POM action surface is a body-less button, so it stays unbuilt (the
+        // hurl contract and the IFML form cover it).
+        ExecutionKind::ContainedAdd { .. } => {
             return Vec::new();
         }
         // A projection read (issue #768): the ITEM-addressed shape is a

@@ -328,6 +328,116 @@ async fn generated_app_with_aggregate_child_operations_compiles() {
         .expect("the generated app with aggregate child operations must compile");
 }
 
+/// Issue #1109: the contained-collection `add` (one row inserted into the
+/// root's own child table through the root's command and repository planes,
+/// behind the #1107 lock, load and guard) compiles warning-free in the
+/// whole SeaORM app, eager and lazily begun units alike.
+#[tokio::test]
+#[ignore = "slow: cargo check over the generated app; needs the full dep stack"]
+async fn generated_app_with_contained_child_adds_compiles() {
+    let fixture = fixture::write_contained_fixture();
+    let fixture_root = fixture.config.parent().unwrap().to_path_buf();
+    for features in ["", "db_statement_functions = true\n"] {
+        let out_dir = gate_tempdir();
+        let output = out_dir.path().join("app");
+        fs::create_dir_all(&output).unwrap();
+        let profiles_path = write_profiles_with(&fixture_root, false, features);
+        codegraph::driver::run(codegraph::driver::RunArgs {
+            config_path: &fixture.config,
+            output: &output,
+            sources: codegraph::driver::SourceArgs {
+                mox_files: std::slice::from_ref(&fixture.mox),
+                ddd_files: std::slice::from_ref(&fixture.ddd),
+                actor_files: std::slice::from_ref(&fixture.actor),
+                ..Default::default()
+            },
+            generation: codegraph::driver::GenerationArgs::default(),
+            execution: codegraph::driver::ExecutionArgs {
+                profiles_config_path: Some(profiles_path),
+                no_post_gen: true,
+                ..Default::default()
+            },
+        })
+        .await
+        .expect("generation over the contained-add fixture must succeed");
+        let handler = fs::read_to_string(output.join("src/api/time/timecard_handler.rs")).unwrap();
+        assert!(
+            handler.contains("add_items_item_in(&unit, parent_id, item"),
+            "the contained add must emit before the build ({features:?}):\n{handler}"
+        );
+        codegraph::driver::check_generated_output_warning_free(&output).unwrap_or_else(|e| {
+            panic!("the generated app with contained child adds must compile ({features:?}): {e}")
+        });
+    }
+}
+
+/// Issue #1107 (the #551 policy): child operations guarded on the aggregate
+/// ROOT compile — the parent row lock on the unit's SeaORM connection, the
+/// locked load and the guard over `root_record` (and the loaded child row
+/// for a mixed guard), on `add`, `save` and `remove`.
+#[tokio::test]
+#[ignore = "slow: cargo check over the generated app; needs the full dep stack"]
+async fn generated_app_with_root_guarded_child_operations_compiles() {
+    let fixture = fixture::write_root_guard_fixture();
+    let _engine = fixture::ingest_child_ops(&fixture).await;
+    let fixture_root = fixture.config.parent().unwrap().to_path_buf();
+    // The eager SeaORM unit (`unit.conn()` is the open transaction) and the
+    // lazily begun one under `db_statement_functions` (`unit.conn()` is
+    // async and begins the transaction).
+    for (features, lock_spelling) in [
+        ("", "        unit.conn(),\n"),
+        (
+            "db_statement_functions = true\n",
+            "unit.conn().await.map_err(",
+        ),
+    ] {
+        let out_dir = gate_tempdir();
+        let output = out_dir.path().join("app");
+        fs::create_dir_all(&output).unwrap();
+        let profiles_path = write_profiles_with(&fixture_root, false, features);
+
+        codegraph::driver::run(codegraph::driver::RunArgs {
+            config_path: &fixture.config,
+            output: &output,
+            sources: codegraph::driver::SourceArgs {
+                mox_files: std::slice::from_ref(&fixture.mox),
+                ddd_files: std::slice::from_ref(&fixture.ddd),
+                ..Default::default()
+            },
+            generation: codegraph::driver::GenerationArgs::default(),
+            execution: codegraph::driver::ExecutionArgs {
+                profiles_config_path: Some(profiles_path),
+                no_post_gen: true,
+                ..Default::default()
+            },
+        })
+        .await
+        .expect("generation over the root-guard fixture must succeed");
+
+        let handler =
+            fs::read_to_string(output.join("src/api/payroll/pay_run_line_handler.rs")).unwrap();
+        for needle in [
+            "FOR SHARE",
+            "sea_orm::ConnectionTrait::query_one_raw(",
+            lock_spelling,
+            "root_record.pay_run_status",
+            "response.quantity > 0",
+        ] {
+            assert!(
+                handler.contains(needle),
+                "the root guard must carry `{needle}` before the build ({features:?}):\n{handler}"
+            );
+        }
+
+        codegraph::driver::check_generated_output_warning_free(&output).unwrap_or_else(|e| {
+            panic!(
+                "the generated app with root-guarded child operations must compile \
+                 ({features:?}): {e}"
+            )
+        });
+    }
+}
+
 /// Issue #666 slices 4d+4e (the #551 policy): the design-invariant plane
 /// compiles — the slice-2 predicate fns in `rules.rs`, the create
 /// compensation + candidate pre-write blocks, the member validation's
@@ -423,6 +533,13 @@ async fn generated_app_with_design_invariants_compiles() {
 #[ignore = "slow: cargo check over the generated app; needs the full dep stack"]
 async fn generated_app_with_injected_guard_compiles() {
     let fixture = write_guard_fixture();
+    // Issue #1113: a caller guard through the `timecard` reference — its
+    // SeaORM read on the request's unit compiles with the rest.
+    let mut config = fs::read_to_string(&fixture.config).unwrap();
+    config.push_str(
+        "\n[service_ops.\"PayRunGuardService.submit\"]\nforbid_self = \"timecard.timecardId\"\nunless_roles = [\"owner\"]\n",
+    );
+    fs::write(&fixture.config, config).unwrap();
     let _engine = ingest_guard(&fixture).await;
 
     let out_dir = gate_tempdir();
@@ -465,6 +582,11 @@ async fn generated_app_with_injected_guard_compiles() {
     assert!(
         handler.contains("response.timecard_id"),
         "the id must come from the own-record FK:\n{handler}"
+    );
+    assert!(
+        handler.contains("the caller cannot act on a record about themselves")
+            && handler.contains("sea_orm::ConnectionTrait::query_one_raw("),
+        "the caller guard must render on the unit:\n{handler}"
     );
 
     codegraph::driver::check_generated_output_warning_free(&output)

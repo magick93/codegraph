@@ -98,6 +98,29 @@ fn emit_child_insert_body(
     wln!(code, "{pad}}}");
 }
 
+/// The parameterized INSERT of one row of `child` (`$1` the row id, `$2`
+/// the parent id, then the columns).
+fn child_insert_statement(child: &ChildTableInfo) -> String {
+    let col_names: Vec<String> = child.columns.iter().map(|c| q(&c.pg_column_name)).collect();
+    let placeholders: Vec<String> = child
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(i, col)| {
+            if let Some(ref cast) = col.pg_cast {
+                if crate::is_geometry_cast(cast) {
+                    format!("ST_GeomFromGeoJSON(${})", i + 3)
+                } else {
+                    format!("${}::{}", i + 3, cast)
+                }
+            } else {
+                format!("${}", i + 3)
+            }
+        })
+        .collect();
+    child_insert_sql(child, &col_names.join(", "), &placeholders.join(", "))
+}
+
 /// Recursively emit INSERT statements for child tables and their nested children.
 ///
 /// * `parent_id_var` — Rust variable name holding the parent's UUID (e.g. `"id"`, `"child_id"`)
@@ -120,24 +143,7 @@ pub(crate) fn emit_child_inserts(
         }
 
         wln!(code);
-        let col_names: Vec<String> = child.columns.iter().map(|c| q(&c.pg_column_name)).collect();
-        let placeholders: Vec<String> = child
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(i, col)| {
-                if let Some(ref cast) = col.pg_cast {
-                    if crate::is_geometry_cast(cast) {
-                        format!("ST_GeomFromGeoJSON(${})", i + 3)
-                    } else {
-                        format!("${}::{}", i + 3, cast)
-                    }
-                } else {
-                    format!("${}", i + 3)
-                }
-            })
-            .collect();
-        let sql = child_insert_sql(child, &col_names.join(", "), &placeholders.join(", "));
+        let sql = child_insert_statement(child);
 
         // Use a unique variable name for this level's row ID to prevent
         // shadowing when grandchild inserts reference the parent FK.
@@ -170,6 +176,47 @@ pub(crate) fn emit_child_inserts(
             );
             emit_child_insert_body(code, child, &sql, &row_id_var, parent_id_var, indent, &pad);
         }
+    }
+}
+
+/// The contained-collection inserts (issue #1109): `add_{field}_item`
+/// writes ONE row (and its nested rows) into the root's child table, the
+/// same statements the create runs per element.
+pub(crate) fn emit_contained_add_fns(
+    tree: &EntityTree,
+    domain_types_crate: &str,
+    code: &mut CodeWriter,
+) {
+    for add in &tree.contained_adds {
+        let Some(child) = tree
+            .child_tables
+            .iter()
+            .find(|c| c.field_name == add.field && !c.is_back_ref)
+        else {
+            continue;
+        };
+        let request = add.request_type(domain_types_crate, &tree.schema_name, &tree.module_name);
+        wln!(code);
+        wln!(
+            code,
+            "    /// Insert one `{}` row under `parent_id` (issue #1109).",
+            add.field
+        );
+        wln!(code, "    async fn {}(", add.method);
+        wln!(code, "        &self,");
+        wln!(code, "        tx: &DatabaseTransaction,");
+        wln!(code, "        parent_id: Uuid,");
+        wln!(code, "        item: &{request},");
+        wln!(
+            code,
+            "    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {{"
+        );
+        let sql = child_insert_statement(child);
+        let row_id_var = format!("child_id_{}", child.sql_table_name.replace('.', "_"));
+        wln!(code, "        {{");
+        emit_child_insert_body(code, child, &sql, &row_id_var, "parent_id", 2, "        ");
+        wln!(code, "        Ok(())");
+        wln!(code, "    }}");
     }
 }
 

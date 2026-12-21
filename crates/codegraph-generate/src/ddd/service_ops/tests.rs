@@ -1385,6 +1385,7 @@ fn injected_scope(fk_optional: bool) -> InjectedScope {
             ],
             initial: "Pending".to_string(),
         }),
+        direct_load: None,
     }
 }
 

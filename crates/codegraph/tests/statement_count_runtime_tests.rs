@@ -455,9 +455,11 @@ fn render_baseline(counts: &Baseline) -> String {
 /// statements do not. The pool's own Sync-only round trips on the request's
 /// connections vary too (one run counted 9 flights for an action delete,
 /// the next 14, over identical statements). Statement ceilings are always
-/// exact, and so are the cornucopia legs' flights (one client per request).
+/// exact. The cornucopia legs' flights move by at most one: the API-key
+/// usage log runs detached after the response (issue #1106), so it shares
+/// the request's last round trip or takes its own depending on timing.
 fn flight_slack(leg: &str) -> u64 {
-    if leg.starts_with("monolith") { 6 } else { 0 }
+    if leg.starts_with("monolith") { 6 } else { 1 }
 }
 
 /// Statements a request does not cause: drain polls and background workers.

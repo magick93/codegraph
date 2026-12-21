@@ -108,6 +108,22 @@ fn render_execution_arm(op: &ServiceOpRoute) -> String {
             payload,
             ..
         } => child_op::child_op_block(op, *action, feature, parent_load.as_ref(), payload.as_ref()),
+        ExecutionKind::ContainedAdd {
+            feature,
+            method,
+            request_type,
+            parent_load,
+            root_guard,
+            versioned,
+        } => child_op::contained_add_block(
+            op,
+            feature,
+            method,
+            request_type,
+            parent_load,
+            root_guard.as_deref(),
+            *versioned,
+        ),
         ExecutionKind::Create { plan } => create::create_block(op, plan),
         ExecutionKind::ProjectionRead { plan } => projection::projection_block(op, plan),
         ExecutionKind::SqlRead { plan } => sql_read::sql_read_block(op, plan),
@@ -228,6 +244,7 @@ mod tests {
                     read_back: false,
                     parent_load: None,
                     payload: None,
+                    root_guard: None,
                 },
             ),
             (

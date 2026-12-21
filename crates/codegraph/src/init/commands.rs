@@ -2350,6 +2350,10 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
     // `.mox` + `.ddd` sources — identical text, hard failures.
     hard_failures += crate::doctor_lifecycle::report(args, config_ref, &cross);
 
+    // Child operations without a route (issue #1109): the run path's
+    // `check_child_op_routes` warnings over the same scratch graph.
+    soft_warnings += crate::doctor_child_ops::report(args, config_ref, &cross);
+
     // The graph-analytics plane (issue #673): the upstream semantic graph
     // + the sweep analytics (separation-of-duty across merged policies,
     // monotonicity, dead capabilities) over the SERIALIZED artifact, plus

@@ -689,7 +689,8 @@ pub struct DddStepBinding {
 
 /// The resolved scope of one [`DddConditionPath`] (phero-ir
 /// `ConditionScope`, issue pherolang#180 / #663): a field of the op's own
-/// record, or a field reached through an injected repository.
+/// record, a field reached through an injected repository, or a field of
+/// the aggregate root a child operation acts through.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DddConditionScope {
@@ -703,6 +704,14 @@ pub enum DddConditionScope {
         /// The injection name exactly as declared.
         repository: String,
         /// The class the repository design binds (package-qualified).
+        class: String,
+    },
+    /// A field of the aggregate root a child operation acts through
+    /// (pherolang#528, issue #1107): the guard wrote `root.<field>`. Only a
+    /// `children` operation carries it; `class` is the root's full name,
+    /// the record the handler loads (and locks) to evaluate the guard.
+    Root {
+        /// The root class's full name (`<package>.<Class>`).
         class: String,
     },
 }

@@ -39,6 +39,27 @@ pub struct TreeIncludeResolved {
     pub worker_detail_joins: Vec<(String, String, String)>,
 }
 
+/// One contained-collection insert method (issue #1109): `method` inserts
+/// one row of the child table behind `field`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainedAddMethod {
+    pub method: String,
+    pub field: String,
+    /// The child DTO stem (`TimecardTimecardItem`).
+    pub child_struct: String,
+}
+
+impl ContainedAddMethod {
+    /// The fully qualified child request type.
+    #[must_use]
+    pub fn request_type(&self, domain_types_crate: &str, domain: &str, module: &str) -> String {
+        format!(
+            "{domain_types_crate}::{domain}::{module}::Create{}Request",
+            self.child_struct
+        )
+    }
+}
+
 /// Tree representation of an entity's value object structure.
 #[allow(dead_code)]
 #[derive(Debug)]
@@ -84,6 +105,10 @@ pub struct EntityTree {
     /// The restore/purge operations a `.ddd` lifecycle's scoped
     /// capabilities unlock (issue #1049 slice B).
     pub lifecycle_ops: crate::lifecycle_ops::LifecycleOps,
+    /// The one-row inserts into contained collections the root's child
+    /// operations need (issue #1109,
+    /// [`crate::ddd::service_ops::contained::contained_adds`]).
+    pub contained_adds: Vec<ContainedAddMethod>,
     /// The lifecycle's propagation over the contained records (issue #1049
     /// slice C): steps the delete/purge run before the parent row moves.
     pub propagation: crate::lifecycle_propagation::PropagationPlan,

@@ -53,7 +53,9 @@ pub async fn delete(
                 // Lifecycle `propagation Restrict` (issue #1049).
                 AppError::conflict(format!("{{ entity_name }} {id} still contains records"))
             {% endif %}} else {
-                AppError::internal(format!("Failed to delete {{ entity_name }}: {e}"))
+                // A refusal keeps its own status: 403 for a scope, role or
+                // RLS denial, 422 for a foreign key (issue #1111).
+                AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to delete {{ entity_name }}")
             }
         }
             .with_correlation_id(correlation_id))?;

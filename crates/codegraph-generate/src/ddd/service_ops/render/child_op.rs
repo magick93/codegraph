@@ -3,7 +3,8 @@
 //! with the #692 parent load-or-404 and the #767 modeled-boundary payload.
 
 use super::super::types::{
-    BoundaryPayloadPlan, ChildAction, ChildParentLoad, ExecutionRenderFacts, ServiceOpRoute,
+    BoundaryPayloadPlan, ChildAction, ChildParentLoad, ExecutionRenderFacts, RootGuard, RowLock,
+    ServiceOpRoute,
 };
 use super::{REQUEST_VALIDATE_BLOCK, audit_arity, domain_error};
 
@@ -35,10 +36,16 @@ pub(super) fn child_op_block(
         action = action.as_str(),
         feature = feature,
     );
+    let root_guard = op.execution.child_root_guard();
     match action {
         ChildAction::Add => {
             block.push('\n');
-            if let Some(load) = parent_load {
+            // Issue #1107: a parent-state guard locks and loads the parent
+            // itself, so it replaces the #692 load-or-404 (same 404).
+            if let Some(guard) = root_guard {
+                block.push('\n');
+                block.push_str(&root_guard_block(op, guard, facts, ParentLock::Share));
+            } else if let Some(load) = parent_load {
                 block.push('\n');
                 block.push_str(&parent_load_block(load, facts));
             }
@@ -57,6 +64,9 @@ pub(super) fn child_op_block(
         }
         ChildAction::Save => {
             block.push('\n');
+            if let Some(guard) = root_guard {
+                block.push_str(&root_guard_block(op, guard, facts, ParentLock::Share));
+            }
             block.push_str(CHILD_SAVE_INTRO);
             block.push('\n');
             block.push_str(&match payload {
@@ -68,6 +78,9 @@ pub(super) fn child_op_block(
         }
         ChildAction::Remove => {
             block.push('\n');
+            if let Some(guard) = root_guard {
+                block.push_str(&root_guard_block(op, guard, facts, ParentLock::Share));
+            }
             block.push_str(&remove_block(facts));
         }
     }
@@ -107,6 +120,132 @@ fn parent_load_block(load: &ChildParentLoad, facts: &ExecutionRenderFacts) -> St
         domain_error = domain_error,
         entity = load.entity,
     )
+}
+
+/// How the parent-state guard locks the parent row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParentLock {
+    /// `FOR SHARE`: the write touches only the child (issue #1107).
+    Share,
+    /// `FOR UPDATE`: the write also updates the parent (a versioned root's
+    /// `lock_version`, issue #1112). Taking the share lock and then the
+    /// update would deadlock two concurrent writers.
+    Update,
+}
+
+impl ParentLock {
+    fn clause(self) -> &'static str {
+        match self {
+            Self::Share => "FOR SHARE",
+            Self::Update => "FOR UPDATE",
+        }
+    }
+}
+
+/// The parent-state guard (issue #1107, pherolang#528): lock the parent row
+/// on the request's unit of work, load it through the parent's RLS-scoped
+/// query plane, and evaluate the `when` over it. The lock (`FOR SHARE`)
+/// holds until the request's transaction ends, so a concurrent transition
+/// of the parent waits for this write — it cannot land between the check
+/// and the write. A parent the session cannot see is 404; a guard that does
+/// not hold is 403 and nothing is written.
+fn root_guard_block(
+    op: &ServiceOpRoute,
+    guard: &RootGuard,
+    facts: &ExecutionRenderFacts,
+    mode: ParentLock,
+) -> String {
+    let load = &guard.load;
+    let not_found = format!(
+        "AppError::not_found(format!(\"{entity} {{parent_id}} not found\")).with_correlation_id(correlation_id)",
+        entity = load.entity
+    );
+    let sql = super::super::rust_string_literal(&format!(
+        "SELECT 1 FROM {} WHERE \"id\" = $1 {}",
+        guard.lock_table,
+        mode.clause()
+    ));
+    let db_error = "|e| AppError::from_db_error(e).with_correlation_id(correlation_id)";
+    let lock = match guard.row_lock {
+        RowLock::SeaOrm | RowLock::SeaOrmLazy => {
+            let conn = if guard.row_lock == RowLock::SeaOrmLazy {
+                format!("unit.conn().await.map_err({db_error})?")
+            } else {
+                "unit.conn()".to_string()
+            };
+            format!(
+                concat!(
+                    "    let locked = sea_orm::ConnectionTrait::query_one_raw(\n",
+                    "        {conn},\n",
+                    "        sea_orm::Statement::from_sql_and_values(\n",
+                    "            sea_orm::DatabaseBackend::Postgres,\n",
+                    "            {sql},\n",
+                    "            [parent_id.into()],\n",
+                    "        ),\n",
+                    "    )\n",
+                    "    .await\n",
+                    "    .map_err({db_error})?;\n",
+                ),
+                conn = conn,
+                sql = sql,
+                db_error = db_error,
+            )
+        }
+        RowLock::Cornucopia => format!(
+            concat!(
+                "    let locked = crate::db_client::TypedClient::query_typed_opt(\n",
+                "        unit.conn(),\n",
+                "        {sql},\n",
+                "        &[(&parent_id, tokio_postgres::types::Type::UUID)],\n",
+                "    )\n",
+                "    .await\n",
+                "    .map_err({db_error})?;\n",
+            ),
+            sql = sql,
+            db_error = db_error,
+        ),
+    };
+    let audit = if load.auditable { ", false" } else { "" };
+    let message = super::super::rust_string_literal(&format!(
+        "operation `{}`: `when` condition not met ({})",
+        op.op_name, guard.condition
+    ));
+    let mut block = String::from(concat!(
+        "    // Issue #1107: the parent-state guard. The `when` reads the aggregate\n",
+        "    // root, so the parent row is locked for the rest of this request's\n",
+        "    // transaction (a concurrent transition waits for this write), then\n",
+        "    // loaded and checked. An unknown or foreign parent is 404; a guard\n",
+        "    // that does not hold is 403 and nothing is written.\n",
+    ));
+    block.push_str(&lock);
+    block.push_str(&format!(
+        concat!(
+            "    if locked.is_none() {{\n",
+            "        return Err({not_found});\n",
+            "    }}\n",
+            "    let {local} = state.{domain}_{module}_queries\n",
+            "        .find_by_id(parent_id{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .await\n",
+            "        .map_err(|e: {domain_error}| {{\n",
+            "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity}\")\n",
+            "                .with_correlation_id(correlation_id)\n",
+            "        }})?\n",
+            "        .ok_or_else(|| {not_found})?;\n",
+            "    if !({lowered}) {{\n",
+            "        return Err(AppError::forbidden({message}).with_correlation_id(correlation_id));\n",
+            "    }}\n",
+        ),
+        not_found = not_found,
+        local = super::super::root_guard::ROOT_LOCAL,
+        domain = load.domain,
+        module = load.module,
+        audit = audit,
+        domain_error = domain_error(facts),
+        entity = load.entity,
+        lowered = guard.lowered,
+        message = message,
+    ));
+    block
 }
 
 /// The #767 add item: the modeled boundary IS the payload, mapped onto the
@@ -396,6 +535,124 @@ fn remove_block(facts: &ExecutionRenderFacts) -> String {
         entity = facts.entity_name,
     )
 }
+/// The contained-collection `add` (issue #1109): one row inserted into the
+/// ROOT's own child table through the root's command plane. The route is
+/// item-addressed on the root, so the path id IS the parent id. The parent
+/// is loaded (or locked, loaded and guarded — #1107) first; the row is
+/// decoded, validated and inserted; the reloaded aggregate is returned, so
+/// the caller sees the row the way every read of the root sees it.
+pub(super) fn contained_add_block(
+    op: &ServiceOpRoute,
+    feature: &str,
+    method: &str,
+    request_type: &str,
+    parent_load: &ChildParentLoad,
+    root_guard: Option<&RootGuard>,
+    versioned: bool,
+) -> String {
+    let facts = &op.render_facts;
+    let domain_error = domain_error(facts);
+    let lock = if versioned {
+        ParentLock::Update
+    } else {
+        ParentLock::Share
+    };
+    let mut block = format!(
+        concat!(
+            "    // Aggregate child operation over a contained collection (issue\n",
+            "    // #1109): the root's `children {service}` block declared this\n",
+            "    // `add` over its contained `{feature}`. The row is written to the\n",
+            "    // root's own child table, so every read of the root sees it.\n",
+            "    let parent_id = {id};\n",
+        ),
+        service = op.service,
+        feature = feature,
+        id = facts.id_param,
+    );
+    match root_guard {
+        Some(guard) => block.push_str(&root_guard_block(op, guard, facts, lock)),
+        None => block.push_str(&parent_load_block(parent_load, facts)),
+    }
+    block.push_str(&format!(
+        concat!(
+            "    let item: {request_type} = match body {{\n",
+            "        Some(Json(value)) => serde_json::from_value(value).map_err(|e| {{\n",
+            "            AppError::validation(\n",
+            "                \"Invalid {feature} row\",\n",
+            "                vec![crate::error::FieldError {{ field: \"body\".to_string(), message: e.to_string() }}],\n",
+            "            )\n",
+            "            .with_correlation_id(correlation_id)\n",
+            "        }})?,\n",
+            "        None => {{\n",
+            "            return Err(AppError::bad_request(\"A body carrying one {feature} row is required\")\n",
+            "                .with_correlation_id(correlation_id));\n",
+            "        }}\n",
+            "    }};\n",
+        ),
+        request_type = request_type,
+        feature = feature,
+    ));
+    block.push_str(super::REQUEST_VALIDATE_BLOCK);
+    block.push_str(&format!(
+        concat!(
+            "    state.{domain}_{module}_commands.{method}(\n",
+            "        parent_id,\n",
+            "        item,\n",
+            "        correlation_id,\n",
+            "        api_key_info.api_key_id,\n",
+            "        api_key_info.organization_id,\n",
+            "        api_key_info.user_id,\n",
+            "        api_key_info.role.clone(),\n",
+            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to add the {feature} row\")\n",
+            "            .with_correlation_id(correlation_id)\n",
+            "    }})?;\n",
+            "    let latest = state.{domain}_{module}_queries\n",
+            "        .find_by_id(parent_id{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .await\n",
+            "        .map_err(|e: {domain_error}| {{\n",
+            "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to reload {entity}\")\n",
+            "                .with_correlation_id(correlation_id)\n",
+            "        }})?\n",
+            "        .ok_or_else(|| AppError::internal(\"{entity} vanished after the add\").with_correlation_id(correlation_id))?;\n",
+            "{etag}",
+            "    Ok((\n",
+            "        StatusCode::CREATED,\n",
+            "{etag_header}",
+            "        axum::Json(serde_json::json!({{\n",
+            "            \"data\": latest,\n",
+            "            \"meta\": {{ \"correlation_id\": correlation_id.to_string() }}\n",
+            "        }})),\n",
+            "    )\n",
+            "        .into_response())\n",
+        ),
+        domain = facts.domain,
+        module = facts.entity_table,
+        method = method,
+        domain_error = domain_error,
+        feature = feature,
+        entity = facts.entity_name,
+        audit = audit_arity(facts),
+        etag = if versioned {
+            concat!(
+                "    // Issue #1112: the add moved the root's lock_version; the new\n",
+                "    // version is the 201's ETag, so a later PUT sends it as If-Match.\n",
+                "    let etag = lock_version_etag(latest.lock_version);\n",
+            )
+        } else {
+            ""
+        },
+        etag_header = if versioned {
+            "        [(axum::http::header::ETAG, etag)],\n"
+        } else {
+            ""
+        },
+    ));
+    debug_assert!(block.ends_with('\n'));
+    block.pop();
+    block
+}
+
 #[cfg(test)]
 mod tests {
     use crate::ddd::service_ops::render::{render_execution_block, test_support};
@@ -445,6 +702,7 @@ mod tests {
             read_back: true,
             parent_load,
             payload,
+            root_guard: None,
         }
     }
 

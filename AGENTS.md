@@ -2134,21 +2134,22 @@ own-record field".
     own-machine state is the existing state-aware planner's input; a
     non-transition op's own-record conjunct naming a non-initial state
     pinning 200 is the documented pre-#663 surface).
-- **Workers topology**: an injected guard REFUSES under
-  `deployment_topology = "workers"` (named generation error) — the #590
-  action handlers run in per-domain worker crates whose `AppState`
-  carries only its OWN domain's query slots, so a cross-domain injected
-  load renders a field no worker crate has (E0599 at consumer build,
-  silently). Same-domain loads would compile, but the plane refuses both
-  until the worker async-AppState story exists (the #338 "guards stay
-  doc-only under workers" conservatism). `BodyRenderContext::
-  workers_topology` rides `from_project` so every `routes_for_entity`
-  caller sees it, and the refusal reaches the PRE-GENERATION pass:
-  `ValidationPass::run_with_topology` (the driver threads
-  `build_plan.deployment_topology`; the plan-less `generate` path
-  validates monolith) — without it the refusal was invisible to
-  validation and a workers run exited 0 with the action surface
-  silently missing.
+- **Workers topology (issue #1113, the #663 refusal retired)**: a worker
+  crate's `AppState` holds only its own domain's query slots, so under
+  `deployment_topology = "workers"` each injected scope carries a
+  `DirectLoad` (`when_lower.rs`, built by `routes.rs::direct_load`): one
+  `SELECT "col"::cast, … FROM "{domain}"."{table}" WHERE "id" = $1 [AND
+  <live>]` of exactly the columns the condition reads, run on the
+  request's own unit (`crate::db_client::TypedClient::query_typed_opt(
+  unit.conn(), …)`) — same transaction and RLS session as the write, so a
+  foreign or soft-deleted row reads as absent and denies. The row decodes
+  into a local struct with the lowered field names (codelists and dates
+  as text — their `Display` — ints `i64`, floats `f64`), so the guard's
+  lowering is unchanged. The async authorize fn takes `unit:
+  &crate::uow::Tx<'_>` (`ServiceOpRoute.authorize_unit`); the monolith
+  keeps the query-plane load (byte-identical). Gates: `service_ops_tests
+  :: injected_guards_lower_under_workers_topology` + the
+  `worker_wasm_compile_tests` fixture's `review` op (native + wasm32).
 - **Gates**: `cargo test -p codegraph --test service_ops_tests` (27:
   the guard end-to-end + the refusal classes + the multi-machine pin +
   the workers refusal incl. the threaded-validation pin),
@@ -2166,9 +2167,8 @@ own-record field".
 - **Deferred**: a class-typed service-parameter arm as the id source
   (today's source is the own-record FK only); `db/expr_sql.rs` policy-
   plane cross-table predicates (the #663 issue scopes them OUT — the
-  policy plane keeps `expr_sql`'s own-record subset); injected guards
-  under the workers topology (the refusal above is the recorded
-  deferral); the IFML action e2e planner's injected-guard legs (the hurl
+  policy plane keeps `expr_sql`'s own-record subset); ~~injected guards
+  under the workers topology~~ (landed, issue #1113 — see above); the IFML action e2e planner's injected-guard legs (the hurl
   contract carries them; the guard fixture is not an IFML fixture);
   `DddConditionPath.field_type` rides the graph unread (the documented
   lowering contract for consumers — the lowering re-parses the source);
@@ -2287,9 +2287,9 @@ child plane — the cross-aggregate 501 seam retires FOR OPS THAT CARRY IT:
   fix — never a top-level route that drops the parent anchor. A `protected`
   child op emits no route and no WARN of its own (issue #619: it warns only
   when an `.ifml` action binds it, through `ifml_dead_triggers`).
-  Contained children (mox `contains` ⇒ value object,
-  upstream Rule 6 forbids a standalone repository) are out of scope by
-  design.
+  Contained children (mox `contains` ⇒ value object, upstream Rule 6
+  forbids a standalone repository) lower on the ROOT instead (issue #1109,
+  below).
 - **The retained cross-aggregate refusal** (an op WITHOUT `child_scope`
   whose delegation targets another class's repository) keeps its 501 and
   its improved message: it names `children <Root> { … => <feature>.<add|
@@ -2352,6 +2352,185 @@ child plane — the cross-aggregate 501 seam retires FOR OPS THAT CARRY IT:
   keeps driving the unbound payroll fixture), `codegraph doctor
   --ddd-files` binding parity (needs the graph to bind an op to its
   entity), and the module ambiguity set's cross-file reach (see below).
+
+### Child operations guard on the parent's state (issue #1107)
+
+pherolang#528 lets a `children <Root>` operation carry the service op's
+`capability` clause and a `when` guard that reads the aggregate root through
+the `root` qualifier: `addLine(PayRunLineDraft line) => lines.add capability
+RecordPayRunLines when (root.payRunStatus == Draft);`. Bare names stay the
+child's own fields.
+
+- **Capability**: rides the existing authorize fn (`op.capabilities`). When
+  the guard reads the root, the authorize fn gates the capability only.
+- **The guard** (`ddd/service_ops/root_guard.rs`, `RootGuard` on
+  `ExecutionKind::ChildOp`): the handler locks the parent row on the
+  request's unit of work (`SELECT 1 FROM "{domain}"."{table}" WHERE "id" =
+  $1 FOR SHARE` — SeaORM `query_one_raw` on `unit.conn()`, awaited when the
+  unit is lazy; cornucopia `TypedClient::query_typed_opt` with `Type::UUID`,
+  the #964 rule), loads it through the parent's RLS-scoped `find_by_id`
+  (both 404 for an unknown or foreign parent), then evaluates the whole
+  condition over `root_record` (and `response`, the loaded child, on
+  `save`/`remove`) and refuses with 403 before any write. On `add` it
+  replaces the #692 parent load. The lock (`RowLock`, from the project)
+  holds until the request commits, so a concurrent transition of the parent
+  waits; `FOR SHARE` needs the session's UPDATE rights on the parent row
+  (RLS UPDATE policies apply).
+- **Lowering**: `when_lower::lower_when_scoped` with the root as a scope
+  (`root` → `root_record`, the parent's fields and machine states). An `add`
+  guard may read only the root (no child row yet); anything outside the
+  closed subset is a named generation error, surfaced pre-tree by
+  `check_service_op_guards`. Qualified enum literals
+  (`PayRunStatus.Draft`) now lower when the member is a declared state.
+  The parent's plain `find_by_id` is required (the #692 fail-closed rule).
+- **hurl** (`child_action_legs`): the #663 three-verdict model over a fresh
+  parent in its machine's initial state — Satisfied keeps the 2xx legs,
+  Denied pins 403 (no element written), anything reading a child field or a
+  non-machine root field is Unverifiable and omits the 2xx leg. The 404
+  failure legs stay. A fixture proves one verdict per guard, so the allowed
+  and refused legs come from guards naming different states.
+- **IFML** (`ifml/route_generator/child_actions.rs`): a form whose action
+  targets a child `add` (`on save -> action("AddLine")`) posts
+  `{parent_base}/${viewParams.<parent param>}/{child}/actions/{op}` with the
+  form's fields (the parent param is the view param named like the router's
+  `{parent}_id`, else the view's id param; the parent from config `parent`,
+  else the authored boundary), never a top-level child path or a root op,
+  and refreshes the page on success (`await invalidateAll();`; under the
+  remote plane, `RemoteCommandKind::ChildAdd` and a refresh of every query
+  the page awaits). The action no longer renders an item-addressed button.
+- **Gates**: `cargo test -p codegraph --test child_op_root_guard_tests`
+  (lock → load → guard → write order on all three actions, the capability
+  gate, the hurl verdicts, the IFML submit + refresh against the mounted
+  route) + `service_ops_compile_gate -- --ignored
+  generated_app_with_root_guarded_child_operations_compiles` (SeaORM, eager
+  and lazy units) + `worker_wasm_compile_tests -- --ignored` (the fixture's
+  `addLine`/`saveLine` carry a root guard: cornucopia, native + wasm32).
+- **Live gate**: `service_ops_hurl_gate -- --ignored
+  root_guarded_child_actions_serve_over_http` (the ops `live-b` shard,
+  which runs the whole binary): the emitted contract with an API key, then a probe as
+  JWT persona sessions (`test_framework::personas`, shared with the case MVP
+  gate) — the member's `add` 403s on the capability, the Draft-guarded
+  `add`/`save`/`relabel` land and `remove` 403s; the gate stamps the parent
+  `Calculated` over psql, after which those three 403 and `remove` lands; a
+  psql proof that no refused leg wrote a row. Teeth: a guard rendered always
+  true fails both `remove` legs.
+- **Recorded**: a root guard that reads an operation parameter
+  (`line.quantity`) is a named refusal; IFML `save`/`remove` child actions on
+  item rows.
+
+### Child operations on a contained collection (issue #1109)
+
+A `children <Root>` `add` over a CONTAINED collection (`contains Item[]
+items`) used to compile and then emit nothing (the child pass skipped every
+non-entity child, with no warning). It now lowers to ONE insert into the
+root's own child table (`time.timecard_items`, never a standalone
+`time.timecard_item`), so every read of the root sees the row.
+
+- **One derivation** (`ddd/service_ops/contained.rs`): `contained_child_ops`
+  (an array property of the root whose element is a non-entity schema,
+  reached through the op's `childScope.feature`), `contained_adds` (the
+  lowered `add`s, one per field) — read by the repository trait, both
+  repository impls, the command plane and the route plane.
+- **Route**: on the ROOT, item-addressed: `POST …/{root}/{root_id}/actions/
+  {op}` (`ExecutionKind::ContainedAdd`, rendered by
+  `render/child_op.rs::contained_add_block`). The capability rides the
+  authorize fn (no record); a `root.` guard is the #1107 lock + load + check
+  (a guard reading anything else is a named refusal — the row does not
+  exist yet); otherwise the #692 load-or-404. The body is one validated
+  `Create{Root}{Child}Request`; the answer is 201 with the reloaded root.
+- **Writes**: `{Root}Repository::add_{field}_item(tx, parent_id, &item)` —
+  SeaORM `repository_emitter/child.rs::emit_contained_add_fns`, cornucopia
+  `cornucopia_repo_contained.rs` (the create's own `insert_{e}_{child}`
+  query, grandchildren included) — and the command's
+  `add_{field}_item[_in]`.
+- **IFML**: a form whose action targets the contained `add` posts the root's
+  route (`child_actions.rs::contained_add_binding`), the root id read from
+  the view param named like the router's (`timecardId`), else the view's id.
+- **Route gaps are named** (`contained::child_op_route_gaps`): the run-path
+  `child_op_route` Warning and `doctor --ddd-files` (`doctor_child_ops.rs`,
+  `WARN child operation — …`, the same text) name every non-protected child
+  operation that gets no route: a contained `save`/`remove` (not lowered
+  yet), a child that is neither an entity nor a contained collection, an
+  unresolved class, and an entity child not declared nested.
+- **Gates**: `cargo test -p codegraph --test contained_child_op_tests` (the
+  emitted surface, the route-gap warning, the IFML submit, doctor parity) +
+  `service_ops_compile_gate -- --ignored
+  generated_app_with_contained_child_adds_compiles` (SeaORM, eager and lazy
+  units) + `worker_wasm_compile_tests -- --ignored` (the fixture's
+  `addAnnotation` over the contained `annotations`: cornucopia, native +
+  wasm32) + the live `service_ops_hurl_gate -- --ignored
+  contained_child_add_serves_over_http` (Open → 201 and the row reads back;
+  Submitted → 403 and nothing written; a member without the capability →
+  403). Teeth: a guard dropped from the block fails the Submitted leg.
+- **Recorded**: `save`/`remove` by row id (child rows carry no id in their
+  response DTO yet), and the POM action surface (body-less buttons) leaves
+  the contained add unbuilt.
+
+### A contained add moves the root's version (issue #1112)
+
+A contained `add` changes the root, so a versioned root (the `.ddd`
+`optimisticLocking` default) bumps its `lock_version` in the insert's
+transaction, BEFORE the insert (`command_contained_add.tera`: the
+repository's `bump_version`; no live root ⇒ `NotFound`). A `PUT` holding
+the pre-add `ETag` is then refused 412 instead of replacing the list and
+dropping the new row. The `updated_at` stamp moves with the bump (the
+table's update trigger). The #1107 root guard locks the parent `FOR
+UPDATE` for a versioned root (`render/child_op.rs::ParentLock`) — a `FOR
+SHARE` followed by the bump's `UPDATE` deadlocks two concurrent adds — and
+the 201 carries the new version as `ETag`
+(`ExecutionKind::ContainedAdd.versioned`). Unversioned roots and entity
+child ops keep `FOR SHARE` and no bump. Gate: `contained_child_op_tests ::
+contained_add_inserts_one_row_into_the_roots_child_table` (lock order,
+the bump before the insert, the ETag). Recorded: contained `save`/`remove`
+must take the same bump when they land; no live leg yet drives the stale
+`PUT` 412 or two concurrent adds.
+
+### Caller guards and guard-aware actions (issue #1113)
+
+- **`[service_ops."Service.op"]`** in domains.toml
+  (`codegraph_config::ServiceOpGuardConfig`, `deny_unknown_fields`):
+  `forbid_self = "subject.userId"` names the record's SUBJECT — a stored
+  field of the bound record, or one scalar reference then a field of the
+  record it names — and `unless_roles = ["owner"]` the org roles exempt
+  from it. The `.ddd` grammar cannot name the caller yet, so the rule rides
+  config (the `[functions]` precedent); `docs/proposals/
+  008-caller-guards.md` is the upstream ask.
+- **Rendering** (`ddd/service_ops/self_guard.rs`, `ServiceOpRoute.
+  self_guard_block`, slotted after the authorize call in
+  `api/handler/service_op.tera`): the caller's `user_id` equal to the
+  subject's text form answers 403 naming the rule, before any write. A nil
+  user (an agent key), an exempt role, an absent subject, and — under
+  `api_key_mode = "bypass"` — every API-key session pass. A path through a
+  reference reads `"{column}"::text` of the referenced row on the
+  request's unit (SeaORM `query_one_raw`, cornucopia `TypedClient`), live
+  predicate included, on both topologies.
+- **Refusals** (`ValidationPass::check_service_op_guards`, `guard_refusals`):
+  a key naming no service operation, a path that is not one or two
+  identifiers, an unknown field, a many-valued subject, a hop over a
+  non-reference, and an op with no record load are named pre-generation
+  errors.
+- **The UI hides actions its guard would refuse**
+  (`ddd/service_ops/client_guard.rs`): an op-level `when` over the bound
+  record's OWN fields lowers to TypeScript (`ServiceOpRoute.client_guard`,
+  `__record__` placeholder; `===`/`!==`, numeric orderings, null checks,
+  `&& || !`, bare and qualified machine states; codelists compare by wire
+  value, which is their `Display`). The IFML route generator ANDs it into
+  the action button's `{#if}` gate over the details record (`data.{item}`
+  on the client plane, the component's awaited query under the remote
+  plane). Anything the record cannot decide (an injected or root path,
+  arithmetic, calls) leaves the button to the server. The action spec's
+  403 leg for such an op asserts the button is gone and POSTs the route
+  directly, expecting 403 (`ActionTest.client_guarded`).
+- **Gates**: `service_ops_tests` (`a_caller_guard_*`,
+  `no_caller_guard_keeps_the_route_unchanged`), the `self_guard` and
+  `client_guard` KATs, `action_guard_ui_tests` (the gated button + the spec
+  leg), and the `worker_wasm_compile_tests` fixture's `review` op (both
+  guards, cornucopia, native + wasm32).
+- **Recorded, not done**: the hurl contract carries no self-guard legs
+  (contract requests ride an API key, which has no user); a JWT persona
+  leg in a live gate is the follow-up. The caller guard is not mirrored
+  client-side (the page holds no user id), and form-component action
+  buttons are not guard-gated.
 
 ### The collection add loads the parent first (issue #692)
 
@@ -10846,6 +11025,11 @@ the generated app error plane (`src/error.rs`) carries ONE classifier,
   `P0403` in the Postgres log, the same body with a wildcard key → 201).
   The create path (`templates/ddd/command.tera`) has no machine seed and
   no kernel call — the race hypothesis is structurally impossible.
+- **Delete handlers (issue #1111)** — the CRUD delete maps a refusal through
+  `AppError::from_domain_error` like update (keeping the not-found 404 and
+  the #1049 Restrict 409), so a `42501`/`P0403` refusal is 403 and a `23503`
+  is 422, not a 500. Pin: `error_mapping_runtime_tests ::
+  generated_error_plane_is_assembly_ready`.
 - **Call sites** — `command.tera`'s inline `contains("duplicate key")`
   check is retired (only the repository plane's typed not-found sentinel
   is matched, by EXACT string); `tree.tera` (both provider arms — the
@@ -11439,7 +11623,7 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.13.2` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.3` (#1070: unblocked once restingstate 3f57d52 moved to oxc 0.162, whose `oxc_allocator` no longer depends on bumpalo; 0.6.3 leaves `grafeo-storage`'s on-disk format untouched — only clippy-style rewrites in `file/manager.rs` and `wal/reader.rs` — so `GRAFEO_STORAGE_GENERATION` stays 3). 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ 0ecb0f8 (yestechgroup/pherolang main, pherolang#526 + #523; was 292acea; still v0.5.0) — composite service operations (pherolang#525): `ServiceOperation.steps` (`StepRef { service, serviceRef, operation, bindings: [StepBinding { member, fromStep }] }`), an ordered list of injected body operations run as one unit of work; `DDD_MODEL_FORMAT_VERSION` 5 → 6 (the DDD goldens re-blessed, the upstream `composites.{mox,ddd,evt,ddd.json}` fixture copied verbatim to `tests/fixtures/composites/`). Codegraph mirrors the steps (`DddServiceOperation.steps`, `GRAPH_FORMAT_VERSION` 35 → 36) and lowers each composite onto one unit of work (see "Composite service operations"). Data-backed delegations (pherolang#523: `tenant`, `member of`, `delegation … via <GrantRecord>`) ingest but grant nothing, with a named warning (`ifml_actor_import::data_backed_delegation_warnings`). The `.ddd` front door now skips a design's `.ddd`/`.dmn`/`.evt`/`.cmmn` imports when collecting `.mox` domains (`phero_imports::collect_ddd_domains`, the upstream `ddd_domain_imports` rule); before, an imported `.evt` contract was compiled as a `.mox` domain and failed. No dependency moved.
+  - `phero-*` @ 1c341a7 (yestechgroup/pherolang main, pherolang#530; was 292acea, by way of 0ecb0f8) — child operations take a `capability` clause and a `when` guard on the aggregate root (`root.<field>`, the new `ConditionScope::Root { class }`, mirrored as `DddConditionScope::Root`; issue #1107, see "Child operations guard on the parent's state"). Composite service operations (pherolang#525/#526): `ServiceOperation.steps` (`StepRef { service, serviceRef, operation, bindings: [StepBinding { member, fromStep }] }`), an ordered list of injected body operations run as one unit of work; `DDD_MODEL_FORMAT_VERSION` 5 → 6 (the DDD goldens re-blessed, the upstream `composites.{mox,ddd,evt,ddd.json}` fixture copied verbatim to `tests/fixtures/composites/`). Codegraph mirrors the steps (`DddServiceOperation.steps`, `GRAPH_FORMAT_VERSION` 35 → 36) and lowers each composite onto one unit of work (see "Composite service operations"). Statement bodies reading their DTO input (#529) carry no IR change. Data-backed delegations (pherolang#523: `tenant`, `member of`, `delegation … via <GrantRecord>`) ingest but grant nothing, with a named warning (`ifml_actor_import::data_backed_delegation_warnings`). The `.ddd` front door now skips a design's `.ddd`/`.dmn`/`.evt`/`.cmmn` imports when collecting `.mox` domains (`phero_imports::collect_ddd_domains`, the upstream `ddd_domain_imports` rule); before, an imported `.evt` contract was compiled as a `.mox` domain and failed. The `workers_gate` fixture lock moved with it.
   - Previous pin: `phero-*` @ 292acea (yestechgroup/pherolang main, pherolang#521; was ac3fb4a; still v0.5.0, no FORMAT_VERSION moved) — restingstate moves to 3f57d52 (oxc 0.162, the `xstate-core` → `restingstate-core` crate rename) and phero-driver pins `polyglot-sql =0.14.6`, which codegraph follows; 0.14.6 still types `date - date` as a date, so the #978 check-text rewrite stays, and its parser recurses deeper (the `repository_sql` teeth KAT now runs polyglot on the checker's 32 MiB stack). Closes #1070.
   - Previous pin: `phero-*` @ ac3fb4a (yestechgroup/pherolang main, pherolang#520; was 62545ce; still v0.5.0, no FORMAT_VERSION moved) — the CMMN `when` lowering accepts `?.`, `?:` and domain enum literals (pherolang#504), and `examples/support`'s `NewTicket` carries `refundCents` (pherolang#482), so the case-runtime fixture's `support.ddd` is verbatim again and `raise(NewTicket)` generates (#913 closed). `polyglot-sql` stays `=0.14.4`: phero-driver pins it exactly, so it moves only in lockstep with a pherolang bump. The cases worker `PHERO_REV`, the generated case-app Cargo templates and the workspace + workers_gate locks move with it.
   - Previous pin: `phero-*` @ 62545ce (yestechgroup/pherolang main, the pherolang#519 squash-merge adding the `example` constraint keyword, on top of pherolang#517; was 74369cc) — `FeatureConstraints.examples` (the `.mox` `example` values) flows into `PropertyNode.examples` (grafeo `:Property.examples`, `GRAPH_FORMAT_VERSION` 32 → 33) and drives the hurl contract fixtures (#1043). pherolang#517 moves `DDD_MODEL_FORMAT_VERSION` 4 → 5 for the entity-design persistence `lifecycle { … }` block: codegraph does not lower it yet, so each one is a named hard error on the run path and in `doctor --ddd-files` (`ingest::ddd_invokes::unlowered_lifecycles`, retired by #1049 — see "The `.ddd` persistence lifecycle"), and `tests/fixtures/ddd/*.ddd.json` were re-blessed for format 5. The generated case-app Cargo templates, the cases worker `PHERO_REV` and the workspace + workers_gate locks move with it.
@@ -12086,11 +12270,64 @@ back a stale `attempt`. (`wrangler dev` has no cache, so it passed locally.)
   through a stand-in that caches reads like Hyperdrive reproduces the
   duplicate rows and hidden events; routed as generated, three events give
   three rows and three POSTs), plus `worker_env_tests`.
-- **Recorded, not fixed.** The auth middleware's key/JWT lookups still read
-  through the cached binding; a queue send
+- **Recorded, not fixed.** A queue send
   that fails after the insert still re-inserts on the next drain; the
   `.deploy` model does not name the second binding; no gate runs against a
   real hosted Hyperdrive.
+
+## Auth checks bypass the Hyperdrive query cache (issue #1106)
+
+The workers auth middleware ran `SELECT public.verify_api_key($1)`,
+`SELECT public.resolve_jwt_context_for_org($1, $2)` and
+`SELECT public.log_api_key_usage(..)` on the cached `HYPERDRIVE` binding:
+a revoked key or a changed membership stayed valid for up to a minute, and
+an identical repeat of the usage log was answered without running (one row
+for many requests).
+
+- **Cache-disabled source**: `WorkerDomain.fresh_auth` (true for every
+  worker — the topology is cornucopia-only) joins `needs_fresh_reads()`, so
+  every worker binds `{binding}_NOCACHE` and carries `fresh_client_source`;
+  `worker_middleware.tera` runs all three calls on it. The gateway's platform
+  surface reads `PLATFORM_DB_NOCACHE` (fallback `PLATFORM_DB` with a
+  `console_warn!`; `gateway_app_state.tera::with_fresh_client_source`).
+- **Usage log off the response path**: the middleware attaches a
+  `PendingUsageLog` to the response (wasm32) and the worker and gateway
+  fetch handlers write it in `ctx.wait_until`; natively it is
+  `tokio::spawn`ed. A failure is logged, never surfaced.
+- **Fast key check** (`migrations/0017_api_key_digest.sql`,
+  `db/api_key_digest_migration.tera`, `crate::db::API_KEY_DIGEST_MIGRATION`,
+  both scaffolds): `api_keys.key_digest` (SHA-256, unique partial index).
+  `verify_api_key` looks the digest up first; a key without one (every key
+  minted before, and each new key until its first use) is checked once with
+  bcrypt and then gets its digest. Keys are 32 random bytes, so an unkeyed
+  digest is safe. `verify_api_key_context` calls it, so every mode benefits.
+- **Other `SELECT fn(..)` writes**: the gateway's `mint_api_key` /
+  `revoke_api_key` run inside a transaction (never cached); the drains and
+  write functions already ride the fresh source (#1082, #1091).
+- **Deploy environments**: a deployed worker without
+  `hyperdrive_nocache_id` (or `hyperdrive_nocache_ids.<domain>`) is refused
+  by name; `hyperdrive_nocache_ids.gateway` sets the gateway's binding.
+- **Consumer migration**: create a cache-disabled Hyperdrive config
+  (`wrangler hyperdrive create <name> --caching-disabled`) for every worker
+  and the gateway, fill the generated `_NOCACHE` ids, and add
+  `hyperdrive_nocache_id` to each `[workers.environments.<env>]`.
+- **Gates**: `cargo test -p codegraph --test auth_hyperdrive_cache_tests`
+  (node-free: every auth statement on the fresh source, the stand-in caches
+  all three, the hand-off, the digest-first lookup) and `-- --ignored` (live:
+  the emitted statements through the caching stand-in reproduce one usage
+  row for five requests and a revoked key that still verifies; uncached,
+  five rows and the key refused), `auth_api_routes_tests ::
+  workers_auth_reads_the_cache_disabled_source` (the generated tree),
+  `codegraph-ops --test authz_contract -- --ignored
+  api_key_digest_verification_in_db` (first use records the digest; the
+  fast path refuses revoked, expired and wrong keys), the
+  `api_key_digest_migration_matches_the_live_fixture` drift pin (re-bless
+  `API_KEY_DIGEST_BLESS=1`), `worker_env_tests`, and the worker/gateway
+  compile gates (native + wasm32). The caching stand-in is shared with the
+  #1082 test (`test_framework/hyperdrive_cache.rs`).
+- **Recorded**: a membership change is pinned by routing only (the live leg
+  measures the API-key calls); the monolith awaits its usage log inline (it
+  has no query cache).
 
 ## Migration versions are unique (issue #1080)
 

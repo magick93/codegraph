@@ -71,9 +71,9 @@ pub fn validate(config: &DomainConfig, domains: &[WorkerDomain]) -> Result<(), S
             }
         }
         for domain in settings.hyperdrive_nocache_ids.keys() {
-            if !known(domain) {
+            if domain != "gateway" && !known(domain) {
                 return Err(format!(
-                    "{at}: `hyperdrive_nocache_ids` names `{domain}`, which is not a generated domain"
+                    "{at}: `hyperdrive_nocache_ids` names `{domain}`, which is neither a generated domain nor `gateway`"
                 ));
             }
         }
@@ -104,9 +104,9 @@ pub fn validate(config: &DomainConfig, domains: &[WorkerDomain]) -> Result<(), S
                 && settings.hyperdrive_nocache_id_for(&domain.name).is_none()
             {
                 return Err(format!(
-                    "{at}: no cache-disabled Hyperdrive id for the `{}` worker, whose webhook \
-                     or event drain, or generated write function, must not run through the query \
-                     cache (issues #1082, #1091); create \
+                    "{at}: no cache-disabled Hyperdrive id for the `{}` worker, whose auth checks, \
+                     webhook or event drain, or generated write function, must not run through \
+                     the query cache (issues #1082, #1091, #1106); create \
                      one with `wrangler hyperdrive create <name> --caching-disabled` and set \
                      `hyperdrive_nocache_id` (or `hyperdrive_nocache_ids.{}`)",
                     domain.name, domain.name
@@ -265,6 +265,18 @@ pub fn gateway_env_sections(
             section.array_table(
                 "hyperdrive",
                 &[("binding", str_lit("PLATFORM_DB")), ("id", str_lit(id))],
+            );
+        }
+        // The auth checks' cache-disabled binding (issue #1106).
+        if gateway.platform_db
+            && let Some(id) = settings.hyperdrive_nocache_id_for("gateway")
+        {
+            section.array_table(
+                "hyperdrive",
+                &[
+                    ("binding", str_lit("PLATFORM_DB_NOCACHE")),
+                    ("id", str_lit(id)),
+                ],
             );
         }
         for domain in domains

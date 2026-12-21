@@ -638,6 +638,46 @@ pub(super) fn child_action_legs(
     // create leg follows. The ownership / unknown-field failure legs stay.
     let payload_unseedable = payload.is_some_and(|plan| !plan.required_class_refs.is_empty());
     let mut legs = Vec::new();
+    // Issue #1107: a parent-state guard. The fresh parent sits in its
+    // machine's initial state, so the guard's verdict over it decides the
+    // action leg (the #663 three-verdict model): Denied pins the 403 (and no
+    // element is written), Unverifiable omits the leg, Satisfied keeps the
+    // ordinary 2xx legs. The 404 failure legs answer before the guard.
+    if let Some(guard) = op.execution.child_root_guard() {
+        use crate::ddd::service_ops::FreshFixtureGuard;
+        match guard.fresh_fixture {
+            FreshFixtureGuard::Satisfied => {}
+            verdict => {
+                if verdict == FreshFixtureGuard::Denied {
+                    legs.push(OpLeg {
+                        op_name: op.op_name.clone(),
+                        service: base.clone(),
+                        snake: op.snake.clone(),
+                        expect: 403,
+                        body: match action {
+                            ChildAction::Add => add_body.clone(),
+                            ChildAction::Save => save_body.clone(),
+                            ChildAction::Remove => String::new(),
+                        },
+                        collection: action == ChildAction::Add,
+                        note: format!(
+                            "parent-state guard ({}): the fresh parent provably fails \
+                             it, so the action is refused and nothing is written",
+                            guard.condition
+                        ),
+                        ..Default::default()
+                    });
+                }
+                match action {
+                    ChildAction::Add => {
+                        legs.push(add_bogus_parent_leg(op, item_url_base, &add_body))
+                    }
+                    ChildAction::Save | ChildAction::Remove => legs.push(child_failure_leg(op)),
+                }
+                return legs;
+            }
+        }
+    }
     match action {
         ChildAction::Add => {
             let capture = format!("added_{}_id", op.snake);
@@ -682,22 +722,7 @@ pub(super) fn child_action_legs(
             // parent load-or-404 must answer BEFORE the create; a leg that
             // 500s (the FK failure surfacing) or 200s (a missing parent
             // check) fails the contract.
-            legs.push(OpLeg {
-                op_name: format!("{} (failure)", op.op_name),
-                service: base.clone(),
-                snake: op.snake.clone(),
-                expect: 404,
-                full_url: format!(
-                    "{}/actions/{}",
-                    zero_uuid_parent_base(item_url_base),
-                    op.snake
-                ),
-                body: add_body.clone(),
-                note: "failure leg: a bogus parent answers 404 through the parent \
-                       load-or-404 — never a 500"
-                    .to_string(),
-                ..Default::default()
-            });
+            legs.push(add_bogus_parent_leg(op, item_url_base, &add_body));
         }
         ChildAction::Save => {
             if !payload_unseedable {
@@ -726,6 +751,32 @@ pub(super) fn child_action_legs(
         }
     }
     legs
+}
+
+/// The child `add`'s bogus-parent leg (issue #692): the same collection
+/// route under a parent id that does not exist must answer 404 through the
+/// parent load (or the #1107 guard's locked load) — never a 500.
+fn add_bogus_parent_leg(
+    op: &crate::ddd::service_ops::ServiceOpRoute,
+    item_url_base: &str,
+    add_body: &str,
+) -> OpLeg {
+    OpLeg {
+        op_name: format!("{} (failure)", op.op_name),
+        service: op.service.clone(),
+        snake: op.snake.clone(),
+        expect: 404,
+        full_url: format!(
+            "{}/actions/{}",
+            zero_uuid_parent_base(item_url_base),
+            op.snake
+        ),
+        body: add_body.to_string(),
+        note: "failure leg: a bogus parent answers 404 through the parent \
+               load-or-404 — never a 500"
+            .to_string(),
+        ..Default::default()
+    }
 }
 
 /// The nested entity URL with every parent id capture replaced by the zero

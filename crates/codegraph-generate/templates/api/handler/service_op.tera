@@ -89,6 +89,8 @@ pub struct {{ op.execution.plan.request_struct }} {
     request_body(content = {{ op.execution.plan.request_body | default(value="serde_json::Value") }}, description = "The modeled DTO boundary create body"),
 {% endif %}{% if op.execution.kind == "composite" %}
     request_body(content = {{ op.execution.plan.request_struct }}, description = "One input per step of the composite operation"),
+{% endif %}{% if op.execution.kind == "contained_add" %}
+    request_body(content = {{ op.execution.request_type }}, description = "The {{ op.execution.feature }} row to add"),
 {% endif %}
 {% if op.execution.kind == "body" and op.execution.plan.params | length == 1 and op.execution.plan.params[0].direct_body %}
     request_body(content = {{ op.execution.plan.params[0].request_body }}, description = "The modeled DTO boundary request body"),
@@ -122,6 +124,11 @@ pub struct {{ op.execution.plan.request_struct }} {
         (status = 403, description = "Denied by the actor policy"),
         (status = 405, description = "Not the QUERY method"),
         (status = 422, description = "A missing or mistyped parameter"),
+{% elif op.execution.kind == "contained_add" %}
+        (status = 201, description = "The row was added; the reloaded aggregate", body = {{ entity_name }}Response),
+        (status = 403, description = "Denied by the actor policy or the root guard"),
+        (status = 404, description = "Not found"),
+        (status = 422, description = "Invalid row"),
 {% elif op.execution.kind == "evaluate" %}
         (status = 200, description = "The decision outputs, evaluated without writing", body = {{ project.domain_types_crate }}::dto::{{ op.execution.plan.module }}::{{ op.execution.plan.dto }}),
         (status = 403, description = "Denied by the actor policy"),
@@ -237,13 +244,13 @@ pub async fn {{ op.fn_name }}_exec(
 {% endif %}{% endif %}
 {% if op.authorize_fn | default(value="") | length > 0 %}
 {% if op.authorize_async | default(value=false) %}
-    if let Err(reason) = {{ op.fn_name }}_authorize(&state, &api_key_info, &response).await {
+    if let Err(reason) = {{ op.fn_name }}_authorize(&state, &api_key_info, &response{% if op.authorize_unit | default(value=false) %}, &unit{% endif %}).await {
 {% else %}
     if let Err(reason) = {{ op.fn_name }}_authorize(api_key_info.role.as_str(){% if op.record_load | default(value=true) %}, &response{% endif %}) {
 {% endif %}
         return Err(AppError::forbidden(reason).with_correlation_id(correlation_id));
     }
-{% endif %}
+{% endif %}{% if op.self_guard_block | default(value="") | length > 0 %}{{ op.self_guard_block }}{% endif %}
 {% if op.execution.kind == "seam" %}{# the seam arm's else-branch tag line #}
 {% endif %}
 {{ op.execution_block }}

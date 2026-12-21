@@ -453,7 +453,9 @@ pub async fn delete(
                 if msg.to_lowercase().contains("not found") {
                     AppError::not_found(format!("Code {id} not found"))
                 } else {
-                    AppError::internal(format!("Failed to delete Code: {e}"))
+                    // A refusal keeps its own status: 403 for a scope, role or
+                    // RLS denial, 422 for a foreign key (issue #1111).
+                    AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to delete Code")
                 }
             }
                 .with_correlation_id(correlation_id))?;

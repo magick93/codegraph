@@ -4,7 +4,7 @@ use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphQuerier;
 
 use super::types::FieldInfo;
-use super::when_lower::{InjectedScope, lower_when_scoped, rust_string_literal};
+use super::when_lower::{DirectLoad, InjectedScope, lower_when_scoped, rust_string_literal};
 
 // ── Policy surface ─────────────────────────────────────────────────────
 
@@ -290,6 +290,69 @@ pub(crate) fn render_authorize_fn_with_states(
     )
 }
 
+/// One injected scope's Workers load (issue #1113): select the columns the
+/// guard reads from the related row, on the request's unit of work (same
+/// transaction, same RLS session), into a local carrying exactly those
+/// fields — so the lowered condition reads it as it reads a loaded record.
+/// No row (unknown, another tenant's, or deleted) denies.
+fn render_direct_load(scope: &InjectedScope, load: &DirectLoad, message: &str) -> String {
+    let struct_name = format!("{}Guard", codegraph_naming::to_pascal_case(&scope.local));
+    let select = if load.columns.is_empty() {
+        "1".to_string()
+    } else {
+        load.columns
+            .iter()
+            .map(|c| c.select.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut sql = format!("SELECT {select} FROM {} WHERE \"id\" = $1", load.table);
+    if let Some(live) = &load.live {
+        sql.push_str(&format!(" AND {live}"));
+    }
+    let mut out = format!(
+        "    // The guard reads `{root}.*` (issue #1113): one statement on this\n    \
+             // request's unit — same transaction and RLS session as the write.\n    \
+             let {local}_row = crate::db_client::TypedClient::query_typed_opt(\n        \
+                 unit.conn(),\n        \
+                 {sql},\n        \
+                 &[(&{local}_id, tokio_postgres::types::Type::UUID)],\n    \
+             )\n    \
+             .await\n    \
+             .map_err(|e| e.to_string())?;\n    \
+             let Some({local}_row) = {local}_row else {{\n        \
+                 return Err({message}.to_string());\n    \
+             }};\n",
+        root = scope.root,
+        local = scope.local,
+        sql = rust_string_literal(&sql),
+        message = message,
+    );
+    if load.columns.is_empty() {
+        out.push_str(&format!("    let _ = {}_row;\n", scope.local));
+        return out;
+    }
+    out.push_str(&format!("    struct {struct_name} {{\n"));
+    for column in &load.columns {
+        out.push_str(&format!(
+            "        {}: {},\n",
+            column.rust_name, column.rust_type
+        ));
+    }
+    out.push_str("    }\n");
+    out.push_str(&format!("    let {} = {struct_name} {{\n", scope.local));
+    for (index, column) in load.columns.iter().enumerate() {
+        out.push_str(&format!(
+            "        {name}: {local}_row.try_get::<_, {ty}>({index}).map_err(|e| e.to_string())?,\n",
+            name = column.rust_name,
+            local = scope.local,
+            ty = column.rust_type,
+        ));
+    }
+    out.push_str("    };\n");
+    out
+}
+
 /// [`render_authorize_fn_with_states`] with the op's injected-scope
 /// `when` paths resolved (issue #663): the gate becomes `async`, takes the
 /// `AppState` (the sibling query slot) and the session, loads every
@@ -397,6 +460,7 @@ pub(crate) fn render_authorize_fn_with_injected(
     };
     let mut out = String::new();
     let mut body = String::new();
+    let direct = injected.iter().any(|scope| scope.direct_load.is_some());
     if injected.is_empty() {
         // Without a record the gate is capability membership only: no
         // response parameter to evaluate `when`s over (there are none —
@@ -443,11 +507,19 @@ pub(crate) fn render_authorize_fn_with_injected(
              {key_note}\
              #[allow(clippy::result_large_err)]\n\
              async fn service_op_{snake}_authorize(\n    \
-                 state: &AppState,\n    \
+                 {state_param}: &AppState,\n    \
                  api_key_info: &ApiKeyInfo,\n    \
                  response: &{response_type_path},\n\
-             ) -> Result<(), String> {{\n    \
-                 let role = api_key_info.role.as_str();\n"
+             {unit_param}) -> Result<(), String> {{\n    \
+                 let role = api_key_info.role.as_str();\n",
+            // Issue #1113: a Workers guard reads its related rows on the
+            // request's unit; the query slots are not used.
+            state_param = if direct { "_state" } else { "state" },
+            unit_param = if direct {
+                "    unit: &crate::uow::Tx<'_>,\n"
+            } else {
+                ""
+            },
         ));
         for scope in injected {
             let message = condition_message.as_deref().unwrap_or("\"guard denied\"");
@@ -469,6 +541,10 @@ pub(crate) fn render_authorize_fn_with_injected(
                     local = scope.local,
                     fk = scope.fk_field,
                 ));
+            }
+            if let Some(load) = &scope.direct_load {
+                body.push_str(&render_direct_load(scope, load, message));
+                continue;
             }
             let auditable_clause = if scope.auditable { " false," } else { "" };
             body.push_str(&format!(
