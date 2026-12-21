@@ -1578,8 +1578,10 @@ pub(super) async fn plan_action_legs(
         ExecutionKind::Create { .. } => {
             return Vec::new();
         }
-        // A composite (issue #1104) is collection-level too: unbuilt.
-        ExecutionKind::Composite { .. } => {
+        // A composite (issue #1104) is collection-level too: unbuilt. A
+        // hand-written body (issue #1115) has no outcome the generator can
+        // know: unbuilt as well.
+        ExecutionKind::Composite { .. } | ExecutionKind::Manual { .. } => {
             return Vec::new();
         }
         // A contained-collection `add` (issue #1109) posts a row body; the

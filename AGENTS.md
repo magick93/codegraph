@@ -2555,6 +2555,63 @@ must take the same bump when they land; no live leg yet drives the stale
   `route_generator::tests::hydration_layouts_are_integrated_only` +
   `self_guard::tests::the_client_copy_reads_the_records_own_field_with_the_exempt_roles`.
 
+### Hand-written operation bodies (issue #1115, slice 1)
+
+A service operation whose logic is code, not a `.ddd` statement body (a pay
+run calculation), runs INSIDE the generated route, so it needs no credential
+of its own: the request already carries the tenant, the caller and the RLS
+session. The `.ddd` grammar cannot spell it yet, so it rides
+`[service_ops."Service.op"] implemented = "manual"` in domains.toml
+(`codegraph_config::ServiceOpImplementation`, strict: any other value is a
+parse error).
+
+- **Route** (`ExecutionKind::Manual`, `service_ops/self_guard.rs::
+  manual_execution`, rendered by `render/basic.rs::manual_block`): the
+  generated route keeps everything but the body — item-addressed `POST
+  …/{id}/actions/{op}`, the record load (scoped for a nested child), the
+  authorize fn, the caller guard, one unit of work. The body calls
+  `crate::domain::{domain}::{module}::manual_ops::{op_snake}(&context,
+  response, body)` and answers `{ data: <returned aggregate> }`. The manual
+  flag wins over every other classification (create shape, projection,
+  checked SQL, decision evaluation).
+- **The context** (`api/handler/manual_ops.rs::CONTEXT_BLOCK`, emitted into
+  the handler module): `ManualOpContext { unit, state, api_key_info,
+  headers, correlation_id }`. `unit` is the request's `crate::uow::Tx`; the
+  body calls the generated handlers' `*_in(context.unit, …)` twins, so every
+  read and write joins the one transaction. `unit_of_work::thread_unit`
+  treats the `ManualOpContext {` marker as a write: `Ok` commits, `Err`
+  (an `AppError`, a 4xx for a business refusal) rolls back.
+- **The body file**: `src/domain/{domain}/{module}/manual_ops.rs` in the
+  monolith or the domain's worker crate (the handler generator is
+  worker-routed, so both topologies are one rule). Write-once stub (one
+  501-answering function per manual op) unless `[manual_ops] dir = "<dir>"`
+  (relative to domains.toml) names a committed `{dir}/{domain}/{module}.rs`,
+  copied verbatim every run (a missing file is a config error naming the
+  signatures it must define). The context type stays emitted while a body
+  file exists, so a body whose operations moved back to generated lowerings
+  keeps compiling.
+- **Refusals** (`guard_refusals`, check `service_op_guard`): a manual op
+  that is `protected`, binds no entity, or whose entity exposes no `read`;
+  `invokes` on a manual op is the existing #671 "non-update" refusal.
+- **Contracts**: the hurl actions contract pins only the record load's 404
+  (zero uuid) — the body's outcome is the consumer's; the IFML action
+  planner leaves the action unbuilt; the events producer treats it as
+  non-publishing (`hand-written`).
+- **Gates**: `cargo test -p codegraph --test manual_service_op_tests`
+  (node-free: call order unit → load → gate → body, commit on `Ok`, the
+  stub, write-once, the committed copy, the nested child, the 404 leg, the
+  refusals) + the `api::handler::manual_ops` KATs +
+  `service_ops_compile_gate -- --ignored
+  generated_app_with_manual_operation_bodies_compiles` (SeaORM: a committed
+  body writing through `update_in` on the unit) + `worker_wasm_compile_tests
+  -- --ignored` (the fixture's `calculate`, cornucopia, native + wasm32).
+- **Not yet** (issue #1115 items 2–5): many-row checked-SQL read models
+  callable from the body, decision services as plain in-process functions,
+  bulk writes of contained lists and sibling aggregates in one statement,
+  and running the body on the domain queue / a Workflow under the
+  initiating request's session. The body can already do (2) and (4) through
+  the generated `*_in` handlers, one statement at a time.
+
 ### The collection add loads the parent first (issue #692)
 
 The #661 collection-level `add` called the child's create command directly

@@ -102,6 +102,31 @@ pub struct DomainConfig {
     /// (byte-identical output).
     #[serde(default)]
     pub service_ops: HashMap<String, ServiceOpGuardConfig>,
+    /// Where the hand-written service-operation bodies live (issue #1115):
+    /// `[manual_ops] dir = "manual_ops"`, relative to `domains.toml`. Each
+    /// `{dir}/{domain}/{entity module}.rs` is copied verbatim into the
+    /// generated tree on every run. Absent: the generator writes a
+    /// write-once stub that a later run never overwrites.
+    #[serde(default)]
+    pub manual_ops: ManualOpsConfig,
+}
+
+/// `[manual_ops]` (issue #1115).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ManualOpsConfig {
+    /// The committed directory of hand-written bodies, relative to
+    /// `domains.toml`.
+    pub dir: Option<std::path::PathBuf>,
+}
+
+/// How a service operation's body is implemented (issue #1115).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceOpImplementation {
+    /// A consumer-owned Rust function replaces the generated body; the
+    /// route, its gates, the transaction and the RLS session stay generated.
+    Manual,
 }
 
 /// `[service_ops."Service.op"]` — guards over the caller (issue #1113).
@@ -115,6 +140,10 @@ pub struct ServiceOpGuardConfig {
     pub forbid_self: Option<String>,
     /// Org roles the self-check does not apply to (`["owner"]`).
     pub unless_roles: Vec<String>,
+    /// `implemented = "manual"` (issue #1115): the handler calls a
+    /// consumer-owned function on the request's unit of work in place of
+    /// the generated body. The `.ddd` grammar cannot spell it yet.
+    pub implemented: Option<ServiceOpImplementation>,
 }
 
 impl ServiceOpGuardConfig {

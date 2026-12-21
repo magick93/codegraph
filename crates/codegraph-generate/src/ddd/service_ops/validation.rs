@@ -569,13 +569,31 @@ pub async fn guard_refusals(
     for model in &models {
         for service in &model.services {
             for op in &service.operations {
+                let manual = super::self_guard::manual_config(config, &service.name, &op.name);
+                // Issue #1115: a protected operation emits no route, so a
+                // hand-written body for it would never run.
+                if manual && op.is_protected {
+                    refusals.push(format!(
+                        "service op `{}.{}` is `implemented = \"manual\"` but `protected`: a \
+                         protected operation has no route to run the hand-written body",
+                        service.name, op.name
+                    ));
+                    continue;
+                }
                 let guarded = injected(op)
+                    || manual
                     || super::self_guard::guard_config(config, &service.name, &op.name).is_some();
                 if !guarded || op.is_protected {
                     continue;
                 }
                 if let Some(title) = bind_entity(model, op, db, &type_suffix).await {
                     titles.insert(title);
+                } else if manual {
+                    refusals.push(format!(
+                        "service op `{}.{}` is `implemented = \"manual\"` but binds no entity: \
+                         a hand-written body runs on an entity's route",
+                        service.name, op.name
+                    ));
                 }
             }
         }

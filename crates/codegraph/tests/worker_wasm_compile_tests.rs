@@ -1955,6 +1955,31 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     emitted_refs: Vec::new(),
                     ordinal: 0,
                 },
+                // Issue #1115: a hand-written body (`[service_ops]
+                // implemented = "manual"`), behind the capability gate.
+                codegraph_core::types::DddServiceOperation {
+                    name: "calculate".to_string(),
+                    return_type: None,
+                    return_multiplicity: None,
+                    params: Vec::new(),
+                    delegation_target: Some("PayRunRepository".to_string()),
+                    delegation_operation: Some("save".to_string()),
+                    capabilities: vec!["ApprovePayRun".to_string()],
+                    is_protected: false,
+                    condition: None,
+                    emits: Vec::new(),
+                    invokes: Vec::new(),
+                    decision_refs: Vec::new(),
+                    throws: Vec::new(),
+                    bodies: Default::default(),
+                    body_receiver: None,
+                    transition: None,
+                    child_scope: None,
+                    condition_paths: Vec::new(),
+                    steps: Vec::new(),
+                    emitted_refs: Vec::new(),
+                    ordinal: 0,
+                },
                 // Issue #977: a delegation to the checked-SQL `labelsFor` —
                 // a collection-level QUERY route over the query plane.
                 codegraph_core::types::DddServiceOperation {
@@ -2447,8 +2472,12 @@ fn line_count_function() -> codegraph_core::types::FunctionNode {
 }
 
 fn worker_domain_config() -> codegraph_config::config::DomainConfig {
+    let manual_ops_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/manual_ops")
+        .display()
+        .to_string();
     codegraph_config::config::parse_domain_config_str(
-        r#"
+        &r#"
 [defaults]
 operations = ["create", "read", "update", "delete", "list"]
 
@@ -2469,6 +2498,13 @@ webhooks = true
 # for an entity with no config entry, so the root entry is load-bearing.
 [domains.compensation.entity_config.PayRunType]
 role = "root"
+
+# Issue #1115: a hand-written body, copied from the committed fixture dir.
+[service_ops."PayRunService.calculate"]
+implemented = "manual"
+
+[manual_ops]
+dir = "{manual_ops_dir}"
 
 # Issue #1113: the caller guard through the `compensation` reference.
 [service_ops."PayRunService.review"]
@@ -2491,7 +2527,8 @@ hyperdrive_nocache_id = "hd-staging-nocache"
 
 [workers.environments.staging.vars]
 SUPABASE_URL = "https://staging.example.com"
-"#,
+"#
+        .replace("{manual_ops_dir}", &manual_ops_dir),
     )
     .unwrap()
 }
@@ -2777,6 +2814,19 @@ fn assert_generated_surface(output_dir: &Path) {
     assert!(
         !codegraph_files_containing(&worker_src, ".labels_for_in(&unit, prefix)").is_empty(),
         "a worker handler runs the checked-SQL read through the query plane"
+    );
+    // Issue #1115: the hand-written body is copied into the worker crate and
+    // the route calls it on the request's unit.
+    assert!(
+        !codegraph_files_containing(
+            &worker_src,
+            "crate::domain::compensation::pay_run::manual_ops::calculate(&context, response"
+        )
+        .is_empty()
+            && worker_src
+                .join("domain/compensation/pay_run/manual_ops.rs")
+                .is_file(),
+        "the worker routes `calculate` to its committed hand-written body"
     );
     // Issue #1113: the injected guard and the caller guard read the
     // compensation row on the request's unit (no other query slot).

@@ -4,7 +4,7 @@
 //! `actions.tera` template consumes.
 use serde::Serialize;
 
-use super::{DECLARED_NOT_FOUND_NOTE, derive_fold};
+use super::{DECLARED_NOT_FOUND_NOTE, MANUAL_NOTE, derive_fold};
 /// One service-op action leg in the actions contract (issue #590).
 #[derive(Serialize, Default)]
 pub(super) struct OpLeg {
@@ -446,6 +446,11 @@ pub(super) fn state_aware_legs(
             }
             continue;
         }
+        // Issue #1115: a hand-written body's outcome is the consumer's.
+        if matches!(op.execution, ExecutionKind::Manual { .. }) {
+            legs.push(manual_leg(op));
+            continue;
+        }
         let leg = match &op.execution {
             ExecutionKind::Seam { reason } => OpLeg {
                 op_name: op.op_name.clone(),
@@ -815,6 +820,24 @@ pub(super) fn child_failure_leg(op: &crate::ddd::service_ops::ServiceOpRoute) ->
         expect: 404,
         url: format!("/00000000-0000-0000-0000-000000000000/actions/{}", op.snake),
         note: "failure leg: an element the parent does not own answers 404".to_string(),
+        ..Default::default()
+    }
+}
+
+/// The one leg of a hand-written body (issue #1115): the record load the
+/// generator owns answers 404 for an unknown id (zero uuid).
+fn manual_leg(op: &crate::ddd::service_ops::ServiceOpRoute) -> OpLeg {
+    OpLeg {
+        op_name: op.op_name.clone(),
+        service: op.service.clone(),
+        snake: op.snake.clone(),
+        expect: 404,
+        seam: false,
+        seam_reason: String::new(),
+        wrong_state: false,
+        body: String::new(),
+        url: format!("/00000000-0000-0000-0000-000000000000/actions/{}", op.snake),
+        note: MANUAL_NOTE.to_string(),
         ..Default::default()
     }
 }

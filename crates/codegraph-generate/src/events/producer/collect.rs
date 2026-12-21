@@ -511,6 +511,8 @@ fn classify_arm(execution: &ExecutionKind) -> EmissionArm {
         // The collector reads a composite's plan itself (`composite_emission`).
         ExecutionKind::Composite { .. } => EmissionArm::Unknown,
         ExecutionKind::Delete => EmissionArm::NonPublishing("delete"),
+        // The generator cannot see what a hand-written body writes (#1115).
+        ExecutionKind::Manual { .. } => EmissionArm::NonPublishing("hand-written"),
         ExecutionKind::Read
         | ExecutionKind::ProjectionRead { .. }
         | ExecutionKind::SqlRead { .. }
