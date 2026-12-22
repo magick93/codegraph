@@ -398,9 +398,9 @@ row-filtering is the recorded follow-up).
 (`crates/codegraph/src/driver.rs`) orders ingestion:
 
 ```
-Pass 1   mox files          (if provided)
-Pass 1b  rosetta files      (if provided)
-Pass 1a  JSON schemas       (skips every title already bridged)
+Pass mox      mox files     (if provided)
+Pass rosetta  rosetta files (if provided)
+Pass schemas  JSON schemas  (skips every title already bridged)
 ```
 
 Bridged titles from both mox and rosetta join the JSON pass's skip-set,

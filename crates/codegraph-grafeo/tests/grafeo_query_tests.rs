@@ -1663,6 +1663,7 @@ fn builtin_repo_op(name: &str, ordinal: usize) -> DddRepositoryOperation {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "a fixture written out as data")]
 fn ddd_fixture() -> DddModelGraph {
     let book_ref = serde_json::json!({
         "type": "class",

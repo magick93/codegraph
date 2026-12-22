@@ -489,6 +489,7 @@ impl super::RepositoryImplEmitter {
         );
     }
 
+    #[expect(clippy::too_many_lines, reason = "split pending: #1121")]
     fn emit_design_finder_fn(
         &self,
         tree: &EntityTree,

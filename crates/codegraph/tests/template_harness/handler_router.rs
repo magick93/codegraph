@@ -388,22 +388,13 @@ async fn custom_routes_with_entities_builds_on_write_once_handwritten_stub() {
     );
 }
 
-/// The cosmos-extensions case keeps its historical shape: an entity-less
-/// `custom_routes` domain of an atproto monolith gets no generated router.
-/// Without atproto the same domain gets a router + stub (issue #1030).
+/// An entity-less `custom_routes` domain gets a router + stub (issue #1030).
 #[tokio::test]
-async fn entityless_custom_routes_router_depends_on_atproto() {
+async fn entityless_custom_routes_domain_gets_a_router() {
     let mock = setup_mock().await;
     let mut config = test_domain_config();
     config.domains.get_mut("recruiting").unwrap().custom_routes = true;
     let dir = tempfile::tempdir().unwrap();
-    let atproto = generate::api::router::RouterGenerator::new(dir.path()).with_atproto(true);
-    assert!(
-        render_router(&atproto, &mock, &[], &config)
-            .await
-            .is_empty(),
-        "atproto: served by cosmos_extensions"
-    );
     let plain = generate::api::router::RouterGenerator::new(dir.path());
     let files = render_router(&plain, &mock, &[], &config).await;
     assert!(files.iter().any(|f| f.path.ends_with("router.rs")));
@@ -1047,8 +1038,6 @@ async fn openapi_error_schemas_are_defined_by_error_module() {
 
     let scaffold = generate::scaffold::generator::ScaffoldGenerator::new(
         &output_dir,
-        false,
-        false,
         false,
         false,
         false,

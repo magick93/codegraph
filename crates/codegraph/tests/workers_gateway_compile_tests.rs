@@ -49,6 +49,10 @@ async fn workers_gateway_auth_surface_compiles() {
     check_gateway(false).await;
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn check_gateway(with_extension_points: bool) {
     // ── Fixture: workers topology + extension points, cornucopia provider ──
     let pay_run = codegraph_core::types::SchemaNode {
@@ -214,8 +218,6 @@ directions = ["push"]
         ifml_frameworks: vec![],
         template_pack_path: None,
         database_target: codegraph::generate::db::dialect::DatabaseTarget::Postgres,
-        has_atproto: false,
-        atproto_tenancy: "shared_pds".to_string(),
         has_fern: false,
         has_emdash: false,
         fern_sdk_languages: vec!["typescript".to_string()],

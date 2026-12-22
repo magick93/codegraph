@@ -287,6 +287,10 @@ async fn producer_events_publish_in_the_command_transaction() {
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn run_variant(
     base: codegraph_ops::pg::PgTarget,
     statement_functions: bool,

@@ -541,64 +541,6 @@ impl GraphQuerier for MockEngine {
         Ok(self.get_entity_names().await?)
     }
 
-    // ── AT Protocol query methods ─────────────────────────────────────
-
-    async fn get_lexicons(&self, domain: &str) -> Result<Vec<LexiconNode>, GraphError> {
-        Ok(self
-            .lexicons
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|l| domain.is_empty() || l.domain == domain)
-            .cloned()
-            .collect())
-    }
-
-    async fn get_lexicon_by_schema(
-        &self,
-        schema_title: &str,
-    ) -> Result<Option<LexiconNode>, GraphError> {
-        let mapping = self.schema_lexicons.lock().unwrap();
-        if let Some(nsid) = mapping.get(schema_title) {
-            let lexicons = self.lexicons.lock().unwrap();
-            return Ok(lexicons.get(nsid).cloned());
-        }
-        Ok(None)
-    }
-
-    async fn get_collections(&self, domain: &str) -> Result<Vec<CollectionNode>, GraphError> {
-        Ok(self
-            .collections
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|c| domain.is_empty() || c.domain == domain)
-            .cloned()
-            .collect())
-    }
-
-    async fn get_repositories(&self) -> Result<Vec<RepositoryNode>, GraphError> {
-        Ok(self
-            .repositories
-            .lock()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect())
-    }
-
-    async fn get_atproto_namespaces(&self) -> Result<Vec<AtprotoNamespaceNode>, GraphError> {
-        let mut nodes: Vec<AtprotoNamespaceNode> = self
-            .atproto_namespaces
-            .lock()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect();
-        nodes.sort_by(|a, b| a.authority.cmp(&b.authority));
-        Ok(nodes)
-    }
-
     // ── Namespace plane query methods (issue #267) ────────────────────
 
     async fn list_namespaces(&self) -> Result<Vec<NamespaceNode>, GraphError> {
@@ -664,13 +606,6 @@ impl GraphQuerier for MockEngine {
             .map(|i| (i.from_ns.clone(), i.to_ns.clone()))
             .collect();
         topological_namespace_order(&fqns, &pairs).map_err(GraphError::Query)
-    }
-
-    #[allow(unused_variables)]
-    async fn get_lexicon_references(&self, nsid: &str) -> Result<Vec<LexiconNode>, GraphError> {
-        // TODO: look up via LexiconReferences edges.
-        // MockEngine doesn't store edges, so we can't resolve this relationship.
-        Ok(Vec::new())
     }
 
     // ── API metamodel query methods ────────────────────────────────────

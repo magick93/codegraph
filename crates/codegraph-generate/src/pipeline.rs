@@ -1177,7 +1177,16 @@ pub async fn run_ifml_generators(
         if build_plan.is_none() || plan_has_global(&format!("ifml_e2e_test_{fw}")) {
             global_gens.push(Box::new(
                 ifml::e2e_test::IfmlE2eTestGenerator::new(&fw_output, fw)
-                    .with_mappings(ifml_components.cloned()),
+                    .with_mappings(ifml_components.cloned())
+                    // From the project config, not the plan: a profile that
+                    // declares no per-framework targets runs the synthesized
+                    // `ifml_only` plan, which carries none of its features.
+                    .with_dto_casing(project.codegen.dto_key_casing)
+                    .with_api_key_authz(crate::profile::ApiKeyAuthz {
+                        mode: project.codegen.api_key_mode,
+                        unmodified_grants: project.codegen.unmodified_grants,
+                        rls_plane: project.codegen.session_kind_rls,
+                    }),
             ) as Box<dyn GlobalGenerator>);
         }
     }

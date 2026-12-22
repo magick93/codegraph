@@ -492,6 +492,63 @@ async fn consumer_generates_against_pinned_face() {
 }
 // ── doctor command wiring ────────────────────────────────────────────────
 
+/// Doctor hashes the inputs the run hashes, pinned faces included: right
+/// after a cached run it reports the cache warm. It used to leave the faces
+/// out and reported "cold" for every project that pins one.
+#[tokio::test]
+async fn doctor_reports_a_warm_cache_for_a_project_with_a_pinned_face() {
+    let root = tempfile::tempdir().unwrap();
+    write_face_artifact(
+        &party_face_graph().await,
+        &root.path().join("publisher/out/party.artifact.json"),
+        "1.2.0",
+        "party",
+    );
+    let project = root.path().join("app");
+    fs::create_dir_all(project.join("model")).unwrap();
+    let mox_files = vec![project.join("model/common.mox")];
+    fs::write(&mox_files[0], LOCAL_MOX).unwrap();
+    let config = project.join("domains.toml");
+    fs::write(
+        &config,
+        "[domains.common]\nlabel = \"Common\"\nschema_dir = \"common\"\npostgres_schema = \"common\"\n\n[[domains.common.dependencies]]\ndomain = \"party\"\nsource = \"../publisher/out/party.artifact.json\"\nversion = \"1.2.0\"\n",
+    )
+    .unwrap();
+
+    codegraph::driver::run_with_graph_cache(
+        codegraph::driver::RunArgs {
+            sources: codegraph::driver::SourceArgs {
+                mox_files: &mox_files,
+                ..Default::default()
+            },
+            execution: codegraph::driver::ExecutionArgs {
+                profiles_config_path: Some(project.join("profiles.toml")),
+                no_post_gen: true,
+                ..Default::default()
+            },
+            ..codegraph::driver::RunArgs::new(&config, &project.join("generated"))
+        },
+        Some(&project.join(".graph-cache")),
+    )
+    .await
+    .unwrap();
+
+    let doctor = std::process::Command::new(env!("CARGO_BIN_EXE_codegraph"))
+        .arg("doctor")
+        .arg("--config")
+        .arg(&config)
+        .arg("--mox-files")
+        .arg(&mox_files[0])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        stdout.contains("PASS graph-cache — warm"),
+        "doctor must hash the pinned face like the run does:\n{stdout}"
+    );
+}
+
 #[test]
 fn doctor_command_reports_dependency_outcomes() {
     use codegraph::init::commands::{DoctorArgs, cmd_add_domain, cmd_doctor};

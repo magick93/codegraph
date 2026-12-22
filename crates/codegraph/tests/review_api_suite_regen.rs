@@ -136,7 +136,7 @@ async fn regenerate_fixture() -> Result<Vec<PathBuf>, String> {
         .collect();
 
     let engine = GrafeoEngine::in_memory().map_err(|e| format!("grafeo: {e}"))?;
-    // Pass 1b (the driver's ordering): the rosetta eligibility-rule model
+    // Pass rosetta (the driver's ordering): the rosetta eligibility-rule model
     // (issue #338) bridges before the JSON pass — the GrantApplication
     // entity + its `PositiveGrant` rule give the api suite a modeled guard
     // to exercise over real HTTP.

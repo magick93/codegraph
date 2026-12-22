@@ -1,5 +1,4 @@
 mod api_model;
-mod atproto;
 mod case;
 mod charts;
 mod composition;
@@ -18,18 +17,17 @@ use async_trait::async_trait;
 use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{
-    ActionNode, ActorNode, ActorPolicyNode, ApiOperationNode, ApiResourceNode,
-    AtprotoNamespaceNode, CapabilityNode, CaseModelGraph, ChartDefinitionNode,
-    ChartPropertyBinding, CodeList, CollectionNode, CompositeColumn, CompositeRange,
-    CompositionTree, ConditionNode, DataBindingResolution, DddModelGraph, DeployModelGraph,
-    EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, Extension, FunctionNode, GrantEdge,
-    HttpEndpointNode, IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode,
+    ActionNode, ActorNode, ActorPolicyNode, ApiOperationNode, ApiResourceNode, CapabilityNode,
+    CaseModelGraph, ChartDefinitionNode, ChartPropertyBinding, CodeList, CompositeColumn,
+    CompositeRange, CompositionTree, ConditionNode, DataBindingResolution, DddModelGraph,
+    DeployModelGraph, EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, Extension,
+    FunctionNode, GrantEdge, HttpEndpointNode, IfmlManifestNode, InteractionNode, MembershipNode,
     ModuleDefinitionNode, MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode,
     NamespaceImport, NamespaceNode, NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate,
     PermissionNode, Permit, PipelineNode, PropertyNode, RegulatoryNode, RegulatoryRefRecord,
-    RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord, SchemaClassificationData,
-    SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode,
-    ViewContainerNode, descendants, topological_namespace_order, topological_order,
+    RelationshipNode, RuleNode, RuleRefRecord, SchemaClassificationData, SchemaNode,
+    SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode, ViewContainerNode,
+    descendants, topological_namespace_order, topological_order,
 };
 
 use self::query::{query_gql, query_gql_params, query_many, query_many_params};
@@ -581,39 +579,6 @@ impl GraphQuerier for GrafeoEngine {
     async fn get_data_bindings(&self) -> Result<Vec<DataBindingResolution>, GraphError> {
         crate::perf::bump_method_read("get_data_bindings");
         self.query_data_bindings().await
-    }
-
-    async fn get_atproto_namespaces(&self) -> Result<Vec<AtprotoNamespaceNode>, GraphError> {
-        crate::perf::bump_method_read("get_atproto_namespaces");
-        self.query_atproto_namespaces().await
-    }
-
-    async fn get_lexicons(&self, domain: &str) -> Result<Vec<LexiconNode>, GraphError> {
-        crate::perf::bump_method_read("get_lexicons");
-        self.query_lexicons(domain).await
-    }
-
-    async fn get_lexicon_by_schema(
-        &self,
-        schema_title: &str,
-    ) -> Result<Option<LexiconNode>, GraphError> {
-        crate::perf::bump_method_read("get_lexicon_by_schema");
-        self.query_lexicon_by_schema(schema_title).await
-    }
-
-    async fn get_collections(&self, domain: &str) -> Result<Vec<CollectionNode>, GraphError> {
-        crate::perf::bump_method_read("get_collections");
-        self.query_collections(domain).await
-    }
-
-    async fn get_repositories(&self) -> Result<Vec<RepositoryNode>, GraphError> {
-        crate::perf::bump_method_read("get_repositories");
-        self.query_repositories().await
-    }
-
-    async fn get_lexicon_references(&self, nsid: &str) -> Result<Vec<LexiconNode>, GraphError> {
-        crate::perf::bump_method_read("get_lexicon_references");
-        self.query_lexicon_references(nsid).await
     }
 
     async fn get_api_resources(&self) -> Result<Vec<ApiResourceNode>, GraphError> {

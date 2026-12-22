@@ -202,6 +202,10 @@ const CHILD_FK: &str = "event_base_id";
 
 #[tokio::test]
 #[ignore = "generates + migrates a fixture; needs the Supabase postgres image (set DATABASE_URL)"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn child_rows_carry_the_session_org_and_evict_the_zero_tenant() {
     let out = tempfile::tempdir().expect("temp output dir");
     generate_migrations(out.path()).await;

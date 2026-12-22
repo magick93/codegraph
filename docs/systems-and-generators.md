@@ -56,7 +56,6 @@ suites, and an ops/test harness.
 | **CLI** | Clap-based client crate: global scaffold, per-entity/per-domain commands, typed HTTP client, output formatting | `cli/` (crate) | `cli_scaffold`, `cli_command`, `cli_domain` |
 | **E2E tests** | Rust Playwright crate + TypeScript Playwright suite: entity CRUD specs, fixtures, auth, data factories, docker-compose test env | `tests/`, `ui/tests/` | `playwright-global`, `playwright-entity`, `playwright_ts_global`, `playwright_ts_entity`, `ui_e2e_test` |
 | **Ops harness** | `codegraph-ops.toml` manifest + `testkit` crate driving `api`/`e2e`/`ui`/`smoke`/`quality`/`ext` suites (migrate, hurl, curl smoke, RLS, Playwright) | `codegraph-ops.toml`, `ops/testkit/` | `ops` |
-| **AT Protocol stack** | Lexicon documents, Rust record/enum types, XRPC query/procedure clients + routers, AppView ingestors, identity (DID web / handle), label storage, service tables | `lexicons/`, `src/atproto/` | `lexicon`, `atproto_types`, `atproto_client`, `atproto_xrpc`, `atproto_appview`, `atproto_identity`, `label_setup`, `service_tables` |
 | **Integrations** | Extension-point–driven integration plane: tables + RLS + seed, typed config structs, event dispatcher, catalog/install management handlers | `src/integration/` | `integration_tables`, `integration_config`, `integration_dispatch`, `integration_catalog` |
 | **Domain-types crate** | Separate framework-free types crate: entities, DTOs, query services (shared by server/CLI/UI packages) | `{domain_types_base}` | `domain_types_scaffold`, `domain_types_dto`, `domain_types_query_service` |
 | **Lifecycle hooks** | Per-entity lifecycle trait + hook registry (pre/post persist adapters) | `src/hooks/` | `lifecycle_trait`, `hook_registry` |
@@ -113,10 +112,6 @@ a profile section.
 | `cli_command` | Cli | — | `cli/src/commands/` | Clap subcommands per entity (CRUD against the HTTP API). |
 | `grpc_proto` | Api | `grpc_backend` | `proto/{domain}/{module}.proto` | Protobuf messages (entity + CRUD + search + tree + transition) and service definition; codelist-aware enum vs string choice. |
 | `grpc_service` | Api | `grpc_backend` | `src/api/grpc/{module}_grpc.rs` | Tonic server implementation + `From` conversions to/from domain types. |
-| `lexicon` | Common | `atproto_backend` | `lexicons/` | AT Protocol Lexicon JSON documents (record/object/enum + macros) per schema type. |
-| `atproto_types` | Common | `atproto_backend` | `src/atproto/types/` | Rust types generated from lexicons (records, enums, record impls). |
-| `atproto_client` | Common | `atproto_backend` | `src/atproto/client*` | Typed XRPC client methods per lexicon record. |
-| `atproto_xrpc` | Common | `atproto_backend` | `src/atproto/xrpc/` | XRPC query/procedure implementations per lexicon type. |
 
 ### 3.2 Domain generators
 
@@ -134,8 +129,6 @@ a profile section.
 | `functions` | Api | `rosetta_backend` | functions module | Rosetta function codegen (lowered computation helpers). |
 | `rules` | Api | `rosetta_backend` | rules module | Rosetta rule codegen (business-rule evaluation). |
 | `emdash_plugin` | Ui | `emdash_plugins` | EmDash plugin package | Per-domain EmDash admin plugin (settings schema, list/detail sites, e2e specs). |
-| `atproto_appview` | Common | `atproto_backend` | `src/atproto/appview/` | AppView ingestor (graph → index tables) + index-rebuild CLI. |
-| `atproto_xrpc_router` | Common | `atproto_backend` | `src/atproto/xrpc/routes` | XRPC route wiring for the domain's queries/procedures. |
 
 ### 3.3 Global generators
 
@@ -143,8 +136,6 @@ a profile section.
 |------|--------|--------------|--------|-------------|
 | `basejump_setup` | Common | — | migration | Basejump-compatible platform foundation (accounts, teams, roles, API keys) incl. RBAC role/rank helpers. |
 | `pgmq_setup` | Common | — | migration | pgmq extension setup + domain event queues/triggers (simple event-table trigger on SQLite). |
-| `label_setup` | Common | `has_labels` | migration | AT Protocol label storage (materialized index of applied labels). |
-| `service_tables` | Common | `atproto_backend` | migration | Service tables for hand-written extension features. |
 | `platform_schema` | Common | — | migration | `platform` schema: API keys, scopes, webhook tables, usage logs. |
 | `platform_grants` | Common | — | migration | Grants for `app_user`/`api_key` roles on platform tables + app-user DML grants. |
 | `workflow_seed` | Common | — | migration/seed | Workflow definition seed SQL (states, transitions, timers) for the workflow engine. |
@@ -175,11 +166,6 @@ a profile section.
 | `policy_rls` | Common | `rls_from_policy` | `migrations/020000_policy_rls.sql` | RLS policies/roles/grants derived from the pherolang actor policy graph (permit/forbid/when → SQL closed subset). |
 | `fern_config` | Api | `fern_sdk` | `fern/` | Fern SDK generator config pointing at the OpenAPI spec. |
 | `emdash_plugin_scaffold` | Ui | `emdash_plugins` | plugins scaffold | EmDash plugin family scaffold (package/tsconfig/index/settings/plugin registration/readme). |
-| `lexicon_scaffold` | Common | `atproto_backend` | lexicons scaffold | Lexicon directory scaffold for the atproto app. |
-| `atproto_client_scaffold` | Common | `atproto_backend` | client scaffold | XRPC client module wiring. |
-| `atproto_identity` | Common | `atproto_backend` | `src/atproto/identity/` | DID-web document, handle resolution, service auth. |
-| `atproto_generated_types` | Common | `atproto_backend` | generated types index | Index module for generated atproto types. |
-| `atproto_xrpc_merge` | Common | `atproto_backend` | `src/atproto/xrpc/routes` | Merged `/xrpc/*` router assembly aggregating all per-domain XRPC routers. |
 
 ### 3.4 IFML generators
 
@@ -220,31 +206,6 @@ variants.
 | `report_handler.tera` | Report query endpoints (regulatory reports). |
 | `report_router.tera` | Router for report endpoints. |
 
-### 4.2 `atproto/` — AT Protocol stack
-
-| Template | Purpose |
-|----------|---------|
-| `lexicon_record.tera` | Lexicon JSON for a record type. |
-| `lexicon_object.tera` | Lexicon JSON for an object type. |
-| `lexicon_enum.tera` | Lexicon JSON for an enum (tokens/strings). |
-| `lexicon_macros.tera` | Shared lexicon macro fragments. |
-| `scaffold.tera` | Lexicon directory scaffold. |
-| `rust_type.tera` | Rust type for a lexicon object. |
-| `rust_enum.tera` | Rust enum for a lexicon enum. |
-| `rust_record_impl.tera` | Record trait impl (create/put/get/uri helpers). |
-| `generated_types.tera` | Index module for generated atproto types. |
-| `client.tera` | Typed XRPC client methods per record. |
-| `client_scaffold.tera` | XRPC client module wiring. |
-| `xrpc_query.tera` | XRPC query (GET) implementation. |
-| `xrpc_procedure.tera` | XRPC procedure (POST) implementation. |
-| `xrpc_router.tera` | Per-domain XRPC router. |
-| `xrpc_routes.tera` | Merged `/xrpc/*` router assembly (all per-domain routers, wired in server.rs). |
-| `xrpc_mod.tera` | Merged XRPC module. |
-| `appview_ingestor.tera` | AppView ingestor (firehose → index tables). |
-| `appview_index.tera` | Index-rebuild CLI command. |
-| `did_web.tera` | DID document (did:web). |
-| `handle.tera` | Handle resolution support. |
-| `auth.tera` | Service auth (JWT/signing) helpers. |
 
 ### 4.3 `cli/` — CLI crate
 
@@ -290,8 +251,6 @@ variants.
 | `report_view.tera` | Report SQL views. |
 | `api_key_migration.tera` | API-key management schema migration. |
 | `rbac_roles.tera` | RBAC role enum extension + role-rank enforcement helpers. |
-| `label_setup.tera` | AT Protocol label storage tables. |
-| `service_tables.tera` | Service tables for hand-written extension features. |
 | `platform_schema.tera` | `platform` schema (API keys, webhooks, usage). |
 | `platform_grants.tera` | Grants on platform tables. |
 | `app_user_grants.tera` | DML grants for the `app_user` role on domain tables. |
@@ -679,9 +638,6 @@ Each profile has `[meta]`, `[features]`, section tables (`[api]`, `[ui]`,
 | `ops_backend` | bool | `false` | Gates the `ops` generator. |
 | `ifml_backend` | bool | `false` | Gates IFML generators (+ per-framework flags). |
 | `ifml_design_system` | string | `""` | Built-in component pack (e.g. `"shadcn-svelte"`); unknown packs error strictly. |
-| `atproto_backend` | bool | `false` | Gates the AT Protocol generator family. |
-| `atproto_tenancy` | string | `"shared_pds"` | AT Protocol tenancy mode. |
-| `atproto_float_policy` | string | `"integer_scaled"` | Float handling policy for lexicons. |
 | `rosetta_backend` | bool | `false` | Gates rosetta generators (functions/rules/validations/reports). |
 | `function_postconditions` | bool | `false` | Rosetta function postcondition codegen. |
 | `rls_from_policy` | bool | `false` | Gates `policy_rls` (issue #219). |
@@ -692,7 +648,6 @@ Each profile has `[meta]`, `[features]`, section tables (`[api]`, `[ui]`,
 | `dto_key_casing` | string | `"snake"` | `snake` \| `camel` wire keys (unknown → snake). |
 | `has_admin_cli` | bool | `false` | Admin CLI surface in scaffold. |
 | `has_auth_rate_limit` | bool | `false` | Auth rate limiting in scaffold. |
-| `has_labels` | bool | `false` | Gates `label_setup`. |
 | `migration_strategy` | string | — | Migration strategy flavor for the scaffold. |
 | `seed` section | table | — | Enables `seed_provision` demo-data generation. |
 | `framework_{fw}` | bool | `false` | Per-IFML-framework flag (set automatically by ifml-only plans). |

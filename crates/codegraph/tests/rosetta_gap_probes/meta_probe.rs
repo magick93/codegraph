@@ -130,8 +130,8 @@ async fn property_level_x_annotations_dropped() {
 /// Probe 3 — neither the property-level annotation NOR the top-level
 /// metadata surfaces anywhere in the standard generated tree. Graph-side
 /// persistence of top-level `x-*` (probe 1) does not reach DDL / COMMENT /
-/// entity / DTO / API / CLI output: no generator or template outside the
-/// atproto family reads `custom_annotations`.
+/// entity / DTO / API / CLI output: no template reads
+/// `custom_annotations`.
 #[tokio::test]
 async fn property_annotations_absent_from_generator_output() {
     let dir = tempfile::tempdir().unwrap();

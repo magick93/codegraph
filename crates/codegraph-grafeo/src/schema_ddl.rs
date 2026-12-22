@@ -221,7 +221,10 @@
 /// `BindsToProperty` link to the title the entity name denotes, where they
 /// used to assume `{Entity}Type`. A pre-v38 cached graph has no such edge
 /// for a bare-titled entity — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 38;
+///
+/// Bumped to 39 for the removal of the experimental AT Protocol plane: four
+/// node types and four edge types are gone.
+pub const GRAPH_FORMAT_VERSION: u32 = 39;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact
@@ -284,16 +287,8 @@ pub fn indexed_properties() -> Vec<&'static str> {
     ]
 }
 
-/// Node-type DDL — AT Protocol namespaces/lexicons/collections/repos + the shared InNamespace endpoints.
-const ATPROTO_NODE_DDL: &[&str] = &[
-    // AtprotoNamespace — AT Protocol repo namespaces. Renamed from
-    // `Namespace` (issue #267 collision resolution) so the graph-wide
-    // namespace concept owns the plain label.
-    "CREATE NODE TYPE IF NOT EXISTS AtprotoNamespace (
-            authority STRING NOT NULL,
-            segment STRING NOT NULL,
-            domain STRING NOT NULL
-        )",
+/// Node-type DDL — the graph-wide namespace plane (issue #267).
+const NAMESPACE_NODE_DDL: &[&str] = &[
     // Namespace — graph-wide namespaces (issue #267). `fqn` is the
     // unique key; `parent` is persisted flat (and as a NamespaceParent
     // edge); `source` records the declaration provenance ("config",
@@ -302,29 +297,6 @@ const ATPROTO_NODE_DDL: &[&str] = &[
             fqn STRING NOT NULL,
             parent STRING,
             source STRING
-        )",
-    // Lexicon — AT Protocol
-    "CREATE NODE TYPE IF NOT EXISTS Lexicon (
-            nsid STRING NOT NULL,
-            lex_type STRING NOT NULL,
-            key_strategy STRING NOT NULL,
-            revision INTEGER,
-            description STRING,
-            domain STRING NOT NULL
-        )",
-    // Collection — AT Protocol
-    "CREATE NODE TYPE IF NOT EXISTS Collection (
-            nsid STRING NOT NULL,
-            key_strategy STRING NOT NULL,
-            domain STRING NOT NULL
-        )",
-    // Repository — AT Protocol
-    "CREATE NODE TYPE IF NOT EXISTS Repository (
-            did STRING NOT NULL,
-            handle STRING,
-            pds_endpoint STRING NOT NULL,
-            org_name STRING NOT NULL,
-            tenancy_mode STRING NOT NULL
         )",
 ];
 
@@ -893,7 +865,7 @@ const DEPLOY_NODE_DDL: &[&str] = &[
 
 fn node_type_ddl() -> Vec<&'static str> {
     [
-        ATPROTO_NODE_DDL,
+        NAMESPACE_NODE_DDL,
         SCHEMA_NODE_DDL,
         IFML_NODE_DDL,
         CHART_NODE_DDL,
@@ -928,12 +900,6 @@ fn edge_type_ddl() -> Vec<&'static str> {
         "CREATE EDGE TYPE IF NOT EXISTS RequiresExtension",
         "CREATE EDGE TYPE IF NOT EXISTS InDomain",
         "CREATE EDGE TYPE IF NOT EXISTS DomainDepends (dependency_type STRING)",
-        // AT Protocol edge types
-        "CREATE EDGE TYPE IF NOT EXISTS InNamespace ()",
-        "CREATE EDGE TYPE IF NOT EXISTS ProjectsToLexicon ()",
-        "CREATE EDGE TYPE IF NOT EXISTS DefinesCollection ()",
-        "CREATE EDGE TYPE IF NOT EXISTS LexiconReferences (ref_path STRING)",
-        "CREATE EDGE TYPE IF NOT EXISTS StoredInRepository ()",
         // IFML edge types
         "CREATE EDGE TYPE IF NOT EXISTS ContainsViewContainer (sort_order INTEGER)",
         "CREATE EDGE TYPE IF NOT EXISTS ContainsViewComponent (sort_order INTEGER)",
@@ -994,9 +960,9 @@ fn edge_type_ddl() -> Vec<&'static str> {
         // Rule plane edge types (issue #264)
         "CREATE EDGE TYPE IF NOT EXISTS RuleAppliesTo ()",
         "CREATE EDGE TYPE IF NOT EXISTS RuleReference (ref_path STRING, rule_source STRING)",
-        // Namespace plane edge types (issue #267). InNamespace (shared with
-        // AT-Protocol) is declared above; NamespaceDepends is derived and
-        // never ingested today.
+        // Namespace plane edge types (issue #267). NamespaceDepends is
+        // derived and never ingested today.
+        "CREATE EDGE TYPE IF NOT EXISTS InNamespace ()",
         "CREATE EDGE TYPE IF NOT EXISTS NamespaceParent ()",
         "CREATE EDGE TYPE IF NOT EXISTS NamespaceImports (wildcard BOOLEAN, alias STRING)",
         "CREATE EDGE TYPE IF NOT EXISTS NamespaceDepends ()",

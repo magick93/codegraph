@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use codegraph_core::error::GraphError;
 use codegraph_core::types::{
-    ApiOperationNode, ApiResourceNode, AtprotoNamespaceNode, CollectionNode, ErrorDefinitionNode,
-    FunctionNode, HttpEndpointNode, InteractionNode, LexiconNode, MembershipNode, MoxDomainModel,
-    PermissionNode, PipelineNode, RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode,
-    RegulatoryOwner, RelationshipNode, RepositoryNode, RuleNode, SecurityIdentityNode, TenantNode,
+    ApiOperationNode, ApiResourceNode, ErrorDefinitionNode, FunctionNode, HttpEndpointNode,
+    InteractionNode, MembershipNode, MoxDomainModel, PermissionNode, PipelineNode,
+    RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode, RegulatoryOwner, RelationshipNode,
+    RuleNode, SecurityIdentityNode, TenantNode,
 };
 
 use super::gql::CountingSession;
@@ -116,123 +116,6 @@ impl GrafeoEngine {
         ]);
         self.create_registered_node("Rule", &[registry::keys::rule(&node.name)], &props)?;
         Ok(())
-    }
-
-    pub(super) async fn insert_atproto_namespace(
-        &self,
-        node: &AtprotoNamespaceNode,
-    ) -> Result<String, GraphError> {
-        let props = HashMap::from([
-            (
-                "authority".to_string(),
-                grafeo::Value::String(node.authority.clone().into()),
-            ),
-            (
-                "segment".to_string(),
-                grafeo::Value::String(node.segment.clone().into()),
-            ),
-            (
-                "domain".to_string(),
-                grafeo::Value::String(node.domain.clone().into()),
-            ),
-        ]);
-        self.create_registered_node(
-            "AtprotoNamespace",
-            &[registry::keys::atproto_namespace(&node.authority)],
-            &props,
-        )?;
-        Ok(node.authority.clone())
-    }
-
-    pub(super) async fn insert_lexicon(&self, node: &LexiconNode) -> Result<String, GraphError> {
-        let props = HashMap::from([
-            (
-                "nsid".to_string(),
-                grafeo::Value::String(node.nsid.clone().into()),
-            ),
-            (
-                "lex_type".to_string(),
-                grafeo::Value::String(node.lex_type.clone().into()),
-            ),
-            (
-                "key_strategy".to_string(),
-                grafeo::Value::String(node.key_strategy.clone().into()),
-            ),
-            (
-                "revision".to_string(),
-                match node.revision {
-                    Some(v) => grafeo::Value::Int64(v),
-                    None => grafeo::Value::Null,
-                },
-            ),
-            (
-                "description".to_string(),
-                opt_to_grafeo_value(&node.description),
-            ),
-            (
-                "domain".to_string(),
-                grafeo::Value::String(node.domain.clone().into()),
-            ),
-        ]);
-        self.create_registered_node("Lexicon", &[registry::keys::lexicon(&node.nsid)], &props)?;
-        Ok(node.nsid.clone())
-    }
-
-    pub(super) async fn insert_collection(
-        &self,
-        node: &CollectionNode,
-    ) -> Result<String, GraphError> {
-        let props = HashMap::from([
-            (
-                "nsid".to_string(),
-                grafeo::Value::String(node.nsid.clone().into()),
-            ),
-            (
-                "key_strategy".to_string(),
-                grafeo::Value::String(node.key_strategy.clone().into()),
-            ),
-            (
-                "domain".to_string(),
-                grafeo::Value::String(node.domain.clone().into()),
-            ),
-        ]);
-        self.create_registered_node(
-            "Collection",
-            &[registry::keys::collection(&node.nsid)],
-            &props,
-        )?;
-        Ok(node.nsid.clone())
-    }
-
-    pub(super) async fn insert_repository(
-        &self,
-        node: &RepositoryNode,
-    ) -> Result<String, GraphError> {
-        let props = HashMap::from([
-            (
-                "did".to_string(),
-                grafeo::Value::String(node.did.clone().into()),
-            ),
-            ("handle".to_string(), opt_to_grafeo_value(&node.handle)),
-            (
-                "pds_endpoint".to_string(),
-                grafeo::Value::String(node.pds_endpoint.clone().into()),
-            ),
-            (
-                "org_name".to_string(),
-                grafeo::Value::String(node.org_name.clone().into()),
-            ),
-            (
-                "tenancy_mode".to_string(),
-                grafeo::Value::String(node.tenancy_mode.clone().into()),
-            ),
-        ]);
-        self.create_registered_node(
-            "Repository",
-            &[registry::keys::repository(&node.did)],
-            &props,
-        )?;
-        Ok(node.did.clone())
     }
 
     // ── API metamodel ingestion ───────────────────────────────────────

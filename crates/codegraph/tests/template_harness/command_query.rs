@@ -361,8 +361,6 @@ async fn jwt_auth_resolves_context_in_one_round_trip() {
         false,
         false,
         false,
-        false,
-        false,
         "sea-orm",
     );
     let files = generator

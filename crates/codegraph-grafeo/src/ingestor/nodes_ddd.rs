@@ -10,6 +10,10 @@ fn json_string<T: serde::Serialize>(value: &T) -> Result<String, GraphError> {
 }
 
 impl GrafeoEngine {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one insert per node family of a design model"
+    )]
     pub(super) async fn insert_ddd_model(&self, model: &DddModelGraph) -> Result<(), GraphError> {
         let session = CountingSession::new(self.db().session());
 

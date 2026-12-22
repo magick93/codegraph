@@ -290,14 +290,13 @@ JSON input; mox bypasses the loader.
 ### 14. `x-*` custom annotation passthrough
 
 - **Today**: `ingest_schema_node` copies top-level `x-*` keys into
-  `custom_annotations` (`async_ingest.rs:246-253`) so protocol layers
-  (atproto Lexicons) can hang per-schema behavior off JSON extensions.
+  `custom_annotations` (`async_ingest.rs:246-253`) so a
+  generator can hang per-schema behavior off JSON extensions.
 - **Mox replacement**: none — mox has no extension-key concept (provenance
   uses the `source=mox` annotation internally). Irrelevant once schemas are
-  mox-authored, except for atproto projections which are JSON-Lexicon-driven
-  by nature.
-- **Status**: **Keep** (atproto era) / **Deletable** if atproto input moves
-  to native mox constructs.
+  mox-authored.
+- **Status**: **Deletable** — its only reader, the AT Protocol generators,
+  was removed.
 
 ### 15. `anyOf`/`oneOf` union flags and the `is_enum` heuristic
 

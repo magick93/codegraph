@@ -568,9 +568,6 @@ impl DomainGenerator for HurlContractGenerator {
                             &serde_json::json!({
                                 "api_version": api_version,
                                 "event_domain": domain,
-                                // atproto sessions carry no key scopes, so the
-                                // webhook API is ungated there.
-                                "scope_gated": !project.integration.has_atproto,
                             }),
                         )?,
                     });

@@ -1162,6 +1162,10 @@ async fn drive_versioned(
 
 /// Drive create, get, list and update through `base` and return each
 /// operation's report.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn drive(
     leg: Leg,
     counter: &StatementCounter,

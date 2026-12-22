@@ -14,7 +14,6 @@ use codegraph_backend::Backend;
 
 use crate::classify::DomainClassificationResult;
 use crate::error::Result;
-use crate::generate::ProjectConfig;
 
 /// Classify every configured domain, in sorted domain order.
 pub(in crate::driver) async fn classify_domains(
@@ -86,7 +85,7 @@ pub(in crate::driver) fn entity_names(
     names
 }
 
-/// Auto-classify, then Pass 2: update the graph with the entity flags.
+/// Auto-classify, then update the graph with the entity flags.
 pub(in crate::driver) async fn apply_entity_classification(
     be: &Backend,
     domain_config: &codegraph_config::config::DomainConfig,
@@ -103,20 +102,18 @@ pub(in crate::driver) async fn apply_entity_classification(
     .await
 }
 
-/// The full pipeline's classification group (driver passes 2/2b): entity
-/// classification, then the pinned dependency faces, then the AT Protocol
-/// projection. Skipped entirely by the caller when the graph cache reused
+/// The full pipeline's classification group: entity
+/// classification, then the pinned dependency faces. Skipped entirely by the caller when the graph cache reused
 /// the persisted graph.
 pub(in crate::driver) async fn run_classification_passes(
     be: &Backend,
     domain_config: &codegraph_config::config::DomainConfig,
     classifier_config: &codegraph_classifier::config::ClassifierConfig,
     config_dir: Option<&Path>,
-    project_config: &ProjectConfig,
 ) -> Result<()> {
     apply_entity_classification(be, domain_config, classifier_config).await?;
 
-    // Pass 2b: pinned dependency faces (issue #276). Foreign schemas
+    // Pass dependencies: pinned dependency faces (issue #276). Foreign schemas
     // load AFTER classification so their artifact classification is
     // authoritative (never re-classified); local titles shadow foreign
     // titles (local wins dedup) and every shadow is reported.
@@ -128,24 +125,12 @@ pub(in crate::driver) async fn run_classification_passes(
     )
     .await?;
     if dep_stats.artifacts > 0 {
-        println!("Pass 2b: dependency faces — {dep_stats}");
+        println!("Pass dependencies: dependency faces — {dep_stats}");
         for title in &dep_stats.shadowed_titles {
             eprintln!(
                 "WARN dependency title {title} is also defined locally — local definition wins dedup"
             );
         }
-    }
-
-    // AT Protocol projection pass — populates Lexicon/Collection/Namespace nodes
-    if project_config.integration.has_atproto {
-        crate::ingest::atproto_projection::project_atproto_lexicons(
-            be.ingestor(),
-            be.querier(),
-            domain_config,
-            project_config,
-        )
-        .await
-        .map_err(|e| crate::error::Error::Config(format!("AT Protocol projection failed: {e}")))?;
     }
     Ok(())
 }

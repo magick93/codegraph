@@ -919,6 +919,10 @@ impl RepositoryImplEmitter {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "straight-line assembly of one entity tree"
+    )]
     pub async fn query_entity_tree(
         &self,
         db: &dyn GraphQuerier,

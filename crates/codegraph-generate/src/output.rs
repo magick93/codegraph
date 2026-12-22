@@ -241,155 +241,193 @@ pub(crate) fn clean_generated_output(
             continue;
         }
 
-        // Walk the immediate children of src/domain/{domain}/.
-        // Each subdirectory is an entity module; mod.rs is preserved.
-        let entries = match fs::read_dir(&domain_dir) {
-            Ok(e) => e,
-            Err(_) => continue,
+        sweep_entity_modules(domain, &domain_dir, &expected);
+        sweep_api_handlers(domain, &backend_base, &expected);
+        sweep_ui_routes(domain, output_dir, &expected_paths);
+        sweep_ui_tests(domain, output_dir, &expected_paths);
+    }
+
+    sweep_entity_tests(output_dir, &domains, &expected);
+    sweep_artifact_families(output_dir, &domains, stale_surfaces, expected_modules);
+}
+
+/// Walk the immediate children of src/domain/{domain}/.
+/// Each subdirectory is an entity module; mod.rs is preserved.
+fn sweep_entity_modules(
+    domain: &str,
+    domain_dir: &Path,
+    expected: &std::collections::HashSet<(String, String)>,
+) {
+    let entries = match fs::read_dir(domain_dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    for child in entries.flatten() {
+        let path = child.path();
+        if !path.is_dir() {
+            continue; // skip mod.rs and other files
+        }
+        let module_name = match path.file_name().and_then(|n| n.to_str()) {
+            Some(n) => n.to_string(),
+            None => continue,
         };
-        for child in entries.flatten() {
+        // The `functions` module dir is owned by the FunctionsGenerator
+        // (issue #450): it is NOT an entity module, and it carries the
+        // write-once manual.rs — sweeping it here would destroy hand
+        // edits every run. The generator handles both layout
+        // transitions (split dir ↔ single file) itself. The `decisions`
+        // dir is likewise owned by the DecisionsGenerator (issue #671):
+        // the embedded `.dmn` models and tables `decisions.rs` includes.
+        if module_name == "functions" || module_name == "decisions" {
+            continue;
+        }
+        // Only remove directories that are NOT in the expected set.
+        // Directories in the expected set are left for generators to overwrite —
+        // if a generator fails partway through, the previous working state is preserved.
+        let key = (domain.to_string(), module_name.clone());
+        if expected.contains(&key) {
+            // NOTE: dto_included.rs is deliberately NOT deleted here. The
+            // dto generator emits it only when include paths resolve, so a
+            // profile whose plan skips dto hydration (e.g. an e2e-only
+            // regen after a fullstack run) would otherwise destroy the
+            // fullstack-emitted file while handlers still import it. The
+            // per-run filesystem scan in generate_mod_files re-declares
+            // `pub mod dto_included;` only while the file exists, which is
+            // exactly the desired behaviour.
+            continue;
+        }
+        tracing::debug!(
+            domain = %domain,
+            entity = %module_name,
+            path = %path.display(),
+            "removing stale entity directory"
+        );
+        let _ = fs::remove_dir_all(&path);
+    }
+}
+
+/// Clean stale API handler files: src/api/{domain}/*_handler.rs
+fn sweep_api_handlers(
+    domain: &str,
+    backend_base: &Path,
+    expected: &std::collections::HashSet<(String, String)>,
+) {
+    let api_domain_dir = backend_base.join("src").join("api").join(domain);
+    if api_domain_dir.is_dir()
+        && let Ok(api_entries) = fs::read_dir(&api_domain_dir)
+    {
+        for child in api_entries.flatten() {
             let path = child.path();
-            if !path.is_dir() {
-                continue; // skip mod.rs and other files
-            }
-            let module_name = match path.file_name().and_then(|n| n.to_str()) {
+            let name = match path.file_name().and_then(|n| n.to_str()) {
                 Some(n) => n.to_string(),
                 None => continue,
             };
-            // The `functions` module dir is owned by the FunctionsGenerator
-            // (issue #450): it is NOT an entity module, and it carries the
-            // write-once manual.rs — sweeping it here would destroy hand
-            // edits every run. The generator handles both layout
-            // transitions (split dir ↔ single file) itself. The `decisions`
-            // dir is likewise owned by the DecisionsGenerator (issue #671):
-            // the embedded `.dmn` models and tables `decisions.rs` includes.
-            if module_name == "functions" || module_name == "decisions" {
-                continue;
-            }
-            // Only remove directories that are NOT in the expected set.
-            // Directories in the expected set are left for generators to overwrite —
-            // if a generator fails partway through, the previous working state is preserved.
-            let key = (domain.to_string(), module_name.clone());
-            if expected.contains(&key) {
-                // NOTE: dto_included.rs is deliberately NOT deleted here. The
-                // dto generator emits it only when include paths resolve, so a
-                // profile whose plan skips dto hydration (e.g. an e2e-only
-                // regen after a fullstack run) would otherwise destroy the
-                // fullstack-emitted file while handlers still import it. The
-                // per-run filesystem scan in generate_mod_files re-declares
-                // `pub mod dto_included;` only while the file exists, which is
-                // exactly the desired behaviour.
-                continue;
-            }
-            tracing::debug!(
-                domain = %domain,
-                entity = %module_name,
-                path = %path.display(),
-                "removing stale entity directory"
-            );
-            let _ = fs::remove_dir_all(&path);
-        }
-
-        // Clean stale API handler files: src/api/{domain}/*_handler.rs
-        let api_domain_dir = backend_base.join("src").join("api").join(domain);
-        if api_domain_dir.is_dir()
-            && let Ok(api_entries) = fs::read_dir(&api_domain_dir)
-        {
-            for child in api_entries.flatten() {
-                let path = child.path();
-                let name = match path.file_name().and_then(|n| n.to_str()) {
-                    Some(n) => n.to_string(),
-                    None => continue,
-                };
-                // Only clean *_handler.rs files (not mod.rs, router.rs, etc.).
-                // The write-once `handwritten_routes.rs` (issue #1030) is
-                // hand-owned and must never be swept.
-                if let Some(module) = name.strip_suffix("_handler.rs") {
-                    let key = (domain.to_string(), module.to_string());
-                    if !expected.contains(&key) {
-                        tracing::debug!(
-                            domain = %domain,
-                            handler = %name,
-                            path = %path.display(),
-                            "removing stale API handler file"
-                        );
-                        let _ = fs::remove_file(&path);
-                    }
-                }
-            }
-        }
-
-        // Also clean stale UI route directories: ui/src/routes/(app)/{domain}/{path_segment}/
-        let ui_route_dir = output_dir
-            .join("ui")
-            .join("src")
-            .join("routes")
-            .join("(app)")
-            .join(domain);
-        if ui_route_dir.is_dir()
-            && let Ok(route_entries) = fs::read_dir(&ui_route_dir)
-        {
-            for child in route_entries.flatten() {
-                let path = child.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let seg = match path.file_name().and_then(|n| n.to_str()) {
-                    Some(n) => n.to_string(),
-                    None => continue,
-                };
-                // Keep special SvelteKit files like +layout.svelte's directory
-                if seg.starts_with('+') {
-                    continue;
-                }
-                let key = (domain.to_string(), seg.clone());
-                if !expected_paths.contains(&key) {
+            // Only clean *_handler.rs files (not mod.rs, router.rs, etc.).
+            // The write-once `handwritten_routes.rs` (issue #1030) is
+            // hand-owned and must never be swept.
+            if let Some(module) = name.strip_suffix("_handler.rs") {
+                let key = (domain.to_string(), module.to_string());
+                if !expected.contains(&key) {
                     tracing::debug!(
                         domain = %domain,
-                        path_segment = %seg,
+                        handler = %name,
                         path = %path.display(),
-                        "removing stale UI route directory"
+                        "removing stale API handler file"
                     );
-                    let _ = fs::remove_dir_all(&path);
-                }
-            }
-        }
-
-        // Clean stale UI e2e test files: ui/tests/generated/{domain}/{path_segment}.*.test.ts
-        let ui_tests_dir = output_dir
-            .join("ui")
-            .join("tests")
-            .join("generated")
-            .join(domain);
-        if ui_tests_dir.is_dir()
-            && let Ok(test_entries) = fs::read_dir(&ui_tests_dir)
-        {
-            for child in test_entries.flatten() {
-                let path = child.path();
-                if path.is_dir() {
-                    continue;
-                }
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    // Test file names are like "{path_segment}.api.crud.test.ts"
-                    let path_seg = name.split('.').next().unwrap_or("").to_string();
-                    let key = (domain.to_string(), path_seg);
-                    if !expected_paths.contains(&key) {
-                        tracing::debug!(
-                            domain = %domain,
-                            file = %name,
-                            "removing stale UI test file"
-                        );
-                        let _ = fs::remove_file(&path);
-                    }
+                    let _ = fs::remove_file(&path);
                 }
             }
         }
     }
+}
 
-    // Clean stale entity test files: tests/{domain}/{module}_test.rs and
-    // {module}_dto_test.rs. The integration-test glue (tests/<domain>/mod.rs,
-    // tests/tests.rs) is regenerated from the filesystem after generation, so
-    // removed files simply disappear from the declared modules.
+/// Also clean stale UI route directories: ui/src/routes/(app)/{domain}/{path_segment}/
+fn sweep_ui_routes(
+    domain: &str,
+    output_dir: &Path,
+    expected_paths: &std::collections::HashSet<(String, String)>,
+) {
+    let ui_route_dir = output_dir
+        .join("ui")
+        .join("src")
+        .join("routes")
+        .join("(app)")
+        .join(domain);
+    if ui_route_dir.is_dir()
+        && let Ok(route_entries) = fs::read_dir(&ui_route_dir)
+    {
+        for child in route_entries.flatten() {
+            let path = child.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let seg = match path.file_name().and_then(|n| n.to_str()) {
+                Some(n) => n.to_string(),
+                None => continue,
+            };
+            // Keep special SvelteKit files like +layout.svelte's directory
+            if seg.starts_with('+') {
+                continue;
+            }
+            let key = (domain.to_string(), seg.clone());
+            if !expected_paths.contains(&key) {
+                tracing::debug!(
+                    domain = %domain,
+                    path_segment = %seg,
+                    path = %path.display(),
+                    "removing stale UI route directory"
+                );
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+}
+
+/// Clean stale UI e2e test files: ui/tests/generated/{domain}/{path_segment}.*.test.ts
+fn sweep_ui_tests(
+    domain: &str,
+    output_dir: &Path,
+    expected_paths: &std::collections::HashSet<(String, String)>,
+) {
+    let ui_tests_dir = output_dir
+        .join("ui")
+        .join("tests")
+        .join("generated")
+        .join(domain);
+    if ui_tests_dir.is_dir()
+        && let Ok(test_entries) = fs::read_dir(&ui_tests_dir)
+    {
+        for child in test_entries.flatten() {
+            let path = child.path();
+            if path.is_dir() {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                // Test file names are like "{path_segment}.api.crud.test.ts"
+                let path_seg = name.split('.').next().unwrap_or("").to_string();
+                let key = (domain.to_string(), path_seg);
+                if !expected_paths.contains(&key) {
+                    tracing::debug!(
+                        domain = %domain,
+                        file = %name,
+                        "removing stale UI test file"
+                    );
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+}
+
+/// Clean stale entity test files: tests/{domain}/{module}_test.rs and
+/// {module}_dto_test.rs. The integration-test glue (tests/<domain>/mod.rs,
+/// tests/tests.rs) is regenerated from the filesystem after generation, so
+/// removed files simply disappear from the declared modules.
+fn sweep_entity_tests(
+    output_dir: &Path,
+    domains: &std::collections::HashSet<&str>,
+    expected: &std::collections::HashSet<(String, String)>,
+) {
     let tests_dir = output_dir.join("tests");
     if tests_dir.is_dir()
         && let Ok(test_domain_entries) = fs::read_dir(&tests_dir)
@@ -446,18 +484,25 @@ pub(crate) fn clean_generated_output(
             }
         }
     }
+}
 
-    // ── Issue #807: the per-entity artifact families outside the backend
-    // source tree. Each family keys its files on (domain, module) where
-    // module is the schema's `pg_table_name`; a model rename or removal
-    // leaves the old files behind, and every family re-materializes its
-    // survivor into the consumer build (cornucopia-queries' build.rs
-    // compiles every query file against the live migrated DB; the hooks
-    // `src/generated` mod.rs is filesystem-scanned; the CLI mod.rs is
-    // regenerated from the enumeration, leaving the survivor unreferenced).
-    // Swept only when this run's plan carries the family's generator, so a
-    // plan change never destroys output the consumer still generates
-    // elsewhere. `mod.rs` glue is always preserved.
+/// Issue #807: the per-entity artifact families outside the backend
+/// source tree. Each family keys its files on (domain, module) where
+/// module is the schema's `pg_table_name`; a model rename or removal
+/// leaves the old files behind, and every family re-materializes its
+/// survivor into the consumer build (cornucopia-queries' build.rs
+/// compiles every query file against the live migrated DB; the hooks
+/// `src/generated` mod.rs is filesystem-scanned; the CLI mod.rs is
+/// regenerated from the enumeration, leaving the survivor unreferenced).
+/// Swept only when this run's plan carries the family's generator, so a
+/// plan change never destroys output the consumer still generates
+/// elsewhere. `mod.rs` glue is always preserved.
+fn sweep_artifact_families(
+    output_dir: &Path,
+    domains: &std::collections::HashSet<&str>,
+    stale_surfaces: &StaleSurfaceGates,
+    expected_modules: &std::collections::HashSet<(String, String)>,
+) {
     if stale_surfaces.any() {
         for family in stale_surfaces.families() {
             let root = family.root(output_dir, stale_surfaces.hooks_base);

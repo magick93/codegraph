@@ -370,6 +370,7 @@ fn render_direct_load(scope: &InjectedScope, load: &DirectLoad, message: &str) -
 /// Empty `injected` renders byte-identically to
 /// [`render_authorize_fn_with_states`].
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(crate) fn render_authorize_fn_with_injected(
     snake: &str,
     op_name: &str,

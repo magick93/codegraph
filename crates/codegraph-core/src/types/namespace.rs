@@ -8,18 +8,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// a domain (bounded context / deploy boundary): the namespace→domain
 /// assignment is optional, many-to-one, and declared in config
 /// (`[namespaces."<fqn>"]` with `domain = "..."`).
-///
-/// # Naming-collision note
-///
-/// The AT-Protocol line previously owned the `NamespaceNode` name with
-/// unrelated repo-namespace semantics (`authority`/`segment`/`domain`); it
-/// was renamed to [`crate::types::AtprotoNamespaceNode`] (and its grafeo
-/// label `Namespace` → `AtprotoNamespace`, trait methods
-/// `ingest_namespace`→`ingest_atproto_namespace`,
-/// `get_namespaces`→`get_atproto_namespaces`) so this graph-wide namespace
-/// concept could take the canonical names. [`crate::types::EdgeType::InNamespace`]
-/// is shared by both features (the "X lives in namespace Y" semantics are
-/// compatible).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamespaceNode {
     /// Dotted fully-qualified name, e.g. `"cdm.base.datetime"`. Unique key

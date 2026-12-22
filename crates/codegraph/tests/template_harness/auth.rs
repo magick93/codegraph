@@ -22,8 +22,6 @@ async fn scaffold_middleware_supports_dual_auth() {
         false,
         false,
         false,
-        false,
-        false,
         "sea-orm",
     );
     let files = generator
@@ -132,8 +130,6 @@ async fn scaffold_wires_app_user_pool_and_mode() {
         false,
         false,
         false,
-        false,
-        false,
         "sea-orm",
     );
     let files = generator
@@ -202,9 +198,7 @@ async fn scaffold_wires_app_user_pool_and_mode() {
         false,
         false,
         false,
-        false,
         true, // has_admin_cli — emits config.rs / doctor.rs / migration.rs
-        false,
         "sea-orm",
     );
     let admin_files = gen_admin
@@ -253,8 +247,6 @@ async fn scaffold_generates_middleware() {
         false,
         false,
         false,
-        false,
-        false,
         "sea-orm",
     );
     let files = generator
@@ -291,14 +283,10 @@ async fn test_permission_middleware_generated() {
     let tera = test_tera();
     let output_dir = std::path::PathBuf::from("/tmp/hr-graph-test-harness-permission-mw");
 
-    // has_atproto = true: the permission middleware (with extract_uuid_from_path)
-    // lives in the atproto branch of the template.
     let generator = generate::scaffold::generator::ScaffoldGenerator::new(
         &output_dir,
         false,
         false,
-        false,
-        true,
         false,
         false,
         false,
@@ -334,69 +322,9 @@ async fn test_permission_middleware_generated() {
         permission_file.content
     );
     assert!(
-        permission_file.content.contains("extract_uuid_from_path"),
-        "Permission middleware should contain extract_uuid_from_path helper. Got:\n{}",
-        permission_file.content
-    );
-    assert!(
-        permission_file.content.contains("AuthorizationService"),
-        "Permission middleware should delegate to the registered AuthorizationService. Got:\n{}",
-        permission_file.content
-    );
-    assert!(
         !permission_file.content.contains("has_permission"),
         "Permission middleware should not contain the old has_permission stub. Got:\n{}",
         permission_file.content
-    );
-}
-
-/// The TEST_MODE persona DID validation must use rsky_syntax when the build has
-/// AT Protocol enabled, and a lightweight prefix check otherwise.
-#[tokio::test]
-async fn middleware_test_mode_did_validation_uses_rsky_when_atproto() {
-    let mock = setup_mock().await;
-    let config = test_domain_config();
-    let tera = test_tera();
-    let output_dir = std::path::PathBuf::from("/tmp/hr-graph-test-harness-middleware-atproto");
-
-    // has_atproto = true → rsky_syntax branch
-    let generator = generate::scaffold::generator::ScaffoldGenerator::new(
-        &output_dir,
-        false,
-        false,
-        false,
-        true,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        "sea-orm",
-    );
-    let files = generator
-        .generate(
-            &mock,
-            &config,
-            &test_generation_order(),
-            &tera,
-            &test_project_config(),
-        )
-        .await
-        .unwrap();
-
-    let middleware_file = files
-        .iter()
-        .find(|f| f.path.ends_with("middleware/mod.rs"))
-        .expect("Should generate middleware/mod.rs");
-    let content = &middleware_file.content;
-
-    // With atproto enabled the generated module re-exports the shared
-    // vocabulary from cosmos-extensions; DID validation (rsky_syntax) and the
-    // test-mode persona tokens live in that hand-written crate, not here.
-    assert!(
-        content.contains("cosmos_extensions::http::middleware"),
-        "With atproto enabled, middleware should re-export cosmos-extensions auth types. Got:\n{content}"
     );
 }
 
@@ -504,8 +432,6 @@ async fn scaffold_main_has_security_middleware() {
 
     let generator = generate::scaffold::generator::ScaffoldGenerator::new(
         &output_dir,
-        false,
-        false,
         false,
         false,
         false,

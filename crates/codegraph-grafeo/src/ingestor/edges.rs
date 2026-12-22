@@ -52,8 +52,7 @@ impl GrafeoEngine {
             return Ok(());
         }
 
-        // `InNamespace` is shared by two planes with different endpoint
-        // keys — handled (registry + labeled fallback) in its own method.
+        // `InNamespace` has its own method (registry + labeled fallback).
         if matches!(edge_type, EdgeType::InNamespace) {
             return self
                 .insert_in_namespace_edge(&session, from_id, to_id)
@@ -626,34 +625,6 @@ impl GrafeoEngine {
                     escape_gql(to_id),
                 )
             }
-            EdgeType::ProjectsToLexicon => {
-                format!(
-                    "MATCH (a:Schema {{title: '{}'}}), (b:Lexicon {{nsid: '{}'}})",
-                    escape_gql(from_id),
-                    escape_gql(to_id),
-                )
-            }
-            EdgeType::DefinesCollection => {
-                format!(
-                    "MATCH (a:Lexicon {{nsid: '{}'}}), (b:Collection {{nsid: '{}'}})",
-                    escape_gql(from_id),
-                    escape_gql(to_id),
-                )
-            }
-            EdgeType::LexiconReferences => {
-                format!(
-                    "MATCH (a:Lexicon {{nsid: '{}'}}), (b:Lexicon {{nsid: '{}'}})",
-                    escape_gql(from_id),
-                    escape_gql(to_id),
-                )
-            }
-            EdgeType::StoredInRepository => {
-                format!(
-                    "MATCH (a:Collection {{nsid: '{}'}}), (b:Repository {{did: '{}'}})",
-                    escape_gql(from_id),
-                    escape_gql(to_id),
-                )
-            }
             EdgeType::HasPolicy
             | EdgeType::PolicyAppliesTo
             | EdgeType::HasRelationship
@@ -719,26 +690,18 @@ impl GrafeoEngine {
         Ok(Some(clause))
     }
 
-    /// `InNamespace` (issue #482) — ONE edge type shared by TWO planes:
-    /// the namespace plane links Schema (by indexed `schema_id`) →
-    /// Namespace (by indexed `fqn`), the AT-Protocol plane links Lexicon
-    /// (by indexed `nsid`) → AtprotoNamespace (by indexed `authority`).
+    /// `InNamespace` (issues #267/#482): Schema (by indexed `schema_id`) →
+    /// Namespace (by indexed `fqn`).
     ///
-    /// Registry pairs first (zero GQL when both endpoints were ingested
-    /// this run); otherwise per-plane LABELED equality statements selected
-    /// by one indexed existence check. This replaces the previous single
-    /// UNLABELED, OR-shaped statement (`WHERE (a.nsid = $x OR a.schema_id
-    /// = $x) AND (b.authority = $y OR b.fqn = $y)`): grafeo's planner
-    /// never absorbs OR (`collect_equality_conditions` handles And/Eq
-    /// only) and unlabeled matches scan `node_ids()` = O(V) — the whole
-    /// -store scan behind the 30s ingest timeout (git 160c687d).
+    /// The registry pair first (zero GQL when both endpoints were ingested
+    /// this run); otherwise one LABELED equality statement. An unlabeled or
+    /// OR-shaped match scans the whole node store (git 160c687d).
     async fn insert_in_namespace_edge(
         &self,
         session: &CountingSession,
         from_id: &str,
         to_id: &str,
     ) -> Result<(), GraphError> {
-        // Namespace plane: Schema(schema_id) → Namespace(fqn).
         if let (Some(src), Some(dst)) = (
             self.lookup_node(&keys::schema_id(from_id)),
             self.lookup_node(&keys::namespace(to_id)),
@@ -746,56 +709,20 @@ impl GrafeoEngine {
             crate::perf::bump_registry_edge_hit();
             return self.create_edge_direct(src, dst, "InNamespace", &[]);
         }
-        // AT-Protocol plane: Lexicon(nsid) → AtprotoNamespace(authority).
-        if let (Some(src), Some(dst)) = (
-            self.lookup_node(&keys::lexicon(from_id)),
-            self.lookup_node(&keys::atproto_namespace(to_id)),
-        ) {
-            crate::perf::bump_registry_edge_hit();
-            return self.create_edge_direct(src, dst, "InNamespace", &[]);
-        }
         crate::perf::bump_registry_edge_miss();
 
-        // Fallback: detect the plane with one indexed labeled seek, then
-        // issue the matching labeled statement. A MATCH with no rows
-        // inserts nothing — the advisory semantics are unchanged.
-        let detect = session
+        // A MATCH with no rows inserts nothing — the edge is advisory.
+        let gql = "MATCH (a:Schema {schema_id: $from}), (b:Namespace {fqn: $to}) \
+                INSERT (a)-[:InNamespace]->(b)";
+        session
             .execute_with_params(
-                "MATCH (l:Lexicon {nsid: $from}) RETURN 1 AS hit LIMIT 1",
-                HashMap::from([("from".to_string(), grafeo::Value::String(from_id.into()))]),
+                gql,
+                HashMap::from([
+                    ("from".to_string(), grafeo::Value::String(from_id.into())),
+                    ("to".to_string(), grafeo::Value::String(to_id.into())),
+                ]),
             )
-            .map_err(|e| {
-                GraphError::Ingest(format!("ingest_edge InNamespace plane detect failed: {e}"))
-            })?;
-        if !detect.rows().is_empty() {
-            let gql = "MATCH (a:Lexicon {nsid: $from}), (b:AtprotoNamespace {authority: $to}) \
-                    INSERT (a)-[:InNamespace]->(b)";
-            session
-                .execute_with_params(
-                    gql,
-                    HashMap::from([
-                        ("from".to_string(), grafeo::Value::String(from_id.into())),
-                        ("to".to_string(), grafeo::Value::String(to_id.into())),
-                    ]),
-                )
-                .map_err(|e| {
-                    GraphError::Ingest(format!("ingest_edge InNamespace (atproto) failed: {e}"))
-                })?;
-        } else {
-            let gql = "MATCH (a:Schema {schema_id: $from}), (b:Namespace {fqn: $to}) \
-                    INSERT (a)-[:InNamespace]->(b)";
-            session
-                .execute_with_params(
-                    gql,
-                    HashMap::from([
-                        ("from".to_string(), grafeo::Value::String(from_id.into())),
-                        ("to".to_string(), grafeo::Value::String(to_id.into())),
-                    ]),
-                )
-                .map_err(|e| {
-                    GraphError::Ingest(format!("ingest_edge InNamespace (namespace) failed: {e}"))
-                })?;
-        }
+            .map_err(|e| GraphError::Ingest(format!("ingest_edge InNamespace failed: {e}")))?;
         Ok(())
     }
 }
@@ -845,10 +772,6 @@ fn edge_label(edge_type: &EdgeType) -> &'static str {
         EdgeType::ChartBindsProperty => "ChartBindsProperty",
         EdgeType::HasCondition => "HasCondition",
         EdgeType::InNamespace => "InNamespace",
-        EdgeType::ProjectsToLexicon => "ProjectsToLexicon",
-        EdgeType::DefinesCollection => "DefinesCollection",
-        EdgeType::LexiconReferences => "LexiconReferences",
-        EdgeType::StoredInRepository => "StoredInRepository",
         EdgeType::ExposesResource => "ExposesResource",
         EdgeType::BindsToSchema => "BindsToSchema",
         EdgeType::HasOperation => "HasOperation",
@@ -991,10 +914,6 @@ fn registry_keys(edge_type: &EdgeType, from_id: &str, to_id: &str) -> Option<(St
         }
 
         // ── AT Protocol ──
-        EdgeType::ProjectsToLexicon => (keys::schema_title(from_id), keys::lexicon(to_id)),
-        EdgeType::DefinesCollection => (keys::lexicon(from_id), keys::collection(to_id)),
-        EdgeType::LexiconReferences => (keys::lexicon(from_id), keys::lexicon(to_id)),
-        EdgeType::StoredInRepository => (keys::collection(from_id), keys::repository(to_id)),
 
         // ── Authorization / computation / rule planes ──
         EdgeType::Grant => (keys::actor(from_id), keys::capability(to_id)),

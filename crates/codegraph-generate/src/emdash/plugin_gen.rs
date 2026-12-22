@@ -135,7 +135,6 @@ impl EmdashPluginGenerator {
         domain: &str,
         entity_titles: &[String],
         config: &DomainConfig,
-        project: &ProjectConfig,
     ) -> Result<Vec<crate::emdash::context::EntityCtx>> {
         let plugin_cfg = self.plugins.plugins.get(domain).ok_or_else(|| {
             crate::error::Error::Config(format!(
@@ -153,14 +152,7 @@ impl EmdashPluginGenerator {
                 );
                 continue;
             };
-            let model = build_entity_model(
-                db,
-                title,
-                domain,
-                config,
-                &project.atproto.atproto_authority,
-            )
-            .await?;
+            let model = build_entity_model(db, title, domain, config).await?;
             let properties = db.get_properties_in_domain(title, domain).await?;
             let fields = expand_vo_fields(db, title, &model.fields, &properties).await?;
             let codelists = Self::resolve_codelist_options(db, &properties).await;
@@ -199,7 +191,7 @@ impl DomainGenerator for EmdashPluginGenerator {
         };
 
         let entities = self
-            .build_entities(db, domain, entity_titles, config, project)
+            .build_entities(db, domain, entity_titles, config)
             .await?;
         let ctx: EmdashPackageContext = build_package_context(domain, plugin_cfg, entities);
         if ctx.entities.is_empty() {

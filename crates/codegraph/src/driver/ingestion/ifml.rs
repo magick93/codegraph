@@ -21,13 +21,13 @@ use phero_ir::ifml_manifest::IfmlManifest;
 
 /// Compile, check and ingest every `.ifml` file (plus its `.actor`
 /// imports), fold the per-file stats + manifests, and persist the folded
-/// manifest. Prints the `Pass 1b` lines.
+/// manifest. Prints the `Pass ifml` lines.
 pub(in crate::driver) async fn ingest_ifml_files(
     be: &Backend,
     ifml_files: &[PathBuf],
     type_suffix: &str,
 ) -> Result<()> {
-    println!("Pass 1b: {} IFML files to ingest", ifml_files.len());
+    println!("Pass ifml: {} IFML files to ingest", ifml_files.len());
     let mut total_stats = IfmlIngestStats::default();
     let mut total_manifest = IfmlManifest::new();
     let titles = EntityTitles::from_graph(be.querier(), type_suffix).await?;
@@ -52,9 +52,9 @@ pub(in crate::driver) async fn ingest_ifml_files(
         accumulate_stats(&mut total_stats, &stats);
         fold_manifest(&mut total_manifest, compiled.manifest);
     }
-    println!("Pass 1b complete: {total_stats}");
+    println!("Pass ifml complete: {total_stats}");
     println!(
-        "Pass 1b manifest: {} routes, {} controls, {} edges, {} actions, {} commands \
+        "Pass ifml manifest: {} routes, {} controls, {} edges, {} actions, {} commands \
          (declaration-backed — pherolang #118)",
         total_manifest.views.len(),
         total_manifest.controls.len(),

@@ -140,6 +140,10 @@ cron_triggers = ["0 0 * * *"]
 /// per-domain + workspace + gateway file set, and that the wrangler.toml files
 /// parse as TOML with the expected hyperdrive/service-binding entries.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn workers_topology_generates_worker_scaffold_and_gateway() {
     let (mock, config, tera, output_dir) = workers_scaffold_test_setup();
     let domain_types_tmp = tempfile::TempDir::new().unwrap();
@@ -169,8 +173,6 @@ async fn workers_topology_generates_worker_scaffold_and_gateway() {
         ifml_frameworks: vec![],
         template_pack_path: None,
         database_target: codegraph::generate::db::dialect::DatabaseTarget::Postgres,
-        has_atproto: false,
-        atproto_tenancy: "shared_pds".to_string(),
         has_fern: false,
         has_emdash: false,
         fern_sdk_languages: vec!["typescript".to_string()],
@@ -683,8 +685,6 @@ directions = ["push"]
         ifml_frameworks: vec![],
         template_pack_path: None,
         database_target: codegraph::generate::db::dialect::DatabaseTarget::Postgres,
-        has_atproto: false,
-        atproto_tenancy: "shared_pds".to_string(),
         has_fern: false,
         has_emdash: false,
         fern_sdk_languages: vec!["typescript".to_string()],
@@ -862,8 +862,6 @@ directions = ["push"]
         ifml_frameworks: vec![],
         template_pack_path: None,
         database_target: codegraph::generate::db::dialect::DatabaseTarget::Postgres,
-        has_atproto: false,
-        atproto_tenancy: "shared_pds".to_string(),
         has_fern: false,
         has_emdash: false,
         fern_sdk_languages: vec!["typescript".to_string()],
@@ -1051,8 +1049,6 @@ directions = ["push"]
         ifml_frameworks: vec![],
         template_pack_path: None,
         database_target: codegraph::generate::db::dialect::DatabaseTarget::Postgres,
-        has_atproto: false,
-        atproto_tenancy: "shared_pds".to_string(),
         has_fern: false,
         has_emdash: false,
         fern_sdk_languages: vec!["typescript".to_string()],
@@ -1333,8 +1329,6 @@ async fn workers_scaffold_without_extension_points(
         ifml_frameworks: vec![],
         template_pack_path: None,
         database_target: codegraph::generate::db::dialect::DatabaseTarget::Postgres,
-        has_atproto: false,
-        atproto_tenancy: "shared_pds".to_string(),
         has_fern: false,
         has_emdash: false,
         fern_sdk_languages: vec!["typescript".to_string()],
@@ -1665,8 +1659,6 @@ directions = ["push"]
         ifml_frameworks: vec![],
         template_pack_path: None,
         database_target: codegraph::generate::db::dialect::DatabaseTarget::Postgres,
-        has_atproto: false,
-        atproto_tenancy: "shared_pds".to_string(),
         has_fern: false,
         has_emdash: false,
         fern_sdk_languages: vec!["typescript".to_string()],

@@ -1,14 +1,13 @@
 use crate::error::GraphError;
 use crate::types::{
-    ActionNode, ActorPolicyModel, ApiOperationNode, ApiResourceNode, AtprotoNamespaceNode,
-    CaseModelGraph, ChartDefinitionNode, CodeList, CollectionNode, CompositeColumn, CompositeRange,
-    ConditionNode, DataBindingNode, DddModelGraph, DeployModelGraph, EdgeProperties, EdgeType,
-    EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, FunctionNode, HttpEndpointNode,
-    IfmlManifestNode, IngestStats, InteractionNode, LexiconNode, MembershipNode,
-    ModuleDefinitionNode, MoxDomainModel, NamespaceImport, NamespaceNode, ParameterDefinitionNode,
-    PermissionNode, PipelineNode, PropertyNode, RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode,
-    RegulatoryOwner, RelationshipNode, RepositoryNode, RuleNode, SchemaNode, SecurityIdentityNode,
-    TenantNode, ViewComponentNode, ViewContainerNode,
+    ActionNode, ActorPolicyModel, ApiOperationNode, ApiResourceNode, CaseModelGraph,
+    ChartDefinitionNode, CodeList, CompositeColumn, CompositeRange, ConditionNode, DataBindingNode,
+    DddModelGraph, DeployModelGraph, EdgeProperties, EdgeType, EnumValue, ErrorDefinitionNode,
+    EventNode, EvtModelGraph, FunctionNode, HttpEndpointNode, IfmlManifestNode, IngestStats,
+    InteractionNode, MembershipNode, ModuleDefinitionNode, MoxDomainModel, NamespaceImport,
+    NamespaceNode, ParameterDefinitionNode, PermissionNode, PipelineNode, PropertyNode,
+    RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode, RegulatoryOwner, RelationshipNode,
+    RuleNode, SchemaNode, SecurityIdentityNode, TenantNode, ViewComponentNode, ViewContainerNode,
 };
 use async_trait::async_trait;
 
@@ -86,14 +85,6 @@ pub trait GraphIngestor: Send + Sync {
         &self,
         node: &ChartDefinitionNode,
     ) -> Result<String, GraphError>;
-
-    async fn ingest_atproto_namespace(
-        &self,
-        node: &AtprotoNamespaceNode,
-    ) -> Result<String, GraphError>;
-    async fn ingest_lexicon(&self, node: &LexiconNode) -> Result<String, GraphError>;
-    async fn ingest_collection(&self, node: &CollectionNode) -> Result<String, GraphError>;
-    async fn ingest_repository(&self, node: &RepositoryNode) -> Result<String, GraphError>;
 
     // ── Namespace plane (issue #267) ─────────────────────────────────
 

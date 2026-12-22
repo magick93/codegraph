@@ -104,26 +104,6 @@ pub(super) mod keys {
         format!("namespace:{fqn}")
     }
 
-    /// `MATCH (a:AtprotoNamespace {authority: …})`.
-    pub(crate) fn atproto_namespace(authority: &str) -> String {
-        format!("atproto_ns:{authority}")
-    }
-
-    /// `MATCH (l:Lexicon {nsid: …})`.
-    pub(crate) fn lexicon(nsid: &str) -> String {
-        format!("lexicon:{nsid}")
-    }
-
-    /// `MATCH (c:Collection {nsid: …})`.
-    pub(crate) fn collection(nsid: &str) -> String {
-        format!("collection:{nsid}")
-    }
-
-    /// `MATCH (r:Repository {did: …})`.
-    pub(crate) fn repository(did: &str) -> String {
-        format!("repository:{did}")
-    }
-
     /// `MATCH (e:Event {name: …})`.
     pub(crate) fn event(name: &str) -> String {
         format!("event:{name}")

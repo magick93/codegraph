@@ -158,8 +158,6 @@ async fn scaffold_api_key_migration_grants_app_user_dml() {
         false,
         false,
         false,
-        false,
-        false,
         "sea-orm",
     );
     let files = generator

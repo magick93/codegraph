@@ -65,10 +65,10 @@ A wiped `target/` rebuilt through mbx restored in seconds in the trial
 `.mox` (pherolang) is the **primary text-based modeling language**; JSON
 Schema is the legacy/import surface. `codegraph run --mox-files model.mox
 --config domains.toml --output out/` works without `--schemas`. Pipeline
-order in `driver::run`: **Pass 1 mox** (bridges classes → Schema/Property/
+order in `driver::run`: **Pass mox** (bridges classes → Schema/Property/
 CodeList nodes; provenance `custom_annotations["source"]="mox"`; entity vs
 VO is author-declarative — a class targeted only by `contains` is a VO,
-`refers` wins) → **Pass 1a schemas** (skips mox-covered titles; mox wins
+`refers` wins) → **Pass schemas** (skips mox-covered titles; mox wins
 title conflicts by ordering) → IFML/api/openapi → auto-classify (bypasses
 mox schemas). `--schemas` alone emits a deprecation WARN pointing at
 `codegraph migrate` (which converts JSON Schema dirs to `.mox` packages,
@@ -663,7 +663,7 @@ retired).
   `label_field`, `value_fields`, `aggregate` (sum|avg|count|min|max).
   Metric: `value_field`, `aggregate`, `label`. Kind string sets are pinned
   equal to the core mirror (`codegraph_core::types::ChartKind`) by a KAT.
-- **Ingest** (driver **Pass 1f**, `ingest/chart_ingest.rs`, after the
+- **Ingest** (driver **Pass charts**, `ingest/chart_ingest.rs`, after the
   schema passes): resolves entity refs (exact → suffix → WARN + `None`)
   and field references against the graph (`ChartBindsEntity` /
   `ChartBindsProperty(role)` edges — misses WARN and drop). Unresolved
@@ -766,7 +766,7 @@ every emitted type resolves within the generated tree:
   The repo's `tests/fixtures` CandidateType carries the 7 formerly-bare
   class-typed fields.
 - **Doctor seam section**: `codegraph doctor --mox-files` prints every
-  body-less op via `bodyless_op_seams()` (pub, in `init/commands.rs`) as
+  body-less op via `bodyless_op_seams()` (pub, in `init/doctor/model_files.rs`) as
   `INFO mox — body-less op <pkg>::<Class>::<op>` — INFO only.
 - **Op parameters are in scope (issue #916)**: an `expr` body reads its
   parameters beside the class features (a parameter shadows a same-named
@@ -799,7 +799,7 @@ pherolang's Sculptor-style design layer: `.ddd` files compile — against their
 imported `.mox` domains (which may `import schema` JSON / `import sigil`
 rosetta) — into the versioned `phero_ir::ddd::DddModel` wire artifact
 (format v1). `codegraph run --mox-files model.mox --ddd-files design.ddd
---config domains.toml --output out/` ingests the design (driver **Pass 1c**,
+--config domains.toml --output out/` ingests the design (driver **Pass ddd**,
 after the IFML pass) and the DDD generators become model-driven. Normative
 docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
 
@@ -2951,7 +2951,7 @@ pherolang `.evt` event contracts compile — against their imported `.mox`
 domains — into the events plane: typed payload contracts, per-channel
 publishers, per-subscription consumers, and the transport bindings behind
 them. `codegraph run --mox-files model.mox --evt-files events.evt --config
-domains.toml --output out/` ingests the contracts (driver **Pass 1d**, after
+domains.toml --output out/` ingests the contracts (driver **Pass evt**, after
 the ddd pass, part of the graph-cache inputs group) and the events
 generators become model-driven; `--evt-files` also rides `codegraph doctor`
 (`check_evt_files`).
@@ -3727,7 +3727,7 @@ designs and `.ifml` flows — into the deployment plane: applications of
 components (kinded: api/worker/database/queue/objectStore/frontend) and
 `connects` edges, profiles (closed targets incl. `cloudflareWorkers` +
 defaults/policies/mappings), and deployments. `codegraph run
---deploy-files fleet.deploy ...` ingests them (driver **Pass 1e**, after
+--deploy-files fleet.deploy ...` ingests them (driver **Pass deploy**, after
 the evt pass, part of the graph-cache inputs group — a `.deploy` edit
 busts `.graph-cache/`); `--deploy-files` also rides `codegraph doctor`
 (`check_deploy_files`, plus two cross-checks: a `cloudflareWorkers`
@@ -3797,7 +3797,7 @@ A `.ddd` design application OWNS its `.cmmn` cases (pherolang CM1,
 ADR 0014: a `case "<path>";` module member), and the owned cases become a
 RUNNING runtime in the generated app: `codegraph run --mox-files model.mox
 --ddd-files design.ddd ...` — the cases ride the `.ddd` pass (driver
-**Pass 1c**, its stats line gains `, N cases` only when a design owns
+**Pass ddd**, its stats line gains `, N cases` only when a design owns
 some) and `codegraph doctor --ddd-files`. **There is no standalone
 `--cmmn-files` input** (removed in epic #872 batch B1 — under D1 the design
 artifact is the contract): a `.cmmn` file reaches codegraph only through
@@ -5580,15 +5580,10 @@ Namespace = where a type lives + what it can see (hierarchical, dotted,
 import-based); domain stays the bounded-context/deploy boundary. Core-only
 slice — producers (mox/rosetta/JSON-`$id`) connect in #268.
 
-- **Naming-collision resolution**: the AT-Protocol line previously owned
-  `NamespaceNode` with unrelated repo-namespace semantics. It is renamed
-  `AtprotoNamespaceNode` (`types/atproto.rs`), with trait methods
-  `ingest_atproto_namespace`/`get_atproto_namespaces` and grafeo label
-  `:AtprotoNamespace`. The graph-wide namespace concept owns the canonical
-  names: `NamespaceNode { fqn, parent, source }` (`types/namespace.rs`),
-  `:Namespace` label, `ingest_namespace`/`list_namespaces`.
-  `EdgeType::InNamespace` is SHARED by both families (grafeo match uses a
-  `WHERE a.nsid = … OR a.schema_id = …` form).
+- **Node + edge**: `NamespaceNode { fqn, parent, source }`
+  (`types/namespace.rs`), `:Namespace` label,
+  `ingest_namespace`/`list_namespaces`; `EdgeType::InNamespace` links a
+  Schema to its Namespace.
 - **Model**: `SchemaNode.namespace`/`SchemaClassificationData.namespace`
   (`#[serde(default)]`, read-compat with old payloads); schema_id contract =
   `<ns>::<Name>` when namespaced, legacy id verbatim otherwise
@@ -5946,7 +5941,7 @@ divergence-checked writer (`crates/codegraph/src/policy_sources.rs` →
 - **Sources.**
   - `--actor-files <x.actor|x.json>` (repeatable) on `run`, `ifml-generate`,
     `doctor`, `lsp` and the scaffolded wrapper (`RunArgs.actor_files`, driver
-    pass 1a′).
+    Pass actors).
   - Inline `actors { … }` blocks in a `.mox` model (upstream
     `phero_ir::Package::actors`; the mox stats line gains `, N actor blocks`).
   - The legacy `.ifml` `import "x.actor"`.
@@ -6647,7 +6642,7 @@ service, gate logs artifact on failure) — PR CI stays node-free.
 ### IFML doctor gate (issue #468 phase 1)
 
 `--ifml-files` rides `codegraph doctor` (`check_ifml_files` in
-`crates/codegraph/src/init/commands.rs`): each file goes through the
+`crates/codegraph/src/init/doctor/design_files.rs`): each file goes through the
 front door (`ifml_compile::compile_and_check_ifml` — issue #591), the
 SAME gather → compile → check path the ingest uses, so doctor and ingest
 cannot drift. Parse and compile errors are hard failures, and so is every
@@ -6689,9 +6684,9 @@ upstream, and codegraph now ENFORCES it:
   Gate: `cargo test -p codegraph --test ifml_expression_check_tests` (5:
   valid filter, unknown field names the token + an E010x code, broken
   union named, doctor + run-path parity).
-- **Run path** (driver Pass 1b): a compile or checker diagnostic is a
+- **Run path** (driver Pass ifml): a compile or checker diagnostic is a
   HARD error (`Error::IfmlModel` — the EvtModel precedent; a broken flow
-  never half-ingests). Pass 1b prints the manifest counts after the
+  never half-ingests). Pass ifml prints the manifest counts after the
   ingest stats. Crewbase-style models (invocations without declarations,
   `requires:` naming nothing) now fail with the exact token named — the
   fix, not a regression (codegraph#559).
@@ -6821,7 +6816,7 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
   `DELETE /api/{v}/api-keys/{id}` (`templates/api/auth_routes.tera`, merged
   into the authenticated `/api/{v}` stack).
   - **Flag.** `auth_api_routes` under `[features]`, default ON. It applies
-    to a Postgres monolith without atproto
+    to a Postgres monolith
     (`ProjectConfig::auth_api_routes_enabled`), and to the workers gateway
     (issue #1094, below).
   - **SQL.** `migrations/0011_api_keys_admin.sql`
@@ -6852,7 +6847,7 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
   to forward `/api/v1/auth/memberships` to a non-existent `AUTH` binding
   (404). The gateway now answers all five routes itself.
   - **Gate.** `ProjectConfig::workers_gateway_auth_routes_enabled` (the same
-    flag, workers + cornucopia, no atproto); `auth_api_routes_served` is
+    flag, workers + cornucopia); `auth_api_routes_served` is
     either topology (the hurl contract reads it).
     `gateway_hosts_platform` (catalog OR auth routes) gates the gateway's
     platform surface: `PLATFORM_DB`, the cornucopia client, the shared
@@ -7442,8 +7437,8 @@ loop in `cmd_doctor` over the shared function), so doctor and generation
 cannot drift. Consumers switched: `db/policy_rls.rs`,
 `db/public_operations_rls.rs`, `ddd/functions_sql.rs` + `ddd/functions.rs`
 (sql migration + `SqlFnImpls` call plane), `api/media.rs`, and — found by the
-grep sweep, same divergence class — `domain_model.rs` +
-`atproto/xrpc_gen.rs` (`{schema}_{table}` module prefix) and
+grep sweep, same divergence class — `domain_model.rs`
+(`{schema}_{table}` module prefix) and
 `ifml_scaffold.rs` (starter `.ifml` schema headers). All committed fixtures
 keep the two equal, so generated output is byte-identical (the ux/forms
 canaries and the `policy_rls` full-output baseline hold; the media doc pin in
@@ -8000,7 +7995,7 @@ intentionally unread binding `_x`. The rules that keep it true:
   (manifest lints included). A new Rust-emitting generator's compile pin
   should use the warning-free check.
 - **Recorded, not yet swept:** the cases-core (`cases/workflows/core/lib.tera`)
-  `executor` module allow, the atproto auth re-export allow, the standalone
+  `executor` module allow, the standalone
   `e2e/` Playwright crate's crate-level allow (#871 — the crate cannot build),
   and the remaining gates that still call the plain `check_generated_output`.
 
@@ -8963,8 +8958,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `38` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v38.md`.
+  `39` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v39.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8978,7 +8973,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 39` while the constant is 38), NOT derived from
+  (`formatVersion 40` while the constant is 39), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -9047,7 +9042,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   36→37 `DddServiceOperation.emitted_refs` (the emitted-event payload
   bindings a composite publishes from, issue #1104),
   37→38 IFML `BindsToEntity`/`BindsToProperty` edges linking to the resolved
-  schema title instead of an assumed `{Entity}Type` —
+  schema title instead of an assumed `{Entity}Type`,
+  38→39 the experimental AT Protocol plane is removed (four node and four
+  edge types) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -10330,7 +10327,7 @@ of truth for extracting entity structure + policies from the graph. Both
 | `crates/codegraph-generate/src/db/cornucopia_queries.rs` | `CornucopiaQueryGenerator` — annotated SQL file generation |
 | `crates/codegraph-generate/src/db/cornucopia_config.rs` | `CornucopiaConfigGenerator` — `cornucopia.toml` with type mappings |
 | `crates/codegraph-generate/src/ddd/cornucopia_repo.rs` | `CornucopiaRepoGenerator` — repository adapter wrapper |
-| `crates/codegraph-generate/src/project_config.rs` | `ProjectConfig` — Rust fields composed from `#[serde(flatten)]` sub-configs (`identity`/`paths`/`database`/`deployment`/`codegen`/`cargo`/`integration`/`atproto`/`ux`); the serialized Tera map stays flat + generator dispatch in `registry.rs` |
+| `crates/codegraph-generate/src/project_config.rs` | `ProjectConfig` — Rust fields composed from `#[serde(flatten)]` sub-configs (`identity`/`paths`/`database`/`deployment`/`codegen`/`cargo`/`integration`/`ux`); the serialized Tera map stays flat + generator dispatch in `registry.rs` |
 | `profiles.toml` | `persistence_provider` feature flag |
 
 ### Persistence lifecycle: one source (issue #786)
@@ -11343,9 +11340,6 @@ cargo test -p codegraph --test grafeo_e2e_tests -- grafeo_generated_code_compile
 - ActiveModel/SeaORM statement payloads cannot carry the context CTE, so
   the context bundle is 1 trip per operation rather than 0; zero-trip CTE
   bundling applies only if repos move off ActiveModel.
-- atproto builds keep the cosmos-extensions AuthorizationService; their
-  scope enforcement rides the same RLS policies. Deep atproto DB-authz
-  (DID-based grants as RLS) is deferred.
 - hr-specs' full e2e (~4,062 specs) is the external acceptance gate;
   403 semantics are preserved by design (custom P0403 errors), so specs
   should pass without updates.
@@ -11796,7 +11790,7 @@ proposed.
 - Pruning merged branches: `git branch --merged master | xargs -r git branch -d`
   locally; remote heads vanish automatically on merge. Stale/discontinued lines
   are tagged `archive/<name>` before deletion (see `archive/*` tags).
-- Worktrees in use: `~/git/codegraph-atproto` (atproto line), `~/git/codegraph-ifml`
+- Worktrees in use: `~/git/codegraph-ifml`
   (IFML line), `~/git/codegraph-samm` (SAMM spike).
 
 ## Code conventions
@@ -11849,8 +11843,13 @@ title plus `defaults.type_suffix`.
 
 ### Size budgets (issue #751)
 
-- **Files ≤ 2,000 lines.** Enforced by `crates/codegraph/tests/file_length_contract.rs` — a plain test in the CI `test` job (clippy has no file-length lint) walking `crates/*/src/**/*.rs`. Seven pre-existing over-limit files are allow-listed in that test as tracked follow-ups; a stale allow entry (its file now under the limit) FAILS the test, so the list can only shrink. Integration-test directories (`crates/*/tests/`) and nested fixture src trees (`crates/review/generated-candidate/**`, `crates/*/tests/fixtures/**`) are out of scope (generator output, not hand-maintained source). When a file outgrows the limit, split it into a directory module — `ddd/service_ops/` and `db/ddl/query/` are the reference shapes (mod.rs re-exports preserve every public path).
-- **Functions ≤ 400 lines.** `clippy::too_many_lines` is enforced via `-D clippy::too_many_lines` in the CI lint job, with `too-many-lines-threshold = 400` in the workspace `clippy.toml` (the default 100 flags ~500 functions here; 300 flags 17). All twelve pre-existing `#[allow(clippy::too_many_lines)] // TODO(#751)` markers were retired by PR #755 (wave 1) — zero allows remain under `crates/*/src`; a function outgrowing 400 lines must split, never re-allow. The build-script-generated `embedded_templates.rs` carries its allow at generation time (`crates/codegraph-generate/build.rs`).
+- **Files ≤ 2,000 lines.** Enforced by `crates/codegraph/tests/file_length_contract.rs` — a plain test in the CI `test` job (clippy has no file-length lint) walking `crates/*/src/**/*.rs`. The over-limit files are allow-listed in that test as tracked follow-ups; a stale allow entry (its file now under the limit) FAILS the test, so the list can only shrink. Integration-test directories (`crates/*/tests/`) and nested fixture src trees (`crates/review/generated-candidate/**`, `crates/*/tests/fixtures/**`) are out of scope (generator output, not hand-maintained source). When a file outgrows the limit, split it into a directory module — `ddd/service_ops/` and `db/ddl/query/` are the reference shapes (mod.rs re-exports preserve every public path).
+- **Functions ≤ 250 lines.** `clippy::too_many_lines` is denied in the CI lint job (`too-many-lines-threshold` in the workspace `clippy.toml`). Over the limit a function must either **split by phase** (read, decide, render) or **state why its length is harmless**.
+  - Why 250: above it about 4 in 10 functions are decision-heavy, where a missed case hides easily; below it about 1 in 7 are, and a lower limit would mostly force cosmetic splits of straight-line assembly.
+  - Exceptions use `#[expect(clippy::too_many_lines, reason = "…")]`, never `#[allow]`: an expectation that no longer applies fails the build, so the list only shrinks. Valid lasting reasons are straight-line assembly, data written out, and a linear test scenario. Decision-heavy functions say `split pending: #1121`.
+  - A long `async fn` also has a runtime cost: its poll frame has overflowed the 2 MiB test-thread stack (`driver/workflows/run.rs`, `service_ops/routes.rs`).
+  - `clippy::cognitive_complexity` is deliberately off (a nursery lint; clippy calls it unreliable).
+  - The build-script-generated `embedded_templates.rs` carries its own allow (`crates/codegraph-generate/build.rs`).
 
 ### Type registry lifecycle (issue #746)
 
@@ -12518,7 +12517,7 @@ The webhook plane is tenant-scoped and admin-gated in both topologies.
   create 201 with the secret → read without it → list → update → rotate
   (a new secret) → subscribe 201 → list subscriptions and deliveries →
   unknown delivery retry 404 → unknown endpoint 404 → another org's key 404
-  → a key without `platform.webhooks.*` 403 (skipped under atproto) →
+  → a key without `platform.webhooks.*` 403 →
   delete subscription 204 → delete endpoint 204 → 404. Live delivery,
   signature verification and backoff stay the consumer e2e's job.
 

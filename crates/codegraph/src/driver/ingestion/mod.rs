@@ -7,7 +7,7 @@
 //! 2. [`designs`] — IFML ([`ifml`]), `.ddd`, `.evt`, `.deploy`, the API
 //!    model, charts, OpenAPI.
 //! 3. [`classification`] — entity classification, then the dependency
-//!    faces (which must land AFTER classification), then AT Protocol.
+//!    faces (which must land AFTER classification).
 
 pub(super) mod classification;
 pub(super) mod designs;

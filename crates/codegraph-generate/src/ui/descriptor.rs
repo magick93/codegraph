@@ -138,6 +138,10 @@ impl EntityGenerator for UiDescriptorGenerator {
         EntityGeneratorKind::UiDescriptor
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "straight-line assembly of one render context"
+    )]
     async fn generate(
         &self,
         db: &dyn GraphQuerier,

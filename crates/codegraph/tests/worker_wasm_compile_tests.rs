@@ -2687,8 +2687,6 @@ fn worker_build_plan() -> BuildPlan {
         ifml_frameworks: vec![],
         template_pack_path: None,
         database_target: codegraph::generate::db::dialect::DatabaseTarget::Postgres,
-        has_atproto: false,
-        atproto_tenancy: "shared_pds".to_string(),
         has_fern: false,
         has_emdash: false,
         fern_sdk_languages: vec!["typescript".to_string()],
@@ -3911,6 +3909,10 @@ fn statement_fns_queries_rs(tables: &StubTables<'_>) -> String {
 
 #[tokio::test]
 #[ignore = "compiles a generated workers workspace for native + wasm32: downloads crates.io deps, ~3-6 min cold (needs the wasm32-unknown-unknown target)"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn generated_worker_with_statement_functions_checks() {
     let _tree = TREE_LOCK.lock().await;
     let mock = build_worker_fixture().await;

@@ -24,21 +24,14 @@ pub struct ScaffoldContext {
     pub type_contracts_path: String,
     pub domain_types_path: String,
     pub hooks_api_path: String,
-    pub extensions_path: String,
-    pub app_config_path: String,
-    pub decision_engine_path: String,
     pub has_webhooks: bool,
     pub has_reports: bool,
     pub has_grpc: bool,
-    pub has_atproto: bool,
     pub has_fern: bool,
     pub has_cli: bool,
     pub has_test_gen: bool,
     pub has_auth_rate_limit: bool,
     pub has_admin_cli: bool,
-    /// Whether the labels substrate (atproto.label table + SubscribeLabels
-    /// consumer + selfLabels bridge) is enabled (issue #33).
-    pub has_labels: bool,
     /// Whether the `seed_provision` capability is active — gates the
     /// `hr-seed` dependency and the `seed` `[[bin]]` entry in Cargo.toml
     /// plus `pub mod seed;` in lib.rs.
@@ -142,10 +135,6 @@ pub struct ScaffoldDomain {
     /// even though it has zero entities. The server template nests such
     /// domains at `/api/{version}/{name}` even with an empty entity list.
     pub has_custom_routes: bool,
-    /// The `community.os.*` (or authority-scoped) NSIDs of the domain's
-    /// portable-record entities, in generation order. Used by server.tera to
-    /// build Jetstream `?wantedCollections=` filters per domain consumer.
-    pub atproto_nsids: Vec<String>,
     /// True when the domain carries a hand-owned AND HTTP-exposed function
     /// (issues #450/#337): app_state.tera emits the
     /// `{domain}_manual_impls: Option<Arc<dyn ...::ManualImpls>>` slot and
@@ -168,13 +157,11 @@ pub struct ScaffoldGenerator {
     has_webhooks: bool,
     has_reports: bool,
     has_grpc: bool,
-    has_atproto: bool,
     has_fern: bool,
     has_cli: bool,
     has_test_gen: bool,
     has_auth_rate_limit: bool,
     has_admin_cli: bool,
-    has_labels: bool,
     has_seed: bool,
     migration_strategy: String,
 }
@@ -186,13 +173,11 @@ impl ScaffoldGenerator {
         has_webhooks: bool,
         has_reports: bool,
         has_grpc: bool,
-        has_atproto: bool,
         has_cli: bool,
         has_test_gen: bool,
         has_fern: bool,
         has_auth_rate_limit: bool,
         has_admin_cli: bool,
-        has_labels: bool,
         migration_strategy: &str,
     ) -> Self {
         Self {
@@ -200,13 +185,11 @@ impl ScaffoldGenerator {
             has_webhooks,
             has_reports,
             has_grpc,
-            has_atproto,
             has_fern,
             has_cli,
             has_test_gen,
             has_auth_rate_limit,
             has_admin_cli,
-            has_labels,
             has_seed: false,
             migration_strategy: migration_strategy.to_string(),
         }
@@ -297,8 +280,6 @@ pub async fn build_scaffold_domains(
     let media_plans = crate::media::build_media_plans(db, config).await?;
     let mut domain_entity_map: std::collections::HashMap<String, Vec<ScaffoldEntity>> =
         std::collections::HashMap::new();
-    let mut domain_nsids: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
     let mut seen_scaffold_entities = std::collections::HashSet::new();
     // The graph parent candidates the query generator resolves `parent_ref`
     // through (issue #869) — read once for the whole scaffold.
@@ -316,12 +297,6 @@ pub async fn build_scaffold_domains(
         // Dedup by (domain, module_name) to prevent cross-domain name collisions
         if !seen_scaffold_entities.insert((entry.domain.clone(), module_name.clone())) {
             continue;
-        }
-        if let Ok(Some(lexicon)) = db.get_lexicon_by_schema(&entry.schema_title).await {
-            domain_nsids
-                .entry(entry.domain.clone())
-                .or_default()
-                .push(lexicon.nsid.clone());
         }
         let has_create = entity.has("create");
         let has_read = entity.has("read");
@@ -412,7 +387,6 @@ pub async fn build_scaffold_domains(
                 postgres_schema: name.clone(),
                 entities,
                 has_custom_routes: entry.custom_routes,
-                atproto_nsids: domain_nsids.remove(name.as_str()).unwrap_or_default(),
                 has_manual_functions: manual_domains.contains(name.as_str()),
                 has_external_functions: external_domains.contains(name.as_str()),
                 media,
@@ -429,6 +403,10 @@ impl GlobalGenerator for ScaffoldGenerator {
         GlobalGeneratorKind::Scaffold
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one render per scaffold file, in order"
+    )]
     async fn generate(
         &self,
         db: &dyn GraphQuerier,
@@ -458,9 +436,6 @@ impl GlobalGenerator for ScaffoldGenerator {
         let type_contracts_path = resolve_path(&project.paths.type_contracts_base, &abs_output);
         let domain_types_path = resolve_path(&project.paths.domain_types_base, &abs_output);
         let hooks_api_path = resolve_path(&project.paths.hooks_api_base, &abs_output);
-        let extensions_path = resolve_path(&project.paths.extensions_base, &abs_output);
-        let app_config_path = resolve_path(&project.paths.app_config_base, &abs_output);
-        let decision_engine_path = resolve_path(&project.paths.decision_engine_base, &abs_output);
         let seed_crate_path = resolve_seed_crate_path(&abs_output);
 
         // Physical Postgres schemas that need app_user grants: every domain
@@ -500,24 +475,19 @@ impl GlobalGenerator for ScaffoldGenerator {
             type_contracts_path,
             domain_types_path,
             hooks_api_path,
-            extensions_path,
-            app_config_path,
-            decision_engine_path,
             has_webhooks: self.has_webhooks,
             has_reports: self.has_reports,
             has_grpc: self.has_grpc,
-            has_atproto: self.has_atproto,
             has_fern: self.has_fern,
             has_cli: self.has_cli,
             has_test_gen: self.has_test_gen,
             has_auth_rate_limit: self.has_auth_rate_limit,
             has_admin_cli: self.has_admin_cli,
-            has_labels: self.has_labels,
             has_seed: self.has_seed,
             has_events,
             has_cases,
             has_operation_jobs: !operation_jobs.is_empty(),
-            has_auth_routes: project.auth_api_routes_enabled() && !self.has_atproto,
+            has_auth_routes: project.auth_api_routes_enabled(),
             has_case_decisions,
             has_ddd_decisions,
             has_function_events,
@@ -1000,7 +970,6 @@ mod tests {
                     has_query_hooks: true,
                 }],
                 has_custom_routes: false,
-                atproto_nsids: vec![],
                 has_manual_functions: false,
                 has_external_functions: false,
                 media: None,
@@ -1009,19 +978,14 @@ mod tests {
             type_contracts_path: String::new(),
             domain_types_path: String::new(),
             hooks_api_path: String::new(),
-            extensions_path: String::new(),
-            app_config_path: String::new(),
-            decision_engine_path: String::new(),
             has_webhooks: false,
             has_reports: false,
             has_grpc: false,
-            has_atproto: false,
             has_fern: false,
             has_cli: false,
             has_test_gen: false,
             has_auth_rate_limit: false,
             has_admin_cli: false,
-            has_labels: false,
             has_seed: false,
             has_events: false,
             has_cases: false,

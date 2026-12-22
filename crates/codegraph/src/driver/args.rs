@@ -134,7 +134,7 @@ run_args! {
             pub deploy_files: &'a [PathBuf],
             /// pherolang `.actor` / `.json` actor-policy files (issue #236),
             /// ingested as the authorization plane with no `.ifml` involved
-            /// (driver pass 1a′). An explicit file that is missing or fails to
+            /// (Pass actors). An explicit file that is missing or fails to
             /// compile is a hard error. Absent/empty = no standalone policy.
             pub actor_files: &'a [PathBuf],
             /// IFML flow files.
@@ -198,6 +198,19 @@ run_args! {
             /// when it fails. Defaults to false — no cargo invocation.
             pub check: bool,
         }
+    }
+}
+
+impl SourceArgs<'_> {
+    /// At least one model source is required (mox-first, issue #231).
+    pub(super) fn require_model_source(&self) -> crate::error::Result<()> {
+        if self.schemas.is_none() && self.mox_files.is_empty() && self.rosetta_files.is_empty() {
+            return Err(crate::error::Error::Config(
+                "no model source: provide --mox-files or --rosetta-files (primary) or --schemas"
+                    .to_string(),
+            ));
+        }
+        Ok(())
     }
 }
 

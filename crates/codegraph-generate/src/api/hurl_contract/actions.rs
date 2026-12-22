@@ -182,6 +182,7 @@ pub(super) fn op_body_json(route: &crate::ddd::service_ops::ServiceOpRoute) -> S
 /// aggregate child `add` posts the create body and a child `save` posts the
 /// update body (issue #661) — the same wire shapes the entity contract
 /// exercises, so a DTO change cannot desync the action contract.
+#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(super) fn state_aware_legs(
     ops: &[crate::ddd::service_ops::ServiceOpRoute],
     child_bodies: (&str, &str),

@@ -37,6 +37,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use codegraph_config::DomainConfig;
 use codegraph_core::traits::GraphQuerier;
+use codegraph_core::types::SchemaNode;
 
 use crate::error::{Error, Result};
 use crate::project_config::GenerationEntry;
@@ -157,42 +158,8 @@ pub async fn compute_generation_order(
         .map(|s| (s.title.as_str(), s.namespace.as_deref()))
         .collect();
 
-    // Build a set of entity titles present in each domain's graph data.
-    // We include all schemas that have a pg_table_name (meaning they produce
-    // entity .rs files), not just is_entity=true schemas. This ensures that
-    // ValueObject, CompositeWrapper, and other non-root types referenced by
-    // DTO/repository code as crate::entity::<module>:: actually have files.
-    // Inline/local definitions (parent_schema.is_some()) are excluded since
-    // they are generated recursively as child entities from their parent.
-    let mut graph_entities_by_domain: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut all_entity_titles: HashSet<String> = HashSet::new();
-    for schema in &all_schemas {
-        if schema.pg_table_name().is_empty() {
-            continue;
-        }
-        if schema.parent_schema.is_some() {
-            continue;
-        }
-        // Register classes (issue #668) belong to the reference-data
-        // (codelist/seed-table) plane: their table is the `common.{table}`
-        // seed migration the codelist generators own, and the codelist Rust
-        // enum. They are NOT entities, so skipping them here is what keeps
-        // them out of the entity generator phase (no entity module, no
-        // repository, no handlers, no UI pages) — "no silent entity
-        // generation" made structural.
-        if schema.is_register_class() {
-            continue;
-        }
-        all_entity_titles.insert(schema.title.clone());
-        let domain = schema.domain.as_deref().unwrap_or("");
-        if domain.is_empty() || !domain_rank.contains_key(domain) {
-            continue;
-        }
-        graph_entities_by_domain
-            .entry(domain.to_string())
-            .or_default()
-            .insert(schema.title.clone());
-    }
+    let (graph_entities_by_domain, all_entity_titles) =
+        entity_titles_by_domain(&all_schemas, &domain_rank);
 
     let mut entries = Vec::new();
     let mut seen_entries = HashSet::new();
@@ -371,13 +338,81 @@ pub async fn compute_generation_order(
         .map(|s| s.title.clone())
         .collect();
 
-    // Compute transitive entity dependencies through value-object schemas.
-    // When entity A references VO V, and V references entity B, the DDL
-    // generator emits a FK column on A's child table pointing to B. This
-    // means B's migration must precede A's. Discover these transitive deps
-    // by following reference chains through non-entity (VO) schemas.
+    add_transitive_entity_deps(&mut all_refs_map, &entity_titles);
+
+    // For each domain, build an entity-level dependency graph and sort topologically.
+    // This ensures that FK-target entities appear before entities that reference them.
+    let mut sorted_entries = Vec::new();
+    for domain_name in &domain_order {
+        let group = match domain_groups.remove(domain_name) {
+            Some(g) => g,
+            None => continue,
+        };
+
+        sorted_entries.extend(sort_by_references(&group, &all_refs_map));
+    }
+
+    warn_module_collisions(&sorted_entries, &all_schemas, config);
+
+    Ok(sorted_entries)
+}
+
+/// Build a set of entity titles present in each domain's graph data.
+/// We include all schemas that have a pg_table_name (meaning they produce
+/// entity .rs files), not just is_entity=true schemas. This ensures that
+/// ValueObject, CompositeWrapper, and other non-root types referenced by
+/// DTO/repository code as crate::entity::<module>:: actually have files.
+/// Inline/local definitions (parent_schema.is_some()) are excluded since
+/// they are generated recursively as child entities from their parent.
+///
+/// Returns the titles per domain and the set of all of them.
+fn entity_titles_by_domain(
+    all_schemas: &[SchemaNode],
+    domain_rank: &HashMap<String, usize>,
+) -> (HashMap<String, HashSet<String>>, HashSet<String>) {
+    let mut graph_entities_by_domain: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut all_entity_titles: HashSet<String> = HashSet::new();
+    for schema in all_schemas {
+        if schema.pg_table_name().is_empty() {
+            continue;
+        }
+        if schema.parent_schema.is_some() {
+            continue;
+        }
+        // Register classes (issue #668) belong to the reference-data
+        // (codelist/seed-table) plane: their table is the `common.{table}`
+        // seed migration the codelist generators own, and the codelist Rust
+        // enum. They are NOT entities, so skipping them here is what keeps
+        // them out of the entity generator phase (no entity module, no
+        // repository, no handlers, no UI pages) — "no silent entity
+        // generation" made structural.
+        if schema.is_register_class() {
+            continue;
+        }
+        all_entity_titles.insert(schema.title.clone());
+        let domain = schema.domain.as_deref().unwrap_or("");
+        if domain.is_empty() || !domain_rank.contains_key(domain) {
+            continue;
+        }
+        graph_entities_by_domain
+            .entry(domain.to_string())
+            .or_default()
+            .insert(schema.title.clone());
+    }
+    (graph_entities_by_domain, all_entity_titles)
+}
+
+/// Compute transitive entity dependencies through value-object schemas.
+/// When entity A references VO V, and V references entity B, the DDL
+/// generator emits a FK column on A's child table pointing to B. This
+/// means B's migration must precede A's. Discover these transitive deps
+/// by following reference chains through non-entity (VO) schemas.
+fn add_transitive_entity_deps(
+    all_refs_map: &mut HashMap<String, Vec<String>>,
+    entity_titles: &HashSet<String>,
+) {
     let mut transitive_entity_deps: HashMap<String, HashSet<String>> = HashMap::new();
-    for entity_title in &entity_titles {
+    for entity_title in entity_titles {
         let mut visited: HashSet<String> = HashSet::new();
         let mut stack: Vec<String> = Vec::new();
         // Seed with the entity's direct references
@@ -418,130 +453,127 @@ pub async fn compute_generation_order(
             }
         }
     }
+}
 
-    // For each domain, build an entity-level dependency graph and sort topologically.
-    // This ensures that FK-target entities appear before entities that reference them.
-    let mut sorted_entries = Vec::new();
-    for domain_name in &domain_order {
-        let group = match domain_groups.remove(domain_name) {
-            Some(g) => g,
-            None => continue,
-        };
+/// One domain's entries with every FK target before the entities that
+/// reference it (Kahn's algorithm). Ties and cycles fall back to title order,
+/// so the output is deterministic.
+fn sort_by_references(
+    group: &[GenerationEntry],
+    all_refs_map: &HashMap<String, Vec<String>>,
+) -> Vec<GenerationEntry> {
+    // Build a title→index map for entities in this domain
+    let title_to_idx: HashMap<String, usize> = group
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.schema_title.clone(), i))
+        .collect();
 
-        // Build a title→index map for entities in this domain
-        let title_to_idx: HashMap<String, usize> = group
+    // Build adjacency (dependency edges) using pre-fetched reference map
+    let mut in_degree = vec![0usize; group.len()];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); group.len()];
+
+    for (idx, entry) in group.iter().enumerate() {
+        let empty = Vec::new();
+        let refs = all_refs_map.get(&entry.schema_title).unwrap_or(&empty);
+        for ref_title in refs {
+            // Only consider intra-domain dependencies; cross-domain deps
+            // are already handled by domain-level topological ordering.
+            if let Some(&dep_idx) = title_to_idx.get(ref_title)
+                && dep_idx != idx
+            {
+                dependents[dep_idx].push(idx);
+                in_degree[idx] += 1;
+            }
+        }
+    }
+
+    // Kahn's algorithm — seed queue with zero-in-degree entities, sorted
+    // alphabetically for deterministic output.
+    let mut queue: VecDeque<usize> = {
+        let mut zeros: Vec<usize> = in_degree
             .iter()
             .enumerate()
-            .map(|(i, e)| (e.schema_title.clone(), i))
+            .filter(|(_, deg)| **deg == 0)
+            .map(|(i, _)| i)
             .collect();
+        zeros.sort_by(|a, b| group[*a].schema_title.cmp(&group[*b].schema_title));
+        zeros.into_iter().collect()
+    };
 
-        // Build adjacency (dependency edges) using pre-fetched reference map
-        let mut in_degree = vec![0usize; group.len()];
-        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); group.len()];
-
-        for (idx, entry) in group.iter().enumerate() {
-            let empty = Vec::new();
-            let refs = all_refs_map.get(&entry.schema_title).unwrap_or(&empty);
-            for ref_title in refs {
-                // Only consider intra-domain dependencies; cross-domain deps
-                // are already handled by domain-level topological ordering.
-                if let Some(&dep_idx) = title_to_idx.get(ref_title)
-                    && dep_idx != idx
-                {
-                    dependents[dep_idx].push(idx);
-                    in_degree[idx] += 1;
-                }
+    let mut topo_order: Vec<usize> = Vec::with_capacity(group.len());
+    while let Some(current) = queue.pop_front() {
+        topo_order.push(current);
+        // Sort dependents alphabetically before enqueuing for determinism
+        let mut next: Vec<usize> = Vec::new();
+        for &dep in &dependents[current] {
+            in_degree[dep] -= 1;
+            if in_degree[dep] == 0 {
+                next.push(dep);
             }
         }
+        next.sort_by(|a, b| group[*a].schema_title.cmp(&group[*b].schema_title));
+        queue.extend(next);
+    }
 
-        // Kahn's algorithm — seed queue with zero-in-degree entities, sorted
-        // alphabetically for deterministic output.
-        let mut queue: VecDeque<usize> = {
-            let mut zeros: Vec<usize> = in_degree
-                .iter()
-                .enumerate()
-                .filter(|(_, deg)| **deg == 0)
-                .map(|(i, _)| i)
-                .collect();
-            zeros.sort_by(|a, b| group[*a].schema_title.cmp(&group[*b].schema_title));
-            zeros.into_iter().collect()
+    // Append any remaining entities involved in cycles (alphabetical fallback)
+    if topo_order.len() < group.len() {
+        let in_topo: HashSet<usize> = topo_order.iter().copied().collect();
+        let mut remaining: Vec<usize> = (0..group.len()).filter(|i| !in_topo.contains(i)).collect();
+        remaining.sort_by(|a, b| group[*a].schema_title.cmp(&group[*b].schema_title));
+        topo_order.extend(remaining);
+    }
+
+    topo_order
+        .into_iter()
+        .map(|idx| group[idx].clone())
+        .collect()
+}
+
+/// Module-collision diagnostics: two titles in one domain whose stripped
+/// names land on the same module (e.g. HR Open "Type"-suffix stripping
+/// turning a `LifeEventType` enum and a `LifeEvent` class both into
+/// `life_event`) generate duplicate handlers/openapi configs under one
+/// module — a broken generated app with no hint as to why. This is only
+/// fatal when both titles produce entities, which ordering cannot see
+/// (generator selection lives in the profile), so warn loudly instead of
+/// erroring: fixtures legitimately carry such pairs with no generators
+/// enabled.
+fn warn_module_collisions(
+    sorted_entries: &[GenerationEntry],
+    all_schemas: &[SchemaNode],
+    config: &DomainConfig,
+) {
+    let mut by_domain_module: HashMap<(String, String), Vec<&str>> = HashMap::new();
+    // The real module is `pg_table_name` (issue #668), so a declared
+    // `table "…"` is honored here too; a title with no graph schema keeps
+    // the derived name.
+    let table_by_title: HashMap<&str, String> = all_schemas
+        .iter()
+        .filter(|s| !s.pg_table_name().is_empty())
+        .map(|s| (s.title.as_str(), s.pg_table_name()))
+        .collect();
+    for e in sorted_entries {
+        let module = match table_by_title.get(e.schema_title.as_str()) {
+            Some(table) => (*table).to_string(),
+            None => codegraph_naming::to_snake_case(&config.defaults.strip_suffix(&e.schema_title)),
         };
-
-        let mut topo_order: Vec<usize> = Vec::with_capacity(group.len());
-        while let Some(current) = queue.pop_front() {
-            topo_order.push(current);
-            // Sort dependents alphabetically before enqueuing for determinism
-            let mut next: Vec<usize> = Vec::new();
-            for &dep in &dependents[current] {
-                in_degree[dep] -= 1;
-                if in_degree[dep] == 0 {
-                    next.push(dep);
-                }
-            }
-            next.sort_by(|a, b| group[*a].schema_title.cmp(&group[*b].schema_title));
-            queue.extend(next);
-        }
-
-        // Append any remaining entities involved in cycles (alphabetical fallback)
-        if topo_order.len() < group.len() {
-            let in_topo: HashSet<usize> = topo_order.iter().copied().collect();
-            let mut remaining: Vec<usize> =
-                (0..group.len()).filter(|i| !in_topo.contains(i)).collect();
-            remaining.sort_by(|a, b| group[*a].schema_title.cmp(&group[*b].schema_title));
-            topo_order.extend(remaining);
-        }
-
-        // Emit entries in topological order
-        for idx in topo_order {
-            sorted_entries.push(group[idx].clone());
-        }
+        by_domain_module
+            .entry((e.domain.clone(), module))
+            .or_default()
+            .push(e.schema_title.as_str());
     }
-
-    // Module-collision diagnostics: two titles in one domain whose stripped
-    // names land on the same module (e.g. HR Open "Type"-suffix stripping
-    // turning a `LifeEventType` enum and a `LifeEvent` class both into
-    // `life_event`) generate duplicate handlers/openapi configs under one
-    // module — a broken generated app with no hint as to why. This is only
-    // fatal when both titles produce entities, which ordering cannot see
-    // (generator selection lives in the profile), so warn loudly instead of
-    // erroring: fixtures legitimately carry such pairs with no generators
-    // enabled.
-    {
-        let mut by_domain_module: HashMap<(String, String), Vec<&str>> = HashMap::new();
-        // The real module is `pg_table_name` (issue #668), so a declared
-        // `table "…"` is honored here too; a title with no graph schema keeps
-        // the derived name.
-        let table_by_title: HashMap<&str, String> = all_schemas
-            .iter()
-            .filter(|s| !s.pg_table_name().is_empty())
-            .map(|s| (s.title.as_str(), s.pg_table_name()))
-            .collect();
-        for e in &sorted_entries {
-            let module = match table_by_title.get(e.schema_title.as_str()) {
-                Some(table) => (*table).to_string(),
-                None => {
-                    codegraph_naming::to_snake_case(&config.defaults.strip_suffix(&e.schema_title))
-                }
-            };
-            by_domain_module
-                .entry((e.domain.clone(), module))
-                .or_default()
-                .push(e.schema_title.as_str());
-        }
-        let mut collisions: Vec<String> = by_domain_module
-            .iter()
-            .filter(|(_, titles)| titles.len() > 1)
-            .map(|((domain, module), titles)| {
-                format!(
-                    "domain `{domain}`: titles {titles:?} all map to module `{module}` (rename all but one so their stripped names differ)"
-                )
-            })
-            .collect();
-        collisions.sort();
-        for collision in &collisions {
-            tracing::warn!("module name collision in generation order: {collision}");
-        }
+    let mut collisions: Vec<String> = by_domain_module
+        .iter()
+        .filter(|(_, titles)| titles.len() > 1)
+        .map(|((domain, module), titles)| {
+            format!(
+                "domain `{domain}`: titles {titles:?} all map to module `{module}` (rename all but one so their stripped names differ)"
+            )
+        })
+        .collect();
+    collisions.sort();
+    for collision in &collisions {
+        tracing::warn!("module name collision in generation order: {collision}");
     }
-
-    Ok(sorted_entries)
 }

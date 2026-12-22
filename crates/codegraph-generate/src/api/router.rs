@@ -162,10 +162,6 @@ pub struct RouterGenerator {
     output_dir: PathBuf,
     parent_candidates: Vec<ParentCandidate>,
     boundaries: crate::ddd::dto_boundaries::BoundaryIndexCache,
-    /// The atproto capability is on: an entity-less `custom_routes` domain
-    /// is then served by the hand-written `cosmos_extensions` crate the
-    /// monolith server nests directly (see `generate`).
-    has_atproto: bool,
 }
 
 /// Derive a named path parameter from a URL path segment.
@@ -234,15 +230,7 @@ impl RouterGenerator {
             boundaries: crate::ddd::dto_boundaries::BoundaryIndexCache::new(),
             output_dir: output_dir.to_path_buf(),
             parent_candidates: Vec::new(),
-            has_atproto: false,
         }
-    }
-
-    /// Mark the atproto capability (issue #1030: narrows the monolith
-    /// `custom_routes` early return to the cosmos-extensions case).
-    pub fn with_atproto(mut self, has_atproto: bool) -> Self {
-        self.has_atproto = has_atproto;
-        self
     }
 
     pub fn with_parent_candidates(mut self, candidates: Vec<ParentCandidate>) -> Self {
@@ -266,24 +254,9 @@ impl DomainGenerator for RouterGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        // Entity-less `custom_routes` domains of an atproto app (e.g.
-        // `platform`) are served by the hand-written extension crate
-        // (`cosmos_extensions::http::platform`) in the monolith topology —
-        // the server nests `platform_routes` from `scaffold/server.tera`
-        // instead of a generated `api/{domain}/router.rs`. Emit no router
-        // file so `api/{domain}/` disappears from the tree. Every other
-        // `custom_routes` domain — with or without entities, either topology
+        // A `custom_routes` domain — with or without entities, either topology
         // — gets a router whose base is the hand-owned, write-once
         // `handwritten_routes.rs` (issue #1030).
-        let is_custom_routes_domain = config.domains.get(domain).is_some_and(|d| d.custom_routes);
-        if is_custom_routes_domain
-            && self.has_atproto
-            && entity_titles.is_empty()
-            && project.deployment.deployment_topology
-                == crate::profile::DeploymentTopology::Monolith
-        {
-            return Ok(Vec::new());
-        }
         let ctx = router_context(
             db,
             domain,
@@ -373,6 +346,7 @@ pub async fn build_router_context(
 
 /// [`build_router_context`] with the caller's service-op render context, so
 /// the router generator can share its boundary cache across domains.
+#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 async fn router_context(
     db: &dyn GraphQuerier,
     domain: &str,

@@ -648,13 +648,7 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
                 ])
         )
 
-        // ── Hand-written extension routes (cosmos-extensions) ──
-        // The auth / oauth / identity / migration / oauth-admin / platform /
-        // well-known / XRPC-identity routers are hand-written extension code
-        // (cosmos_extensions::http::*) built against a single `Arc<AppContext>`
-        // and closed to `Router<()>` inside the crate.
-
-         ;
+        ;
 
     // --- END GENERATED ---
 

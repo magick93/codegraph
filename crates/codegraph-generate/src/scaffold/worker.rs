@@ -853,6 +853,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         GlobalGeneratorKind::WorkerScaffold
     }
 
+    #[expect(clippy::too_many_lines, reason = "split pending: #1121")]
     async fn generate(
         &self,
         db: &dyn GraphQuerier,
@@ -1409,7 +1410,6 @@ service_bindings = ["timecard"]
                 has_query_hooks: true,
             }],
             has_custom_routes: false,
-            atproto_nsids: vec![],
             has_manual_functions: false,
             has_external_functions: false,
             media: None,
@@ -2620,7 +2620,6 @@ webhooks = true
                 has_query_hooks: false,
             }],
             has_custom_routes: false,
-            atproto_nsids: vec![],
             has_manual_functions: false,
             has_external_functions: false,
             media: None,

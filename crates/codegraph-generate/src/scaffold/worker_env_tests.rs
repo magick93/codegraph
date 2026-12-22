@@ -82,7 +82,6 @@ fn scaffold_domain(name: &str) -> ScaffoldDomain {
             has_query_hooks: true,
         }],
         has_custom_routes: false,
-        atproto_nsids: vec![],
         has_manual_functions: false,
         has_external_functions: false,
         media: None,

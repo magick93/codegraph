@@ -49,6 +49,28 @@ pub struct ValidationOptions {
     pub rules_plane_missing: bool,
 }
 
+impl ValidationOptions {
+    /// The options a run validates with: everything the resolved plan
+    /// decides, or the defaults of a plan-less run.
+    pub fn from_plan(build_plan: Option<&crate::profile::BuildPlan>) -> Self {
+        let Some(plan) = build_plan else {
+            return Self::default();
+        };
+        Self {
+            workers_topology: plan.deployment_topology
+                == codegraph_generate::profile::DeploymentTopology::Workers,
+            database_target: plan.database_target(),
+            events_producer: plan.events_producer,
+            api_key_authz: plan.api_key_authz,
+            events_transport: plan.events_transport,
+            case_workflows_preview: plan.case_workflows_preview,
+            case_workflows_runtime: plan.case_workflows_runtime,
+            persistence_provider: plan.persistence_provider,
+            rules_plane_missing: !plan.has_domain_gen("rules"),
+        }
+    }
+}
+
 pub struct ValidationPass;
 
 impl ValidationPass {
@@ -91,122 +113,83 @@ impl ValidationPass {
         config: &DomainConfig,
         options: ValidationOptions,
     ) -> Vec<ValidationIssue> {
+        type Check<'a> = std::pin::Pin<Box<dyn Future<Output = Vec<ValidationIssue>> + Send + 'a>>;
         let workers_topology = options.workers_topology;
-        // Run all independent validation checks concurrently.
-        let (
-            r1,
-            r2,
-            r3,
-            r4,
-            r5,
-            r6,
-            r7,
-            r8,
-            r9,
-            r10,
-            r11,
-            r12,
-            r13,
-            r14,
-            r15,
-            r16,
-            r17,
-            r18,
-            r19,
-            r20,
-            r21,
-            r22,
-            r23,
-            r24,
-            r25,
-            r26,
-            r27,
-            r28,
-        ) = tokio::join!(
-            Self::check_codelists(db),
-            Self::check_ref_targets(db, config),
-            Self::check_fk_targets(db, config),
-            Self::check_composition_depth(db, config),
-            Self::check_circular_entity_refs(db, config),
-            Self::check_phantom_fk_columns(db, config),
-            Self::check_namespace_imports_declared(db, config),
-            Self::check_namespace_import_dependencies(db, config),
-            Self::check_namespace_domain_conflicts(db, config),
-            Self::check_service_op_surface(db, config),
-            Self::check_status_bypass(db, config),
-            Self::check_repository_queries(db),
-            Self::check_repository_sql(db, config, options.persistence_provider),
-            Self::check_service_op_bodies(db, config),
-            Self::check_transition_bindings(db, config),
-            Self::check_service_op_guards(
+        // Every check is independent; the issues are reported in list order.
+        // Each future is boxed as it is built, so the list keeps this
+        // function's poll frame small however many checks it holds.
+        let checks: Vec<Check<'_>> = vec![
+            Box::pin(Self::check_codelists(db)),
+            Box::pin(Self::check_ref_targets(db, config)),
+            Box::pin(Self::check_fk_targets(db, config)),
+            Box::pin(Self::check_composition_depth(db, config)),
+            Box::pin(Self::check_circular_entity_refs(db, config)),
+            Box::pin(Self::check_phantom_fk_columns(db, config)),
+            Box::pin(Self::check_namespace_imports_declared(db, config)),
+            Box::pin(Self::check_namespace_import_dependencies(db, config)),
+            Box::pin(Self::check_namespace_domain_conflicts(db, config)),
+            Box::pin(Self::check_service_op_surface(db, config)),
+            Box::pin(Self::check_status_bypass(db, config)),
+            Box::pin(Self::check_repository_queries(db)),
+            Box::pin(Self::check_repository_sql(
+                db,
+                config,
+                options.persistence_provider,
+            )),
+            Box::pin(Self::check_service_op_bodies(db, config)),
+            Box::pin(Self::check_transition_bindings(db, config)),
+            Box::pin(Self::check_service_op_guards(
                 db,
                 config,
                 workers_topology,
                 options.database_target
                     == codegraph_generate::db::dialect::DatabaseTarget::Postgres,
-            ),
-            Self::check_invariants(db, config, options.rules_plane_missing),
-            Self::check_child_add_parent_load(db, config),
-            Self::check_aggregate_boundaries(db, config),
-            Self::check_service_op_throws(db, config),
-            Self::check_projection_boundaries(db, config),
-            Self::check_machine_kernel(db, config),
-            Self::check_machine_read_model(db, config),
-            Self::check_event_producers(
+            )),
+            Box::pin(Self::check_invariants(
+                db,
+                config,
+                options.rules_plane_missing,
+            )),
+            Box::pin(Self::check_child_add_parent_load(db, config)),
+            Box::pin(Self::check_aggregate_boundaries(db, config)),
+            Box::pin(Self::check_service_op_throws(db, config)),
+            Box::pin(Self::check_projection_boundaries(db, config)),
+            Box::pin(Self::check_machine_kernel(db, config)),
+            Box::pin(Self::check_machine_read_model(db, config)),
+            Box::pin(Self::check_event_producers(
                 db,
                 config,
                 options.events_producer,
                 workers_topology,
                 options.database_target,
                 options.events_transport,
-            ),
-            Self::check_sole_identity_fk_collisions(db),
-            Self::check_api_key_authz(db, config, options.api_key_authz),
-            Self::check_optimistic_lock(db, config),
-            Self::check_separation_of_duties(db, config, workers_topology),
-        );
-        let mut issues = Vec::new();
-        issues.extend(r1);
-        issues.extend(r2);
-        issues.extend(r3);
-        issues.extend(r4);
-        issues.extend(r5);
-        issues.extend(r6);
-        issues.extend(r7);
-        issues.extend(r8);
-        issues.extend(r9);
-        issues.extend(r10);
-        issues.extend(r11);
-        issues.extend(r12);
-        issues.extend(r13);
-        issues.extend(r14);
-        issues.extend(r15);
-        issues.extend(r16);
-        issues.extend(r17);
-        issues.extend(r18);
-        issues.extend(r19);
-        issues.extend(r20);
-        issues.extend(r21);
-        issues.extend(r22);
-        issues.extend(r23);
-        issues.extend(r24);
-        issues.extend(r25);
-        issues.extend(r26);
-        issues.extend(r27);
-        issues.extend(r28);
-        issues.extend(Self::check_search_filters(db).await);
-        issues.extend(Self::check_mox_ops(db, config).await);
-        issues.extend(Self::check_case_executors(db, config, &options).await);
-        issues.extend(Self::check_case_events(db, config, &options).await);
-        issues.extend(Self::check_case_authorization(db, &options).await);
-        issues.extend(Self::check_rbac_role_actors(db, config).await);
-        issues.extend(Self::check_rbac_unreachable_actors(db, config).await);
-        issues.extend(Self::check_case_deployment(db, &options).await);
-        issues.extend(Self::check_event_transports(db, &options).await);
-        issues.extend(Self::check_entity_lifecycle(db, config).await);
-        issues.extend(Self::check_service_op_composites(db, config, &options).await);
-        issues.extend(Self::check_child_op_routes(db, config).await);
-        issues
+            )),
+            Box::pin(Self::check_sole_identity_fk_collisions(db)),
+            Box::pin(Self::check_api_key_authz(db, config, options.api_key_authz)),
+            Box::pin(Self::check_optimistic_lock(db, config)),
+            Box::pin(Self::check_separation_of_duties(
+                db,
+                config,
+                workers_topology,
+            )),
+            Box::pin(Self::check_search_filters(db)),
+            Box::pin(Self::check_mox_ops(db, config)),
+            Box::pin(Self::check_case_executors(db, config, &options)),
+            Box::pin(Self::check_case_events(db, config, &options)),
+            Box::pin(Self::check_case_authorization(db, &options)),
+            Box::pin(Self::check_rbac_role_actors(db, config)),
+            Box::pin(Self::check_rbac_unreachable_actors(db, config)),
+            Box::pin(Self::check_case_deployment(db, &options)),
+            Box::pin(Self::check_event_transports(db, &options)),
+            Box::pin(Self::check_entity_lifecycle(db, config)),
+            Box::pin(Self::check_service_op_composites(db, config, &options)),
+            Box::pin(Self::check_child_op_routes(db, config)),
+        ];
+        futures::future::join_all(checks)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// Composite service operations (issue #1104, pherolang#525): every

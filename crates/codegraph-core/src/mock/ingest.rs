@@ -199,9 +199,7 @@ impl GraphIngestor for MockEngine {
             // Namespace plane (issue #267): InNamespace links a Schema (by
             // schema_id) to a Namespace (by fqn).
             EdgeType::InNamespace => {
-                // The AT-Protocol projection also uses InNamespace (Lexicon
-                // nsid → AtprotoNamespace authority); those edges carry no
-                // schema-side meaning here and are ignored.
+                // An unknown namespace links nothing — the edge is advisory.
                 if let Some(ns) = self.type_namespaces.lock().unwrap().get(to_id).cloned() {
                     self.schema_in_namespace
                         .lock()
@@ -315,18 +313,6 @@ impl GraphIngestor for MockEngine {
         Ok(id)
     }
 
-    async fn ingest_atproto_namespace(
-        &self,
-        node: &AtprotoNamespaceNode,
-    ) -> Result<String, GraphError> {
-        let authority = node.authority.clone();
-        self.atproto_namespaces
-            .lock()
-            .unwrap()
-            .insert(authority.clone(), node.clone());
-        Ok(authority)
-    }
-
     async fn ingest_namespace(&self, node: &NamespaceNode) -> Result<String, GraphError> {
         self.type_namespaces
             .lock()
@@ -344,33 +330,6 @@ impl GraphIngestor for MockEngine {
     async fn ingest_namespace_import(&self, import: &NamespaceImport) -> Result<(), GraphError> {
         self.namespace_imports.lock().unwrap().push(import.clone());
         Ok(())
-    }
-
-    async fn ingest_lexicon(&self, node: &LexiconNode) -> Result<String, GraphError> {
-        let nsid = node.nsid.clone();
-        self.lexicons
-            .lock()
-            .unwrap()
-            .insert(nsid.clone(), node.clone());
-        Ok(nsid)
-    }
-
-    async fn ingest_collection(&self, node: &CollectionNode) -> Result<String, GraphError> {
-        let nsid = node.nsid.clone();
-        self.collections
-            .lock()
-            .unwrap()
-            .insert(nsid.clone(), node.clone());
-        Ok(nsid)
-    }
-
-    async fn ingest_repository(&self, node: &RepositoryNode) -> Result<String, GraphError> {
-        let did = node.did.clone();
-        self.repositories
-            .lock()
-            .unwrap()
-            .insert(did.clone(), node.clone());
-        Ok(did)
     }
 
     // ── API metamodel ingestion ───────────────────────────────────────

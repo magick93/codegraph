@@ -11,7 +11,7 @@
 //! |---|---|
 //! | `args` / `outcome` | the public argument and result types (`RunArgs` is grouped by stage: `SourceArgs`, `GenerationArgs`, `ExecutionArgs` — issue #885) |
 //! | `config_files` | loading `domains.toml`, `classifier.toml` and the sibling config files |
-//! //! | `graph_cache` | the persisted-graph cache (inputs hash, reuse, persistence) |
+//! | `graph_cache` | the persisted-graph cache (inputs hash, reuse, persistence) |
 //! | `profile` | `BuildPlan` + `ProjectConfig` resolution, the dependency-pin chain |
 //! | `ingestion` | the ingest passes per plane (models, designs, IFML, classification) |
 //! | `generation` | template engine, ux-rules, component mappings, generation inputs |
@@ -36,6 +36,7 @@ pub use args::{
     run_args_fields,
 };
 pub use diagnostics::{mox_primary_notice, rosetta_primary_notice, schemas_deprecation_notice};
+pub(crate) use graph_cache::collect_cache_inputs;
 pub use outcome::{ClassifyFormat, RunOutcome};
 pub use post_generation::{check_generated_output, check_generated_output_warning_free};
 pub use workflows::classify::classify;

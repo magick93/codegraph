@@ -20,6 +20,10 @@ fn parse_opt_json(raw: Option<String>) -> Option<serde_json::Value> {
 }
 
 impl GrafeoEngine {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one query per node family of a design model"
+    )]
     pub(super) async fn query_ddd_models(&self) -> Result<Vec<DddModelGraph>, GraphError> {
         // Applications: one DddModelGraph each, sorted by name.
         let result = query_gql(

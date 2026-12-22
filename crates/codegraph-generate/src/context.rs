@@ -352,18 +352,6 @@ fn derive_capabilities(
         caps.insert(Capability::Reports);
     }
     if build_plan
-        .map(|bp| {
-            bp.has_global_gen("atproto_identity")
-                || bp.has_entity_gen("lexicon")
-                || bp.has_global_gen("lexicon_scaffold")
-                || bp.has_entity_gen("atproto_client")
-                || bp.has_global_gen("atproto_client_scaffold")
-        })
-        .unwrap_or(false)
-    {
-        caps.insert(Capability::Atproto);
-    }
-    if build_plan
         .map(|bp| bp.has_global_gen("fern_config"))
         .unwrap_or(false)
     {
@@ -394,13 +382,6 @@ fn derive_capabilities(
         .unwrap_or(false)
     {
         caps.insert(Capability::AuthRateLimit);
-    }
-    if build_plan
-        .and_then(|bp| bp.features.get("has_labels"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        caps.insert(Capability::Labels);
     }
     if build_plan
         .map(|bp| {

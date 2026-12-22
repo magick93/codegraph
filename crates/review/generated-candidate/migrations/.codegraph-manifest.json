@@ -124,7 +124,6 @@
     "0015_workflow_machine_seed.sql",
     "0016_active_org.sql",
     "0017_api_key_digest.sql",
-    "0100_atproto_label.sql",
     "9000_app_user_grants.sql",
     "9900_seed_data.sql"
   ],

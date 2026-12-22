@@ -296,6 +296,10 @@ fn hierarchy_schemas() -> (SchemaNode, SchemaNode, SchemaNode) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn recursive_child_tables_with_full_classification() {
     // 3-level hierarchy:
     // PersonType (entity)

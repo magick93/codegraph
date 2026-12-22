@@ -15,11 +15,6 @@
 //! disposition table can state the delta against the #267/#268 uplift model
 //! (namespace = visibility/scoping axis, first-class; domain =
 //! ownership/boundary axis, unchanged).
-//!
-//! Naming collision: a `NamespaceNode` type ALREADY EXISTS with different
-//! semantics — AT-Protocol repo namespaces
-//! (crates/codegraph-core/src/types/atproto.rs:4-8: authority/segment/domain,
-//! wired via `EdgeType::InNamespace`). See the findings file.
 
 use crate::support;
 use codegraph::driver;

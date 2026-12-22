@@ -492,6 +492,7 @@ fn body_identity(
 /// [`routes_for_entity`], with the composite routes (issue #1104) planned
 /// only when `with_composites` is set: a composite resolves its LATER steps
 /// through this function on their own entities, without their composites.
+#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(super) async fn routes_for_entity_inner(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
@@ -1651,6 +1652,10 @@ pub(super) struct ChildOpCtx<'a> {
 
 /// Collect the aggregate child operations (issue #661) that resolve to THIS
 /// entity, plus the #767 boundary payload each binds.
+#[expect(
+    clippy::too_many_lines,
+    reason = "straight-line assembly of one route per child operation"
+)]
 async fn child_op_routes(
     ctx: ChildOpCtx<'_>,
     seen: &mut std::collections::HashSet<String>,

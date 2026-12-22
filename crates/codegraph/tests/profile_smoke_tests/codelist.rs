@@ -12,6 +12,7 @@ use crate::harness::run_routing_generators_with_parts;
 /// no codelists.  The auto-discovered include path makes the routed DTO
 /// generator emit `pub use crate::codelist::GenderCodeList;` in
 /// `dto_included.rs`.
+#[expect(clippy::too_many_lines, reason = "a fixture written out as data")]
 async fn workers_codelist_test_setup() -> (
     codegraph_core::mock::MockEngine,
     codegraph_config::DomainConfig,

@@ -1759,7 +1759,7 @@ action "{action}" {{
 }
 
 /// Ingest an `.ifml` flow through the run path's own front door
-/// (`compile_and_check_ifml` → `ingest_ifml_model`, the driver's Pass 1b
+/// (`compile_and_check_ifml` → `ingest_ifml_model`, the driver's Pass ifml
 /// order). Returns the ingested action count.
 pub async fn ingest_ifml(
     engine: &codegraph_grafeo::GrafeoEngine,

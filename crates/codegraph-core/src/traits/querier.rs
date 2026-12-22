@@ -1,17 +1,15 @@
 use crate::error::GraphError;
 use crate::types::{
-    ActionNode, ActorNode, ActorPolicyNode, ApiOperationNode, ApiResourceNode,
-    AtprotoNamespaceNode, CapabilityNode, CaseModelGraph, ChartDefinitionNode,
-    ChartPropertyBinding, CodeList, CollectionNode, CompositeColumn, CompositeRange,
-    CompositionTree, ConditionNode, DataBindingResolution, DddModelGraph, DeployModelGraph,
-    EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, Extension, FunctionNode, GrantEdge,
-    HttpEndpointNode, IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode,
+    ActionNode, ActorNode, ActorPolicyNode, ApiOperationNode, ApiResourceNode, CapabilityNode,
+    CaseModelGraph, ChartDefinitionNode, ChartPropertyBinding, CodeList, CompositeColumn,
+    CompositeRange, CompositionTree, ConditionNode, DataBindingResolution, DddModelGraph,
+    DeployModelGraph, EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, Extension,
+    FunctionNode, GrantEdge, HttpEndpointNode, IfmlManifestNode, InteractionNode, MembershipNode,
     ModuleDefinitionNode, MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode,
     NamespaceImport, NamespaceNode, NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate,
     PermissionNode, Permit, PipelineNode, PropertyNode, RegulatoryNode, RegulatoryRefRecord,
-    RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord, SchemaClassificationData,
-    SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode,
-    ViewContainerNode,
+    RelationshipNode, RuleNode, RuleRefRecord, SchemaClassificationData, SchemaNode,
+    SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode, ViewContainerNode,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -320,48 +318,6 @@ pub trait GraphQuerier: Send + Sync {
     /// All `(chart_name, field_name, schema_title, role)` property bindings
     /// across chart definitions.
     async fn get_chart_property_bindings(&self) -> Result<Vec<ChartPropertyBinding>, GraphError> {
-        Ok(Vec::new())
-    }
-
-    // ── AT Protocol query methods (default: no AT Protocol data) ────────
-
-    /// Get all Lexicon nodes for a domain.
-    #[allow(unused_variables)]
-    async fn get_lexicons(&self, domain: &str) -> Result<Vec<LexiconNode>, GraphError> {
-        Ok(Vec::new())
-    }
-
-    /// Get the Lexicon projected from a schema.
-    #[allow(unused_variables)]
-    async fn get_lexicon_by_schema(
-        &self,
-        schema_title: &str,
-    ) -> Result<Option<LexiconNode>, GraphError> {
-        Ok(None)
-    }
-
-    /// Get all Collection nodes for a domain.
-    #[allow(unused_variables)]
-    async fn get_collections(&self, domain: &str) -> Result<Vec<CollectionNode>, GraphError> {
-        Ok(Vec::new())
-    }
-
-    /// Get all Repository nodes.
-    #[allow(unused_variables)]
-    async fn get_repositories(&self) -> Result<Vec<RepositoryNode>, GraphError> {
-        Ok(Vec::new())
-    }
-
-    /// Get all AT-Protocol namespace nodes (renamed from `get_namespaces`,
-    /// issue #267 collision resolution).
-    #[allow(unused_variables)]
-    async fn get_atproto_namespaces(&self) -> Result<Vec<AtprotoNamespaceNode>, GraphError> {
-        Ok(Vec::new())
-    }
-
-    /// Get Lexicons that this Lexicon references (for ref/union types).
-    #[allow(unused_variables)]
-    async fn get_lexicon_references(&self, nsid: &str) -> Result<Vec<LexiconNode>, GraphError> {
         Ok(Vec::new())
     }
 

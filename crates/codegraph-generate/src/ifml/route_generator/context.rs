@@ -1902,163 +1902,10 @@ fn wire_fetch_and_command_plane(
                 id_param.as_deref(),
                 &comp.js_name,
             );
-            let (fetch_list, fetch_item, fetch_form) =
-                (claim.fetch_list, claim.fetch_item, claim.fetch_form);
-            comp.fetch_list = fetch_list;
-            comp.fetch_item = fetch_item;
-            comp.fetch_form = fetch_form;
-            comp.items_key = claim.items_key;
-            comp.item_key = claim.item_key;
-            comp.form_data_key = claim.form_data_key;
-            // Mapped-component props and workflow badges were rendered with
-            // the bare load keys; a prefixed claimant rebinds them.
-            if comp.items_key != "items" {
-                comp.data_prop = comp
-                    .data_prop
-                    .replace("data.items", &format!("data.{}", comp.items_key));
-            }
-            if comp.item_key != "item" {
-                comp.data_prop = comp
-                    .data_prop
-                    .replace("data.item", &format!("data.{}", comp.item_key));
-                if let Some(workflow) = &mut comp.workflow {
-                    workflow.badge_html = workflow
-                        .badge_html
-                        .replace("data.item?", &format!("data.{}?", comp.item_key));
-                }
-            }
-            if comp.form_data_key != "formData" {
-                comp.data_prop = comp
-                    .data_prop
-                    .replace("data.formData", &format!("data.{}", comp.form_data_key));
-            }
+            apply_fetch_claim(comp, claim);
 
-            // Component-level awaits (issue #571): under the remote plane
-            // the component awaits its query directly — the load's data
-            // plane retires from the page. Components that don't claim a
-            // fetch (a details without an id param) still BIND `data.*` in
-            // their mapped props/badges — under the component plane there
-            // is no load payload at all, so those bindings become
-            // `undefined` (the runtime shape they always had).
-            let claimant = fetch_list || fetch_item || fetch_form;
             if remote {
-                if claimant {
-                    let query = format!("get{}", remote_pascal(&comp.name));
-                    comp.remote_query = Some(query.clone());
-                    comp.data_var = format!("{}_data", comp.js_name);
-                    let paginate =
-                        fetch_list && comp.table.as_ref().map(|t| t.pagination).unwrap_or(true);
-                    comp.remote_refresh = Some(format!(
-                        "void {}.refresh();",
-                        remote_query_call(&query, fetch_list, paginate, id_param.as_deref())
-                    ));
-                    comp.await_block = remote_await_block(
-                        &comp.js_name,
-                        &query,
-                        fetch_list,
-                        fetch_item || fetch_form,
-                        paginate,
-                        id_param.as_deref(),
-                        auth_surface,
-                    );
-                    comp.data_prop = comp
-                        .data_prop
-                        .replace("data.items", &comp.data_var)
-                        .replace("data.item", &comp.data_var)
-                        .replace("data.formData", &comp.data_var);
-                } else {
-                    comp.data_prop = comp
-                        .data_prop
-                        .replace("data.items", "undefined")
-                        .replace("data.item", "undefined")
-                        .replace("data.formData", "undefined");
-                }
-                if let Some(workflow) = &mut comp.workflow {
-                    let workflow_ref = if claimant {
-                        format!("{}?", comp.data_var)
-                    } else {
-                        "undefined?".to_string()
-                    };
-                    workflow.badge_html = workflow.badge_html.replace("data.item?", &workflow_ref);
-                    for t in &mut workflow.transitions {
-                        t.html = t.html.replace("data.item?", &workflow_ref);
-                    }
-                    // The machine read model's edges (issue #817): the
-                    // button set derives from the merged read model — the
-                    // same needle substitution the badge went through,
-                    // with the LIVE stream preferred (browser) and the
-                    // load payload as the SSR fallback.
-                    if let Some(machine) = &mut workflow.machine {
-                        let base = if is_form {
-                            format!(
-                                "{}_form_state.workflow_state?.machine?.available_transitions",
-                                comp.js_name
-                            )
-                        } else {
-                            format!(
-                                "{}?.workflow_state?.machine?.available_transitions",
-                                comp.data_var
-                            )
-                        };
-                        machine.transitions_expr = format!("{base} ?? []");
-                    }
-                    // The live workflow stream (issue #574 S4c parity): a
-                    // workflow-bound by-id claimant under `ui_live_queries`
-                    // reads the derived live state; everything else keeps
-                    // the raw fetched paths (byte-identical).
-                    if live && (fetch_item || fetch_form) {
-                        // Two distinct strings: the NEEDLE the badge/transition
-                        // markup carries (workflow_value_path's output — forms
-                        // read the form-state derived; details already had
-                        // `data.item?` substituted to `data_var` above), and
-                        // the DERIVED's SSR fallback — which must reference a
-                        // variable declared BEFORE this block (data_var; the
-                        // TanStack form-state derived lives in the markup
-                        // region and would be used-before-declared).
-                        let badge_needle = if is_form {
-                            format!("{}_form_state.workflow_state?.current_state", comp.js_name)
-                        } else {
-                            format!("{}?.workflow_state?.current_state", comp.data_var)
-                        };
-                        let fallback_expr =
-                            format!("{}?.workflow_state?.current_state", comp.data_var);
-                        let state_var = format!("{}_workflow_state", comp.js_name);
-                        let live_var = format!("{}_wf_live", comp.js_name);
-                        workflow.badge_html =
-                            workflow.badge_html.replace(&badge_needle, &state_var);
-                        for t in &mut workflow.transitions {
-                            t.html = t.html.replace(&badge_needle, &state_var);
-                        }
-                        // The machine edges prefer the live stream's current
-                        // read model (the poll yields the whole payload, so
-                        // `machine` rides it — one stream, never duplicated).
-                        if let Some(machine) = &mut workflow.machine {
-                            machine.transitions_expr = format!(
-                                "{live_var}?.current?.machine?.available_transitions ?? {}",
-                                machine.transitions_expr
-                            );
-                        }
-                        // The machine-only route streams the read-model
-                        // route; dual entities stream the merged /workflow.
-                        let machine_route = workflow
-                            .machine
-                            .as_ref()
-                            .map(|m| m.route.as_str() == "machine")
-                            .unwrap_or(false);
-                        comp.workflow_live = Some(RenderWorkflowLive {
-                            export: if machine_route {
-                                format!("get{}MachineLive", remote_pascal(&comp.name))
-                            } else {
-                                format!("get{}WorkflowLive", remote_pascal(&comp.name))
-                            },
-                            id_param: id_param.clone().unwrap_or_default(),
-                            live_var,
-                            state_var,
-                            fallback_expr,
-                        });
-                        needs_browser = true;
-                    }
-                }
+                needs_browser |= bind_remote_query(comp, id_param, is_form, live, auth_surface);
             }
             needs_denial_helper = auth_surface;
 
@@ -2073,171 +1920,11 @@ fn wire_fetch_and_command_plane(
                 &mut file_media,
             );
 
-            if let Some(workflow) = &comp.workflow {
-                let fetch_backed = match comp.component_type.as_str() {
-                    "form" => fetch_form,
-                    "details" => fetch_item,
-                    _ => fetch_list,
-                };
-                // Machine-bearing components carry NO static buttons (the
-                // runtime loop renders from the read model), so the gate
-                // admits them by their machine surface, not the static
-                // transition list (issue #817).
-                let has_buttons = !workflow.transitions.is_empty() || workflow.machine.is_some();
-                if fetch_backed
-                    && workflow.generate_action_endpoints
-                    && has_buttons
-                    && let Some(api) = &comp.api
-                    && let Some(param) = &id_param
-                {
-                    comp.transition_url_expr = Some(format!(
-                        "`{}/${{viewParams.{param}}}/actions/transition`",
-                        api.base_path
-                    ));
-                    if remote {
-                        comp.remote_transition = Some(RemoteCommand {
-                            export: format!("transition{}", remote_pascal(&comp.name)),
-                            base_path: api.base_path.clone(),
-                            id_param: Some(param.clone()),
-                            kind: RemoteCommandKind::Transition,
-                            if_match: false,
-                        });
-                    }
-                }
-            }
+            wire_commands(comp, id_param, remote);
 
-            // Issue #1107: a child-add submit's command posts the nested
-            // collection route, the parent id riding as `args.id`.
-            if remote
-                && let Some(submit) = &mut comp.submit
-                && let Some(binding) = submit.child_add.clone()
-            {
-                submit.remote_command = Some(RemoteCommand {
-                    export: format!("submit{}", remote_pascal(&comp.name)),
-                    base_path: String::new(),
-                    id_param: Some(binding.parent_param.clone()),
-                    kind: RemoteCommandKind::ChildAdd(binding.remote_path()),
-                    if_match: false,
-                });
-            } else if remote
-                && let Some(submit) = &mut comp.submit
-                && let Some(api) = &comp.api
-            {
-                submit.remote_command = Some(RemoteCommand {
-                    export: format!("submit{}", remote_pascal(&comp.name)),
-                    base_path: api.base_path.clone(),
-                    id_param: submit.edit_param.clone(),
-                    kind: if submit.edit_param.is_some() {
-                        RemoteCommandKind::Update
-                    } else {
-                        RemoteCommandKind::Create
-                    },
-                    if_match: submit.if_match.is_some(),
-                });
-                // Post-submit navigation prefers the CREATED row's id over
-                // the view param — the param is empty in create mode, so
-                // `?id=undefined` was the only reachable target (issue
-                // #572 journey-arrival failure). The command returns the
-                // row id; the handler binds it as `result`.
-                if let (Some(param), Some(navigate)) =
-                    (&submit.edit_param, &mut submit.navigate_url)
-                {
-                    *navigate = navigate.replace(
-                        &format!("${{viewParams.{param}}}"),
-                        &format!("${{result.id ?? viewParams.{param}}}"),
-                    );
-                }
-            }
-
-            if remote {
-                for btn in &mut comp.action_buttons {
-                    if let Some(api) = &comp.api {
-                        btn.remote_command = Some(RemoteCommand {
-                            export: remote_camel(&btn.op),
-                            base_path: api.base_path.clone(),
-                            id_param: id_param.clone(),
-                            kind: RemoteCommandKind::Op(btn.op.clone()),
-                            if_match: false,
-                        });
-                    }
-                }
-            }
-
-            let primary = primary_event_requires(&comp.events);
-            comp.submit_gate = control_gate.compose_with_event(&primary);
-            if !primary.is_empty() {
-                needs_can_import = true;
-            }
-            for btn in &mut comp.buttons {
-                if btn.event_requires.is_empty() {
-                    btn.gate_open = control_gate.open.clone();
-                    btn.gate_close = control_gate.close.clone();
-                } else {
-                    needs_can_import = true;
-                    let gate = control_gate.compose_with_event(&btn.event_requires);
-                    btn.gate_open = gate.open;
-                    btn.gate_close = gate.close;
-                }
-            }
-            // Issue #1113: the record the details component holds — the
-            // action's own-record guard reads it.
-            // A form holds its record only in edit mode, so its guard first
-            // checks that the record is there (the action needs its id).
-            let guard_record = if fetch_item {
-                Some(if remote {
-                    comp.data_var.clone()
-                } else {
-                    format!("data.{}", comp.item_key)
-                })
-            } else if fetch_form {
-                Some(if remote {
-                    comp.data_var.clone()
-                } else {
-                    format!("data.{}", comp.form_data_key)
-                })
-            } else {
-                None
-            };
-            for btn in &mut comp.action_buttons {
-                if btn.requires.is_empty() {
-                    btn.gate_open = control_gate.open.clone();
-                    btn.gate_close = control_gate.close.clone();
-                } else {
-                    needs_can_import = true;
-                    let gate = control_gate.compose_with_event(&btn.requires);
-                    btn.gate_open = gate.open;
-                    btn.gate_close = gate.close;
-                }
-                let parts: Vec<&String> = btn
-                    .guard_ts
-                    .iter()
-                    .chain(btn.caller_guard_ts.iter())
-                    .collect();
-                if btn.caller_guard_ts.is_some() && guard_record.is_some() {
-                    needs_caller_import = true;
-                }
-                if let (false, Some(record)) = (parts.is_empty(), &guard_record) {
-                    let mut guard = parts
-                        .iter()
-                        .map(|part| {
-                            part.replace(crate::ddd::service_ops::client_guard::RECORD, record)
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" && ");
-                    if !fetch_item {
-                        guard = format!("{record} && {guard}");
-                    }
-                    btn.gate_open = match btn
-                        .gate_open
-                        .strip_prefix("{#if ")
-                        .and_then(|s| s.strip_suffix('}'))
-                    {
-                        Some(gate) => format!("{{#if {gate} && {guard}}}"),
-                        None => format!("{{#if {guard}}}"),
-                    };
-                    btn.gate_close = "{/if}".to_string();
-                }
-            }
+            let imports = gate_controls(comp, control_gate, remote);
+            needs_can_import |= imports.can;
+            needs_caller_import |= imports.caller;
         }
     }
     if needs_can_import && !control_gate.imports.iter().any(|name| name == "can") {
@@ -2251,6 +1938,361 @@ fn wire_fetch_and_command_plane(
         needs_denial_helper,
         needs_browser,
     }
+}
+
+/// Record the load keys a component claimed. Mapped-component props and
+/// workflow badges were rendered with the bare keys; a prefixed claimant
+/// rebinds them.
+fn apply_fetch_claim(comp: &mut PageComponentContext, claim: FetchClaim) {
+    comp.fetch_list = claim.fetch_list;
+    comp.fetch_item = claim.fetch_item;
+    comp.fetch_form = claim.fetch_form;
+    comp.items_key = claim.items_key;
+    comp.item_key = claim.item_key;
+    comp.form_data_key = claim.form_data_key;
+    if comp.items_key != "items" {
+        comp.data_prop = comp
+            .data_prop
+            .replace("data.items", &format!("data.{}", comp.items_key));
+    }
+    if comp.item_key != "item" {
+        comp.data_prop = comp
+            .data_prop
+            .replace("data.item", &format!("data.{}", comp.item_key));
+        if let Some(workflow) = &mut comp.workflow {
+            workflow.badge_html = workflow
+                .badge_html
+                .replace("data.item?", &format!("data.{}?", comp.item_key));
+        }
+    }
+    if comp.form_data_key != "formData" {
+        comp.data_prop = comp
+            .data_prop
+            .replace("data.formData", &format!("data.{}", comp.form_data_key));
+    }
+}
+
+/// Component-level awaits (issue #571): under the remote plane
+/// the component awaits its query directly — the load's data
+/// plane retires from the page. Components that don't claim a
+/// fetch (a details without an id param) still BIND `data.*` in
+/// their mapped props/badges — under the component plane there
+/// is no load payload at all, so those bindings become
+/// `undefined` (the runtime shape they always had).
+///
+/// Returns whether the page needs `browser` (a live stream was bound).
+fn bind_remote_query(
+    comp: &mut PageComponentContext,
+    id_param: &Option<String>,
+    is_form: bool,
+    live: bool,
+    auth_surface: bool,
+) -> bool {
+    let (fetch_list, fetch_item, fetch_form) = (comp.fetch_list, comp.fetch_item, comp.fetch_form);
+    let claimant = fetch_list || fetch_item || fetch_form;
+    if claimant {
+        let query = format!("get{}", remote_pascal(&comp.name));
+        comp.remote_query = Some(query.clone());
+        comp.data_var = format!("{}_data", comp.js_name);
+        let paginate = fetch_list && comp.table.as_ref().map(|t| t.pagination).unwrap_or(true);
+        comp.remote_refresh = Some(format!(
+            "void {}.refresh();",
+            remote_query_call(&query, fetch_list, paginate, id_param.as_deref())
+        ));
+        comp.await_block = remote_await_block(
+            &comp.js_name,
+            &query,
+            fetch_list,
+            fetch_item || fetch_form,
+            paginate,
+            id_param.as_deref(),
+            auth_surface,
+        );
+        comp.data_prop = comp
+            .data_prop
+            .replace("data.items", &comp.data_var)
+            .replace("data.item", &comp.data_var)
+            .replace("data.formData", &comp.data_var);
+    } else {
+        comp.data_prop = comp
+            .data_prop
+            .replace("data.items", "undefined")
+            .replace("data.item", "undefined")
+            .replace("data.formData", "undefined");
+    }
+    if let Some(workflow) = &mut comp.workflow {
+        let workflow_ref = if claimant {
+            format!("{}?", comp.data_var)
+        } else {
+            "undefined?".to_string()
+        };
+        workflow.badge_html = workflow.badge_html.replace("data.item?", &workflow_ref);
+        for t in &mut workflow.transitions {
+            t.html = t.html.replace("data.item?", &workflow_ref);
+        }
+        // The machine read model's edges (issue #817): the
+        // button set derives from the merged read model — the
+        // same needle substitution the badge went through,
+        // with the LIVE stream preferred (browser) and the
+        // load payload as the SSR fallback.
+        if let Some(machine) = &mut workflow.machine {
+            let base = if is_form {
+                format!(
+                    "{}_form_state.workflow_state?.machine?.available_transitions",
+                    comp.js_name
+                )
+            } else {
+                format!(
+                    "{}?.workflow_state?.machine?.available_transitions",
+                    comp.data_var
+                )
+            };
+            machine.transitions_expr = format!("{base} ?? []");
+        }
+        if live && (comp.fetch_item || comp.fetch_form) {
+            bind_live_workflow(comp, id_param, is_form);
+            return true;
+        }
+    }
+    false
+}
+
+/// The live workflow stream (issue #574 S4c parity): a workflow-bound by-id
+/// claimant under `ui_live_queries` reads the derived live state; everything
+/// else keeps the raw fetched paths.
+fn bind_live_workflow(comp: &mut PageComponentContext, id_param: &Option<String>, is_form: bool) {
+    let Some(workflow) = &mut comp.workflow else {
+        return;
+    };
+    // Two distinct strings: the NEEDLE the badge/transition
+    // markup carries (workflow_value_path's output — forms
+    // read the form-state derived; details already had
+    // `data.item?` substituted to `data_var` above), and
+    // the DERIVED's SSR fallback — which must reference a
+    // variable declared BEFORE this block (data_var; the
+    // TanStack form-state derived lives in the markup
+    // region and would be used-before-declared).
+    let badge_needle = if is_form {
+        format!("{}_form_state.workflow_state?.current_state", comp.js_name)
+    } else {
+        format!("{}?.workflow_state?.current_state", comp.data_var)
+    };
+    let fallback_expr = format!("{}?.workflow_state?.current_state", comp.data_var);
+    let state_var = format!("{}_workflow_state", comp.js_name);
+    let live_var = format!("{}_wf_live", comp.js_name);
+    workflow.badge_html = workflow.badge_html.replace(&badge_needle, &state_var);
+    for t in &mut workflow.transitions {
+        t.html = t.html.replace(&badge_needle, &state_var);
+    }
+    // The machine edges prefer the live stream's current
+    // read model (the poll yields the whole payload, so
+    // `machine` rides it — one stream, never duplicated).
+    if let Some(machine) = &mut workflow.machine {
+        machine.transitions_expr = format!(
+            "{live_var}?.current?.machine?.available_transitions ?? {}",
+            machine.transitions_expr
+        );
+    }
+    // The machine-only route streams the read-model
+    // route; dual entities stream the merged /workflow.
+    let machine_route = workflow
+        .machine
+        .as_ref()
+        .map(|m| m.route.as_str() == "machine")
+        .unwrap_or(false);
+    comp.workflow_live = Some(RenderWorkflowLive {
+        export: if machine_route {
+            format!("get{}MachineLive", remote_pascal(&comp.name))
+        } else {
+            format!("get{}WorkflowLive", remote_pascal(&comp.name))
+        },
+        id_param: id_param.clone().unwrap_or_default(),
+        live_var,
+        state_var,
+        fallback_expr,
+    });
+}
+
+/// The transition, submit and action commands a component posts.
+fn wire_commands(comp: &mut PageComponentContext, id_param: &Option<String>, remote: bool) {
+    if let Some(workflow) = &comp.workflow {
+        let fetch_backed = match comp.component_type.as_str() {
+            "form" => comp.fetch_form,
+            "details" => comp.fetch_item,
+            _ => comp.fetch_list,
+        };
+        // Machine-bearing components carry NO static buttons (the
+        // runtime loop renders from the read model), so the gate
+        // admits them by their machine surface, not the static
+        // transition list (issue #817).
+        let has_buttons = !workflow.transitions.is_empty() || workflow.machine.is_some();
+        if fetch_backed
+            && workflow.generate_action_endpoints
+            && has_buttons
+            && let Some(api) = &comp.api
+            && let Some(param) = &id_param
+        {
+            comp.transition_url_expr = Some(format!(
+                "`{}/${{viewParams.{param}}}/actions/transition`",
+                api.base_path
+            ));
+            if remote {
+                comp.remote_transition = Some(RemoteCommand {
+                    export: format!("transition{}", remote_pascal(&comp.name)),
+                    base_path: api.base_path.clone(),
+                    id_param: Some(param.clone()),
+                    kind: RemoteCommandKind::Transition,
+                    if_match: false,
+                });
+            }
+        }
+    }
+
+    // Issue #1107: a child-add submit's command posts the nested
+    // collection route, the parent id riding as `args.id`.
+    if remote
+        && let Some(submit) = &mut comp.submit
+        && let Some(binding) = submit.child_add.clone()
+    {
+        submit.remote_command = Some(RemoteCommand {
+            export: format!("submit{}", remote_pascal(&comp.name)),
+            base_path: String::new(),
+            id_param: Some(binding.parent_param.clone()),
+            kind: RemoteCommandKind::ChildAdd(binding.remote_path()),
+            if_match: false,
+        });
+    } else if remote
+        && let Some(submit) = &mut comp.submit
+        && let Some(api) = &comp.api
+    {
+        submit.remote_command = Some(RemoteCommand {
+            export: format!("submit{}", remote_pascal(&comp.name)),
+            base_path: api.base_path.clone(),
+            id_param: submit.edit_param.clone(),
+            kind: if submit.edit_param.is_some() {
+                RemoteCommandKind::Update
+            } else {
+                RemoteCommandKind::Create
+            },
+            if_match: submit.if_match.is_some(),
+        });
+        // Post-submit navigation prefers the CREATED row's id over
+        // the view param — the param is empty in create mode, so
+        // `?id=undefined` was the only reachable target (issue
+        // #572 journey-arrival failure). The command returns the
+        // row id; the handler binds it as `result`.
+        if let (Some(param), Some(navigate)) = (&submit.edit_param, &mut submit.navigate_url) {
+            *navigate = navigate.replace(
+                &format!("${{viewParams.{param}}}"),
+                &format!("${{result.id ?? viewParams.{param}}}"),
+            );
+        }
+    }
+
+    if remote {
+        for btn in &mut comp.action_buttons {
+            if let Some(api) = &comp.api {
+                btn.remote_command = Some(RemoteCommand {
+                    export: remote_camel(&btn.op),
+                    base_path: api.base_path.clone(),
+                    id_param: id_param.clone(),
+                    kind: RemoteCommandKind::Op(btn.op.clone()),
+                    if_match: false,
+                });
+            }
+        }
+    }
+}
+
+/// The page-script helpers a component's gates call.
+#[derive(Default)]
+struct GateImports {
+    can: bool,
+    caller: bool,
+}
+
+/// Gate the submit, event and action buttons: the view's own gate, composed
+/// with each control's capabilities and the action's own-record guards.
+fn gate_controls(
+    comp: &mut PageComponentContext,
+    control_gate: &ControlGateContext,
+    remote: bool,
+) -> GateImports {
+    let mut imports = GateImports::default();
+    let primary = primary_event_requires(&comp.events);
+    comp.submit_gate = control_gate.compose_with_event(&primary);
+    if !primary.is_empty() {
+        imports.can = true;
+    }
+    for btn in &mut comp.buttons {
+        if btn.event_requires.is_empty() {
+            btn.gate_open = control_gate.open.clone();
+            btn.gate_close = control_gate.close.clone();
+        } else {
+            imports.can = true;
+            let gate = control_gate.compose_with_event(&btn.event_requires);
+            btn.gate_open = gate.open;
+            btn.gate_close = gate.close;
+        }
+    }
+    // Issue #1113: the record the details component holds — the
+    // action's own-record guard reads it.
+    // A form holds its record only in edit mode, so its guard first
+    // checks that the record is there (the action needs its id).
+    let guard_record = if comp.fetch_item {
+        Some(if remote {
+            comp.data_var.clone()
+        } else {
+            format!("data.{}", comp.item_key)
+        })
+    } else if comp.fetch_form {
+        Some(if remote {
+            comp.data_var.clone()
+        } else {
+            format!("data.{}", comp.form_data_key)
+        })
+    } else {
+        None
+    };
+    for btn in &mut comp.action_buttons {
+        if btn.requires.is_empty() {
+            btn.gate_open = control_gate.open.clone();
+            btn.gate_close = control_gate.close.clone();
+        } else {
+            imports.can = true;
+            let gate = control_gate.compose_with_event(&btn.requires);
+            btn.gate_open = gate.open;
+            btn.gate_close = gate.close;
+        }
+        let parts: Vec<&String> = btn
+            .guard_ts
+            .iter()
+            .chain(btn.caller_guard_ts.iter())
+            .collect();
+        if btn.caller_guard_ts.is_some() && guard_record.is_some() {
+            imports.caller = true;
+        }
+        if let (false, Some(record)) = (parts.is_empty(), &guard_record) {
+            let mut guard = parts
+                .iter()
+                .map(|part| part.replace(crate::ddd::service_ops::client_guard::RECORD, record))
+                .collect::<Vec<_>>()
+                .join(" && ");
+            if !comp.fetch_item {
+                guard = format!("{record} && {guard}");
+            }
+            btn.gate_open = match btn
+                .gate_open
+                .strip_prefix("{#if ")
+                .and_then(|s| s.strip_suffix('}'))
+            {
+                Some(gate) => format!("{{#if {gate} && {guard}}}"),
+                None => format!("{{#if {guard}}}"),
+            };
+            btn.gate_close = "{/if}".to_string();
+        }
+    }
+    imports
 }
 
 /// Media file slots (issue #633): wire the pre-resolved slot into the
@@ -2366,6 +2408,7 @@ fn build_view_params_src(vc: &IfmlViewContainer, has_awaits: bool) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(super) async fn page_component_context(
     db: &dyn GraphQuerier,
     config: &DomainConfig,

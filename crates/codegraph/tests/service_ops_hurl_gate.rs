@@ -95,7 +95,7 @@ fn skip(msg: &str) {
 }
 
 /// The minimal `.ifml` shim the gate feeds the driver: policies reach the
-/// driver's graph ONLY through `.ifml` `import` statements (Pass 1b) — a
+/// driver's graph ONLY through `.ifml` `import` statements (Pass ifml) — a
 /// `.ddd`-only run leaves the actor policy un-ingested, capability-only ops
 /// bind no entity (`bind_entity` step 1 reads `get_capabilities()`), and
 /// the `notify` seam emits no route (the dead-surface WARN) — no 501 leg.

@@ -389,6 +389,10 @@ fn mult_json(value: &Multiplicity) -> serde_json::Value {
 // ── conversion ─────────────────────────────────────────────────────────
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 fn conversion_maps_module_major_order_and_every_payload() {
     let model = sample_model();
     let graph = codegraph::ingest::ddd_ingest::ddd_model_graph_from_phero(
