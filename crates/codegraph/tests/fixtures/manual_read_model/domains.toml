@@ -1,0 +1,12 @@
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.core]
+label = "Core"
+schema_dir = "core"
+postgres_schema = "core"
+
+[domains.payroll]
+label = "Payroll"
+schema_dir = "payroll"
+postgres_schema = "payroll"

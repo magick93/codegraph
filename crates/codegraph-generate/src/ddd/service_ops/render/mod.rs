@@ -131,7 +131,9 @@ fn render_execution_arm(op: &ServiceOpRoute) -> String {
         ExecutionKind::SqlRead { plan } => sql_read::sql_read_block(op, plan),
         ExecutionKind::Evaluate { plan } => sql_read::evaluate_block(op, plan),
         ExecutionKind::Composite { plan } => composite::composite_block(op, plan),
-        ExecutionKind::Manual { function, module } => basic::manual_block(op, function, module),
+        ExecutionKind::Manual {
+            function, module, ..
+        } => basic::manual_block(op, function, module),
     }
 }
 

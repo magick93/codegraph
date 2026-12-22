@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-statement-counts ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-webhook-tenancy ops-auth-cache ops-authz-contract ops-cli-lifecycle
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-statement-counts ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-manual-read-model ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-webhook-tenancy ops-auth-cache ops-authz-contract ops-cli-lifecycle
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -184,6 +184,19 @@ ops-ddd-lifecycle-runtime:
         exit 0
     fi
     cargo test -p codegraph --test ddd_lifecycle_runtime_tests -- --ignored --nocapture
+
+ops-manual-read-model:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # A hand-written body's cross-domain read model (issue #1115): the
+    # emitted statement reads another domain's table, many rows, as
+    # app_user under the RLS session bundle; another org sees none of them.
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+        echo "WARN ops — Postgres unreachable ($DB_URL); skipping manual_read_model_runtime_tests"
+        exit 0
+    fi
+    cargo test -p codegraph --test manual_read_model_runtime_tests -- --ignored --nocapture
 
 ops-cornucopia-batch:
     #!/usr/bin/env bash

@@ -385,6 +385,9 @@ pub enum ExecutionKind {
         /// The module holding it, crate-relative
         /// (`crate::domain::payroll::pay_run::manual_ops`).
         module: String,
+        /// The decision services the op `invokes`, as typed function names
+        /// under the domain's `decisions::services` module (issue #1115).
+        decisions: Vec<String>,
     },
     /// No executable lowering; the route answers 501 naming the gap.
     Seam { reason: String },

@@ -716,8 +716,8 @@ impl DomainGenerator for RouterGenerator {
         files.extend(
             crate::ddd::decisions::domain_decision_files(
                 db,
+                config,
                 entity_titles,
-                &config.defaults.type_suffix,
                 tera,
                 project,
                 &self.output_dir.join("src").join("domain").join(domain),

@@ -1956,7 +1956,8 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     ordinal: 0,
                 },
                 // Issue #1115: a hand-written body (`[service_ops]
-                // implemented = "manual"`), behind the capability gate.
+                // implemented = "manual"`), behind the capability gate. Its
+                // `invokes` names the service the body evaluates in process.
                 codegraph_core::types::DddServiceOperation {
                     name: "calculate".to_string(),
                     return_type: None,
@@ -1968,8 +1969,12 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     is_protected: false,
                     condition: None,
                     emits: Vec::new(),
-                    invokes: Vec::new(),
-                    decision_refs: Vec::new(),
+                    invokes: vec!["NoteForName".to_string()],
+                    decision_refs: vec![codegraph_core::types::DddDecisionRef {
+                        service: "NoteForName".to_string(),
+                        contract: Some("notes.dmn".to_string()),
+                        version: None,
+                    }],
                     throws: Vec::new(),
                     bodies: Default::default(),
                     body_receiver: None,
@@ -2827,6 +2832,16 @@ fn assert_generated_surface(output_dir: &Path) {
                 .join("domain/compensation/pay_run/manual_ops.rs")
                 .is_file(),
         "the worker routes `calculate` to its committed hand-written body"
+    );
+    // Issue #1115 item 3: `calculate` invokes `NoteForName`, so the worker's
+    // decisions module carries its typed function for the body.
+    let decisions = fs::read_to_string(worker_src.join("domain/compensation/decisions.rs"))
+        .expect("the worker's decisions module");
+    assert!(
+        decisions.contains(
+            "pub fn note_for_name(input: &NoteForNameInput) -> Result<NoteForNameOutput, DecisionError> {"
+        ),
+        "{decisions}"
     );
     // Issue #1113: the injected guard and the caller guard read the
     // compensation row on the request's unit (no other query slot).

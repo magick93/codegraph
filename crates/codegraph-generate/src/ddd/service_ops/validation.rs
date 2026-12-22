@@ -580,6 +580,26 @@ pub async fn guard_refusals(
                     ));
                     continue;
                 }
+                // Issue #1115: a manual op's `invokes` names the services its
+                // body evaluates; each must resolve to an imported model.
+                if manual {
+                    for reference in &op.decision_refs {
+                        let resolved = reference.contract.as_deref().is_some_and(|key| {
+                            model
+                                .application
+                                .decision_models
+                                .iter()
+                                .any(|node| node.key == key)
+                        });
+                        if !resolved {
+                            refusals.push(format!(
+                                "service op `{}.{}` is `implemented = \"manual\"` and invokes \
+                                 `{}`, which resolves to no imported decision model",
+                                service.name, op.name, reference.service
+                            ));
+                        }
+                    }
+                }
                 let guarded = injected(op)
                     || manual
                     || super::self_guard::guard_config(config, &service.name, &op.name).is_some();

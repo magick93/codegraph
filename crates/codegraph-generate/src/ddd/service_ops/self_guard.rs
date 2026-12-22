@@ -62,9 +62,10 @@ pub fn manual_module(domain: &str, module: &str) -> String {
 /// the record it hands the body, so the entity must expose `read`.
 pub(super) fn manual_execution(
     service: &str,
-    op: &str,
+    operation: &codegraph_core::types::DddServiceOperation,
     shape: &super::RouteShape<'_>,
 ) -> Result<super::types::ExecutionKind, String> {
+    let op = operation.name.as_str();
     if !shape.record_load {
         return Err(format!(
             "service op `{service}.{op}` is `implemented = \"manual\"`, but `{}` exposes no \
@@ -76,6 +77,13 @@ pub(super) fn manual_execution(
     Ok(super::types::ExecutionKind::Manual {
         function: to_snake_case(op),
         module: manual_module(shape.domain, shape.entity_table),
+        decisions: operation
+            .decision_refs
+            .iter()
+            .map(|reference| {
+                codegraph_naming::escape_rust_keyword(&to_snake_case(&reference.service))
+            })
+            .collect(),
     })
 }
 

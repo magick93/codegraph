@@ -207,7 +207,7 @@ const FLAGGED_TABLE: &str = "\
 | 2 | <= 10    | \"no\" |
 ";
 
-const FACTS_SQL: &str = "SELECT t.hours AS overtime, t.bonus AS allowance\nFROM timesheet t\nWHERE t.timesheet_no = :timesheetNo;\n";
+const FACTS_SQL: &str = "SELECT t.hours AS overtime, t.bonus AS allowance\nFROM pay.timesheet t\nWHERE t.timesheet_no = :timesheetNo;\n";
 
 const PAY_DDD: &str = r#"import "pay.mox";
 import "rules/holiday.dmn";
@@ -255,7 +255,17 @@ async fn generate_with(
     ddd: &str,
     profiles: &str,
 ) -> codegraph::error::Result<PathBuf> {
-    fs::write(root.join("domains.toml"), DOMAINS_TOML).unwrap();
+    generate_full(root, ddd, profiles, DOMAINS_TOML).await
+}
+
+/// [`generate_with`] with `domains` in place of [`DOMAINS_TOML`].
+async fn generate_full(
+    root: &Path,
+    ddd: &str,
+    profiles: &str,
+    domains: &str,
+) -> codegraph::error::Result<PathBuf> {
+    fs::write(root.join("domains.toml"), domains).unwrap();
     fs::write(root.join("profiles.toml"), profiles).unwrap();
     fs::write(root.join("pay.mox"), PAY_MOX).unwrap();
     fs::write(root.join("pay.ddd"), ddd).unwrap();
@@ -513,4 +523,92 @@ async fn decision_ops_gather_their_read_models_with_statement_functions() {
     }
     let holiday = exec_fn(&handler, "holiday");
     assert!(!holiday.contains("gather"), "{holiday}");
+}
+
+/// Issue #1115 item 3: a hand-written operation that `invokes` decision
+/// services gets no lowering; its domain module gains one typed function
+/// per service for the body to call in process, and the body file's stub
+/// names them. Item 2: the same body can read a many-row checked-SQL read
+/// model on the request's unit.
+#[tokio::test]
+async fn a_manual_operation_calls_its_decision_services_in_process() {
+    let ddd = PAY_DDD
+        .replace(
+            "            TimesheetFacts facts(TimesheetNo timesheetNo) sql \"queries/facts.sql\";\n",
+            "            TimesheetFacts facts(TimesheetNo timesheetNo) sql \"queries/facts.sql\";\n\
+             \x20           TimesheetFacts[] allFacts() sql \"queries/all_facts.sql\";\n",
+        )
+        .replace(
+            "            extras => TimesheetRepository.save invokes extra_service, flag_service;\n",
+            "            extras => TimesheetRepository.save invokes extra_service, flag_service;\n\
+             \x20           calculate => TimesheetRepository.save invokes awe_service, band_service;\n",
+        );
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("queries")).unwrap();
+    fs::write(
+        root.path().join("queries/all_facts.sql"),
+        "SELECT t.hours AS overtime, t.bonus AS allowance\nFROM pay.timesheet t\nORDER BY t.timesheet_no;\n",
+    )
+    .unwrap();
+    let mut domains = DOMAINS_TOML.to_string();
+    domains.push_str("\n[service_ops.\"TimesheetService.calculate\"]\nimplemented = \"manual\"\n");
+    let output = generate_full(root.path(), &ddd, PROFILES_TOML, &domains)
+        .await
+        .expect("the manual design generates");
+
+    let handler = read(&output, "src/api/pay/timesheet_handler.rs");
+    let calculate = exec_fn(&handler, "calculate");
+    assert!(
+        calculate.contains("crate::domain::pay::timesheet::manual_ops::calculate(&context"),
+        "{calculate}"
+    );
+    assert!(
+        !calculate.contains("decisions::apply("),
+        "a hand-written body evaluates its services itself:\n{calculate}"
+    );
+
+    let decisions = read(&output, "src/domain/pay/decisions.rs");
+    for needle in [
+        "pub mod services {",
+        "pub struct AweServiceInput {",
+        "pub hours: f64,",
+        "pub struct AweServiceAwe {",
+        "pub fn awe_service(input: &AweServiceInput) -> Result<AweServiceOutput, DecisionError> {",
+        "pub struct BandServiceInput {",
+        "pub amount: f64,",
+        "pub fn band_service(input: &BandServiceInput) -> Result<BandServiceOutput, DecisionError> {",
+    ] {
+        assert!(
+            decisions.contains(needle),
+            "decisions.rs lacks `{needle}`:\n{decisions}"
+        );
+    }
+    // Services only generated ops invoke get no typed function.
+    assert!(!decisions.contains("pub fn extra_service("), "{decisions}");
+
+    let stub = read(&output, "src/domain/pay/timesheet/manual_ops.rs");
+    for name in ["awe_service", "band_service"] {
+        assert!(
+            stub.contains(&format!(
+                "/// - `crate::domain::pay::decisions::services::{name}`"
+            )),
+            "{stub}"
+        );
+    }
+
+    // The many-row read model has its unit-of-work twin.
+    let query = read(&output, "src/domain/pay/timesheet/query.rs");
+    assert!(
+        query.contains("pub async fn all_facts_in(&self, tx: &crate::uow::Tx<'_>) -> Result<Vec<"),
+        "{query}"
+    );
+}
+
+/// Without a hand-written body nothing gains the typed seam.
+#[tokio::test]
+async fn generated_ops_without_manual_bodies_get_no_typed_services() {
+    let root = tempfile::tempdir().unwrap();
+    let output = generate(root.path(), PAY_DDD).await.expect("generates");
+    let decisions = read(&output, "src/domain/pay/decisions.rs");
+    assert!(!decisions.contains("pub mod services"), "{decisions}");
 }

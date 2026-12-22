@@ -1500,7 +1500,7 @@ decision_model Measure {
         )
         .replacen(
             "            archive => PayRunRepository.save;\n",
-            "            archive => PayRunRepository.save;\n            annotate => PayRunRepository.save invokes NoteForTotal;\n            shout => PayRunRepository.save invokes NoteForTotal, MeasureNote;\n",
+            "            archive => PayRunRepository.save;\n            annotate => PayRunRepository.save invokes NoteForTotal;\n            shout => PayRunRepository.save invokes NoteForTotal, MeasureNote;\n            calculate => PayRunRepository.save invokes NoteForTotal, MeasureNote;\n",
             1,
         );
     assert!(
@@ -1514,6 +1514,15 @@ decision_model Measure {
     )
     .unwrap();
     fs::write(fixture.ddd.parent().unwrap().join("shout.dmn"), SHOUT_DMN).unwrap();
+    // Issue #1115 item 3: `calculate` is hand-written; its committed body
+    // chains the two services through the typed `decisions::services`.
+    let manual_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/manual_decisions");
+    let mut config = fs::read_to_string(&fixture.config).unwrap();
+    config.push_str(&format!(
+        "\n[service_ops.\"PayRunService.calculate\"]\nimplemented = \"manual\"\n\n[manual_ops]\ndir = {:?}\n",
+        manual_dir.display().to_string()
+    ));
+    fs::write(&fixture.config, config).unwrap();
     let _engine = ingest(&fixture).await;
 
     let out_dir = gate_tempdir();
@@ -1645,8 +1654,20 @@ fn shouted(total: i64) -> serde_json::Value {{
     patch
 }}
 
+/// Issue #1115 item 3: the typed services a hand-written body calls, the
+/// second reading the first's output, over the same embedded models.
+fn typed(total: i64) -> (String, i64) {{
+    use decisions::services::{{MeasureNoteInput, NoteForTotalInput, measure_note, note_for_total}};
+    let decided = note_for_total(&NoteForTotalInput {{ total }}).expect("NoteForTotal evaluates");
+    let measured = measure_note(&MeasureNoteInput {{ note: decided.note.clone() }})
+        .expect("MeasureNote evaluates");
+    (decided.note, measured.total)
+}}
+
 fn main() {{
     decisions::validate().expect("every embedded model builds");
+    assert_eq!(typed(5000), ("large run".to_string(), 9));
+    assert_eq!(typed(10), ("small run".to_string(), 9));
     assert_eq!(note(5000), serde_json::json!({{"note": "large run"}}));
     assert_eq!(note(10), serde_json::json!({{"note": "small run"}}));
     // The chain persists what `annotate` then a second op would.
