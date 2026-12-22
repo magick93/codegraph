@@ -1113,7 +1113,7 @@ impl RepositoryImplEmitter {
         // language from its default analyzer (per-field overrides warn on
         // the surface and fall back to the default analyzer).
         let has_fts =
-            crate::filter_fields::entity_has_fts(&design_surface, schema_title, entity_cfg);
+            crate::filter_fields::entity_has_fts(design_surface, schema_title, entity_cfg);
         let has_embeddings = search
             .map(|s| !s.embedding_columns.is_empty())
             .unwrap_or(false);
@@ -1127,7 +1127,7 @@ impl RepositoryImplEmitter {
         // Issue #1085: the ONE filter resolution every plane reads.
         let filter_fields = crate::filter_fields::entity_filter_fields_with(
             db,
-            &design_surface,
+            design_surface,
             schema_title,
             entity_cfg,
         )
@@ -1291,7 +1291,7 @@ impl RepositoryImplEmitter {
             config,
             domain,
             schema_title,
-            &lifecycle,
+            lifecycle,
             &child_tables,
         )
         .await?

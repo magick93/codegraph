@@ -399,7 +399,7 @@ pub async fn build_dto_context(
     // Issue #768: the projection boundaries of this entity, re-exported by
     // the response module so the repository plane spells them beside
     // `{Entity}Response` (one `super::dto_response` import rule).
-    let projection_imports = projection_imports_for(db, &schema, config).await;
+    let projection_imports = projection_imports_for(db, schema, config).await;
 
     let (derived_fields, mox_derived_extras) =
         resolve_mox_derived(db, schema_title, &entity_name, &fields).await?;
