@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::app_state::AppState;
-use crate::middleware::ApiKeyInfo;{% if not project.has_atproto %}
-use crate::middleware::AuthMode;{% endif %}
+use crate::middleware::ApiKeyInfo;
+use crate::middleware::AuthMode;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateWebhookEndpoint {
@@ -117,7 +117,7 @@ fn not_found(what: &str) -> ApiError {
         Json(serde_json::json!({"error": format!("{what} not found")})),
     )
 }
-{% if not project.has_atproto %}
+
 fn forbidden(message: String) -> ApiError {
     (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": message})))
 }
@@ -160,13 +160,7 @@ fn authorize(info: &ApiKeyInfo, action: &str) -> Result<(), ApiError> {
         }
     }
 }
-{% else %}
-/// atproto sessions carry no org role or key scopes; webhook administration
-/// stays ungated there (tenancy is still enforced below).
-fn authorize(_info: &ApiKeyInfo, _action: &str) -> Result<(), ApiError> {
-    Ok(())
-}
-{% endif %}
+
 /// Begin the handler's transaction scoped to the caller's organization and
 /// the `app_user` role (transaction-local; a no-op in app_user pool mode).
 async fn scoped(state: &AppState, info: &ApiKeyInfo) -> Result<DatabaseTransaction, ApiError> {

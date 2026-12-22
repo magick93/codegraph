@@ -1062,7 +1062,7 @@ async fn run_scaffold(
     let tera = codegraph_generate::template_engine::create_tera_with_overrides(&[])?;
     let project = ProjectConfig::default();
     let generator = codegraph_generate::scaffold::generator::ScaffoldGenerator::new(
-        out, false, false, false, false, false, false, false, false, false, false, "parallel",
+        out, false, false, false, false, false, false, false, false, "parallel",
     );
     let generation_order = vec![GenerationEntry {
         schema_title: "PersonType".to_string(),
@@ -3499,8 +3499,6 @@ async fn run_media_pipeline(
         ifml_frameworks: vec![],
         template_pack_path: None,
         database_target: codegraph_generate::db::dialect::DatabaseTarget::Postgres,
-        has_atproto: false,
-        atproto_tenancy: "shared_pds".to_string(),
         has_fern: false,
         has_emdash: false,
         fern_sdk_languages: vec!["typescript".to_string()],

@@ -310,6 +310,26 @@ scripts.post_gen = ["cargo check"]
         assert_eq!(resolved.sections["api"].generators, vec!["api_server"]);
     }
 
+    /// A profile written before the AT Protocol generators were removed keeps
+    /// loading: the names are skipped, whatever features it does or does not
+    /// enable.
+    #[test]
+    fn removed_atproto_generators_still_parse_and_never_join_the_plan() {
+        for feature in ["atproto_backend = true", "auth = true"] {
+            let toml = format!(
+                "[profiles.default.meta]\nname = \"default\"\nversion = \"1.0.0\"\n\
+                 description = \"\"\n\n[profiles.default.features]\n{feature}\n\n\
+                 [profiles.default.api]\n\
+                 generators = [\"ddl\", \"lexicon\", \"atproto_xrpc\", \"label_setup\"]\n"
+            );
+            let config: ProfilesConfig = toml::from_str(&toml).unwrap();
+            let resolved = resolve_profile(&config.profiles["default"], None).unwrap();
+            let plan = BuildPlan::from_profile(&resolved, &CapabilityRegistry::new()).unwrap();
+            assert_eq!(plan.entity_generators, vec!["ddl"]);
+            assert!(plan.global_generators.is_empty());
+        }
+    }
+
     #[test]
     fn dto_key_casing_defaults_to_snake() {
         let registry = CapabilityRegistry::new();

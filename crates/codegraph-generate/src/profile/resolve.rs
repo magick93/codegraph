@@ -123,18 +123,6 @@ pub struct ProfileMeta {
     #[serde(default)]
     pub hooks_api_base: Option<String>,
 
-    /// Override the target directory for extensions crate generators.
-    #[serde(default)]
-    pub extensions_base: Option<String>,
-
-    /// Override the target directory for the app config crate.
-    #[serde(default)]
-    pub app_config_base: Option<String>,
-
-    /// Override the target directory for the decision engine crate.
-    #[serde(default)]
-    pub decision_engine_base: Option<String>,
-
     /// Override the target directory for the codegraph-workflow crate.
     #[serde(default)]
     pub codegraph_workflow_base: Option<String>,
@@ -286,9 +274,6 @@ pub(crate) fn resolve_profile(def: &ProfileDef, variant: Option<&str>) -> Result
         generator_name: None,
         domain_types_base: None,
         hooks_api_base: None,
-        extensions_base: None,
-        app_config_base: None,
-        decision_engine_base: None,
         codegraph_workflow_base: None,
         type_contracts_base: None,
         extra_dependencies: None,

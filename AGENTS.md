@@ -5580,15 +5580,10 @@ Namespace = where a type lives + what it can see (hierarchical, dotted,
 import-based); domain stays the bounded-context/deploy boundary. Core-only
 slice — producers (mox/rosetta/JSON-`$id`) connect in #268.
 
-- **Naming-collision resolution**: the AT-Protocol line previously owned
-  `NamespaceNode` with unrelated repo-namespace semantics. It is renamed
-  `AtprotoNamespaceNode` (`types/atproto.rs`), with trait methods
-  `ingest_atproto_namespace`/`get_atproto_namespaces` and grafeo label
-  `:AtprotoNamespace`. The graph-wide namespace concept owns the canonical
-  names: `NamespaceNode { fqn, parent, source }` (`types/namespace.rs`),
-  `:Namespace` label, `ingest_namespace`/`list_namespaces`.
-  `EdgeType::InNamespace` is SHARED by both families (grafeo match uses a
-  `WHERE a.nsid = … OR a.schema_id = …` form).
+- **Node + edge**: `NamespaceNode { fqn, parent, source }`
+  (`types/namespace.rs`), `:Namespace` label,
+  `ingest_namespace`/`list_namespaces`; `EdgeType::InNamespace` links a
+  Schema to its Namespace.
 - **Model**: `SchemaNode.namespace`/`SchemaClassificationData.namespace`
   (`#[serde(default)]`, read-compat with old payloads); schema_id contract =
   `<ns>::<Name>` when namespaced, legacy id verbatim otherwise
@@ -6821,7 +6816,7 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
   `DELETE /api/{v}/api-keys/{id}` (`templates/api/auth_routes.tera`, merged
   into the authenticated `/api/{v}` stack).
   - **Flag.** `auth_api_routes` under `[features]`, default ON. It applies
-    to a Postgres monolith without atproto
+    to a Postgres monolith
     (`ProjectConfig::auth_api_routes_enabled`), and to the workers gateway
     (issue #1094, below).
   - **SQL.** `migrations/0011_api_keys_admin.sql`
@@ -6852,7 +6847,7 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
   to forward `/api/v1/auth/memberships` to a non-existent `AUTH` binding
   (404). The gateway now answers all five routes itself.
   - **Gate.** `ProjectConfig::workers_gateway_auth_routes_enabled` (the same
-    flag, workers + cornucopia, no atproto); `auth_api_routes_served` is
+    flag, workers + cornucopia); `auth_api_routes_served` is
     either topology (the hurl contract reads it).
     `gateway_hosts_platform` (catalog OR auth routes) gates the gateway's
     platform surface: `PLATFORM_DB`, the cornucopia client, the shared
@@ -7442,8 +7437,8 @@ loop in `cmd_doctor` over the shared function), so doctor and generation
 cannot drift. Consumers switched: `db/policy_rls.rs`,
 `db/public_operations_rls.rs`, `ddd/functions_sql.rs` + `ddd/functions.rs`
 (sql migration + `SqlFnImpls` call plane), `api/media.rs`, and — found by the
-grep sweep, same divergence class — `domain_model.rs` +
-`atproto/xrpc_gen.rs` (`{schema}_{table}` module prefix) and
+grep sweep, same divergence class — `domain_model.rs`
+(`{schema}_{table}` module prefix) and
 `ifml_scaffold.rs` (starter `.ifml` schema headers). All committed fixtures
 keep the two equal, so generated output is byte-identical (the ux/forms
 canaries and the `policy_rls` full-output baseline hold; the media doc pin in
@@ -8000,7 +7995,7 @@ intentionally unread binding `_x`. The rules that keep it true:
   (manifest lints included). A new Rust-emitting generator's compile pin
   should use the warning-free check.
 - **Recorded, not yet swept:** the cases-core (`cases/workflows/core/lib.tera`)
-  `executor` module allow, the atproto auth re-export allow, the standalone
+  `executor` module allow, the standalone
   `e2e/` Playwright crate's crate-level allow (#871 — the crate cannot build),
   and the remaining gates that still call the plain `check_generated_output`.
 
@@ -8963,8 +8958,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `38` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v38.md`.
+  `39` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v39.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8978,7 +8973,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 39` while the constant is 38), NOT derived from
+  (`formatVersion 40` while the constant is 39), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -9047,7 +9042,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   36→37 `DddServiceOperation.emitted_refs` (the emitted-event payload
   bindings a composite publishes from, issue #1104),
   37→38 IFML `BindsToEntity`/`BindsToProperty` edges linking to the resolved
-  schema title instead of an assumed `{Entity}Type` —
+  schema title instead of an assumed `{Entity}Type`,
+  38→39 the experimental AT Protocol plane is removed (four node and four
+  edge types) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -10330,7 +10327,7 @@ of truth for extracting entity structure + policies from the graph. Both
 | `crates/codegraph-generate/src/db/cornucopia_queries.rs` | `CornucopiaQueryGenerator` — annotated SQL file generation |
 | `crates/codegraph-generate/src/db/cornucopia_config.rs` | `CornucopiaConfigGenerator` — `cornucopia.toml` with type mappings |
 | `crates/codegraph-generate/src/ddd/cornucopia_repo.rs` | `CornucopiaRepoGenerator` — repository adapter wrapper |
-| `crates/codegraph-generate/src/project_config.rs` | `ProjectConfig` — Rust fields composed from `#[serde(flatten)]` sub-configs (`identity`/`paths`/`database`/`deployment`/`codegen`/`cargo`/`integration`/`atproto`/`ux`); the serialized Tera map stays flat + generator dispatch in `registry.rs` |
+| `crates/codegraph-generate/src/project_config.rs` | `ProjectConfig` — Rust fields composed from `#[serde(flatten)]` sub-configs (`identity`/`paths`/`database`/`deployment`/`codegen`/`cargo`/`integration`/`ux`); the serialized Tera map stays flat + generator dispatch in `registry.rs` |
 | `profiles.toml` | `persistence_provider` feature flag |
 
 ### Persistence lifecycle: one source (issue #786)
@@ -11343,9 +11340,6 @@ cargo test -p codegraph --test grafeo_e2e_tests -- grafeo_generated_code_compile
 - ActiveModel/SeaORM statement payloads cannot carry the context CTE, so
   the context bundle is 1 trip per operation rather than 0; zero-trip CTE
   bundling applies only if repos move off ActiveModel.
-- atproto builds keep the cosmos-extensions AuthorizationService; their
-  scope enforcement rides the same RLS policies. Deep atproto DB-authz
-  (DID-based grants as RLS) is deferred.
 - hr-specs' full e2e (~4,062 specs) is the external acceptance gate;
   403 semantics are preserved by design (custom P0403 errors), so specs
   should pass without updates.
@@ -11796,7 +11790,7 @@ proposed.
 - Pruning merged branches: `git branch --merged master | xargs -r git branch -d`
   locally; remote heads vanish automatically on merge. Stale/discontinued lines
   are tagged `archive/<name>` before deletion (see `archive/*` tags).
-- Worktrees in use: `~/git/codegraph-atproto` (atproto line), `~/git/codegraph-ifml`
+- Worktrees in use: `~/git/codegraph-ifml`
   (IFML line), `~/git/codegraph-samm` (SAMM spike).
 
 ## Code conventions
@@ -12518,7 +12512,7 @@ The webhook plane is tenant-scoped and admin-gated in both topologies.
   create 201 with the secret → read without it → list → update → rotate
   (a new secret) → subscribe 201 → list subscriptions and deliveries →
   unknown delivery retry 404 → unknown endpoint 404 → another org's key 404
-  → a key without `platform.webhooks.*` 403 (skipped under atproto) →
+  → a key without `platform.webhooks.*` 403 →
   delete subscription 204 → delete endpoint 204 → 404. Live delivery,
   signature verification and backoff stay the consumer e2e's job.
 

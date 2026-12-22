@@ -151,9 +151,7 @@ pub struct DomainEntry {
     /// without entities, in both topologies; an entity-less domain
     /// (`entities = []`, `auto_discover = false`) generates only the router
     /// scaffold and, in workers topology, a per-domain worker crate plus a
-    /// gateway binding. Exception: an entity-less domain of an atproto
-    /// monolith is served by the `cosmos_extensions` crate instead, and gets
-    /// no generated router. Defaults to false.
+    /// gateway binding. Defaults to false.
     #[serde(default)]
     pub custom_routes: bool,
 }

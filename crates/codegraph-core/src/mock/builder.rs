@@ -15,8 +15,6 @@ pub struct MockEngineBuilder {
     extends_map: HashMap<String, Vec<SchemaNode>>,
     allof_targets: HashMap<String, Vec<String>>,
     enum_values: HashMap<String, Vec<EnumValue>>,
-    /// (schema_title, lexicon_nsid) pairs for get_lexicon_by_schema lookups.
-    schema_lexicons: HashMap<String, String>,
 }
 
 impl MockEngineBuilder {
@@ -100,12 +98,6 @@ impl MockEngineBuilder {
 
     pub fn with_enum_values(mut self, schema_title: &str, values: Vec<EnumValue>) -> Self {
         self.enum_values.insert(schema_title.to_string(), values);
-        self
-    }
-
-    pub fn with_lexicon_mapping(mut self, schema_title: &str, lexicon_nsid: &str) -> Self {
-        self.schema_lexicons
-            .insert(schema_title.to_string(), lexicon_nsid.to_string());
         self
     }
 
@@ -195,12 +187,6 @@ impl MockEngineBuilder {
             let mut enum_values = engine.enum_values.lock().unwrap();
             for (k, v) in self.enum_values {
                 enum_values.insert(k, v);
-            }
-        }
-        {
-            let mut schema_lexicons = engine.schema_lexicons.lock().unwrap();
-            for (k, v) in self.schema_lexicons {
-                schema_lexicons.insert(k, v);
             }
         }
         engine

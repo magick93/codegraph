@@ -56,18 +56,36 @@ pub struct CapabilityRegistry {
     pub generators: HashMap<String, GeneratorCapability>,
 }
 
+/// Why every AT Protocol generator is retired.
+const ATPROTO_RETIRED: &str = "the experimental AT Protocol support was removed";
+
 /// Generators that a profile may still NAME but that never run (issue #897).
-/// Each entry is `(name, why it was retired)`. The name stays a known
-/// capability so an old profile keeps parsing; [`BuildPlan`](super::BuildPlan)
-/// drops it with a warning, the registry builds no generator for it, and
+/// Each entry is `(name, why it was retired)`. Validation accepts the name so
+/// an old profile keeps parsing; [`BuildPlan`](super::BuildPlan) drops it with
+/// a warning, the registry builds no generator for it, and
 /// `codegraph doctor` warns about it.
-pub const RETIRED_GENERATORS: &[(&str, &str)] = &[(
-    "ui-shell",
-    "it emits a top-level `ui/src/routes/<domain>/<entity>` tree that resolves to \
-     the same URLs as the `(app)` route group `ui_page` writes, so SvelteKit \
-     refuses the project (\"routes conflict with each other\"); retired from \
-     every shipped profile in 59bebef7",
-)];
+pub const RETIRED_GENERATORS: &[(&str, &str)] = &[
+    (
+        "ui-shell",
+        "it emits a top-level `ui/src/routes/<domain>/<entity>` tree that resolves to \
+         the same URLs as the `(app)` route group `ui_page` writes, so SvelteKit \
+         refuses the project (\"routes conflict with each other\"); retired from \
+         every shipped profile in 59bebef7",
+    ),
+    ("lexicon", ATPROTO_RETIRED),
+    ("lexicon_scaffold", ATPROTO_RETIRED),
+    ("atproto_types", ATPROTO_RETIRED),
+    ("atproto_client", ATPROTO_RETIRED),
+    ("atproto_client_scaffold", ATPROTO_RETIRED),
+    ("atproto_appview", ATPROTO_RETIRED),
+    ("atproto_xrpc", ATPROTO_RETIRED),
+    ("atproto_xrpc_router", ATPROTO_RETIRED),
+    ("atproto_xrpc_merge", ATPROTO_RETIRED),
+    ("atproto_identity", ATPROTO_RETIRED),
+    ("atproto_generated_types", ATPROTO_RETIRED),
+    ("label_setup", ATPROTO_RETIRED),
+    ("service_tables", ATPROTO_RETIRED),
+];
 
 /// The retirement reason when `name` (`-`/`_`-insensitive) is a retired
 /// generator.
@@ -86,7 +104,7 @@ impl CapabilityRegistry {
     }
 
     /// True when this generator is gated behind a backend dependency flag
-    /// (`grpc_backend`, `atproto_backend`, `fern_sdk`) — i.e. its output
+    /// (`grpc_backend`, `fern_sdk`) — i.e. its output
     /// requires dependencies the scaffolded Cargo.toml only enables when the
     /// corresponding profile feature is on. Such generators must not run
     /// without an explicit [`BuildPlan`]: a plan-less run cannot know whether
@@ -98,7 +116,6 @@ impl CapabilityRegistry {
                 matches!(
                     f.as_str(),
                     "grpc_backend"
-                        | "atproto_backend"
                         | "fern_sdk"
                         | "emdash_plugins"
                         | "rls_from_policy"
@@ -116,6 +133,11 @@ impl CapabilityRegistry {
     pub fn validate_profile(&self, profile: &ResolvedProfile) -> Result<()> {
         for (section_name, section) in &profile.sections {
             for gen_name in &section.generators {
+                // A retired generator never runs, so its target and required
+                // features no longer matter; the plan warns and drops it.
+                if retired_generator_reason(gen_name).is_some() {
+                    continue;
+                }
                 let cap = self.get(gen_name).ok_or_else(|| {
                     let known: Vec<_> = self.generators.keys().cloned().collect();
                     Error::Config(format!(
@@ -233,8 +255,6 @@ pub(crate) fn base_capabilities() -> HashMap<String, GeneratorCapability> {
         // ── Global generators ──────────────────────────────────────────
         cap("basejump_setup",       Global, Common, &[], &[]),
         cap("pgmq_setup",           Global, Common, &[], &[]),
-        cap("label_setup",          Global, Common, &["has_labels"], &[]),
-        cap("service_tables",        Global, Common, &["atproto_backend"], &[]),
         cap("platform_schema",      Global, Common, &[], &[]),
         cap("platform_grants",      Global, Common, &[], &[]),
         cap("workflow_seed",        Global, Common, &[], &[]),
@@ -302,16 +322,6 @@ pub(crate) fn base_capabilities() -> HashMap<String, GeneratorCapability> {
         cap("emdash_plugin_scaffold", Global, Ui,  &["emdash_plugins"], &[]),
 
         // ── AT Protocol generators ─────────────────────────────────────
-        cap("lexicon",              Entity, Common, &["atproto_backend"], &[]),
-        cap("lexicon_scaffold",     Global, Common, &["atproto_backend"], &[]),
-        cap("atproto_types",        Entity, Common, &["atproto_backend"], &[]),
-        cap("atproto_client",       Entity, Common, &["atproto_backend"], &[]),
-        cap("atproto_client_scaffold", Global, Common, &["atproto_backend"], &[]),
-        cap("atproto_appview",      Domain, Common, &["atproto_backend"], &[]),
-        cap("atproto_xrpc",         Entity, Common, &["atproto_backend"], &[]),
-        cap("atproto_xrpc_router",  Domain, Common, &["atproto_backend"], &[]),
-        cap("atproto_xrpc_merge",   Global, Common, &["atproto_backend"], &[]),
-        cap("atproto_identity",     Global, Common, &["atproto_backend"], &[]),
     ];
 
     entries.into_iter().map(|c| (c.name.clone(), c)).collect()

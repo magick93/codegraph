@@ -33,7 +33,6 @@ pub mod ux;
 pub mod validation;
 
 pub mod api;
-pub mod atproto;
 pub mod cases;
 pub mod charts;
 pub mod cli;
@@ -83,8 +82,7 @@ pub use pipeline::{
     run_ifml_generators,
 };
 pub use project_config::{
-    AtprotoConfig, CargoConfig, CodegenConfig, DatabaseConfig, DeploymentConfig, DtoKeyCasing,
-    GenerationEntry, GeneratorOpts, IdentityConfig, IntegrationFlags, PathsConfig, ProjectConfig,
-    UxConfig, namespace_dir_prefix, namespace_module_dir, namespace_rust_prefix,
-    validate_ui_package_scope,
+    CargoConfig, CodegenConfig, DatabaseConfig, DeploymentConfig, DtoKeyCasing, GenerationEntry,
+    GeneratorOpts, IdentityConfig, IntegrationFlags, PathsConfig, ProjectConfig, UxConfig,
+    namespace_dir_prefix, namespace_module_dir, namespace_rust_prefix, validate_ui_package_scope,
 };

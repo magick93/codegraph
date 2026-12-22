@@ -254,61 +254,10 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     // Hook registry — lifecycle hooks + authz service. Built before AppState so
     // command/query handlers receive their per-entity lifecycle hook.
     let mut hooks_registry = {{ project.hooks_api_crate }}::HookRegistry::default();
-{% if has_atproto %}
-    hooks_registry.register_authorization(std::sync::Arc::new(
-        cosmos_extensions::authorization::AuthorizationServiceImpl::new(db.clone()),
-    ));
-    cosmos_extensions::did_validation::register_did_validation_hooks(&mut hooks_registry);
-{% endif %}
+
 {% endif %}
 
-{% if has_atproto %}
-    // Application context for the hand-written HTTP layer (cosmos-extensions).
-    // Builds the identity service, AT Protocol service auth and the OAuth
-    // provider from the environment (AppContext::from_env — ATPROTO_* /
-    // OAUTH_* / SUPABASE_JWT_SECRET) and shares the HookRegistry so the
-    // hand-written auth / oauth / migration / identity routers can reach the
-    // email adapter and the AuthorizationService.
-    let app_ctx = cosmos_extensions::http::AppContext::from_env(
-        db.clone(),
-        {% if project.hooks_api_crate %}Some(std::sync::Arc::new(hooks_registry.clone())){% else %}None{% endif %},
-    )?;
-
-    {
-        // Trust attestation verification (issue #43): cryptographically verify
-        // the attestation signature before the row is created. Rejects
-        // tampered signatures and unresolvable issuers with 422.
-        hooks_registry.crm_trust_attestation = Some(std::sync::Arc::new(
-            cosmos_extensions::trust_lifecycle::TrustAttestationLifecycleHook::from_app_context(
-                app_ctx.as_ref(),
-            ),
-        ));
-    }
-
-    {
-        // Issue #34: declare the accessibility labeler service (idempotent).
-        // Best-effort: a did:web authority may not have a hosted repo, so a
-        // failure to persist is logged, not fatal.
-        if let (Some(labeler), Some(client)) =
-            (app_ctx.labeler.clone(), app_ctx.atproto_client.clone())
-        {
-            let did = labeler.labeler_did().to_string();
-            let declaration = serde_json::json!({
-                "policies": { "labelValues": cosmos_extensions::labels::ALL_LABEL_VALUES },
-                "createdAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            });
-            tokio::spawn(async move {
-                match client
-                    .create_record_with_rkey("app.bsky.labeler.service", "self", &declaration)
-                    .await
-                {
-                    Ok(_) => tracing::info!("declared labeler service for {}", did),
-                    Err(e) => tracing::warn!("failed to declare labeler service: {}", e),
-                }
-            });
-        }
-    }
-{% endif %}{% if project.has_extension_points %}
+{% if project.has_extension_points %}
     // SeaORM monolith: the dispatcher shares the serving pool. Under
     // cornucopia (workers topology) each worker crate constructs its own
     // dispatcher from the ClientSource handle — the monolith carries None.
@@ -407,15 +356,6 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 {% endif %}
 {% if project.hooks_api_crate %}
         registry: hooks_registry,
-{% endif %}{% if has_atproto %}
-        identity: app_ctx.identity.clone(),
-
-        atproto_auth: app_ctx.atproto_auth.clone(),
-
-        atproto_client: app_ctx.atproto_client.clone(),
-
-        oauth_provider: app_ctx.oauth_provider.clone(),
-
 {% endif %}
 {% if has_admin_cli %}
         jwt_secret: config.jwt_secret()?,
@@ -477,86 +417,6 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 {% if has_operation_jobs %}    // Background service operations (issue #1115): runs each committed job
     // under the session of the request that started it.
     let _operation_jobs = crate::operation_jobs::spawn(state.clone());
-{% endif %}{% if has_atproto %}
-    // AT Protocol live-stream consumers. The rsky firehose is the durable
-    // default; setting JETSTREAM_ENABLED=true swaps every per-domain consumer
-    // to a Jetstream WebSocket (pre-decoded JSON, collection-filtered) that
-    // emits the identical CommitEvent through the same persist sink.
-    let firehose_url = std::env::var("FIREHOSE_URL")
-        .unwrap_or_else(|_| "wss://bsky.network/xrpc".to_string());
-    let use_jetstream = std::env::var("JETSTREAM_ENABLED")
-        .map(|v| v == "1" || v.to_lowercase() == "true")
-        .unwrap_or(false);
-    let jetstream_url = std::env::var("JETSTREAM_URL")
-        .unwrap_or_else(|_| cosmos_extensions::atproto::jetstream::DEFAULT_JETSTREAM_URL.to_string());
-{% for domain in domains %}
-{% if domain.entities | length > 0 %}
-    {
-        let db = db.clone();
-        let firehose_url = firehose_url.clone();
-        let jetstream_url = jetstream_url.clone();
-        let fh_token = shutdown_token.child_token();
-        tokio::spawn(async move {
-            use crate::atproto::appview::ingest_{{ domain.name }};
-            if use_jetstream {
-                let mut client = cosmos_extensions::atproto::jetstream::JetstreamClient::new(
-                    &jetstream_url,
-                    &[{% for nsid in domain.atproto_nsids %}"{{ nsid }}"{% if not loop.last %}, {% endif %}{% endfor %}],
-                )
-                .expect("invalid JETSTREAM_URL");
-                tracing::info!("Starting jetstream consumer for domain: {{ domain.name }}");
-                tokio::select! {
-                    _ = fh_token.cancelled() => {
-                        tracing::info!("jetstream consumer shutting down: {{ domain.name }}");
-                    }
-                    _ = ingest_{{ domain.name }}::ingest_{{ domain.name }}(client, db) => {}
-                }
-                } else {
-                    let mut firehose = crate::atproto::firehose::FirehoseClient::new(&firehose_url).unwrap();
-                    tracing::info!("Starting firehose consumer for domain: {{ domain.name }}");
-                    tokio::select! {
-                        _ = fh_token.cancelled() => {
-                            tracing::info!("firehose consumer shutting down: {{ domain.name }}");
-                        }
-                        _ = ingest_{{ domain.name }}::ingest_{{ domain.name }}(firehose, db) => {}
-                    }
-                }
-            });
-        }
-{% endif %}
-{% endfor %}
-{% if has_labels %}
-    {
-        // AT Protocol labels subscriber (issue #33): consumes
-        // com.atproto.label.subscribeLabels (#labels frames) and persists
-        // applied labels into `atproto.label`. This is an independent consumer
-        // (labels are free-standing data objects, not per-domain records), so
-        // it spawns beside the record consumers with the same child_token +
-        // tokio::select! graceful-shutdown pattern.
-        let db = db.clone();
-        let firehose_url = firehose_url.clone();
-        let label_token = shutdown_token.child_token();
-        let labeler = app_ctx.labeler.clone();
-        let label_resolver: Option<std::sync::Arc<cosmos_extensions::http::identity::IdentityService>> =
-            app_ctx.identity.as_ref().map(|id| std::sync::Arc::new(id.clone()));
-        tokio::spawn(async move {
-            let mut firehose = crate::atproto::firehose::FirehoseClient::new_labels(&firehose_url)
-                .expect("invalid FIREHOSE_URL for label subscriber");
-            tracing::info!("Starting label firehose consumer (com.atproto.label.subscribeLabels)");
-            tokio::select! {
-                _ = label_token.cancelled() => {
-                    tracing::info!("label firehose consumer shutting down");
-                }
-                _ = cosmos_extensions::label_ingest::ingest_labels(
-                    firehose,
-                    db,
-                    labeler,
-                    label_resolver,
-                ) => {}
-            }
-        });
-    }
-{% endif %}
 {% endif %}
 
     let shutdown_signal = async move {
@@ -608,7 +468,7 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 
     let api_routes = axum::Router::new()
 {% for domain in domains %}
-{% if domain.entities | length > 0 or domain.has_custom_routes and not has_atproto %}
+{% if domain.entities | length > 0 or domain.has_custom_routes %}
         .nest("/{{ domain.name }}", crate::api::{{ domain.name }}::router::router())
 {% endif %}
 {% endfor %}
@@ -624,30 +484,14 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 {% endif %}{% if has_webhooks %}
         .nest("/webhooks", crate::webhook_router::webhook_routes())
 {% endif %}
-{% if has_atproto and project.hooks_api_crate %}
-        // Inject the registered AuthorizationService into request extensions so
-        // the generated permission middleware can reach it without a State
-        // extractor (route-level layers cannot access router state).
-        .layer(axum::Extension(state.registry.authorization.clone()))
-{% endif %}
+
         // API-key scope enforcement is DB-level (#169): the RESTRICTIVE
         // scope_enforced_* RLS policies enforce scopes in the same statement
         // that touches the data, so the permission middleware needs no pooled
         // DB connection extension.
-{% if has_atproto %}
-        .layer(axum::middleware::from_fn({
-            let app_ctx = app_ctx.clone();
-            move |request: axum::extract::Request, next: axum::middleware::Next| {
-                cosmos_extensions::http::middleware::auth_middleware(
-                    app_ctx.clone(),
-                    request,
-                    next,
-                )
-            }
-        }));
-{% else %}
+
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::middleware::auth_middleware));
-{% endif %}
+
 
     // The whole router is assembled as `Router<()>`: the generated AppState
     // pieces (health, /api/v1 stack, per-domain XRPC routers) are closed with
@@ -686,82 +530,7 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
                 ])
         )
 
-        // ── Hand-written extension routes (cosmos-extensions) ──
-        // The auth / oauth / identity / migration / oauth-admin / platform /
-        // well-known / XRPC-identity routers are hand-written extension code
-        // (cosmos_extensions::http::*) built against a single `Arc<AppContext>`
-        // and closed to `Router<()>` inside the crate.
-{% if has_atproto %}
-        .merge(cosmos_extensions::http::well_known_routes(app_ctx.clone()))
-        .nest("/auth", cosmos_extensions::http::auth_routes(app_ctx.clone()))
-        .merge(cosmos_extensions::http::oauth_routes(app_ctx.clone()))
-        .route(
-            "/api-docs/oauth/openapi.json",
-            axum::routing::get(cosmos_extensions::http::auth::oauth_openapi::oauth_openapi_json),
-        )
-        .nest(
-            "/api/identity",
-            cosmos_extensions::http::identity_admin_routes(app_ctx.clone()),
-        )
-        // Email-claim ownership for unconfirmed person records (issue #74).
-        .nest(
-            "/api/claims",
-            cosmos_extensions::http::claims_routes(app_ctx.clone()),
-        )
-        .nest(
-            "/api/migration",
-            cosmos_extensions::http::migration_routes(app_ctx.clone()),
-        )
-        .nest(
-            "/api/oauth-admin",
-            cosmos_extensions::http::oauth_admin_routes(app_ctx.clone()),
-        )
-        .nest(
-            "/api/v1/platform",
-            cosmos_extensions::http::platform_routes(app_ctx.clone()),
-        )
-         .merge(crate::atproto::xrpc::xrpc_routes().with_state(state.clone()))
-         .merge(cosmos_extensions::http::xrpc_identity_routes(app_ctx.clone()))
-         // XRPC labels (issue #34) + push (issue #40): hand-written extension
-         // routers with full /xrpc paths, merged at the app root.
-         .merge(cosmos_extensions::http::xrpc_labels_routes(app_ctx.clone()))
-         .merge(cosmos_extensions::http::xrpc_push_routes(app_ctx.clone()))
-         // Labeler admin issuance (issue #34): POST /api/admin/labels.
-         .merge(cosmos_extensions::http::label_admin_routes(app_ctx.clone()))
-         // Trust transitivity (issue #43): /api/community_graph/trust-path.
-         // NOTE: deliberately NOT under /api/v1/community_graph — that prefix
-         // is owned by the generated domain router (nested inside /api/v1) and
-         // double-nesting the same prefix drops extension routes (axum).
-         .nest(
-             "/api/community_graph",
-             cosmos_extensions::http::trust_routes(app_ctx.clone()),
-         )
-         // Starter packs (issue #44): /api/v1/onboarding/starter-pack/*.
-         .nest(
-             "/api/v1/onboarding/starter-pack",
-             cosmos_extensions::http::onboarding_routes(app_ctx.clone()),
-         )
-         // Embedded space authority (issue #39, teaser — bearer flow):
-         // /xrpc/com.atproto.space.{getSpaceCredential,getDelegationToken,getSpace,listRepos}.
-         // Armed from SPACE_AUTHORITY_DID / SPACE_SIGNING_KEY_HEX /
-         // SPACE_CREDENTIAL_TTL_SECS; the consent-backed care-circle policy
-         // consults the delegation/consent/support tables.
-         .merge(cosmos_extensions::space::http::space_routes(app_ctx.clone()))
-         // XRPC resource-server auth (issue #36 Wave C sub-task 12): accepts
-         // OAuth DPoP-bound access tokens alongside the AT Protocol service JWT
-         // and TEST_MODE persona paths, injecting AtprotoDid into extensions.
-         .layer(axum::middleware::from_fn({
-             let app_ctx = app_ctx.clone();
-             move |request: axum::extract::Request, next: axum::middleware::Next| {
-                 cosmos_extensions::http::auth::oauth_middleware::oauth_xrpc_auth(
-                     app_ctx.clone(),
-                     request,
-                     next,
-                 )
-             }
-         }))
-{% endif %}
-         ;
+        ;
 
     // --- END GENERATED ---
 

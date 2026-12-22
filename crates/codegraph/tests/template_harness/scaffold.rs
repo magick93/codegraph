@@ -25,8 +25,6 @@ async fn scaffold_main() {
         false,
         false,
         false,
-        false,
-        false,
         "sea-orm",
     );
     let files = generator
@@ -131,8 +129,6 @@ async fn scaffold_error_module() {
 
     let generator = generate::scaffold::generator::ScaffoldGenerator::new(
         &output_dir,
-        false,
-        false,
         false,
         false,
         false,
@@ -363,8 +359,6 @@ async fn scaffold_main_has_graceful_shutdown() {
         false,
         false,
         false,
-        false,
-        false,
         "sea-orm",
     );
     let files = generator
@@ -405,8 +399,6 @@ async fn scaffold_main_has_health_ready() {
 
     let generator = generate::scaffold::generator::ScaffoldGenerator::new(
         &output_dir,
-        false,
-        false,
         false,
         false,
         false,
@@ -506,8 +498,6 @@ async fn scaffold_cargo_toml_has_shadow_rs() {
         false,
         false,
         false,
-        false,
-        false,
         "sea-orm",
     );
     let files = generator
@@ -553,8 +543,6 @@ async fn scaffold_generates_build_rs() {
         false,
         false,
         false,
-        false,
-        false,
         "sea-orm",
     );
     let files = generator
@@ -588,8 +576,6 @@ async fn scaffold_main_has_version_endpoint() {
 
     let generator = generate::scaffold::generator::ScaffoldGenerator::new(
         &output_dir,
-        false,
-        false,
         false,
         false,
         false,
@@ -680,8 +666,6 @@ async fn scaffold_cargo_toml_with_sqlite_dialect() {
 
     let generator = generate::scaffold::generator::ScaffoldGenerator::new(
         &output_dir,
-        false,
-        false,
         false,
         false,
         false,

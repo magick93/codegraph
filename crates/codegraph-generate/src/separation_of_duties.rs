@@ -104,7 +104,7 @@ pub fn project_refusals(config: &DomainConfig, project: &ProjectConfig) -> Vec<S
             refusals.push(format!(
                 "[rbac.separation_of_duties] {}: tenant_configurable = true needs the \
                  generated `/separation-of-duties` routes, which are served with the \
-                 identity routes (auth_api_routes = true, without atproto)",
+                 identity routes (auth_api_routes = true)",
                 rule.name
             ));
         }

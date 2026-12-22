@@ -13,7 +13,7 @@
 //!   rule so no separate `nodes_core.rs` was needed)
 //! - `nodes_ifml.rs` — the 6 IFML ingest methods
 //! - `nodes_authz.rs` — policy + actor/capability/grant ingest
-//! - `nodes_misc.rs` — regulatory, function/rule, atproto, API metamodel,
+//! - `nodes_misc.rs` — regulatory, function/rule, API metamodel,
 //!   persistence/security, mox remainder
 
 mod edges;
@@ -34,15 +34,15 @@ use async_trait::async_trait;
 use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphIngestor;
 use codegraph_core::types::{
-    ActionNode, ActorPolicyModel, ApiOperationNode, ApiResourceNode, AtprotoNamespaceNode,
-    CaseModelGraph, ChartDefinitionNode, CodeList, CollectionNode, CompositeColumn, CompositeRange,
-    ConditionKind, ConditionNode, DataBindingNode, DddModelGraph, DeployModelGraph, EdgeProperties,
-    EdgeType, EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, FunctionNode,
-    HttpEndpointNode, IfmlManifestNode, IngestStats, InteractionNode, LexiconNode, MembershipNode,
-    ModuleDefinitionNode, MoxDomainModel, NamespaceImport, NamespaceNode, ParameterDefinitionNode,
-    PermissionNode, PipelineNode, PropertyNode, RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode,
-    RegulatoryOwner, RelationshipNode, RepositoryNode, RuleNode, SchemaNode, SecurityIdentityNode,
-    TenantNode, ViewComponentNode, ViewContainerNode,
+    ActionNode, ActorPolicyModel, ApiOperationNode, ApiResourceNode, CaseModelGraph,
+    ChartDefinitionNode, CodeList, CompositeColumn, CompositeRange, ConditionKind, ConditionNode,
+    DataBindingNode, DddModelGraph, DeployModelGraph, EdgeProperties, EdgeType, EnumValue,
+    ErrorDefinitionNode, EventNode, EvtModelGraph, FunctionNode, HttpEndpointNode,
+    IfmlManifestNode, IngestStats, InteractionNode, MembershipNode, ModuleDefinitionNode,
+    MoxDomainModel, NamespaceImport, NamespaceNode, ParameterDefinitionNode, PermissionNode,
+    PipelineNode, PropertyNode, RegulatoryEdgeKind, RegulatoryKind, RegulatoryNode,
+    RegulatoryOwner, RelationshipNode, RuleNode, SchemaNode, SecurityIdentityNode, TenantNode,
+    ViewComponentNode, ViewContainerNode,
 };
 
 use self::gql::CountingSession;
@@ -548,18 +548,9 @@ impl GrafeoEngine {
                 self,
                 "MATCH (n) WHERE n:ViewContainer OR n:ViewComponent OR n:Event OR n:ActionNode OR n:ParameterDefinition OR n:DataBinding RETURN count(n) AS cnt",
             )?,
-            lexicons_ingested: count_from_gql(self, "MATCH (l:Lexicon) RETURN count(l) AS cnt")?,
-            collections_ingested: count_from_gql(
-                self,
-                "MATCH (c:Collection) RETURN count(c) AS cnt",
-            )?,
             namespaces_ingested: count_from_gql(
                 self,
                 "MATCH (n:Namespace) RETURN count(n) AS cnt",
-            )?,
-            repositories_ingested: count_from_gql(
-                self,
-                "MATCH (r:Repository) RETURN count(r) AS cnt",
             )?,
             api_resource_count: count_from_gql(
                 self,
@@ -796,14 +787,6 @@ impl GraphIngestor for GrafeoEngine {
         self.insert_chart_definition(node).await
     }
 
-    async fn ingest_atproto_namespace(
-        &self,
-        node: &AtprotoNamespaceNode,
-    ) -> Result<String, GraphError> {
-        crate::perf::bump_ingest_node();
-        self.insert_atproto_namespace(node).await
-    }
-
     async fn ingest_namespace(&self, node: &NamespaceNode) -> Result<String, GraphError> {
         crate::perf::bump_ingest_node();
         self.insert_namespace(node).await
@@ -812,21 +795,6 @@ impl GraphIngestor for GrafeoEngine {
     async fn ingest_namespace_import(&self, import: &NamespaceImport) -> Result<(), GraphError> {
         crate::perf::bump_ingest_node();
         self.insert_namespace_import(import).await
-    }
-
-    async fn ingest_lexicon(&self, node: &LexiconNode) -> Result<String, GraphError> {
-        crate::perf::bump_ingest_node();
-        self.insert_lexicon(node).await
-    }
-
-    async fn ingest_collection(&self, node: &CollectionNode) -> Result<String, GraphError> {
-        crate::perf::bump_ingest_node();
-        self.insert_collection(node).await
-    }
-
-    async fn ingest_repository(&self, node: &RepositoryNode) -> Result<String, GraphError> {
-        crate::perf::bump_ingest_node();
-        self.insert_repository(node).await
     }
 
     async fn finalize(&self) -> Result<IngestStats, GraphError> {

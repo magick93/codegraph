@@ -38,7 +38,7 @@ pub struct Manifest {
     pub generated: Vec<String>,
     #[serde(rename = "generatedBy")]
     pub generated_by: String,
-    /// Git commit of the codegraph-atproto checkout that produced this tree.
+    /// Git commit of the codegraph checkout that produced this tree.
     /// Consumers use it to pin the generator source before verifying drift
     /// (CI checks out this rev so a fresh regen is byte-comparable).
     #[serde(rename = "codegraphCommit")]

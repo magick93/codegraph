@@ -28,9 +28,6 @@ services:
       DATABASE_URL: postgres://postgres:postgres@db:5432/community_os_test
       SUPABASE_JWT_SECRET: test-secret-for-e2e-only
       SUPABASE_URL: http://localhost:54321
-      ATPROTO_AUTHORITY: community.os
-      PDS_ENDPOINT: http://localhost:2583
-      FIREHOSE_HOST: localhost
       APP_ENV: development
       RUST_LOG: warn
       TEST_MODE: "true"

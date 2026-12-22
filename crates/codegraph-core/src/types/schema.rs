@@ -69,9 +69,7 @@ pub struct SchemaNode {
     pub has_any_of: bool,
     pub has_definitions: bool,
     /// Custom top-level JSON Schema annotations (`x-*` keys) preserved from the
-    /// raw schema file. Used by generators to opt into protocol-layer behavior
-    /// (e.g. `"x-selfLabels": true` adds the `com.atproto.label.defs#selfLabels`
-    /// field to an entity's AT Protocol record type).
+    /// raw schema file. Used by generators for per-schema opt-ins.
     #[serde(default)]
     pub custom_annotations: HashMap<String, serde_json::Value>,
     /// Per-definition access flag (issue #279): `Public` or `Private` when

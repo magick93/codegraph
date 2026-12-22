@@ -29,8 +29,6 @@ pub struct EntityModel {
     pub domain: String,
     /// REST URL path segment: "person-record"
     pub api_path: String,
-    /// AT Protocol NSID: "community.os.crm.person_record"
-    pub nsid: String,
     /// Fields, deduplicated and fully typed
     pub fields: Vec<EntityField>,
     /// CRUD operations enabled for this entity
@@ -156,14 +154,13 @@ pub struct EntityOperations {
 /// Build a fully-resolved `EntityModel` from the graph database.
 ///
 /// Queries the graph DB once per entity. Fields are deduplicated (inheritance
-/// chains like NounType → AtProtocolInclusion → PersonBaseType → PersonRecordType
-/// produce duplicate `did` fields — only the first occurrence is kept).
+/// chains like NounType → PersonBaseType → PersonRecordType can produce
+/// duplicate fields — only the first occurrence is kept).
 pub async fn build_entity_model(
     db: &dyn GraphQuerier,
     schema_title: &str,
     domain: &str,
     config: &DomainConfig,
-    authority: &str,
 ) -> Result<EntityModel> {
     let schema = db
         .get_schema_in_domain(schema_title, domain)
@@ -195,12 +192,6 @@ pub async fn build_entity_model(
         list: operations.iter().any(|s| s == "list"),
     };
 
-    let nsid = if authority.is_empty() {
-        format!("community.os.{}.{}", domain, schema.pg_table_name())
-    } else {
-        format!("{}.{}.{}", authority, domain, schema.pg_table_name())
-    };
-
     // Issue #702: the domain key is the single Postgres schema source of
     // truth — the `{schema}_{table}` module prefix must match the entity
     // module the DDL/entity plane emits (which keys off the domain key).
@@ -216,7 +207,6 @@ pub async fn build_entity_model(
         entity_module,
         domain: domain.to_string(),
         api_path: schema.api_path_segment.clone(),
-        nsid,
         fields,
         operations: ops,
         pg_schema,

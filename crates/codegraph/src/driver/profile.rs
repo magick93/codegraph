@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Result;
 use crate::generate::{
-    AtprotoConfig, CargoConfig, CodegenConfig, DatabaseConfig, DeploymentConfig, DtoKeyCasing,
-    IdentityConfig, IntegrationFlags, PathsConfig, ProjectConfig, UxConfig,
+    CargoConfig, CodegenConfig, DatabaseConfig, DeploymentConfig, DtoKeyCasing, IdentityConfig,
+    IntegrationFlags, PathsConfig, ProjectConfig, UxConfig,
 };
 
 /// Load and resolve the profile: CLI `--ifml-framework` injection, the
@@ -162,9 +162,6 @@ fn project_config_from_profile(
         paths: PathsConfig {
             domain_types_base: meta.domain_types_base.clone().unwrap_or_default(),
             hooks_api_base: meta.hooks_api_base.clone().unwrap_or_default(),
-            extensions_base: meta.extensions_base.clone().unwrap_or_default(),
-            app_config_base: meta.app_config_base.clone().unwrap_or_default(),
-            decision_engine_base: meta.decision_engine_base.clone().unwrap_or_default(),
             codegraph_workflow_base: meta.codegraph_workflow_base.clone().unwrap_or_default(),
             type_contracts_base: meta.type_contracts_base.clone().unwrap_or_default(),
         },
@@ -204,7 +201,6 @@ fn project_config_from_profile(
         },
         cargo,
         integration: IntegrationFlags {
-            has_atproto: plan.has_atproto,
             has_fern: plan.has_fern,
             fern_sdk_languages: plan.fern_sdk_languages.clone(),
             has_emdash: plan.has_emdash,
@@ -217,16 +213,6 @@ fn project_config_from_profile(
                 .unwrap_or(false),
             emdash_site_pages_base: String::new(),
             emdash_site_e2e_base: String::new(),
-        },
-        atproto: AtprotoConfig {
-            atproto_authority: String::new(),
-            atproto_tenancy: plan.atproto_tenancy.clone(),
-            atproto_float_policy: resolved
-                .features
-                .get("atproto_float_policy")
-                .and_then(|v| v.as_str())
-                .unwrap_or("integer_scaled")
-                .to_string(),
         },
         ux: UxConfig { ux: None },
     }

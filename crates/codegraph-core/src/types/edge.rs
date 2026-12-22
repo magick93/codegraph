@@ -40,13 +40,6 @@ pub enum EdgeType {
     ChartBindsEntity,
     ChartBindsProperty,
 
-    // AT Protocol edge types
-    InNamespace,
-    ProjectsToLexicon,
-    DefinesCollection,
-    LexiconReferences,
-    StoredInRepository,
-
     // API metamodel edge types
     ExposesResource,
     BindsToSchema,
@@ -100,11 +93,12 @@ pub enum EdgeType {
     RuleAppliesTo,
     RuleReference,
 
-    // Namespace plane edge types (issue #267). `InNamespace` (above, shared
-    // with the AT-Protocol line) links Schema → Namespace;
+    // Namespace plane edge types (issue #267). `InNamespace` links
+    // Schema → Namespace;
     // `NamespaceParent` links a child namespace to its parent;
     // `NamespaceImports` carries the wildcard/alias payload;
     // `NamespaceDepends` is derived (through the domain depends_on plane).
+    InNamespace,
     NamespaceParent,
     NamespaceImports,
     NamespaceDepends,

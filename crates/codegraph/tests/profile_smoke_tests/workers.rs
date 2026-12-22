@@ -40,8 +40,6 @@ async fn run_routing_generators(
         ifml_frameworks: vec![],
         template_pack_path: None,
         database_target: codegraph::generate::db::dialect::DatabaseTarget::Postgres,
-        has_atproto: false,
-        atproto_tenancy: "shared_pds".to_string(),
         has_fern: false,
         has_emdash: false,
         fern_sdk_languages: vec!["typescript".to_string()],

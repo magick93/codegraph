@@ -28,7 +28,7 @@ fn project(strategy: DependencyStrategy) -> ProjectConfig {
 }
 
 /// Minimal scaffold context: only the vars `scaffold/cargo_toml.tera` reads
-/// on the no-extras path (no grpc/atproto/seed/cli/test-gen branches).
+/// on the no-extras path (no grpc/seed/cli/test-gen branches).
 #[derive(serde::Serialize)]
 struct ScaffoldCtx {
     app_name: &'static str,
@@ -36,17 +36,14 @@ struct ScaffoldCtx {
     has_seed: bool,
     has_fern: bool,
     has_test_gen: bool,
-    has_atproto: bool,
     has_grpc: bool,
     has_admin_cli: bool,
     domain_types_path: &'static str,
     hooks_api_path: &'static str,
-    extensions_path: &'static str,
     seed_crate_path: &'static str,
     has_webhooks: bool,
     has_reports: bool,
     has_auth_rate_limit: bool,
-    has_labels: bool,
     migration_strategy: &'static str,
 }
 
@@ -57,17 +54,14 @@ fn scaffold_ctx() -> ScaffoldCtx {
         has_seed: false,
         has_fern: false,
         has_test_gen: false,
-        has_atproto: false,
         has_grpc: false,
         has_admin_cli: false,
         domain_types_path: "",
         hooks_api_path: "",
-        extensions_path: "",
         seed_crate_path: "",
         has_webhooks: false,
         has_reports: false,
         has_auth_rate_limit: false,
-        has_labels: false,
         migration_strategy: "migration_crate",
     }
 }

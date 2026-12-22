@@ -136,7 +136,6 @@ pub async fn run_with_graph_cache(
             &domain_config,
             &classifier_config,
             config_dir,
-            &project_config,
         )
         .await?;
     }

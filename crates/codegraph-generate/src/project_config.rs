@@ -151,9 +151,6 @@ pub struct PathsConfig {
     /// Empty string means "no separate domain-types crate" (types live in the app).
     pub domain_types_base: String,
     pub hooks_api_base: String,
-    pub extensions_base: String,
-    pub app_config_base: String,
-    pub decision_engine_base: String,
     pub codegraph_workflow_base: String,
     pub type_contracts_base: String,
 }
@@ -397,8 +394,6 @@ pub struct CargoConfig {
 /// Integration feature flags and their per-integration settings.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IntegrationFlags {
-    /// Whether atproto generators are enabled via profile feature flag.
-    pub has_atproto: bool,
     /// Whether Fern SDK generation is enabled via profile feature flag.
     #[serde(default)]
     pub has_fern: bool,
@@ -438,7 +433,6 @@ pub struct IntegrationFlags {
 impl Default for IntegrationFlags {
     fn default() -> Self {
         Self {
-            has_atproto: false,
             has_fern: false,
             fern_sdk_languages: vec!["typescript".into()],
             has_emdash: false,
@@ -447,31 +441,6 @@ impl Default for IntegrationFlags {
             has_function_postconditions: false,
             emdash_site_pages_base: default_emdash_site_pages_base(),
             emdash_site_e2e_base: default_emdash_site_e2e_base(),
-        }
-    }
-}
-
-/// AT Protocol integration settings.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct AtprotoConfig {
-    /// AT Protocol namespace authority (e.g. "nz.gravy").
-    /// Read from domain config or hard-coded default. Empty string = atproto disabled.
-    pub atproto_authority: String,
-    /// AT Protocol tenancy mode: "shared_pds" or "per_org_pds" (raw passthrough
-    /// from profile features — not a closed set at construction).
-    pub atproto_tenancy: String,
-    /// AT Protocol float policy: what to do with JSON Schema "number" types.
-    /// "reject", "string", "integer_scaled", or "unknown" (raw passthrough
-    /// from profile features — not a closed set at construction).
-    pub atproto_float_policy: String,
-}
-
-impl Default for AtprotoConfig {
-    fn default() -> Self {
-        Self {
-            atproto_authority: String::new(),
-            atproto_tenancy: "shared_pds".to_string(),
-            atproto_float_policy: "integer_scaled".to_string(),
         }
     }
 }
@@ -508,8 +477,6 @@ pub struct ProjectConfig {
     #[serde(flatten)]
     pub integration: IntegrationFlags,
     #[serde(flatten)]
-    pub atproto: AtprotoConfig,
-    #[serde(flatten)]
     pub ux: UxConfig,
 }
 
@@ -541,13 +508,11 @@ impl ProjectConfig {
 
     /// True when the generated monolith carries the identity + API-key admin
     /// routes (issue #993): the `auth_api_routes` flag, on a Postgres
-    /// monolith whose auth stack is the generated middleware (atproto apps
-    /// authenticate through cosmos-extensions). The workers twin is
+    /// monolith. The workers twin is
     /// [`Self::workers_gateway_auth_routes_enabled`].
     pub fn auth_api_routes_enabled(&self) -> bool {
         self.codegen.auth_api_routes
             && !self.is_workers_topology()
-            && !self.integration.has_atproto
             && self.database.database_target == DatabaseTarget::Postgres
     }
 
@@ -559,7 +524,6 @@ impl ProjectConfig {
         self.codegen.auth_api_routes
             && self.is_workers_topology()
             && self.is_cornucopia()
-            && !self.integration.has_atproto
             && self.database.database_target == DatabaseTarget::Postgres
     }
 
@@ -657,9 +621,6 @@ mod tests {
             ("api_version", serde_json::json!("v1")),
             ("domain_types_base", serde_json::json!("")),
             ("hooks_api_base", serde_json::json!("")),
-            ("extensions_base", serde_json::json!("")),
-            ("app_config_base", serde_json::json!("")),
-            ("decision_engine_base", serde_json::json!("")),
             ("codegraph_workflow_base", serde_json::json!("")),
             ("type_contracts_base", serde_json::json!("")),
             ("database_target", serde_json::json!("postgres")),
@@ -698,7 +659,6 @@ mod tests {
             ("codegraph_rev", serde_json::json!("")),
             ("dependency_strategy", serde_json::json!("rev")),
             ("codegraph_path_root", serde_json::json!("")),
-            ("has_atproto", serde_json::json!(false)),
             ("has_fern", serde_json::json!(false)),
             ("fern_sdk_languages", serde_json::json!(["typescript"])),
             ("has_emdash", serde_json::json!(false)),
@@ -712,9 +672,6 @@ mod tests {
                 "emdash_site_e2e_base",
                 serde_json::json!("apps/community-site/e2e"),
             ),
-            ("atproto_authority", serde_json::json!("")),
-            ("atproto_tenancy", serde_json::json!("shared_pds")),
-            ("atproto_float_policy", serde_json::json!("integer_scaled")),
             ("cargo_patch", serde_json::json!("")),
             ("extra_dependencies", serde_json::json!("")),
             ("cargo_workspace", serde_json::json!(false)),

@@ -4,13 +4,11 @@ use std::collections::HashSet;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Capability {
     AdminCli,
-    Atproto,
     AuthRateLimit,
     Cli,
     EmDash,
     Fern,
     Grpc,
-    Labels,
     Reports,
     Seed,
     TestGen,

@@ -54,7 +54,6 @@ pub struct MockEngine {
     op_interaction: Mutex<HashMap<String, String>>,
     interaction_endpoint: Mutex<HashMap<String, String>>,
     resource_operations: Mutex<HashMap<String, Vec<String>>>,
-    atproto_namespaces: Mutex<HashMap<String, AtprotoNamespaceNode>>,
     /// Graph-wide namespaces keyed by fqn (issue #267).
     type_namespaces: Mutex<HashMap<String, NamespaceNode>>,
     /// NamespaceImports edges (issue #267).
@@ -63,11 +62,6 @@ pub struct MockEngine {
     schema_in_namespace: Mutex<HashMap<String, String>>,
     /// NamespaceParent edges: (child fqn, parent fqn) (issue #267).
     namespace_parent_edges: Mutex<Vec<(String, String)>>,
-    lexicons: Mutex<HashMap<String, LexiconNode>>,
-    collections: Mutex<HashMap<String, CollectionNode>>,
-    repositories: Mutex<HashMap<String, RepositoryNode>>,
-    /// Maps schema_title -> lexicon nsid for get_lexicon_by_schema lookups.
-    schema_lexicons: Mutex<HashMap<String, String>>,
     api_resources: Mutex<HashMap<String, ApiResourceNode>>,
     api_operations: Mutex<HashMap<String, ApiOperationNode>>,
     interactions: Mutex<HashMap<String, InteractionNode>>,
@@ -147,15 +141,10 @@ impl MockEngine {
             op_interaction: Mutex::new(HashMap::new()),
             interaction_endpoint: Mutex::new(HashMap::new()),
             resource_operations: Mutex::new(HashMap::new()),
-            atproto_namespaces: Mutex::new(HashMap::new()),
             type_namespaces: Mutex::new(HashMap::new()),
             namespace_imports: Mutex::new(Vec::new()),
             schema_in_namespace: Mutex::new(HashMap::new()),
             namespace_parent_edges: Mutex::new(Vec::new()),
-            lexicons: Mutex::new(HashMap::new()),
-            collections: Mutex::new(HashMap::new()),
-            repositories: Mutex::new(HashMap::new()),
-            schema_lexicons: Mutex::new(HashMap::new()),
             api_resources: Mutex::new(HashMap::new()),
             api_operations: Mutex::new(HashMap::new()),
             interactions: Mutex::new(HashMap::new()),
@@ -186,13 +175,6 @@ impl MockEngine {
             ifml_manifest: Mutex::new(None),
             start_time: Instant::now(),
         }
-    }
-
-    pub fn add_lexicon_mapping(&self, schema_title: &str, lexicon_nsid: &str) {
-        self.schema_lexicons
-            .lock()
-            .unwrap()
-            .insert(schema_title.to_string(), lexicon_nsid.to_string());
     }
 
     /// The namespace `fqn` plus, when `recursive`, all its descendant

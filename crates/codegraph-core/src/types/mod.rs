@@ -1,6 +1,5 @@
 mod annotation;
 mod api;
-mod atproto;
 mod authorization;
 mod case;
 mod chart;
@@ -34,13 +33,6 @@ pub use api::{
     ApiOperationNode, ApiResourceNode, ErrorDefinitionNode, HttpEndpointNode, InteractionNode,
     PermissionNode, PipelineNode,
 };
-// Naming-collision resolution (issue #267): the AT-Protocol repo namespace
-// node is renamed `AtprotoNamespaceNode` (grafeo label `AtprotoNamespace`,
-// trait methods `ingest_atproto_namespace`/`get_atproto_namespaces`) so the
-// graph-wide namespace concept (#267) can own the canonical `NamespaceNode`
-// name, `:Namespace` label, and `ingest_namespace`/`list_namespaces` trait
-// methods. `EdgeType::InNamespace` stays shared by both features.
-pub use atproto::{AtprotoNamespaceNode, CollectionNode, LexiconNode, RepositoryNode};
 pub use authorization::{
     ActorNode, ActorPolicyModel, ActorPolicyNode, CapabilityNode, CapabilityScope,
     DelegationRecord, GrantEdge, GrantSessionKind, NeverBothGroup, Permit,

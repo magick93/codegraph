@@ -180,9 +180,7 @@ async fn run(
 These routes are served at `/api/{v}/{domain}/…` behind the same `/api`
 middleware stack as every generated route (authentication, API-key scopes).
 They have no OpenAPI entry and no generated CLI command. This works in the
-monolith and the workers topology. One exception: an entity-less
-`custom_routes` domain of an atproto monolith is served by the
-`cosmos_extensions` crate and gets no generated router.
+monolith and the workers topology.
 
 ## 3. A separate crate
 

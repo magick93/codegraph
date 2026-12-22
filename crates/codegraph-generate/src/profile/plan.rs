@@ -36,10 +36,7 @@ pub struct BuildPlan {
     pub template_pack_path: Option<PathBuf>,
     /// Database target dialect for SQL generation (default: Postgres).
     pub database_target: DatabaseTarget,
-    /// Whether atproto generators are enabled (from `atproto_backend` feature).
-    pub has_atproto: bool,
     /// AT Protocol tenancy mode: "shared_pds" or "per_org_pds".
-    pub atproto_tenancy: String,
     /// Whether Fern SDK generation is enabled (from `fern_sdk` feature).
     pub has_fern: bool,
     /// Fern SDK languages to generate (from `fern_sdk_languages` feature, defaults to ["typescript"]).
@@ -248,19 +245,6 @@ impl BuildPlan {
             .and_then(|v| v.as_str())
             .map(DatabaseTarget::from_config)
             .unwrap_or_default();
-
-        // Parse atproto features
-        let has_atproto = profile
-            .features
-            .get("atproto_backend")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let atproto_tenancy = profile
-            .features
-            .get("atproto_tenancy")
-            .and_then(|v| v.as_str())
-            .unwrap_or("shared_pds")
-            .to_string();
 
         // Parse fern sdk features
         let has_fern = profile
@@ -580,8 +564,6 @@ impl BuildPlan {
             ifml_frameworks: profile.ifml_frameworks.clone(),
             template_pack_path: profile.template_pack_path.clone(),
             database_target,
-            has_atproto,
-            atproto_tenancy,
             has_fern,
             fern_sdk_languages,
             has_emdash,
@@ -658,8 +640,6 @@ impl BuildPlan {
             ifml_frameworks,
             template_pack_path: None,
             database_target: DatabaseTarget::default(),
-            has_atproto: false,
-            atproto_tenancy: "shared_pds".to_string(),
             has_fern: false,
             fern_sdk_languages: vec!["typescript".to_string()],
             has_emdash: false,

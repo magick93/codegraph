@@ -2,18 +2,15 @@
 //!
 //! Covers the core model + graph plumbing (mock + grafeo parity),
 //! determinism guarantees, config grammar, validation checks, and the
-//! namespace-less back-compat contract. The atproto `NamespaceNode`
-//! collision was resolved by renaming the AT-Protocol type to
-//! `AtprotoNamespaceNode` (see `types/namespace.rs` docs); the tests here
-//! pin both families coexisting.
+//! namespace-less back-compat contract.
 
 use codegraph::validate::ValidationPass;
 use codegraph_config::config::parse_domain_config_str;
 use codegraph_core::mock::MockEngine;
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{
-    AtprotoNamespaceNode, EdgeProperties, EdgeType, LexiconNode, NamespaceImport, NamespaceNode,
-    SchemaNode, qualified_schema_id, topological_namespace_order,
+    EdgeProperties, EdgeType, NamespaceImport, NamespaceNode, SchemaNode, qualified_schema_id,
+    topological_namespace_order,
 };
 use codegraph_grafeo::GrafeoEngine;
 
@@ -352,95 +349,6 @@ fn qualified_schema_id_back_compat() {
         qualified_schema_id(None, "old/id.json", "Party"),
         "old/id.json"
     );
-}
-
-// ── atproto coexistence (collision resolution pins) ─────────────────────
-
-#[tokio::test]
-async fn atproto_and_namespace_families_coexist_on_mock() {
-    let engine = MockEngine::new();
-    // AT-Protocol family (renamed).
-    engine
-        .ingest_atproto_namespace(&AtprotoNamespaceNode {
-            authority: "nz.gravy".into(),
-            segment: "grants".into(),
-            domain: "atproto".into(),
-        })
-        .await
-        .unwrap();
-    engine
-        .ingest_lexicon(&LexiconNode {
-            nsid: "nz.gravy.grants.grant".into(),
-            lex_type: "record".into(),
-            key_strategy: "tid".into(),
-            revision: Some(1),
-            description: None,
-            domain: "grants".into(),
-        })
-        .await
-        .unwrap();
-    engine
-        .ingest_edge(
-            "nz.gravy.grants.grant",
-            "nz.gravy",
-            EdgeType::InNamespace,
-            None,
-        )
-        .await
-        .unwrap();
-    // Graph-wide namespace family — same edge type, different node family.
-    engine
-        .ingest_namespace(&ns("cdm.base", None, Some("config")))
-        .await
-        .unwrap();
-    engine
-        .ingest_schema(&schema("cdm/Party", "Party", "common"))
-        .await
-        .unwrap();
-    engine
-        .ingest_edge("cdm/Party", "cdm.base", EdgeType::InNamespace, None)
-        .await
-        .unwrap();
-
-    let atproto = engine.get_atproto_namespaces().await.unwrap();
-    assert_eq!(atproto.len(), 1);
-    assert_eq!(atproto[0].authority, "nz.gravy");
-    let namespaces = engine.list_namespaces().await.unwrap();
-    assert_eq!(namespaces, vec![ns("cdm.base", None, Some("config"))]);
-    // Each family's InNamespace edges resolve to its own node family.
-    assert_eq!(
-        engine
-            .list_schemas_by_namespace("cdm.base", false)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-#[tokio::test]
-async fn atproto_and_namespace_families_coexist_on_grafeo() {
-    let engine = GrafeoEngine::in_memory().unwrap();
-    engine
-        .ingest_atproto_namespace(&AtprotoNamespaceNode {
-            authority: "nz.gravy".into(),
-            segment: "grants".into(),
-            domain: "atproto".into(),
-        })
-        .await
-        .unwrap();
-    engine
-        .ingest_namespace(&ns("cdm.base", None, Some("config")))
-        .await
-        .unwrap();
-    // Shared InNamespace edge type: Lexicon nsid → authority, Schema id → fqn.
-    let atproto = engine.get_atproto_namespaces().await.unwrap();
-    assert_eq!(atproto.len(), 1);
-    assert_eq!(atproto[0].authority, "nz.gravy");
-    let namespaces = engine.list_namespaces().await.unwrap();
-    assert_eq!(namespaces.len(), 1);
-    assert_eq!(namespaces[0].fqn, "cdm.base");
-    assert_eq!(namespaces[0].source.as_deref(), Some("config"));
 }
 
 // ── SchemaNode.namespace grafeo column round-trip ───────────────────────

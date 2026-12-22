@@ -6,18 +6,17 @@ use async_trait::async_trait;
 use crate::error::GraphError;
 use crate::traits::GraphQuerier;
 use crate::types::{
-    ActionNode, ActorNode, ActorPolicyNode, ApiOperationNode, ApiResourceNode,
-    AtprotoNamespaceNode, CapabilityNode, CaseModelGraph, ChartDefinitionNode,
-    ChartPropertyBinding, CodeList, CollectionNode, CompositeColumn, CompositeRange,
-    CompositionTree, ConditionNode, DataBindingResolution, DddModelGraph, DeployModelGraph,
-    EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, Extension, FunctionNode, GrantEdge,
-    HttpEndpointNode, IfmlManifestNode, InteractionNode, LexiconNode, MembershipNode,
+    ActionNode, ActorNode, ActorPolicyNode, ApiOperationNode, ApiResourceNode, CapabilityNode,
+    CaseModelGraph, ChartDefinitionNode, ChartPropertyBinding, CodeList, CompositeColumn,
+    CompositeRange, CompositionTree, ConditionNode, DataBindingResolution, DddModelGraph,
+    DeployModelGraph, EnumValue, ErrorDefinitionNode, EventNode, EvtModelGraph, Extension,
+    FunctionNode, GrantEdge, HttpEndpointNode, IfmlManifestNode, InteractionNode, MembershipNode,
     ModuleDefinitionNode, MoxDerivedFeatureNode, MoxOperationNode, MoxVocabularyNode,
     NamespaceImport, NamespaceNode, NavigationFlowRecord, ParameterDefinitionNode, ParentCandidate,
     PermissionNode, Permit, PipelineNode, PropertyNode, RegulatoryNode, RegulatoryRefRecord,
-    RelationshipNode, RepositoryNode, RuleNode, RuleRefRecord, SchemaClassificationData,
-    SchemaNode, SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode,
-    ViewContainerNode, ref_target_candidate_title,
+    RelationshipNode, RuleNode, RuleRefRecord, SchemaClassificationData, SchemaNode,
+    SecurityIdentityNode, StructuredSubField, TenantNode, ViewComponentNode, ViewContainerNode,
+    ref_target_candidate_title,
 };
 
 /// Cached codelist-for-property value: `Option<(CodeList, render_as)>`.
@@ -849,35 +848,6 @@ impl GraphQuerier for CachingQuerier<'_> {
 
     async fn list_rule_references(&self) -> Result<Vec<RuleRefRecord>, GraphError> {
         self.inner.list_rule_references().await
-    }
-
-    // ── AT Protocol query delegation ───────────────────────────────────
-
-    async fn get_lexicons(&self, domain: &str) -> Result<Vec<LexiconNode>, GraphError> {
-        self.inner.get_lexicons(domain).await
-    }
-
-    async fn get_lexicon_by_schema(
-        &self,
-        schema_title: &str,
-    ) -> Result<Option<LexiconNode>, GraphError> {
-        self.inner.get_lexicon_by_schema(schema_title).await
-    }
-
-    async fn get_collections(&self, domain: &str) -> Result<Vec<CollectionNode>, GraphError> {
-        self.inner.get_collections(domain).await
-    }
-
-    async fn get_repositories(&self) -> Result<Vec<RepositoryNode>, GraphError> {
-        self.inner.get_repositories().await
-    }
-
-    async fn get_atproto_namespaces(&self) -> Result<Vec<AtprotoNamespaceNode>, GraphError> {
-        self.inner.get_atproto_namespaces().await
-    }
-
-    async fn get_lexicon_references(&self, nsid: &str) -> Result<Vec<LexiconNode>, GraphError> {
-        self.inner.get_lexicon_references(nsid).await
     }
 
     // ── Namespace plane delegation (issue #267) ────────────────────────

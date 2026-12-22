@@ -7,7 +7,7 @@ use crate::output::{
 };
 use crate::traits::{DomainGenerator, EntityGenerator, GlobalGenerator};
 use crate::{
-    api, atproto, charts, cli, db, ddd, domain_types, emdash, evt_events, fern, grpc, hooks, ifml,
+    api, charts, cli, db, ddd, domain_types, emdash, evt_events, fern, grpc, hooks, ifml,
     integration, media, ops, playwright, scaffold, seed, test, ui, webhook,
 };
 
@@ -169,18 +169,6 @@ pub(crate) fn build_entity_generators(
         Box::new(grpc::service::GrpcServiceGenerator::new(base(
             "grpc_service",
         ))) as Box<dyn EntityGenerator>,
-        // atproto entity generators
-        Box::new(atproto::lexicon_gen::LexiconEmitter::new(base("lexicon")))
-            as Box<dyn EntityGenerator>,
-        Box::new(atproto::types_gen::AtprotoTypesEmitter::new(base(
-            "atproto_types",
-        ))) as Box<dyn EntityGenerator>,
-        Box::new(atproto::client_gen::AtprotoClientEmitter::new(base(
-            "atproto_client",
-        ))) as Box<dyn EntityGenerator>,
-        Box::new(atproto::xrpc_gen::AtprotoXrpcEmitter::new(base(
-            "atproto_xrpc",
-        ))) as Box<dyn EntityGenerator>,
     ]
     .into_iter()
     .filter(|generator| ctx.plan_has_entity(generator.name()))
@@ -249,7 +237,6 @@ pub(crate) fn build_domain_generators(
         )) as Box<dyn DomainGenerator>,
         Box::new(
             api::router::RouterGenerator::new(base("router"))
-                .with_atproto(ctx.capabilities.has(Capability::Atproto))
                 .with_parent_candidates(parent_candidates.to_vec()),
         ) as Box<dyn DomainGenerator>,
         Box::new(
@@ -278,13 +265,6 @@ pub(crate) fn build_domain_generators(
         // gRPC domain generator
         Box::new(grpc::router::GrpcRouterGenerator::new(base("grpc_router")))
             as Box<dyn DomainGenerator>,
-        // atproto domain generators
-        Box::new(atproto::appview_gen::AtprotoAppviewEmitter::new(base(
-            "atproto_appview",
-        ))) as Box<dyn DomainGenerator>,
-        Box::new(atproto::xrpc_gen::AtprotoXrpcEmitter::new(base(
-            "atproto_xrpc_router",
-        ))) as Box<dyn DomainGenerator>,
     ];
     // EmDash plugin packages — only when the profile enables the feature
     // AND the plugins.toml config was loaded by the CLI wrapper.
@@ -352,13 +332,6 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
             db::event_trigger::PgmqSetupGenerator::new(output_dir).with_dialect(ctx.make_dialect()),
         ) as Box<dyn GlobalGenerator>,
         Box::new(
-            db::label_setup::LabelSetupGenerator::new(output_dir).with_dialect(ctx.make_dialect()),
-        ) as Box<dyn GlobalGenerator>,
-        Box::new(
-            db::service_tables::ServiceTablesGenerator::new(output_dir)
-                .with_dialect(ctx.make_dialect()),
-        ) as Box<dyn GlobalGenerator>,
-        Box::new(
             db::platform_schema::PlatformSchemaGenerator::new(output_dir)
                 .with_dialect(ctx.make_dialect()),
         ) as Box<dyn GlobalGenerator>,
@@ -396,13 +369,11 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
                 ctx.capabilities.has(Capability::Webhooks),
                 ctx.capabilities.has(Capability::Reports),
                 ctx.capabilities.has(Capability::Grpc),
-                ctx.capabilities.has(Capability::Atproto),
                 ctx.capabilities.has(Capability::Cli),
                 ctx.capabilities.has(Capability::TestGen),
                 ctx.capabilities.has(Capability::Fern),
                 ctx.capabilities.has(Capability::AuthRateLimit),
                 ctx.capabilities.has(Capability::AdminCli),
-                ctx.capabilities.has(Capability::Labels),
                 &ctx.migration_strategy,
             )
             .with_seed(ctx.capabilities.has(Capability::Seed)),
@@ -582,27 +553,6 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
     global_gens.push(
         Box::new(ddd::functions_sql::FunctionsSqlGenerator::new(output_dir))
             as Box<dyn GlobalGenerator>,
-    );
-    // atproto global generators
-    global_gens.push(Box::new(atproto::scaffold_gen::LexiconScaffoldEmitter::new(
-        output_dir,
-    )) as Box<dyn GlobalGenerator>);
-    global_gens.push(
-        Box::new(atproto::client_gen::AtprotoClientScaffoldEmitter::new(
-            output_dir,
-        )) as Box<dyn GlobalGenerator>,
-    );
-    global_gens.push(Box::new(atproto::identity_gen::AtprotoIdentityEmitter::new(
-        output_dir,
-    )) as Box<dyn GlobalGenerator>);
-    global_gens.push(
-        Box::new(atproto::types_gen::GeneratedTypesEmitter::new(output_dir))
-            as Box<dyn GlobalGenerator>,
-    );
-    global_gens.push(
-        Box::new(atproto::xrpc_merge_gen::AtprotoXrpcMergeEmitter::new(
-            output_dir,
-        )) as Box<dyn GlobalGenerator>,
     );
     // Fern SDK config generator
     global_gens
@@ -891,8 +841,6 @@ mod charts_capability_audit {
             ifml_frameworks: Vec::new(),
             template_pack_path: None,
             database_target: DatabaseTarget::Postgres,
-            has_atproto: true,
-            atproto_tenancy: "shared_pds".to_string(),
             has_fern: true,
             fern_sdk_languages: vec!["typescript".to_string()],
             has_emdash: true,

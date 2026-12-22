@@ -91,13 +91,13 @@ Authorization: Bearer {% raw %}{{api_key_b}}{% endraw %}
 
 HTTP 404
 
-{% if scope_gated %}POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints
+POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-endpoints
 Authorization: Bearer {% raw %}{{api_key_limited}}{% endraw %}
 {"url": "https://hooks.example.invalid/hurl-contract-denied"}
 
 HTTP 403
 
-{% endif %}DELETE {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-subscriptions/{% raw %}{{webhook_subscription_id}}{% endraw %}
+DELETE {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/webhooks/webhook-subscriptions/{% raw %}{{webhook_subscription_id}}{% endraw %}
 Authorization: Bearer {% raw %}{{api_key}}{% endraw %}
 
 HTTP 204

@@ -328,41 +328,6 @@ fn innamespace_fallback_uses_labeled_statements_per_plane() {
             .unwrap();
         assert_eq!(members.len(), 1, "namespace-plane fallback links");
         assert_eq!(members[0].schema_id, "cdm::PerfNs2Type");
-
-        // AT-Protocol-plane fallback: raw GQL Lexicon + AtprotoNamespace.
-        session
-            .execute(
-                "INSERT (:Lexicon {nsid: 'com.example.perf', lex_type: 'object', \
-                 key_strategy: 'tid', revision: null, description: null, domain: 'atproto'})",
-            )
-            .unwrap();
-        session
-            .execute(
-                "INSERT (:AtprotoNamespace {authority: 'example.com', segment: 'perf', \
-                 domain: 'atproto'})",
-            )
-            .unwrap();
-        engine
-            .ingest_edge(
-                "com.example.perf",
-                "example.com",
-                EdgeType::InNamespace,
-                None,
-            )
-            .await
-            .unwrap();
-        let rows = session
-            .execute(
-                "MATCH (:Lexicon {nsid: 'com.example.perf'})-[:InNamespace]->\
-                 (:AtprotoNamespace {authority: 'example.com'}) \
-                 RETURN 1 AS linked",
-            )
-            .unwrap();
-        assert_eq!(
-            rows.rows().len(),
-            1,
-            "atproto-plane fallback links (labeled statements, no OR scan)"
-        );
     });
 }
 

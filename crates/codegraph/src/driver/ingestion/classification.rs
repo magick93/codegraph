@@ -14,7 +14,6 @@ use codegraph_backend::Backend;
 
 use crate::classify::DomainClassificationResult;
 use crate::error::Result;
-use crate::generate::ProjectConfig;
 
 /// Classify every configured domain, in sorted domain order.
 pub(in crate::driver) async fn classify_domains(
@@ -104,15 +103,13 @@ pub(in crate::driver) async fn apply_entity_classification(
 }
 
 /// The full pipeline's classification group (driver passes 2/2b): entity
-/// classification, then the pinned dependency faces, then the AT Protocol
-/// projection. Skipped entirely by the caller when the graph cache reused
+/// classification, then the pinned dependency faces. Skipped entirely by the caller when the graph cache reused
 /// the persisted graph.
 pub(in crate::driver) async fn run_classification_passes(
     be: &Backend,
     domain_config: &codegraph_config::config::DomainConfig,
     classifier_config: &codegraph_classifier::config::ClassifierConfig,
     config_dir: Option<&Path>,
-    project_config: &ProjectConfig,
 ) -> Result<()> {
     apply_entity_classification(be, domain_config, classifier_config).await?;
 
@@ -134,18 +131,6 @@ pub(in crate::driver) async fn run_classification_passes(
                 "WARN dependency title {title} is also defined locally — local definition wins dedup"
             );
         }
-    }
-
-    // AT Protocol projection pass — populates Lexicon/Collection/Namespace nodes
-    if project_config.integration.has_atproto {
-        crate::ingest::atproto_projection::project_atproto_lexicons(
-            be.ingestor(),
-            be.querier(),
-            domain_config,
-            project_config,
-        )
-        .await
-        .map_err(|e| crate::error::Error::Config(format!("AT Protocol projection failed: {e}")))?;
     }
     Ok(())
 }
